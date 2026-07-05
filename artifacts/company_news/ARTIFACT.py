@@ -3,6 +3,35 @@ from typing import Any
 from framework.artifacts import artifact
 from framework.tools.result_summarizers import register_cached_tool
 
+_MODEL_VISIBLE_SOURCE_LIMIT = 3
+
+
+def _summarize_sources(raw_sources: Any) -> list[dict[str, Any]]:
+    if not isinstance(raw_sources, list):
+        return []
+
+    sources: list[dict[str, Any]] = []
+    for raw_source in raw_sources:
+        if not isinstance(raw_source, dict):
+            continue
+        title = raw_source.get("title")
+        url = raw_source.get("url")
+        published_date = raw_source.get("published_date")
+        if not isinstance(title, str) or not title.strip():
+            continue
+        if not isinstance(url, str) or not url.strip():
+            continue
+        sources.append(
+            {
+                "title": title,
+                "url": url,
+                "published_date": published_date if isinstance(published_date, str) else None,
+            }
+        )
+        if len(sources) == _MODEL_VISIBLE_SOURCE_LIMIT:
+            break
+    return sources
+
 
 @artifact(
     artifact_type="company_news",
@@ -43,6 +72,9 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
         "company_name": company,
         "summary_preview": summary_preview,
         "source_count": len(result.get("sources", [])),
+        "generated_at": result.get("generated_at"),
+        "cached": result.get("cached") is True,
+        "sources": _summarize_sources(result.get("sources", [])),
     }
 
 

@@ -6,6 +6,7 @@ import pytest
 
 from framework.exceptions import ToolError
 from framework.services import ServiceRegistry
+from framework.tools.result_summarizers import _REGISTRY, ensure_artifact_result_summarizers_initialized
 from tools.research.account_research import account_summary, company_news
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -172,6 +173,111 @@ async def test_cached_company_news_emits_cached_at_alias(monkeypatch):
     assert result["account_id"] == "acct-1"
     assert result["generated_at"]
     assert result["cached_at"] == result["generated_at"]
+
+
+def _summarize_company_news_artifact(payload):
+    ensure_artifact_result_summarizers_initialized()
+    return _REGISTRY["company_news"].summarizer(payload)
+
+
+async def test_company_news_artifact_summary_exposes_cache_and_sources():
+    generated_at = _fresh_timestamp()
+    summary = _summarize_company_news_artifact(
+        {
+            "account_id": "acct-1",
+            "company_name": "Acme",
+            "summary": "Acme announced a rollout.",
+            "generated_at": generated_at,
+            "cached": True,
+            "sources": [
+                {
+                    "title": "Acme rollout",
+                    "url": "https://news.example/acme-rollout",
+                    "published_date": None,
+                    "snippet": "Acme announced a rollout.",
+                },
+                {
+                    "title": None,
+                    "url": "https://news.example/missing-title",
+                    "published_date": "2026-07-04",
+                },
+                {
+                    "title": "Missing URL",
+                    "url": None,
+                    "published_date": "2026-07-04",
+                },
+                {
+                    "title": "Acme funding",
+                    "url": "https://news.example/acme-funding",
+                    "published_date": "2026-07-03",
+                },
+                {
+                    "title": "Acme partnership",
+                    "url": "https://news.example/acme-partnership",
+                    "published_date": "2026-07-02",
+                },
+                {
+                    "title": "Acme extra",
+                    "url": "https://news.example/acme-extra",
+                    "published_date": "2026-07-01",
+                },
+            ],
+        }
+    )
+
+    assert summary["cached"] is True
+    assert summary["generated_at"] == generated_at
+    assert summary["source_count"] == 6
+    assert summary["sources"] == [
+        {
+            "title": "Acme rollout",
+            "url": "https://news.example/acme-rollout",
+            "published_date": None,
+        },
+        {
+            "title": "Acme funding",
+            "url": "https://news.example/acme-funding",
+            "published_date": "2026-07-03",
+        },
+        {
+            "title": "Acme partnership",
+            "url": "https://news.example/acme-partnership",
+            "published_date": "2026-07-02",
+        },
+    ]
+
+
+@pytest.mark.parametrize(
+    ("cached_value", "expected"),
+    [
+        (False, False),
+        (None, False),
+        ("true", False),
+    ],
+)
+async def test_company_news_artifact_summary_cached_flag_is_strict_bool(cached_value, expected):
+    payload = {
+        "account_id": "acct-1",
+        "company_name": "Acme",
+        "summary": "Acme announced a rollout.",
+        "sources": [],
+    }
+    if cached_value is not None:
+        payload["cached"] = cached_value
+
+    summary = _summarize_company_news_artifact(payload)
+
+    assert summary["cached"] is expected
+
+
+async def test_company_news_tool_schema_exposes_cache_ttl_and_force_refresh():
+    tool_definition = company_news.company_news.get().get_tool_definition()
+
+    assert "Results may be cached up to 1 day" in tool_definition["function"]["description"]
+    assert "force_refresh=true" in tool_definition["function"]["description"]
+    force_refresh_description = tool_definition["function"]["parameters"]["properties"]["force_refresh"]["description"]
+    assert "up to 1 day old" in force_refresh_description
+    assert "fresh results" in force_refresh_description
 
 
 async def test_company_news_stale_cache_regenerates(monkeypatch):

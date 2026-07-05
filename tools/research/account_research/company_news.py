@@ -145,6 +145,10 @@ Summarize the most important and recent news in 2-3 paragraphs."""
 @depends_on_client("graphql")
 @tool(
     agent=["MainAgent"],
+    description=(
+        "Search for and summarize recent news and public account signals about a company. Results may be cached up to "
+        "1 day; pass force_refresh=true for fresh results."
+    ),
     label="Get Company News",
     tags=["research", "news", "company", "intelligence", "artifact"],
     group="Account Intelligence",
@@ -170,11 +174,11 @@ def company_news(
     technographics), then synthesizes results via LLM into a structured digest.
     Emit the result as a ``<company_news ref="CACHE_ID" />`` artifact tag.
 
-    Returns cached results when available unless force_refresh is True.
+    Results may be cached up to 1 day; pass force_refresh=true for fresh results.
 
     Args:
         account_id: The Syncly account ID.
-        force_refresh: Skip cached results and regenerate.
+        force_refresh: Skip cached results that may be up to 1 day old and regenerate fresh results.
 
     Returns:
         Company news digest payload.
