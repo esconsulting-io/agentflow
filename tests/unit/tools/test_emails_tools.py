@@ -55,7 +55,9 @@ def test_email_tool_schemas_advertise_bounds_and_patterns():
     assert threads_schema["properties"]["limit"]["maximum"] == emails_tools.MAX_EMAIL_THREAD_LIMIT
 
     send_schema = _schema_for(emails_tools.send_email)
-    assert send_schema["properties"]["to"]["pattern"] == emails_tools.EMAIL_PATTERN
+    assert "comma" in send_schema["properties"]["to"]["description"]
+    assert "comma" in _schema_branch(send_schema, "cc", "string")["description"]
+    assert "comma" in _schema_branch(send_schema, "bcc", "string")["description"]
     attachments_schema = _schema_branch(send_schema, "attachments", "array")
     assert attachments_schema["minItems"] == 1
     assert attachments_schema["maxItems"] == emails_tools.MAX_EMAIL_ATTACHMENTS
@@ -384,11 +386,11 @@ async def test_send_email_validates_recipients_and_attachment_ids(monkeypatch):
     monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
 
     result = await emails_tools.send_email(
-        to="USER@Example.com",
+        to="USER@Example.com, second@example.com, third@example.com",
         subject=" Hi ",
         body=" Body ",
         cc="A@Example.com, team@example.com",
-        bcc="",
+        bcc="audit@example.com, legal@example.com",
         attachments=["file-1"],
     )
 
@@ -409,11 +411,11 @@ async def test_send_email_validates_recipients_and_attachment_ids(monkeypatch):
     assert captured["attachment_tool_name"] == "send_email"
     assert captured["operation_name"] == "SendEmail"
     assert captured["kwargs"]["tool_name"] == "send_email"
-    assert captured["variables"]["input"]["to"] == "USER@Example.com"
+    assert captured["variables"]["input"]["to"] == "USER@Example.com, second@example.com, third@example.com"
     assert captured["variables"]["input"]["subject"] == " Hi "
     assert captured["variables"]["input"]["body"] == " Body "
     assert captured["variables"]["input"]["cc"] == "A@Example.com, team@example.com"
-    assert "bcc" not in captured["variables"]["input"]
+    assert captured["variables"]["input"]["bcc"] == "audit@example.com, legal@example.com"
 
 
 @pytest.mark.asyncio
@@ -556,8 +558,15 @@ async def test_send_email_rejects_invalid_recipients_and_attachment_count(monkey
 
     monkeypatch.setattr(emails_tools, "resolve_file_attachments", fake_resolve_file_attachments)
 
-    with pytest.raises(ToolError, match="to cannot contain surrounding whitespace"):
-        await emails_tools.send_email(to=" user@example.com ", subject="Hi", body="Body")
+    with pytest.raises(ToolError, match="to\\[\\] contains an invalid email address"):
+        await emails_tools.send_email(to="not-an-email", subject="Hi", body="Body")
+
+    with pytest.raises(ToolError, match="to contains duplicate email address"):
+        await emails_tools.send_email(
+            to="A@Example.com, a@example.com",
+            subject="Hi",
+            body="Body",
+        )
 
     with pytest.raises(ToolError, match="cc\\[\\] contains an invalid email address"):
         await emails_tools.send_email(to="user@example.com", subject="Hi", body="Body", cc="not-an-email")

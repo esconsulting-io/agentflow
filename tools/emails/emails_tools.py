@@ -59,6 +59,12 @@ EmailId = Annotated[str, Field(min_length=1, max_length=MAX_EMAIL_ID_CHARS)]
 EmailIdList = Annotated[list[EmailId], Field(min_length=1, max_length=MAX_EMAIL_FILTER_IDS)]
 EmailAttachmentIdList = Annotated[list[EmailId], Field(min_length=1, max_length=MAX_EMAIL_ATTACHMENTS)]
 EmailAttachmentTextChars = Annotated[int, Field(ge=1, le=MAX_EMAIL_ATTACHMENT_TEXT_CHARS)]
+EmailRecipientString = Annotated[
+    str,
+    Field(
+        description="One or more email addresses separated by commas, with an optional single space after each comma.",
+    ),
+]
 
 
 # ---------------------------------------------------------------------------
@@ -231,24 +237,40 @@ def _validate_optional_email_address(value: Any, *, field_name: str, tool_name: 
     return _validate_email_address(value, field_name=field_name, tool_name=tool_name)
 
 
-def _validate_comma_separated_emails(value: str | None, *, field_name: str, tool_name: str) -> str | None:
+def _validate_email_recipients(value: Any, *, field_name: str, tool_name: str, required: bool = False) -> str | None:
     if value is None:
+        if required:
+            raise ToolError(f"{field_name} is required", tool_name=tool_name)
         return None
     if not isinstance(value, str):
         raise ToolError(f"{field_name} must be a comma-separated string of email addresses", tool_name=tool_name)
-    if not value.strip():
+    if not value:
+        if required:
+            raise ToolError(f"{field_name} is required", tool_name=tool_name)
         return None
-    emails = [part.strip() for part in value.split(",")]
-    if any(not email for email in emails):
-        raise ToolError(f"{field_name} contains an empty email address", tool_name=tool_name)
+    if value != value.strip():
+        raise ToolError(f"{field_name} cannot contain surrounding whitespace", tool_name=tool_name)
+    emails: list[str] = []
+    for index, raw_email in enumerate(value.split(",")):
+        email = raw_email
+        if index > 0 and email.startswith(" "):
+            email = email[1:]
+        if not email:
+            raise ToolError(f"{field_name} contains an empty email address", tool_name=tool_name)
+        if email != email.strip():
+            raise ToolError(
+                f"{field_name} must separate email addresses with commas and at most one following space",
+                tool_name=tool_name,
+            )
+        _validate_email_address(email, field_name=f"{field_name}[]", tool_name=tool_name)
+        emails.append(email)
     seen: set[str] = set()
     for email in emails:
-        _validate_email_address(email, field_name=f"{field_name}[]", tool_name=tool_name)
         dedupe_key = email.lower()
         if dedupe_key in seen:
             raise ToolError(f"{field_name} contains duplicate email address `{email}`", tool_name=tool_name)
         seen.add(dedupe_key)
-    return ", ".join(emails)
+    return value
 
 
 def _validate_string_list(
@@ -1087,11 +1109,11 @@ async def manage_email(
     require_approval=True,
 )
 async def send_email(
-    to: EmailAddress,
+    to: EmailRecipientString,
     subject: str = "",
     body: str = "",
-    cc: str | None = None,
-    bcc: str | None = None,
+    cc: EmailRecipientString | None = None,
+    bcc: EmailRecipientString | None = None,
     attachments: EmailAttachmentIdList | None = None,
     reply_to_email_id: str | None = None,
     in_reply_to: str | None = None,
@@ -1108,7 +1130,7 @@ async def send_email(
     attachments are included automatically.
 
     Args:
-        to: Recipient email address.
+        to: Primary recipients, comma-separated email addresses.
         subject: Email subject line. For forwards, defaults to "Fwd: {original subject}" if empty.
         body: Email body content. Supports HTML. For forwards, this is the comment above the forwarded content.
         cc: CC recipients, comma-separated email addresses.
@@ -1167,7 +1189,7 @@ async def send_email(
     if has_reply_field and not (in_reply_to and thread_id):
         raise ToolError("Replies require both in_reply_to and thread_id", tool_name="send_email")
 
-    to = _validate_email_address(to, field_name="to", tool_name="send_email")
+    to = _validate_email_recipients(to, field_name="to", tool_name="send_email", required=True)
     if not is_forward and (not subject or not subject.strip()):
         raise ToolError("Email subject is required", tool_name="send_email")
     if not is_forward and (not body or not body.strip()):
@@ -1180,8 +1202,8 @@ async def send_email(
             "body": body or "",
         }
     }
-    cc = _validate_comma_separated_emails(cc, field_name="cc", tool_name="send_email")
-    bcc = _validate_comma_separated_emails(bcc, field_name="bcc", tool_name="send_email")
+    cc = _validate_email_recipients(cc, field_name="cc", tool_name="send_email")
+    bcc = _validate_email_recipients(bcc, field_name="bcc", tool_name="send_email")
     if cc:
         variables["input"]["cc"] = cc
     if bcc:
