@@ -14,6 +14,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent
 from framework.prompts import build_prompt
 from framework.prompts.block_registry import prompt_block_registry
+from tools.internal.ask_question import _QUESTION_AGENT_NAMES
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
@@ -120,6 +121,22 @@ def test_universal_static_protocol_blocks_are_global() -> None:
         reg = prompt_block_registry.get_block(block_name)
         assert reg is not None
         assert reg.agents == []
+
+
+def test_question_capable_agents_receive_ask_policy_block() -> None:
+    """Agents that can ask the user must receive the prompt policy limiting when to ask."""
+    reg = prompt_block_registry.get_block("instructions")
+
+    assert reg is not None
+    assert reg.content is not None
+    assert "Only ask clarifying questions when a required parameter truly cannot be inferred" in reg.content
+
+    missing_agents = sorted(set(_QUESTION_AGENT_NAMES) - set(_registered_agent_names()))
+    assert not missing_agents, f"Question-capable agent(s) are not registered: {', '.join(missing_agents)}"
+
+    for agent_name in _QUESTION_AGENT_NAMES:
+        block_names = {block.name for block in prompt_block_registry.list(agent_name, block_type="static")}
+        assert "instructions" in block_names
 
 
 def test_sub_agent_context_targets_registered_sub_agent_implementations() -> None:
