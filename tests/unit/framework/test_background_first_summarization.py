@@ -12,7 +12,11 @@ import types
 import pytest
 
 from framework.agents._models import ChatTurnResult
-from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
+from framework.agents.conversation_memory import (
+    HISTORY_GAP_RETRIEVAL_DIRECTIVE,
+    ConversationMemoryManager,
+    MemoryConfig,
+)
 from framework.agents.message_seq import SEQ_KEY
 from framework.services.conversation_service import ConversationService
 
@@ -76,6 +80,17 @@ def _assert_conversation_summary_event(message: dict) -> None:
     assert role == "user"
     assert "<system_events>" in message["content"]
     assert "<conversation_summary>" in message["content"]
+
+
+def _assert_retrieval_first_notice(content: str) -> None:
+    assert HISTORY_GAP_RETRIEVAL_DIRECTIVE in content
+    assert "use search_past_conversations or a relevant domain tool" in content
+    assert "retrieval returns nothing relevant" in content
+    assert "something not in your context" not in content
+    assert "retrieval comes up empty" not in content
+    assert "let them know you may need" not in content
+    assert "check back in a moment" not in content
+    assert "review earlier messages" not in content
 
 
 def _install_checkpoint_store(monkeypatch) -> dict[str, dict]:
@@ -169,7 +184,10 @@ async def test_cold_start_background_returns_notice_without_blocking(monkeypatch
     # Returned history is system + cold-start notice + recent tail.
     assert len(pruned) == 4
     assert pruned[0]["content"] == "system prompt"
-    assert "being summarized in the background" in pruned[1]["content"]
+    assert "temporarily outside this turn's context" in pruned[1]["content"]
+    assert "while they are summarized in the background" in pruned[1]["content"]
+    assert "The summary will be available for the next turn" in pruned[1]["content"]
+    _assert_retrieval_first_notice(pruned[1]["content"])
     assert pruned[2]["content"] == "a2"
     assert pruned[3]["content"] == "u3"
 

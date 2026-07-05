@@ -20,6 +20,7 @@ import pytest
 
 import framework.agents.conversation_memory as conv_memory
 from framework.agents.conversation_memory import (
+    HISTORY_GAP_RETRIEVAL_DIRECTIVE,
     ConversationMemoryManager,
     HistoryBudgetExceeded,
     MemoryConfig,
@@ -498,7 +499,11 @@ async def test_manage_core_small_window_no_summary_path_keeps_full_tail(
     assert any("z" * 400 in (m.get("content") or "") for m in pruned)
     # No real summary was prepended; older messages were noted instead.
     assert not any("<conversation_summary>" in (m.get("content") or "") for m in pruned)
-    assert any("earlier messages were dropped" in (m.get("content") or "") for m in pruned)
+    drop_notice = next(
+        m.get("content") or "" for m in pruned if "dropped from the current context" in (m.get("content") or "")
+    )
+    assert "Some earlier messages in this chat" in drop_notice
+    assert HISTORY_GAP_RETRIEVAL_DIRECTIVE in drop_notice
     # The summarizer LLM was never invoked on the no-summary path.
     if with_llm_service:
         assert not llm.prompts

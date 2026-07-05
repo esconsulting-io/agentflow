@@ -4,6 +4,7 @@ import pytest
 
 from framework.agents import conversation_memory as conversation_memory_module
 from framework.agents.conversation_memory import (
+    HISTORY_GAP_RETRIEVAL_DIRECTIVE,
     ConversationMemoryManager,
     MemoryCheckpoint,
     MemoryConfig,
@@ -95,6 +96,17 @@ def _assert_conversation_summary_event(message: dict) -> None:
     assert "<conversation_summary>" in message["content"]
 
 
+def _assert_retrieval_first_notice(content: str) -> None:
+    assert HISTORY_GAP_RETRIEVAL_DIRECTIVE in content
+    assert "use search_past_conversations or a relevant domain tool" in content
+    assert "retrieval returns nothing relevant" in content
+    assert "something not in your context" not in content
+    assert "retrieval comes up empty" not in content
+    assert "let them know you may need" not in content
+    assert "check back in a moment" not in content
+    assert "review earlier messages" not in content
+
+
 @pytest.mark.asyncio
 async def test_compaction_notice_is_hidden_system_event(monkeypatch):
     captured: dict = {}
@@ -113,6 +125,8 @@ async def test_compaction_notice_is_hidden_system_event(monkeypatch):
     assert captured["extra_metadata"]["covered_until_seq"] == 42
     assert captured["extra_metadata"]["show_in_timeline"] is False
     assert captured["extra_metadata"]["summary_storage"] == "conversation.metadata.llm_memory_checkpoint.summary_text"
+    assert "summarized to manage context length" in captured["content"]
+    _assert_retrieval_first_notice(captured["content"])
 
 
 @pytest.mark.asyncio
@@ -493,7 +507,44 @@ async def test_summarization_failure_falls_back_to_recent_messages(monkeypatch):
     # that earlier messages were dropped, followed by the recent tail.
     assert len(pruned) == 4
     assert pruned[0] == {"role": "system", "content": "system prompt"}
-    assert "earlier messages could not be summarized" in pruned[1]["content"]
+    assert "Some earlier messages in this chat could not be summarized" in pruned[1]["content"]
+    assert "dropped from the current context" in pruned[1]["content"]
+    _assert_retrieval_first_notice(pruned[1]["content"])
+    assert pruned[2]["content"] == "a2"
+    assert pruned[3]["content"] == "u3"
+
+
+@pytest.mark.asyncio
+async def test_no_summarizer_drop_notice_directs_retrieval_before_answering(monkeypatch):
+    async def _unexpected_get_checkpoint(_conversation_id: str) -> None:
+        # If this guard trips, the llm_service=None branch touched checkpoint state before returning.
+        raise AssertionError("checkpoint load should not run when llm_service is None")
+
+    monkeypatch.setattr(ConversationService, "get_memory_checkpoint", staticmethod(_unexpected_get_checkpoint))
+
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(
+            max_conversation_messages=4,
+            keep_messages=2,
+        ),
+        llm_service=None,
+    )
+    history = _history(
+        ("user", "u1"),
+        ("assistant", "a1"),
+        ("user", "u2"),
+        ("assistant", "a2"),
+        ("user", "u3"),
+    )
+
+    pruned = await manager.manage_conversation_history(history, conversation_id="conv_no_summarizer")
+
+    assert len(pruned) == 4
+    assert pruned[0] == {"role": "system", "content": "system prompt"}
+    assert not any("<conversation_summary>" in (m.get("content") or "") for m in pruned)
+    assert "Some earlier messages in this chat were dropped from the current context" in pruned[1]["content"]
+    assert "summarization is not available" in pruned[1]["content"]
+    _assert_retrieval_first_notice(pruned[1]["content"])
     assert pruned[2]["content"] == "a2"
     assert pruned[3]["content"] == "u3"
 
@@ -1628,7 +1679,8 @@ async def test_stale_checkpoint_gap_notice_emitted_with_synthetic_boundary_seq(m
     # No synchronous summarize — stale checkpoint reused immediately.
     assert len(llm.prompts) == 0
     contents = [m["content"] for m in pruned]
-    gap_notices = [c for c in contents if "are being summarized" in c and "may not be fully reflected" in c]
+    gap_notices = [c for c in contents if "not fully reflected in the summary above yet" in c]
     assert len(gap_notices) == 1, "stale-branch gap notice must be emitted even with a synthetic boundary seq"
+    _assert_retrieval_first_notice(gap_notices[0])
     # The stale summary is still surfaced ahead of the recent tail.
     _assert_conversation_summary_event(pruned[1])

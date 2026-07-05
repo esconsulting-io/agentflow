@@ -39,6 +39,12 @@ from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
 
+HISTORY_GAP_RETRIEVAL_DIRECTIVE = (
+    "If the user references something outside your context, use search_past_conversations "
+    "or a relevant domain tool to retrieve it before answering; only mention the gap "
+    "if retrieval returns nothing relevant."
+)
+
 
 class HistoryBudgetExceeded(RuntimeError):
     """The recent tail can't be fit under ``max_history_tokens``.
@@ -699,9 +705,8 @@ class ConversationMemoryManager:
                 # context the trim just reclaimed.
                 return front + recent_msgs
             notice = (
-                f"[Note: {target_covered_count} earlier messages were dropped from context "
-                "because summarization is not available. If you need details from "
-                "earlier in the conversation, use tools to look them up.]"
+                "[Note: Some earlier messages in this chat were dropped from the current context "
+                f"because summarization is not available. {HISTORY_GAP_RETRIEVAL_DIRECTIVE}]"
             )
             return front + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
 
@@ -787,9 +792,8 @@ class ConversationMemoryManager:
                 gap_notice = {
                     "role": "system",
                     "content": (
-                        "[Note: Some earlier messages in this conversation are being summarized "
-                        "and may not be fully reflected in the summary above. If the user references "
-                        "something not in your context, let them know you may need to review earlier messages.]"
+                        "[Note: Some earlier messages in this chat are not fully reflected in the summary above yet. "
+                        f"{HISTORY_GAP_RETRIEVAL_DIRECTIVE}]"
                     ),
                 }
                 return front + [summary_msg, gap_notice] + recent_msgs
@@ -828,11 +832,9 @@ class ConversationMemoryManager:
                 on_scheduled=on_background_summarization_scheduled,
             )
             notice = (
-                f"[Note: {len(old_msgs)} earlier messages in this conversation are being "
-                "summarized in the background and are not included in this turn's context. "
-                "If the user references something from earlier that's not in your view, "
-                "let them know you may need to check back in a moment, or use conversation "
-                "search tools to look it up. The summary will be available for the next turn.]"
+                "[Note: Some earlier messages in this chat are temporarily outside this turn's context "
+                "while they are summarized in the background. "
+                f"The summary will be available for the next turn. {HISTORY_GAP_RETRIEVAL_DIRECTIVE}]"
             )
             return front + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
 
@@ -876,9 +878,8 @@ class ConversationMemoryManager:
                 # a "dropped messages" notice that itself costs context.
                 return front + recent_msgs
             notice = (
-                f"[Note: {len(old_msgs)} earlier messages could not be summarized and were "
-                "dropped from context. If you need details from earlier in the conversation, "
-                "use tools to look them up rather than relying on memory.]"
+                "[Note: Some earlier messages in this chat could not be summarized and were "
+                f"dropped from the current context. {HISTORY_GAP_RETRIEVAL_DIRECTIVE}]"
             )
             return front + [{"role": MessageRole.SYSTEM, "content": notice}] + recent_msgs
 
@@ -1374,10 +1375,8 @@ class ConversationMemoryManager:
                 conversation_id=conversation_id,
                 content=system_event_block(
                     "history_compacted",
-                    "The conversation above this point was summarized to manage context "
-                    "length. If you need specific details from the earlier conversation "
-                    "that the summary does not cover, "
-                    "use the search_past_conversations tool.",
+                    "The conversation above this point was summarized to manage context length. "
+                    f"{HISTORY_GAP_RETRIEVAL_DIRECTIVE}",
                 ),
                 part_id=f"ctx_compaction_{conversation_id}_{covered_until_seq}",
                 extra_metadata={
