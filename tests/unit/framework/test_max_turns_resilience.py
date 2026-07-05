@@ -28,6 +28,7 @@ from framework.agents._models import (
     ChatTurnResult,
     LLMCallOverrides,
     RuntimeContextInvariants,
+    TurnOutcome,
     TurnState,
     _RunState,
 )
@@ -676,6 +677,44 @@ async def test_reflection_buffered_content_stream_timeout_retries_without_leakin
 
 
 @pytest.mark.asyncio
+async def test_reflection_rejected_draft_does_not_record_final_finish_reason(monkeypatch):
+    agent = Agent(name="ResilientAgent", enable_reflection=True, max_turns=2)
+    context = _context()
+    run_state = _run_state(max_turns=2)
+    run_state.effective_reflection = True
+    run_state.max_reflection_attempts = 1
+
+    async def _length_limited_draft(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        yield (
+            None,
+            ChatTurnResult(
+                content="Draft that reflection rejects. " * 20,
+                tool_calls=[],
+                reasoning="",
+                content_start_seq=1,
+                reasoning_start_seq=None,
+                finish_reason="length",
+            ),
+        )
+
+    async def _request_refinement(self, **_kwargs):  # noqa: ANN001, ARG001
+        yield None, "refine"
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _length_limited_draft)
+    monkeypatch.setattr(Agent, "_run_reflection", _request_refinement)
+
+    outcomes: list[TurnOutcome] = []
+    async for _event, outcome in agent._run_turn(context=context, run_state=run_state, seen_injection_ids=set()):
+        if outcome is not None:
+            outcomes.append(outcome)
+
+    assert outcomes == [TurnOutcome.CONTINUE]
+    assert context.get_custom_metrics()["llm_finish_reason_counts"] == {"length": 1}
+    assert "final_llm_finish_reason" not in context.get_custom_metrics()
+    assert "final_response_truncated" not in context.get_custom_metrics()
+
+
+@pytest.mark.asyncio
 async def test_visible_content_stream_timeout_does_not_retry_and_marks_failed_partial(monkeypatch):
     _close_agent_background_tasks(monkeypatch)
     checkpoints: list[dict] = []
@@ -890,6 +929,7 @@ async def test_max_turns_with_prior_work_falls_back_to_last_answer(monkeypatch, 
     # Simulate prior productive work: the agent already streamed this answer
     # to the user during an earlier tool-calling turn.
     run_state.turn_state.last_assistant_content = "I analyzed the Q3 pipeline and found three at-risk deals."
+    run_state.turn_state.last_assistant_finish_reason = "length"
 
     async def _tool_then_empty(self, context, params=None, **_kwargs):  # noqa: ANN001, ARG001
         # Turn 1: request a tool (consumes the only turn). Forced-final
@@ -927,8 +967,18 @@ async def test_max_turns_with_prior_work_falls_back_to_last_answer(monkeypatch, 
     events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
 
     error_events = [e for e in events if e.type == EventType.ERROR]
+    status_events = [
+        event
+        for event in events
+        if event.type == EventType.REFINEMENT
+        and isinstance(event.content, dict)
+        and event.content.get("status") == "response_length_limit_reached"
+    ]
     assert error_events == [], "max-turns with prior work must not emit a bare error"
+    assert len(status_events) == 1
     assert captured_persist == [("final_no_tools", "I analyzed the Q3 pipeline and found three at-risk deals.")]
+    assert context.get_custom_metrics()["final_llm_finish_reason"] == "length"
+    assert context.get_custom_metrics()["final_response_truncated"] is True
     assert run_state.turn_state.completed is True
 
 
@@ -1259,6 +1309,64 @@ async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_
     assert all(message.get("role") != MessageRole.SYSTEM for message in context.conversation_history), (
         "forced-final steering must not persist into conversation history"
     )
+
+
+@pytest.mark.asyncio
+async def test_forced_final_length_status_event_matches_event_iterator_contract(monkeypatch):
+    agent = Agent(name="ResilientAgent", enable_reflection=False, max_turns=1)
+    context = _context()
+    run_state = _run_state(max_turns=1)
+
+    async def _length_limited_turn(self, context, **_kwargs):  # noqa: ANN001, ARG001
+        yield (
+            None,
+            ChatTurnResult(
+                content="Capped wrap-up.",
+                tool_calls=[],
+                reasoning="",
+                content_start_seq=1,
+                reasoning_start_seq=None,
+                finish_reason="length",
+            ),
+        )
+
+    persisted: list[ChatTurnResult] = []
+
+    async def _fake_persist_final_assistant_turn(**kwargs):
+        persisted.append(kwargs["turn_result"])
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _length_limited_turn)
+    monkeypatch.setattr(agent, "_persist_final_assistant_turn", _fake_persist_final_assistant_turn)
+
+    events = [event async for event in agent._run_forced_final_turn(context=context, run_state=run_state)]
+
+    assert all(hasattr(event, "type") for event in events)
+    status_events = [
+        event
+        for event in events
+        if event.type == EventType.REFINEMENT
+        and isinstance(event.content, dict)
+        and event.content.get("status") == "response_length_limit_reached"
+    ]
+    assert len(status_events) == 1
+    status_index = events.index(status_events[0])
+    persist_start_index = next(
+        index
+        for index, event in enumerate(events)
+        if event.type == EventType.START
+        and isinstance(event.content, dict)
+        and event.content.get("name") == "persist_forced_final_response"
+    )
+    persist_end_index = next(
+        index
+        for index, event in enumerate(events)
+        if event.type == EventType.END
+        and event.metadata.additional_data.get("phase_name") == "persist_forced_final_response"
+    )
+    assert persist_start_index < status_index < persist_end_index
+    assert persisted and persisted[0].finish_reason == "length"
+    assert context.get_custom_metrics()["llm_finish_reason_counts"] == {"length": 1}
+    assert context.get_custom_metrics()["final_response_truncated"] is True
 
 
 @pytest.mark.asyncio

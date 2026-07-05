@@ -295,6 +295,18 @@ async def _complete_trace_phase(
     return end_event
 
 
+def _finish_reason_value(raw_finish_reason: Any) -> str | None:
+    """Return a provider finish_reason token, treating empty strings as absent."""
+    if raw_finish_reason is None:
+        return None
+    if isinstance(raw_finish_reason, str):
+        return raw_finish_reason or None
+    enum_value = getattr(raw_finish_reason, "value", None)
+    if isinstance(enum_value, str):
+        return enum_value or None
+    raise TypeError("finish_reason must be a non-empty string, a string-valued enum, or None")
+
+
 def _reflection_attempt_metadata(
     reflection_result: dict[str, Any],
     *,
@@ -1293,6 +1305,7 @@ class Agent(PromptMixin, Executable):
             # (mirrors LiteLLM's ChunkProcessor.get_combined_thinking_content).
             thinking_blocks_buffer: list[dict[str, Any]] = []
             pending_thinking_text: list[str] = []
+            finish_reason: str | None = None
 
             # Artifact middleware rewrites artifact XML in the stream into
             # structured markers; clients see markers, not raw XML.
@@ -1361,6 +1374,12 @@ class Agent(PromptMixin, Executable):
                     if not getattr(chunk, "choices", None):
                         continue
                     choice = chunk.choices[0]
+                    choice_finish_reason = _finish_reason_value(getattr(choice, "finish_reason", None))
+                    if choice_finish_reason is not None:
+                        # finish_reason is terminal by provider contract; if an
+                        # adapter emits more than one non-null value, the later
+                        # chunk reflects the stream's newer terminal state.
+                        finish_reason = choice_finish_reason
                     delta = getattr(choice, "delta", None) or getattr(choice, "message", None) or SimpleNamespace()
 
                     if getattr(delta, "content", None):
@@ -1612,6 +1631,7 @@ class Agent(PromptMixin, Executable):
                     reasoning_summary=reasoning_summary,
                     thinking_blocks=thinking_blocks_buffer or None,
                     reasoning_items=response_metadata.get("reasoning_items") or None,
+                    finish_reason=finish_reason,
                     streamed_artifact_ids=(
                         artifact_middleware_ref.streamed_artifact_ids if artifact_middleware_ref is not None else []
                     ),
@@ -1760,6 +1780,7 @@ class Agent(PromptMixin, Executable):
         reasoning_completed_at: datetime | None = None
         tool_calls: list[dict[str, Any]] = []
         turn_reasoning = ""
+        turn_finish_reason: str | None = None
         # Buffer for reasoning chunks streamed as ``content_type=="reasoning"``
         # events. Used as the fallback for ``turn_reasoning`` when the final
         # dict event omits ``reasoning_summary`` (some providers don't emit
@@ -1974,6 +1995,7 @@ class Agent(PromptMixin, Executable):
                     turn_reasoning = payload.reasoning_summary or reasoning_buffer
                     turn_thinking_blocks = payload.thinking_blocks
                     turn_reasoning_items = payload.reasoning_items
+                    turn_finish_reason = payload.finish_reason
                     turn_streamed_artifact_ids = list(payload.streamed_artifact_ids)
                     break
                 if type(event.seq) is int and context.seq_counter <= event.seq:
@@ -2101,6 +2123,7 @@ class Agent(PromptMixin, Executable):
                 reasoning=turn_reasoning,
                 content_start_seq=content_segment_start_seq,
                 reasoning_start_seq=reasoning_segment_start_seq,
+                finish_reason=turn_finish_reason,
                 content_started_at=content_started_at,
                 content_completed_at=content_completed_at,
                 reasoning_started_at=reasoning_started_at,
@@ -2997,6 +3020,7 @@ class Agent(PromptMixin, Executable):
                 return
         if turn_result is None:
             raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
+        self._record_turn_finish_reason(context, turn_result.finish_reason)
 
         # The turn produced output (tool calls or content), so any earlier empty
         # blips were transient. Reset the counter; otherwise the lifetime cap
@@ -3134,6 +3158,10 @@ class Agent(PromptMixin, Executable):
             except Exception as exc:
                 yield await _complete_trace_phase(context, persist_phase, success=False, exc=exc), None
                 raise
+            if not is_parent_message_reply:
+                self._record_final_finish_reason(context, turn_result.finish_reason)
+                if turn_result.finish_reason == "length":
+                    yield self._response_length_limit_event(context), None
             yield (
                 await _complete_trace_phase(
                     context,
@@ -3329,6 +3357,7 @@ class Agent(PromptMixin, Executable):
             outbox_part_id = _segment_part_id(context, "outbox_text", turn_result.content_start_seq)
             run_state.turn_state.last_assistant_content = turn_result.content
             run_state.turn_state.last_assistant_part_id = turn_result.durable_text_part_id or outbox_part_id
+            run_state.turn_state.last_assistant_finish_reason = turn_result.finish_reason
             run_state.turn_state.last_assistant_content_streamed = True
             if context.conversation_id:
                 persistence_tasks.append(
@@ -3587,6 +3616,8 @@ class Agent(PromptMixin, Executable):
                 if extra_metadata is None:
                     extra_metadata = {}
                 extra_metadata["final_response"] = True
+                if turn_result.finish_reason == "length":
+                    extra_metadata["truncated"] = True
             persistence_tasks.append(
                 self._complete_or_record_turn_text(
                     context=context,
@@ -3695,6 +3726,7 @@ class Agent(PromptMixin, Executable):
                         forced_result = result
                 if forced_result is None:
                     raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
+                self._record_turn_finish_reason(context, forced_result.finish_reason)
                 if forced_result.tool_calls:
                     self._record_forced_final_dropped_tool_calls(context, forced_result.tool_calls)
                 if forced_result.content:
@@ -3705,14 +3737,36 @@ class Agent(PromptMixin, Executable):
         _remove_forced_final_message()
 
         if forced_result.content:
-            await self._persist_final_assistant_turn(
-                context=context,
-                run_state=run_state,
-                turn_result=forced_result,
-                will_reflect=False,
-                phase_text="final_no_tools",
-                phase_reasoning="final_no_tools_reasoning",
-                is_final=True,
+            persist_phase = TracePhase.start(
+                context,
+                "persist_forced_final_response",
+                "Persist forced final response",
+                input_data={"final": True},
+            )
+            yield persist_phase.start_event()
+            try:
+                await self._persist_final_assistant_turn(
+                    context=context,
+                    run_state=run_state,
+                    turn_result=forced_result,
+                    will_reflect=False,
+                    phase_text="final_no_tools",
+                    phase_reasoning="final_no_tools_reasoning",
+                    is_final=True,
+                )
+            except Exception as exc:
+                yield await _complete_trace_phase(context, persist_phase, success=False, exc=exc)
+                raise
+            self._record_final_finish_reason(context, forced_result.finish_reason)
+            if forced_result.finish_reason == "length":
+                yield self._response_length_limit_event(context)
+            yield await _complete_trace_phase(
+                context,
+                persist_phase,
+                result={
+                    "content_characters": len(forced_result.content),
+                    "reasoning_characters": len(forced_result.reasoning or ""),
+                },
             )
             run_state.turn_state.completed = True
             return
@@ -3728,6 +3782,15 @@ class Agent(PromptMixin, Executable):
         if fallback_content:
             logger.warning("Forced final turn empty after retry; falling back to last streamed assistant answer.")
             fallback_seq = context.next_seq()
+            fallback_result = ChatTurnResult(
+                content=fallback_content,
+                tool_calls=[],
+                reasoning="",
+                content_start_seq=fallback_seq,
+                reasoning_start_seq=None,
+                durable_text_part_id=run_state.turn_state.last_assistant_part_id,
+                finish_reason=run_state.turn_state.last_assistant_finish_reason,
+            )
             if not run_state.turn_state.last_assistant_content_streamed:
                 yield Event.delta(
                     call_id=context.call_id,
@@ -3740,19 +3803,15 @@ class Agent(PromptMixin, Executable):
             await self._persist_final_assistant_turn(
                 context=context,
                 run_state=run_state,
-                turn_result=ChatTurnResult(
-                    content=fallback_content,
-                    tool_calls=[],
-                    reasoning="",
-                    content_start_seq=fallback_seq,
-                    reasoning_start_seq=None,
-                    durable_text_part_id=run_state.turn_state.last_assistant_part_id,
-                ),
+                turn_result=fallback_result,
                 will_reflect=False,
                 phase_text="final_no_tools",
                 phase_reasoning="final_no_tools_reasoning",
                 is_final=True,
             )
+            self._record_final_finish_reason(context, fallback_result.finish_reason)
+            if fallback_result.finish_reason == "length":
+                yield self._response_length_limit_event(context)
             run_state.turn_state.completed = True
             return
 
@@ -3796,6 +3855,49 @@ class Agent(PromptMixin, Executable):
             existing = []
         existing.extend(dropped_names)
         context.add_custom_metric("forced_final_dropped_tool_calls", existing)
+
+    @staticmethod
+    def _record_turn_finish_reason(context: ExecutionContext, finish_reason: str | None) -> None:
+        """Record provider finish reasons from each LLM turn on run metrics."""
+        if finish_reason is None or finish_reason == "":
+            return
+        existing = context.get_custom_metrics().get("llm_finish_reason_counts", {})
+        finish_reason_counts = dict(existing) if isinstance(existing, dict) else {}
+        finish_reason_counts[finish_reason] = finish_reason_counts.get(finish_reason, 0) + 1
+        context.add_custom_metric("llm_finish_reason_counts", finish_reason_counts)
+        context.add_custom_metric("last_llm_finish_reason", finish_reason)
+
+    @staticmethod
+    def _record_final_finish_reason(context: ExecutionContext, finish_reason: str | None) -> None:
+        if finish_reason is None or finish_reason == "":
+            return
+        context.add_custom_metric("final_llm_finish_reason", finish_reason)
+        context.add_custom_metric("final_response_truncated", finish_reason == "length")
+
+    @staticmethod
+    def _response_length_limit_event(context: ExecutionContext) -> Event:
+        # Mirrors the existing retrying_empty_response REFINEMENT status shape.
+        content: dict[str, Any] = {
+            "status": "response_length_limit_reached",
+            "finish_reason": "length",
+            "truncated": True,
+            "call_id": context.call_id,
+        }
+        if context.conversation_id is not None:
+            content["conversation_id"] = context.conversation_id
+        return Event(
+            type=EventType.REFINEMENT,
+            call_id=context.call_id,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            content=content,
+            metadata=EventMetadata(
+                content_type="json",
+                show_in_timeline=False,
+                additional_data=content,
+            ),
+            seq=context.next_seq(),
+        )
 
     async def _log_final_metrics(
         self,

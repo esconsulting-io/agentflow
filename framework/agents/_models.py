@@ -28,6 +28,7 @@ class ChatTurnResult:
     reasoning: str
     content_start_seq: int
     reasoning_start_seq: int | None
+    finish_reason: str | None = None
     content_started_at: datetime | None = None
     content_completed_at: datetime | None = None
     reasoning_started_at: datetime | None = None
@@ -65,6 +66,7 @@ class ChatTurnPayload:
     reasoning_summary: str | None
     thinking_blocks: list[dict[str, Any]] | None
     reasoning_items: dict[str, Any] | None
+    finish_reason: str | None = None
     streamed_artifact_ids: list[str] = dataclasses.field(default_factory=list)
 
 
@@ -179,6 +181,7 @@ class TurnState:
     # key so surfacing the already-streamed answer checkpoints that row
     # instead of writing a duplicate ``agent_text`` row.
     last_assistant_part_id: str | None = None
+    last_assistant_finish_reason: str | None = None
     # False when reflection buffered and suppressed the pre-tool text from the
     # client stream. The forced-final fallback must emit it before persisting.
     last_assistant_content_streamed: bool = True

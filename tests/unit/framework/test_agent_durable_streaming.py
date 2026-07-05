@@ -1,13 +1,23 @@
 import asyncio
+import enum
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.agents._models import ChatTurnPayload, ChatTurnResult
-from framework.agents.agent import Agent, _segment_part_id
+from framework.agents._models import (
+    ChatTurnPayload,
+    ChatTurnResult,
+    LLMCallOverrides,
+    RuntimeContextInvariants,
+    TurnOutcome,
+    TurnState,
+    _RunState,
+)
+from framework.agents.agent import Agent, _finish_reason_value, _segment_part_id
 from framework.cancellation import OperationCancelled
-from framework.llm.litellm_service import StreamIdleTimeout
+from framework.execution.runtime_context import RuntimeContext
+from framework.llm.litellm_service import LiteLLMService, StreamIdleTimeout
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.streaming.artifact_middleware import ArtifactMiddleware
@@ -43,6 +53,130 @@ def _terminal_payload(
     )
 
 
+def _content_chunk(text: str, finish_reason: object | None = None):
+    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=text), finish_reason=finish_reason)])
+
+
+class _NoopResponseChain:
+    def prepare_metadata(self) -> dict:
+        return {}
+
+    async def record(self, _metadata: dict) -> None:
+        return None
+
+
+def _run_state_for_finish_reason() -> _RunState:
+    return _RunState(
+        request_context=RuntimeContext(),
+        response_chain=_NoopResponseChain(),
+        executor=SimpleNamespace(),
+        params=LLMCallOverrides(model="openai/gpt-5.4"),
+        system_messages=[],
+        tools=[],
+        injection_invariants=RuntimeContextInvariants(),
+        max_turns=3,
+        max_reflection_attempts=0,
+        effective_reflection=False,
+        original_user_content="Please answer.",
+        reflection_history=[],
+        turn_state=TurnState(),
+        llmobs_handle=None,
+        execution_start=0.0,
+    )
+
+
+class _FinishReasonEnum(enum.Enum):
+    LENGTH = "length"
+
+
+class _NumericFinishReasonEnum(enum.Enum):
+    CODE = 1
+
+
+@pytest.mark.parametrize("raw_finish_reason", [1, _NumericFinishReasonEnum.CODE])
+def test_finish_reason_value_rejects_unexpected_types(raw_finish_reason):
+    with pytest.raises(TypeError, match="finish_reason"):
+        _finish_reason_value(raw_finish_reason)
+
+
+def test_finish_reason_value_treats_empty_string_as_absent():
+    assert _finish_reason_value("") is None
+
+
+class _FinishReasonLLMService:
+    def __init__(self, finish_reason: object, *, intermediate_finish_reason: object | None = None) -> None:
+        self.finish_reason = finish_reason
+        self.intermediate_finish_reason = intermediate_finish_reason
+
+    async def create_response(self, **_kwargs):
+        async def _stream():
+            yield _content_chunk("Partial ", finish_reason=self.intermediate_finish_reason)
+            yield _content_chunk("answer")
+            yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(), finish_reason=self.finish_reason)])
+
+        return _stream()
+
+
+class _ResponsesIncompleteLLMService:
+    async def create_response(self, **kwargs):
+        # This deliberately uses the real Responses adapter: the acceptance
+        # contract is that response.incomplete maps to finish_reason="length"
+        # before the agent decides whether the accepted final answer truncated.
+        async def _responses_stream():
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="Partial ")
+            yield SimpleNamespace(type="response.output_text.delta", output_index=0, delta="answer")
+            yield SimpleNamespace(
+                type="response.incomplete",
+                response=SimpleNamespace(id="resp_incomplete", output=[]),
+            )
+
+        return LiteLLMService()._adapt_responses_stream(
+            _responses_stream(),
+            kwargs["response_metadata"],
+            model=kwargs["model"],
+        )
+
+
+async def _run_finish_reason_turn(monkeypatch, llm_service):
+    agent = Agent(
+        name="FinishReasonAgent",
+        llm_service=llm_service,
+        llm_config={"model": "openai/gpt-5.4", "temperature": 0.0},
+    )
+    context = ExecutionContext(
+        call_id="call_finish_reason",
+        root_call_id="call_finish_reason",
+        conversation_id="conv_finish_reason",
+        message_id="message_finish_reason",
+        conversation_history=[{"role": "user", "content": "Please answer."}],
+    )
+    captured_metadata: dict = {}
+
+    async def _fake_complete_or_record_turn_text(**kwargs):
+        captured_metadata.update(kwargs.get("extra_metadata") or {})
+
+    monkeypatch.setattr(agent, "_record_agent_reasoning_segment_safe", AsyncMock())
+    monkeypatch.setattr(agent, "_complete_or_record_turn_text", _fake_complete_or_record_turn_text)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", AsyncMock())
+    monkeypatch.setattr(
+        "framework.agents.agent.ExecutionService.checkpoint_assistant_message_state",
+        AsyncMock(return_value=True),
+    )
+
+    events: list[Event] = []
+    outcome: TurnOutcome | None = None
+    async for event, maybe_outcome in agent._run_turn(
+        context=context,
+        run_state=_run_state_for_finish_reason(),
+        seen_injection_ids=set(),
+    ):
+        if event is not None:
+            events.append(event)
+        if maybe_outcome is not None:
+            outcome = maybe_outcome
+    return events, outcome, captured_metadata, context
+
+
 def test_live_stream_metadata_marks_live_output_without_mutating_base():
     base = EventMetadata(display_name="MainAgent", additional_data={"existing": True})
 
@@ -52,6 +186,127 @@ def test_live_stream_metadata_marks_live_output_without_mutating_base():
     assert metadata.display_name == "MainAgent"
     assert metadata.additional_data == {"existing": True, "live_output": True}
     assert base.additional_data == {"existing": True}
+
+
+@pytest.mark.parametrize("finish_reason", ["length", _FinishReasonEnum.LENGTH])
+@pytest.mark.asyncio
+async def test_length_finish_reason_marks_accepted_final_response(monkeypatch, finish_reason):
+    events, outcome, captured_metadata, context = await _run_finish_reason_turn(
+        monkeypatch,
+        _FinishReasonLLMService(finish_reason),
+    )
+
+    assert outcome == TurnOutcome.COMPLETED
+    assert captured_metadata["final_response"] is True
+    assert captured_metadata["truncated"] is True
+    assert context.get_custom_metrics()["llm_finish_reason_counts"] == {"length": 1}
+    assert context.get_custom_metrics()["last_llm_finish_reason"] == "length"
+    assert context.get_custom_metrics()["final_llm_finish_reason"] == "length"
+    assert context.get_custom_metrics()["final_response_truncated"] is True
+    status_events = [
+        event
+        for event in events
+        if event.type == EventType.REFINEMENT
+        and isinstance(event.content, dict)
+        and event.content.get("status") == "response_length_limit_reached"
+    ]
+    assert len(status_events) == 1
+    assert status_events[0].content == {
+        "status": "response_length_limit_reached",
+        "finish_reason": "length",
+        "truncated": True,
+        "call_id": "call_finish_reason",
+        "conversation_id": "conv_finish_reason",
+    }
+    assert status_events[0].metadata.content_type == "json"
+    assert status_events[0].metadata.show_in_timeline is False
+    assert status_events[0].metadata.additional_data == status_events[0].content
+    status_index = events.index(status_events[0])
+    visible_delta_indexes = [
+        index for index, event in enumerate(events) if event.type == EventType.DELTA and isinstance(event.content, str)
+    ]
+    assert visible_delta_indexes
+    assert status_index > max(visible_delta_indexes)
+    persist_start_index = next(
+        index
+        for index, event in enumerate(events)
+        if event.type == EventType.START
+        and isinstance(event.content, dict)
+        and event.content.get("name") == "persist_final_response"
+    )
+    persist_end_index = next(
+        index
+        for index, event in enumerate(events)
+        if event.type == EventType.END and event.metadata.additional_data.get("phase_name") == "persist_final_response"
+    )
+    assert persist_start_index < status_index < persist_end_index
+
+
+@pytest.mark.asyncio
+async def test_stop_finish_reason_does_not_mark_truncation(monkeypatch):
+    events, outcome, captured_metadata, context = await _run_finish_reason_turn(
+        monkeypatch,
+        _FinishReasonLLMService("stop"),
+    )
+
+    assert outcome == TurnOutcome.COMPLETED
+    assert captured_metadata["final_response"] is True
+    assert "truncated" not in captured_metadata
+    assert context.get_custom_metrics()["llm_finish_reason_counts"] == {"stop": 1}
+    assert context.get_custom_metrics()["last_llm_finish_reason"] == "stop"
+    assert context.get_custom_metrics()["final_llm_finish_reason"] == "stop"
+    assert context.get_custom_metrics()["final_response_truncated"] is False
+    assert not [
+        event
+        for event in events
+        if event.type == EventType.REFINEMENT
+        and isinstance(event.content, dict)
+        and event.content.get("status") == "response_length_limit_reached"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_terminal_finish_reason_overrides_mid_stream_value(monkeypatch):
+    events, outcome, captured_metadata, context = await _run_finish_reason_turn(
+        monkeypatch,
+        _FinishReasonLLMService("stop", intermediate_finish_reason="length"),
+    )
+
+    assert outcome == TurnOutcome.COMPLETED
+    assert captured_metadata["final_response"] is True
+    assert "truncated" not in captured_metadata
+    assert context.get_custom_metrics()["llm_finish_reason_counts"] == {"stop": 1}
+    assert context.get_custom_metrics()["final_llm_finish_reason"] == "stop"
+    assert context.get_custom_metrics()["final_response_truncated"] is False
+    assert not [
+        event
+        for event in events
+        if event.type == EventType.REFINEMENT
+        and isinstance(event.content, dict)
+        and event.content.get("status") == "response_length_limit_reached"
+    ]
+
+
+@pytest.mark.asyncio
+async def test_responses_incomplete_marks_accepted_final_response(monkeypatch):
+    events, outcome, captured_metadata, context = await _run_finish_reason_turn(
+        monkeypatch,
+        _ResponsesIncompleteLLMService(),
+    )
+
+    assert outcome == TurnOutcome.COMPLETED
+    assert captured_metadata["final_response"] is True
+    assert captured_metadata["truncated"] is True
+    assert context.get_custom_metrics()["llm_finish_reason_counts"] == {"length": 1}
+    assert context.get_custom_metrics()["final_llm_finish_reason"] == "length"
+    assert context.get_custom_metrics()["final_response_truncated"] is True
+    assert [
+        event
+        for event in events
+        if event.type == EventType.REFINEMENT
+        and isinstance(event.content, dict)
+        and event.content.get("status") == "response_length_limit_reached"
+    ]
 
 
 @pytest.mark.asyncio
@@ -1077,10 +1332,6 @@ async def test_streamed_reasoning_overridden_by_terminal_payload_summary(monkeyp
 
     assert result is not None
     assert result.reasoning == "Polished summary."
-
-
-def _content_chunk(text: str):
-    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=text), finish_reason=None)])
 
 
 class _InterruptingStream:
