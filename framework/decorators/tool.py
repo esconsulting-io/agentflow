@@ -92,8 +92,6 @@ def extract_param_descriptions(docstring: str) -> dict[str, str]:
         for param in parsed.params:
             if param.arg_name and param.description:
                 param_descriptions[param.arg_name] = param.description.strip()
-            elif param.arg_name:
-                param_descriptions[param.arg_name] = f"Parameter {param.arg_name}"
 
         return param_descriptions
 

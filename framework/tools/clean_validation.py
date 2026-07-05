@@ -13,7 +13,8 @@ import ast
 import inspect
 import json
 import re
-from typing import Any, Literal, get_origin, get_type_hints
+from types import UnionType
+from typing import Annotated, Any, Literal, Union, get_args, get_origin, get_type_hints
 import warnings
 
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
@@ -192,6 +193,33 @@ def _optional_container_default_factory(py_type: Any) -> type[list] | type[dict]
     return None
 
 
+def _field_description_from_annotation(annotation: Any) -> str | None:
+    """Return an unambiguous Field(description=...) carried by an annotation."""
+    origin = get_origin(annotation)
+    if origin is Annotated:
+        args = get_args(annotation)
+        for metadata in reversed(args[1:]):
+            if isinstance(metadata, FieldInfo) and metadata.description:
+                return metadata.description
+        return None
+
+    if origin in {Union, UnionType}:
+        descriptions = {
+            description
+            for arg in get_args(annotation)
+            if arg is not type(None) and (description := _field_description_from_annotation(arg))
+        }
+        if len(descriptions) == 1:
+            return next(iter(descriptions))
+        if len(descriptions) == 0:
+            return None
+        if len(descriptions) > 1:
+            joined = ", ".join(repr(description) for description in sorted(descriptions))
+            raise ValueError(f"Conflicting Field descriptions in union annotation: {joined}")
+
+    return None
+
+
 def create_model_from_openai_schema(schema: dict[str, Any] | None, *, model_name: str) -> type[BaseModel] | None:
     """
     Create a Pydantic model from an OpenAI-style JSON schema:
@@ -232,18 +260,20 @@ def create_model_from_openai_schema(schema: dict[str, Any] | None, *, model_name
             prop_schema = {}
 
         py_type = _json_schema_to_python_type(prop_name, prop_schema)
-        description = prop_schema.get("description") or f"Parameter {prop_name}"
+        # Keep missing descriptions absent so schema audits can see gaps instead of placeholder text.
+        description = prop_schema.get("description")
 
+        field_kwargs = {"description": description} if description else {}
         if prop_name in required:
-            fields[prop_name] = (py_type, Field(description=description))
+            fields[prop_name] = (py_type, Field(**field_kwargs))
         elif "default" in prop_schema:
-            fields[prop_name] = (py_type, Field(default=prop_schema["default"], description=description))
+            fields[prop_name] = (py_type, Field(default=prop_schema["default"], **field_kwargs))
         else:
             default_factory = _optional_container_default_factory(py_type)
             if default_factory is not None:
-                fields[prop_name] = (py_type, Field(default_factory=default_factory, description=description))
+                fields[prop_name] = (py_type, Field(default_factory=default_factory, **field_kwargs))
             else:
-                fields[prop_name] = (py_type, Field(default=None, description=description))
+                fields[prop_name] = (py_type, Field(default=None, **field_kwargs))
 
     if not fields:
         return None
@@ -353,12 +383,16 @@ def create_model_from_signature(
             continue
 
         param_type = type_hints.get(param_name, Any)
-        description = param_descriptions.get(param_name, f"Parameter {param_name}")
+        if param_name in param_descriptions:
+            description = param_descriptions[param_name]
+        else:
+            description = _field_description_from_annotation(param_type)
+        field_kwargs = {"description": description} if description else {}
 
         if param.default is param.empty:
-            fields[param_name] = (param_type, Field(description=description))
+            fields[param_name] = (param_type, Field(**field_kwargs))
         else:
-            fields[param_name] = (param_type, Field(default=param.default, description=description))
+            fields[param_name] = (param_type, Field(default=param.default, **field_kwargs))
 
     if not fields:
         return None

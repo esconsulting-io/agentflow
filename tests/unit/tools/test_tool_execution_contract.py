@@ -4,15 +4,18 @@ from datetime import datetime, timedelta, timezone
 import json
 import threading
 import time
+from typing import Annotated
 import uuid
 import warnings
 
-from pydantic import create_model as create_pydantic_model
+from pydantic import Field, create_model as create_pydantic_model
 import pytest
 
 from framework.context.tool_context import clear_context, ensure_request_cache, set_full_context
+from framework.decorators.tool import extract_param_descriptions
 from framework.exceptions import MalformedSchemaError, ToolExecutionError, ToolValidationError
 from framework.models.executable import Event, EventType, ExecutionContext
+from framework.registry import tool_registry
 from framework.tools.clean_validation import (
     _inline_local_refs,
     create_model_from_openai_schema,
@@ -20,9 +23,26 @@ from framework.tools.clean_validation import (
     get_parameter_schema_clean,
     parse_tool_input_to_args,
 )
+from framework.tools.discovery import import_tool_modules
 from framework.tools.result_cache import CachedResultRef
 from framework.tools.result_summarizers import ALWAYS_CACHE, cache_large_result, register_cached_tool
 from framework.tools.tool import Tool
+
+
+def _placeholder_schema_paths(value: object, path: str) -> list[str]:
+    if isinstance(value, str):
+        return [f"{path}: {value}"] if "Parameter " in value else []
+    if isinstance(value, dict):
+        paths: list[str] = []
+        for key, item in value.items():
+            paths.extend(_placeholder_schema_paths(item, f"{path}.{key}"))
+        return paths
+    if isinstance(value, list):
+        paths = []
+        for index, item in enumerate(value):
+            paths.extend(_placeholder_schema_paths(item, f"{path}[{index}]"))
+        return paths
+    return []
 
 
 @pytest.mark.asyncio
@@ -117,6 +137,133 @@ def test_openai_schema_rejects_malformed_required_metadata(required, match):
 
     with pytest.raises(MalformedSchemaError, match=match):
         create_model_from_openai_schema(schema, model_name="MalformedRequired")
+
+
+def test_openai_schema_without_descriptions_does_not_emit_parameter_placeholders():
+    schema = {
+        "type": "object",
+        "properties": {"query": {"type": "string"}},
+        "required": ["query"],
+    }
+
+    model = create_model_from_openai_schema(schema, model_name="UndescribedOpenAISchema")
+    assert model is not None
+
+    properties = model.model_json_schema()["properties"]
+    assert "description" not in properties["query"]
+    assert _placeholder_schema_paths(properties, "UndescribedOpenAISchema.properties") == []
+
+
+def test_signature_schema_prefers_docstring_then_annotated_descriptions():
+    RichText = Annotated[
+        str,
+        Field(min_length=1, description="Annotated description should be used only when docstring is silent."),
+    ]
+    RichCount = Annotated[int, Field(ge=1, description="Annotated count description survives without docstring.")]
+
+    def schema_source(docstring_value: RichText, annotated_value: RichCount, bare_value: str) -> None:
+        """Exercise parameter description precedence.
+
+        Args:
+            docstring_value: Docstring description wins.
+        """
+
+    model = create_model_from_signature(
+        schema_source,
+        "schema_source",
+        param_descriptions=extract_param_descriptions(schema_source.__doc__ or ""),
+    )
+    assert model is not None
+
+    properties = model.model_json_schema()["properties"]
+    assert properties["docstring_value"]["description"] == "Docstring description wins."
+    assert properties["annotated_value"]["description"] == "Annotated count description survives without docstring."
+    assert "description" not in properties["bare_value"]
+    assert _placeholder_schema_paths(properties, "schema_source.properties") == []
+
+
+def test_signature_schema_uses_effective_nested_annotated_description():
+    InnerDescription = Annotated[str, Field(description="Inner description.")]
+    OuterConstraint = Annotated[InnerDescription, Field(min_length=1)]
+    OuterDescription = Annotated[InnerDescription, Field(description="Outer description.")]
+
+    def schema_source(inherited_value: OuterConstraint, overridden_value: OuterDescription) -> None:
+        return None
+
+    model = create_model_from_signature(schema_source, "schema_source")
+    assert model is not None
+
+    properties = model.model_json_schema()["properties"]
+    assert properties["inherited_value"]["description"] == "Inner description."
+    assert properties["overridden_value"]["description"] == "Outer description."
+
+
+def test_signature_schema_reads_deep_union_annotated_description():
+    InnerDescription = Annotated[str, Field(description="Deep union branch description.")]
+    OuterConstraint = Annotated[InnerDescription, Field(min_length=1)]
+
+    def schema_source(value: OuterConstraint | None = None) -> None:
+        return None
+
+    model = create_model_from_signature(schema_source, "schema_source")
+    assert model is not None
+
+    properties = model.model_json_schema()["properties"]
+    assert properties["value"]["description"] == "Deep union branch description."
+
+
+def test_signature_schema_omits_description_for_undocumented_union():
+    def schema_source(value: str | int | None = None) -> None:
+        return None
+
+    model = create_model_from_signature(schema_source, "schema_source")
+    assert model is not None
+
+    properties = model.model_json_schema()["properties"]
+    assert "description" not in properties["value"]
+
+
+def test_signature_schema_rejects_conflicting_union_descriptions():
+    FirstShape = Annotated[str, Field(description="First branch description.")]
+    SecondShape = Annotated[int, Field(description="Second branch description.")]
+
+    def schema_source(value: FirstShape | SecondShape) -> None:
+        return None
+
+    with pytest.raises(ValueError, match="Conflicting Field descriptions in union annotation"):
+        create_model_from_signature(schema_source, "schema_source")
+
+
+def test_goal_wait_until_schema_uses_parameter_descriptions():
+    from tools.goals.primitives import wait_until
+
+    properties = wait_until.get().input_schema_openai["properties"]
+
+    assert properties["purpose"]["description"] == "User-visible reason the active goal is pausing."
+    assert (
+        properties["duration_value"]["description"]
+        == "Required only for timer waits. Positive duration value paired with duration_unit."
+    )
+    assert (
+        properties["timeout_value"]["description"]
+        == "Optional only for property_change waits. Positive timeout value paired with timeout_unit."
+    )
+    assert _placeholder_schema_paths(properties, "wait_until.properties") == []
+
+
+def test_registered_tool_schemas_do_not_emit_parameter_placeholders():
+    discovery = import_tool_modules("tools")
+    registered_tools = tool_registry.list_all_tools()
+
+    assert discovery.loaded_modules, "Expected tool discovery to import tool modules"
+    assert registered_tools, "Expected tool discovery to register tools"
+
+    placeholders = []
+    for registered_tool in registered_tools:
+        schema = registered_tool.input_schema_openai
+        placeholders.extend(_placeholder_schema_paths(schema, registered_tool.name))
+
+    assert placeholders == [], f"Found placeholders: {placeholders}"
 
 
 @pytest.mark.asyncio
