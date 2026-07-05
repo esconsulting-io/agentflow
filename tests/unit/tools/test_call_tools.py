@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
+from framework.context.tool_context import clear_context, set_tenant_context
 from framework.exceptions import ToolError
 from framework.services.execution_service import ExecutionService
 from tools.calls import call_state, call_tools
@@ -317,6 +318,75 @@ def test_make_call_declares_framework_async_control() -> None:
     assert tool.supports_async is True
     assert "blocking" in schema["properties"]
     assert "blocking" not in tool.args_schema.model_fields
+    assert schema["properties"]["phone_number"]["pattern"] == call_tools.E164_PHONE_PATTERN
+    assert schema["properties"]["objective"]["maxLength"] == call_tools.MAX_CALL_OBJECTIVE_CHARS
+    context_schema = next(
+        branch for branch in schema["properties"]["context"]["anyOf"] if branch.get("type") == "string"
+    )
+    first_message_schema = next(
+        branch for branch in schema["properties"]["first_message"]["anyOf"] if branch.get("type") == "string"
+    )
+    assert context_schema["maxLength"] == call_tools.MAX_CALL_CONTEXT_CHARS
+    assert first_message_schema["maxLength"] == call_tools.MAX_CALL_FIRST_MESSAGE_CHARS
+    assert "call_id" not in schema["properties"]
+    assert "conversation_id" not in schema["properties"]
+    assert "root_call_id" not in schema["properties"]
+
+
+def test_make_call_schema_rejects_malformed_phone_number() -> None:
+    for phone_number in ("415-555-1234", "+12345"):
+        with pytest.raises(ToolError, match="String should match pattern"):
+            call_tools.make_call.get().validate_parameters(
+                {"phone_number": phone_number, "objective": "Confirm renewal timing"}
+            )
+
+
+async def test_make_call_uses_framework_call_id_for_live_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+    update_progress = AsyncMock(return_value=object())
+
+    async def fake_initiate_call(*_args, **_kwargs) -> dict[str, object]:
+        return {"id": "vapi_call_hidden_ids", "status": "queued"}
+
+    async def fake_poll_call_status(call_id: str) -> dict[str, object]:
+        captured["polled_call_id"] = call_id
+        return {"id": call_id, "endedReason": "customer-ended-call", "transcript": "assistant: Hello"}
+
+    set_tenant_context("tenant-123", "user-123")
+    monkeypatch.setattr(call_tools, "_initiate_call", fake_initiate_call)
+    monkeypatch.setattr(call_tools, "_poll_call_status", fake_poll_call_status)
+    monkeypatch.setattr(ExecutionService, "update_execution_part_progress", update_progress)
+
+    try:
+        result = await call_tools.make_call(
+            phone_number="+14155551234",
+            objective="Confirm renewal timing",
+            call_id="framework_tool_call_123",
+            conversation_id="conversation_123",
+            root_call_id="root_call_123",
+        )
+        state = await call_state.get_call("vapi_call_hidden_ids")
+        await call_state.append_transcript(
+            "vapi_call_hidden_ids",
+            role="assistant",
+            text="Hello from the live call",
+            is_final=True,
+        )
+    finally:
+        clear_context()
+        call_state._store.pop("vapi_call_hidden_ids", None)
+
+    assert result["call_id"] == "vapi_call_hidden_ids"
+    assert captured["polled_call_id"] == "vapi_call_hidden_ids"
+    assert state is not None
+    assert state.tool_call_id == "framework_tool_call_123"
+    assert state.conversation_id == "conversation_123"
+    assert state.root_call_id == "root_call_123"
+    part_id, output_data = update_progress.await_args.args
+    assert part_id == "framework_tool_call_123"
+    assert output_data["type"] == "tool_result_delta"
+    assert output_data["call_id"] == "vapi_call_hidden_ids"
+    assert output_data["status_path"] == "/api/v1/calls/vapi_call_hidden_ids"
 
 
 class TestVapiErrorRedaction:

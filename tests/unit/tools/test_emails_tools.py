@@ -73,6 +73,8 @@ def test_email_tool_schemas_advertise_bounds_and_patterns():
     attachment_schema = _schema_for(emails_tools.get_email_attachment)
     assert attachment_schema["properties"]["max_chars"]["minimum"] == 1
     assert attachment_schema["properties"]["max_chars"]["maximum"] == emails_tools.MAX_EMAIL_ATTACHMENT_TEXT_CHARS
+    manage_email_tool = emails_tools.manage_email.get()
+    assert "Trash/restore additionally require record_id" in manage_email_tool.description
     assert "allow_db_only_when_not_found" not in _schema_for(emails_tools.manage_email)["properties"]
 
 

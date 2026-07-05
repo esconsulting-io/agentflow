@@ -262,7 +262,15 @@ def validate_scheduled_at(value: str, *, tool_name: str) -> str:
             tool_name=tool_name,
         )
 
-    return parsed.astimezone(timezone.utc).isoformat().replace("+00:00", "Z")
+    now = datetime.now(timezone.utc)
+    parsed_utc = parsed.astimezone(timezone.utc)
+    if parsed_utc <= now:
+        raise ToolError(
+            "scheduled_at must be in the future",
+            tool_name=tool_name,
+        )
+
+    return parsed_utc.isoformat().replace("+00:00", "Z")
 
 
 def validate_conversation_type(value: Any, *, tool_name: str) -> str:

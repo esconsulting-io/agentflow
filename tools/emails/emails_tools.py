@@ -1029,7 +1029,8 @@ async def email_threads(
     label="Manage Email",
     description=(
         "Perform common inbox actions in one call: mark read/unread, star/unstar, "
-        "trash, or restore. Returns {success, action, message_id}."
+        "trash, or restore. Trash/restore additionally require record_id. "
+        "Returns {success, action, message_id}."
     ),
     tags=["emails", "triage", "manage", "graphql"],
     group="Emails",

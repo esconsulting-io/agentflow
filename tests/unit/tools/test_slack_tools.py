@@ -208,7 +208,7 @@ async def test_send_slack_message_passes_scheduled_at_and_returns_schedule_metad
                 "channel": "C123",
                 "scheduled": True,
                 "scheduled_message_id": "Q123",
-                "scheduledAt": "2026-03-07T19:22:14Z",
+                "scheduledAt": "2099-03-07T19:22:14Z",
                 "error": None,
             }
         }
@@ -219,7 +219,7 @@ async def test_send_slack_message_passes_scheduled_at_and_returns_schedule_metad
         channel_id="C123",
         text="Schedule this follow-up",
         thread_ts="1737678000.123456",
-        scheduled_at="2026-03-07T14:22:14-05:00",
+        scheduled_at="2099-03-07T14:22:14-05:00",
     )
 
     assert captured["operation_name"] == "SendSlackMessage"
@@ -228,12 +228,12 @@ async def test_send_slack_message_passes_scheduled_at_and_returns_schedule_metad
     assert variables["channel"] == "C123"
     assert variables["text"] == "Schedule this follow-up"
     assert variables["thread_ts"] == "1737678000.123456"
-    assert variables["scheduledAt"] == "2026-03-07T19:22:14Z"
+    assert variables["scheduledAt"] == "2099-03-07T19:22:14Z"
     assert result["success"] is True
     assert result["conversation_id"] == "C123"
     assert result["scheduled"] is True
     assert result["scheduled_message_id"] == "Q123"
-    assert result["scheduled_at"] == "2026-03-07T19:22:14Z"
+    assert result["scheduled_at"] == "2099-03-07T19:22:14Z"
     assert result["action_handle"] == {
         "kind": "slack_message",
         "origin": "agent",
@@ -243,7 +243,7 @@ async def test_send_slack_message_passes_scheduled_at_and_returns_schedule_metad
         "thread_ts": "1737678000.123456",
         "scheduled": True,
         "scheduled_message_id": "Q123",
-        "scheduled_at": "2026-03-07T19:22:14Z",
+        "scheduled_at": "2099-03-07T19:22:14Z",
     }
 
 
@@ -511,6 +511,15 @@ async def test_send_slack_message_rejects_scheduled_at_without_timezone() -> Non
             channel_id="C123",
             text="Hello",
             scheduled_at="2026-03-07T14:22:14",
+        )
+
+
+async def test_send_slack_message_rejects_past_scheduled_at() -> None:
+    with pytest.raises(ToolError, match="scheduled_at must be in the future"):
+        await slack_tools.send_slack_message(
+            channel_id="C123",
+            text="Hello",
+            scheduled_at="2020-03-07T14:22:14Z",
         )
 
 
@@ -804,7 +813,7 @@ async def test_send_slack_dm_accepts_scheduled_at(monkeypatch: pytest.MonkeyPatc
                 "channel": "D789",
                 "scheduled": True,
                 "scheduled_message_id": "Q42",
-                "scheduledAt": "2026-03-07T19:22:14Z",
+                "scheduledAt": "2099-03-07T19:22:14Z",
             }
         }
 
@@ -813,9 +822,9 @@ async def test_send_slack_dm_accepts_scheduled_at(monkeypatch: pytest.MonkeyPatc
     result = await slack_tools.send_slack_dm(
         user_id="U1234567",
         text="Ping",
-        scheduled_at="2026-03-07T14:22:14-05:00",
+        scheduled_at="2099-03-07T14:22:14-05:00",
     )
 
-    assert captured["variables"]["input"]["scheduledAt"] == "2026-03-07T19:22:14Z"
+    assert captured["variables"]["input"]["scheduledAt"] == "2099-03-07T19:22:14Z"
     assert result["scheduled"] is True
     assert result["scheduled_message_id"] == "Q42"
