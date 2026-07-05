@@ -34,6 +34,11 @@ _SOURCE_CONTEXT_LIMIT = 12000
 _HTML_REPAIR_LIMIT = 50000
 _DEFAULT_ASPECT_RATIO: AspectRatio = "16:9"
 _ALLOWED_ASPECT_RATIOS = {"16:9", "1:1", "9:16"}
+_HTML_SANDBOX_CONTRACT = (
+    "HTML must be self-contained: no script, iframe, form, object/embed tags, inline event handlers, "
+    "navigation links, external images/resources, CSS url(), or @import; inline CSS and Google Fonts links only."
+)
+_HTML_RESUBMIT_INSTRUCTION = "Fix the HTML and resubmit it in the html parameter."
 
 _HTML_CANVAS_SCHEMA = strict_json_schema(
     "html_canvas_result",
@@ -140,6 +145,19 @@ def _require_aspect_ratio(value: str | None, *, tool_name: str) -> AspectRatio:
     raise ToolError("aspect_ratio must be one of: 16:9, 1:1, 9:16.", tool_name=tool_name)
 
 
+def _html_contract_tool_error(
+    violation: str,
+    *,
+    tool_name: str,
+) -> ToolError:
+    return ToolError(
+        f"HTML canvas validation failed: {violation} {_HTML_SANDBOX_CONTRACT} {_HTML_RESUBMIT_INSTRUCTION}",
+        tool_name=tool_name,
+        is_retryable=False,
+        error_type="VALIDATION_ERROR",
+    )
+
+
 def _base_llm_config(**kwargs: Any) -> dict[str, Any]:
     llm_config = {**DEFAULT_AGENT_LLM_CONFIG, "max_tokens": DEFAULT_AGENT_MAX_TOKENS}
     context = kwargs.get("_context") or {}
@@ -160,6 +178,7 @@ async def _llm_json(
     prompt: str,
     response_format: dict[str, Any],
     kwargs: dict[str, Any],
+    tool_name: str,
 ) -> dict[str, Any]:
     llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
     llm_config = _base_llm_config(**kwargs)
@@ -181,7 +200,13 @@ async def _llm_json(
     content = completion.choices[0].message.content if completion and completion.choices else ""
     parsed = safe_json_loads(content, fallback=None, context="html_canvas_generation")
     if not isinstance(parsed, dict):
-        raise ValueError("HTML canvas generation did not return a JSON object.")
+        raise ToolError(
+            "HTML canvas generation failed: expected a JSON object with title, html, and source_summary. "
+            f"{_HTML_SANDBOX_CONTRACT} {_HTML_RESUBMIT_INSTRUCTION}",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
     return parsed
 
 
@@ -279,6 +304,7 @@ Previous invalid HTML:
 async def _materialize_html(
     *,
     artifact_type: str,
+    tool_name: str,
     brief: str,
     source_context: str | None,
     style_hint: str | None,
@@ -291,9 +317,7 @@ async def _materialize_html(
     require_motion = artifact_type == _MOTION_HTML_CANVAS_TYPE
     cleaned_source = _truncate(source_context, _SOURCE_CONTEXT_LIMIT)
     target_aspect_ratio = (
-        _require_aspect_ratio(aspect_ratio, tool_name="create_motion_html_canvas")
-        if require_motion
-        else _DEFAULT_ASPECT_RATIO
+        _require_aspect_ratio(aspect_ratio, tool_name=tool_name) if require_motion else _DEFAULT_ASPECT_RATIO
     )
     response_format = _MOTION_HTML_CANVAS_SCHEMA if require_motion else _HTML_CANVAS_SCHEMA
     prompt = (
@@ -308,7 +332,8 @@ async def _materialize_html(
         else _html_canvas_prompt(brief=brief, source_context=cleaned_source, style_hint=style_hint)
     )
 
-    if isinstance(html, str) and html.strip():
+    supplied_html = bool(isinstance(html, str) and html.strip())
+    if supplied_html:
         default_title = "Motion Canvas" if require_motion else "HTML Canvas"
         candidate = {
             "title": title or default_title,
@@ -316,20 +341,26 @@ async def _materialize_html(
             "source_summary": cleaned_source[:240],
         }
     else:
-        candidate = await _llm_json(prompt=prompt, response_format=response_format, kwargs=kwargs)
+        candidate = await _llm_json(prompt=prompt, response_format=response_format, kwargs=kwargs, tool_name=tool_name)
 
     candidate_html = str(candidate.get("html") or "")
     try:
         validation = validate_html_canvas_document(candidate_html, require_motion=require_motion)
     except HtmlValidationError as first_error:
+        if supplied_html:
+            raise _html_contract_tool_error(str(first_error), tool_name=tool_name) from None
         repaired = await _llm_json(
             prompt=_repair_prompt(original_prompt=prompt, invalid_html=candidate_html, error=str(first_error)),
             response_format=response_format,
             kwargs=kwargs,
+            tool_name=tool_name,
         )
         candidate = repaired
         candidate_html = str(candidate.get("html") or "")
-        validation = validate_html_canvas_document(candidate_html, require_motion=require_motion)
+        try:
+            validation = validate_html_canvas_document(candidate_html, require_motion=require_motion)
+        except HtmlValidationError as second_error:
+            raise _html_contract_tool_error(str(second_error), tool_name=tool_name) from second_error
 
     final_title = str(title or candidate.get("title") or ("Motion Canvas" if require_motion else "HTML Canvas")).strip()
     source_summary = str(candidate.get("source_summary") or "").strip() or None
@@ -351,6 +382,7 @@ async def _materialize_html(
 async def _create_canvas_artifact(
     *,
     artifact_type: str,
+    tool_name: str,
     brief: str,
     source_context: str | None,
     style_hint: str | None,
@@ -363,7 +395,12 @@ async def _create_canvas_artifact(
     conversation_id = kwargs.get("conversation_id")
     message_id = kwargs.get("message_id")
     if not conversation_id or not message_id:
-        raise ValueError(f"{artifact_type} creation requires conversation_id and message_id")
+        raise ToolError(
+            f"{tool_name} requires conversation_id and message_id.",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
 
     is_motion = artifact_type == _MOTION_HTML_CANVAS_TYPE
     initial_content: dict[str, Any] = {
@@ -375,7 +412,7 @@ async def _create_canvas_artifact(
         initial_content.update(
             {
                 "duration_seconds": duration_seconds or 30,
-                "aspect_ratio": _require_aspect_ratio(aspect_ratio, tool_name="create_motion_html_canvas"),
+                "aspect_ratio": _require_aspect_ratio(aspect_ratio, tool_name=tool_name),
                 "frame_count": 0,
             }
         )
@@ -411,6 +448,7 @@ async def _create_canvas_artifact(
         )
         content, frame_count = await _materialize_html(
             artifact_type=artifact_type,
+            tool_name=tool_name,
             brief=brief,
             source_context=source_context,
             style_hint=style_hint,
@@ -508,10 +546,14 @@ async def create_html_canvas(
         style_hint: Optional visual direction.
         title: Optional artifact title.
         html: Optional complete HTML document to validate and save instead of generating one.
+            Supplied HTML is validated as-is; when validation fails, fix the violation and resubmit html.
+            Must contain no script/iframe/form tags or external resources; inline CSS and Google Fonts links only.
+            Also exclude object/embed tags, inline event handlers, navigation links, CSS url(), and @import.
     """
     brief = _require_brief(brief, tool_name="create_html_canvas")
     async for item in _create_canvas_artifact(
         artifact_type=_HTML_CANVAS_TYPE,
+        tool_name="create_html_canvas",
         brief=brief,
         source_context=source_context,
         style_hint=style_hint,
@@ -558,6 +600,9 @@ async def create_motion_html_canvas(
         style_hint: Optional visual direction.
         title: Optional artifact title.
         html: Optional complete motion HTML document to validate and save instead of generating one.
+            Supplied HTML is validated as-is; when validation fails, fix the violation and resubmit html.
+            Must contain no script/iframe/form tags or external resources; inline CSS and Google Fonts links only.
+            Also exclude object/embed tags, inline event handlers, navigation links, CSS url(), and @import.
     """
     brief = _require_brief(brief, tool_name="create_motion_html_canvas")
     if isinstance(duration_seconds, bool) or not isinstance(duration_seconds, int):
@@ -568,6 +613,7 @@ async def create_motion_html_canvas(
     target_aspect_ratio = _require_aspect_ratio(aspect_ratio, tool_name="create_motion_html_canvas")
     async for item in _create_canvas_artifact(
         artifact_type=_MOTION_HTML_CANVAS_TYPE,
+        tool_name="create_motion_html_canvas",
         brief=brief,
         source_context=source_context,
         style_hint=style_hint,

@@ -51,6 +51,9 @@ async def test_canvas_artifact_tool_streams_artifact_progress(
             item
             async for item in html_canvas_module._create_canvas_artifact(
                 artifact_type=artifact_type,
+                tool_name=(
+                    "create_motion_html_canvas" if artifact_type == "motion_html_canvas" else "create_html_canvas"
+                ),
                 brief="Build a compact account visual",
                 source_context=None,
                 style_hint=None,
@@ -153,10 +156,119 @@ async def test_canvas_llm_generation_uses_long_tool_request_timeout() -> None:
             prompt="Create a canvas",
             response_format=html_canvas_module._HTML_CANVAS_SCHEMA,
             kwargs={},
+            tool_name="create_html_canvas",
         )
 
     assert result["title"] == "Canvas"
     assert captured["request_timeout"] == html_canvas_module.LLM_LONG_TOOL_REQUEST_TIMEOUT
+
+
+async def test_canvas_llm_generation_requires_json_object() -> None:
+    response = SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content='"not an object"'))])
+
+    class FakeLLMService:
+        async def create_chat_completion(self, **_: object) -> object:
+            return response
+
+    with (
+        patch.object(html_canvas_module.ServiceRegistry, "get", return_value=FakeLLMService()),
+        pytest.raises(ToolError) as exc_info,
+    ):
+        await html_canvas_module._llm_json(
+            prompt="Create a canvas",
+            response_format=html_canvas_module._HTML_CANVAS_SCHEMA,
+            kwargs={},
+            tool_name="create_html_canvas",
+        )
+
+    message = exc_info.value.message
+    assert exc_info.value.tool_name == "create_html_canvas"
+    assert exc_info.value.error_type == "VALIDATION_ERROR"
+    assert "expected a JSON object" in message
+    assert "no script, iframe, form" in message
+    assert "resubmit it in the html parameter" in message
+
+
+async def test_canvas_raw_html_validation_failure_is_actionable_tool_error() -> None:
+    with pytest.raises(ToolError) as exc_info:
+        await html_canvas_module._materialize_html(
+            artifact_type="html_canvas",
+            tool_name="create_html_canvas",
+            brief="Build a compact account visual",
+            source_context=None,
+            style_hint=None,
+            title=None,
+            html="<!doctype html><html><body><script>alert('x')</script></body></html>",
+            duration_seconds=None,
+            aspect_ratio=None,
+            kwargs={},
+        )
+
+    message = exc_info.value.message
+    assert exc_info.value.tool_name == "create_html_canvas"
+    assert exc_info.value.error_type == "VALIDATION_ERROR"
+    assert "Unsupported HTML tag <script>" in message
+    assert "<script>alert('x')</script>" not in message
+    assert "no script, iframe, form" in message
+    assert "resubmit it in the html parameter" in message
+
+
+async def test_canvas_repaired_html_validation_failure_is_actionable_tool_error() -> None:
+    responses = [
+        {"title": "Canvas", "html": "<!doctype html><html><body><iframe></iframe></body></html>"},
+        {"title": "Canvas", "html": "<!doctype html><html><body><script></script></body></html>"},
+    ]
+
+    async def fake_llm_json(**_: object) -> dict[str, object]:
+        return responses.pop(0)
+
+    with patch.object(html_canvas_module, "_llm_json", new=fake_llm_json), pytest.raises(ToolError) as exc_info:
+        await html_canvas_module._materialize_html(
+            artifact_type="html_canvas",
+            tool_name="create_html_canvas",
+            brief="Build a compact account visual",
+            source_context=None,
+            style_hint=None,
+            title=None,
+            html=None,
+            duration_seconds=None,
+            aspect_ratio=None,
+            kwargs={},
+        )
+
+    message = exc_info.value.message
+    assert exc_info.value.tool_name == "create_html_canvas"
+    assert "Unsupported HTML tag <script>" in message
+    assert "no script, iframe, form" in message
+    assert "resubmit it in the html parameter" in message
+
+
+async def test_canvas_creation_requires_conversation_context_as_tool_error() -> None:
+    with (
+        patch.object(html_canvas_module.ArtifactService, "create_artifact", new=AsyncMock()) as create_artifact,
+        pytest.raises(ToolError) as exc_info,
+    ):
+        _ = [
+            item
+            async for item in html_canvas_module._create_canvas_artifact(
+                artifact_type="html_canvas",
+                tool_name="create_html_canvas",
+                brief="Build a compact account visual",
+                source_context=None,
+                style_hint=None,
+                title=None,
+                html=None,
+                duration_seconds=None,
+                aspect_ratio=None,
+                kwargs={"conversation_id": "conv_1"},
+            )
+        ]
+
+    create_artifact.assert_not_awaited()
+    assert exc_info.value.tool_name == "create_html_canvas"
+    assert exc_info.value.error_type == "VALIDATION_ERROR"
+    assert "requires conversation_id and message_id" in exc_info.value.message
+    assert "no script, iframe, form" not in exc_info.value.message
 
 
 async def test_canvas_generator_close_marks_artifact_cancelled() -> None:
@@ -173,6 +285,7 @@ async def test_canvas_generator_close_marks_artifact_cancelled() -> None:
     ):
         generator = html_canvas_module._create_canvas_artifact(
             artifact_type="html_canvas",
+            tool_name="create_html_canvas",
             brief="Build a compact account visual",
             source_context=None,
             style_hint=None,
@@ -195,3 +308,20 @@ def test_motion_canvas_schema_bounds_duration() -> None:
 
     assert duration_schema["minimum"] == 1
     assert duration_schema["maximum"] == 600
+
+
+@pytest.mark.parametrize(
+    "tool_func",
+    [
+        html_canvas_module.create_html_canvas,
+        html_canvas_module.create_motion_html_canvas,
+    ],
+)
+def test_canvas_html_schema_documents_sandbox_contract(tool_func) -> None:
+    schema = tool_func.get().input_schema_openai
+    html_description = schema["properties"]["html"]["description"]
+
+    assert "no script/iframe/form tags" in html_description
+    assert "Supplied HTML is validated as-is" in html_description
+    assert "external resources" in html_description
+    assert "inline CSS and Google Fonts links only" in html_description
