@@ -890,6 +890,8 @@ def _resolve_search_field(
 def _compact_detail_record(
     object_type: RecordObjectType,
     detail: dict[str, Any],
+    *,
+    include_source_record: bool = False,
 ) -> dict[str, Any]:
     out: dict[str, Any] = {"object_type": object_type}
     for out_key, src_key in _DETAIL_FIELDS[object_type]:
@@ -899,6 +901,8 @@ def _compact_detail_record(
         if val is not None:
             out[out_key] = val
     for out_key, src_key in _COMMON_DETAIL_TAIL:
+        if out_key == "source_record" and not include_source_record:
+            continue
         val = detail.get(src_key)
         if val is not None:
             out[out_key] = val
@@ -934,7 +938,7 @@ async def _get_record_detail(
             f"Expected {DETAIL_PAYLOAD_KEY_BY_OBJECT[object_type]} to be an object",
             tool_name=tool_name,
         )
-    return _compact_detail_record(object_type, detail)
+    return _compact_detail_record(object_type, detail, include_source_record=True)
 
 
 async def _list_records_impl(

@@ -1425,6 +1425,10 @@ async def test_get_record_uses_custom_fields_only_for_detail_payload():
                 "accountId": "001xx000003DHP0",
                 "accountName": "Acme",
                 "website": "acme.example",
+                "revenue": 1200000,
+                "healthFlag": "green",
+                "customerStartDate": "2025-01-01",
+                "renewalDate": "2026-01-01",
                 "ownerUserIds": ["user-1"],
                 "sourceRecord": {"accountName": "Acme", "renewal_status": "At Risk"},
                 "customFields": {
@@ -1449,6 +1453,11 @@ async def test_get_record_uses_custom_fields_only_for_detail_payload():
 
     assert result["object_type"] == "accounts"
     assert result["record"]["id"] == "001xx000003DHP0"
+    assert result["record"]["revenue"] == 1200000
+    assert result["record"]["health_flag"] == "green"
+    assert result["record"]["customer_start_date"] == "2025-01-01"
+    assert result["record"]["renewal_date"] == "2026-01-01"
+    assert result["record"]["source_record"] == {"accountName": "Acme", "renewal_status": "At Risk"}
     assert result["record"]["custom_fields"] == {
         "renewal_status": {
             "value": "At Risk",

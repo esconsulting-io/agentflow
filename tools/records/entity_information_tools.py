@@ -19,6 +19,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
 from framework.utils.validation import require_unpadded_str_tool as _require_unpadded_string
+from tools.emails.emails_tools import _compact_email
 from tools.records.queries import (
     GET_ACCOUNT_QUERY,
     GET_CONTACT_QUERY,
@@ -26,6 +27,7 @@ from tools.records.queries import (
     SEARCH_SYNCLY_CONTACTS_QUERY,
     SEARCH_SYNCLY_OPPORTUNITIES_QUERY,
 )
+from tools.records.search import _compact_detail_record, _compact_search_record
 
 logger = get_logger()
 
@@ -33,7 +35,7 @@ ENGAGEMENT_EMAILS_QUERY = """\
 query SearchSynclyEmails($input: SynclyEmailSearchInput!) {
   searchSynclyEmails(input: $input) {
     data {
-      hashedEmailId messageId threadId
+      emailId messageId threadId source
       subject direction messageTimestamp preview
       from { email }
       to { email }
@@ -49,7 +51,6 @@ query SearchSynclyMeetings($input: SynclyMeetingSearchInput!) {
     data {
       meetingId uuid name startDateTime endDateTime timezone
       source isRecurring isFullDay
-      customFields
       accounts { accountId accountName }
     }
     pagination { total }
@@ -110,7 +111,7 @@ def _date_range_filter(field: str, days: int = 30) -> list[dict[str, Any]]:
 
 
 def _email_identity(email: dict[str, Any]) -> str:
-    for key in ("hashedEmailId", "messageId", "threadId"):
+    for key in ("emailId", "messageId", "threadId"):
         value = email.get(key)
         if isinstance(value, str) and value:
             return f"{key}:{value}"
@@ -136,6 +137,68 @@ def _merge_email_search_payloads(payloads: list[dict[str, Any]], *, limit: int) 
 
     emails = sorted(by_id.values(), key=_email_timestamp, reverse=True)
     return emails[:limit], total
+
+
+def _compact_meeting(meeting: dict[str, Any]) -> dict[str, Any]:
+    accounts = [
+        {
+            key: value
+            for key, value in {
+                "account_id": account.get("accountId"),
+                "account_name": account.get("accountName"),
+            }.items()
+            if value is not None
+        }
+        for account in meeting.get("accounts") or []
+        if isinstance(account, dict)
+    ]
+    attendees = [
+        {
+            key: value
+            for key, value in {
+                "name": attendee.get("name"),
+                "email": attendee.get("email"),
+                "is_internal": attendee.get("isInternal"),
+                "response_status": attendee.get("responseStatus"),
+            }.items()
+            if value is not None
+        }
+        for attendee in meeting.get("attendees") or []
+        if isinstance(attendee, dict)
+    ]
+    return {
+        key: value
+        for key, value in {
+            "meeting_id": meeting.get("meetingId"),
+            "uuid": meeting.get("uuid"),
+            "name": meeting.get("name"),
+            "start_date_time": meeting.get("startDateTime"),
+            "end_date_time": meeting.get("endDateTime"),
+            "timezone": meeting.get("timezone"),
+            "source": meeting.get("source"),
+            "is_recurring": meeting.get("isRecurring"),
+            "is_full_day": meeting.get("isFullDay"),
+            "accounts": accounts,
+            "attendees": attendees,
+        }.items()
+        if value is not None
+    }
+
+
+def _compact_engagement(engagement: Any) -> Any:
+    if not isinstance(engagement, dict):
+        return engagement
+    return {
+        **engagement,
+        "emails": [
+            _compact_email(email, include_body=False)
+            for email in engagement.get("emails") or []
+            if isinstance(email, dict)
+        ],
+        "meetings": [
+            _compact_meeting(meeting) for meeting in engagement.get("meetings") or [] if isinstance(meeting, dict)
+        ],
+    }
 
 
 async def _fetch_engagement(
@@ -252,6 +315,7 @@ async def _fetch_engagement(
     description=(
         "Get comprehensive information about a contact including profile details,"
         " associated account, and recent engagement (emails, meetings)."
+        " Adds account and engagement context; use get_record for raw field values."
         " Requires a contact UUID — use search_records to resolve a name or email first."
     ),
     tags=["records", "contacts", "information", "graphql"],
@@ -259,12 +323,13 @@ async def _fetch_engagement(
     icon="user",
     source_type="records",
 )
-async def get_contact_information(contact_id: str) -> dict[str, Any]:
+async def get_contact_information(contact_id: str, include_source_record: bool = False) -> dict[str, Any]:
     """
     Get rich context about a contact for agent decision-making.
 
     Args:
         contact_id: Contact UUID from the warehouse. Use search_records to resolve a name or email first.
+        include_source_record: Include the raw source_record blob. Defaults to false to keep responses compact.
     """
     tool_name = "get_contact_information"
     normalized = _require_unpadded_string(contact_id, field_name="contact_id", tool_name=tool_name)
@@ -318,9 +383,11 @@ async def get_contact_information(contact_id: str) -> dict[str, Any]:
     account = account_resp.get("synclyAccount") if isinstance(account_resp, dict) else None
 
     result = {
-        "contact": contact,
-        "account": account,
-        "engagement": engagement,
+        "contact": _compact_detail_record("contacts", contact, include_source_record=include_source_record),
+        "account": _compact_detail_record("accounts", account, include_source_record=include_source_record)
+        if isinstance(account, dict)
+        else None,
+        "engagement": _compact_engagement(engagement),
     }
     if warnings:
         result["warnings"] = warnings
@@ -335,6 +402,7 @@ async def get_contact_information(contact_id: str) -> dict[str, Any]:
     description=(
         "Get comprehensive information about an account including profile, key contacts,"
         " open opportunities, and recent engagement (emails, meetings)."
+        " Adds contacts, opportunities, and engagement context; use get_record for raw field values."
         " Requires an account ID — use search_records to resolve a name or domain first."
     ),
     tags=["records", "accounts", "information", "graphql"],
@@ -342,12 +410,13 @@ async def get_contact_information(contact_id: str) -> dict[str, Any]:
     icon="building_office",
     source_type="records",
 )
-async def get_account_information(account_id: str) -> dict[str, Any]:
+async def get_account_information(account_id: str, include_source_record: bool = False) -> dict[str, Any]:
     """
     Get rich context about an account for agent decision-making.
 
     Args:
         account_id: Account ID from the warehouse. Use search_records to resolve a name or domain first.
+        include_source_record: Include the raw source_record blob. Defaults to false to keep responses compact.
     """
     tool_name = "get_account_information"
     normalized = _require_unpadded_string(account_id, field_name="account_id", tool_name=tool_name)
@@ -427,10 +496,22 @@ async def get_account_information(account_id: str) -> dict[str, Any]:
     opps_payload = (opps_resp.get("searchSynclyOpportunities") or {}) if isinstance(opps_resp, dict) else {}
 
     result: dict[str, Any] = {
-        "account": account,
-        "key_contacts": contacts_payload.get("data") or [],
-        "open_opportunities": opps_payload.get("data") or [],
-        "engagement": engagement,
+        "account": _compact_detail_record(
+            "accounts",
+            account,
+            include_source_record=include_source_record,
+        ),
+        "key_contacts": [
+            _compact_search_record("contacts", contact)
+            for contact in contacts_payload.get("data") or []
+            if isinstance(contact, dict)
+        ],
+        "open_opportunities": [
+            _compact_search_record("opportunities", opportunity)
+            for opportunity in opps_payload.get("data") or []
+            if isinstance(opportunity, dict)
+        ],
+        "engagement": _compact_engagement(engagement),
     }
     if warnings:
         result["warnings"] = warnings
@@ -445,6 +526,7 @@ async def get_account_information(account_id: str) -> dict[str, Any]:
     description=(
         "Get comprehensive information about an opportunity including deal details,"
         " associated account, contacts, and recent engagement (emails, meetings)."
+        " Adds account, contacts, and engagement context; use get_record for raw field values."
         " Requires an opportunity UUID — use search_records to resolve a name first."
     ),
     tags=["records", "opportunities", "information", "graphql"],
@@ -452,12 +534,13 @@ async def get_account_information(account_id: str) -> dict[str, Any]:
     icon="currency_dollar",
     source_type="records",
 )
-async def get_opportunity_information(opportunity_id: str) -> dict[str, Any]:
+async def get_opportunity_information(opportunity_id: str, include_source_record: bool = False) -> dict[str, Any]:
     """
     Get rich context about an opportunity for agent decision-making.
 
     Args:
         opportunity_id: Opportunity UUID from the warehouse. Use search_records to resolve a name first.
+        include_source_record: Include the raw source_record blob. Defaults to false to keep responses compact.
     """
     tool_name = "get_opportunity_information"
     normalized = _require_unpadded_string(opportunity_id, field_name="opportunity_id", tool_name=tool_name)
@@ -540,10 +623,20 @@ async def get_opportunity_information(opportunity_id: str) -> dict[str, Any]:
     contacts_payload = (contacts_resp.get("searchSynclyContacts") or {}) if isinstance(contacts_resp, dict) else {}
 
     result = {
-        "opportunity": opp,
-        "account": account,
-        "contacts": contacts_payload.get("data") or [],
-        "engagement": engagement,
+        "opportunity": _compact_detail_record(
+            "opportunities",
+            opp,
+            include_source_record=include_source_record,
+        ),
+        "account": _compact_detail_record("accounts", account, include_source_record=include_source_record)
+        if isinstance(account, dict)
+        else None,
+        "contacts": [
+            _compact_search_record("contacts", contact)
+            for contact in contacts_payload.get("data") or []
+            if isinstance(contact, dict)
+        ],
+        "engagement": _compact_engagement(engagement),
     }
     if warnings:
         result["warnings"] = warnings

@@ -2,6 +2,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from tools.emails import emails_tools
 from tools.records import entity_information_tools as entity_tools
 
 
@@ -20,7 +21,7 @@ async def test_contact_engagement_uses_structured_participant_filters_and_scopes
                     "searchSynclyEmails": {
                         "data": [
                             {
-                                "hashedEmailId": "email-sent",
+                                "emailId": "email-sent",
                                 "messageTimestamp": "2026-05-02T10:00:00Z",
                                 "subject": "Sent",
                             }
@@ -33,12 +34,12 @@ async def test_contact_engagement_uses_structured_participant_filters_and_scopes
                     "searchSynclyEmails": {
                         "data": [
                             {
-                                "hashedEmailId": "email-received",
+                                "emailId": "email-received",
                                 "messageTimestamp": "2026-05-03T10:00:00Z",
                                 "subject": "Received",
                             },
                             {
-                                "hashedEmailId": "email-sent",
+                                "emailId": "email-sent",
                                 "messageTimestamp": "2026-05-02T10:00:00Z",
                                 "subject": "Sent duplicate",
                             },
@@ -108,7 +109,7 @@ async def test_contact_engagement_uses_structured_participant_filters_and_scopes
     assert meeting_input["limit"] == 25
     assert meeting_input["filters"][0]["range"]["startDateTime"]["gte"]
 
-    assert [email["hashedEmailId"] for email in result["emails"]] == ["email-received", "email-sent"]
+    assert [email["emailId"] for email in result["emails"]] == ["email-received", "email-sent"]
     assert result["email_total_last_30d"] == 3
     assert [meeting["uuid"] for meeting in result["meetings"]] == ["meeting-contact"]
     assert result["meeting_total_last_30d"] == 1
@@ -219,7 +220,7 @@ async def test_get_contact_information_degrades_enrichment_failures_and_redacts_
 
     result = await entity_tools.get_contact_information("contact-1")
 
-    assert result["contact"]["contactId"] == "contact-1"
+    assert result["contact"]["id"] == "contact-1"
     assert result["account"] is None
     assert result["engagement"] is None
     assert len(result["warnings"]) == 2
@@ -248,8 +249,111 @@ async def test_get_opportunity_information_degrades_related_contact_failures(mon
 
     result = await entity_tools.get_opportunity_information("opp-1")
 
-    assert result["opportunity"]["opportunityId"] == "opp-1"
-    assert result["account"]["accountName"] == "Example"
+    assert result["opportunity"]["id"] == "opp-1"
+    assert result["account"]["name"] == "Example"
     assert result["contacts"] == []
     assert result["engagement"] == {"emails": [], "meetings": []}
     assert result["warnings"] == ["contacts query failed: password=[REDACTED]"]
+
+
+@pytest.mark.asyncio
+async def test_get_contact_information_compacts_record_keys_and_omits_source_record_by_default(monkeypatch):
+    async def fake_execute_graphql(operation, _query, variables, *, tool_name):
+        assert tool_name == "get_contact_information"
+        if operation == "GetSynclyContact":
+            assert variables == {"contactId": "contact-1"}
+            return {
+                "synclyContact": {
+                    "contactId": "contact-1",
+                    "firstName": "Ada",
+                    "lastName": "Lovelace",
+                    "accountId": "acct-1",
+                    "sourceRecord": {"raw": "large"},
+                    "customFields": {"persona": "Champion"},
+                    "metrics": {"engagement": 42},
+                }
+            }
+        if operation == "GetSynclyAccount":
+            return {"synclyAccount": {"accountId": "acct-1", "accountName": "Example", "sourceRecord": {"raw": "x"}}}
+        raise AssertionError(f"unexpected operation: {operation}")
+
+    async def fake_fetch_engagement(**_kwargs):
+        return {"emails": [], "meetings": []}
+
+    monkeypatch.setattr(entity_tools, "execute_graphql", fake_execute_graphql)
+    monkeypatch.setattr(entity_tools, "_fetch_engagement", fake_fetch_engagement)
+
+    result = await entity_tools.get_contact_information("contact-1")
+
+    assert result["contact"] == {
+        "object_type": "contacts",
+        "id": "contact-1",
+        "first_name": "Ada",
+        "last_name": "Lovelace",
+        "account_id": "acct-1",
+        "custom_fields": {"persona": "Champion"},
+        "metrics": {"engagement": 42},
+    }
+    assert result["account"] == {"object_type": "accounts", "id": "acct-1", "name": "Example"}
+    assert "sourceRecord" not in result["contact"]
+    assert "source_record" not in result["contact"]
+
+
+@pytest.mark.asyncio
+async def test_get_account_information_engagement_email_id_opens_get_email(monkeypatch):
+    async def fake_entity_graphql(operation, _query, variables, *, tool_name):
+        assert tool_name == "get_account_information"
+        if operation == "GetSynclyAccount":
+            return {"synclyAccount": {"accountId": "acct-1", "accountName": "Example"}}
+        if operation == "SearchSynclyContacts":
+            return {"searchSynclyContacts": {"data": [], "pagination": {"total": 0}}}
+        if operation == "SearchSynclyOpportunities":
+            return {"searchSynclyOpportunities": {"data": [], "pagination": {"total": 0}}}
+        if operation == "SearchSynclyEmails":
+            return {
+                "searchSynclyEmails": {
+                    "data": [
+                        {
+                            "emailId": "email-1",
+                            "messageId": "provider-1",
+                            "threadId": "thread-1",
+                            "subject": "Renewal",
+                            "messageTimestamp": "2026-05-03T10:00:00Z",
+                        }
+                    ],
+                    "pagination": {"total": 1},
+                }
+            }
+        if operation == "SearchSynclyMeetings":
+            return {"searchSynclyMeetings": {"data": [], "pagination": {"total": 0}}}
+        raise AssertionError(f"unexpected operation: {operation}")
+
+    captured_email_id: dict[str, str] = {}
+
+    async def fake_email_graphql(operation, _query, variables, *, tool_name):
+        assert operation == "SearchEmailById"
+        assert tool_name == "get_email"
+        captured_email_id["value"] = variables["input"]["filters"]["ids"]["values"][0]
+        return {
+            "searchSynclyEmails": {
+                "data": [
+                    {
+                        "emailId": captured_email_id["value"],
+                        "messageId": "provider-1",
+                        "threadId": "thread-1",
+                        "subject": "Renewal",
+                    }
+                ]
+            }
+        }
+
+    monkeypatch.setattr(entity_tools, "execute_graphql", fake_entity_graphql)
+    monkeypatch.setattr(emails_tools, "execute_graphql", fake_email_graphql)
+
+    account_result = await entity_tools.get_account_information("acct-1")
+    email_id = account_result["engagement"]["emails"][0]["email_id"]
+    email_result = await emails_tools.get_email(email_id=email_id)
+
+    assert email_id == "email-1"
+    assert captured_email_id["value"] == "email-1"
+    assert email_result["email"]["email_id"] == "email-1"
