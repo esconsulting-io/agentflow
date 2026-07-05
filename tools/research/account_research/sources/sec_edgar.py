@@ -8,9 +8,10 @@ Completely free, no API key required.
 import asyncio
 from datetime import datetime, timedelta, timezone
 import re
-from typing import Any
+from typing import Annotated, Any, Literal
 
 import httpx
+from pydantic import Field
 
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
@@ -19,11 +20,85 @@ from tools.research.account_research.sources._utils import (
     redact_transport_error,
     source_failure,
 )
+from tools.research.validation import require_int_range
 
 logger = get_logger()
 
 SEC_USER_AGENT = "Syncly AgentFlow Research Tool admin@syncly.com"
 SEC_BASE_URL = "https://data.sec.gov"
+SEC_MAX_LOOKBACK_DAYS = 3650
+SEC_DEFAULT_FILING_TYPES = ["10-K", "10-Q", "8-K", "DEF 14A"]
+SecLookbackDays = Annotated[int, Field(ge=1, le=SEC_MAX_LOOKBACK_DAYS)]
+SecFilingType = Literal[
+    "1-A",
+    "1-K",
+    "1-SA",
+    "1-U",
+    "3",
+    "4",
+    "5",
+    "6-K",
+    "8-K",
+    "8-K/A",
+    "10",
+    "10-K",
+    "10-K/A",
+    "10-Q",
+    "10-Q/A",
+    "11-K",
+    "13F-HR",
+    "20-F",
+    "20-F/A",
+    "40-F",
+    "40-F/A",
+    "424B2",
+    "424B3",
+    "424B4",
+    "425",
+    "485BPOS",
+    "497",
+    "ARS",
+    "CORRESP",
+    "DEF 14A",
+    "DEFA14A",
+    "DEFM14A",
+    "F-1",
+    "F-1/A",
+    "F-3",
+    "F-3/A",
+    "F-4",
+    "F-4/A",
+    "F-6",
+    "F-6/A",
+    "N-CSR",
+    "N-CSRS",
+    "PRE 14A",
+    "PREC14A",
+    "PREM14A",
+    "S-1",
+    "S-1/A",
+    "S-3",
+    "S-3/A",
+    "S-4",
+    "S-4/A",
+    "S-8",
+    "S-8/A",
+    "SC 13D",
+    "SC 13D/A",
+    "SC 13G",
+    "SC 13G/A",
+    "SC TO-I",
+    "SC TO-T",
+    "SD",
+]
+SEC_ALLOWED_FILING_TYPES = frozenset(SecFilingType.__args__)
+
+
+class _AmbiguousCikMatch:
+    pass
+
+
+_AMBIGUOUS_CIK_MATCH = _AmbiguousCikMatch()
 _SEC_COMPANY_SUFFIXES = {
     "co",
     "com",
@@ -52,8 +127,8 @@ async def get_company_filings_sec(
     stock_ticker: str | None = None,
     cik: str | None = None,
     company_domain: str | None = None,
-    lookback_days: int = 365,
-    filing_types: list[str] | None = None,
+    lookback_days: SecLookbackDays = 365,
+    filing_types: list[SecFilingType] | None = None,
     timeout: float = 30.0,
 ) -> dict[str, Any]:
     """
@@ -64,15 +139,44 @@ async def get_company_filings_sec(
         stock_ticker: Stock ticker symbol (preferred)
         cik: Central Index Key - SEC's unique identifier
         company_domain: Company website domain, used only as a confidence hint for diagnostics
-        lookback_days: How many days back to search for filings
-        filing_types: List of filing types (e.g., ['10-K', '10-Q', '8-K'])
+        lookback_days: How many days back to search for filings (max 3650)
+        filing_types: List of filing types. Defaults to ['10-K', '10-Q', '8-K', 'DEF 14A'].
+            Validated before SEC lookup, so malformed filters are reported before company-name resolution.
         timeout: Request timeout in seconds
 
     Returns:
         dict with SEC filings data
     """
-    if not filing_types:
-        filing_types = ["10-K", "10-Q", "8-K", "DEF 14A"]
+    return await _fetch_company_filings_sec_impl(
+        company_name=company_name,
+        stock_ticker=stock_ticker,
+        cik=cik,
+        company_domain=company_domain,
+        lookback_days=lookback_days,
+        filing_types=filing_types,
+        timeout=timeout,
+    )
+
+
+async def _fetch_company_filings_sec_impl(
+    company_name: str | None = None,
+    stock_ticker: str | None = None,
+    cik: str | None = None,
+    company_domain: str | None = None,
+    lookback_days: SecLookbackDays = 365,
+    filing_types: list[SecFilingType] | None = None,
+    timeout: float = 30.0,
+) -> dict[str, Any]:
+    try:
+        lookback_days = require_int_range(
+            lookback_days,
+            minimum=1,
+            maximum=SEC_MAX_LOOKBACK_DAYS,
+            field_name="lookback_days",
+        )
+        filing_types_applied = _validate_sec_filing_types(filing_types)
+    except ValueError as exc:
+        return source_failure("SEC EDGAR", str(exc))
 
     logger.info(f"Fetching SEC EDGAR filings for company={company_name}, ticker={stock_ticker}, cik={cik}")
 
@@ -80,7 +184,13 @@ async def get_company_filings_sec(
         if stock_ticker:
             cik = await _search_cik_by_ticker(stock_ticker, timeout)
         elif company_name:
-            cik = await _search_cik_by_name(company_name, timeout)
+            cik_result = await _search_cik_by_name(company_name, timeout)
+            if cik_result is _AMBIGUOUS_CIK_MATCH:
+                return source_failure(
+                    "SEC EDGAR",
+                    f"Multiple SEC registrants match '{company_name}'; retry with stock_ticker or cik.",
+                )
+            cik = cik_result
         else:
             return source_failure("SEC EDGAR", "Must provide company_name, stock_ticker, or cik")
 
@@ -113,13 +223,14 @@ async def get_company_filings_sec(
         logger.warning(f"SEC EDGAR decode error: {error_msg}")
         return source_failure("SEC EDGAR", error_msg)
 
-    filings = _parse_sec_filings(data, filing_types, lookback_days)
+    filings = _parse_sec_filings(data, filing_types_applied, lookback_days)
 
     return {
         "success": True,
         "source": "SEC EDGAR",
         "company_name": data.get("name"),
         "cik": cik,
+        "filing_types_applied": filing_types_applied,
         "sic": data.get("sic"),
         "sic_description": data.get("sicDescription"),
         "filings": filings,
@@ -158,7 +269,7 @@ async def _search_cik_by_ticker(ticker: str, timeout: float) -> str | None:
         return None
 
 
-async def _search_cik_by_name(company_name: str, timeout: float) -> str | None:
+async def _search_cik_by_name(company_name: str, timeout: float) -> str | _AmbiguousCikMatch | None:
     """Search for CIK using company name."""
     try:
         # Fixed: Use www.sec.gov instead of data.sec.gov
@@ -196,7 +307,7 @@ async def _search_cik_by_name(company_name: str, timeout: float) -> str | None:
                 logger.info(f"Found CIK match: {entry.get('title')} (CIK: {entry.get('cik_str')})")
                 return str(entry.get("cik_str"))
             logger.warning(f"Ambiguous CIK matches for company: {company_name}")
-            return None
+            return _AMBIGUOUS_CIK_MATCH
 
         logger.warning(f"Could not find CIK for company: {company_name}")
         return None
@@ -231,6 +342,26 @@ def _is_strong_sec_name_match(company_norm: str, entry_title: str) -> bool:
 
 def _redact_sec_diagnostic(value: Any) -> str:
     return redact_text(str(value), max_chars=500)
+
+
+def _validate_sec_filing_types(filing_types: list[SecFilingType] | None) -> list[str]:
+    if filing_types is None:
+        return list(SEC_DEFAULT_FILING_TYPES)
+    if not isinstance(filing_types, list):
+        raise ValueError("filing_types must be a list of SEC form types")
+    if not filing_types:
+        raise ValueError("filing_types must include at least one SEC form type")
+
+    invalid = [
+        form_type if isinstance(form_type, str) else repr(form_type)
+        for form_type in filing_types
+        if form_type not in SEC_ALLOWED_FILING_TYPES
+    ]
+    if invalid:
+        raise ValueError(
+            f"Invalid filing_types: {', '.join(invalid)}. Allowed values: {', '.join(sorted(SEC_ALLOWED_FILING_TYPES))}"
+        )
+    return list(filing_types)
 
 
 def _parse_sec_filings(data: dict[str, Any], filing_types: list[str], lookback_days: int) -> list[dict[str, Any]]:

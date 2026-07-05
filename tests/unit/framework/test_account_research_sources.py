@@ -153,6 +153,81 @@ def test_sec_name_matching_requires_strong_company_match() -> None:
     assert sec_edgar._normalize_sec_company_name("Salesforce.com Inc.") == "salesforce"
 
 
+def test_sec_filing_type_validation_rejects_typos_with_allowed_values() -> None:
+    with pytest.raises(ValueError) as excinfo:
+        sec_edgar._validate_sec_filing_types(["10K"])
+
+    assert "Invalid filing_types: 10K" in str(excinfo.value)
+    assert "10-K" in str(excinfo.value)
+    assert "S-1" in str(excinfo.value)
+
+
+def test_sec_filing_type_validation_allows_registration_forms() -> None:
+    assert sec_edgar._validate_sec_filing_types(["S-1"]) == ["S-1"]
+
+
+@pytest.mark.asyncio
+async def test_sec_returns_error_for_invalid_filing_types_without_empty_success() -> None:
+    result = await sec_edgar._fetch_company_filings_sec_impl(cik="320193", filing_types=["10K"])
+
+    assert result["success"] is False
+    assert "Invalid filing_types: 10K" in result["error"]
+    assert "10-K" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_sec_reports_invalid_filing_types_before_company_lookup(monkeypatch) -> None:
+    async def fake_search_cik_by_name(_company_name: str, _timeout: float):  # noqa: ANN202
+        raise AssertionError("company lookup should not run before filing_types validation")
+
+    monkeypatch.setattr(sec_edgar, "_search_cik_by_name", fake_search_cik_by_name)
+
+    result = await sec_edgar._fetch_company_filings_sec_impl(company_name="Acme", filing_types=["10K"])
+
+    assert result["success"] is False
+    assert "Invalid filing_types: 10K" in result["error"]
+
+
+@pytest.mark.asyncio
+async def test_sec_success_payload_includes_applied_filing_type_filter(monkeypatch) -> None:
+    response = _FakeResponse(
+        {
+            "name": "ACME INC",
+            "cik": "320193",
+            "filings": {
+                "recent": {
+                    "accessionNumber": ["0000320193-26-000001", "0000320193-26-000002"],
+                    "filingDate": ["2099-01-01", "2099-01-01"],
+                    "form": ["S-1", "10-K"],
+                    "primaryDocument": ["s1.htm", "10k.htm"],
+                }
+            },
+        }
+    )
+    monkeypatch.setattr(sec_edgar.httpx, "AsyncClient", lambda *_args, **_kwargs: _FakeAsyncClient(response))
+
+    result = await sec_edgar._fetch_company_filings_sec_impl(cik="320193", filing_types=["S-1"], lookback_days=3650)
+
+    assert result["success"] is True
+    assert result["filing_types_applied"] == ["S-1"]
+    assert result["items_count"] == 1
+    assert result["filings"][0]["form_type"] == "S-1"
+    assert all(filing["form_type"] != "10-K" for filing in result["filings"])
+
+
+@pytest.mark.asyncio
+async def test_sec_ambiguous_company_name_suggests_ticker_or_cik(monkeypatch) -> None:
+    async def fake_search_cik_by_name(_company_name: str, _timeout: float):  # noqa: ANN202
+        return sec_edgar._AMBIGUOUS_CIK_MATCH
+
+    monkeypatch.setattr(sec_edgar, "_search_cik_by_name", fake_search_cik_by_name)
+
+    result = await sec_edgar._fetch_company_filings_sec_impl(company_name="Acme")
+
+    assert result["success"] is False
+    assert result["error"] == "Multiple SEC registrants match 'Acme'; retry with stock_ticker or cik."
+
+
 @pytest.mark.asyncio
 async def test_newsapi_ignores_malformed_articles_and_sources(monkeypatch) -> None:
     async def fake_resolve_external_api_key(_provider: str) -> str:
