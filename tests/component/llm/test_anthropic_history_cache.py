@@ -237,6 +237,166 @@ def test_noop_below_min_turns(monkeypatch):
     assert _apply_anthropic_history_cache(messages, MODEL) is messages
 
 
+def test_first_turn_tool_loop_bypasses_min_turn_gate(monkeypatch):
+    """A tool loop reuses the prefix on the next iteration of the same user
+    turn, so it should write the history breakpoint even below the default
+    four-user-turn threshold.
+    """
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "research this"},
+        {"role": "assistant", "tool_calls": [{"id": "t1", "function": {"name": "search", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "t1", "content": "large search result"},
+    ]
+
+    result = _chain(messages)
+
+    assert result is not messages
+    assert _marked_indices(result) == [0, 3]
+    assert result[3]["content"][0]["text"] == "large search result"
+    assert result[3]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_incomplete_first_turn_tool_request_still_obeys_min_turn_gate(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "research this"},
+        {"role": "assistant", "tool_calls": [{"id": "t1", "function": {"name": "search", "arguments": "{}"}}]},
+    ]
+
+    result = _chain(messages)
+
+    assert _marked_indices(result) == [0]
+
+
+def test_tool_loop_marks_latest_completed_tool_result(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "research this"},
+        {"role": "assistant", "tool_calls": [{"id": "t1", "function": {"name": "search", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "t1", "content": "first result"},
+        {"role": "assistant", "tool_calls": [{"id": "t2", "function": {"name": "fetch", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "t2", "content": "second result"},
+    ]
+
+    result = _chain(messages)
+
+    assert _marked_indices(result) == [0, 5]
+    assert result[5]["content"][0]["text"] == "second result"
+    assert result[5]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert result[3] is messages[3]
+
+
+def test_tool_loop_with_trailing_incomplete_request_obeys_min_turn_gate(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "research this"},
+        {"role": "assistant", "tool_calls": [{"id": "t1", "function": {"name": "search", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "t1", "content": "first result"},
+        {"role": "assistant", "tool_calls": [{"id": "t2", "function": {"name": "fetch", "arguments": "{}"}}]},
+    ]
+
+    result = _chain(messages)
+
+    assert _marked_indices(result) == [0]
+
+
+def test_tool_loop_bypass_requires_completed_tool_result_at_tail(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "research this"},
+        {"role": "assistant", "tool_calls": [{"id": "t1", "function": {"name": "search", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "t1", "content": "first result"},
+        {"role": "assistant", "content": "done"},
+    ]
+
+    result = _chain(messages)
+
+    assert _marked_indices(result) == [0]
+
+
+def test_tool_loop_with_already_marked_tool_result_reuses_anchor(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    messages = [
+        {"role": "system", "content": [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}]},
+        {"role": "user", "content": "research this"},
+        {"role": "assistant", "tool_calls": [{"id": "t1", "function": {"name": "search", "arguments": "{}"}}]},
+        {
+            "role": "tool",
+            "tool_call_id": "t1",
+            "content": [{"type": "text", "text": "first result", "cache_control": {"type": "ephemeral"}}],
+        },
+    ]
+
+    result = _apply_anthropic_history_cache(messages, MODEL)
+
+    assert result is messages
+    assert _marked_indices(result) == [0, 3]
+
+
+def test_tool_loop_with_already_marked_tool_result_can_place_intermediate(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    messages: list[dict[str, Any]] = [
+        {"role": "system", "content": [{"type": "text", "text": "sys", "cache_control": {"type": "ephemeral"}}]},
+        {"role": "user", "content": "research this"},
+    ]
+    messages += [{"role": "assistant", "content": f"a{i}"} for i in range(1, 25)]
+    messages += [
+        {"role": "assistant", "tool_calls": [{"id": "t1", "function": {"name": "search", "arguments": "{}"}}]},
+        {
+            "role": "tool",
+            "tool_call_id": "t1",
+            "content": [{"type": "text", "text": "first result", "cache_control": {"type": "ephemeral"}}],
+        },
+    ]
+
+    result = _apply_anthropic_history_cache(messages, MODEL)
+
+    marked = _marked_indices(result)
+    assert len(marked) == 3
+    assert marked[0] == 0
+    assert marked[-1] == len(messages) - 1
+    assert 18 <= _block_distance(result, marked[1], marked[-1]) <= 20
+
+
+def test_tool_use_part_id_takes_precedence_over_call_id(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "research this"},
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "type": "tool_use",
+                    "id": "preferred-id",
+                    "call_id": "ignored-call-id",
+                    "name": "search",
+                    "input": {},
+                }
+            ],
+        },
+        {"role": "tool", "tool_call_id": "preferred-id", "content": "result"},
+    ]
+
+    result = _chain(messages)
+
+    assert _marked_indices(result) == [0, 3]
+
+
 def test_noop_for_short_conversation(_enable_prior_turn):
     """< 3 messages → no prior turn to cache."""
     assert _apply_anthropic_history_cache([], MODEL) == []

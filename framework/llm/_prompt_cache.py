@@ -321,6 +321,76 @@ def _count_user_turns(messages: list[dict[str, Any]]) -> int:
     return sum(1 for msg in messages if _is_message_user_role(msg))
 
 
+def _tool_request_ids(msg: dict[str, Any]) -> set[str]:
+    ids: set[str] = set()
+    tool_calls = msg.get("tool_calls")
+    if isinstance(tool_calls, list):
+        for tool_call in tool_calls:
+            if isinstance(tool_call, dict) and isinstance(tool_call.get("id"), str):
+                ids.add(tool_call["id"])
+    if msg.get("type") == "function_call":
+        call_id = msg.get("call_id")
+        if isinstance(call_id, str):
+            ids.add(call_id)
+
+    content = msg.get("content")
+    if isinstance(content, list):
+        for part in content:
+            if not isinstance(part, dict) or part.get("type") not in {"tool_use", "function_call"}:
+                continue
+            part_id = part.get("id") or part.get("call_id")
+            if isinstance(part_id, str):
+                ids.add(part_id)
+    return ids
+
+
+def _tool_result_id(msg: dict[str, Any]) -> str | None:
+    if not _is_message_tool_role(msg):
+        return None
+    for key in ("tool_call_id", "call_id"):
+        value = msg.get(key)
+        if isinstance(value, str):
+            return value
+    return None
+
+
+def _latest_completed_tool_result_index_after_latest_user(messages: list[dict[str, Any]]) -> int | None:
+    """Return the latest tool result that matches a request in the active turn.
+
+    The prior-turn min-turn gate protects short chats from speculative
+    cross-turn cache writes. A tool loop is different: the next Anthropic
+    request reuses the same prefix seconds later inside the same user turn,
+    so the history breakpoint pays back immediately even on the first turn. We
+    match tool result ids to earlier tool request ids so an incomplete trailing
+    request cannot make an unrelated earlier result look like the latest stable
+    prefix.
+    """
+    latest_user_idx: int | None = None
+    for message_idx in range(len(messages) - 1, -1, -1):
+        if _is_message_user_role(messages[message_idx]):
+            latest_user_idx = message_idx
+            break
+    if latest_user_idx is None or latest_user_idx == len(messages) - 1:
+        return None
+
+    pending_tool_request_ids: set[str] = set()
+    latest_completed_idx: int | None = None
+    for tool_idx, msg in enumerate(messages[latest_user_idx + 1 :], start=latest_user_idx + 1):
+        pending_tool_request_ids.update(_tool_request_ids(msg))
+        result_id = _tool_result_id(msg)
+        if result_id is None:
+            continue
+        if result_id in pending_tool_request_ids:
+            pending_tool_request_ids.remove(result_id)
+            latest_completed_idx = tool_idx
+
+    if pending_tool_request_ids:
+        return None
+    if latest_completed_idx != len(messages) - 1:
+        return None
+    return latest_completed_idx
+
+
 _PRIOR_TURN_CACHE_TRUTHY: frozenset[str] = frozenset({"1", "true", "yes", "on"})
 _PRIOR_TURN_CACHE_FALSY: frozenset[str] = frozenset({"0", "false", "no", "off"})
 
@@ -619,12 +689,12 @@ def _apply_anthropic_history_cache(
     Returns the input unchanged for non-Anthropic models, conversations shorter
     than 3 messages, when ``_prior_turn_cache_enabled`` is off, when the
     conversation has fewer than ``_prior_turn_cache_min_turns`` completed user
-    turns, and when no markable non-user content distinct from the system
-    breakpoint exists. The "only place the intermediate when stable history
-    exceeds 20 blocks" rule falls out of the single walk: if the front
-    breakpoint (or index 0) is reached before 18 blocks accumulate, the front's
-    own 20-block lookback already reaches the prior-turn breakpoint and no
-    intermediate is placed.
+    turns and is not inside an active tool loop, and when no markable non-user
+    content distinct from the system breakpoint exists. The "only place the
+    intermediate when stable history exceeds 20 blocks" rule falls out of the
+    single walk: if the front breakpoint (or index 0) is reached before 18
+    blocks accumulate, the front's own 20-block lookback already reaches the
+    prior-turn breakpoint and no intermediate is placed.
 
     The returned list is a shallow copy with only the marked messages replaced
     by new dicts; the caller's list and message dicts are never mutated.
@@ -633,39 +703,52 @@ def _apply_anthropic_history_cache(
         return messages
     if not _prior_turn_cache_enabled():
         return messages
-    if _count_user_turns(messages) < _prior_turn_cache_min_turns():
+    latest_tool_result_idx = _latest_completed_tool_result_index_after_latest_user(messages)
+    if _count_user_turns(messages) < _prior_turn_cache_min_turns() and latest_tool_result_idx is None:
         return messages
 
-    # Skip the trailing active turn once: the trailing user message(s) plus any
-    # tool-result tail are the new input and must not be cached.
-    idx = len(messages) - 1
-    while idx >= 0 and (_is_message_user_role(messages[idx]) or _is_message_tool_role(messages[idx])):
-        idx -= 1
-
-    # Prior-turn breakpoint: continue back, skipping user messages and the
-    # already-marked system breakpoint, and mark the first markable non-user
-    # message. Skipping already-marked content avoids re-placing on the slot
-    # ``_apply_anthropic_prompt_cache`` owns (Anthropic treats a second mark at
-    # the same position as one breakpoint — a wasted slot).
+    # Prior-turn breakpoint. In an active tool loop, place it directly on the
+    # latest matched tool result so the next iteration reads everything through
+    # that result from cache. For ordinary multi-turn chat, skip the trailing
+    # active user/tool tail, then walk backward to the last stable non-user
+    # message before the active turn. Skipping already-marked content avoids
+    # re-placing on the slot ``_apply_anthropic_prompt_cache`` owns (Anthropic
+    # treats a second mark at the same position as one breakpoint — a wasted
+    # slot).
     prior_turn_idx: int | None = None
     prior_turn_content: Any = None
-    while idx >= 0:
-        target = messages[idx]
-        if _is_message_user_role(target):
+    prior_turn_anchor_idx: int | None = None
+    if latest_tool_result_idx is not None:
+        content = messages[latest_tool_result_idx].get("content")
+        prior_turn_anchor_idx = latest_tool_result_idx
+        if not _content_already_cache_marked(content):
+            marked = _mark_content_parts_for_cache(content)
+            if marked is not content:
+                prior_turn_idx = latest_tool_result_idx
+                prior_turn_content = marked
+    else:
+        idx = len(messages) - 1
+        while idx >= 0 and (_is_message_user_role(messages[idx]) or _is_message_tool_role(messages[idx])):
             idx -= 1
-            continue
-        content = target.get("content")
-        if _content_already_cache_marked(content):
-            idx -= 1
-            continue
-        marked = _mark_content_parts_for_cache(content)
-        if marked is not content:
-            prior_turn_idx = idx
-            prior_turn_content = marked
-            break
-        idx -= 1
 
-    if prior_turn_idx is None:
+        while idx >= 0:
+            target = messages[idx]
+            if _is_message_user_role(target):
+                idx -= 1
+                continue
+            content = target.get("content")
+            if _content_already_cache_marked(content):
+                idx -= 1
+                continue
+            marked = _mark_content_parts_for_cache(content)
+            if marked is not content:
+                prior_turn_idx = idx
+                prior_turn_content = marked
+                prior_turn_anchor_idx = idx
+                break
+            idx -= 1
+
+    if prior_turn_anchor_idx is None:
         # No markable non-user content distinct from the system breakpoint.
         return messages
 
@@ -680,7 +763,7 @@ def _apply_anthropic_history_cache(
     intermediate_idx: int | None = None
     intermediate_content: Any = None
     distance = 0
-    m = prior_turn_idx - 1
+    m = prior_turn_anchor_idx - 1
     while m >= 0:
         candidate = messages[m]
         candidate_content = candidate.get("content")
@@ -698,8 +781,12 @@ def _apply_anthropic_history_cache(
                 break
         m -= 1
 
+    if prior_turn_idx is None and intermediate_idx is None:
+        return messages
+
     updated = list(messages)
-    updated[prior_turn_idx] = {**messages[prior_turn_idx], "content": prior_turn_content}
+    if prior_turn_idx is not None:
+        updated[prior_turn_idx] = {**messages[prior_turn_idx], "content": prior_turn_content}
     if intermediate_idx is not None:
         updated[intermediate_idx] = {**messages[intermediate_idx], "content": intermediate_content}
     return updated

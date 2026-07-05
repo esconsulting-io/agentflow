@@ -837,8 +837,8 @@ def test_inject_runtime_context_prepends_user_prompt_blocks_and_appends_context(
 
 
 # ---------------------------------------------------------------------------
-# Per-run injection memo: run-invariant blocks resolved once; the latest-user
-# target and datetime block are re-derived every turn.
+# Per-run injection memo: run-invariant blocks and the turn-start datetime are
+# resolved once; the latest-user target is re-derived every turn.
 # ---------------------------------------------------------------------------
 
 
@@ -855,7 +855,7 @@ def _strip_datetime_block(content: str) -> str:
 
 
 class _CountingMixinHost(_MixinHost):
-    """Counts run-invariant resolutions and emits a changing datetime source."""
+    """Counts run-invariant resolutions and datetime reads."""
 
     def __init__(self):
         super().__init__()
@@ -868,7 +868,7 @@ class _CountingMixinHost(_MixinHost):
 
     def _build_datetime_context_block(self, request_context):
         # Real injector calls datetime.now() here; substitute a deterministic
-        # monotonically-changing value so the test catches accidental
+        # monotonically-changing value so the test catches accidental datetime
         # re-resolution within a single run.
         self._datetime_tick += 1
         return f"<datetime>\n  tick: {self._datetime_tick}\n</datetime>"
@@ -905,7 +905,7 @@ def test_injection_invariants_use_system_context_builder_without_datetime():
     ]
 
 
-def test_injection_invariants_resolved_once_datetime_refreshes_per_turn():
+def test_injection_invariants_resolved_once_datetime_pinned_per_run():
     host = _CountingMixinHost()
     request_context = RuntimeContext(
         runtime_prompt_blocks={"page": "<page_context>dashboard</page_context>"},
@@ -944,17 +944,15 @@ def test_injection_invariants_resolved_once_datetime_refreshes_per_turn():
     assert host.resolve_calls == 1
 
     c1, c2, c3 = out1[1]["content"], out2[1]["content"], out3[1]["content"]
-    # The datetime slot is rebuilt every turn so "now" does not go stale in a
-    # long-running tool loop.
     assert "tick: 1" in c1
-    assert "tick: 2" in c2
-    assert "tick: 3" in c3
-    # Everything except the datetime slot is byte-identical across turns.
-    assert _strip_datetime_block(c1) == _strip_datetime_block(c2) == _strip_datetime_block(c3)
-    # Byte-identical to a from-scratch (no-memo) resolve of the same turn,
-    # except for the live datetime read.
+    assert "tick: 1" in c2
+    assert "tick: 1" in c3
+    assert host._datetime_tick == 1
+    # The whole injected prefix stays byte-identical across tool-loop turns.
+    assert c1 == c2 == c3
+    # Byte-identical to a from-scratch (no-memo) resolve of the same turn.
     fresh = _fresh_resolve(_CountingMixinHost, history, request_context)
-    assert _strip_datetime_block(fresh[1]["content"]) == _strip_datetime_block(c3)
+    assert fresh[1]["content"] == c3
     # Tool messages flow through untouched; only the user turn is rewritten.
     assert out3[-1] == {"role": "tool", "tool_call_id": "t1", "content": "result"}
     assert out3[0]["content"] == "stable system prefix"

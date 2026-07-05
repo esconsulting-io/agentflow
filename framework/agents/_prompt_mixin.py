@@ -597,16 +597,15 @@ class PromptMixin:
         avoid a double-wrap. Page / selection context still applies.
 
         ``request_context`` is fixed for the whole ``_do()`` run, so the
-        prefixes, reminders, and non-datetime dynamic blocks derive from it
-        and are invariant for the run: resolved once into ``invariants`` and
-        reused every turn so the provider prompt-cache prefix stays stable.
+        prefixes, reminders, datetime, and dynamic blocks derive from it and
+        are invariant for the run: resolved once into ``invariants`` and reused
+        every turn so the provider prompt-cache prefix stays stable.
 
-        The injection *target* (latest user message) and datetime block are
-        still re-derived every turn: compaction / reactive recovery can replace
-        ``conversation_history`` wholesale (so a memoized index could point at
-        a different same-content turn), a sub-agent parent injection can append
-        a later user turn mid-loop, and "now" must stay current during
-        long-running agent sessions.
+        The injection *target* (latest user message) is still re-derived every
+        turn: compaction / reactive recovery can replace ``conversation_history``
+        wholesale (so a memoized index could point at a different same-content
+        turn), and a sub-agent parent injection can append a later user turn
+        mid-loop.
         """
         latest_user_idx: int | None = None
         for index in range(len(messages) - 1, -1, -1):
@@ -623,9 +622,7 @@ class PromptMixin:
         if invariants.should_include_datetime and not self._rebuilder_datetime_prefix_present(
             messages[latest_user_idx].get("content")
         ):
-            datetime_block = self._build_runtime_context_block_or_none(
-                "datetime", self._build_datetime_context_block, request_context
-            )
+            datetime_block = invariants.datetime_context_block
             if datetime_block:
                 context_blocks.append(datetime_block)
         context_blocks.extend(invariants.context_blocks_without_datetime)
@@ -651,13 +648,21 @@ class PromptMixin:
     ) -> RuntimeContextInvariants:
         """Resolve the run-invariant injection inputs from ``request_context``.
 
-        Everything here is a pure function of ``request_context``, which
-        ``_prepare_run`` builds once and never mutates mid-run. The datetime
-        block and the injection target are excluded — they are the per-turn
-        inputs and are derived by the caller every turn.
+        Everything here is a pure function of ``request_context`` plus a single
+        turn-start datetime snapshot. ``_prepare_run`` builds ``request_context``
+        once and never mutates it mid-run. The injection target is excluded —
+        it is derived by the caller every turn.
         """
+        should_include_datetime = self._should_include_datetime(request_context)
         return RuntimeContextInvariants(
-            should_include_datetime=self._should_include_datetime(request_context),
+            should_include_datetime=should_include_datetime,
+            datetime_context_block=(
+                self._build_runtime_context_block_or_none(
+                    "datetime", self._build_datetime_context_block, request_context
+                )
+                if should_include_datetime
+                else None
+            ),
             context_blocks_without_datetime=self._build_runtime_system_context_blocks(
                 request_context,
                 include_datetime=False,
@@ -687,7 +692,7 @@ class PromptMixin:
         return False
 
     def _build_datetime_context_block(self, request_context: RuntimeContext | None) -> str:
-        """Per-request datetime block so "now" is always current."""
+        """Datetime block resolved once at the start of an agent run."""
         user_tz = None
         if request_context is not None and request_context.user_timezone:
             user_tz = request_context.user_timezone.strip()
