@@ -335,9 +335,6 @@ async def list_knowledge_bases() -> AsyncGenerator[dict[str, Any], None]:
                         "file_count": counts["file_count"],
                         "chunk_count": counts["chunk_count"],
                         "updated_at": kb.updated_at.isoformat() if getattr(kb, "updated_at", None) else "",
-                        "vector_db_type": kb.vector_db_type,
-                        "enable_reranking": bool(kb.reranker_model),
-                        "enable_contextual_retrieval": bool(kb.contextual_model),
                         "group": kb.group,
                         "tags": kb.tags,
                     }
@@ -360,15 +357,14 @@ async def list_knowledge_bases() -> AsyncGenerator[dict[str, Any], None]:
         yield {
             "knowledge_bases": kb_list,
             "total_count": len(kb_list),
-            "timestamp": time.time(),
         }
 
     except Exception as e:
         safe_error = redact_text(str(e))
         logger.error(f"Error listing knowledge bases: {safe_error}", exc_info=True)
-        yield {
-            "knowledge_bases": [],
-            "total_count": 0,
-            "error": f"Failed to list knowledge bases: {safe_error}",
-            "timestamp": time.time(),
-        }
+        raise ToolError(
+            f"Failed to list knowledge bases: {safe_error}",
+            tool_name="list_knowledge_bases",
+            error_type="KNOWLEDGE_BASE_LIST_ERROR",
+            is_retryable=True,
+        ) from e
