@@ -264,6 +264,195 @@ async def test_send_slack_message_preserves_free_text_whitespace(monkeypatch: py
     assert result["action_handle"]["thread_ts"] == "1737678000.123456"
 
 
+async def test_send_slack_upload_returns_threadable_message_handle(monkeypatch: pytest.MonkeyPatch) -> None:
+    operations: list[str] = []
+
+    async def fake_resolve_file_attachments(file_ids, *, tool_name):
+        assert file_ids == ["file-1"]
+        assert tool_name == "send_slack_message"
+        return [
+            {
+                "name": "report.pdf",
+                "contentBase64": "cGRm",
+                "contentType": "application/pdf",
+            }
+        ]
+
+    async def fake_execute_graphql(operation_name, query, variables, tool_name):
+        operations.append(operation_name)
+        assert tool_name == "send_slack_message"
+        if operation_name == "SlackUploadFile":
+            assert variables["input"]["channel"] == "C123"
+            assert variables["input"]["threadTs"] == "1737678000.000001"
+            assert variables["input"]["initialComment"] == "See attached"
+            return {
+                "slackUploadFile": {
+                    "ok": True,
+                    "file": {"id": "F123", "name": "report.pdf", "permalink": "https://files.example/F123"},
+                }
+            }
+        if operation_name == "SlackThreadReplies":
+            assert variables == {"channel": "C123", "thread_ts": "1737678000.000001", "limit": 20}
+            return {
+                "slackThreadReplies": {
+                    "conversation_id": "C123",
+                    "thread_ts": "1737678000.000001",
+                    "messages": [
+                        {
+                            "ts": "1737678000.123456",
+                            "thread_ts": "1737678000.000001",
+                            "text": "See attached",
+                            "files": [{"id": "F123", "name": "report.pdf"}],
+                        }
+                    ],
+                }
+            }
+        raise AssertionError(f"Unexpected operation: {operation_name}")
+
+    monkeypatch.setattr(slack_tools, "resolve_file_attachments", fake_resolve_file_attachments)
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await slack_tools.send_slack_message(
+        channel_id="C123",
+        action="upload_files",
+        text="See attached",
+        thread_ts="1737678000.000001",
+        file_ids=["file-1"],
+    )
+
+    assert operations == ["SlackUploadFile", "SlackThreadReplies"]
+    assert result == {
+        "success": True,
+        "conversation_id": "C123",
+        "ts": "1737678000.123456",
+        "thread_ts": "1737678000.000001",
+        "text": "See attached",
+        "files": [{"file_id": "F123", "name": "report.pdf", "permalink": "https://files.example/F123"}],
+        "action_handle": {
+            "kind": "slack_message",
+            "origin": "agent",
+            "provider": "slack",
+            "conversation_id": "C123",
+            "ts": "1737678000.123456",
+            "thread_ts": "1737678000.000001",
+            "scheduled": False,
+        },
+    }
+
+
+async def test_post_meeting_notes_to_slack_returns_posted_message_handle(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_execute_graphql(operation_name, query, variables, tool_name):
+        assert tool_name == "post_meeting_notes_to_slack"
+        if operation_name == "PostNoteToSlack":
+            assert variables == {"input": {"noteUuid": "note-1", "channel": "C123", "body": "Summary body"}}
+            return {"postNoteToSlack": {"note": {"uuid": "note-1", "name": "Weekly review"}}}
+        if operation_name == "SlackChannelHistory":
+            return {
+                "slackChannelHistory": {
+                    "conversation_id": "C123",
+                    "messages": [{"ts": "1737678000.123456", "text": "Summary body"}],
+                }
+            }
+        raise AssertionError(f"Unexpected operation: {operation_name}")
+
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await slack_tools.post_meeting_notes_to_slack(
+        note_uuid="note-1",
+        channel_id="C123",
+        body="Summary body",
+    )
+
+    assert result == {
+        "success": True,
+        "conversation_id": "C123",
+        "ts": "1737678000.123456",
+        "thread_ts": "1737678000.123456",
+        "text": "Summary body",
+        "note_uuid": "note-1",
+        "note": {"uuid": "note-1", "name": "Weekly review"},
+        "action_handle": {
+            "kind": "slack_message",
+            "origin": "agent",
+            "provider": "slack",
+            "conversation_id": "C123",
+            "ts": "1737678000.123456",
+            "thread_ts": "1737678000.123456",
+            "scheduled": False,
+        },
+    }
+
+
+async def test_post_meeting_notes_ignores_substring_history_match(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_execute_graphql(operation_name, query, variables, tool_name):
+        if operation_name == "PostNoteToSlack":
+            return {"postNoteToSlack": {"note": {"uuid": "note-1", "name": "Hi"}}}
+        if operation_name == "SlackChannelHistory":
+            return {
+                "slackChannelHistory": {
+                    "conversation_id": "C123",
+                    "messages": [
+                        {"ts": "1737678000.000001", "text": "Ship this Hi later"},
+                        {"ts": "1737678000.123456", "text": "Hi team"},
+                    ],
+                }
+            }
+        raise AssertionError(f"Unexpected operation: {operation_name}")
+
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await slack_tools.post_meeting_notes_to_slack(note_uuid="note-1", channel_id="C123")
+
+    assert result["ts"] == "1737678000.123456"
+
+
+async def test_post_meeting_notes_skips_history_match_with_invalid_ts(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def fake_execute_graphql(operation_name, query, variables, tool_name):
+        if operation_name == "PostNoteToSlack":
+            return {"postNoteToSlack": {"note": {"uuid": "note-1", "name": "Weekly review"}}}
+        if operation_name == "SlackChannelHistory":
+            return {
+                "slackChannelHistory": {
+                    "conversation_id": "C123",
+                    "messages": [
+                        {"ts": "not-a-ts", "text": "Weekly review"},
+                        {"ts": "1737678000.123456", "text": "Weekly review"},
+                    ],
+                }
+            }
+        raise AssertionError(f"Unexpected operation: {operation_name}")
+
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await slack_tools.post_meeting_notes_to_slack(note_uuid="note-1", channel_id="C123")
+
+    assert result["ts"] == "1737678000.123456"
+
+
+async def test_post_meeting_notes_distinguishes_history_verification_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_execute_graphql(operation_name, query, variables, tool_name):
+        if operation_name == "PostNoteToSlack":
+            return {"postNoteToSlack": {"note": {"uuid": "note-1", "name": "Weekly review"}}}
+        if operation_name == "SlackChannelHistory":
+            raise ToolError("history unavailable", tool_name=tool_name, error_type="SlackHistoryUnavailable")
+        raise AssertionError(f"Unexpected operation: {operation_name}")
+
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError) as exc_info:
+        await slack_tools.post_meeting_notes_to_slack(note_uuid="note-1", channel_id="C123")
+
+    assert exc_info.value.error_type == "SlackPostVerificationError"
+    assert exc_info.value.is_retryable is False
+    assert "do not retry the post" in exc_info.value.message
+    assert exc_info.value.details == {
+        "verification_error_type": "SlackHistoryUnavailable",
+        "verification_error": "history unavailable",
+    }
+
+
 @pytest.mark.asyncio
 async def test_send_slack_message_rejects_channel_name() -> None:
     # ``channel_id`` has ``pattern=r'^[CDG]'`` on the Pydantic type, so the
@@ -451,14 +640,25 @@ async def test_post_meeting_notes_omits_body_when_not_provided(monkeypatch: pyte
     captured: dict[str, object] = {}
 
     async def fake_execute_graphql(operation_name, query, variables, tool_name):
-        captured["variables"] = variables
-        return {"postNoteToSlack": {"note": {"uuid": "note-1", "name": "QBR"}}}
+        if operation_name == "PostNoteToSlack":
+            captured["variables"] = variables
+            return {"postNoteToSlack": {"note": {"uuid": "note-1", "name": "QBR"}}}
+        if operation_name == "SlackChannelHistory":
+            return {
+                "slackChannelHistory": {
+                    "conversation_id": "C123",
+                    "messages": [{"ts": "1737678000.123456", "text": "QBR"}],
+                }
+            }
+        raise AssertionError(f"Unexpected operation: {operation_name}")
 
     monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
 
     result = await slack_tools.post_meeting_notes_to_slack(note_uuid="note-1", channel_id="C123")
 
     assert result["note_uuid"] == "note-1"
+    assert result["ts"] == "1737678000.123456"
+    assert result["action_handle"]["ts"] == "1737678000.123456"
     assert captured["variables"]["input"] == {"noteUuid": "note-1", "channel": "C123"}
 
 

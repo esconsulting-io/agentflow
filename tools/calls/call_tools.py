@@ -233,6 +233,10 @@ def _fill_result_from_state(result: dict[str, Any], state: Any | None) -> dict[s
         state, "ended_reason", None
     ):
         result["ended_reason"] = state.ended_reason
+    if not result.get("phone_number") and getattr(state, "phone_number", None):
+        result["phone_number"] = state.phone_number
+    if "contact_name" not in result:
+        result["contact_name"] = getattr(state, "contact_name", None)
     return result
 
 
@@ -288,7 +292,7 @@ def _extract_result(call_data: dict[str, Any]) -> dict[str, Any]:
     description=(
         "Place an outbound voice call to a phone number. "
         "A voice agent will conduct the conversation based on the objective you provide. "
-        "Returns the call transcript and outcome when the call ends. "
+        "Returns the normalized phone_number, contact_name, call_id, transcript, and outcome when the call ends. "
         "This tool is long-running — use blocking=false for calls expected to last more than a few seconds."
     ),
     tags=["voice", "call", "phone", "outbound"],
@@ -355,6 +359,8 @@ async def make_call(
     # REST data takes precedence: _extract_result builds the result from the Vapi REST
     # response, and _fill_result_from_state only backfills fields the REST response left empty.
     result = _fill_result_from_state(_extract_result(completed), state)
+    result.setdefault("phone_number", normalized_phone)
+    result.setdefault("contact_name", contact_name)
     logger.info(f"Call {call_id} finished: status={result['status']}, duration={result['duration_seconds']}s")
     return result
 

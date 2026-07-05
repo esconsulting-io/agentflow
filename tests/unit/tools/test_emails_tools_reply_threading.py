@@ -49,6 +49,14 @@ async def test_send_email_resolves_reply_headers_from_reply_to_email_id(monkeypa
     assert result == {
         "success": True,
         "message_id": "sent-message-id",
+        "to": "user@example.com",
+        "cc": None,
+        "bcc": None,
+        "subject": "Re: Hi",
+        "thread_id": "thread-1",
+        "in_reply_to": "<rfc-message@example.com>",
+        "is_forward": False,
+        "attachment_count": 0,
         "action_handle": {
             "kind": "email_message",
             "origin": "agent",

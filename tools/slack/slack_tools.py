@@ -5,6 +5,7 @@ GraphQL-based tools for interacting with Slack via the Syncly API.
 These tools interact with the Slack endpoints defined in the API's GraphQL schema.
 """
 
+import time
 from typing import Annotated, Any, Literal
 
 from pydantic import Field
@@ -15,6 +16,7 @@ from framework.base_client import depends_on_client
 from framework.context.tool_context import get_bearer_token, get_tenant_id, get_user_id
 from framework.decorators import tool
 from framework.exceptions import ToolError
+from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.graphql_helper import execute_graphql
 from tools.slack._queries import (
@@ -98,6 +100,8 @@ SlackUserLimit = Annotated[int, Field(ge=1, le=MAX_SLACK_USER_LIMIT)]
 SlackHistoryLimit = Annotated[int, Field(ge=1, le=MAX_SLACK_HISTORY_LIMIT)]
 SlackSearchLimit = Annotated[int, Field(ge=1, le=MAX_SLACK_SEARCH_LIMIT)]
 SlackFileIdList = Annotated[list[SlackFileId], Field(min_length=1, max_length=MAX_SLACK_FILE_IDS)]
+
+logger = get_logger()
 
 
 def _slack_api_error(value: Any) -> str:
@@ -512,6 +516,7 @@ async def post_meeting_notes_to_slack(
         payload["body"] = body
     variables = {"input": payload}
 
+    started_at_ts = _current_slack_timestamp()
     data = await _execute_slack_graphql(
         "PostNoteToSlack",
         POST_NOTE_TO_SLACK_MUTATION,
@@ -519,12 +524,234 @@ async def post_meeting_notes_to_slack(
         tool_name=tool_name,
     )
     result = require_response_object(data.get("postNoteToSlack"), field_name="postNoteToSlack", tool_name=tool_name)
+    note = result.get("note")
+    note_name = note.get("name") if isinstance(note, dict) else None
+    message = await _find_recent_slack_message(
+        channel=channel_id,
+        text_candidates=[candidate for candidate in (body, note_name) if isinstance(candidate, str) and candidate],
+        oldest=started_at_ts,
+        tool_name=tool_name,
+    )
+    ts = message["ts"]
+    thread_ts = message.get("thread_ts") or ts
+    return _slack_message_result(
+        conversation_id=channel_id,
+        ts=ts,
+        thread_ts=thread_ts,
+        text=message.get("text"),
+        extra={
+            "note_uuid": note_uuid,
+            "note": note,
+            "permalink": message.get("permalink"),
+        },
+    )
+
+
+def _slack_action_handle(
+    *,
+    conversation_id: str | None,
+    ts: str | None,
+    thread_ts: str | None,
+    scheduled: bool = False,
+    scheduled_message_id: str | None = None,
+    scheduled_at: str | None = None,
+) -> dict[str, Any]:
     return {
-        "success": True,
-        "note_uuid": note_uuid,
-        "note": result.get("note"),
-        "conversation_id": channel_id,
+        "kind": "slack_message",
+        "origin": "agent",
+        "provider": "slack",
+        "conversation_id": conversation_id,
+        "ts": ts,
+        "thread_ts": thread_ts,
+        "scheduled": scheduled,
+        "scheduled_message_id": scheduled_message_id,
+        "scheduled_at": scheduled_at,
     }
+
+
+def _slack_message_result(
+    *,
+    conversation_id: str | None,
+    ts: str | None,
+    thread_ts: str | None,
+    text: str | None,
+    extra: dict[str, Any] | None = None,
+) -> dict[str, Any]:
+    return prune_empty(
+        {
+            "success": True,
+            "conversation_id": conversation_id,
+            "ts": ts,
+            "thread_ts": thread_ts,
+            "text": text,
+            **(extra or {}),
+            "action_handle": _slack_action_handle(
+                conversation_id=conversation_id,
+                ts=ts,
+                thread_ts=thread_ts,
+            ),
+        }
+    )
+
+
+def _current_slack_timestamp() -> str:
+    return f"{time.time():.6f}"
+
+
+def _slack_text_matches_post(message_text: str, text_candidates: list[str]) -> bool:
+    return any(
+        message_text == candidate or message_text.startswith((f"{candidate}\n", f"{candidate} "))
+        for candidate in text_candidates
+    )
+
+
+async def _find_recent_slack_message(
+    *,
+    channel: str,
+    text_candidates: list[str],
+    oldest: str | None,
+    tool_name: str,
+) -> dict[str, Any]:
+    try:
+        messages = await _recent_slack_messages(
+            channel=channel,
+            thread_ts=None,
+            limit=10,
+            oldest=oldest,
+            tool_name=tool_name,
+        )
+    except ToolError as exc:
+        logger.warning(
+            "Slack post verification failed after send",
+            event="slack_post_verification_failed",
+            data={"error_type": exc.error_type, "error": exc.message},
+            tool=tool_name,
+        )
+        raise ToolError(
+            "Slack post succeeded, but message verification failed; do not retry the post unless the user asks",
+            tool_name=tool_name,
+            error_type="SlackPostVerificationError",
+            is_retryable=False,
+            details={"verification_error_type": exc.error_type, "verification_error": exc.message},
+        ) from exc
+
+    for message in messages:
+        message_text = message.get("text")
+        if not isinstance(message_text, str):
+            continue
+        if _slack_text_matches_post(message_text, text_candidates):
+            ts = message.get("ts")
+            try:
+                validate_slack_ts(ts, field_name="ts", tool_name=tool_name)
+                return message
+            except ToolError:
+                continue
+    raise ToolError(
+        "Slack post succeeded, but the posted message timestamp could not be verified; "
+        "do not retry the post unless the user asks",
+        tool_name=tool_name,
+        error_type="SlackPostVerificationError",
+        is_retryable=False,
+        details={"reason": "no_matching_recent_message"},
+    )
+
+
+async def _find_uploaded_slack_message(
+    *,
+    channel: str,
+    file_ids: set[str],
+    thread_ts: str | None,
+    tool_name: str,
+) -> dict[str, Any]:
+    try:
+        messages = await _recent_slack_messages(
+            channel=channel,
+            thread_ts=thread_ts,
+            limit=20,
+            oldest=None,
+            tool_name=tool_name,
+        )
+    except ToolError as exc:
+        logger.warning(
+            "Slack upload verification failed after send",
+            event="slack_upload_verification_failed",
+            data={"error_type": exc.error_type, "error": exc.message},
+            tool=tool_name,
+        )
+        raise ToolError(
+            "Slack upload succeeded, but message verification failed; do not retry the upload unless the user asks",
+            tool_name=tool_name,
+            error_type="SlackUploadVerificationError",
+            is_retryable=False,
+            details={"verification_error_type": exc.error_type, "verification_error": exc.message},
+        ) from exc
+
+    for message in messages:
+        message_file_ids = {
+            file.get("id") for file in message.get("files", []) if isinstance(file, dict) and file.get("id")
+        }
+        if file_ids & message_file_ids:
+            ts = message.get("ts")
+            try:
+                validate_slack_ts(ts, field_name="ts", tool_name=tool_name)
+                return message
+            except ToolError:
+                continue
+    raise ToolError(
+        "Slack upload succeeded, but the posted message timestamp could not be verified; "
+        "do not retry the upload unless the user asks",
+        tool_name=tool_name,
+        error_type="SlackUploadVerificationError",
+        is_retryable=False,
+        details={"reason": "no_matching_recent_file_message"},
+    )
+
+
+async def _recent_slack_messages(
+    *,
+    channel: str,
+    thread_ts: str | None,
+    limit: int,
+    oldest: str | None,
+    tool_name: str,
+) -> list[dict[str, Any]]:
+    if thread_ts:
+        operation_name = "SlackThreadReplies"
+        query = SLACK_THREAD_REPLIES_QUERY
+        payload_key = "slackThreadReplies"
+        variables = {"channel": channel, "thread_ts": thread_ts, "limit": limit}
+    else:
+        operation_name = "SlackChannelHistory"
+        query = SLACK_CHANNEL_HISTORY_QUERY
+        payload_key = "slackChannelHistory"
+        variables = {"channel": channel, "limit": limit}
+    if oldest:
+        variables["oldest"] = oldest
+
+    data = await _execute_slack_graphql(operation_name, query, variables, tool_name=tool_name)
+    history = require_response_object(data.get(payload_key), field_name=payload_key, tool_name=tool_name)
+    return compact_slack_messages(
+        require_response_list(history.get("messages"), field_name=f"{payload_key}.messages", tool_name=tool_name),
+        field_name=f"{payload_key}.messages",
+        tool_name=tool_name,
+    )
+
+
+def _slack_upload_result(
+    *,
+    conversation_id: str,
+    message: dict[str, Any],
+    text: str | None,
+    files: list[dict[str, Any]],
+) -> dict[str, Any]:
+    ts = message["ts"]
+    return _slack_message_result(
+        conversation_id=conversation_id,
+        ts=ts,
+        thread_ts=message.get("thread_ts") or ts,
+        text=text,
+        extra={"files": files},
+    )
 
 
 async def _send_slack_message_via_graphql(
@@ -566,27 +793,25 @@ async def _send_slack_message_via_graphql(
     response_thread_ts = result.get("thread_ts") or variables["input"].get("thread_ts") or sent_ts
     scheduled_at_response = result.get("scheduledAt")
     scheduled_message_id = result.get("scheduled_message_id")
+    scheduled = bool(result.get("scheduled"))
     return {
         "success": True,
         "ts": sent_ts,
         "conversation_id": conversation_id,
         "user": result.get("user"),
         "text": text,
-        "scheduled": bool(result.get("scheduled")),
+        "scheduled": scheduled,
         "scheduled_message_id": scheduled_message_id,
         "scheduled_at": scheduled_at_response,
         "thread_ts": response_thread_ts,
-        "action_handle": {
-            "kind": "slack_message",
-            "origin": "agent",
-            "provider": "slack",
-            "conversation_id": conversation_id,
-            "ts": sent_ts,
-            "thread_ts": response_thread_ts,
-            "scheduled": bool(result.get("scheduled")),
-            "scheduled_message_id": scheduled_message_id,
-            "scheduled_at": scheduled_at_response,
-        },
+        "action_handle": _slack_action_handle(
+            conversation_id=conversation_id,
+            ts=sent_ts,
+            thread_ts=response_thread_ts,
+            scheduled=scheduled,
+            scheduled_message_id=scheduled_message_id,
+            scheduled_at=scheduled_at_response,
+        ),
     }
 
 
@@ -601,7 +826,8 @@ async def _send_slack_message_via_graphql(
         "For messages: provide channel_id + text. "
         "For file uploads: set action='upload_files' and provide file_ids from prior tool results. "
         "For reactions: provide channel_id + reaction_emoji + message_ts (text is ignored). "
-        "For 1:1 DMs by person-name, use find_slack_users + send_slack_dm instead."
+        "For 1:1 DMs by person-name, use find_slack_users + send_slack_dm instead. "
+        "Message and upload results include conversation_id, ts, thread_ts, text, and action_handle."
     ),
     tags=["slack", "message", "send", "reaction", "file", "graphql"],
     group="Slack",
@@ -717,23 +943,19 @@ async def send_slack_message(
             initial_comment=text_value if has_text else None,
             tool_name=tool_name,
         )
-
-    # If we uploaded files with a comment, the message was sent with the upload.
-    if file_results and has_text:
-        return {
-            "success": True,
-            "conversation_id": channel_id,
-            "text": text_value if has_text else None,
-            "files": file_results,
-        }
-
-    # If files only (no text), return upload results.
-    if file_results and not has_text:
-        return {
-            "success": True,
-            "conversation_id": channel_id,
-            "files": file_results,
-        }
+        uploaded_file_ids = {file["file_id"] for file in file_results if file.get("file_id")}
+        posted_message = await _find_uploaded_slack_message(
+            channel=channel_id,
+            file_ids=uploaded_file_ids,
+            thread_ts=thread_value,
+            tool_name=tool_name,
+        )
+        return _slack_upload_result(
+            conversation_id=channel_id,
+            message=posted_message,
+            text=text_value if has_text else posted_message.get("text"),
+            files=file_results,
+        )
 
     # Standard message send (no files).
     scheduled_at_value = (
@@ -886,10 +1108,13 @@ async def _upload_slack_files(
             )
 
         file_info = result.get("file", {})
+        file_id = file_info.get("id") if isinstance(file_info, dict) else None
+        if not isinstance(file_id, str) or not file_id:
+            raise ToolError("Slack upload succeeded but did not return a file id", tool_name=tool_name)
         results.append(
             prune_empty(
                 {
-                    "file_id": file_info.get("id"),
+                    "file_id": file_id,
                     "name": file_info.get("name", attachment["name"]),
                     "permalink": file_info.get("permalink"),
                 }

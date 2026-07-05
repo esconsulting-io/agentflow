@@ -47,6 +47,7 @@ MAX_EMAIL_THREAD_OFFSET = 100
 MAX_EMAIL_FILTER_IDS = 100
 MAX_EMAIL_ATTACHMENTS = 25
 MAX_EMAIL_ID_CHARS = 512
+MAX_EMAIL_RECIPIENTS_CHARS = 2048
 MAX_EMAIL_THREAD_SCAN = 500
 MAX_EMAIL_ATTACHMENT_BYTES = 2 * 1024 * 1024
 MAX_EMAIL_ATTACHMENT_TEXT_CHARS = 12_000
@@ -62,6 +63,7 @@ EmailAttachmentTextChars = Annotated[int, Field(ge=1, le=MAX_EMAIL_ATTACHMENT_TE
 EmailRecipientString = Annotated[
     str,
     Field(
+        max_length=MAX_EMAIL_RECIPIENTS_CHARS,
         description="One or more email addresses separated by commas, with an optional single space after each comma.",
     ),
 ]
@@ -244,6 +246,8 @@ def _validate_email_recipients(value: Any, *, field_name: str, tool_name: str, r
         return None
     if not isinstance(value, str):
         raise ToolError(f"{field_name} must be a comma-separated string of email addresses", tool_name=tool_name)
+    if len(value) > MAX_EMAIL_RECIPIENTS_CHARS:
+        raise ToolError(f"{field_name} cannot exceed {MAX_EMAIL_RECIPIENTS_CHARS} characters", tool_name=tool_name)
     if not value:
         if required:
             raise ToolError(f"{field_name} is required", tool_name=tool_name)
@@ -1101,7 +1105,7 @@ async def manage_email(
         "and forwards (pass forwarded_message_id). "
         "Reply-all is caller-composed: pass the desired to/cc recipients; this tool does not infer them. "
         "Attachments must be AgentFlow uploaded/generated file IDs from uploads, search_attachments, or save_as_file. "
-        "Returns {success, message_id}."
+        "Returns {success, message_id, to, cc, bcc, subject, thread_id, in_reply_to, is_forward, attachment_count}."
     ),
     tags=["emails", "send", "reply", "forward", "graphql"],
     group="Emails",
@@ -1234,21 +1238,29 @@ async def send_email(
         error_msg = send_result.get("message", "Unknown error") if isinstance(send_result, dict) else "No response"
         raise ToolError(f"Failed to send email: {error_msg}", tool_name="send_email")
 
-    # Keep the GraphQL payload exact. The workflow handle uses only fields known at this boundary.
     message_id = send_result.get("message_id")
+    if not isinstance(message_id, str) or not message_id or message_id != message_id.strip():
+        raise ToolError("Email provider did not return a valid message_id", tool_name="send_email")
+
     result: dict[str, Any] = {
         "success": True,
         "message_id": message_id,
-    }
-    if isinstance(message_id, str) and message_id and message_id == message_id.strip():
-        action_handle: dict[str, Any] = {
+        "to": to,
+        "cc": cc,
+        "bcc": bcc,
+        "subject": subject or "",
+        "thread_id": thread_id,
+        "in_reply_to": in_reply_to,
+        "is_forward": is_forward,
+        "attachment_count": len(cleaned_attachments),
+        "action_handle": {
             "kind": "email_message",
             "origin": "agent",
             "message_id": message_id,
-        }
-        if thread_id:
-            action_handle["thread_id"] = thread_id
-        result["action_handle"] = action_handle
+        },
+    }
+    if thread_id:
+        result["action_handle"]["thread_id"] = thread_id
     return result
 
 

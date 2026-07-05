@@ -120,6 +120,8 @@ def test_fill_result_from_state_backfills_structured_transcript() -> None:
         {"role": "assistant", "content": "Hi Alex"},
         {"role": "user", "content": "Hi"},
     ]
+    assert filled["phone_number"] == "+14155551234"
+    assert filled["contact_name"] == "Alex"
     assert filled["recording_url"] == "https://recordings.example/call_state_1.mp3"
     assert filled["summary"] == "Short chat."
     assert filled["duration_seconds"] == 12

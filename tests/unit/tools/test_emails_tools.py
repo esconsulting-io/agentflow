@@ -56,8 +56,11 @@ def test_email_tool_schemas_advertise_bounds_and_patterns():
 
     send_schema = _schema_for(emails_tools.send_email)
     assert "comma" in send_schema["properties"]["to"]["description"]
+    assert send_schema["properties"]["to"]["maxLength"] == emails_tools.MAX_EMAIL_RECIPIENTS_CHARS
     assert "comma" in _schema_branch(send_schema, "cc", "string")["description"]
+    assert _schema_branch(send_schema, "cc", "string")["maxLength"] == emails_tools.MAX_EMAIL_RECIPIENTS_CHARS
     assert "comma" in _schema_branch(send_schema, "bcc", "string")["description"]
+    assert _schema_branch(send_schema, "bcc", "string")["maxLength"] == emails_tools.MAX_EMAIL_RECIPIENTS_CHARS
     attachments_schema = _schema_branch(send_schema, "attachments", "array")
     assert attachments_schema["minItems"] == 1
     assert attachments_schema["maxItems"] == emails_tools.MAX_EMAIL_ATTACHMENTS
@@ -397,6 +400,14 @@ async def test_send_email_validates_recipients_and_attachment_ids(monkeypatch):
     assert result == {
         "success": True,
         "message_id": "msg-1",
+        "to": "USER@Example.com, second@example.com, third@example.com",
+        "cc": "A@Example.com, team@example.com",
+        "bcc": "audit@example.com, legal@example.com",
+        "subject": " Hi ",
+        "thread_id": None,
+        "in_reply_to": None,
+        "is_forward": False,
+        "attachment_count": 0,
         "action_handle": {
             "kind": "email_message",
             "origin": "agent",
@@ -404,7 +415,6 @@ async def test_send_email_validates_recipients_and_attachment_ids(monkeypatch):
         },
     }
     assert "provider_message_id" not in result
-    assert "thread_id" not in result
     assert "provider" not in result["action_handle"]
     assert "thread_id" not in result["action_handle"]
     assert captured["file_ids"] == ["file-1"]
@@ -460,6 +470,14 @@ async def test_send_email_resolves_reply_headers_from_reply_to_email_id(monkeypa
     assert result == {
         "success": True,
         "message_id": "sent-message-id",
+        "to": "user@example.com",
+        "cc": None,
+        "bcc": None,
+        "subject": "Re: Hi",
+        "thread_id": "thread-1",
+        "in_reply_to": "<rfc-message@example.com>",
+        "is_forward": False,
+        "attachment_count": 0,
         "action_handle": {
             "kind": "email_message",
             "origin": "agent",
@@ -512,6 +530,14 @@ async def test_send_email_resolves_microsoft_reply_to_email_id_with_provider_id(
     assert result == {
         "success": True,
         "message_id": "sent-message-id",
+        "to": "user@example.com",
+        "cc": None,
+        "bcc": None,
+        "subject": "Re: Hi",
+        "thread_id": "thread-1",
+        "in_reply_to": "provider-message-id",
+        "is_forward": False,
+        "attachment_count": 0,
         "action_handle": {
             "kind": "email_message",
             "origin": "agent",
@@ -549,6 +575,23 @@ async def test_send_email_rejects_reply_to_email_without_rfc_message_id(monkeypa
             body="Body",
             reply_to_email_id="email-1",
         )
+
+
+@pytest.mark.asyncio
+async def test_send_email_rejects_success_without_message_id(monkeypatch):
+    async def fake_resolve_file_attachments(file_ids, *, tool_name):
+        assert file_ids == []
+        assert tool_name == "send_email"
+        return []
+
+    async def fake_execute_graphql(*args, **kwargs):
+        return {"sendEmail": {"success": True, "message_id": None}}
+
+    monkeypatch.setattr(emails_tools, "resolve_file_attachments", fake_resolve_file_attachments)
+    monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match="did not return a valid message_id"):
+        await emails_tools.send_email(to="user@example.com", subject="Hi", body="Body")
 
 
 @pytest.mark.asyncio
