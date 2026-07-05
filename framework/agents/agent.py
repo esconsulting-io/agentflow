@@ -3991,8 +3991,9 @@ class Agent(PromptMixin, Executable):
         Delegates to ``framework.agents.history_rebuilder.rebuild()`` which
         breaks the reconstruction into independently testable stages. Each
         returned message carries its source part seq under ``_seq``.
-        ``user_timezone`` localizes the per-user-turn datetime reminder so
-        historical dates render in the user's local time.
+        ``user_timezone`` is accepted for API compatibility; rebuilt-history
+        timestamp anchors are UTC-only so history cache entries do not vary by
+        viewer timezone.
         """
         return await _rebuild_conversation_history(
             conversation_id,

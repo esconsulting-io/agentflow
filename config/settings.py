@@ -501,6 +501,7 @@ class Settings(BaseSettings):
     AGENTFLOW_RUNTIME_SESSION_AUDIENCE: str | None = None
     AGENTFLOW_RUNTIME_SESSION_TTL_SECONDS: int = 3600
     AGENTFLOW_RUNTIME_SESSION_SCOPES: str | None = None
+    HISTORY_REPLAY_ENRICHMENT_TTL_USER_TURNS: int = 3
 
     # Dev Mode - ONLY enable in development/testing, never in production
     # When enabled, auth is bypassed and a mock dev user is used
@@ -622,6 +623,13 @@ class Settings(BaseSettings):
             raise ValueError("AUTH0_ALGORITHMS value is invalid")
 
         raise ValueError("AUTH0_ALGORITHMS must be a list or string")
+
+    @field_validator("HISTORY_REPLAY_ENRICHMENT_TTL_USER_TURNS")
+    @classmethod
+    def _validate_history_replay_enrichment_ttl(cls, value: int) -> int:
+        if value <= 0:
+            raise ValueError("HISTORY_REPLAY_ENRICHMENT_TTL_USER_TURNS must be greater than zero")
+        return value
 
 
 LOCAL_DEVELOPMENT_ENVIRONMENTS = {"dev", "development", "test", "testing", "local"}

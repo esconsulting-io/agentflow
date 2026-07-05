@@ -1,9 +1,9 @@
-"""Tests for per-user-message datetime reminders across LLM history.
+"""Tests for per-user-message datetime context across LLM history.
 
-Prior user turns are wrapped at history-rebuild time with a
-``<system_context><datetime/></system_context>`` block derived from
-``conversation_parts.started_at``. The active-turn injector detects the
-pre-existing wrap and skips the datetime slot to avoid a double.
+Prior user turns are wrapped at history-rebuild time with compact
+``<sent_at/>`` anchors derived from ``conversation_parts.started_at``. The
+active-turn injector still adds the full current datetime block only to the
+live user turn.
 """
 
 from __future__ import annotations
@@ -71,19 +71,17 @@ def test_wrap_prepends_reminder_to_string_content():
     started = datetime(2026, 4, 20, 14, 30, 0)
     wrapped = _wrap_with_datetime_reminder("Check my calendar", started)
     assert wrapped.startswith("<system_context>")
-    assert "<datetime>" in wrapped
-    assert "utc_date: 2026-04-20" in wrapped
+    assert '<sent_at utc="2026-04-20T14:30:00+00:00"/>' in wrapped
+    assert " local=" not in wrapped
     # Original content preserved after the reminder
     assert wrapped.endswith("Check my calendar")
 
 
-def test_wrap_localizes_when_user_tz_given():
+def test_wrap_uses_timezone_independent_utc_anchor():
     started = datetime(2026, 4, 20, 14, 30, 0)
-    wrapped = _wrap_with_datetime_reminder("ping", started, user_tz="America/Los_Angeles")
-    assert "utc_iso: 2026-04-20T14:30:00+00:00" in wrapped
-    assert "user_timezone: America/Los_Angeles" in wrapped
-    # 14:30 UTC = 07:30 Pacific (PDT in April)
-    assert "user_iso: 2026-04-20T07:30:00-07:00" in wrapped
+    wrapped = _wrap_with_datetime_reminder("ping", started)
+    assert '<sent_at utc="2026-04-20T14:30:00+00:00"/>' in wrapped
+    assert " local=" not in wrapped
 
 
 def test_wrap_returns_content_unchanged_when_started_at_missing():
@@ -108,7 +106,7 @@ def test_wrap_handles_multipart_vision_content():
     assert isinstance(wrapped, list)
     assert len(wrapped) == 3
     assert wrapped[0]["type"] == "text"
-    assert "<datetime>" in wrapped[0]["text"]
+    assert "<sent_at " in wrapped[0]["text"]
     # Original parts preserved in order.
     assert wrapped[1] == content[0]
     assert wrapped[2] == content[1]
@@ -172,10 +170,7 @@ def test_rebuilder_datetime_prefix_present_rejects_non_content_objects():
 
 def test_inject_skips_datetime_when_latest_user_already_has_one():
     host = _MixinHost()
-    started = datetime(2026, 4, 20, 14, 30, 0)
-    # Simulate the rebuilder having already wrapped the latest user
-    # message with a datetime block.
-    pre_wrapped = _wrap_with_datetime_reminder("Follow up?", started)
+    pre_wrapped = "<system_context>\n<datetime>\n</datetime>\n</system_context>\n\nFollow up?"
     messages = [
         {"role": "system", "content": "stable prefix"},
         {"role": "user", "content": "initial question"},
@@ -195,8 +190,7 @@ def test_inject_skips_datetime_when_latest_user_already_has_one():
 def test_inject_still_adds_page_when_latest_has_datetime_already():
     """Datetime is skipped; page reminder (different slot) still applies."""
     host = _MixinHost()
-    started = datetime(2026, 4, 20, 14, 30, 0)
-    pre_wrapped = _wrap_with_datetime_reminder("Follow up?", started)
+    pre_wrapped = "<system_context>\n<datetime>\n</datetime>\n</system_context>\n\nFollow up?"
     messages = [
         {"role": "system", "content": "stable prefix"},
         {"role": "user", "content": pre_wrapped},
@@ -227,6 +221,22 @@ def test_inject_adds_datetime_when_latest_has_none():
     assert result[-1]["content"].count("<datetime>") == 1
 
 
+def test_inject_adds_full_datetime_when_latest_has_compact_sent_at_anchor():
+    host = _MixinHost()
+    compact_anchor = _wrap_with_datetime_reminder("raw question", datetime(2026, 4, 20, 14, 30, 0))
+    messages = [
+        {"role": "system", "content": "stable prefix"},
+        {"role": "user", "content": compact_anchor},
+    ]
+    result = host._inject_runtime_context_into_messages(
+        messages=messages,
+        request_context=RuntimeContext(user_timezone="America/New_York", include_datetime=True),
+    )
+    assert "<sent_at " in result[-1]["content"]
+    assert result[-1]["content"].count("<datetime>") == 1
+    assert "user_timezone: America/New_York" in result[-1]["content"]
+
+
 # ---------------------------------------------------------------------------
 # History rebuilder integration — wrap applied to user parts
 # ---------------------------------------------------------------------------
@@ -239,7 +249,7 @@ def _make_rebuilder_instance(parts):
     return _HistoryRebuilder(conversation_id="conv_test", parent_call_id=None, all_parts=parts)
 
 
-def test_rebuilder_threads_user_tz_into_wrap_when_provided():
+def test_rebuilder_keeps_historical_sent_at_timezone_independent():
     from framework.agents.history_rebuilder import _HistoryRebuilder
 
     part = SimpleNamespace(
@@ -259,8 +269,8 @@ def test_rebuilder_threads_user_tz_into_wrap_when_provided():
     )
     rb._append_user_message(part)
     (msg,) = rb._history
-    assert "user_timezone: America/New_York" in msg["content"]
-    assert "user_iso:" in msg["content"]
+    assert "<sent_at " in msg["content"]
+    assert "America/New_York" not in msg["content"]
 
 
 def test_rebuilder_wraps_each_user_part_with_its_started_at():
@@ -287,9 +297,9 @@ def test_rebuilder_wraps_each_user_part_with_its_started_at():
     rb._append_user_message(user_part_b)
 
     msg_a, msg_b = rb._history
-    assert "utc_date: 2026-04-20" in msg_a["content"]
+    assert 'utc="2026-04-20T09:00:00+00:00"' in msg_a["content"]
     assert "first question" in msg_a["content"]
-    assert "utc_date: 2026-04-21" in msg_b["content"]
+    assert 'utc="2026-04-21T10:00:00+00:00"' in msg_b["content"]
     assert "follow_up" in msg_b["content"]
 
 

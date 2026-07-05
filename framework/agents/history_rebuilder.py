@@ -10,11 +10,12 @@ coroutine which Agent delegates to.
 
 import asyncio
 from dataclasses import dataclass
-from datetime import datetime
+from datetime import datetime, timezone
 import json
 import re
 from typing import Any
 
+from config.settings import settings
 from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
 from framework.agents.message_seq import SEQ_KEY
 from framework.database.base import (
@@ -34,6 +35,7 @@ from framework.prompts.context_aggregation import (
     extract_turn_input_content,
 )
 from framework.prompts.system_context import wrap_system_context
+from framework.prompts.utils import xml_attr
 from framework.services.conversation_service import ConversationService
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
@@ -42,7 +44,6 @@ from framework.tools.result_serialization import (
 )
 from framework.tools.ui_only_fields import llm_facing_result
 from framework.utils.async_tasks import fire_and_forget
-from framework.utils.datetime_utils import format_datetime_block
 from framework.utils.shared_cache import SharedCache
 
 logger = get_logger()
@@ -106,7 +107,7 @@ def _tool_result_to_json_string_with_retrieval_source(
 # Backed by ``SharedCache`` so multi-worker deployments share snapshots
 # across replicas. Each entry holds a
 # ``{history, replay_version, schema_version}`` dict keyed by
-# ``{tenant}:{conversation_id}:tz:{tz}``. ``history`` is the pre-built
+# ``{tenant}:{conversation_id}``. ``history`` is the pre-built
 # LLM-ready messages, each carrying its source part seq under the reserved
 # ``_seq`` key; ``replay_version`` keys snapshot freshness. Every
 # conversation_part write bumps the conversation's ``replay_version``, so a
@@ -125,7 +126,7 @@ def _tool_result_to_json_string_with_retrieval_source(
 
 _HISTORY_CACHE_MAX_SIZE = 500
 _HISTORY_CACHE_TTL_SEC = 1800  # 30 minutes
-_HISTORY_CACHE_SCHEMA_VERSION = 4
+_HISTORY_CACHE_SCHEMA_VERSION = 5
 _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 2
 
 _history_cache = SharedCache(
@@ -140,19 +141,17 @@ _sub_agent_history_cache = SharedCache(
 )
 
 
-def _cache_key(conversation_id: str, user_timezone: str | None = None) -> str:
+def _cache_key(conversation_id: str) -> str:
     """Namespace the cache key by tenant so a shared Redis instance can't
     leak snapshots across tenants (defense in depth — conversation IDs
     are globally unique today, but this future-proofs the isolation).
 
-    Historical user messages include localized datetime reminders, so the
-    timezone is part of the cache identity. Otherwise a user opening the same
-    conversation from another timezone within the TTL can receive stale local
-    timestamps from the previous viewer's cached rebuild.
+    Historical user messages use timezone-independent ``<sent_at>`` anchors.
+    The active turn's full localized datetime block is injected after rebuild,
+    so the replay snapshot no longer needs to vary by viewer timezone.
     """
     tenant = get_current_tenant() or ""
-    tz = (user_timezone or "UTC").strip() or "UTC"
-    return f"{tenant}:{conversation_id}:tz:{tz}"
+    return f"{tenant}:{conversation_id}"
 
 
 def _sub_agent_history_cache_key(conversation_id: str, tool_name: str, replay_version: int, before_seq: int) -> str:
@@ -160,21 +159,27 @@ def _sub_agent_history_cache_key(conversation_id: str, tool_name: str, replay_ve
     return f"{tenant}:{conversation_id}:sub-agent:{tool_name}:replay:{replay_version}:before:{before_seq}"
 
 
-def _wrap_with_datetime_reminder(content: Any, started_at: Any, *, user_tz: str | None = None) -> Any:
-    """Prepend a ``<system_context><datetime/></system_context>`` block
-    to a historical user message using the part's persisted ``started_at``.
+def _wrap_with_datetime_reminder(content: Any, started_at: Any) -> Any:
+    """Prepend a compact ``<sent_at/>`` anchor to a historical user message.
 
-    Gives the LLM a temporal anchor on every prior user turn so it can
-    answer "when did I ask X" without relying only on the current-turn
-    reminder. Localized in the user's timezone when provided; UTC fields
-    are always present as a fallback.
+    Gives the LLM a temporal anchor on prior user turns without replaying the
+    full active-turn datetime reminder on every historical message. The anchor
+    is timezone-independent so root history snapshots can be cached per
+    conversation instead of per viewer timezone.
 
     Returns ``content`` unchanged when ``started_at`` is missing so the
     call site stays a one-liner.
     """
     if not isinstance(started_at, datetime):
         return content
-    reminder = wrap_system_context(format_datetime_block(started_at, user_tz=user_tz))
+    moment_utc = started_at.replace(microsecond=0)
+    if moment_utc.tzinfo is None:
+        logger.debug("Historical started_at is naive; treating it as UTC")
+        moment_utc = moment_utc.replace(tzinfo=timezone.utc)
+    else:
+        moment_utc = moment_utc.astimezone(timezone.utc)
+    sent_at = moment_utc.isoformat()
+    reminder = wrap_system_context(f'<sent_at utc="{xml_attr(sent_at)}"/>')
     if isinstance(content, list):
         # Multipart content (vision messages) — prepend a text part so the
         # reminder renders inline with image parts.
@@ -182,6 +187,164 @@ def _wrap_with_datetime_reminder(content: Any, started_at: Any, *, user_tz: str 
     # String / None / anything else — coerce to str and prepend.
     body = content or ""
     return f"{reminder}\n\n{body}" if body else reminder
+
+
+def _is_real_user_part(part: Any) -> bool:
+    if getattr(part, "part_type", None) != "user":
+        return False
+    raw_extra = getattr(part, "extra_metadata", None)
+    if not raw_extra:
+        extra = {}
+    elif isinstance(raw_extra, dict):
+        extra = raw_extra
+    else:
+        logger.warning(
+            "Conversation part extra_metadata is not a dict; treating it as empty",
+            data={
+                "part_id": getattr(part, "part_id", getattr(part, "id", "?")),
+                "extra_metadata_type": type(raw_extra).__name__,
+            },
+        )
+        extra = {}
+    return not (extra.get("injected") and extra.get("message_kind") == "parent_agent_message")
+
+
+def _part_age_key(part: Any) -> tuple[str, Any]:
+    for attr in ("seq", "part_id", "id", "call_id"):
+        value = getattr(part, attr, None)
+        if value is not None:
+            return (attr, value)
+    logger.warning(
+        "Conversation part is missing identity; using object identity for user turn age",
+        data={
+            "part_type": getattr(part, "part_type", "?"),
+            "call_id": getattr(part, "call_id", None),
+        },
+    )
+    return ("object", id(part))
+
+
+def _history_replay_enrichment_ttl_user_turns() -> int:
+    return settings.HISTORY_REPLAY_ENRICHMENT_TTL_USER_TURNS
+
+
+def _summarize_replayed_enrichment_omission(
+    enrichment_data: dict[str, Any],
+    *,
+    user_turns_after: int,
+    used_raw_content_fallback: bool = False,
+) -> str:
+    fallback_attr = ' fallback="raw_content"' if used_raw_content_fallback else ""
+    lines = [
+        (
+            f'<replay_enrichment_omitted reason="stale_history" '
+            f'user_turns_after="{user_turns_after}" '
+            f'ttl_user_turns="{_history_replay_enrichment_ttl_user_turns()}"'
+            f"{fallback_attr}>"
+        ),
+        (
+            "Historical retrieval/reminder payloads for this user turn were omitted from replay. "
+            "Use the named tools to re-fetch current context if needed."
+        ),
+    ]
+
+    archival = enrichment_data.get("archival_recall")
+    if isinstance(archival, dict) and archival.get("count"):
+        lines.append(f"- archival_memory: {archival['count']} match(es) omitted; use recall_memory.")
+
+    conversation = enrichment_data.get("conversation_recall")
+    if isinstance(conversation, dict) and conversation.get("count"):
+        lines.append(f"- past_conversations: {conversation['count']} match(es) omitted; use search_past_conversations.")
+
+    kb_results = enrichment_data.get("kb_results")
+    if isinstance(kb_results, dict):
+        kb_ids = [str(kb_id) for kb_id in kb_results.get("kb_ids", []) if kb_id]
+        total = kb_results.get("total")
+        included = kb_results.get("included")
+        details = []
+        if kb_ids:
+            details.append(f"kb_ids={', '.join(kb_ids)}")
+        if included is not None:
+            details.append(f"included={included}")
+        if total is not None:
+            details.append(f"total={total}")
+        suffix = f" ({'; '.join(details)})" if details else ""
+        lines.append(f"- retrieved_knowledge: KB payload omitted{suffix}; use retrieval.")
+
+    attachments = enrichment_data.get("attachments")
+    if isinstance(attachments, list) and attachments:
+        rendered_attachments: list[str] = []
+        for attachment in attachments:
+            if not isinstance(attachment, dict):
+                continue
+            file_id = attachment.get("file_id")
+            filename = attachment.get("filename")
+            file_type = attachment.get("file_type")
+            parts = []
+            if file_id:
+                parts.append(f"file_id={file_id}")
+            if filename:
+                parts.append(f"filename={filename}")
+            if file_type:
+                parts.append(f"file_type={file_type}")
+            if parts:
+                rendered_attachments.append("; ".join(str(part) for part in parts))
+        if rendered_attachments:
+            lines.append(f"- attached_document: excerpts omitted ({' | '.join(rendered_attachments)}); use read_file.")
+        else:
+            lines.append("- attached_document: excerpts omitted; use read_file.")
+
+    entities = enrichment_data.get("entities")
+    if isinstance(entities, list) and entities:
+        rendered_entities: list[str] = []
+        for entity in entities:
+            if not isinstance(entity, dict):
+                continue
+            system = entity.get("system")
+            entity_type = entity.get("type")
+            entity_id = entity.get("id")
+            name = entity.get("name")
+            parts = []
+            if system:
+                parts.append(f"system={system}")
+            if entity_type:
+                parts.append(f"type={entity_type}")
+            if entity_id:
+                parts.append(f"id={entity_id}")
+            if name:
+                parts.append(f"name={name}")
+            if parts:
+                rendered_entities.append("; ".join(str(part) for part in parts))
+        if rendered_entities:
+            lines.append(
+                f"- resolved_mention: payload omitted; identities preserved ({' | '.join(rendered_entities)})."
+            )
+
+    lines.append("- runtime_context: prompt reminders and turn context omitted when present on the original turn.")
+
+    lines.append("</replay_enrichment_omitted>")
+    return wrap_system_context("\n".join(lines))
+
+
+def _decay_replayed_user_enrichment(
+    raw_content: Any,
+    enrichment_data: dict[str, Any],
+    *,
+    user_turns_after: int,
+    used_raw_content_fallback: bool = False,
+) -> Any:
+    stub = _summarize_replayed_enrichment_omission(
+        enrichment_data,
+        user_turns_after=user_turns_after,
+        used_raw_content_fallback=used_raw_content_fallback,
+    )
+    if isinstance(raw_content, list):
+        # Multipart content is the raw user message. Keep it intact and append
+        # the omission stub as a text part so vision/file parts remain visible
+        # while stale enrichment payloads stay dropped.
+        return [*raw_content, {"type": "text", "text": stub}]
+    body = "" if raw_content is None else str(raw_content)
+    return f"{body.rstrip()}\n\n{stub}" if body.strip() else stub
 
 
 # ---------------------------------------------------------------------------
@@ -225,7 +388,7 @@ async def rebuild(
     cache_versioned = use_cache and initial_replay_version is not None
 
     if cache_versioned:
-        cache_key = _cache_key(conversation_id, user_timezone)
+        cache_key = _cache_key(conversation_id)
         snapshot = await _history_cache.get(cache_key)
         if isinstance(snapshot, dict) and snapshot.get("schema_version") != _HISTORY_CACHE_SCHEMA_VERSION:
             await _history_cache.delete(cache_key)
@@ -260,7 +423,7 @@ async def rebuild(
         # cached version and falls back to a full rebuild — the read-time
         # comparison above already protects against serving a stale snapshot.
         # Each message carries its source part seq under ``_seq``.
-        cache_key = _cache_key(conversation_id, user_timezone)
+        cache_key = _cache_key(conversation_id)
         snapshot = {
             "schema_version": _HISTORY_CACHE_SCHEMA_VERSION,
             "history": list(history),
@@ -459,18 +622,15 @@ class _HistoryRebuilder:
         *,
         user_timezone: str | None = None,
     ):
+        del user_timezone  # Historical replay anchors are UTC-only and cache-independent of viewer timezone.
         self._conversation_id = conversation_id
         self._parent_call_id = parent_call_id
-        # Used to localize the per-user-turn datetime reminder. Left unset
-        # by sub-agent / replay paths that rebuild without a request
-        # context — those fall back to UTC-only, which is still correct
-        # for the LLM's temporal reasoning.
-        self._user_timezone = user_timezone
 
         self._history: list[dict[str, Any]] = []
 
         # Populated during _scope_parts
         self._scoped_parts: list[Any] = []
+        self._user_turns_after_by_part_identity: dict[tuple[str, Any], int] = {}
 
         # Populated during _index_request_response_pairs
         self._request_parts_by_call_id: dict[str, Any] = {}
@@ -478,6 +638,7 @@ class _HistoryRebuilder:
 
         # Pre-process
         self._scope_parts(all_parts)
+        self._index_real_user_turn_ages()
 
     # -- Stage 1: scope -------------------------------------------------------
 
@@ -531,6 +692,15 @@ class _HistoryRebuilder:
             scoped = _chronological_sort(children_by_parent.get(self._parent_call_id, []))
 
         self._scoped_parts = scoped
+
+    def _index_real_user_turn_ages(self) -> None:
+        running = 0
+        for part in reversed(self._scoped_parts):
+            if not _is_real_user_part(part):
+                continue
+            part_age_key = _part_age_key(part)
+            self._user_turns_after_by_part_identity[part_age_key] = running
+            running += 1
 
     # -- Stage 2: index request/response pairs --------------------------------
 
@@ -872,20 +1042,40 @@ class _HistoryRebuilder:
         self._history.append(message)
 
     def _append_user_message(self, part: Any) -> None:
+        enrichment_data = part.enrichment_data if isinstance(part.enrichment_data, dict) else {}
+        has_persisted_turn_input = TURN_INPUT_ENRICHMENT_KEY in enrichment_data
+        is_real_user_part = _is_real_user_part(part)
+        user_turns_after = (
+            self._user_turns_after_by_part_identity.get(_part_age_key(part), 0) if is_real_user_part else 0
+        )
+        used_raw_content_fallback = False
         try:
-            enrichment_data = part.enrichment_data if isinstance(part.enrichment_data, dict) else {}
             replay_content = extract_turn_input_content(enrichment_data.get(TURN_INPUT_ENRICHMENT_KEY))
         except (ValueError, TypeError, KeyError):
             logger.warning(
                 "Invalid persisted user turn input; falling back to raw content",
                 data={"conversation_id": self._conversation_id, "part_id": getattr(part, "part_id", "?")},
             )
+            used_raw_content_fallback = has_persisted_turn_input
             replay_content = None
-        user_content = replay_content if replay_content is not None else (part.content or "")
+        if (
+            has_persisted_turn_input
+            and is_real_user_part
+            # ``user_turns_after`` counts strictly newer real user turns. A
+            # TTL of 3 keeps ages 0, 1, and 2; age 3 and older are stale.
+            and user_turns_after > (_history_replay_enrichment_ttl_user_turns() - 1)
+        ):
+            user_content = _decay_replayed_user_enrichment(
+                part.content,
+                enrichment_data,
+                user_turns_after=user_turns_after,
+                used_raw_content_fallback=used_raw_content_fallback,
+            )
+        else:
+            user_content = replay_content if replay_content is not None else (part.content or "")
         user_content = _wrap_with_datetime_reminder(
             user_content,
             getattr(part, "started_at", None),
-            user_tz=self._user_timezone,
         )
         message: dict[str, Any] = {"role": MessageRole.USER, "content": user_content}
         # Parent-agent continuation injections replay as user-role rows but are
