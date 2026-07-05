@@ -19,22 +19,23 @@ from tools.records.queries import (
 logger = get_logger()
 
 CustomObjectFilterOperator = Literal[
-    "any",
     "between",
     "contains",
-    "empty",
-    "endswith",
-    "equals",
+    "ends_with",
+    "eq",
     "gt",
     "gte",
+    "in",
     "is",
-    "is_false",
-    "is_true",
-    "isnot",
+    "is_empty",
+    "is_not",
+    "is_not_empty",
     "lt",
     "lte",
-    "notcontain",
-    "startswith",
+    "neq",
+    "not_contains",
+    "not_in",
+    "starts_with",
 ]
 
 CustomObjectFilterJoin = Literal["and", "or"]
@@ -52,9 +53,11 @@ CUSTOM_OBJECT_FILTER_LEAF_KEYS = frozenset(
 
 CUSTOM_OBJECT_FILTER_OPERATORS = frozenset(get_args(CustomObjectFilterOperator))
 
-CUSTOM_OBJECT_FILTER_NO_VALUE_OPERATORS = frozenset({"any", "empty", "is_true", "is_false"})
+CUSTOM_OBJECT_FILTER_NO_VALUE_OPERATORS = frozenset({"is_empty", "is_not_empty"})
 
 CUSTOM_OBJECT_SORTING_KEYS = frozenset({"field", "order"})
+
+CUSTOM_OBJECT_VALID_OPERATORS_MESSAGE = ", ".join(sorted(CUSTOM_OBJECT_FILTER_OPERATORS))
 
 
 class CustomObjectFilterNode(BaseModel):
@@ -68,7 +71,10 @@ class CustomObjectFilterNode(BaseModel):
     )
     operator: CustomObjectFilterOperator | None = Field(
         default=None,
-        description="Filter operator, such as equals, contains, startswith, gt, gte, lt, lte, any, or empty.",
+        description=(
+            "Filter operator: eq, neq, gt, gte, lt, lte, contains, not_contains, starts_with, "
+            "ends_with, in, not_in, between, is, is_not, is_empty, or is_not_empty."
+        ),
     )
     value: Any = Field(default=None, description="Filter value for operators that require one.")
     value2: Any = Field(default=None, description="Upper-bound value for between filters.")
@@ -292,7 +298,8 @@ def _validate_custom_filter_operator(node: dict[str, Any], *, tool_name: str) ->
     operator = _require_non_empty_string(node.get("operator"), field_name="operator", tool_name=tool_name)
     if operator not in CUSTOM_OBJECT_FILTER_OPERATORS:
         raise ToolError(
-            f"Unsupported custom object filter operator `{operator}`",
+            f"Unsupported custom object filter operator `{operator}`. "
+            f"Valid operators: {CUSTOM_OBJECT_VALID_OPERATORS_MESSAGE}",
             tool_name=tool_name,
         )
     return operator
@@ -307,6 +314,8 @@ def _validate_custom_filter_values(node: dict[str, Any], *, operator: str, tool_
         return
     if "value" not in node:
         raise ToolError(f"operator `{operator}` requires value", tool_name=tool_name)
+    if operator in {"in", "not_in"} and (not isinstance(node["value"], list) or not node["value"]):
+        raise ToolError(f"operator `{operator}` requires a non-empty list value", tool_name=tool_name)
     if operator == "between":
         if "value2" not in node:
             raise ToolError("operator `between` requires value2", tool_name=tool_name)

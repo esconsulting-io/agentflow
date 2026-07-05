@@ -69,6 +69,7 @@ from tools.records.queries import (
     UPSERT_FIELD_OBJECT_VALUE_MUTATION,
 )
 from tools.records.search import (
+    RecordFieldFilter,
     _balanced_merge_search_records,
     _get_record_detail,
     _list_records_impl,
@@ -207,7 +208,7 @@ def list_records(
     object_type: RecordObjectType,
     query: str | None = None,
     rep_ids: list[str] | None = None,
-    field_filters: list[dict[str, Any]] | None = None,
+    field_filters: list[RecordFieldFilter] | None = None,
     sort_field: str | None = None,
     sort_field_kind: FieldKind | None = None,
     sort_order: SortOrder | None = None,
@@ -224,8 +225,10 @@ def list_records(
         rep_ids: Scope to records owned by these reps. Pass ["self"] for the current user.
         field_filters: Filter objects. Operators: eq, neq, gt, gte,
             lt, lte, contains, not_contains, starts_with, ends_with,
-            in, not_in. `field` may be a field name, field ID, or
-            `{name, id}` object. Set field_kind to "custom" or "metric"
+            in, not_in, between, is, is_not, is_empty, is_not_empty.
+            `field` may be a field name, field ID, or `{name, id}` object.
+            `value` is required except for is_empty/is_not_empty; `value2`
+            is required for between. Set field_kind to "custom" or "metric"
             for non-builtin fields when you already know the kind.
         sort_field: Field name to sort by. Call get_record_fields
             first to discover available field names.
@@ -258,7 +261,7 @@ async def _list_records_stream(
     object_type: RecordObjectType,
     query: str | None,
     rep_ids: list[str] | None,
-    field_filters: list[dict[str, Any]] | None,
+    field_filters: list[RecordFieldFilter] | None,
     sort_field: str | None,
     sort_field_kind: FieldKind | None,
     sort_order: SortOrder | None,
@@ -1071,7 +1074,8 @@ async def search_custom_objects(
         account_id: Optional account ID to scope results to a specific account.
         parent_id: Optional parent record ID for child entity lookups.
         filters: Structured filter node. Use field/operator/value leaves and optional nested filters with join.
-            Field ids come from list_custom_object_schemas. Raw Elasticsearch DSL is not accepted.
+            Field ids come from list_custom_object_schemas. Use the same canonical operators as list_records.
+            Raw Elasticsearch DSL and non-canonical operator spellings are not accepted.
         sorting: Optional sorting specification {"field": "...", "order": "asc" | "desc"}.
         fields: Optional list of data field IDs to return in each record.
         include_schema: Include compact schema metadata in the response.

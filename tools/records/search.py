@@ -1,6 +1,8 @@
 from __future__ import annotations
 
-from typing import Any, cast
+from typing import Any, Literal, TypeAlias, cast, get_args
+
+from pydantic import BaseModel, ConfigDict, Field
 
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -153,29 +155,61 @@ SEARCH_BUILTIN_ALIASES: dict[RecordObjectType, dict[str, dict[str, Any]]] = {
     "contacts": {},
 }
 
-FIELD_FILTER_OPERATORS = frozenset(
-    {
-        "between",
-        "contains",
-        "ends_with",
-        "eq",
-        "gt",
-        "gte",
-        "in",
-        "is",
-        "is_empty",
-        "is_not",
-        "is_not_empty",
-        "lt",
-        "lte",
-        "neq",
-        "not_contains",
-        "not_in",
-        "starts_with",
-    }
-)
+RecordFieldFilterOperator = Literal[
+    "between",
+    "contains",
+    "ends_with",
+    "eq",
+    "gt",
+    "gte",
+    "in",
+    "is",
+    "is_empty",
+    "is_not",
+    "is_not_empty",
+    "lt",
+    "lte",
+    "neq",
+    "not_contains",
+    "not_in",
+    "starts_with",
+]
+
+RecordFieldFilterField: TypeAlias = str | int | dict[str, str | int]
+
+
+class RecordFieldFilter(BaseModel):
+    """Structured list_records field filter exposed in the tool schema."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    field: RecordFieldFilterField = Field(
+        description="Field name, field id, or {name, id} object from get_record_fields.",
+    )
+    operator: RecordFieldFilterOperator = Field(
+        description=(
+            "Filter operator: eq, neq, gt, gte, lt, lte, contains, not_contains, starts_with, "
+            "ends_with, in, not_in, between, is, is_not, is_empty, or is_not_empty."
+        ),
+    )
+    value: Any = Field(
+        default=None,
+        description=(
+            "Filter value. Required except for is_empty and is_not_empty. For in/not_in, pass a non-empty list."
+        ),
+    )
+    value2: Any = Field(default=None, description="Upper-bound value required for between filters.")
+    field_kind: FieldKind | None = Field(
+        default=None,
+        description="Set to custom or metric for non-builtin fields when you already know the kind.",
+    )
+
+
+FIELD_FILTER_OPERATORS = frozenset(get_args(RecordFieldFilterOperator))
 
 FIELD_FILTER_KEYS = frozenset({"field", "field_kind", "operator", "value", "value2"})
+
+FIELD_FILTER_VALID_OPERATORS_MESSAGE = ", ".join(sorted(FIELD_FILTER_OPERATORS))
 
 _SEARCH_FIELDS: dict[RecordObjectType, list[tuple[str, str | None]]] = {
     "accounts": [
@@ -321,10 +355,19 @@ def _field_kind_from_filter(raw_filter: dict[str, Any]) -> Any:
     return raw_filter.get("field_kind")
 
 
+def _field_filter_to_dict(raw_filter: Any) -> Any:
+    if isinstance(raw_filter, RecordFieldFilter):
+        return raw_filter.model_dump(exclude_none=True)
+    return raw_filter
+
+
 def _validate_filter_operator(raw_filter: dict[str, Any], *, tool_name: str) -> str:
     operator = _require_unpadded_string(raw_filter.get("operator"), field_name="operator", tool_name=tool_name)
     if operator not in FIELD_FILTER_OPERATORS:
-        raise ToolError(f"Unsupported filter operator: {operator}", tool_name=tool_name)
+        raise ToolError(
+            f"Unsupported filter operator: {operator}. Valid operators: {FIELD_FILTER_VALID_OPERATORS_MESSAGE}",
+            tool_name=tool_name,
+        )
     return operator
 
 
@@ -380,13 +423,14 @@ def _resolve_filter_path(
 
 
 def _translate_field_filter(
-    raw_filter: dict[str, Any],
+    raw_filter: RecordFieldFilter | dict[str, Any],
     *,
     object_type: RecordObjectType,
     field_mappings: list[dict[str, Any]],
     object_definition: list[dict[str, Any]],
     tool_name: str,
 ) -> dict[str, Any]:
+    raw_filter = _field_filter_to_dict(raw_filter)
     if not isinstance(raw_filter, dict):
         raise ToolError(
             "Each field filter must be an object",
@@ -532,7 +576,7 @@ def _translate_field_filter(
         return {"exists": {"field": path}}
 
     raise ToolError(
-        f"Unsupported filter operator: {operator}",
+        f"Unsupported filter operator: {operator}. Valid operators: {FIELD_FILTER_VALID_OPERATORS_MESSAGE}",
         tool_name=tool_name,
     )
 
@@ -627,7 +671,7 @@ async def _build_search_input(
     *,
     query: str | None,
     rep_ids: list[str] | None,
-    field_filters: list[dict[str, Any]] | None,
+    field_filters: list[RecordFieldFilter | dict[str, Any]] | None,
     sort_field: str | None,
     sort_field_kind: str | None,
     sort_order: str | None,
@@ -735,7 +779,7 @@ async def _search_object(
     *,
     query: str | None,
     rep_ids: list[str] | None,
-    field_filters: list[dict[str, Any]] | None,
+    field_filters: list[RecordFieldFilter | dict[str, Any]] | None,
     sort_field: str | None,
     sort_field_kind: str | None,
     sort_order: str | None,
@@ -946,7 +990,7 @@ async def _list_records_impl(
     *,
     query: str | None,
     rep_ids: list[str] | None,
-    field_filters: list[dict[str, Any]] | None,
+    field_filters: list[RecordFieldFilter | dict[str, Any]] | None,
     sort_field: str | None,
     sort_field_kind: str | None,
     sort_order: str | None,

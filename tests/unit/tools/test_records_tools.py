@@ -10,6 +10,7 @@ import pytest
 from framework.context.tool_context import clear_context, ensure_request_cache
 from framework.exceptions import ToolError
 from tools import _record_metadata
+from tools.records.custom_objects import CUSTOM_OBJECT_FILTER_OPERATORS
 from tools.records.field_mapping import (
     _field_options_from_mapping,
     _require_limit,
@@ -32,7 +33,7 @@ from tools.records.records_tools import (
     update_contact_account,
     update_record_field,
 )
-from tools.records.search import _compact_search_record
+from tools.records.search import FIELD_FILTER_OPERATORS, _compact_search_record
 from tools.records.value_coercion import _validate_temporal_value
 from tools.records.views import _days_from_date_preset
 
@@ -591,6 +592,47 @@ async def test_list_records_passes_rep_ids_and_translated_filters():
 
 
 @pytest.mark.asyncio
+async def test_list_records_uses_between_value2_for_date_range_in_one_call():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [],
+                "getSynclyObjectDefinition": [
+                    {
+                        "name": "renewalDate",
+                        "label": "Renewal Date",
+                        "type": "date",
+                    }
+                ],
+            },
+            {
+                "searchSynclyAccounts": {
+                    "data": [],
+                    "pagination": {"offset": 0, "limit": 25, "total": 0},
+                }
+            },
+        ]
+    )
+
+    with patch_graphql(mock_execute):
+        await list_records(
+            object_type="accounts",
+            field_filters=[
+                {
+                    "field": "renewalDate",
+                    "operator": "between",
+                    "value": "2026-01-01",
+                    "value2": "2026-03-31",
+                }
+            ],
+        )
+
+    variables = mock_execute.await_args_list[1].args[2]
+    assert mock_execute.await_count == 2
+    assert variables["input"]["filters"] == [{"range": {"renewalDate": {"gte": "2026-01-01", "lte": "2026-03-31"}}}]
+
+
+@pytest.mark.asyncio
 async def test_list_records_rejects_empty_eq_list_with_operator_specific_message():
     mock_execute = AsyncMock(
         return_value={
@@ -654,6 +696,24 @@ async def test_list_records_rejects_non_canonical_filter_shapes(field_filter, me
     with patch_graphql(mock_execute), pytest.raises(ToolError, match=message):
         await list_records(object_type="accounts", field_filters=[field_filter])
 
+    assert mock_execute.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_list_records_unsupported_operator_error_lists_valid_operators():
+    mock_execute = AsyncMock(
+        return_value={
+            "getFieldMappings": [],
+            "getSynclyObjectDefinition": [],
+        }
+    )
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError) as exc_info:
+        await list_records(object_type="accounts", field_filters=[{"field": "industry", "operator": "like"}])
+
+    message = str(exc_info.value)
+    assert "Unsupported filter operator: like" in message
+    assert f"Valid operators: {', '.join(sorted(FIELD_FILTER_OPERATORS))}" in message
     assert mock_execute.await_count == 1
 
 
@@ -2004,7 +2064,7 @@ async def test_search_custom_objects_resolves_schema_slug_validates_and_projects
         ]
     )
 
-    filters = {"join": "and", "filters": [{"field": "status", "operator": "equals", "value": "open"}]}
+    filters = {"join": "and", "filters": [{"field": "status", "operator": "eq", "value": "open"}]}
     sorting = {"field": "subject", "order": "asc"}
     with patch_graphql(mock_execute):
         result = await search_custom_objects(
@@ -2099,13 +2159,13 @@ async def test_search_custom_objects_accepts_canonical_single_filter():
     with patch_graphql(mock_execute):
         await search_custom_objects(
             entity_uuid="schema-1",
-            filters={"field": "status", "operator": "equals", "value": "open"},
+            filters={"field": "status", "operator": "eq", "value": "open"},
         )
 
     search_variables = mock_execute.await_args_list[1].args[2]
     assert search_variables["input"]["filters"] == {
         "join": "and",
-        "filters": [{"field": "status", "operator": "equals", "value": "open"}],
+        "filters": [{"field": "status", "operator": "eq", "value": "open"}],
     }
 
 
@@ -2141,7 +2201,7 @@ async def test_search_custom_objects_accepts_canonical_group_filter_shape():
                 "join": "or",
                 "filters": [
                     {"field": "status", "operator": "is", "value": "open"},
-                    {"field": "subject", "operator": "startswith", "value": "Renewal"},
+                    {"field": "subject", "operator": "starts_with", "value": "Renewal"},
                 ],
             },
         )
@@ -2151,13 +2211,62 @@ async def test_search_custom_objects_accepts_canonical_group_filter_shape():
         "join": "or",
         "filters": [
             {"field": "status", "operator": "is", "value": "open"},
-            {"field": "subject", "operator": "startswith", "value": "Renewal"},
+            {"field": "subject", "operator": "starts_with", "value": "Renewal"},
         ],
     }
 
 
 @pytest.mark.asyncio
-async def test_search_custom_objects_rejects_filter_aliases():
+async def test_search_custom_objects_uses_canonical_filter_operators_without_translation():
+    schema_payload = {
+        "uuid": "schema-1",
+        "name": "Intercom Conversations",
+        "slug": "intercom-conversations",
+        "uploadType": "zero-copy",
+        "parentSchema": None,
+        "hidden": False,
+        "settings": {"fields": [{"id": "subject", "name": "Subject"}, {"id": "status", "name": "Status"}]},
+        "childSchemas": [],
+    }
+    mock_execute = AsyncMock(
+        side_effect=[
+            {"entitySchema": schema_payload},
+            {
+                "entityUploads": {
+                    "status": "success",
+                    "data": [],
+                    "pagination": {"offset": 0, "limit": 20, "total": 0},
+                }
+            },
+        ]
+    )
+
+    with patch_graphql(mock_execute):
+        await search_custom_objects(
+            entity_uuid="schema-1",
+            filters={
+                "join": "and",
+                "filters": [
+                    {"field": "status", "operator": "eq", "value": "open"},
+                    {"field": "subject", "operator": "starts_with", "value": "Renewal"},
+                    {"field": "subject", "operator": "is_not_empty"},
+                ],
+            },
+        )
+
+    search_variables = mock_execute.await_args_list[1].args[2]
+    assert search_variables["input"]["filters"] == {
+        "join": "and",
+        "filters": [
+            {"field": "status", "operator": "eq", "value": "open"},
+            {"field": "subject", "operator": "starts_with", "value": "Renewal"},
+            {"field": "subject", "operator": "is_not_empty"},
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_search_custom_objects_rejects_noncanonical_filter_operators():
     schema_payload = {
         "uuid": "schema-1",
         "name": "Intercom Conversations",
@@ -2288,17 +2397,28 @@ async def test_search_custom_objects_rejects_malformed_upload_payload():
         ({"script": {"source": "return true"}}, "Unsupported custom object filter key"),
         ({"wildcard": {"data.subject": "*renewal*"}}, "Unsupported custom object filter key"),
         ({"field": "status", "operator": "regexp", "value": "open.*"}, "Unsupported custom object filter operator"),
-        ({"field": "status", "operator": "not_contains", "value": "open"}, "Unsupported custom object filter operator"),
-        ({"field": "status", "operator": "is_empty"}, "Unsupported custom object filter operator"),
-        ({"field": "missing", "operator": "equals", "value": "open"}, "Unknown custom object filter field"),
-        ({"operator": "equals", "value": "open"}, "must include a field"),
-        ({"field": "status", "operator": "equals"}, "operator `equals` requires value"),
+        ({"field": "status", "operator": "matches", "value": "open"}, "Unsupported custom object filter operator"),
+        ({"field": "status", "operator": "equals", "value": "open"}, "Unsupported custom object filter operator"),
+        ({"field": "status", "operator": "notcontain", "value": "open"}, "Unsupported custom object filter operator"),
+        ({"field": "status", "operator": "startswith", "value": "open"}, "Unsupported custom object filter operator"),
+        ({"field": "status", "operator": "empty"}, "Unsupported custom object filter operator"),
+        ({"field": "status", "operator": "in", "value": []}, "operator `in` requires a non-empty list value"),
+        (
+            {"field": "status", "operator": "not_in", "value": "open"},
+            "operator `not_in` requires a non-empty list value",
+        ),
+        ({"field": "missing", "operator": "eq", "value": "open"}, "Unknown custom object filter field"),
+        ({"operator": "eq", "value": "open"}, "must include a field"),
+        ({"field": "status", "operator": "eq"}, "operator `eq` requires value"),
         ({"field": "status", "operator": "between", "value": "a"}, "operator `between` requires value2"),
         (
-            {"field": "status", "operator": "equals", "value": "open", "value2": "closed"},
-            "operator `equals` does not accept value2",
+            {"field": "status", "operator": "eq", "value": "open", "value2": "closed"},
+            "operator `eq` does not accept value2",
         ),
-        ({"field": "status", "operator": "empty", "value": "open"}, "operator `empty` does not accept value or value2"),
+        (
+            {"field": "status", "operator": "is_empty", "value": "open"},
+            "operator `is_empty` does not accept value or value2",
+        ),
     ],
 )
 @pytest.mark.asyncio
@@ -2344,7 +2464,7 @@ async def test_search_custom_objects_rejects_filters_for_non_zero_copy_schemas()
     with patch_graphql(mock_execute), pytest.raises(ToolError, match="zero-copy or hotglue"):
         await search_custom_objects(
             entity_uuid="schema-1",
-            filters={"field": "status", "operator": "equals", "value": "open"},
+            filters={"field": "status", "operator": "eq", "value": "open"},
         )
 
     assert mock_execute.await_count == 1
@@ -2387,9 +2507,30 @@ def test_search_custom_objects_filter_schema_is_structured():
     assert "field" in serialized
     assert "operator" in serialized
     assert "join" in serialized
+    assert "equals" not in serialized
+    assert "notcontain" not in serialized
+    assert "startswith" not in serialized
     assert "field_id" not in serialized
     assert "values" not in serialized
     assert "Raw Elasticsearch DSL" in filters_schema["description"]
+
+    operator_schema = filters_schema["anyOf"][0]["properties"]["operator"]["anyOf"][0]
+    assert operator_schema["enum"] == sorted(CUSTOM_OBJECT_FILTER_OPERATORS)
+
+
+def test_list_records_field_filter_schema_is_structured_and_complete():
+    field_filters_schema = list_records._tool.input_schema_openai["properties"]["field_filters"]
+    serialized = str(field_filters_schema)
+
+    assert "field" in serialized
+    assert "operator" in serialized
+    assert "value2" in serialized
+    assert "comparison" not in serialized
+    assert "second_value" not in serialized
+
+    items_schema = field_filters_schema["anyOf"][0]["items"]
+    assert items_schema["properties"]["operator"]["enum"] == sorted(FIELD_FILTER_OPERATORS)
+    assert "Upper-bound value required for between filters" in items_schema["properties"]["value2"]["description"]
 
 
 def test_search_custom_objects_sorting_schema_is_structured():
