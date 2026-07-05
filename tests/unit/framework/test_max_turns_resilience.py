@@ -53,6 +53,30 @@ def _context(*, persist_trace_phases: bool = False) -> ExecutionContext:
     )
 
 
+def _stream_chunk(
+    *,
+    content: str | None = None,
+    tool_calls: list[SimpleNamespace] | None = None,
+    finish_reason: str | None = None,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                delta=SimpleNamespace(content=content, tool_calls=tool_calls, reasoning_content=None),
+                finish_reason=finish_reason,
+            )
+        ]
+    )
+
+
+def _tool_call_delta(name: str, *, call_id: str = "call_lookup", arguments: str = "{}") -> SimpleNamespace:
+    return SimpleNamespace(
+        index=0,
+        id=call_id,
+        function=SimpleNamespace(name=name, arguments=arguments),
+    )
+
+
 def _run_state(*, max_turns: int) -> _RunState:
     return _RunState(
         request_context=RuntimeContext(),
@@ -868,6 +892,9 @@ async def test_forced_final_steers_and_retries_then_succeeds(monkeypatch, captur
     context = _context()
     run_state = _run_state(max_turns=1)
     run_state.tools = [lookup_tool_definition]
+    run_state.system_messages = [
+        {"role": MessageRole.SYSTEM, "content": "Stay in the ResilientAgent voice and tenant format."}
+    ]
 
     seen_system_messages: list[str] = []
     forced_system_kwargs: list[list[dict[str, str]]] = []
@@ -937,7 +964,8 @@ async def test_forced_final_steers_and_retries_then_succeeds(monkeypatch, captur
     assert forced_tools == [[lookup_tool_definition], [lookup_tool_definition]], (
         "forced-final turns must keep the run's tools attached instead of stripping the tools param"
     )
-    assert forced_system_kwargs == [[], []]
+    assert forced_system_kwargs == [run_state.system_messages, run_state.system_messages]
+    assert "ResilientAgent voice" in forced_system_kwargs[0][0]["content"]
     final_prompt = seen_system_messages[0]
     assert "tool-calling budget is exhausted" in final_prompt
     assert "Do not attempt further tool calls" in final_prompt
@@ -954,8 +982,75 @@ async def test_forced_final_steers_and_retries_then_succeeds(monkeypatch, captur
 
 
 @pytest.mark.asyncio
+async def test_forced_final_provider_request_preserves_system_prompt_after_tool_turn(monkeypatch, captured_persist):
+    """A forced wrap-up after a tool turn preserves the cached run-wide system prompt."""
+    lookup_tool_definition = {
+        "type": "function",
+        "function": {"name": "lookup", "description": "Look things up", "parameters": {"type": "object"}},
+    }
+    system_prompt = "You are ResilientAgent. Preserve the tenant house style."
+
+    class _ToolThenForcedFinalLLM:
+        def __init__(self):
+            self.calls: list[dict] = []
+
+        async def create_response(self, **kwargs):
+            self.calls.append(kwargs)
+
+            async def _stream():
+                if kwargs["tool_choice"] == "none":
+                    yield _stream_chunk(content="Here is the final summary.")
+                    yield _stream_chunk(finish_reason="stop")
+                    return
+
+                yield _stream_chunk(tool_calls=[_tool_call_delta("lookup")])
+                yield _stream_chunk(finish_reason="tool_calls")
+
+            return _stream()
+
+    llm = _ToolThenForcedFinalLLM()
+    agent = Agent(
+        name="ResilientAgent",
+        llm_service=llm,
+        enable_reflection=False,
+        max_turns=1,
+        system_prompt=system_prompt,
+    )
+    context = _context()
+    context.conversation_history.append({"role": MessageRole.USER, "content": "Look up the renewal risk."})
+    run_state = _run_state(max_turns=1)
+    run_state.tools = [lookup_tool_definition]
+    run_state.system_messages = agent._build_system_messages(request_context=run_state.request_context)
+    assert run_state.system_messages
+    assert system_prompt in run_state.system_messages[0]["content"]
+
+    async def _noop_dispatch(self, **_kwargs):  # noqa: ANN001
+        if False:
+            yield None
+
+    monkeypatch.setattr(Agent, "_dispatch_tool_calls", _noop_dispatch)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    assert any(event.type == EventType.DELTA for event in events)
+    assert captured_persist == [("final_no_tools", "Here is the final summary.")]
+    assert len(llm.calls) == 2
+    forced_call = llm.calls[1]
+    assert forced_call["tool_choice"] == "none"
+    sent_messages = forced_call["messages"]
+    assert sent_messages[0]["role"] == MessageRole.SYSTEM
+    assert system_prompt in sent_messages[0]["content"]
+    assert sent_messages[-1]["role"] == MessageRole.SYSTEM
+    assert "tool-calling budget is exhausted" in sent_messages[-1]["content"]
+    assert "Do not attempt further tool calls" in sent_messages[-1]["content"]
+    assert all(message.get("role") != MessageRole.SYSTEM for message in context.conversation_history), (
+        "forced-final steering must not persist into conversation history"
+    )
+
+
+@pytest.mark.asyncio
 async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_history(captured_persist):
-    """The wrap-up LLM call should not receive the normal tool-oriented system prompt.
+    """The wrap-up LLM call receives the run-wide prompt plus trailing no-tool steering.
 
     Completed tool calls/results remain in conversation history as evidence,
     and tools stay attached so that history remains valid while
@@ -974,31 +1069,20 @@ async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_
             self.calls.append(kwargs)
 
             async def _stream():
-                yield SimpleNamespace(
-                    choices=[
-                        SimpleNamespace(
-                            delta=SimpleNamespace(
-                                content="Here is the summary from the gathered information.",
-                                tool_calls=None,
-                                reasoning_content=None,
-                            ),
-                            finish_reason=None,
-                        )
-                    ]
-                )
-                yield SimpleNamespace(
-                    choices=[
-                        SimpleNamespace(
-                            delta=SimpleNamespace(content=None, tool_calls=None, reasoning_content=None),
-                            finish_reason="stop",
-                        )
-                    ]
-                )
+                yield _stream_chunk(content="Here is the summary from the gathered information.")
+                yield _stream_chunk(finish_reason="stop")
 
             return _stream()
 
     llm = _CapturingLLM()
-    agent = Agent(name="ResilientAgent", llm_service=llm, enable_reflection=False, max_turns=1)
+    system_prompt = "You are ResilientAgent. Preserve the tenant house style."
+    agent = Agent(
+        name="ResilientAgent",
+        llm_service=llm,
+        enable_reflection=False,
+        max_turns=1,
+        system_prompt=system_prompt,
+    )
     context = _context()
     context.conversation_history.extend(
         [
@@ -1013,6 +1097,9 @@ async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_
     )
     run_state = _run_state(max_turns=1)
     run_state.tools = [lookup_tool_definition]
+    run_state.system_messages = agent._build_system_messages(request_context=run_state.request_context)
+    assert run_state.system_messages
+    assert system_prompt in run_state.system_messages[0]["content"]
 
     events = [event async for event in agent._run_forced_final_turn(context=context, run_state=run_state)]
 
@@ -1024,9 +1111,11 @@ async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_
     assert call["tool_choice"] == "none"
     sent_messages = call["messages"]
     system_messages = [message for message in sent_messages if message.get("role") == MessageRole.SYSTEM]
-    assert len(system_messages) == 1
+    assert len(system_messages) == 2
+    assert sent_messages[0]["role"] == MessageRole.SYSTEM
+    assert system_prompt in sent_messages[0]["content"]
     assert sent_messages[-1]["role"] == MessageRole.SYSTEM
-    final_prompt = system_messages[0]["content"]
+    final_prompt = sent_messages[-1]["content"]
     assert "tool-calling budget is exhausted" in final_prompt
     assert "Do not attempt further tool calls" in final_prompt
     assert "Tool Usage Rules" not in final_prompt

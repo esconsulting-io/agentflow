@@ -3610,7 +3610,7 @@ class Agent(PromptMixin, Executable):
                     params=forced_params,
                     request_context=run_state.request_context,
                     response_chain=run_state.response_chain,
-                    system_messages=[],
+                    system_messages=run_state.system_messages,
                     tools=run_state.tools,
                     injection_invariants=run_state.injection_invariants,
                     allowed_artifact_types=run_state.allowed_artifact_types,
