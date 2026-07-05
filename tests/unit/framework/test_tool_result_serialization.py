@@ -207,6 +207,20 @@ def test_tool_history_serialization_compacts_explicit_framework_error_payload():
     assert json.loads(tool_result_to_json_string(payload, tool_name="error_fixture", error_result=True)) == payload
 
 
+def test_tool_history_serialization_preserves_unicode_without_escape_bloat(monkeypatch):
+    message = "会议👍"
+    payload = {"message": message}
+
+    with monkeypatch.context() as budget_patch:
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", len("message") + 8 + len(message))
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 32)
+        serialized = tool_result_to_json_string(payload, tool_name="unicode_fixture")
+
+    assert "\\u" not in serialized
+    assert message in serialized
+    assert json.loads(serialized) == payload
+
+
 def test_completed_without_output_tool_result_handles_missing_tool_name():
     assert completed_without_output_tool_result(None) == {
         "status": "completed",

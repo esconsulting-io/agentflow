@@ -271,7 +271,7 @@ def tool_result_to_json_string(
                 include_retrieval_hint=include_retrieval_hint,
                 retrieval_source=retrieval_source,
             )
-            return json.dumps(payload)
+            return json.dumps(payload, ensure_ascii=False)
 
         payload = _bound_payload_for_history(
             content_to_serialize,
@@ -280,7 +280,7 @@ def tool_result_to_json_string(
             include_retrieval_hint=include_retrieval_hint,
             retrieval_source=retrieval_source,
         )
-        return json.dumps(payload)
+        return json.dumps(payload, ensure_ascii=False)
 
     except Exception as e:
         logger.error(
@@ -288,5 +288,6 @@ def tool_result_to_json_string(
             exc_info=True,
         )
         return json.dumps(
-            {"error_message": f"Serialization failed unexpectedly: {str(e)}", "error_type": "SerializationError"}
+            {"error_message": f"Serialization failed unexpectedly: {str(e)}", "error_type": "SerializationError"},
+            ensure_ascii=False,
         )

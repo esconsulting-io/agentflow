@@ -664,7 +664,7 @@ async def test_root_rebuild_empty_cached_tool_result_falls_back_to_output_data(m
             parent_call_id="root_1",
             root_call_id="root_1",
             tool_name="lookup",
-            input_data={"query": "x"},
+            input_data={"query": "会议👍"},
             status="running",
         ),
         _part(
@@ -689,6 +689,9 @@ async def test_root_rebuild_empty_cached_tool_result_falls_back_to_output_data(m
 
     assert [message.get("role") for message in history] == [MessageRole.USER, MessageRole.ASSISTANT, MessageRole.TOOL]
     assert history[1]["tool_calls"][0]["id"] == "tool_1"
+    arguments = history[1]["tool_calls"][0]["function"]["arguments"]
+    assert "\\u" not in arguments
+    assert json.loads(arguments) == {"query": "会议👍"}
     assert json.loads(history[2]["content"]) == {"answer": "ok"}
 
 

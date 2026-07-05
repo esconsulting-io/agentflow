@@ -928,7 +928,7 @@ class _HistoryRebuilder:
                 "type": "function",
                 "function": {
                     "name": tp.tool_name or "",
-                    "arguments": json.dumps(tp.input_data) if tp.input_data else "{}",
+                    "arguments": json.dumps(tp.input_data, ensure_ascii=False) if tp.input_data else "{}",
                 },
             }
             thought_signature = _thought_signature_from_part(tp)
@@ -1220,7 +1220,7 @@ def tool_call_from_request_part(part: Any) -> dict[str, Any] | None:
             },
         )
         arguments = {}
-    arguments_json = json.dumps(arguments)
+    arguments_json = json.dumps(arguments, ensure_ascii=False)
     tool_call: dict[str, Any] = {
         "id": call_id,
         "type": "function",

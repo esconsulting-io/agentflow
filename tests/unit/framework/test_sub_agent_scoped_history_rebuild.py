@@ -167,7 +167,7 @@ def test_rebuild_iteration_with_tool_call_includes_tool_call_and_result():
     parts = [
         _user_part(1, "search for X"),
         _agent_text_part(2, "Searching..."),
-        _tool_request_part(3, call_id="tc_1", tool_name="search", args={"query": "X"}),
+        _tool_request_part(3, call_id="tc_1", tool_name="search", args={"query": "会议👍"}),
         _tool_response_part(4, call_id="tc_1", tool_name="search", output={"hits": ["a", "b"]}),
         _agent_text_part(5, "Found 2 results.", final=True),
     ]
@@ -184,8 +184,10 @@ def test_rebuild_iteration_with_tool_call_includes_tool_call_and_result():
     assert len(iter1["tool_calls"]) == 1
     assert iter1["tool_calls"][0]["id"] == "tc_1"
     assert iter1["tool_calls"][0]["function"]["name"] == "search"
-    args = json.loads(iter1["tool_calls"][0]["function"]["arguments"])
-    assert args == {"query": "X"}
+    arguments = iter1["tool_calls"][0]["function"]["arguments"]
+    assert "\\u" not in arguments
+    args = json.loads(arguments)
+    assert args == {"query": "会议👍"}
 
     tool_msg = history[2]
     assert tool_msg["tool_call_id"] == "tc_1"
