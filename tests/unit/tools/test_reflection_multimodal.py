@@ -17,6 +17,7 @@ The LLM boundary is stubbed by capturing the exact ``messages`` /
 artifact under test, not a mock of the tool's own logic.
 """
 
+import json
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import patch
@@ -25,6 +26,8 @@ import pytest
 
 from config.settings import DEFAULT_REFLECTION_LLM_MODEL, REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS
 from framework.exceptions import ToolError
+from framework.prompts.templates import REFINEMENT_PROMPT, REFLECTION_RUBRIC
+from tests.utils.real_data_factory import RealTestDataFactory
 from tools.internal import reflection as reflection_module
 from tools.internal.reflection import (
     MAX_REFLECTION_QUERY_CHARS,
@@ -92,6 +95,101 @@ def _image_parts(content: Any) -> list[dict[str, Any]]:
     return [part for part in content if isinstance(part, dict) and part.get("type") == "image_url"]
 
 
+def _text_from_message_content(content: Any) -> str:
+    if isinstance(content, str):
+        return content
+    if isinstance(content, list):
+        return "\n".join(
+            part["text"] for part in content if isinstance(part, dict) and isinstance(part.get("text"), str)
+        )
+    return ""
+
+
+def _contains_terms(text: str, terms: tuple[str, ...]) -> bool:
+    lower_text = text.lower()
+    return all(term.lower() in lower_text for term in terms)
+
+
+def _text_message_content_containing(messages: list[dict[str, Any]], *, role: str, snippet: str) -> str:
+    for message in messages:
+        content = _text_from_message_content(message["content"])
+        if message["role"] == role and snippet in content:
+            return content
+    raise AssertionError(f"No {role!r} text message contained {snippet!r}")
+
+
+def _last_text_message_content(messages: list[dict[str, Any]], *, role: str) -> str:
+    for message in reversed(messages):
+        content = _text_from_message_content(message["content"])
+        if message["role"] == role and content:
+            return content
+    raise AssertionError(f"No {role!r} text message contained text")
+
+
+def _message_content_with_image(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    for message in messages:
+        content = message["content"]
+        if isinstance(content, list) and _image_parts(content):
+            return content
+    raise AssertionError("No multimodal message contained an image part")
+
+
+class _DeterministicCompletionJudge(_CapturingLLMService):
+    """Rule-based judge fixture that exercises the completion rubric inputs."""
+
+    def __init__(self, *, tool_name: str):
+        super().__init__()
+        self._tool_name = tool_name
+
+    async def create_chat_completion(self, **kwargs: Any) -> Any:
+        self.captured = kwargs
+        messages = kwargs["messages"]
+        system_text = "\n".join(
+            _text_from_message_content(message["content"]) for message in messages if message["role"] == "system"
+        )
+        answer_text = _last_text_message_content(messages, role="user")
+        evaluation_text = "\n".join(_text_from_message_content(message["content"]) for message in messages)
+        has_tool_context = f'available tool "{self._tool_name.lower()}"' in evaluation_text.lower()
+        has_completion_axis = all(
+            phrase in system_text
+            for phrase in (
+                "task completion",
+                "concrete deliverable",
+                "genuinely cannot be inferred",
+            )
+        )
+
+        if (
+            has_completion_axis
+            and has_tool_context
+            and _contains_terms(answer_text, ("want", "check", "pipeline", "forecast"))
+        ):
+            content = json.dumps(
+                {
+                    "adequate": False,
+                    "critique": (
+                        "The response punts instead of using the available "
+                        f"{self._tool_name} tool to return the requested forecast."
+                    ),
+                }
+            )
+        elif (
+            has_completion_axis
+            and has_tool_context
+            and _contains_terms(answer_text, ("which", "region", "check", "pipeline", "forecast"))
+        ):
+            content = json.dumps({"adequate": True, "critique": ""})
+        else:
+            content = json.dumps(
+                {
+                    "adequate": False,
+                    "critique": "The deterministic judge fixture did not recognize the completion-rubric context.",
+                }
+            )
+
+        return SimpleNamespace(choices=[SimpleNamespace(message=SimpleNamespace(content=content))])
+
+
 # ---------------------------------------------------------------------------
 # Vision turn + vision model: image reaches the LLM call
 # ---------------------------------------------------------------------------
@@ -106,10 +204,8 @@ async def test_vision_turn_forwards_image_part_to_llm() -> None:
     fake = await _run_reflection(original_query, model=VISION_MODEL)
 
     messages = fake.captured["messages"]
-    # System rubric, original-request user message, evaluate-instruction message.
-    assert [m["role"] for m in messages] == ["system", "user", "user"]
-    request_message = messages[1]
-    image_parts = _image_parts(request_message["content"])
+    assert any(message["role"] == "system" for message in messages)
+    image_parts = _image_parts(_message_content_with_image(messages))
     assert len(image_parts) == 1
     assert image_parts[0]["image_url"]["url"] == _IMAGE_PART["image_url"]["url"]
     # The vision request must flag a vision model so any tenant remap also
@@ -125,8 +221,8 @@ async def test_vision_turn_preserves_user_text_alongside_image() -> None:
 
     fake = await _run_reflection(original_query, model=VISION_MODEL)
 
-    request_message = fake.captured["messages"][1]
-    text_parts = [p for p in request_message["content"] if p.get("type") == "text"]
+    request_content = _message_content_with_image(fake.captured["messages"])
+    text_parts = [p for p in request_content if p.get("type") == "text"]
     joined = " ".join(p["text"] for p in text_parts)
     assert "Identify the make and model." in joined
 
@@ -140,10 +236,12 @@ async def test_text_only_turn_composes_plain_text_request() -> None:
     fake = await _run_reflection("Summarize the quarterly report.", model=VISION_MODEL)
 
     messages = fake.captured["messages"]
-    assert [m["role"] for m in messages] == ["system", "user", "user"]
-    request_message = messages[1]
-    assert isinstance(request_message["content"], str)
-    assert "Summarize the quarterly report." in request_message["content"]
+    request_content = _text_message_content_containing(
+        messages,
+        role="user",
+        snippet="Summarize the quarterly report.",
+    )
+    assert "Original User Request:" in request_content
     assert fake.captured["require_vision_model"] is False
 
 
@@ -167,10 +265,13 @@ async def test_non_vision_model_falls_back_to_text_for_vision_turn() -> None:
 
     fake = await _run_reflection(original_query, model=TEXT_ONLY_MODEL)
 
-    request_message = fake.captured["messages"][1]
     # No image survives — the text portion is extracted into a plain string.
-    assert isinstance(request_message["content"], str)
-    assert "Describe the chart trend." in request_message["content"]
+    request_content = _text_message_content_containing(
+        fake.captured["messages"],
+        role="user",
+        snippet="Describe the chart trend.",
+    )
+    assert "Original User Request:" in request_content
     assert fake.captured["require_vision_model"] is False
 
 
@@ -281,6 +382,93 @@ async def test_judge_uses_tight_request_timeout() -> None:
     cannot blank the UI for the full 300s request timeout."""
     fake = await _run_reflection("Plain text question.", model=DEFAULT_REFLECTION_LLM_MODEL)
     assert fake.captured["request_timeout"] == REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS
+
+
+# ---------------------------------------------------------------------------
+# Completion rubric: punts vs. genuinely missing required parameters
+# ---------------------------------------------------------------------------
+
+
+def _available_lookup_tool_history(*, tool_name: str, required_parameters: str) -> list[dict[str, str]]:
+    return [
+        {
+            "role": "system",
+            "content": (
+                f'Available tool "{tool_name}" retrieves pipeline forecast data. '
+                f"Required parameters: {required_parameters}."
+            ),
+        },
+        {
+            "role": "user",
+            "content": "Check the enterprise pipeline forecast for this quarter and summarize the risk.",
+        },
+    ]
+
+
+async def test_completion_rubric_rejects_offer_to_do_available_lookup() -> None:
+    """A final answer that offers to do available work must be scored as a punt."""
+    tool_name = RealTestDataFactory.create_unique_id("pipeline_forecast_lookup")
+    fake = _DeterministicCompletionJudge(tool_name=tool_name)
+
+    with patch.object(reflection_module.ServiceRegistry, "get", return_value=fake):
+        results = [
+            result
+            async for result in reflection(
+                response="Want me to check the pipeline forecast?",
+                original_query="Check the enterprise pipeline forecast for this quarter and summarize the risk.",
+                conversation_history=_available_lookup_tool_history(
+                    tool_name=tool_name,
+                    required_parameters="segment and quarter; both are already present in the request",
+                ),
+            )
+        ]
+
+    assert len(results) == 1
+    assert results[0].adequate is False
+    assert "punt" in results[0].critique.lower()
+    assert tool_name in results[0].critique
+
+    messages = fake.captured["messages"]
+    evaluation_context = _last_text_message_content(messages, role="user")
+    assert tool_name in evaluation_context
+    assert _contains_terms(evaluation_context, ("want", "check", "pipeline", "forecast"))
+
+
+async def test_completion_rubric_allows_clarifying_question_for_missing_required_parameter() -> None:
+    """A clarifying question is adequate when a required tool parameter is truly missing."""
+    tool_name = RealTestDataFactory.create_unique_id("pipeline_forecast_lookup")
+    fake = _DeterministicCompletionJudge(tool_name=tool_name)
+
+    with patch.object(reflection_module.ServiceRegistry, "get", return_value=fake):
+        results = [
+            result
+            async for result in reflection(
+                response="Which region should I check before I pull the pipeline forecast?",
+                original_query="Check the pipeline forecast and summarize the risk.",
+                conversation_history=_available_lookup_tool_history(
+                    tool_name=tool_name,
+                    required_parameters="region and quarter; the conversation contains no region",
+                ),
+            )
+        ]
+
+    assert len(results) == 1
+    assert results[0].adequate is True
+    assert results[0].critique == ""
+
+
+def test_reflection_rubric_includes_completion_axis() -> None:
+    assert "task completion" in REFLECTION_RUBRIC
+    assert "concrete deliverable" in REFLECTION_RUBRIC
+    assert "genuinely cannot be inferred" in REFLECTION_RUBRIC
+
+
+def test_refinement_prompt_uses_directive_not_polite_request() -> None:
+    rendered = REFINEMENT_PROMPT.format(critique="The draft stops before the deliverable.")
+
+    assert "Review the critique and output an improved answer that resolves it." in rendered
+    assert "Can you review" not in rendered
+    assert "Critique: The draft stops before the deliverable." in rendered
 
 
 # ---------------------------------------------------------------------------

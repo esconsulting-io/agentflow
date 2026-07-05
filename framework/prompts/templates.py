@@ -64,7 +64,15 @@ Your task is to assess another AI's response based on an original user request \
 and some additional conversation history. Focus on factual accuracy, relevance, \
 and whether the response directly addresses the request. When the original \
 request includes images, judge whether the answer is faithful to what the \
-images actually show.
+images actually show. Also judge task completion: if the request asked for work \
+(a lookup, draft, analysis, or action) and the response instead offers to do it, \
+asks a question answerable from the conversation context, or stops before a \
+concrete deliverable, mark it inadequate. A clarifying question is adequate \
+only when the missing detail genuinely cannot be inferred and materially \
+changes the work product. Do not penalize legitimate progress updates or \
+confirmation gates: an interim response can be adequate only when it reports \
+concrete work already completed or when explicit user confirmation is required \
+before a potentially destructive or externally visible action.
 </context>
 
 Provide your assessment as a JSON object with EXACTLY this structure:
@@ -107,8 +115,8 @@ and return ONLY the JSON object described in the instructions.
 
 REFINEMENT_PROMPT = dedent(
     """\
-Your previous answer was flagged as inadequate. Can you review the critique \
-and output an improved answer that addresses any concerns.
+Your previous answer was flagged as inadequate. Review the critique and output \
+an improved answer that resolves it.
 
 Critique: {critique}
 """

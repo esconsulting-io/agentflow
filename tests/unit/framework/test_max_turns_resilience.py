@@ -53,17 +53,24 @@ def _context(*, persist_trace_phases: bool = False) -> ExecutionContext:
     )
 
 
+# This helper is intentionally hoisted before _FailingStreamLLM. The emitted
+# provider shape remains delta.tool_calls; the kwarg is distinct because the
+# shadowed helper on es/main declared tool_calls twice and could not import.
 def _stream_chunk(
     *,
     content: str | None = None,
-    tool_calls: list[SimpleNamespace] | None = None,
+    delta_tool_calls: list[SimpleNamespace] | None = None,
     reasoning_content: str | None = None,
     finish_reason: str | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
         choices=[
             SimpleNamespace(
-                delta=SimpleNamespace(content=content, tool_calls=tool_calls, reasoning_content=reasoning_content),
+                delta=SimpleNamespace(
+                    content=content,
+                    tool_calls=delta_tool_calls,
+                    reasoning_content=reasoning_content,
+                ),
                 finish_reason=finish_reason,
             )
         ]
@@ -341,7 +348,7 @@ async def test_turn_budget_warning_injected_once_on_penultimate_turn_and_removed
 
             async def _stream():
                 if call_number < 3:
-                    yield _stream_chunk(tool_calls=[_tool_call_delta("lookup", call_id=f"c{call_number}")])
+                    yield _stream_chunk(delta_tool_calls=[_tool_call_delta("lookup", call_id=f"c{call_number}")])
                     yield _stream_chunk(finish_reason="tool_calls")
                     return
                 yield _stream_chunk(content="Done.")
@@ -1053,7 +1060,7 @@ async def test_forced_final_provider_request_preserves_system_prompt_after_tool_
                     yield _stream_chunk(finish_reason="stop")
                     return
 
-                yield _stream_chunk(tool_calls=[_tool_call_delta("lookup")])
+                yield _stream_chunk(delta_tool_calls=[_tool_call_delta("lookup")])
                 yield _stream_chunk(finish_reason="tool_calls")
 
             return _stream()
@@ -1130,7 +1137,7 @@ async def test_forced_final_low_turn_partial_work_discloses_unfinished_part(monk
                     yield _stream_chunk(finish_reason="stop")
                     return
 
-                yield _stream_chunk(tool_calls=[_tool_call_delta("lookup")])
+                yield _stream_chunk(delta_tool_calls=[_tool_call_delta("lookup")])
                 yield _stream_chunk(finish_reason="tool_calls")
 
             return _stream()
