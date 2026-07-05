@@ -37,6 +37,7 @@ from framework.services.automation_artifacts import (
     mark_automation_artifact_creation_started,
     update_automation_artifact,
 )
+from tools.automation.event_guidance import EVENT_TRIGGER_GUIDANCE
 
 logger = get_logger()
 
@@ -56,12 +57,6 @@ AutomationWorkflowType = Literal["DETERMINISTIC", "AGENTIC_PLAYBOOK"]
 GENERIC_AUTOMATION_SOURCE = "agentflow_workflow"
 GENERIC_AUTOMATION_TRIGGER_KEY = "agent-automation-trigger"
 AUTOMATION_TRIGGER_FETCH_CONCURRENCY = 8
-EVENT_TRIGGER_GUIDANCE = (
-    "For EVENT triggers, event_config must use workflow event names exactly, for example "
-    '{"source":"slack","eventType":"message_posted"} for Slack messages, '
-    '{"source":"slack","eventType":"agent_mentioned"} for Slack app mentions, or '
-    '{"source":"mail","eventType":"email_received"} for received email.'
-)
 CREATE_AUTOMATION_CLAIM_TIMEOUT = timedelta(minutes=10)
 
 

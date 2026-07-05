@@ -18,6 +18,7 @@ from framework.services.goal_workflow_primitives import (
     GoalWorkflowPrimitiveType,
     request_goal_workflow_primitive,
 )
+from tools.automation.event_guidance import EVENT_TRIGGER_GUIDANCE
 
 DurationUnit = Literal["seconds", "minutes", "hours", "days"]
 TimeoutDurationUnit = Literal["minutes", "hours", "days"]
@@ -46,13 +47,40 @@ PositiveDuration = Annotated[
     int,
     Field(ge=1, description="Positive duration value. Pair with duration_unit."),
 ]
+WaitDurationValue = Annotated[
+    int,
+    Field(ge=1, description="Required only for timer waits. Positive duration value paired with duration_unit."),
+]
+WaitDurationUnit = Annotated[
+    DurationUnit | None,
+    Field(default=None, description="Required only for timer waits. One of seconds, minutes, hours, or days."),
+]
+TargetDateInput = Annotated[
+    str | None,
+    Field(
+        default=None,
+        min_length=1,
+        description=(
+            "Required only for date waits. Future RFC3339 datetime with timezone, for example "
+            "2026-07-10T09:00:00-04:00."
+        ),
+    ),
+]
 ObjectType = Annotated[
     str | None,
-    Field(default=None, max_length=_MAX_ID_CHARS, description="Object type for object-backed waits."),
+    Field(
+        default=None,
+        max_length=_MAX_ID_CHARS,
+        description="Required only for property_change waits. Exact object type for the watched object.",
+    ),
 ]
 ObjectId = Annotated[
     str | None,
-    Field(default=None, max_length=_MAX_ID_CHARS, description="Object id for object-backed waits."),
+    Field(
+        default=None,
+        max_length=_MAX_ID_CHARS,
+        description="Required only for property_change waits. Exact object id for the watched object.",
+    ),
 ]
 EventSource = Annotated[
     str | None,
@@ -61,8 +89,7 @@ EventSource = Annotated[
         min_length=1,
         max_length=120,
         description=(
-            "Workflow event source for ingested signals, such as a connector, provider webhook, or internal "
-            "event producer. This is not a public webhook URL."
+            f"Workflow event source for ingested signals. This is not a public webhook URL. {EVENT_TRIGGER_GUIDANCE}"
         ),
     ),
 ]
@@ -72,17 +99,59 @@ EventType = Annotated[
         default=None,
         min_length=1,
         max_length=120,
-        description="Workflow event type emitted by the source, for example field_changed or calendar_response.",
+        description=f"Workflow event type emitted by the source. {EVENT_TRIGGER_GUIDANCE}",
     ),
 ]
 JsonObjectInput = Annotated[
     dict[str, Any] | None,
     Field(default=None, description="Optional JSON object with semantic context for the wait."),
 ]
+PropertyFilterInput = Annotated[
+    dict[str, Any] | None,
+    Field(
+        default=None,
+        description=(
+            "Required and non-empty only for property_change waits. Structured filter evaluated against the selected "
+            "object."
+        ),
+    ),
+]
+EventFilterInput = Annotated[
+    dict[str, Any] | None,
+    Field(
+        default=None,
+        description=(
+            "Required and non-empty only for event waits. Structured filter evaluated against ingested workflow event "
+            "payloads."
+        ),
+    ),
+]
+TimeoutValue = Annotated[
+    int,
+    Field(
+        ge=1, description="Optional only for property_change waits. Positive timeout value paired with timeout_unit."
+    ),
+]
+TimeoutUnit = Annotated[
+    TimeoutDurationUnit | None,
+    Field(default=None, description="Optional only for property_change waits. One of minutes, hours, or days."),
+]
 
 
 class WaitBranchInput(BaseModel):
-    """One semantic branch in a goal wait race."""
+    """One semantic branch in a goal wait race.
+
+    Mode requirements:
+    - timer: duration_value and duration_unit.
+    - date: target_date as a future RFC3339 datetime with timezone, for example 2026-07-10T09:00:00-04:00.
+    - property_change: wait_for_any must also receive object_type and object_id, and the branch needs
+      property_filter.
+    - event: source, event_type, and event_filter. Use workflow event names exactly; examples include
+      {"source":"slack","eventType":"message_posted"},
+      {"source":"slack","eventType":"agent_mentioned"}, or {"source":"mail","eventType":"email_received"}.
+
+    timeout_value and timeout_unit are not supported inside wait_for_any branches.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
@@ -92,24 +161,42 @@ class WaitBranchInput(BaseModel):
         pattern=r"^[A-Za-z][A-Za-z0-9_]{0,63}$",
         description="Stable branch id such as reply_received or timeout.",
     )
-    label: str | None = Field(default=None, min_length=1, max_length=120)
-    wait_type: WaitType
-    duration_value: int | None = Field(default=None, ge=1)
-    duration_unit: DurationUnit | None = None
+    label: str | None = Field(default=None, min_length=1, max_length=120, description="Optional display label.")
+    wait_type: WaitType = Field(
+        description="Branch mode: timer, date, property_change, or event. Each mode has its own required fields."
+    )
+    duration_value: int | None = Field(
+        default=None,
+        ge=1,
+        description="Required only when wait_type is timer. Positive duration value.",
+    )
+    duration_unit: DurationUnit | None = Field(
+        default=None,
+        description="Required only when wait_type is timer. One of seconds, minutes, hours, or days.",
+    )
     target_date: str | None = Field(
         default=None,
         min_length=1,
-        description="Future RFC3339 datetime with timezone for date waits.",
+        description=(
+            "Required only when wait_type is date. Future RFC3339 datetime with timezone, for example "
+            "2026-07-10T09:00:00-04:00."
+        ),
     )
     property_filter: dict[str, Any] | None = Field(
         default=None,
-        description="Structured filter evaluated against the selected object for property_change waits.",
+        description=(
+            "Required and non-empty only when wait_type is property_change. Structured filter evaluated against the "
+            "selected object; wait_for_any must also receive top-level object_type and object_id."
+        ),
     )
     source: EventSource = None
     event_type: EventType = None
     event_filter: dict[str, Any] | None = Field(
         default=None,
-        description="Structured filter evaluated against ingested workflow event payloads.",
+        description=(
+            "Required and non-empty only when wait_type is event. Structured filter evaluated against ingested "
+            "workflow event payloads."
+        ),
     )
 
 
@@ -466,7 +553,10 @@ async def _request_primitive(
     name="delay",
     agent=["MainAgent"],
     label="Delay Goal",
-    description="Pause the active goal and resume it after a fixed duration.",
+    description=(
+        "Pause the active goal and resume it after a fixed duration. Requires an active goal; for a plain "
+        "conversation pause use sleep."
+    ),
     tags=["goal", "wait", "delay"],
     group="Goals",
     icon="clock",
@@ -480,7 +570,16 @@ async def delay(
     metadata: JsonObjectInput = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    """Pause the active goal for a fixed duration."""
+    """Pause the active goal for a fixed duration.
+
+    Requires an active goal; for a plain conversation pause use sleep.
+
+    Args:
+        purpose: User-visible reason the active goal is pausing.
+        duration_value: Positive duration value.
+        duration_unit: Duration unit: seconds, minutes, hours, or days.
+        metadata: Optional JSON object with semantic context for the wait.
+    """
     tool_name = "delay"
     user_id, call_id, conversation_id, snapshot = await _active_goal_context(kwargs, tool_name=tool_name)
     duration_ms = _duration_ms(duration_value, duration_unit, field_name="duration", tool_name=tool_name)
@@ -515,21 +614,64 @@ async def delay(
 async def wait_until(
     purpose: Purpose,
     wait_type: WaitType,
-    duration_value: PositiveDuration | None = None,
-    duration_unit: DurationUnit | None = None,
-    target_date: str | None = None,
-    property_filter: JsonObjectInput = None,
+    duration_value: WaitDurationValue | None = None,
+    duration_unit: WaitDurationUnit = None,
+    target_date: TargetDateInput = None,
+    property_filter: PropertyFilterInput = None,
     source: EventSource = None,
     event_type: EventType = None,
-    event_filter: JsonObjectInput = None,
+    event_filter: EventFilterInput = None,
     object_type: ObjectType = None,
     object_id: ObjectId = None,
-    timeout_value: PositiveDuration | None = None,
-    timeout_unit: TimeoutDurationUnit | None = None,
+    timeout_value: TimeoutValue | None = None,
+    timeout_unit: TimeoutUnit = None,
     metadata: JsonObjectInput = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    """Wait for one semantic condition or ingested event signal, then resume the active goal."""
+    """Wait for one semantic condition or ingested event signal, then resume the active goal.
+
+    Per-mode requirements:
+    | wait_type | Required fields | Notes |
+    | --- | --- | --- |
+    | timer | duration_value, duration_unit | Fixed goal wait; duration_unit is seconds, minutes, hours, or days. |
+    | date | target_date | Future RFC3339 datetime with timezone; date-only values are invalid. |
+    | property_change | object_type, object_id, property_filter | Only this mode accepts timeout_value/unit. |
+    | event | source, event_type, event_filter | Use exact workflow event names and non-empty event_filter. |
+
+    Event guidance: For EVENT triggers, event_config must use workflow event names exactly, for example
+    {"source":"slack","eventType":"message_posted"} for Slack messages,
+    {"source":"slack","eventType":"agent_mentioned"} for Slack app mentions, or
+    {"source":"mail","eventType":"email_received"} for received email.
+
+    Examples:
+        Timer: wait_type="timer", duration_value=2, duration_unit="hours".
+        Date: wait_type="date", target_date="2026-07-10T09:00:00-04:00".
+        Property change: wait_type="property_change", object_type="meeting", object_id="meeting_1",
+            property_filter={"filters":[{"field":"status","operator":"equals","value":"accepted"}]}.
+        Event: wait_type="event", source="mail", event_type="email_received",
+            event_filter={"filters":[{"field":"from","operator":"equals","value":"justin@example.com"}]}.
+
+    Args:
+        purpose: User-visible reason the active goal is pausing.
+        wait_type: Mutually exclusive wait mode: timer, date, property_change, or event.
+        duration_value: Required only for timer waits. Positive duration value paired with duration_unit.
+        duration_unit: Required only for timer waits. One of seconds, minutes, hours, or days.
+        target_date: Required only for date waits. Future RFC3339 datetime with timezone, for example
+            2026-07-10T09:00:00-04:00.
+        property_filter: Required and non-empty only for property_change waits. Structured filter evaluated against
+            the selected object.
+        source: Required only for event waits. Workflow event source, for example slack or mail; this is not a
+            public webhook URL.
+        event_type: Required only for event waits. Workflow event type emitted by the source, for example
+            message_posted, agent_mentioned, or email_received.
+        event_filter: Required and non-empty only for event waits. Structured filter evaluated against ingested
+            workflow event payloads.
+        object_type: Required only for property_change waits. Exact object type for the watched object.
+        object_id: Required only for property_change waits. Exact object id for the watched object.
+        timeout_value: Optional only for property_change waits. Positive timeout value paired with timeout_unit.
+        timeout_unit: Optional only for property_change waits. One of minutes, hours, or days.
+        metadata: Optional JSON object with semantic context for the wait.
+    """
     tool_name = "wait_until"
     user_id, call_id, conversation_id, snapshot = await _active_goal_context(kwargs, tool_name=tool_name)
     exact_object_type, exact_object_id = _object_context(

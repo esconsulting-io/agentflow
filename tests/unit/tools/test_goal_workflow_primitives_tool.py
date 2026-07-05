@@ -225,6 +225,66 @@ async def test_wait_until_date_requires_future_rfc3339_datetime(monkeypatch: pyt
     request_primitive.assert_not_awaited()
 
 
+def test_wait_until_schema_documents_mode_requirements() -> None:
+    schema = wait_until.get().get_tool_definition()["function"]["parameters"]
+    properties = schema["properties"]
+    public_params = {
+        "purpose",
+        "wait_type",
+        "duration_value",
+        "duration_unit",
+        "target_date",
+        "property_filter",
+        "source",
+        "event_type",
+        "event_filter",
+        "object_type",
+        "object_id",
+        "timeout_value",
+        "timeout_unit",
+        "metadata",
+    }
+
+    assert public_params <= set(properties)
+    for param_name in public_params:
+        description = properties[param_name].get("description", "")
+        assert description
+        assert not description.startswith("Parameter ")
+
+    assert "Required only for timer waits" in properties["duration_value"]["description"]
+    assert "2026-07-10T09:00:00-04:00" in properties["target_date"]["description"]
+    assert "Required and non-empty only for property_change waits" in properties["property_filter"]["description"]
+    assert "slack" in properties["source"]["description"]
+    assert "email_received" in properties["event_type"]["description"]
+    assert "Required and non-empty only for event waits" in properties["event_filter"]["description"]
+    assert "Required only for property_change waits" in properties["object_type"]["description"]
+    assert "Required only for property_change waits" in properties["object_id"]["description"]
+    assert "Optional only for property_change waits" in properties["timeout_value"]["description"]
+    assert "Optional only for property_change waits" in properties["timeout_unit"]["description"]
+
+
+def test_wait_for_any_branch_schema_documents_mode_requirements() -> None:
+    schema = wait_for_any.get().get_tool_definition()["function"]["parameters"]
+    branch_schema = schema["properties"]["branches"]["items"]
+    branch_properties = branch_schema["properties"]
+
+    for param_name, param_schema in branch_properties.items():
+        description = param_schema.get("description", "")
+        assert description, param_name
+        assert not description.startswith("Parameter ")
+
+    assert "Each mode has its own required fields" in branch_properties["wait_type"]["description"]
+    assert "Required only when wait_type is timer" in branch_properties["duration_value"]["description"]
+    assert "2026-07-10T09:00:00-04:00" in branch_properties["target_date"]["description"]
+    assert (
+        "Required and non-empty only when wait_type is property_change"
+        in branch_properties["property_filter"]["description"]
+    )
+    assert "slack" in branch_properties["source"]["description"]
+    assert "email_received" in branch_properties["event_type"]["description"]
+    assert "Required and non-empty only when wait_type is event" in branch_properties["event_filter"]["description"]
+
+
 async def test_wait_for_any_rejects_raw_routing_keys_in_branch_schema() -> None:
     with pytest.raises(ValidationError):
         WaitBranchInput(

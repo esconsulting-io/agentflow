@@ -75,6 +75,8 @@ def _require_runtime_id(value: Any, field_name: str) -> str:
         "Schedule a wake-up in the current conversation for 1 second to 24 hours from now. "
         "Use only for short same-conversation pauses outside active goals, such as waiting 10 minutes or resuming "
         "in an hour. For active goals, use delay, wait_until, or wait_for_any instead. "
+        "If an active goal is waiting, use delay/wait_until instead - sleep pauses only this conversation, "
+        "not the goal. "
         "Use tasks for user-owned reminders and create_automation for recurring work, event listeners, "
         "or future customer follow-ups that should run automatically. "
         "You may include a note that will be shown to the agent when the wake-up fires. "
@@ -90,6 +92,8 @@ def _require_runtime_id(value: Any, field_name: str) -> str:
 async def sleep(seconds: SleepSeconds, note: SleepNote = "", **kwargs: Any) -> dict[str, Any]:
     """
     Schedule a pause on the current conversation.
+
+    If an active goal is waiting, use delay/wait_until instead - sleep pauses only this conversation, not the goal.
 
     Args:
         seconds: Number of seconds to pause (1 to 86400).
