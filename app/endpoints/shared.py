@@ -1360,21 +1360,24 @@ class SubAgentCallRequest(BaseAgentRequest):
         return validate_style(value) if value is not None else None
 
 
-class CapabilityRequest(BaseModel):
-    """Request model for capability endpoints."""
+class ReflectionCapabilityRequest(BaseModel):
+    """Request model for the reflection capability endpoint.
+
+    Legacy ``query`` and retrieval-planning fields are intentionally rejected:
+    reflection is the only remaining direct capability endpoint.
+    """
 
     model_config = ConfigDict(extra="forbid")
 
-    query: str
+    original_query: str
+    response: str
     call_id: str | None = None
     conversation_id: str | None = None
-    knowledge_bases: list[str] | None = None
-    limit: int = Field(default=5, ge=1, le=50)
-    search_type: str = Field(default="hybrid", pattern="^(semantic|keyword|hybrid)$")
 
-    # For reflection
-    original_query: str | None = None
-    response: str | None = None
+    @field_validator("original_query", "response")
+    @classmethod
+    def validate_reflection_text(cls, value: str, info: ValidationInfo) -> str:
+        return cast(str, _validate_exact_non_empty_string(value, info.field_name, required=True))
 
     @field_validator("conversation_id")
     @classmethod
@@ -1385,11 +1388,6 @@ class CapabilityRequest(BaseModel):
     @classmethod
     def validate_optional_call_id(cls, v: str | None):
         return _validate_optional_call_id(v)
-
-    @field_validator("knowledge_bases")
-    @classmethod
-    def validate_knowledge_bases(cls, v: list[str] | None):
-        return _validate_optional_id_list(v, "knowledge_bases")
 
 
 class IntegrationDependencyRequest(BaseModel):

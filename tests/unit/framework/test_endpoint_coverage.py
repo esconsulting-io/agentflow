@@ -24,8 +24,8 @@ from app.endpoints.shared import (
     SESSION_CONTEXT_MAX_STRING_CHARS,
     AgentConfigUpdate,
     BaseAgentRequest,
-    CapabilityRequest,
     MemoryPolicy,
+    ReflectionCapabilityRequest,
     SubAgentCallRequest,
     SystemPromptPreviewRequest,
     ToolCallRequest,
@@ -46,8 +46,9 @@ class TestRemovedFieldsRejected:
     def test_conversation_history_rejected_on_all_request_types(self):
         """conversation_history is removed from all request models."""
         with pytest.raises(ValidationError, match="conversation_history"):
-            CapabilityRequest(
-                query="Test capability query",
+            ReflectionCapabilityRequest(
+                original_query="Test capability query",
+                response="Test capability response",
                 conversation_history=[{"role": "user", "content": "Previous message"}],
             )
 
@@ -67,17 +68,30 @@ class TestRemovedFieldsRejected:
                 conversation_history=[{"role": "user", "content": "removed-field"}],
             )
 
-    def test_capability_request_accepts_retrieval_options(self):
-        request = CapabilityRequest(
-            query="refund policy",
-            knowledge_bases=["kb_123"],
-            limit=5,
-            search_type="hybrid",
+    def test_reflection_capability_request_rejects_removed_retrieval_options(self):
+        with pytest.raises(ValidationError, match="knowledge_bases"):
+            ReflectionCapabilityRequest(
+                original_query="refund policy",
+                response="The policy is...",
+                knowledge_bases=["kb_123"],
+                limit=5,
+                search_type="hybrid",
+            )
+
+    def test_reflection_capability_request_rejects_ignored_query_field(self):
+        with pytest.raises(ValidationError) as exc_info:
+            ReflectionCapabilityRequest(
+                query="refund policy",
+                original_query="refund policy",
+                response="The policy is...",
+            )
+        assert any(
+            error["loc"] == ("query",) and error["type"] == "extra_forbidden" for error in exc_info.value.errors()
         )
 
-        assert request.knowledge_bases == ["kb_123"]
-        assert request.limit == 5
-        assert request.search_type == "hybrid"
+    def test_reflection_capability_request_rejects_empty_original_query(self):
+        with pytest.raises(ValidationError, match="original_query"):
+            ReflectionCapabilityRequest(original_query="", response="A draft response")
 
     def test_sub_agent_request_rejects_removed_reset_conversation_history(self):
         """Sub-agent request no longer accepts reset_conversation_history."""
@@ -943,9 +957,25 @@ class TestContextInputBounds:
         with pytest.raises(ValidationError, match="arguments"):
             ToolCallRequest(arguments={" query ": "renewals"})
 
-    def test_capability_request_rejects_repaired_call_id(self):
+    def test_reflection_capability_request_rejects_repaired_call_id(self):
         with pytest.raises(ValidationError, match="call_id"):
-            CapabilityRequest(query="refund policy", call_id=" call-1 ")
+            ReflectionCapabilityRequest(
+                original_query="refund policy",
+                response="The policy is...",
+                call_id=" call-1 ",
+            )
+
+    def test_reflection_capability_request_rejects_repaired_conversation_id(self):
+        with pytest.raises(ValidationError, match="conversation_id"):
+            ReflectionCapabilityRequest(
+                original_query="refund policy",
+                response="The policy is...",
+                conversation_id=" conv-1 ",
+            )
+
+    def test_reflection_capability_request_rejects_empty_required_text(self):
+        with pytest.raises(ValidationError, match="response"):
+            ReflectionCapabilityRequest(original_query="refund policy", response="")
 
     def test_system_prompt_preview_uses_same_context_bounds(self):
         with pytest.raises(ValidationError, match="knowledge_bases"):

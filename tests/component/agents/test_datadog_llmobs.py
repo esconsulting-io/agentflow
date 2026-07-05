@@ -691,13 +691,11 @@ class _CapabilityMixinHost:
         self._registered_knowledge_bases: list[str] = []
         self.tool_manager = _FakeCapabilityToolManager(
             {
-                "planning": _FakeCapabilityTool("planning"),
-                "retrieval": _FakeCapabilityTool("retrieval"),
                 "reflection": _FakeCapabilityTool("reflection"),
             }
         )
         # Dynamically bind Agent capability methods to this instance
-        for method_name in ("plan", "retrieve", "reflect", "_run_capability"):
+        for method_name in ("reflect", "_run_reflection_tool"):
             import types
 
             method = getattr(Agent, method_name)
@@ -708,69 +706,6 @@ class _CapabilityMixinHost:
 
     def list_tools(self):
         return list(self.tool_manager._tools.keys())
-
-
-@pytest.mark.asyncio
-async def test_plan_creates_task_llmobs_span():
-    """plan() should open an LLMObs span with kind='task' and name='agent.plan'."""
-    host = _CapabilityMixinHost()
-
-    llmobs_calls: list[tuple[str, dict[str, object]]] = []
-    annotate_calls: list[dict[str, object]] = []
-
-    def fake_start_llmobs_span(kind, **kwargs):  # noqa: ANN001
-        llmobs_calls.append((kind, dict(kwargs)))
-        return _FakeLLMObsHandle(kind, dict(kwargs))
-
-    def fake_annotate_llmobs_span(**kwargs):  # noqa: ANN003
-        annotate_calls.append(dict(kwargs))
-
-    with (
-        patch("framework.agents.agent.start_llmobs_span", new=fake_start_llmobs_span),
-        patch("framework.agents.agent.annotate_llmobs_span", new=fake_annotate_llmobs_span),
-    ):
-        events = [event async for event in host.plan("What should I do?", conversation_id="conv-plan")]
-
-    assert events, "Expected at least one event from plan()"
-    assert llmobs_calls, "Expected at least one LLMObs span"
-    assert llmobs_calls[0][0] == "task", f"Expected span kind 'task' for plan, got '{llmobs_calls[0][0]}'"
-    assert llmobs_calls[0][1]["name"] == "agent.plan"
-    assert llmobs_calls[0][1]["session_id"] == "conv-plan"
-    # Completion annotation should mark status=completed
-    completed_annotations = [c for c in annotate_calls if c.get("tags", {}).get("status") == "completed"]
-    assert completed_annotations, "Expected a completion annotation with status=completed"
-    assert completed_annotations[0]["tags"]["capability"] == "planning"
-
-
-@pytest.mark.asyncio
-async def test_retrieve_creates_retrieval_llmobs_span():
-    """retrieve() should open an LLMObs span with kind='retrieval' and name='agent.retrieve'."""
-    host = _CapabilityMixinHost()
-
-    llmobs_calls: list[tuple[str, dict[str, object]]] = []
-    annotate_calls: list[dict[str, object]] = []
-
-    def fake_start_llmobs_span(kind, **kwargs):  # noqa: ANN001
-        llmobs_calls.append((kind, dict(kwargs)))
-        return _FakeLLMObsHandle(kind, dict(kwargs))
-
-    def fake_annotate_llmobs_span(**kwargs):  # noqa: ANN003
-        annotate_calls.append(dict(kwargs))
-
-    with (
-        patch("framework.agents.agent.start_llmobs_span", new=fake_start_llmobs_span),
-        patch("framework.agents.agent.annotate_llmobs_span", new=fake_annotate_llmobs_span),
-    ):
-        events = [event async for event in host.retrieve("Find relevant docs", conversation_id="conv-ret")]
-
-    assert events, "Expected at least one event from retrieve()"
-    assert llmobs_calls, "Expected at least one LLMObs span"
-    assert llmobs_calls[0][0] == "retrieval", f"Expected span kind 'retrieval', got '{llmobs_calls[0][0]}'"
-    assert llmobs_calls[0][1]["name"] == "agent.retrieve"
-    assert llmobs_calls[0][1]["session_id"] == "conv-ret"
-    completed_annotations = [c for c in annotate_calls if c.get("tags", {}).get("status") == "completed"]
-    assert completed_annotations, "Expected a completion annotation with status=completed"
-    assert completed_annotations[0]["tags"]["capability"] == "retrieval"
 
 
 @pytest.mark.asyncio

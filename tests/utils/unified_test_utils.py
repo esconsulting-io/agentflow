@@ -143,7 +143,7 @@ class TestServiceFactory:
         Returns:
             Configured test agent
         """
-        from framework.agents.base_agent import BaseAgent
+        from framework.agents.agent import Agent
 
         # Ensure clean environment
         if llm_service is None:
@@ -152,24 +152,24 @@ class TestServiceFactory:
         else:
             ServiceRegistry.register("llm_service", llm_service)
 
-        # Build agent configuration
-        agent_config = {
-            "name": name,
-            "enable_reflection": enable_reflection,
-            **config_overrides,
-        }
-
         # Create agent
-        agent = BaseAgent(llm_service=llm_service, **agent_config)
+        # Constructor compatibility is covered by
+        # tests/unit/framework/test_agent_core.py::test_service_factory_creates_real_agent.
+        agent = Agent(
+            llm_service=llm_service,
+            name=name,
+            enable_reflection=enable_reflection,
+            **config_overrides,
+        )
 
         # Register tools if provided
         if tools:
-            TestServiceFactory._register_capability_tools(agent, tools)
+            TestServiceFactory._register_tools(agent, tools)
 
         return agent
 
     @staticmethod
-    def _register_capability_tools(agent, tools: list):
+    def _register_tools(agent, tools: list):
         """Register tools with an agent (internal helper)."""
         for tool in tools:
             if hasattr(tool, "name"):

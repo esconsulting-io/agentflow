@@ -1,11 +1,11 @@
 """
 Positive tests for capability overrides.
 
-These tests verify that capability overrides work correctly when explicitly enabled.
-They test the automatic execution behavior at designated phases:
-- retrieval & planning: PRE-CONVERSATION (before main chat loop)
-- reasoning: POST-TOOL (after non-capability tool calls during conversation)
+These tests verify that reflection capability overrides work correctly when explicitly enabled.
+They test the automatic execution behavior at the designated phase:
 - reflection: POST-RESPONSE (after LLM generates response)
+
+Planning and retrieval are normal tool paths, not capability overrides.
 
 These tests assume the default tenant leaves configured capability assignments enabled.
 Tenant assignment disablement is covered by unit tests.
@@ -83,9 +83,12 @@ class TestCapabilityOverridesPositive:
 
         print(f"✅ Configured capability tools are available: {expected_capabilities & tool_names}")
 
-    def test_retrieval_override_enables_preconversation(self):
+    def test_retrieval_tool_runs_through_normal_chat_path(self):
         """Retrieval is now an always-available @tool — this test exercises the
         normal chat path and asserts the agent can still use the retrieval tool."""
+        # There is deliberately no pre-conversation capability override here:
+        # POST /capability/retrieve was removed, so retrieval must run through
+        # normal agent chat/tool execution.
         agents = self._get_agents()
 
         main_agent = next((agent for agent in agents if agent["name"] == "MainAgent"), None)
@@ -125,26 +128,51 @@ class TestCapabilityOverridesPositive:
 
         # Verify that retrieval was triggered
         assert len(retrieval_events) > 0, (
-            "Expected retrieval events when but got 0. "
+            "Expected retrieval events from the normal chat path but got 0. "
             f"All events: {[e.get('content', {}).get('name', 'unknown') for e in events]}"
         )
 
-        # Verify we have START events for retrieval (capability override is working)
+        # Verify we have START events for retrieval.
         start_events = [e for e in retrieval_events if e.get("type") == "start"]
         end_events = [e for e in retrieval_events if e.get("type") == "end"]
 
         assert len(start_events) >= 1, "Expected at least one retrieval START event"
 
         # Note: END events may not be present if retrieval times out or has issues
-        # The important thing is that the capability override triggered retrieval (START events exist)
+        # The important thing is that the normal chat path triggered retrieval (START events exist).
         if len(end_events) >= 1:
-            print(f"✅ Retrieval override test passed: {len(retrieval_events)} retrieval events completed")
+            print(f"✅ Retrieval tool test passed: {len(retrieval_events)} retrieval events completed")
         else:
             print(
                 f"⚠️ Retrieval was triggered ({len(start_events)} START events) "
                 f"but didn't complete ({len(end_events)} END events)"
             )
-            print("This indicates capability override is working but retrieval tool may have issues")
+            print("This indicates the chat path can invoke retrieval but the retrieval tool may have issues")
 
-        # For now, we only require that retrieval was triggered (capability override working)
+        # For now, we only require that retrieval was triggered.
         # TODO: Investigate and fix retrieval tool completion issues
+
+    def test_removed_plan_retrieve_capability_endpoints_return_404(self):
+        """Legacy planning/retrieval endpoints stay removed while reflection remains mounted."""
+        agents = self._get_agents()
+
+        main_agent = next((agent for agent in agents if agent["name"] == "MainAgent"), None)
+        assert main_agent is not None, "MainAgent not found"
+
+        reflect_response = requests.post(
+            f"{API_URL}/agent/{main_agent['id']}/capability/reflect",
+            json={},
+            timeout=30,
+        )
+        assert reflect_response.status_code == 422, "Reflection capability endpoint should still be mounted"
+        assert reflect_response.headers["content-type"].startswith("application/json")
+
+        for capability in ("plan", "retrieve"):
+            response = requests.post(
+                f"{API_URL}/agent/{main_agent['id']}/capability/{capability}",
+                json={},
+                timeout=30,
+            )
+            assert response.status_code == 404, f"Expected removed {capability} capability endpoint to return 404"
+            assert response.headers["content-type"].startswith("application/json")
+            assert response.json()["detail"] == "Not Found"

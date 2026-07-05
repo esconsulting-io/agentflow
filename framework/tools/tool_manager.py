@@ -167,7 +167,7 @@ class ToolManager:
         satisfy this; registering a sub-agent here replaces the legacy
         fake-Tool wrapper pattern.
 
-        Uniqueness check should be performed by the caller (e.g., BaseAgent).
+        Uniqueness check should be performed by the caller (e.g., Agent).
         """
         if not isinstance(tool_instance, Executable):
             raise TypeError(f"Expected an Executable (Tool or SubAgent) instance, got {type(tool_instance)}")

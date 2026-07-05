@@ -23,7 +23,7 @@ Note: This is a manual/live probe suite, not a deterministic CI gate.
 Key Features Tested:
 1. Management endpoints (agents, tools, sub-agents)
 2. Execution endpoints (run, chat, call operations)
-3. Capability endpoints (retrieve, plan, reason, reflect)
+3. Capability endpoints (reflect)
 4. Knowledge base endpoints (list, search)
 5. Request/response validation
 6. Error handling and edge cases
@@ -831,7 +831,7 @@ class ComprehensiveAPITests:
 
     @measure_time
     def test_capability_endpoints(self) -> bool:
-        """Test supported capability endpoints (plan, reflect)."""
+        """Test supported capability endpoints."""
         print_section("CAPABILITY ENDPOINTS")
         start_failed_tests = self.failed_tests
 
@@ -840,24 +840,8 @@ class ComprehensiveAPITests:
             print("❌ No capability-enabled test agent available - skipping capability tests")
             raise AssertionError()  # Test failed
 
-        print_test("Plan capability")
-        plan_data = {
-            "query": "Create a plan for learning Python programming",
-            "call_id": str(uuid.uuid4()),
-        }
-
-        result = self.client.post(f"/api/v1/agent/{capability_agent_id}/capability/plan", json=plan_data)
-        print_result(result)
-        self.record_result(result)
-
-        if result.success and result.response_data:
-            response_content = result.response_data.get("result", "")
-            print(f"      Plan length: {len(str(response_content))} characters")
-
-        # Test 3: Reflect capability
         print_test("Reflect capability")
         reflect_data = {
-            "query": "Why is Python good for beginners?",
             "response": "Python is good for beginners because it has simple syntax and great documentation.",
             "original_query": "Why is Python good for beginners?",
             "call_id": str(uuid.uuid4()),

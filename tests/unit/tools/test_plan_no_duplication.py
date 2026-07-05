@@ -43,6 +43,18 @@ def test_planning_is_a_normal_tool_not_a_capability():
     assert "MainAgent" in tool_registry._decorator_declared_targets.get("planning", set())
 
 
+def test_selected_planning_tool_includes_update_plan_tool():
+    """Selecting planning also exposes update_plan so the model can revise a draft."""
+    agent = Agent(name="MainAgent", llm_service=None, enable_reflection=False)
+    agent._ensure_initialized()
+
+    tool_names = {
+        definition["function"]["name"] for definition in agent._resolve_selected_tool_definitions(["planning"])
+    }
+
+    assert {"planning", "update_plan"} <= tool_names
+
+
 def _llm_stream_chunk(content: str) -> SimpleNamespace:
     return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=content))])
 

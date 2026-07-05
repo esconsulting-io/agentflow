@@ -236,7 +236,7 @@ Schema-repair migrations may use idempotent `IF NOT EXISTS` DDL and an intention
   matching.
 
 ### Retrieval Surfaces
-Retrieval is no longer controlled by an agent-level capability flag. Keep these surfaces aligned when changing retrieval behavior: request-time `knowledge_bases` context injection, the direct `/capability/retrieve` endpoint, and any model-callable retrieval tools registered through the normal tool system.
+Retrieval is no longer controlled by an agent-level capability flag. Keep these surfaces aligned when changing retrieval behavior: request-time `knowledge_bases` context injection, direct tool execution, and any model-callable retrieval tools registered through the normal tool system.
 
 ### Batch/Background Jobs
 Background sub-agent/tool jobs and batch completions persist rows in `batch_jobs` / `batch_job_items`, move public
@@ -332,7 +332,7 @@ from framework.agents.agent_factory import AgentFactory
 ### Meta-Loop Directive
 `meta/program.md` defines the editable surface (what the meta-agent can change) and fixed boundary (what it cannot). Proposals are written to `meta/proposals/`. State persists in `meta/state.json`.
 
-**Editable surface**: agent prompts, prompt blocks, prompt registry, agent decorator params (`enable_reflection`, `enable_planning`, LLM config), tool decorator metadata (`description=`, `agent=`).
+**Editable surface**: agent prompts, prompt blocks, prompt registry, agent decorator params (`enable_reflection`, LLM config), tool decorator metadata (`description=`, `agent=`).
 
 **Fixed boundary**: `framework/agents/agent.py`, `framework/database/`, `framework/llm/`, `framework/decorators/`, `app/endpoints/`, `migrations/`, tests.
 

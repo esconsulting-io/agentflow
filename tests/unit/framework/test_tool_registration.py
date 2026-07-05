@@ -312,6 +312,39 @@ class TestToolDecorator:
         assert tool_instance.max_retry_time == 20.0
         assert tool_instance._retry_config["retry_enabled"] is True
 
+    @pytest.mark.asyncio
+    async def test_tool_run_applies_retry_config(self, isolated_service_registry):  # noqa: ARG002
+        """Tool.run should execute transient failures through RetryManager."""
+        attempts = 0
+
+        async def flaky_function():
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise ConnectionError("temporary network blip")
+            return "ok"
+
+        tool_instance = Tool(
+            name="retry_execution_tool",
+            description="retry execution",
+            func=flaky_function,
+            retry_strategy=RetryStrategy.FIXED,
+            max_retries=1,
+            retry_delay=0,
+            retry_on_exceptions=[ConnectionError],
+        )
+
+        events = []
+        async for event in tool_instance.run(input={}, stream=False, verbose=False):
+            events.append(event)
+
+        assert attempts == 2
+        assert not any(event.type == EventType.ERROR for event in events)
+        assert any(
+            event.type == EventType.END and isinstance(event.content, dict) and event.content.get("result") == "ok"
+            for event in events
+        )
+
     def test_tool_timeout_is_applied(self, isolated_service_registry):  # noqa: ARG002
         """Test timeout decorator kwarg reaches the Tool instance via Executable."""
 

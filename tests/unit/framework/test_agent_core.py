@@ -58,6 +58,23 @@ class TestAgentInitialization:
         # Verify agent uses the registered service
         assert agent.llm_service is mock_llm
 
+    def test_service_factory_creates_real_agent(self):
+        """The shared factory should instantiate the current Agent base class."""
+        agent = TestServiceFactory.create_test_agent(
+            name="FactoryAgent",
+            description="Factory-created agent",
+            enable_reflection=True,
+            llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.2},
+        )
+
+        assert isinstance(agent, Agent)
+        assert agent.name == "FactoryAgent"
+        assert agent.description == "Factory-created agent"
+        assert agent.config.enable_reflection is True
+        assert agent.config.llm_config["model"] == "openai/gpt-5.4-mini"
+        assert agent.config.llm_config["temperature"] == 0.2
+        assert agent.llm_service is ServiceRegistry.get("llm_service")
+
     def test_agent_preserves_name_from_override_config(self, full_test_environment):  # noqa: ARG002
         """Explicit AgentConfig name must not be replaced by class-name fallback."""
         config = AgentConfig(name="MainAgent")

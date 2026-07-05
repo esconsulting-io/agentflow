@@ -122,13 +122,14 @@ from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_GOAL_MODE, Tool
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import iso_or_none, utc_now_aware
-from framework.utils.kwargs_utils import build_call_id, build_llm_overrides_simple
+from framework.utils.kwargs_utils import build_call_id
 from framework.vision.content_parts import extract_text_from_content
 
 logger = get_logger()
 
 DURABLE_TEXT_CHECKPOINT_MIN_CHARS = 256
 DURABLE_TEXT_CHECKPOINT_MIN_INTERVAL_SECONDS = 0.25
+REFLECTION_TOOL_NAME = "reflection"
 PLANNING_TOOL_NAME = "planning"
 UPDATE_PLAN_TOOL_NAME = "update_plan"
 _LLM_TRACE_DIAGNOSTICS_KEY = "_trace_diagnostics"
@@ -4181,7 +4182,7 @@ class Agent(PromptMixin, Executable):
             )
 
     # =========================================================================
-    # Capabilities — plan / retrieve / reflect / KB registration
+    # Capabilities — reflect / KB registration
     # =========================================================================
 
     async def register_knowledge_base(self, knowledge_base) -> None:
@@ -4191,9 +4192,8 @@ class Agent(PromptMixin, Executable):
         if knowledge_base.name not in self._registered_knowledge_bases:
             self._registered_knowledge_bases.append(knowledge_base.name)
 
-    async def _run_capability(
+    async def _run_reflection_tool(
         self,
-        capability_name: str,
         arguments: dict[str, Any],
         *,
         call_id: str | None = None,
@@ -4203,22 +4203,17 @@ class Agent(PromptMixin, Executable):
         conversation_id: str | None = None,
         message_id: str | None = None,
         conversation_history: list[dict[str, Any]] | None = None,
-        model: str | None = None,
-        temperature: float | None = None,
     ) -> AsyncIterator[Event]:
-        """Execute a capability tool by name with standard argument threading."""
-        tool = self.tool_manager.get_tool(capability_name)
+        """Execute the reflection capability tool with standard argument threading."""
+        tool = self.tool_manager.get_tool(REFLECTION_TOOL_NAME)
         if tool is None:
-            raise ValueError(f"{capability_name.capitalize()} tool not found")
+            raise ValueError("Reflection tool not found")
 
-        llm_config_override = build_llm_overrides_simple(
-            model=model,
-            temperature=temperature,
-        )
-
+        # Reflection uses tools/internal/reflection.py's dedicated judge config;
+        # per-call agent model overrides would make the quality gate inconsistent.
         async for event in tool.run(
             input=json.dumps(arguments),
-            call_id=call_id or build_call_id(capability_name),
+            call_id=call_id or build_call_id(REFLECTION_TOOL_NAME),
             parent_call_id=parent_call_id,
             root_call_id=root_call_id,
             stream=True,
@@ -4226,104 +4221,8 @@ class Agent(PromptMixin, Executable):
             conversation_id=conversation_id,
             message_id=message_id,
             conversation_history=conversation_history or [],
-            _context=({"llm_config_override": llm_config_override} if llm_config_override else {}),
         ):
             yield event
-
-    async def plan(
-        self,
-        query: str,
-        conversation_history: list[dict[str, Any]] | None = None,
-        call_id: str | None = None,
-        verbose: bool | None = None,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        conversation_id: str | None = None,
-        message_id: str | None = None,
-        model: str | None = None,
-        temperature: float | None = None,
-    ) -> AsyncIterator[Event]:
-        """Execute planning capability."""
-        _plan_handle = start_llmobs_span(
-            "task",
-            name="agent.plan",
-            ml_app=resolve_ml_app(self.name),
-            session_id=conversation_id or root_call_id or call_id,
-            input_data=query,
-            tags={"capability": "planning", "agent.name": self.name},
-        )
-        try:
-            async for event in self._run_capability(
-                "planning",
-                {"query": query, "conversation_history": conversation_history or []},
-                call_id=call_id,
-                verbose=verbose,
-                parent_call_id=parent_call_id,
-                root_call_id=root_call_id,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                conversation_history=conversation_history,
-                model=model,
-                temperature=temperature,
-            ):
-                yield event
-        except BaseException:
-            _plan_handle.close()
-            raise
-        else:
-            annotate_llmobs_span(span=_plan_handle.span, tags={"capability": "planning", "status": "completed"})
-            _plan_handle.close()
-
-    async def retrieve(
-        self,
-        query: str,
-        knowledge_bases: list[str] | None = None,
-        limit: int = 5,
-        search_type: str = "hybrid",
-        conversation_history: list[dict[str, Any]] | None = None,
-        call_id: str | None = None,
-        verbose: bool | None = None,
-        parent_call_id: str | None = None,
-        root_call_id: str | None = None,
-        conversation_id: str | None = None,
-        message_id: str | None = None,
-        **search_options: Any,
-    ) -> AsyncIterator[Event]:
-        """Execute retrieval capability."""
-        _retrieve_handle = start_llmobs_span(
-            "retrieval",
-            name="agent.retrieve",
-            ml_app=resolve_ml_app(self.name),
-            session_id=conversation_id or root_call_id or call_id,
-            input_data=query,
-            tags={"capability": "retrieval", "agent.name": self.name},
-        )
-        try:
-            async for event in self._run_capability(
-                "retrieval",
-                {
-                    "query": query,
-                    "knowledge_bases": knowledge_bases,
-                    "limit": limit,
-                    "search_type": search_type,
-                    "conversation_history": conversation_history or [],
-                    **search_options,
-                },
-                call_id=call_id,
-                verbose=verbose,
-                parent_call_id=parent_call_id,
-                root_call_id=root_call_id,
-                conversation_id=conversation_id,
-                message_id=message_id,
-                conversation_history=conversation_history,
-            ):
-                yield event
-        except BaseException:
-            _retrieve_handle.close()
-            raise
-        else:
-            annotate_llmobs_span(span=_retrieve_handle.span, tags={"capability": "retrieval", "status": "completed"})
-            _retrieve_handle.close()
 
     async def reflect(
         self,
@@ -4357,8 +4256,7 @@ class Agent(PromptMixin, Executable):
             tags={"capability": "reflection", "agent.name": getattr(self, "name", "unknown")},
         )
         try:
-            async for event in self._run_capability(
-                "reflection",
+            async for event in self._run_reflection_tool(
                 {
                     "response": response,
                     "original_query": original_query,

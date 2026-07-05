@@ -53,22 +53,6 @@ def _context(*, persist_trace_phases: bool = False) -> ExecutionContext:
     )
 
 
-def _stream_chunk(
-    *,
-    content: str | None = None,
-    tool_calls: list[SimpleNamespace] | None = None,
-    finish_reason: str | None = None,
-) -> SimpleNamespace:
-    return SimpleNamespace(
-        choices=[
-            SimpleNamespace(
-                delta=SimpleNamespace(content=content, tool_calls=tool_calls, reasoning_content=None),
-                finish_reason=finish_reason,
-            )
-        ]
-    )
-
-
 def _tool_call_delta(name: str, *, call_id: str = "call_lookup", arguments: str = "{}") -> SimpleNamespace:
     return SimpleNamespace(
         index=0,

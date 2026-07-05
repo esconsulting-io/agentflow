@@ -1,41 +1,25 @@
 """
 Framework-wide retry management for consistent retry behavior across components.
-Centralizes retry configuration, execution, and error handling for tools and agents.
 
-The RetryManager provides a unified approach to handling retries throughout the agent
-framework, addressing several key challenges:
-
-1. Configuration Consistency:
-   - Standardizes retry parameters across all components
-   - Provides sensible defaults while allowing component-specific overrides
-   - Integrates with BaseTool retry configuration attributes
-
-2. Execution Management:
-   - Abstracts tenacity integration away from component code
-   - Handles complex retry scenarios with different backoff strategies
-   - Provides unified tracking of retry attempts
-
-3. Error Handling:
-   - Preserves original error contexts and stack traces
-   - Simplifies debugging of retry-related issues
-
-4. Framework Integration:
-   - Used by BaseAgent.call_tool for direct tool execution
-   - Integrated with ToolExecutor for conversation-bound tool execution
-   - Compatible with sub-agent execution patterns
+``RetryManager`` centralizes tenacity configuration, execution, and retryable
+error checks for callers that own their retry boundary. Current integration
+points include ``Tool.run`` per-tool retry config, interactive LLM stream-open
+retry in ``LiteLLMService``, MCP runtime tool calls, and knowledge enrichment
+processing. Conversation tool orchestration delegates retries to the tool being
+run rather than retrying in ``ToolExecutor``.
 
 Usage:
-    # Configure retry settings
     retry_config = RetryManager.configure_retry(
-        strategy=RetryStrategy.EXPONENTIAL_BACKOFF,
-        max_retries=3
+        strategy=RetryStrategy.EXPONENTIAL,
+        max_retries=3,
     )
 
-    # Execute function with retry
     result = await RetryManager.execute_with_retry(
         my_async_function,
         retry_config,
-        arg1, arg2, keyword=value
+        arg1,
+        arg2,
+        keyword=value,
     )
 """
 
