@@ -9,8 +9,10 @@ This module provides simple, robust validation:
 4. No silent fallbacks (fail fast and clear)
 """
 
+import ast
 import inspect
 import json
+import re
 from typing import Any, Literal, get_origin, get_type_hints
 import warnings
 
@@ -30,6 +32,80 @@ _JSON_SCHEMA_TYPE_TO_PYTHON: dict[str, Any] = {
     "object": dict[str, Any],
     "array": list[Any],
 }
+
+_NAME_ERROR_PATTERN = re.compile(r"name '([^']+)' is not defined")
+
+
+def _annotation_source(annotation: Any) -> str | None:
+    if annotation is inspect.Parameter.empty:
+        return None
+    forward_arg = getattr(annotation, "__forward_arg__", None)
+    if isinstance(forward_arg, str) and forward_arg:
+        return forward_arg
+    if isinstance(annotation, str):
+        return annotation
+    return None
+
+
+def _annotation_display(annotation: Any) -> str | None:
+    source = _annotation_source(annotation)
+    if source:
+        return source
+    return getattr(annotation, "__name__", repr(annotation))
+
+
+def _annotation_references_name(annotation: Any, missing_name: str) -> bool:
+    source = _annotation_source(annotation)
+    if not source:
+        return False
+    if source == missing_name:
+        return True
+
+    try:
+        parsed = ast.parse(source, mode="eval")
+    except SyntaxError:
+        return False
+
+    return any(isinstance(node, ast.Name) and node.id == missing_name for node in ast.walk(parsed))
+
+
+def _type_hint_resolution_error(func_name: str, sig: inspect.Signature, error: Exception) -> MalformedSchemaError:
+    missing_name_match = _NAME_ERROR_PATTERN.search(str(error))
+    missing_name = missing_name_match.group(1) if missing_name_match else None
+
+    matching_parameters: list[str] = []
+    if missing_name:
+        for param_name, param in sig.parameters.items():
+            if _annotation_references_name(param.annotation, missing_name):
+                matching_parameters.append(param_name)
+
+    details: dict[str, Any] = {
+        "function": func_name,
+        "error_type": type(error).__name__,
+        "error_message": str(error),
+    }
+    if missing_name:
+        details["unresolved_name"] = missing_name
+    if matching_parameters:
+        details["parameters"] = matching_parameters
+
+    if matching_parameters:
+        return MalformedSchemaError(
+            (
+                f"Failed to resolve type hints for {func_name}: unresolved annotation "
+                f"{missing_name!r} on parameter(s): {', '.join(matching_parameters)}"
+            ),
+            details=details,
+        )
+    if missing_name:
+        return MalformedSchemaError(
+            f"Failed to resolve type hints for {func_name}: unresolved annotation {missing_name!r}: {error}",
+            details=details,
+        )
+    return MalformedSchemaError(
+        f"Failed to resolve type hints for {func_name}: {type(error).__name__}: {error}",
+        details=details,
+    )
 
 
 def _inline_local_refs(node: Any, defs: dict[str, Any], ref_stack: tuple[str, ...] = ()) -> Any:
@@ -255,14 +331,12 @@ def create_model_from_signature(
     try:
         sig = inspect.signature(func)
     except (TypeError, ValueError) as e:
-        logger.warning(f"Failed to read signature for {func_name}: {e}")
-        return None
+        raise MalformedSchemaError(f"Failed to read signature for {func_name}: {e}") from e
 
     try:
         type_hints = get_type_hints(func, include_extras=True)
-    except (ValueError, TypeError, RuntimeError):
-        # Be resilient to forward-ref / import issues; fall back to Any.
-        type_hints = {}
+    except (NameError, ValueError, TypeError, RuntimeError) as e:
+        raise _type_hint_resolution_error(func_name, sig, e) from e
 
     param_descriptions = param_descriptions or {}
     excluded = exclude_parameters or set()
@@ -303,8 +377,7 @@ def create_model_from_signature(
             )
             return create_model(f"{func_name}Parameters", __config__=ConfigDict(extra="ignore"), **fields)
     except (ValueError, TypeError, RuntimeError) as e:
-        logger.warning(f"Failed to create model for {func_name}: {e}")
-        return None
+        raise MalformedSchemaError(f"Failed to create parameter model for {func_name}: {e}") from e
 
 
 def validate_parameters_clean(args: dict[str, Any], param_model: type[BaseModel], tool_name: str) -> dict[str, Any]:
@@ -398,7 +471,7 @@ Please check the parameter names, types, and ensure all required parameters are 
         ) from e
 
 
-def get_parameter_schema_clean(param_model: type[BaseModel]) -> dict[str, Any]:
+def get_parameter_schema_clean(param_model: type[BaseModel], *, tool_name: str | None = None) -> dict[str, Any]:
     """
     Get OpenAI-compatible schema from Pydantic model.
 
@@ -406,10 +479,13 @@ def get_parameter_schema_clean(param_model: type[BaseModel]) -> dict[str, Any]:
 
     Args:
         param_model: Pydantic model
+        tool_name: Optional registered tool name to include in schema errors
 
     Returns:
         OpenAI-compatible schema dict
     """
+    schema_owner = f"tool '{tool_name}'" if tool_name else param_model.__name__
+
     try:
         schema = param_model.model_json_schema(by_alias=True)
         defs = schema.get("$defs") or {}
@@ -444,13 +520,51 @@ def get_parameter_schema_clean(param_model: type[BaseModel]) -> dict[str, Any]:
             return cleaned
 
         properties = _strip_pydantic_metadata(properties, in_properties_map=True)
+        if not isinstance(properties, dict):
+            raise MalformedSchemaError(
+                f"Generated parameter schema for {schema_owner} has non-object properties",
+                details={"tool_name": tool_name, "model": param_model.__name__},
+            )
+        if not isinstance(required, list) or any(not isinstance(name, str) for name in required):
+            raise MalformedSchemaError(
+                f"Generated parameter schema for {schema_owner} has malformed required metadata",
+                details={"tool_name": tool_name, "model": param_model.__name__, "required": required},
+            )
+        if param_model.model_fields and not properties:
+            field_names = ", ".join(sorted(param_model.model_fields))
+            raise MalformedSchemaError(
+                f"Generated empty parameter schema for {schema_owner} despite field(s): {field_names}",
+                details={
+                    "tool_name": tool_name,
+                    "model": param_model.__name__,
+                    "fields": sorted(param_model.model_fields),
+                },
+            )
+        required_without_properties = sorted(set(required) - set(properties))
+        if required_without_properties:
+            field_names = ", ".join(required_without_properties)
+            raise MalformedSchemaError(
+                (
+                    f"Generated parameter schema for {schema_owner} requires field(s) "
+                    f"missing from properties: {field_names}"
+                ),
+                details={
+                    "tool_name": tool_name,
+                    "model": param_model.__name__,
+                    "required_missing_properties": required_without_properties,
+                    "properties": sorted(properties),
+                },
+            )
 
         return {"type": "object", "properties": properties, "required": required}
 
     except (ValueError, TypeError, RuntimeError) as e:
-        # Pydantic internals occasionally raise these for genuinely-loose
-        # cases (forward refs that never resolve, custom __get_pydantic_core_schema__
-        # blowing up). Schema malformation surfaces as MalformedSchemaError
-        # (a FrameworkError, not one of these) and intentionally propagates.
-        logger.warning(f"Failed to generate schema: {e}")
-        return {"type": "object", "properties": {}, "required": []}
+        raise MalformedSchemaError(
+            f"Failed to generate parameter schema for {schema_owner}: {e}",
+            details={
+                "tool_name": tool_name,
+                "model": param_model.__name__,
+                "error_type": type(e).__name__,
+                "error_message": str(e),
+            },
+        ) from e

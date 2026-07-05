@@ -34,6 +34,7 @@ from framework.context.tool_context import (
 )
 from framework.database.connection import get_current_tenant
 from framework.exceptions import (
+    MalformedSchemaError,
     ToolError,
     ToolExecutionError,
     ToolValidationError,
@@ -567,6 +568,12 @@ class Tool(Executable):
             else:
                 self.args_schema = self._generate_schema()
 
+        if self._has_public_params and self.args_schema is None:
+            raise MalformedSchemaError(
+                f"Tool '{self.name}' declares public parameters but no parameter schema could be generated",
+                details={"tool_name": self.name, "parameters": self._param_names},
+            )
+
         # Infer content type from return type annotation
         self.inferred_content_type = self._infer_content_type()
 
@@ -632,6 +639,11 @@ class Tool(Executable):
             if param_name in RESERVED_TOOL_EXECUTION_PARAM_NAMES:
                 raise _reserved_param_error(self.name, param_name)
         self.args_schema = self._generate_schema()
+        if self._has_public_params and self.args_schema is None:
+            raise MalformedSchemaError(
+                f"Tool '{self.name}' declares public parameters but no parameter schema could be generated",
+                details={"tool_name": self.name, "parameters": self._param_names},
+            )
         self.inferred_content_type = self._infer_content_type()
         self._invalidate_openai_schema_cache()
 
@@ -643,12 +655,12 @@ class Tool(Executable):
         try:
             return create_model_from_signature(
                 func=self.func,
-                func_name=self.func.__name__,
+                func_name=self.name,
                 param_descriptions=self.param_descriptions,
                 exclude_parameters=FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES,
             )
         except (ValueError, TypeError, RuntimeError) as e:
-            raise ValueError(f"Failed to generate schema for tool '{self.name}': {e}") from e
+            raise MalformedSchemaError(f"Failed to generate schema for tool '{self.name}': {e}") from e
 
     def _setup_retry_config(self) -> dict[str, Any]:
         """Setup retry configuration using RetryManager."""
@@ -791,15 +803,17 @@ class Tool(Executable):
     def _openai_parameters_schema(self) -> dict[str, Any]:
         """Single source of truth for OpenAI parameter schema (cached)."""
         if not self.args_schema:
+            if self._has_public_params:
+                raise MalformedSchemaError(
+                    f"Tool '{self.name}' declares public parameters but has no parameter schema",
+                    details={"tool_name": self.name, "parameters": self._param_names},
+                )
             base_schema: dict[str, Any] = {"type": "object", "properties": {}, "required": []}
         else:
             try:
-                base_schema = get_parameter_schema_clean(self.args_schema)
+                base_schema = get_parameter_schema_clean(self.args_schema, tool_name=self.name)
             except (ValueError, TypeError, RuntimeError) as e:
-                # MalformedSchemaError (FrameworkError) propagates — a tool
-                # with a broken schema must fail loudly rather than expose
-                # an empty-properties shape that lets the LLM emit anything.
-                raise ValueError(f"Failed to generate schema for tool '{self.name}': {e}") from e
+                raise MalformedSchemaError(f"Failed to generate schema for tool '{self.name}': {e}") from e
         properties = base_schema.setdefault("properties", {})
         if isinstance(properties, dict):
             if self.supports_async:

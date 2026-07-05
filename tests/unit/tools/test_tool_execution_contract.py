@@ -7,6 +7,7 @@ import time
 import uuid
 import warnings
 
+from pydantic import create_model as create_pydantic_model
 import pytest
 
 from framework.context.tool_context import clear_context, ensure_request_cache, set_full_context
@@ -16,6 +17,7 @@ from framework.tools.clean_validation import (
     _inline_local_refs,
     create_model_from_openai_schema,
     create_model_from_signature,
+    get_parameter_schema_clean,
     parse_tool_input_to_args,
 )
 from framework.tools.result_cache import CachedResultRef
@@ -129,6 +131,61 @@ async def test_signature_schema_ignores_extra_arguments():
 
     assert not any(e.type == EventType.ERROR for e in events)
     assert any(e.type == EventType.END and isinstance(e.content, dict) and e.content.get("result") == 1 for e in events)
+
+
+def test_tool_registration_rejects_unresolvable_forward_ref_with_tool_name():
+    tool_name = f"broken_forward_ref_{uuid.uuid4().hex}"
+
+    def broken_tool(payload: "MissingPayload") -> str:  # noqa: F821 - intentionally unresolved.
+        return str(payload)
+
+    with pytest.raises(MalformedSchemaError) as exc_info:
+        Tool(name=tool_name, description="broken", func=broken_tool)
+
+    message = str(exc_info.value)
+    assert tool_name in message
+    assert "payload" in message
+    assert "MissingPayload" in message
+
+
+def test_create_model_from_signature_reports_only_matching_unresolved_forward_ref_parameters():
+    def broken_tool(payload: "MissingPayload", unrelated: "list[MissingPayloadExtra]") -> str:  # noqa: F821
+        return str(payload or unrelated)
+
+    with pytest.raises(MalformedSchemaError) as exc_info:
+        create_model_from_signature(broken_tool, "broken_tool")
+
+    assert exc_info.value.details["unresolved_name"] == "MissingPayload"
+    assert exc_info.value.details["parameters"] == ["payload"]
+
+
+def test_tool_registration_rejects_empty_schema_for_public_parameters():
+    tool_name = f"empty_schema_{uuid.uuid4().hex}"
+
+    def needs_query(query: str) -> str:
+        return query
+
+    with pytest.raises(MalformedSchemaError, match="declares public parameters"):
+        Tool(
+            name=tool_name,
+            description="empty schema",
+            func=needs_query,
+            args_schema={"type": "object", "properties": {}, "required": []},
+        )
+
+
+def test_refresh_function_contract_rejects_public_parameters_without_schema(monkeypatch):
+    def no_params() -> str:
+        return "ok"
+
+    def needs_query(query: str) -> str:
+        return query
+
+    tool = Tool(name=f"refresh_empty_schema_{uuid.uuid4().hex}", description="empty refresh schema", func=no_params)
+    monkeypatch.setattr(tool, "_generate_schema", lambda: None)
+
+    with pytest.raises(MalformedSchemaError, match="declares public parameters"):
+        tool.refresh_function_contract(func=needs_query, description="needs query", param_descriptions={})
 
 
 @pytest.mark.asyncio
@@ -1066,6 +1123,99 @@ def test_inline_local_refs_recursive_ref_falls_back_to_object():
         ref_stack=("Node",),
     )
     assert inlined_with_override == {"type": "object", "description": "tree leaf"}
+
+
+def test_get_parameter_schema_clean_raises_malformed_schema_on_generation_failure(monkeypatch):
+    def needs_query(query: str) -> str:
+        return query
+
+    model = create_model_from_signature(needs_query, "needs_query")
+    assert model is not None
+
+    def broken_json_schema(*args, **kwargs):
+        raise TypeError("schema boom")
+
+    monkeypatch.setattr(model, "model_json_schema", broken_json_schema)
+
+    with pytest.raises(MalformedSchemaError, match="Failed to generate parameter schema.*schema boom"):
+        get_parameter_schema_clean(model)
+
+
+def test_get_parameter_schema_clean_rejects_empty_properties_for_model_fields(monkeypatch):
+    def needs_query(query: str) -> str:
+        return query
+
+    model = create_model_from_signature(needs_query, "needs_query")
+    assert model is not None
+
+    def empty_json_schema(*args, **kwargs):
+        return {"type": "object", "properties": {}, "required": []}
+
+    monkeypatch.setattr(model, "model_json_schema", empty_json_schema)
+
+    with pytest.raises(MalformedSchemaError, match="Generated empty parameter schema.*query"):
+        get_parameter_schema_clean(model)
+
+
+def test_get_parameter_schema_clean_rejects_non_dict_properties_for_model_fields(monkeypatch):
+    def needs_query(query: str) -> str:
+        return query
+
+    model = create_model_from_signature(needs_query, "needs_query")
+    assert model is not None
+
+    def non_dict_json_schema(*args, **kwargs):
+        return {"type": "object", "properties": [], "required": []}
+
+    monkeypatch.setattr(model, "model_json_schema", non_dict_json_schema)
+
+    with pytest.raises(MalformedSchemaError, match="non-object properties"):
+        get_parameter_schema_clean(model)
+
+
+def test_get_parameter_schema_clean_rejects_required_fields_missing_from_properties(monkeypatch):
+    def needs_query(query: str) -> str:
+        return query
+
+    model = create_model_from_signature(needs_query, "needs_query")
+    assert model is not None
+
+    def mismatched_json_schema(*args, **kwargs):
+        return {"type": "object", "properties": {"limit": {"type": "integer"}}, "required": ["query"]}
+
+    monkeypatch.setattr(model, "model_json_schema", mismatched_json_schema)
+
+    with pytest.raises(MalformedSchemaError, match="requires field\\(s\\) missing from properties: query"):
+        get_parameter_schema_clean(model)
+
+
+def test_get_parameter_schema_clean_rejects_required_fields_with_empty_properties(monkeypatch):
+    model = create_pydantic_model("NoPublicFields")
+
+    def mismatched_json_schema(*args, **kwargs):
+        return {"type": "object", "properties": {}, "required": ["query"]}
+
+    monkeypatch.setattr(model, "model_json_schema", mismatched_json_schema)
+
+    with pytest.raises(MalformedSchemaError, match="requires field\\(s\\) missing from properties: query"):
+        get_parameter_schema_clean(model)
+
+
+@pytest.mark.parametrize("required", ["query", [1]])
+def test_get_parameter_schema_clean_rejects_malformed_required_metadata(monkeypatch, required):
+    def needs_query(query: str) -> str:
+        return query
+
+    model = create_model_from_signature(needs_query, "needs_query")
+    assert model is not None
+
+    def malformed_required_json_schema(*args, **kwargs):
+        return {"type": "object", "properties": {"query": {"type": "string"}}, "required": required}
+
+    monkeypatch.setattr(model, "model_json_schema", malformed_required_json_schema)
+
+    with pytest.raises(MalformedSchemaError, match="malformed required metadata"):
+        get_parameter_schema_clean(model)
 
 
 @pytest.mark.asyncio
