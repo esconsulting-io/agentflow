@@ -1799,7 +1799,10 @@ async def _trigger_agent_background_followup(
             f"- task_id: {job_id}\n"
             f"- status: {status}\n\n"
             "The tool/sub-agent output is already in conversation history. "
-            "Respond to the user with a concise, helpful update and any clear next step. "
+            "Respond to the user with a concise update. "
+            "If the delegated work was one step of a larger request, continue it now "
+            "(dispatch the next tool/sub-agent or produce the deliverable). "
+            "Do not re-run work that already succeeded. "
             "Do not dump raw JSON."
         )
 
@@ -1820,8 +1823,6 @@ async def _trigger_agent_background_followup(
     }
     if goal_context is not None:
         run_kwargs["request_context"] = goal_context.request_context
-    else:
-        run_kwargs["selected_tools"] = []
 
     follow_up = await trigger_agent_follow_up(
         conversation_id=conversation_id,

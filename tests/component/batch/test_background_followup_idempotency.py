@@ -1,11 +1,13 @@
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, patch
+from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from framework.agents.agent import Agent
 from framework.batch.processor import _trigger_agent_background_followup
 from framework.services.agent_follow_up_service import AgentFollowUpResult
+from framework.tools.tool import Tool
 
 
 @pytest.mark.asyncio
@@ -36,10 +38,52 @@ async def test_background_followup_uses_shared_runner_with_idempotent_seed():
     assert kwargs["call_id_prefix"] == "agent_bg_followup"
     assert kwargs["run_on_duplicate_seed"] is True
     assert kwargs["run_kwargs"] == {
-        "selected_tools": [],
         "enable_reflection": False,
     }
     assert "- status: completed" in kwargs["prompt"]
+    assert "continue it now" in kwargs["prompt"]
+
+
+@pytest.mark.asyncio
+async def test_background_completion_followup_keeps_parent_tool_catalog_enabled():
+    probe_agent = Agent(
+        name="MainAgent",
+        description="Probe agent",
+        enable_reflection=False,
+    )
+    probe_agent._register_agent_specific_tools = Mock()
+    probe_agent.tool_manager.register_tool(
+        Tool(
+            name="create_report_artifact",
+            description="Create a report artifact",
+            func=lambda: {"ok": True},
+        )
+    )
+    captured: dict[str, object] = {}
+
+    async def _trigger_agent_follow_up(**kwargs):
+        run_kwargs = kwargs["run_kwargs"]
+        selected_tools = run_kwargs.get("selected_tools")
+        tool_definitions = probe_agent._resolve_selected_tool_definitions(selected_tools)
+        captured["run_kwargs"] = run_kwargs
+        captured["tool_names"] = probe_agent._tool_names_from_definitions(tool_definitions)
+        return AgentFollowUpResult(seed_part_id="msg_bg_job_123", skipped=False)
+
+    with patch("framework.batch.processor.trigger_agent_follow_up", new=_trigger_agent_follow_up):
+        await _trigger_agent_background_followup(
+            job_id="job_123",
+            conversation_id="conv_123",
+            role="sub-agent",
+            tool_name="ResearchAgent",
+            tool_call_id="call_123",
+            success=True,
+            result={"summary": "research complete"},
+            trigger_type="background_sub_agent",
+            trigger_display="Background sub-agent completed",
+        )
+
+    assert "selected_tools" not in captured["run_kwargs"]
+    assert captured["tool_names"] == {"create_report_artifact"}
 
 
 @pytest.mark.asyncio
