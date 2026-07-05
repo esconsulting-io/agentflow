@@ -57,6 +57,12 @@ AutomationWorkflowType = Literal["DETERMINISTIC", "AGENTIC_PLAYBOOK"]
 GENERIC_AUTOMATION_SOURCE = "agentflow_workflow"
 GENERIC_AUTOMATION_TRIGGER_KEY = "agent-automation-trigger"
 AUTOMATION_TRIGGER_FETCH_CONCURRENCY = 8
+TRIGGER_KIND_REQUIREMENTS = (
+    "Trigger requirements: ONE_TIME requires run_at and accepts no other trigger fields; "
+    "RECURRING requires schedule and timezone, and may include run_immediately or expires_at; "
+    "EVENT requires event_config, may include expires_at, and must not include run_at, schedule, timezone, "
+    "or run_immediately."
+)
 CREATE_AUTOMATION_CLAIM_TIMEOUT = timedelta(minutes=10)
 
 
@@ -442,6 +448,7 @@ async def _persist_claimed_artifact_or_delete_automation(
     description=(
         "Create a workflow-owned automation. Use target='current_conversation' when future runs should append to "
         "this chat, or target='none' for a standalone workflow that runs independently. "
+        f"{TRIGGER_KIND_REQUIREMENTS} "
         f"{EVENT_TRIGGER_GUIDANCE} "
         "The tool creates a first-class automation artifact for review."
     ),
@@ -481,6 +488,54 @@ async def create_automation(
     verbose: bool | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
+    """Create a persistent scheduled or event-driven automation.
+
+    Args:
+        name: Exact human-readable automation name, 1-255 characters, for example "Daily renewal risk review".
+        trigger_kind: Trigger type. Use "ONE_TIME" with run_at, "RECURRING" with schedule and timezone, or "EVENT"
+            with event_config.
+        instructions: Natural-language task for the automation's agentic playbook. Required when nodes is omitted.
+            Do not provide this with explicit nodes.
+        target: Where future automation run output should go. Use "current_conversation" to append runs to this chat,
+            or "none" for a standalone workflow.
+        run_at: ISO 8601 datetime with timezone, required only when trigger_kind is "ONE_TIME", for example
+            "2026-07-05T09:00:00Z" or "2026-07-05T09:00:00-04:00".
+        schedule: Cron expression required when trigger_kind is "RECURRING", for example "0 9 * * MON" for Mondays
+            at 09:00 in timezone.
+        timezone: IANA timezone name required when trigger_kind is "RECURRING", for example "America/New_York".
+        run_immediately: Optional RECURRING-only boolean. Set true to queue the first recurring run immediately after
+            creation; omit or false to wait for the next scheduled time.
+        expires_at: Optional ISO 8601 datetime with timezone for RECURRING or EVENT triggers, for example
+            "2026-12-31T23:59:59Z". Do not use it with ONE_TIME.
+        event_config: EVENT-only configuration object. Must include exact workflow event names as "source" and
+            "eventType", for example {"source":"slack","eventType":"message_posted"}.
+        object_type: Optional exact backend object type for the automation, when the caller knows the workflow-owned
+            object category to create.
+        workflow_type: Workflow implementation type. Use the default "AGENTIC_PLAYBOOK" for normal instruction-driven
+            automations; "DETERMINISTIC" is for advanced raw workflow graph creation with nodes.
+        nodes: Advanced escape hatch for supplying raw workflow graph nodes directly. Omit for normal automation
+            creation; when provided, do not provide agent request fields such as instructions, selected_tools, or model.
+        edges: Advanced raw workflow graph edges. Only provide with nodes; omit to let the tool send an empty edge list.
+        launch: Whether to launch the automation immediately after creation. Defaults to true. Set false to create it
+            without launching, then use launch_automation later when ready.
+        title: Optional title for the generated agent request/playbook, for example "Renewal risk review".
+        selected_tools: Optional list of exact tool identifiers the automation agent may use, for example
+            ["search_web", "send_email"].
+        tool_approval_policies: Optional approval policy overrides for tools used by the automation agent.
+        knowledge_bases: Optional list of exact knowledge base identifiers available to the automation agent.
+        skills: Optional list of exact skill identifiers available to the automation agent.
+        artifacts: Optional list of exact artifact identifiers available to the automation agent.
+        model: Optional exact model identifier for the automation agent, for example "openai/gpt-5.4".
+        temperature: Optional model temperature for the automation agent, using the model provider's numeric range.
+        max_tokens: Optional maximum response token budget for each automation agent turn.
+        max_turns: Optional maximum number of automation agent turns before stopping.
+        enable_reflection: Optional boolean controlling whether the automation agent may run reflection.
+        reasoning_effort: Optional reasoning effort for models that support it, for example "low", "medium", or "high".
+        verbose: Optional boolean controlling verbose execution details for the automation agent.
+
+    Returns:
+        Automation creation result with the automation artifact id and backend automation snapshot.
+    """
     tool_name = "create_automation"
     conversation_id = _require_runtime_id(kwargs.get("conversation_id"), "conversation_id", tool_name)
     call_id = _require_runtime_id(kwargs.get("call_id"), "call_id", tool_name)
@@ -597,6 +652,7 @@ async def create_automation(
     description=(
         "Update an existing workflow-owned automation and refresh its automation artifact when provided. "
         "Get journey_uuid from list_automations. "
+        f"{TRIGGER_KIND_REQUIREMENTS} "
         f"{EVENT_TRIGGER_GUIDANCE}"
     ),
     tags=["automation", "workflow"],
@@ -633,10 +689,51 @@ async def update_automation(
     verbose: bool | None = None,
     **kwargs: Any,
 ) -> dict[str, Any]:
-    """Update an automation.
+    """Update an existing persistent automation.
 
     Args:
-        journey_uuid: Exact journey_uuid from list_automations, or from create_automation in the same conversation.
+        journey_uuid: Exact backend journey UUID from list_automations, or from create_automation in the same
+            conversation.
+        artifact_id: Optional automation artifact id to refresh after the backend update.
+        name: Optional replacement human-readable automation name, 1-255 characters, for example
+            "Daily renewal risk review".
+        trigger_kind: Trigger type to set when changing trigger fields. Required if run_at, schedule, timezone,
+            run_immediately, expires_at, or event_config is provided. Use "ONE_TIME", "RECURRING", or "EVENT".
+        instructions: Optional replacement natural-language task for the automation's agentic playbook.
+        target: Output destination update. Use "leave_unchanged" to preserve existing metadata, "current_conversation"
+            to append future runs to this chat, or "none" to remove the conversation target.
+        run_at: ISO 8601 datetime with timezone, required only when trigger_kind is "ONE_TIME", for example
+            "2026-07-05T09:00:00Z" or "2026-07-05T09:00:00-04:00".
+        schedule: Cron expression required when trigger_kind is "RECURRING", for example "0 9 * * MON" for Mondays
+            at 09:00 in timezone.
+        timezone: IANA timezone name required when trigger_kind is "RECURRING", for example "America/New_York".
+        run_immediately: Optional RECURRING-only boolean. Set true to queue the first recurring run immediately after
+            the trigger update; omit or false to wait for the next scheduled time.
+        expires_at: Optional ISO 8601 datetime with timezone for RECURRING or EVENT triggers, for example
+            "2026-12-31T23:59:59Z". Do not use it with ONE_TIME.
+        event_config: EVENT-only configuration object. Must include exact workflow event names as "source" and
+            "eventType", for example {"source":"slack","eventType":"message_posted"}.
+        object_type: Optional exact backend object type to set when the caller knows the workflow-owned object category.
+        title: Optional replacement title for the automation agent request/playbook, for example "Renewal risk review".
+        selected_tools: Optional replacement list of exact tool identifiers the automation agent may use, for example
+            ["search_web", "send_email"].
+        tool_approval_policies: Optional replacement approval policy overrides for tools used by the automation agent.
+        knowledge_bases: Optional replacement list of exact knowledge base identifiers available to the automation
+            agent.
+        skills: Optional replacement list of exact skill identifiers available to the automation agent.
+        artifacts: Optional replacement list of exact artifact identifiers available to the automation agent.
+        model: Optional replacement exact model identifier for the automation agent, for example "openai/gpt-5.4".
+        temperature: Optional replacement model temperature for the automation agent, using the model provider's
+            numeric range.
+        max_tokens: Optional replacement maximum response token budget for each automation agent turn.
+        max_turns: Optional replacement maximum number of automation agent turns before stopping.
+        enable_reflection: Optional boolean controlling whether the automation agent may run reflection.
+        reasoning_effort: Optional replacement reasoning effort for models that support it, for example "low",
+            "medium", or "high".
+        verbose: Optional boolean controlling verbose execution details for the automation agent.
+
+    Returns:
+        Automation update result with the refreshed artifact id, when available, and backend automation snapshot.
     """
     tool_name = "update_automation"
     conversation_id = _require_runtime_id(kwargs.get("conversation_id"), "conversation_id", tool_name)

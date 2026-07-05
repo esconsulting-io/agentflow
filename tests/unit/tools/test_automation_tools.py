@@ -27,6 +27,7 @@ from tools.automation.automation_tools import (
     create_automation,
     get_automation,
     list_automations,
+    update_automation,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
@@ -69,6 +70,93 @@ def _validate_update_shape_with_defaults(**overrides):
     }
     args.update(overrides)
     return _validate_update_shape(**args)
+
+
+def test_automation_tool_schemas_document_every_model_facing_parameter():
+    expected_properties_by_tool = {
+        "create_automation": {
+            "artifacts",
+            "edges",
+            "enable_reflection",
+            "event_config",
+            "expires_at",
+            "instructions",
+            "knowledge_bases",
+            "launch",
+            "max_tokens",
+            "max_turns",
+            "model",
+            "name",
+            "nodes",
+            "object_type",
+            "reasoning_effort",
+            "run_at",
+            "run_immediately",
+            "schedule",
+            "selected_tools",
+            "skills",
+            "target",
+            "temperature",
+            "timezone",
+            "title",
+            "tool_approval_policies",
+            "trigger_kind",
+            "workflow_type",
+        },
+        "update_automation": {
+            "artifact_id",
+            "artifacts",
+            "enable_reflection",
+            "event_config",
+            "expires_at",
+            "instructions",
+            "journey_uuid",
+            "knowledge_bases",
+            "max_tokens",
+            "max_turns",
+            "model",
+            "name",
+            "object_type",
+            "reasoning_effort",
+            "run_at",
+            "run_immediately",
+            "schedule",
+            "selected_tools",
+            "skills",
+            "target",
+            "temperature",
+            "timezone",
+            "title",
+            "tool_approval_policies",
+            "trigger_kind",
+        },
+    }
+
+    for wrapped_tool in (create_automation, update_automation):
+        tool = wrapped_tool.tool_instance
+        properties = tool.input_schema_openai["properties"]
+
+        assert set(properties) == expected_properties_by_tool[tool.name]
+        for name, schema in properties.items():
+            description = schema.get("description")
+            assert isinstance(description, str), f"{name} description is not a string"
+            assert description.strip(), f"{name} has empty description"
+            assert description != f"Parameter {name}", f"{name} has placeholder description"
+            assert not description.startswith("Parameter "), f"{name} has placeholder description"
+
+    update_properties = update_automation.tool_instance.input_schema_openai["properties"]
+    journey_uuid_description = update_properties["journey_uuid"]["description"]
+    assert "journey" in journey_uuid_description.lower()
+    assert "UUID" in journey_uuid_description
+
+
+def test_automation_tool_descriptions_include_trigger_requirements():
+    for wrapped_tool in (create_automation, update_automation):
+        description = wrapped_tool.tool_instance.description
+
+        assert "ONE_TIME requires run_at" in description
+        assert "RECURRING requires schedule and timezone" in description
+        assert "EVENT requires event_config" in description
 
 
 def test_create_shape_rejects_agent_request_fields_with_explicit_nodes():
@@ -237,6 +325,23 @@ def test_build_event_trigger_rejects_nested_null_expires_at():
                 "source": "slack",
                 "eventType": "message_posted",
                 "expiresAt": None,
+            },
+        )
+
+
+def test_build_event_trigger_rejects_run_immediately():
+    with pytest.raises(ToolError, match="EVENT triggers only accept event_config and expires_at"):
+        _build_trigger(
+            tool_name="create_automation",
+            trigger_kind="EVENT",
+            run_at=None,
+            schedule=None,
+            timezone=None,
+            run_immediately=True,
+            expires_at=None,
+            event_config={
+                "source": "slack",
+                "eventType": "message_posted",
             },
         )
 
@@ -867,6 +972,89 @@ async def test_persist_claimed_artifact_failure_deletes_created_automation_and_m
 
     assert delete_calls == [("journey_auto_123", "create_automation")]
     assert failed_claims == [("art_123", "artifact write failed")]
+
+
+@pytest.mark.asyncio
+async def test_create_automation_recurring_flow_reaches_backend_without_retry(monkeypatch):
+    create_calls = []
+    persisted_calls = []
+
+    async def get_no_existing_artifact(artifact_id: str):
+        assert artifact_id == automation_tools.automation_artifact_id_for_call("conv_123", "call_create_1")
+        return None
+
+    async def claim_artifact_creation(**kwargs):
+        assert kwargs["artifact_id"] == automation_tools.automation_artifact_id_for_call("conv_123", "call_create_1")
+        return SimpleNamespace(id=kwargs["artifact_id"], content={}, state={}), True
+
+    async def create_backend_automation(input_payload, *, tool_name: str):
+        create_calls.append((input_payload, tool_name))
+        return {
+            "message": "Automation created",
+            "automation": {
+                "journeyUuid": "journey_auto_123",
+                "name": input_payload["name"],
+                "trigger": input_payload["trigger"],
+            },
+        }
+
+    async def persist_artifact(**kwargs):
+        persisted_calls.append(kwargs)
+        return SimpleNamespace(id=kwargs["artifact_id"])
+
+    monkeypatch.setattr(automation_tools, "get_automation_artifact", get_no_existing_artifact)
+    monkeypatch.setattr(automation_tools, "claim_automation_artifact_creation", claim_artifact_creation)
+    monkeypatch.setattr(automation_tools, "create_automation_via_api", create_backend_automation)
+    monkeypatch.setattr(automation_tools, "update_automation_artifact", persist_artifact)
+
+    result = await create_automation(
+        name="Weekly renewal risk review",
+        trigger_kind="RECURRING",
+        instructions="Review renewal risk every Monday morning.",
+        schedule="0 9 * * MON",
+        timezone="America/New_York",
+        conversation_id="conv_123",
+        call_id="call_create_1",
+    )
+
+    assert len(create_calls) == 1
+    input_payload, tool_name = create_calls[0]
+    assert tool_name == "create_automation"
+    assert input_payload["trigger"] == {
+        "kind": "RECURRING",
+        "schedule": "0 9 * * MON",
+        "timezone": "America/New_York",
+    }
+    assert input_payload["agentRequest"] == {"instructions": "Review renewal risk every Monday morning."}
+    assert persisted_calls == [
+        {
+            "artifact_id": automation_tools.automation_artifact_id_for_call("conv_123", "call_create_1"),
+            "call_id": "call_create_1",
+            "automation": {
+                "journeyUuid": "journey_auto_123",
+                "name": "Weekly renewal risk review",
+                "trigger": {
+                    "kind": "RECURRING",
+                    "schedule": "0 9 * * MON",
+                    "timezone": "America/New_York",
+                },
+            },
+            "operation": "create",
+        }
+    ]
+    assert result == {
+        "message": "Automation created",
+        "artifact_id": automation_tools.automation_artifact_id_for_call("conv_123", "call_create_1"),
+        "automation": {
+            "journeyUuid": "journey_auto_123",
+            "name": "Weekly renewal risk review",
+            "trigger": {
+                "kind": "RECURRING",
+                "schedule": "0 9 * * MON",
+                "timezone": "America/New_York",
+            },
+        },
+    }
 
 
 @pytest.mark.asyncio
