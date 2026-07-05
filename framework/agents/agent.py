@@ -131,7 +131,7 @@ UPDATE_PLAN_TOOL_NAME = "update_plan"
 _LLM_TRACE_DIAGNOSTICS_KEY = "_trace_diagnostics"
 _OPEN_MODEL_STREAM_DIAGNOSTIC = "open_model_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
-_EMPTY_RESPONSE_RETRY_LIMIT = 1
+_EMPTY_RESPONSE_MAX_RETRIES = 1
 
 
 def _segment_part_id(context: ExecutionContext, segment: str, seq: int | None) -> str:
@@ -160,6 +160,17 @@ def _trace_diagnostic_section(response_metadata: dict[str, Any], section_name: s
 def _trace_diagnostic_fields(response_metadata: dict[str, Any], section_name: str) -> dict[str, Any]:
     fields = _trace_diagnostic_section(response_metadata, section_name).get("fields")
     return dict(fields) if isinstance(fields, dict) else {}
+
+
+def _empty_response_retry_backoff(attempt: int) -> float:
+    return 0.25 * attempt
+
+
+def _empty_response_retry_status_content(attempt: int) -> dict[str, Any]:
+    return {
+        "status": "retrying_empty_response",
+        "empty_response_attempt": attempt,
+    }
 
 
 def _trace_diagnostic_phase_events(
@@ -370,6 +381,25 @@ class Agent(PromptMixin, Executable):
     """
 
     _agent_config: ClassVar[AgentConfig | None] = None
+
+    def _turn_status_event(
+        self, context: ExecutionContext, content: dict[str, Any], *, seq: int | None = None
+    ) -> Event:
+        if context.conversation_id is not None:
+            content["conversation_id"] = context.conversation_id
+        return Event(
+            type=EventType.REFINEMENT,
+            call_id=context.call_id,
+            parent_call_id=context.parent_call_id,
+            root_call_id=context.root_call_id,
+            content=content,
+            metadata=EventMetadata(
+                content_type="json",
+                show_in_timeline=False,
+                additional_data=content,
+            ),
+            seq=context.next_seq() if seq is None else seq,
+        )
 
     def _validate_llm_config(self, llm_config: dict[str, Any]) -> None:
         """Validate required LLM configuration."""
@@ -2878,24 +2908,7 @@ class Agent(PromptMixin, Executable):
                         "reflection_attempt": ts.reflection_attempts + 1,
                         "reflection_max_attempts": run_state.max_reflection_attempts,
                     }
-                    if context.conversation_id is not None:
-                        verifying_content["conversation_id"] = context.conversation_id
-                    yield (
-                        Event(
-                            type=EventType.REFINEMENT,
-                            call_id=context.call_id,
-                            parent_call_id=context.parent_call_id,
-                            root_call_id=context.root_call_id,
-                            content=verifying_content,
-                            metadata=EventMetadata(
-                                content_type="json",
-                                show_in_timeline=False,
-                                additional_data=verifying_content,
-                            ),
-                            seq=context.next_seq(),
-                        ),
-                        None,
-                    )
+                    yield self._turn_status_event(context, verifying_content), None
                 reflection_phase = TracePhase.start(
                     context,
                     "run_reflection",
@@ -3021,7 +3034,7 @@ class Agent(PromptMixin, Executable):
             return
 
         # No content, no tool calls — empty response.
-        if ts.empty_response_retries < _EMPTY_RESPONSE_RETRY_LIMIT:
+        if ts.empty_response_retries < _EMPTY_RESPONSE_MAX_RETRIES:
             ts.empty_response_retries += 1
             logger.warning(
                 f"LLM returned empty response on turn {ts.turn}, retrying (attempt {ts.empty_response_retries})"
@@ -3032,16 +3045,10 @@ class Agent(PromptMixin, Executable):
             # same number and the retry reuses this budget slot instead of
             # silently consuming one of the user's ``max_turns``.
             ts.refund_empty_response_turn()
-            backoff_seconds = 0.25 * ts.empty_response_retries
+            backoff_seconds = _empty_response_retry_backoff(ts.empty_response_retries)
             # Surface a status event before the backoff sleep so the client
             # isn't staring at a frozen UI with nothing streamed. Mirrors the
             # reflection REFINEMENT event shape (json, hidden from timeline).
-            status_content: dict[str, Any] = {
-                "status": "retrying_empty_response",
-                "empty_response_attempt": ts.empty_response_retries,
-            }
-            if context.conversation_id is not None:
-                status_content["conversation_id"] = context.conversation_id
             retry_phase = TracePhase.start(
                 context,
                 "empty_response_retry",
@@ -3053,18 +3060,9 @@ class Agent(PromptMixin, Executable):
             )
             yield retry_phase.start_event(), None
             yield (
-                Event(
-                    type=EventType.REFINEMENT,
-                    call_id=context.call_id,
-                    parent_call_id=context.parent_call_id,
-                    root_call_id=context.root_call_id,
-                    content=status_content,
-                    metadata=EventMetadata(
-                        content_type="json",
-                        show_in_timeline=False,
-                        additional_data=status_content,
-                    ),
-                    seq=context.next_seq(),
+                self._turn_status_event(
+                    context,
+                    _empty_response_retry_status_content(ts.empty_response_retries),
                 ),
                 None,
             )
@@ -3367,23 +3365,9 @@ class Agent(PromptMixin, Executable):
         }
         if critique:
             refinement_content["reflection_reason"] = critique
-        if context.conversation_id is not None:
-            refinement_content["conversation_id"] = context.conversation_id
         refinement_seq = context.next_seq()
         yield (
-            Event(
-                type=EventType.REFINEMENT,
-                call_id=context.call_id,
-                parent_call_id=context.parent_call_id,
-                root_call_id=context.root_call_id,
-                content=refinement_content,
-                metadata=EventMetadata(
-                    content_type="json",
-                    show_in_timeline=False,
-                    additional_data=refinement_content,
-                ),
-                seq=refinement_seq,
-            ),
+            self._turn_status_event(context, refinement_content, seq=refinement_seq),
             None,
         )
         await self._record_refinement_event_safe(
@@ -3524,34 +3508,12 @@ class Agent(PromptMixin, Executable):
         # Mirror the in-loop empty-response retry budget: one initial wrap-up
         # attempt plus the shared retry limit on empty.
         forced_result: ChatTurnResult | None = None
-        forced_attempt = 0
         try:
-            while forced_result is None or (
-                not forced_result.content and forced_attempt < _EMPTY_RESPONSE_RETRY_LIMIT + 1
-            ):
+            for forced_attempt in range(_EMPTY_RESPONSE_MAX_RETRIES + 1):
                 if forced_attempt > 0:
                     logger.warning(f"Forced final turn returned empty response, retrying (attempt {forced_attempt})")
-                    status_content: dict[str, Any] = {
-                        "status": "retrying_empty_response",
-                        "empty_response_attempt": forced_attempt,
-                    }
-                    if context.conversation_id is not None:
-                        status_content["conversation_id"] = context.conversation_id
-                    yield Event(
-                        type=EventType.REFINEMENT,
-                        call_id=context.call_id,
-                        parent_call_id=context.parent_call_id,
-                        root_call_id=context.root_call_id,
-                        content=status_content,
-                        metadata=EventMetadata(
-                            content_type="json",
-                            show_in_timeline=False,
-                            additional_data=status_content,
-                        ),
-                        seq=context.next_seq(),
-                    )
-                    await asyncio.sleep(0.25 * forced_attempt)
-                forced_attempt += 1
+                    yield self._turn_status_event(context, _empty_response_retry_status_content(forced_attempt))
+                    await asyncio.sleep(_empty_response_retry_backoff(forced_attempt))
                 forced_result = None
                 async for event, result in self._process_chat_turn(
                     context,
@@ -3572,6 +3534,8 @@ class Agent(PromptMixin, Executable):
                     raise RuntimeError("_process_chat_turn ended without yielding a ChatTurnResult")
                 if forced_result.tool_calls:
                     self._record_forced_final_dropped_tool_calls(context, forced_result.tool_calls)
+                if forced_result.content:
+                    break
         except Exception:
             _remove_forced_final_message()
             raise
