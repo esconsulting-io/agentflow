@@ -830,6 +830,62 @@ async def _require_visible_task(uuid: str, *, tool_name: str) -> dict[str, Any]:
     return task
 
 
+def _extract_task_mutation_payload(
+    data: object,
+    *,
+    mutation_key: str,
+    tool_name: str,
+) -> dict[str, Any]:
+    if not isinstance(data, dict):
+        raise ToolError(
+            "Task mutation response is malformed.",
+            tool_name=tool_name,
+            error_type="GRAPHQL_RESPONSE_ERROR",
+            is_retryable=True,
+        )
+    mutation_payload = data.get(mutation_key)
+    if not isinstance(mutation_payload, dict):
+        raise ToolError(
+            f"Task mutation response is missing {mutation_key} payload.",
+            tool_name=tool_name,
+            error_type="GRAPHQL_RESPONSE_ERROR",
+            is_retryable=True,
+        )
+    task = mutation_payload.get("task")
+    if not isinstance(task, dict):
+        raise ToolError(
+            "Task mutation response is missing task payload.",
+            tool_name=tool_name,
+            error_type="GRAPHQL_RESPONSE_ERROR",
+            is_retryable=True,
+        )
+    return task
+
+
+def _completed_at(task: dict[str, Any], *, tool_name: str) -> str | None:
+    if "completedAt" not in task:
+        raise ToolError(
+            "Task payload is missing completedAt.",
+            tool_name=tool_name,
+            error_type="GRAPHQL_RESPONSE_ERROR",
+            is_retryable=True,
+        )
+    completed_at = task["completedAt"]
+    if completed_at is not None and not isinstance(completed_at, str):
+        raise ToolError(
+            "Task payload has malformed completedAt.",
+            tool_name=tool_name,
+            error_type="GRAPHQL_RESPONSE_ERROR",
+            is_retryable=True,
+        )
+    return completed_at
+
+
+def _completion_result(task: dict[str, Any], *, tool_name: str) -> dict[str, Any]:
+    completed_at = _completed_at(task, tool_name=tool_name)
+    return {"task": task, "completed": completed_at is not None, "completedAt": completed_at}
+
+
 @depends_on_client("graphql")
 @tool(
     agent=["MainAgent"],
@@ -1093,7 +1149,8 @@ async def get_task(uuid: TaskId) -> dict[str, Any]:
     label="Update Task",
     description=(
         "Update a task visible in the current user's Syncly Tasks page scope. Supports details such as name, "
-        "description, due date, or assignees. Only provided fields are changed. Returns the updated task fields."
+        "description, due date, or assignees. Only provided fields are changed. Returns the final mutation's task "
+        "payload plus applied_fields; call get_task afterward if you need a full canonical task snapshot."
     ),
     tags=["tasks", "update", "graphql"],
     group="Tasks",
@@ -1142,14 +1199,23 @@ async def update_task(
         max_items=MAX_TASK_ASSIGNEES,
     )
 
-    updates: list[tuple[str, str, str, dict[str, Any]]] = []
+    updates: list[tuple[str, str, str, str, dict[str, Any]]] = []
     if name is not None:
-        updates.append(("name", "ChangeTaskName", CHANGE_TASK_NAME_MUTATION, {"input": {"uuid": uuid, "name": name}}))
+        updates.append(
+            (
+                "name",
+                "ChangeTaskName",
+                "changeTaskName",
+                CHANGE_TASK_NAME_MUTATION,
+                {"input": {"uuid": uuid, "name": name}},
+            )
+        )
     if description is not None:
         updates.append(
             (
                 "description",
                 "ChangeTaskDescription",
+                "changeTaskDescription",
                 CHANGE_TASK_DESCRIPTION_MUTATION,
                 {"input": {"uuid": uuid, "description": description}},
             )
@@ -1157,13 +1223,20 @@ async def update_task(
     if due_at is not None:
         # field_name is for public partial-update reporting; GraphQL variables keep the API's dueAt wire key.
         updates.append(
-            ("due_at", "SetDueDateTask", SET_DUE_DATE_TASK_MUTATION, {"input": {"uuid": uuid, "dueAt": due_at}})
+            (
+                "due_at",
+                "SetDueDateTask",
+                "setDueDateTask",
+                SET_DUE_DATE_TASK_MUTATION,
+                {"input": {"uuid": uuid, "dueAt": due_at}},
+            )
         )
     if priority is not None:
         updates.append(
             (
                 "priority",
                 "ChangeTaskPriority",
+                "changeTaskPriority",
                 CHANGE_TASK_PRIORITY_MUTATION,
                 {"input": {"uuid": uuid, "priority": priority}},
             )
@@ -1173,6 +1246,7 @@ async def update_task(
             (
                 "assignee_user_ids",
                 "ChangeAssignees",
+                "changeAssignees",
                 CHANGE_ASSIGNEES_MUTATION,
                 {"input": {"uuid": uuid, "assignees": assignee_user_ids}},
             )
@@ -1189,9 +1263,9 @@ async def update_task(
 
     await _require_visible_task(uuid, tool_name=tool_name)
 
-    results = []
     applied_fields: list[str] = []
-    for field_name, operation_name, mutation, variables in updates:
+    task: dict[str, Any] | None = None
+    for field_name, operation_name, mutation_key, mutation, variables in updates:
         try:
             data = await execute_graphql(operation_name, mutation, variables, tool_name=tool_name)
         except Exception as exc:
@@ -1201,15 +1275,21 @@ async def update_task(
                         f"Task update failed while applying {field_name}; already applied: {', '.join(applied_fields)}."
                     ),
                     tool_name=tool_name,
-                    details={"uuid": uuid, "applied_fields": applied_fields, "failed_field": field_name},
+                    details={
+                        "uuid": uuid,
+                        "applied_fields": applied_fields,
+                        "failed_field": field_name,
+                        "task": task,
+                    },
                     is_retryable=False,
                     error_type="PARTIAL_UPDATE_ERROR",
                 ) from exc
             raise
-        results.append(data)
+        task = _extract_task_mutation_payload(data, mutation_key=mutation_key, tool_name=tool_name)
         applied_fields.append(field_name)
 
-    return {"updates": results}
+    assert task is not None
+    return {"task": task, "applied_fields": applied_fields}
 
 
 @depends_on_client("graphql")
@@ -1246,34 +1326,61 @@ async def delete_task(uuid: TaskId) -> dict[str, Any]:
 @depends_on_client("graphql")
 @tool(
     agent="TasksAgent",
-    name="toggle_task",
-    label="Toggle Task Complete",
+    name="set_task_completion",
+    label="Set Task Completion",
     description=(
-        "Toggle completion status for a task visible in the current user's Syncly Tasks page scope. Be sure to "
-        "keep this up to date as you work through tasks. Only close out a task when the work is fully done. "
-        "Returns the updated task."
+        "Set completion status for a task visible in the current user's Syncly Tasks page scope. Be sure to keep "
+        "this up to date as you work through tasks. Only close out a task when the work is fully done. Returns the "
+        "updated task, completed boolean, and resulting completedAt, which is null when the task is incomplete."
     ),
     tags=["tasks", "update", "graphql"],
     group="Tasks",
     icon="check_circle",
     require_approval=True,
 )
-async def toggle_task(uuid: TaskId) -> dict[str, Any]:
+async def set_task_completion(uuid: TaskId, completed: bool) -> dict[str, Any]:
     """
-    Toggle task completion state.
+    Set task completion state idempotently.
 
-    If the task is incomplete it becomes completed; if completed it becomes
-    incomplete. Use when appropriate, keep task status current as you work,
-    and only close out a task when the work is fully done.
+    If the task already has the requested completion state, no write mutation
+    is sent. Otherwise the current Syncly GraphQL toggle mutation is called
+    once to move the task into the requested state. The backend currently
+    exposes a toggle mutation rather than a conditional set mutation, so this
+    tool validates the post-mutation state and reports a retryable mismatch if
+    a concurrent writer changes the task between lookup and mutation.
     """
-    uuid = _require_id(uuid, field_name="uuid", tool_name="toggle_task")
-    await _require_visible_task(uuid, tool_name="toggle_task")
-    return await execute_graphql(
+    tool_name = "set_task_completion"
+    uuid = _require_id(uuid, field_name="uuid", tool_name=tool_name)
+
+    task = await _require_visible_task(uuid, tool_name=tool_name)
+    completed_at = _completed_at(task, tool_name=tool_name)
+    is_completed = completed_at is not None
+    if is_completed == completed:
+        return _completion_result(task, tool_name=tool_name)
+
+    data = await execute_graphql(
         "ToggleTask",
         TOGGLE_TASK_MUTATION,
         {"input": {"uuid": uuid}},
-        tool_name="toggle_task",
+        tool_name=tool_name,
     )
+    task = _extract_task_mutation_payload(data, mutation_key="toggleTask", tool_name=tool_name)
+    completed_at = _completed_at(task, tool_name=tool_name)
+    actual_completed = completed_at is not None
+    if actual_completed != completed:
+        raise ToolError(
+            "Task completion mutation returned unexpected completion state.",
+            tool_name=tool_name,
+            details={
+                "uuid": uuid,
+                "requested_completed": completed,
+                "actual_completed": actual_completed,
+                "completedAt": completed_at,
+            },
+            error_type="TASK_COMPLETION_STATE_MISMATCH",
+            is_retryable=True,
+        )
+    return _completion_result(task, tool_name=tool_name)
 
 
 @depends_on_client("graphql")

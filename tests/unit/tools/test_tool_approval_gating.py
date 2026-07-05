@@ -67,7 +67,7 @@ def test_side_effecting_product_tools_require_approval():
         "send_email",
         "send_slack_dm",
         "send_slack_message",
-        "toggle_task",
+        "set_task_completion",
         "update_meeting",
         "update_task",
     }

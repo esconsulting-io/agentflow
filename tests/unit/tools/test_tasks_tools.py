@@ -71,8 +71,9 @@ def test_task_tool_schemas_expose_bounds() -> None:
     assert "root_call_id" not in linear_schema["properties"]
     assert "call_id" not in linear_schema["properties"]
 
-    toggle_tool = tasks_tools.toggle_task.get()
-    assert "Only close out a task when the work is fully done" in toggle_tool.description
+    set_completion_tool = tasks_tools.set_task_completion.get()
+    assert "Only close out a task when the work is fully done" in set_completion_tool.description
+    assert set_completion_tool.input_schema_openai["properties"]["completed"]["type"] == "boolean"
 
 
 @pytest.mark.asyncio
@@ -750,7 +751,7 @@ async def test_list_tasks_rejects_empty_and_unclean_id_filters_before_graphql(mo
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool_name", ["update_task", "toggle_task", "delete_task"])
+@pytest.mark.parametrize("tool_name", ["update_task", "set_task_completion", "delete_task"])
 async def test_task_mutations_require_visible_task(monkeypatch, tool_name):
     captured: dict = {}
 
@@ -766,8 +767,8 @@ async def test_task_mutations_require_visible_task(monkeypatch, tool_name):
     with pytest.raises(ToolError, match="not visible") as exc_info:
         if tool_name == "update_task":
             await tasks_tools.update_task(uuid="task-1", name="Updated")
-        elif tool_name == "toggle_task":
-            await tasks_tools.toggle_task("task-1")
+        elif tool_name == "set_task_completion":
+            await tasks_tools.set_task_completion("task-1", completed=True)
         else:
             await tasks_tools.delete_task("task-1")
 
@@ -784,7 +785,7 @@ async def test_task_mutations_require_visible_task(monkeypatch, tool_name):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool_name", ["update_task", "toggle_task", "delete_task"])
+@pytest.mark.parametrize("tool_name", ["update_task", "set_task_completion", "delete_task"])
 async def test_task_mutations_reject_malformed_lookup_response(monkeypatch, tool_name):
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
         if operation_name == "TaskLookup":
@@ -797,12 +798,170 @@ async def test_task_mutations_reject_malformed_lookup_response(monkeypatch, tool
     with pytest.raises(ToolError) as exc_info:
         if tool_name == "update_task":
             await tasks_tools.update_task(uuid="task-1", name="Updated")
-        elif tool_name == "toggle_task":
-            await tasks_tools.toggle_task("task-1")
+        elif tool_name == "set_task_completion":
+            await tasks_tools.set_task_completion("task-1", completed=True)
         else:
             await tasks_tools.delete_task("task-1")
 
     assert exc_info.value.error_type == "GRAPHQL_RESPONSE_ERROR"
+
+
+@pytest.mark.asyncio
+async def test_update_task_returns_single_final_task_payload(monkeypatch):
+    calls: list[str] = []
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        calls.append(operation_name)
+        if operation_name == "TaskLookup":
+            return {"tasks": {"data": [{"uuid": "task-1"}]}}
+        payload_key_by_operation = {
+            "ChangeTaskName": "changeTaskName",
+            "ChangeTaskDescription": "changeTaskDescription",
+            "SetDueDateTask": "setDueDateTask",
+            "ChangeTaskPriority": "changeTaskPriority",
+        }
+        payload_key = payload_key_by_operation[operation_name]
+        return {payload_key: {"task": {"uuid": "task-1", "lastOperation": operation_name}}}
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+
+    result = await tasks_tools.update_task(
+        uuid="task-1",
+        name="Updated",
+        description="Details",
+        due_at="2026-07-05T14:00:00Z",
+        priority="high",
+    )
+
+    assert calls == ["TaskLookup", "ChangeTaskName", "ChangeTaskDescription", "SetDueDateTask", "ChangeTaskPriority"]
+    assert result == {
+        "task": {"uuid": "task-1", "lastOperation": "ChangeTaskPriority"},
+        "applied_fields": ["name", "description", "due_at", "priority"],
+    }
+    assert "updates" not in result
+
+
+@pytest.mark.asyncio
+async def test_update_task_returns_applied_fields_for_subset_update(monkeypatch):
+    calls: list[str] = []
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        calls.append(operation_name)
+        if operation_name == "TaskLookup":
+            return {"tasks": {"data": [{"uuid": "task-1"}]}}
+        if operation_name == "ChangeTaskName":
+            return {"changeTaskName": {"task": {"uuid": "task-1", "name": variables["input"]["name"]}}}
+        raise AssertionError(f"Unexpected operation: {operation_name}")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+
+    result = await tasks_tools.update_task(uuid="task-1", name="Updated")
+
+    assert calls == ["TaskLookup", "ChangeTaskName"]
+    assert result == {
+        "task": {"uuid": "task-1", "name": "Updated"},
+        "applied_fields": ["name"],
+    }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("requested_completed", "completed_at"),
+    [
+        (True, "2026-07-05T14:00:00Z"),
+        (False, None),
+    ],
+)
+async def test_set_task_completion_is_idempotent_when_state_already_matches(
+    monkeypatch,
+    requested_completed,
+    completed_at,
+):
+    calls: list[str] = []
+    task = {"uuid": "task-1", "completedAt": completed_at}
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        calls.append(operation_name)
+        if operation_name == "TaskLookup":
+            return {"tasks": {"data": [task]}}
+        raise AssertionError("Completion mutation should not run when task already has requested state")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+
+    first_result = await tasks_tools.set_task_completion("task-1", completed=requested_completed)
+    second_result = await tasks_tools.set_task_completion("task-1", completed=requested_completed)
+
+    assert calls == ["TaskLookup", "TaskLookup"]
+    assert first_result == {"task": task, "completed": requested_completed, "completedAt": completed_at}
+    assert second_result == {"task": task, "completed": requested_completed, "completedAt": completed_at}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("initial_completed_at", "requested_completed", "result_completed_at"),
+    [
+        (None, True, "2026-07-05T14:00:00Z"),
+        ("2026-07-05T14:00:00Z", False, None),
+    ],
+)
+async def test_set_task_completion_toggles_once_when_state_differs(
+    monkeypatch,
+    initial_completed_at,
+    requested_completed,
+    result_completed_at,
+):
+    calls: list[str] = []
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        calls.append(operation_name)
+        if operation_name == "TaskLookup":
+            return {"tasks": {"data": [{"uuid": "task-1", "completedAt": initial_completed_at}]}}
+        if operation_name == "ToggleTask":
+            return {"toggleTask": {"task": {"uuid": "task-1", "completedAt": result_completed_at}}}
+        raise AssertionError(f"Unexpected operation: {operation_name}")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+
+    result = await tasks_tools.set_task_completion("task-1", completed=requested_completed)
+
+    assert calls == ["TaskLookup", "ToggleTask"]
+    assert result == {
+        "task": {"uuid": "task-1", "completedAt": result_completed_at},
+        "completed": requested_completed,
+        "completedAt": result_completed_at,
+    }
+
+
+@pytest.mark.asyncio
+async def test_set_task_completion_rejects_post_mutation_state_mismatch(monkeypatch):
+    calls: list[str] = []
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        calls.append(operation_name)
+        if operation_name == "TaskLookup":
+            return {"tasks": {"data": [{"uuid": "task-1", "completedAt": None}]}}
+        if operation_name == "ToggleTask":
+            return {"toggleTask": {"task": {"uuid": "task-1", "completedAt": None}}}
+        raise AssertionError(f"Unexpected operation: {operation_name}")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+
+    with pytest.raises(ToolError) as exc_info:
+        await tasks_tools.set_task_completion("task-1", completed=True)
+
+    assert calls == ["TaskLookup", "ToggleTask"]
+    assert exc_info.value.error_type == "TASK_COMPLETION_STATE_MISMATCH"
+    assert exc_info.value.details == {
+        "uuid": "task-1",
+        "requested_completed": True,
+        "actual_completed": False,
+        "completedAt": None,
+    }
 
 
 @pytest.mark.asyncio
@@ -815,7 +974,7 @@ async def test_update_task_reports_partial_side_effects(monkeypatch):
             return {"tasks": {"data": [{"uuid": "task-1"}]}}
         if operation_name == "ChangeAssignees":
             raise RuntimeError("upstream failed")
-        return {"ok": operation_name}
+        return {"changeTaskName": {"task": {"uuid": "task-1", "name": "Updated"}}}
 
     monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
     monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
@@ -833,4 +992,5 @@ async def test_update_task_reports_partial_side_effects(monkeypatch):
         "uuid": "task-1",
         "applied_fields": ["name"],
         "failed_field": "assignee_user_ids",
+        "task": {"uuid": "task-1", "name": "Updated"},
     }
