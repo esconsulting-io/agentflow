@@ -28,6 +28,17 @@ MAX_HISTORY_CONTAINER_KEYS = 80
 TRUNCATED_TOOL_RESULT_TYPE = "tool_result_truncated_preview"
 TRUNCATED_TOOL_RESULT_SCHEMA_VERSION = 1
 _COMPACT_ERROR_RESULT_KEYS = frozenset({"error_message", "error_type", "retryable"})
+VALID_RETRIEVAL_SOURCES = frozenset({"tool_response", "sub_agent_response"})
+_RETRIEVAL_SOURCE_WITHOUT_HINT_ERROR = (
+    "retrieval_source requires include_retrieval_hint=True; "
+    "only pass retrieval_source when a retrieval hint should be emitted."
+)
+
+
+def validate_retrieval_source(retrieval_source: str) -> str:
+    if retrieval_source not in VALID_RETRIEVAL_SOURCES:
+        raise ValueError(f"Unsupported retrieval source: {retrieval_source!r}")
+    return retrieval_source
 
 
 def completed_without_output_tool_result(tool_name: str | None) -> dict[str, Any]:
@@ -137,12 +148,33 @@ def _bound_value_for_history(value: Any, budget: _HistoryBudget, *, depth: int =
     return safe_json_serialize(value)
 
 
+def _retrieval_hint_for_history(
+    *,
+    tool_call_id: str | None,
+    include_retrieval_hint: bool,
+    retrieval_source: str | None,
+) -> dict[str, str] | None:
+    if retrieval_source is not None and not include_retrieval_hint:
+        raise ValueError(_RETRIEVAL_SOURCE_WITHOUT_HINT_ERROR)
+    if not include_retrieval_hint or not tool_call_id or retrieval_source is None:
+        return None
+    # get_cached_result resolves tool_call_id from persisted execution response output_data;
+    # live callers that expose the hint before the async outbox applies must
+    # ensure missing rows produce a retryable response instead of a hard failure.
+    return {
+        "tool": "get_cached_result",
+        "source": validate_retrieval_source(retrieval_source),
+        "tool_call_id": tool_call_id,
+    }
+
+
 def _bound_payload_for_history(
     payload: Any,
     *,
     tool_name: str | None,
     tool_call_id: str | None,
     include_retrieval_hint: bool,
+    retrieval_source: str | None,
 ) -> Any:
     if payload is None or isinstance(payload, (bool, int, float)):
         return payload
@@ -163,7 +195,7 @@ def _bound_payload_for_history(
         data={
             "tool_name": tool_name,
             "tool_call_id": tool_call_id,
-            "has_retrieval_hint": bool(tool_call_id),
+            "has_retrieval_hint": bool(include_retrieval_hint and tool_call_id and retrieval_source is not None),
             "max_history_chars": MAX_TOOL_HISTORY_RESULT_CHARS,
             "budget_chars": HISTORY_RESULT_BUDGET_CHARS,
             "preview_chars": HISTORY_RESULT_PREVIEW_CHARS,
@@ -177,14 +209,13 @@ def _bound_payload_for_history(
         "tool_name": tool_name,
         "preview": bounded,
     }
-    if include_retrieval_hint and tool_call_id:
-        # get_cached_result resolves tool_call_id from persisted tool_response.output_data;
-        # callers should only set include_retrieval_hint after that row exists.
-        result["retrieval"] = {
-            "tool": "get_cached_result",
-            "source": "tool_response",
-            "tool_call_id": tool_call_id,
-        }
+    retrieval_hint = _retrieval_hint_for_history(
+        tool_call_id=tool_call_id,
+        include_retrieval_hint=include_retrieval_hint,
+        retrieval_source=retrieval_source,
+    )
+    if retrieval_hint is not None:
+        result["retrieval"] = retrieval_hint
     return result
 
 
@@ -194,6 +225,7 @@ def tool_result_to_json_string(
     tool_name: str | None = None,
     tool_call_id: str | None = None,
     include_retrieval_hint: bool = False,
+    retrieval_source: str | None = None,
     error_result: bool = False,
 ) -> str:
     """
@@ -204,6 +236,9 @@ def tool_result_to_json_string(
     keys named ``error_message`` or ``error_type`` are treated as ordinary tool
     output fields.
     """
+    if retrieval_source is not None and not include_retrieval_hint:
+        raise ValueError(_RETRIEVAL_SOURCE_WITHOUT_HINT_ERROR)
+
     try:
         content_to_serialize: Any | None = None
         error_info: dict[str, Any] | None = None
@@ -234,6 +269,7 @@ def tool_result_to_json_string(
                 tool_name=tool_name,
                 tool_call_id=tool_call_id,
                 include_retrieval_hint=include_retrieval_hint,
+                retrieval_source=retrieval_source,
             )
             return json.dumps(payload)
 
@@ -242,6 +278,7 @@ def tool_result_to_json_string(
             tool_name=tool_name,
             tool_call_id=tool_call_id,
             include_retrieval_hint=include_retrieval_hint,
+            retrieval_source=retrieval_source,
         )
         return json.dumps(payload)
 

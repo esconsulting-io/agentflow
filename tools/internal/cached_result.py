@@ -4,8 +4,8 @@ Tool for retrieving full data by cache_id, artifact_id, or tool_call_id.
 Accepts any ID that resolves to stored data: ``cr_`` prefixed IDs look
 up the ResultCache (tool results), ``art_`` prefixed IDs look up the
 artifact content store, and any other value is treated as a
-``tool_call_id`` and resolved via ``conversation_parts.tool_response``
-within the current conversation.
+``tool_call_id`` and resolved via the ``tool_response`` or
+``sub_agent_response`` execution response row within the current conversation.
 """
 
 import re
@@ -24,10 +24,31 @@ RESULT_CACHE_ID_PATTERN = r"^cr_[a-f0-9]{12}$"
 ARTIFACT_ID_PATTERN = r"^art_[A-Za-z0-9_-]{1,128}$"
 _RESULT_CACHE_ID_RE = re.compile(RESULT_CACHE_ID_PATTERN)
 _ARTIFACT_ID_RE = re.compile(ARTIFACT_ID_PATTERN)
+_RESPONSE_SOURCE_BY_REQUEST_TYPE = {
+    "tool_request": "tool_response",
+    "sub_agent_request": "sub_agent_response",
+}
+_RESPONSE_SOURCE_BY_RESPONSE_TYPE = {
+    "tool_response": "tool_response",
+    "sub_agent_response": "sub_agent_response",
+}
 CacheLookupId = Annotated[
     str,
     Field(min_length=1, max_length=MAX_CACHE_LOOKUP_ID_CHARS, pattern=CACHE_LOOKUP_ID_PATTERN),
 ]
+
+
+def _tool_result_not_ready_payload(*, tool_call_id: str, retrieval_source: str) -> dict[str, Any]:
+    return {
+        "error_message": (
+            f"Result for tool_call_id '{tool_call_id}' has not been persisted yet. "
+            "Retry this get_cached_result call with that same ID."
+        ),
+        "error_type": "ToolResultNotReady",
+        "retryable": True,
+        "source": retrieval_source,
+        "tool_call_id": tool_call_id,
+    }
 
 
 @tool(
@@ -36,9 +57,12 @@ CacheLookupId = Annotated[
     label="Get Cached Result",
     description=(
         "Retrieve the full data behind a cache_id (cr_...), artifact_id (art_...), "
-        "or a tool_call_id from a prior tool_response (e.g. 'call_xxx'). "
+        "or a tool_call_id from a prior tool/sub-agent response (e.g. 'call_xxx'). "
         "Use this when the summary preview is insufficient and you need the "
-        "complete dataset for analysis, or to re-hydrate an evicted tool result."
+        "complete dataset for analysis, or to re-hydrate an evicted tool result. "
+        "If a just-completed tool_call_id has not been persisted yet, this returns "
+        "error_type='ToolResultNotReady' with retryable=true, source, and tool_call_id; "
+        "retry the same get_cached_result call."
     ),
     tags=["cache", "artifact", "retrieval"],
     group="Agent Capabilities",
@@ -54,7 +78,9 @@ async def get_cached_result(
 
     Args:
         cache_id: A ``cr_`` cache ID from a tool result, an ``art_`` artifact
-            ID, or a ``tool_call_id`` from a prior tool_response message.
+            ID, or a ``tool_call_id`` from a prior tool/sub-agent response
+            message. A not-yet-persisted execution response returns a structured
+            ``ToolResultNotReady`` payload with ``retryable=True``.
     """
     if (
         not isinstance(cache_id, str)
@@ -118,11 +144,34 @@ async def get_cached_result(
             )
         return data
 
-    part = await ConversationService.get_tool_response_by_call_id(conversation_id, cache_id)
-    if part is None or part.output_data is None:
+    # Intentionally use the bounded execution-response lookup here: it is the
+    # previous tool_response path plus sub_agent_response, which lets live
+    # retrieval hints hydrate both classes of oversized result.
+    tool_call_id = cache_id
+    part = await ConversationService.get_execution_response_by_call_id(conversation_id, tool_call_id)
+    if part is None:
+        request_part = await ConversationService.get_execution_request_by_call_id(conversation_id, tool_call_id)
+        if request_part is None:
+            raise ToolError(
+                f"No tool or sub-agent response found for call_id '{tool_call_id}' in this conversation. "
+                "Re-run the original tool to refresh the result.",
+                tool_name="get_cached_result",
+            )
+        request_part_type = getattr(request_part, "part_type", None)
+        retrieval_source = _RESPONSE_SOURCE_BY_REQUEST_TYPE.get(request_part_type)
+        if retrieval_source is None:
+            raise ToolError(
+                f"Unsupported execution request part_type for call_id '{tool_call_id}': {request_part_type!r}.",
+                tool_name="get_cached_result",
+            )
+        return _tool_result_not_ready_payload(tool_call_id=tool_call_id, retrieval_source=retrieval_source)
+    response_part_type = getattr(part, "part_type", None)
+    retrieval_source = _RESPONSE_SOURCE_BY_RESPONSE_TYPE.get(response_part_type)
+    if retrieval_source is None:
         raise ToolError(
-            f"No tool_response found for call_id '{cache_id}' in this conversation. "
-            "Re-run the original tool to refresh the result.",
+            f"Unsupported execution response part_type for call_id '{tool_call_id}': {response_part_type!r}.",
             tool_name="get_cached_result",
         )
+    if part.output_data is None:
+        return _tool_result_not_ready_payload(tool_call_id=tool_call_id, retrieval_source=retrieval_source)
     return part.output_data

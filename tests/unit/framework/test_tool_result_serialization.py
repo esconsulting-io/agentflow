@@ -3,7 +3,18 @@ import json
 import pytest
 
 from framework.tools import result_serialization
-from framework.tools.result_serialization import completed_without_output_tool_result, tool_result_to_json_string
+from framework.tools.result_serialization import (
+    completed_without_output_tool_result,
+    tool_result_to_json_string,
+    validate_retrieval_source,
+)
+
+
+def test_validate_retrieval_source_rejects_unknown_source():
+    assert validate_retrieval_source("tool_response") == "tool_response"
+    assert validate_retrieval_source("sub_agent_response") == "sub_agent_response"
+    with pytest.raises(ValueError, match="Unsupported retrieval source"):
+        validate_retrieval_source("tool_request")
 
 
 def test_tool_history_serialization_truncates_oversized_success_result(monkeypatch):
@@ -27,6 +38,7 @@ def test_tool_history_serialization_truncates_oversized_success_result(monkeypat
             tool_name="oversized_fixture",
             tool_call_id="call_oversized_fixture",
             include_retrieval_hint=True,
+            retrieval_source="tool_response",
         )
 
     decoded = json.loads(serialized)
@@ -94,6 +106,16 @@ def test_tool_history_serialization_omits_retrieval_unless_enabled(monkeypatch):
     assert "retrieval" not in decoded
 
 
+def test_tool_history_serialization_rejects_retrieval_source_without_hint_flag():
+    with pytest.raises(ValueError, match="only pass retrieval_source when a retrieval hint should be emitted"):
+        tool_result_to_json_string(
+            {"records": [{"id": "one"}]},
+            tool_name="oversized_fixture",
+            tool_call_id="call_oversized_fixture",
+            retrieval_source="tool_response",
+        )
+
+
 def test_tool_history_serialization_bounds_oversized_error_payload(monkeypatch):
     payload = {"error_message": "x" * 5_000, "error_type": "ToolError"}
 
@@ -107,6 +129,7 @@ def test_tool_history_serialization_bounds_oversized_error_payload(monkeypatch):
                 tool_name="oversized_error_fixture",
                 tool_call_id="call_oversized_error_fixture",
                 include_retrieval_hint=True,
+                retrieval_source="tool_response",
                 error_result=True,
             )
         )

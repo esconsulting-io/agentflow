@@ -8,7 +8,7 @@ import dataclasses
 import json
 import os
 import time
-from typing import TYPE_CHECKING, Any, cast
+from typing import TYPE_CHECKING, Any, Literal, cast
 
 from pydantic import ValidationError
 
@@ -68,7 +68,7 @@ from framework.observability.llmobs import (
 )
 from framework.security.redaction import redact_text, redact_value
 from framework.services.executable_approval import handle_executable_approval_workflow
-from framework.services.execution_contract import request_part_type_for_kind
+from framework.services.execution_contract import request_part_type_for_kind, response_part_type_for_kind
 from framework.services.execution_service import ExecutionService
 from framework.services.graphql_client import get_internal_api_token
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
@@ -82,6 +82,7 @@ from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES, TOOL_PROGRESS_CO
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
     tool_result_to_json_string,
+    validate_retrieval_source,
 )
 from framework.tools.result_summarizers import cache_large_result
 from framework.tools.ui_only_fields import llm_facing_result
@@ -212,6 +213,50 @@ def _has_declared_progress(tool_obj: Any, *, is_sub_agent: bool) -> bool:
         # define ``progress_updates``.
         return True
     return bool(progress_updates)
+
+
+def _execution_kind_for_dispatch(is_sub_agent: bool) -> str:
+    return "sub_agent" if is_sub_agent else "tool"
+
+
+def _request_part_type_for_dispatch(is_sub_agent: bool) -> str:
+    return request_part_type_for_kind(_execution_kind_for_dispatch(is_sub_agent))
+
+
+def _response_part_type_for_dispatch(is_sub_agent: bool) -> str:
+    return response_part_type_for_kind(_execution_kind_for_dispatch(is_sub_agent))
+
+
+def _validate_dispatch_role(role: str) -> Literal["tool", "sub_agent"]:
+    if role not in {"tool", "sub_agent"}:
+        raise ValueError(f"Unsupported dispatch role: {role}")
+    return cast(Literal["tool", "sub_agent"], role)
+
+
+def _response_part_type_for_dispatch_role(role: str) -> str:
+    return response_part_type_for_kind(_validate_dispatch_role(role))
+
+
+def _tool_result_retrieval_source_or_none(tool_call_id: str, result: dict[str, Any]) -> str | None:
+    if "retrieval_source" not in result:
+        return None
+    retrieval_source = result["retrieval_source"]
+    if not isinstance(retrieval_source, str):
+        logger.warning(
+            f"Tool result for call_id {tool_call_id!r} has non-string retrieval_source; skipping retrieval hint",
+            event="tool_result.invalid_retrieval_source",
+            data={"tool_call_id": tool_call_id},
+        )
+        return None
+    try:
+        return validate_retrieval_source(retrieval_source)
+    except ValueError as exc:
+        logger.warning(
+            f"Tool result for call_id {tool_call_id!r} has invalid retrieval_source: {exc}; skipping retrieval hint",
+            event="tool_result.invalid_retrieval_source",
+            data={"tool_call_id": tool_call_id, "retrieval_source": retrieval_source},
+        )
+        return None
 
 
 def _get_effective_approval_config(tool_manager: Any, tool_obj: Any, tool_name: str) -> Any:
@@ -731,6 +776,7 @@ class ToolExecutor:
                     "tool_name": tool_name,
                     "result": fallback_result,
                     "success": False,
+                    "retrieval_source": _response_part_type_for_dispatch(False),
                 }
                 _enqueue_terminal_event_nowait(
                     Event.error(
@@ -879,6 +925,7 @@ class ToolExecutor:
                         "tool_name": tool_name,
                         "result": _fallback_tool_result(tool_name, cancelled=request_cancelled),
                         "success": False,
+                        "retrieval_source": _response_part_type_for_dispatch(False),
                     }
                 while not batch.event_queue.empty():
                     trailing = batch.event_queue.get_nowait()
@@ -915,16 +962,21 @@ class ToolExecutor:
                 llm_result = result["result"]
                 tool_name = result.get("tool_name")
                 cached = result.get("cached_summary")
+                retrieval_source = _tool_result_retrieval_source_or_none(tool_call_id, result)
                 # Strip UI-only routing fields right before the LLM sees the
                 # result. The raw dict is still used for output_data (DB) and
                 # event streaming — both need the full fields.
-                # This is the live history serializer path; rebuild serializers pass the same retrieval hint.
+                # Live retrieval intentionally does not wait for the async outbox
+                # apply. The response write is already durably queued; if the next
+                # model round-trip wins the race, get_cached_result returns the
+                # documented retryable ToolResultNotReady payload.
                 content_for_history = tool_result_to_json_string(
                     llm_facing_result(cached if cached is not None else llm_result, tool_name),
                     tool_name=tool_name,
                     tool_call_id=tool_call_id,
                     error_result=not result.get("success", True),
-                    include_retrieval_hint=True,
+                    include_retrieval_hint=retrieval_source is not None,
+                    retrieval_source=retrieval_source,
                 )
                 self._append_history_message(
                     context,
@@ -1161,6 +1213,7 @@ class ToolExecutor:
             "tool_name": tool_name,
             "result": result,
             "success": status not in {"failed", "cancelled"},
+            "retrieval_source": _response_part_type_for_dispatch_role(role),
         }
         _record_background_task(context, result, tool_name, display_metadata=display_metadata)
         return result
@@ -1201,6 +1254,7 @@ class ToolExecutor:
             "tool_name": tool_name,
             "result": result,
             "success": existing_status not in {"failed", "cancelled"},
+            "retrieval_source": _response_part_type_for_dispatch_role(role),
         }
         _record_background_task(context, result, tool_name, display_metadata=display_metadata)
         return result
@@ -1828,7 +1882,7 @@ class ToolExecutor:
                 try:
                     tool_request_seq = context.next_seq()
                     batch.tool_request_part_seqs[tool_call_id] = tool_request_seq
-                    part_type = request_part_type_for_kind("sub_agent" if is_sub_agent else "tool")
+                    part_type = _request_part_type_for_dispatch(is_sub_agent)
                     # The turn's encrypted reasoning payload rides on the first
                     # tool_request row so history rebuilds can re-attach it to
                     # the reconstructed assistant tool turn.
@@ -2125,6 +2179,7 @@ class ToolExecutor:
                 "result": llm_result,
                 "success": not is_error_result,
                 "cached_summary": cached_summary,
+                "retrieval_source": _response_part_type_for_dispatch(is_sub_agent),
             }
 
         except Exception as e:  # noqa: BLE001 — top-level task handler, must record all errors
@@ -2145,6 +2200,7 @@ class ToolExecutor:
                     "tool_name": tool_name,
                     "result": error_result,
                     "success": False,
+                    "retrieval_source": _response_part_type_for_dispatch(is_sub_agent),
                 }
                 if not context.verbose and not _has_declared_progress(tool_obj, is_sub_agent=is_sub_agent):
                     progress_name = (display_metadata or {}).get("display_name") or tool_name or "Tool"
@@ -2180,6 +2236,7 @@ class ToolExecutor:
                         "tool_name": tool_name,
                         "result": terminal_error_result,
                         "success": False,
+                        "retrieval_source": _response_part_type_for_dispatch(is_sub_agent),
                     }
                 terminal_part_seq = context.next_seq()
                 await _emit_terminal_error_once(
@@ -2207,6 +2264,7 @@ class ToolExecutor:
                     "tool_name": tool_name,
                     "result": _fallback_tool_result(tool_name, cancelled=False),
                     "success": False,
+                    "retrieval_source": _response_part_type_for_dispatch(is_sub_agent),
                 }
 
             tool_result_data = batch.tool_results.get(tool_call_id, {}) if tool_call_id else {}
@@ -2330,6 +2388,7 @@ class ToolExecutor:
                             "tool_name": tool_name,
                             "result": persistence_error,
                             "success": False,
+                            "retrieval_source": _response_part_type_for_dispatch(is_sub_agent),
                         }
                         await _emit_terminal_error_once(
                             Event.error(

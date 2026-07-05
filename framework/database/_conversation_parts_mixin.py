@@ -17,6 +17,7 @@ from framework.database.base import (
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
     EXECUTION_REQUEST_PART_TYPES,
+    EXECUTION_RESPONSE_PART_TYPES,
     TRACE_PHASE_PART_TYPES,
     AttachmentLinkingError,
     ConversationPartData,
@@ -1062,6 +1063,69 @@ class _ConversationPartsMixin:
                 return [self._conversation_part_to_data(p) for p in parts]
         except SQLAlchemyError as e:
             logger.error(f"Failed to get parts by call_id {call_id}: {e}")
+            raise
+
+    async def get_execution_request_by_call_id(self, conversation_id: str, call_id: str) -> ConversationPartData | None:
+        """Get the active execution request part for a call_id scoped to one conversation.
+
+        The executor emits one request per tool_call_id. The deterministic order
+        keeps legacy duplicate active rows from returning an arbitrary match.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(ConversationPart)
+                    .where(
+                        ConversationPart.conversation_id == conversation_id,
+                        active_parts_filter(),
+                        ConversationPart.call_id == call_id,
+                        ConversationPart.part_type.in_(tuple(EXECUTION_REQUEST_PART_TYPES)),
+                    )
+                    .order_by(
+                        ConversationPart.seq,
+                        ConversationPart.started_at,
+                        ConversationPart.id,
+                    )
+                    .limit(1)
+                )
+                result = await session.execute(stmt)
+                part = result.scalar_one_or_none()
+                return self._conversation_part_to_data(part) if part is not None else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get execution request by call_id {call_id} conversation {conversation_id}: {e}")
+            raise
+
+    async def get_execution_response_by_call_id(
+        self, conversation_id: str, call_id: str
+    ) -> ConversationPartData | None:
+        """Get the active execution response part for a call_id scoped to one conversation.
+
+        The executor emits at most one terminal response per tool_call_id. The
+        deterministic order keeps legacy duplicate active rows from returning an
+        arbitrary match.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(ConversationPart)
+                    .where(
+                        ConversationPart.conversation_id == conversation_id,
+                        active_parts_filter(),
+                        ConversationPart.call_id == call_id,
+                        ConversationPart.part_type.in_(tuple(EXECUTION_RESPONSE_PART_TYPES)),
+                    )
+                    .order_by(
+                        ConversationPart.seq,
+                        ConversationPart.started_at,
+                        ConversationPart.id,
+                    )
+                    .limit(1)
+                )
+                result = await session.execute(stmt)
+                part = result.scalar_one_or_none()
+                return self._conversation_part_to_data(part) if part is not None else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get execution response by call_id {call_id} conversation {conversation_id}: {e}")
             raise
 
     async def get_tool_response_by_call_id(self, conversation_id: str, call_id: str) -> ConversationPartData | None:

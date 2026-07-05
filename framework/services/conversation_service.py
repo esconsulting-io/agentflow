@@ -1587,6 +1587,24 @@ class ConversationService:
         return await db.get_tool_response_by_call_id(conversation_id, call_id)
 
     @staticmethod
+    async def get_execution_request_by_call_id(
+        conversation_id: str,
+        call_id: str,
+    ) -> ConversationPartData | None:
+        """Return the execution request part for ``call_id`` scoped to the conversation."""
+        db = await get_database()
+        return await db.get_execution_request_by_call_id(conversation_id, call_id)
+
+    @staticmethod
+    async def get_execution_response_by_call_id(
+        conversation_id: str,
+        call_id: str,
+    ) -> ConversationPartData | None:
+        """Return the execution response part for ``call_id`` scoped to the conversation."""
+        db = await get_database()
+        return await db.get_execution_response_by_call_id(conversation_id, call_id)
+
+    @staticmethod
     async def mark_parts_replaced_from_seq(
         conversation_id: str,
         from_seq: int,

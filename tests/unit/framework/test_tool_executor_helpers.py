@@ -11,6 +11,7 @@ from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
+from pydantic import BaseModel
 import pytest
 
 from framework.agents._models import LLMCallOverrides
@@ -28,7 +29,9 @@ from framework.agents.tool_executor import (
     _read_max_concurrent_tools_from_env,
     _record_background_task,
     _record_context_error,
+    _response_part_type_for_dispatch_role,
     _should_persist_interaction_event,
+    _tool_result_retrieval_source_or_none,
     _ToolCallBatch,
 )
 from framework.models.enums import ExecutionType, MessageRole
@@ -40,6 +43,7 @@ from framework.models.executable import (
     EventType,
     ExecutionContext,
 )
+from framework.services.execution_contract import response_part_type_for_kind
 from framework.tools import result_serialization
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 from framework.tools.ui_only_fields import llm_facing_result
@@ -234,6 +238,27 @@ def test_is_well_formed_tool_call_accepts_complete_calls(tool_call):
 )
 def test_is_well_formed_tool_call_rejects_malformed_calls(tool_call):
     assert _is_well_formed_tool_call(tool_call) is False
+
+
+def test_tool_result_retrieval_source_missing_is_silent(monkeypatch):
+    warnings: list[tuple[tuple[Any, ...], dict[str, Any]]] = []
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.logger.warning",
+        lambda *args, **kwargs: warnings.append((args, kwargs)),
+    )
+
+    assert _tool_result_retrieval_source_or_none("call_missing_source", {"result": {"ok": True}}) is None
+    assert warnings == []
+
+
+@pytest.mark.parametrize(("role", "source"), [("tool", "tool_response"), ("sub_agent", "sub_agent_response")])
+def test_dispatch_role_maps_to_retrieval_response_source(role, source):
+    assert _response_part_type_for_dispatch_role(role) == source
+
+
+def test_dispatch_role_rejects_unknown_role():
+    with pytest.raises(ValueError, match="Unsupported dispatch role"):
+        _response_part_type_for_dispatch_role("agent")
 
 
 # ---------------------------------------------------------------------------
@@ -1343,6 +1368,36 @@ class _TerminalErrorPayloadTool(_TerminalResultTool):
         return _events()
 
 
+class _NoArgs(BaseModel):
+    pass
+
+
+class _TerminalStringSubAgent:
+    role = ExecutionType.SUB_AGENT
+    auth = None
+    supports_async = False
+    args_schema = _NoArgs
+    control_field_names = frozenset()
+    approval_config = None
+
+    def __init__(self, *, name: str, result: str) -> None:
+        self.id = f"sub_agent_{name}"
+        self.name = name
+        self.result = result
+
+    def get_display_metadata(self):
+        return {}
+
+    def _extract_message_from_tool_input(self, raw_args: str) -> str:
+        return raw_args
+
+    def execute_as_tool(self, **kwargs):
+        async def _events():
+            yield Event.end(call_id=kwargs["call_id"], result=self.result)
+
+        return _events()
+
+
 async def _execute_terminal_result_tool(
     *,
     monkeypatch: pytest.MonkeyPatch,
@@ -1396,6 +1451,7 @@ async def test_live_tool_history_retrieval_hint_matches_db_rebuild_for_truncated
                 status="completed",
                 error_info=None,
                 content=None,
+                part_type="tool_response",
             )
         )
 
@@ -1406,9 +1462,65 @@ async def test_live_tool_history_retrieval_hint_matches_db_rebuild_for_truncated
     assert live_payload["tool_result_truncated"] is True
     assert live_payload["retrieval"] == {
         "tool": "get_cached_result",
-        "source": "tool_response",
+        "source": response_part_type_for_kind("tool"),
         "tool_call_id": "call_1",
     }
+
+
+@pytest.mark.asyncio
+async def test_live_sub_agent_oversized_string_has_hydratable_tool_response_hint(monkeypatch):
+    oversized = "alpha " + ("x" * 5_000) + " omega"
+
+    with monkeypatch.context() as budget_patch:
+        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+
+        executor = _CapturingToolExecutor(
+            tool_manager=_SingleToolManager(  # type: ignore[arg-type]
+                _TerminalStringSubAgent(name="writer_agent", result=oversized)
+            ),
+            memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+            agent_name="TestAgent",
+        )
+        ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+
+        async for _ in executor.execute(tool_calls=[_tool_call("writer_agent", call_id="call_subagent")], context=ctx):
+            pass
+
+        live_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+        live_payload = json.loads(live_message["content"])
+
+        async def _get_execution_response_by_call_id(conversation_id: str, call_id: str):
+            assert conversation_id == "conv_1"
+            assert call_id == "call_subagent"
+            return SimpleNamespace(output_data={"result": oversized, "type": "string"}, part_type="sub_agent_response")
+
+        budget_patch.setattr(
+            "tools.internal.cached_result.ConversationService.get_execution_response_by_call_id",
+            _get_execution_response_by_call_id,
+        )
+
+        async def _unexpected_request_lookup(_conversation_id: str, _call_id: str):
+            raise AssertionError("request lookup should not run when the response row exists")
+
+        budget_patch.setattr(
+            "tools.internal.cached_result.ConversationService.get_execution_request_by_call_id",
+            _unexpected_request_lookup,
+        )
+        from tools.internal.cached_result import get_cached_result
+
+        hydrated = await get_cached_result("call_subagent", conversation_id="conv_1")
+
+    assert live_payload["tool_result_truncated"] is True
+    assert live_payload["tool_name"] == "writer_agent"
+    assert live_payload["preview"].startswith("alpha ")
+    assert live_payload["retrieval"] == {
+        "tool": "get_cached_result",
+        "source": response_part_type_for_kind("sub_agent"),
+        "tool_call_id": "call_subagent",
+    }
+    assert hydrated == {"result": oversized, "type": "string"}
 
 
 @pytest.mark.asyncio

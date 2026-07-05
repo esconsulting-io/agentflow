@@ -1283,6 +1283,18 @@ class DatabaseInterface(ABC):
         pass
 
     @abstractmethod
+    async def get_execution_request_by_call_id(self, conversation_id: str, call_id: str) -> ConversationPartData | None:
+        """Get the active execution request part for a call_id scoped to one conversation."""
+        pass
+
+    @abstractmethod
+    async def get_execution_response_by_call_id(
+        self, conversation_id: str, call_id: str
+    ) -> ConversationPartData | None:
+        """Get the active execution response part for a call_id scoped to one conversation."""
+        pass
+
+    @abstractmethod
     async def get_tool_response_by_call_id(self, conversation_id: str, call_id: str) -> ConversationPartData | None:
         """Get the active tool_response part for a call_id scoped to one conversation."""
         pass

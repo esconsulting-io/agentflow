@@ -120,6 +120,19 @@ def _sub_agent_part(
     )
 
 
+@pytest.mark.parametrize(
+    ("part_type", "expected_source"),
+    [
+        ("tool_request", "tool_response"),
+        ("sub_agent_request", "sub_agent_response"),
+    ],
+)
+def test_retrieval_source_maps_pending_request_to_future_response_source(part_type, expected_source):
+    part = SimpleNamespace(part_type=part_type, id="part_1", call_id="call_1")
+
+    assert history_rebuilder._retrieval_source_for_response_or_pending_request_part_or_none(part) == expected_source
+
+
 def test_system_event_inner_block_name_parses_only_exact_envelopes():
     assert (
         history_rebuilder._system_event_inner_block_name(

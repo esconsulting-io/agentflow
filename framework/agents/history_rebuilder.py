@@ -24,6 +24,7 @@ from framework.database.base import (
     SYSTEM_EVENT_PART_TYPES,
     is_execution_request_part_type,
     is_execution_response_part_type,
+    response_part_type_for_request,
 )
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
@@ -34,7 +35,11 @@ from framework.prompts.context_aggregation import (
 )
 from framework.prompts.system_context import wrap_system_context
 from framework.services.conversation_service import ConversationService
-from framework.tools.result_serialization import completed_without_output_tool_result, tool_result_to_json_string
+from framework.tools.result_serialization import (
+    completed_without_output_tool_result,
+    tool_result_to_json_string,
+    validate_retrieval_source,
+)
 from framework.tools.ui_only_fields import llm_facing_result
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import format_datetime_block
@@ -44,6 +49,53 @@ logger = get_logger()
 
 _HIDDEN_COMPACTION_EVENT_BLOCKS = frozenset({"history_compacted"})
 _SYSTEM_EVENT_INNER_BLOCK_RE = re.compile(r"\A<system_events>\s*<([A-Za-z_][\w.-]*)(?:\s[^>]*)?>", re.DOTALL)
+
+
+def _retrieval_source_for_response_or_pending_request_part_or_none(part: Any) -> str | None:
+    """Return the get_cached_result source for a response row or pending request row.
+
+    History rebuild can synthesize a tool message from a request row when the
+    matching response row is not present yet. In that pending case, the request
+    part maps to the response source that will hydrate the same tool_call_id
+    once the async response write lands.
+    """
+    part_type = getattr(part, "part_type", None)
+    if not isinstance(part_type, str):
+        logger.warning(
+            "Execution part is missing part_type; skipping retrieval hint",
+            event="history_rebuild.invalid_retrieval_source",
+            data={"part_id": getattr(part, "id", None), "call_id": getattr(part, "call_id", None)},
+        )
+        return None
+    if is_execution_response_part_type(part_type):
+        return validate_retrieval_source(part_type)
+    if is_execution_request_part_type(part_type):
+        return validate_retrieval_source(response_part_type_for_request(part_type))
+    logger.warning(
+        f"Unsupported execution part_type for retrieval source: {part_type!r}; skipping retrieval hint",
+        event="history_rebuild.invalid_retrieval_source",
+        data={"part_id": getattr(part, "id", None), "call_id": getattr(part, "call_id", None)},
+    )
+    return None
+
+
+def _tool_result_to_json_string_with_retrieval_source(
+    result: Any,
+    *,
+    source_part: Any,
+    tool_name: str | None,
+    tool_call_id: str | None,
+    error_result: bool = False,
+) -> str:
+    retrieval_source = _retrieval_source_for_response_or_pending_request_part_or_none(source_part)
+    return tool_result_to_json_string(
+        result,
+        tool_name=tool_name,
+        tool_call_id=tool_call_id,
+        include_retrieval_hint=retrieval_source is not None,
+        retrieval_source=retrieval_source,
+        error_result=error_result,
+    )
 
 
 # ---------------------------------------------------------------------------
@@ -898,29 +950,29 @@ class _HistoryRebuilder:
         extra = source.extra_metadata if isinstance(source.extra_metadata, dict) else {}
         cached = extra.get("cached_tool_result")
         if isinstance(cached, dict) and cached:
-            return tool_result_to_json_string(
+            return _tool_result_to_json_string_with_retrieval_source(
                 llm_facing_result(cached, source.tool_name),
+                source_part=source,
                 tool_name=source.tool_name,
                 tool_call_id=tp.call_id,
-                include_retrieval_hint=True,
             )
 
         if _is_completed_without_output_marker(source.output_data, source.tool_name):
             return _completed_without_output_content(source.tool_name, tp.call_id)
         if source.output_data is not None:
-            return tool_result_to_json_string(
+            return _tool_result_to_json_string_with_retrieval_source(
                 llm_facing_result(source.output_data, source.tool_name),
+                source_part=source,
                 tool_name=source.tool_name,
                 tool_call_id=tp.call_id,
-                include_retrieval_hint=True,
                 error_result=source.status == "failed",
             )
         if source.error_info:
-            return tool_result_to_json_string(
+            return _tool_result_to_json_string_with_retrieval_source(
                 source.error_info,
+                source_part=source,
                 tool_name=source.tool_name,
                 tool_call_id=tp.call_id,
-                include_retrieval_hint=True,
                 error_result=True,
             )
         if source.status in {"running", "queued"} and response_part is None:
@@ -1196,19 +1248,19 @@ def format_tool_response_content(part: Any) -> str:
     ):
         return _completed_without_output_content(part.tool_name, part.call_id)
     if part.output_data is not None:
-        return tool_result_to_json_string(
+        return _tool_result_to_json_string_with_retrieval_source(
             llm_facing_result(part.output_data, part.tool_name),
+            source_part=part,
             tool_name=part.tool_name,
             tool_call_id=part.call_id,
-            include_retrieval_hint=True,
             error_result=part.status == "failed",
         )
     if part.error_info is not None:
-        return tool_result_to_json_string(
+        return _tool_result_to_json_string_with_retrieval_source(
             part.error_info,
+            source_part=part,
             tool_name=part.tool_name,
             tool_call_id=part.call_id,
-            include_retrieval_hint=True,
             error_result=True,
         )
     return part.content or ""
