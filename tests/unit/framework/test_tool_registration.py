@@ -41,6 +41,14 @@ from tests.utils.agent_dispatch import execute_agent_tool
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 
+def _remove_registered_tool(tool_name: str) -> None:
+    with tool_registry._lock:
+        removed_tool = tool_registry._tools_by_name.pop(tool_name, None)
+        if removed_tool is not None:
+            tool_registry._tools_by_id.pop(removed_tool.id, None)
+        tool_registry._decorator_declared_targets.pop(tool_name, None)
+
+
 class TestToolDecorator:
     """Test the @tool decorator functionality."""
 
@@ -164,6 +172,54 @@ class TestToolDecorator:
             return "ok"
 
         assert client_dependency_argument_tool.get().client_dependencies == ("graphql",)
+
+    def test_always_cache_hint_applies_when_cache_registration_happens_first(self, isolated_service_registry):  # noqa: ARG002
+        from framework.tools import result_summarizers
+
+        tool_name = "cached_hint_order_fixture"
+        try:
+            result_summarizers.register_cached_tool(
+                tool_name=tool_name,
+                summarizer=lambda result: result,
+                items_key="items",
+            )
+
+            @tool(name=tool_name, description="Order-sensitive fixture.")
+            async def cached_hint_order_fixture() -> dict:
+                return {"items": []}
+
+            description = cached_hint_order_fixture.get().get_tool_definition()["function"]["description"]
+            assert result_summarizers.CACHED_RESULT_DESCRIPTION_HINT in description
+        finally:
+            result_summarizers._REGISTRY.pop(tool_name, None)
+            _remove_registered_tool(tool_name)
+
+    def test_always_cache_hint_applies_when_cache_registration_happens_last(self, isolated_service_registry):  # noqa: ARG002
+        from framework.tools import result_summarizers
+
+        tool_name = "cached_hint_late_registration_fixture"
+        try:
+
+            @tool(name=tool_name, description="Late cache fixture.")
+            async def cached_hint_late_registration_fixture() -> dict:
+                return {"items": []}
+
+            initial_description = cached_hint_late_registration_fixture.get().get_tool_definition()["function"][
+                "description"
+            ]
+            assert result_summarizers.CACHED_RESULT_DESCRIPTION_HINT not in initial_description
+
+            result_summarizers.register_cached_tool(
+                tool_name=tool_name,
+                summarizer=lambda result: result,
+                items_key="items",
+            )
+
+            description = cached_hint_late_registration_fixture.get().get_tool_definition()["function"]["description"]
+            assert result_summarizers.CACHED_RESULT_DESCRIPTION_HINT in description
+        finally:
+            result_summarizers._REGISTRY.pop(tool_name, None)
+            _remove_registered_tool(tool_name)
 
     def test_tool_integration_dependencies_are_registered(self, isolated_service_registry):  # noqa: ARG002
         """@tool(integration_dependencies=...) reaches the Tool instance and catalog serializer."""

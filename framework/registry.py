@@ -18,7 +18,7 @@ manual seed_system_tools.py runs.
 
 import asyncio
 from collections import defaultdict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 import threading
 from typing import AbstractSet, Any
 
@@ -30,6 +30,8 @@ from framework.tools.integration_dependencies import integration_dependencies_to
 from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_ALWAYS, TOOL_RUNTIME_VISIBILITY_VALUES, Tool
 
 logger = get_logger()
+
+ToolRegistrationHook = Callable[[Tool], None]
 
 
 def _tool_runtime_visibility(tool: Tool) -> str:
@@ -580,6 +582,7 @@ class GlobalToolRegistry:
         # Held alongside _tools_by_name (not inside it) so the DB-sync to the
         # ``tools`` table doesn't accidentally treat sub-agents as system tools.
         self._sub_agent_evictability: dict[str, bool] = {}
+        self._tool_registration_hooks: list[ToolRegistrationHook] = []
         self._lock = threading.RLock()
 
         # Tenant-keyed state: {tenant_key: TenantToolState}
@@ -587,6 +590,39 @@ class GlobalToolRegistry:
         self._tenant_lock = threading.RLock()
 
         logger.debug("GlobalToolRegistry initialized")
+
+    def add_tool_registration_hook(self, hook: ToolRegistrationHook) -> None:
+        """Add a fast callback that runs after tool registration.
+
+        Hooks must be idempotent: replay paths may run them more than once for
+        the same registered tool when another registry updates tool metadata.
+        """
+        with self._lock:
+            if hook in self._tool_registration_hooks:
+                return
+            self._tool_registration_hooks.append(hook)
+            existing_tools = tuple(self._tools_by_name.values())
+
+        for tool in existing_tools:
+            hook(tool)
+
+    def replay_tool_registration_hooks(self, tool_name: str) -> None:
+        """Re-run registered hooks for one already-registered tool."""
+        with self._lock:
+            tool = self._tools_by_name.get(tool_name)
+            hooks = tuple(self._tool_registration_hooks)
+
+        if tool is None:
+            return
+        for hook in hooks:
+            hook(tool)
+
+    def _run_tool_registration_hooks(self, tool: Tool) -> None:
+        with self._lock:
+            hooks = tuple(self._tool_registration_hooks)
+
+        for hook in hooks:
+            hook(tool)
 
     def register_tool(self, tool: Tool, target_agents: list[str] | None = None) -> Tool:
         """
@@ -602,6 +638,7 @@ class GlobalToolRegistry:
         Returns:
             The registered tool instance (may be existing if name matches)
         """
+        registered_tool: Tool
         with self._lock:
             tool_name = tool.name
 
@@ -622,26 +659,30 @@ class GlobalToolRegistry:
                 if target_agents:
                     self._decorator_declared_targets[tool_name].update(target_agents)
 
-                return existing_tool
+                registered_tool = existing_tool
 
-            if tool.id in self._tools_by_id:
-                existing_by_id = self._tools_by_id[tool.id]
-                if existing_by_id.name != tool_name:
-                    raise ValueError(
-                        f"Conflicting tool ID registration for '{tool.id}'. "
-                        f"Existing name={existing_by_id.name}, new name={tool_name}"
-                    )
+            else:
+                if tool.id in self._tools_by_id:
+                    existing_by_id = self._tools_by_id[tool.id]
+                    if existing_by_id.name != tool_name:
+                        raise ValueError(
+                            f"Conflicting tool ID registration for '{tool.id}'. "
+                            f"Existing name={existing_by_id.name}, new name={tool_name}"
+                        )
 
-            # Register new tool
-            self._tools_by_name[tool_name] = tool
-            self._tools_by_id[tool.id] = tool
+                # Register new tool
+                self._tools_by_name[tool_name] = tool
+                self._tools_by_id[tool.id] = tool
 
-            # Set target agents
-            if target_agents:
-                self._decorator_declared_targets[tool_name].update(target_agents)
+                # Set target agents
+                if target_agents:
+                    self._decorator_declared_targets[tool_name].update(target_agents)
 
-            logger.debug(f"Registered new tool '{tool_name}' (ID: {tool.id}) for agents: {target_agents or 'all'}")
-            return tool
+                logger.debug(f"Registered new tool '{tool_name}' (ID: {tool.id}) for agents: {target_agents or 'all'}")
+                registered_tool = tool
+
+        self._run_tool_registration_hooks(registered_tool)
+        return registered_tool
 
     def get_tool(self, name_or_id: str) -> Tool | None:
         """Get a tool by name or ID."""

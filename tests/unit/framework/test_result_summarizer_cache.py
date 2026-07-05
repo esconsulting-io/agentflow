@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from datetime import datetime, timedelta, timezone
 import json
+import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -11,6 +13,190 @@ from framework.tools.tool import _ClientBoundedToolResult
 
 _CACHED_AT = datetime(2026, 5, 31, 12, 0, 0, tzinfo=timezone.utc)
 _EXPIRES_AT = _CACHED_AT + timedelta(minutes=30)
+_DISCOVERY_MODULE_PREFIXES = ("tools", "framework.artifacts._discovered")
+
+
+def _is_discovery_module(module_name: str) -> bool:
+    return any(module_name == prefix or module_name.startswith(f"{prefix}.") for prefix in _DISCOVERY_MODULE_PREFIXES)
+
+
+def _snapshot_tool_registry(tool_registry):
+    with tool_registry._lock:
+        tool_descriptions = {name: tool.description for name, tool in tool_registry._tools_by_name.items()}
+        global_state = {
+            "tools_by_name": dict(tool_registry._tools_by_name),
+            "tools_by_id": dict(tool_registry._tools_by_id),
+            "decorator_declared_targets": {
+                tool_name: set(agent_names)
+                for tool_name, agent_names in tool_registry._decorator_declared_targets.items()
+            },
+            "sub_agent_evictability": dict(tool_registry._sub_agent_evictability),
+            "tool_registration_hooks": list(tool_registry._tool_registration_hooks),
+            "tool_descriptions": tool_descriptions,
+        }
+    with tool_registry._tenant_lock:
+        tenant_states = dict(tool_registry._tenant_states)
+
+    return global_state, tenant_states
+
+
+def _restore_tool_registry(tool_registry, snapshot) -> None:
+    global_state, tenant_states = snapshot
+
+    with tool_registry._lock:
+        tool_registry._tools_by_name.clear()
+        tool_registry._tools_by_name.update(global_state["tools_by_name"])
+        tool_registry._tools_by_id.clear()
+        tool_registry._tools_by_id.update(global_state["tools_by_id"])
+        tool_registry._decorator_declared_targets.clear()
+        tool_registry._decorator_declared_targets.update(global_state["decorator_declared_targets"])
+        tool_registry._sub_agent_evictability.clear()
+        tool_registry._sub_agent_evictability.update(global_state["sub_agent_evictability"])
+        tool_registry._tool_registration_hooks.clear()
+        tool_registry._tool_registration_hooks.extend(global_state["tool_registration_hooks"])
+
+        for tool_name, description in global_state["tool_descriptions"].items():
+            tool = tool_registry._tools_by_name.get(tool_name)
+            if tool is None:
+                continue
+            tool.description = description
+            invalidate = getattr(tool, "_invalidate_openai_schema_cache", None)
+            if callable(invalidate):
+                invalidate()
+            restored_definition = tool.get_tool_definition()
+            assert restored_definition["function"]["description"] == description
+
+    with tool_registry._tenant_lock:
+        tool_registry._tenant_states.clear()
+        tool_registry._tenant_states.update(tenant_states)
+
+
+def _snapshot_artifact_registries():
+    from framework.artifacts import (
+        defaults as artifact_defaults,
+        specs as artifact_specs,
+        summarizers as artifact_summarizers,
+    )
+
+    return {
+        "defaults": dict(artifact_defaults._DEFAULTS),
+        "summarizers": dict(artifact_summarizers._SUMMARIZERS),
+        "strict_types": set(artifact_summarizers._STRICT_TYPES),
+        "event_actions": dict(artifact_specs._EVENT_ACTIONS),
+        "event_schemas": dict(artifact_specs._EVENT_SCHEMAS),
+        "event_follow_up_actions": dict(artifact_specs._EVENT_FOLLOW_UP_ACTIONS),
+        "content_schemas": dict(artifact_specs._CONTENT_SCHEMAS),
+        "state_schemas": dict(artifact_specs._STATE_SCHEMAS),
+    }
+
+
+def _restore_artifact_registries(snapshot) -> None:
+    from framework.artifacts import (
+        defaults as artifact_defaults,
+        specs as artifact_specs,
+        summarizers as artifact_summarizers,
+    )
+
+    artifact_defaults._DEFAULTS.clear()
+    artifact_defaults._DEFAULTS.update(snapshot["defaults"])
+    artifact_summarizers._SUMMARIZERS.clear()
+    artifact_summarizers._SUMMARIZERS.update(snapshot["summarizers"])
+    artifact_summarizers._STRICT_TYPES.clear()
+    artifact_summarizers._STRICT_TYPES.update(snapshot["strict_types"])
+    artifact_specs._EVENT_ACTIONS.clear()
+    artifact_specs._EVENT_ACTIONS.update(snapshot["event_actions"])
+    artifact_specs._EVENT_SCHEMAS.clear()
+    artifact_specs._EVENT_SCHEMAS.update(snapshot["event_schemas"])
+    artifact_specs._EVENT_FOLLOW_UP_ACTIONS.clear()
+    artifact_specs._EVENT_FOLLOW_UP_ACTIONS.update(snapshot["event_follow_up_actions"])
+    artifact_specs._CONTENT_SCHEMAS.clear()
+    artifact_specs._CONTENT_SCHEMAS.update(snapshot["content_schemas"])
+    artifact_specs._STATE_SCHEMAS.clear()
+    artifact_specs._STATE_SCHEMAS.update(snapshot["state_schemas"])
+
+
+def _restore_discovery_modules(previous_modules: set[str]) -> None:
+    for module_name in list(sys.modules):
+        if _is_discovery_module(module_name) and module_name not in previous_modules:
+            sys.modules.pop(module_name, None)
+
+
+def test_always_cache_tool_definitions_include_cached_result_hint() -> None:
+    from framework.artifacts.defaults import load_artifact_defaults
+    from framework.registry import tool_registry
+    from framework.tools.discovery import import_tool_modules
+
+    tool_registry_snapshot = _snapshot_tool_registry(tool_registry)
+    result_registry_snapshot = dict(result_summarizers._REGISTRY)
+    artifact_registry_snapshot = _snapshot_artifact_registries()
+    module_snapshot = {module_name for module_name in sys.modules if _is_discovery_module(module_name)}
+
+    try:
+        import_tool_modules()
+        load_artifact_defaults()
+
+        missing: list[str] = []
+        for tool_name, config in sorted(result_summarizers._REGISTRY.items()):
+            if config.cache_threshold != result_summarizers.ALWAYS_CACHE:
+                continue
+            registered_tool = tool_registry.get_tool(tool_name)
+            if registered_tool is None:
+                missing.append(f"{tool_name}: not registered")
+                continue
+            description = registered_tool.get_tool_definition()["function"]["description"]
+            if result_summarizers.CACHED_RESULT_DESCRIPTION_HINT not in description:
+                missing.append(tool_name)
+
+        assert missing == []
+    finally:
+        _restore_tool_registry(tool_registry, tool_registry_snapshot)
+        result_summarizers._REGISTRY.clear()
+        result_summarizers._REGISTRY.update(result_registry_snapshot)
+        _restore_artifact_registries(artifact_registry_snapshot)
+        _restore_discovery_modules(module_snapshot)
+
+
+def test_cached_result_description_does_not_duplicate_exact_hint() -> None:
+    description = result_summarizers._cached_result_description(
+        f"Returns matching rows. {result_summarizers.CACHED_RESULT_DESCRIPTION_HINT}"
+    )
+
+    assert description == f"Returns matching rows. {result_summarizers.CACHED_RESULT_DESCRIPTION_HINT}"
+    assert description.count(result_summarizers.CACHED_RESULT_DESCRIPTION_HINT) == 1
+
+
+def test_cached_result_description_preserves_legitimate_large_results_phrase() -> None:
+    description = result_summarizers._cached_result_description("Large results return up to 1000 rows.")
+
+    assert description == f"Large results return up to 1000 rows. {result_summarizers.CACHED_RESULT_DESCRIPTION_HINT}"
+
+
+def test_cached_result_description_only_deduplicates_suffix_hint() -> None:
+    base_description = f"Quoted contract: {result_summarizers.CACHED_RESULT_DESCRIPTION_HINT} End quote."
+    description = result_summarizers._cached_result_description(base_description)
+
+    assert description == f"{base_description} {result_summarizers.CACHED_RESULT_DESCRIPTION_HINT}"
+
+
+def test_always_cache_hint_warns_when_tool_threshold_has_no_name(monkeypatch) -> None:
+    warnings: list[tuple[str, dict]] = []
+    monkeypatch.setattr(
+        result_summarizers.logger, "warning", lambda message, **kwargs: warnings.append((message, kwargs))
+    )
+    tool = SimpleNamespace(cache_threshold=result_summarizers.ALWAYS_CACHE, description="Nameless cached tool.")
+
+    result_summarizers.apply_cached_result_description_hint(tool)
+
+    assert result_summarizers.CACHED_RESULT_DESCRIPTION_HINT in tool.description
+    assert warnings == [
+        (
+            "Always-cached tool has no name; applying cached-result description hint without registry lookup",
+            {
+                "event": "result_cache.tool_description_hint.missing_name",
+                "data": {"tool_type": "SimpleNamespace"},
+            },
+        )
+    ]
 
 
 @pytest.mark.asyncio
@@ -291,6 +477,53 @@ async def test_search_meetings_cache_summary_caps_attendees_but_stores_full_payl
     preview_meeting = cached["summary"]["preview"][0]
     assert len(preview_meeting["attendees"]) == result_summarizers.MEETING_SUMMARY_ATTENDEE_LIMIT
     assert preview_meeting["attendees_count"] == 15
+
+
+@pytest.mark.asyncio
+async def test_emails_cache_summary_includes_drill_in_usage_hint(monkeypatch):
+    result = {
+        "total": 5,
+        "emails": [
+            {
+                "email_id": f"email-{index}",
+                "subject": f"Subject {index}",
+                "from": "sender@example.com",
+                "timestamp": "2026-06-23T12:00:00Z",
+            }
+            for index in range(5)
+        ],
+    }
+
+    class _RecordingCache:
+        async def store_ref(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
+            return CachedResultRef(cache_id="cr_emailfull", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
+
+    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
+    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
+
+    cached = await result_summarizers.cache_large_result(result, "emails", "conv_emails")
+
+    assert cached is not None
+    assert cached["cache_id"] == "cr_emailfull"
+    assert cached["summary"]["total"] == 5
+    assert len(cached["summary"]["preview"]) == 3
+    assert "get_cached_result" in cached["summary"]["usage"]
+    assert "cache_id" in cached["summary"]["usage"]
+
+
+def test_account_information_summary_includes_drill_in_usage_hint() -> None:
+    summary = result_summarizers._summarize_account_info(
+        {
+            "account": {"accountName": "Acme", "accountId": "acct-1"},
+            "key_contacts": [{"firstName": "Ada", "lastName": "Lovelace", "title": "CTO"}],
+            "open_opportunities": [{"name": "Renewal", "stageName": "Proposal", "amount": 1000}],
+            "engagement": {"meeting_total_last_30d": 2, "email_total_last_30d": 5},
+        }
+    )
+
+    assert summary["account_name"] == "Acme"
+    assert "get_cached_result" in summary["usage"]
+    assert "cache_id" in summary["usage"]
 
 
 def test_tasks_tool_summary_includes_sidebar_artifact_ids():

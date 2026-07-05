@@ -16,7 +16,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from framework.artifacts import StateAction, artifact
-from framework.tools.result_summarizers import ALWAYS_CACHE, TTL_CRM, register_cached_tool
+from framework.tools.result_summarizers import ALWAYS_CACHE, CACHED_RESULT_USAGE_HINT, TTL_CRM, register_cached_tool
 
 _INLINE_ROW_THRESHOLD = 10
 _SAMPLE_ROW_COUNT = 5
@@ -114,6 +114,7 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
         "validation_issues": result.get("validation_issues") or [],
         "query_id": result.get("query_id"),
         "dialect": result.get("dialect"),
+        "usage": CACHED_RESULT_USAGE_HINT,
     }
     return summary
 

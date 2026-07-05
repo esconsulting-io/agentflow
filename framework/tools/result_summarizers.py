@@ -30,6 +30,11 @@ TTL_COMMS = 3600  # 1 hour – emails, meetings
 TTL_METADATA = 86400  # 24 hours – field lists, views (rarely change)
 
 DEFAULT_TTL_SECONDS = TTL_COMMS
+CACHED_RESULT_DESCRIPTION_HINT = (
+    "Large results return {summary, preview, cache_id}; use get_cached_result(cache_id, offset, limit) "
+    "for the full set."
+)
+CACHED_RESULT_USAGE_HINT = "Use get_cached_result(cache_id, offset, limit) with the returned cache_id for the full set."
 GENERIC_SUMMARY_PREVIEW_ITEMS = 3
 GENERIC_SUMMARY_PREVIEW_KEYS = 20
 GENERIC_SUMMARY_PREVIEW_CHARS = 1200
@@ -242,7 +247,9 @@ def _summarize_records(result: dict) -> dict:
 
 
 def _summarize_emails(result: dict) -> dict:
-    return summarize_record_list(result, "emails")
+    summary = summarize_record_list(result, "emails")
+    summary["usage"] = CACHED_RESULT_USAGE_HINT
+    return summary
 
 
 def _meeting_summary_preview(meeting: Any) -> Any:
@@ -461,6 +468,7 @@ def _summarize_account_info(result: dict) -> dict:
         ],
         "meeting_total_30d": eng.get("meeting_total_last_30d"),
         "email_total_30d": eng.get("email_total_last_30d"),
+        "usage": CACHED_RESULT_USAGE_HINT,
     }
 
 
@@ -542,6 +550,48 @@ _ARTIFACT_SUMMARIZERS_INITIALIZED = False
 _ARTIFACT_SUMMARIZERS_INIT_WARNING_EMITTED = False
 
 
+def _cached_result_description(description: str) -> str:
+    description = description.strip()
+    if description.endswith(CACHED_RESULT_DESCRIPTION_HINT):
+        description = description[: -len(CACHED_RESULT_DESCRIPTION_HINT)].rstrip()
+    if not description:
+        return CACHED_RESULT_DESCRIPTION_HINT
+    return f"{description} {CACHED_RESULT_DESCRIPTION_HINT}"
+
+
+def apply_cached_result_description_hint(tool: Any) -> None:
+    """Append the cached-result contract to wire descriptions for always-cached tools."""
+    raw_tool_name = getattr(tool, "name", "")
+    tool_name = raw_tool_name if isinstance(raw_tool_name, str) else ""
+    config = _REGISTRY.get(tool_name)
+    has_registry_threshold = config is not None and config.cache_threshold == ALWAYS_CACHE
+    has_tool_threshold = getattr(tool, "cache_threshold", None) == ALWAYS_CACHE
+    if has_tool_threshold and not tool_name:
+        logger.warning(
+            "Always-cached tool has no name; applying cached-result description hint without registry lookup",
+            event="result_cache.tool_description_hint.missing_name",
+            data={"tool_type": type(tool).__name__},
+        )
+    if not has_registry_threshold and not has_tool_threshold:
+        return
+
+    current_description = getattr(tool, "description", "") or ""
+    updated_description = _cached_result_description(current_description)
+    if updated_description == current_description:
+        return
+
+    tool.description = updated_description
+    invalidate = getattr(tool, "_invalidate_openai_schema_cache", None)
+    if callable(invalidate):
+        invalidate()
+
+
+def _apply_cached_result_description_hint_to_registered_tool(tool_name: str) -> None:
+    from framework.registry import tool_registry
+
+    tool_registry.replay_tool_registration_hooks(tool_name)
+
+
 def register_cached_tool(
     *,
     tool_name: str,
@@ -573,6 +623,19 @@ def register_cached_tool(
         ttl_seconds=ttl_seconds,
         cache_threshold=cache_threshold,
     )
+    if cache_threshold == ALWAYS_CACHE:
+        # Tool-first imports are updated now. Artifact-first imports are covered
+        # by the registry hook below when the tool later registers.
+        _apply_cached_result_description_hint_to_registered_tool(tool_name)
+
+
+def _register_cached_result_description_hook() -> None:
+    from framework.registry import tool_registry
+
+    tool_registry.add_tool_registration_hook(apply_cached_result_description_hint)
+
+
+_register_cached_result_description_hook()
 
 
 def ensure_artifact_result_summarizers_initialized() -> None:
@@ -707,11 +770,14 @@ async def cache_large_result(
 __all__ = [
     "ALWAYS_CACHE",
     "CACHE_THRESHOLD",
+    "CACHED_RESULT_DESCRIPTION_HINT",
+    "CACHED_RESULT_USAGE_HINT",
     "DEFAULT_TTL_SECONDS",
     "TTL_COMMS",
     "TTL_CRM",
     "TTL_METADATA",
     "TTL_REALTIME",
+    "apply_cached_result_description_hint",
     "cache_large_result",
     "ensure_artifact_result_summarizers_initialized",
     "infer_record_object_type",
