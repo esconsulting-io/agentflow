@@ -1463,6 +1463,49 @@ async def test_get_record_uses_custom_fields_only_for_detail_payload():
 
 
 @pytest.mark.asyncio
+async def test_account_revenue_fields_survive_search_to_get_record_chain():
+    expected_detail_fields = {
+        "revenue": 250000,
+        "health_flag": "Green",
+        "customer_start_date": "2025-01-15",
+        "renewal_date": "2026-01-15",
+    }
+    account = {
+        "accountId": "acct-acme",
+        "accountName": "Acme",
+        "website": "acme.example",
+        "revenue": expected_detail_fields["revenue"],
+        "healthFlag": expected_detail_fields["health_flag"],
+        "customerStartDate": expected_detail_fields["customer_start_date"],
+        "renewalDate": expected_detail_fields["renewal_date"],
+    }
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "searchSynclyAccounts": {
+                    "data": [account],
+                    "pagination": {"offset": 0, "limit": 1, "total": 1},
+                }
+            },
+            {"synclyAccount": account},
+        ]
+    )
+
+    with patch_graphql(mock_execute):
+        search_result = await search_records(query="Acme", objects=["accounts"], limit=1)
+        result = await get_record(
+            object_type="accounts",
+            record_id=search_result["records"][0]["id"],
+        )
+
+    assert search_result["records"][0]["id"] == "acct-acme"
+    assert result["record"]["id"] == "acct-acme"
+    for field_name, expected_value in expected_detail_fields.items():
+        assert search_result["records"][0][field_name] == expected_value
+        assert result["record"][field_name] == expected_value
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("object_type", "record_id", "payload_key", "detail"),
     [
