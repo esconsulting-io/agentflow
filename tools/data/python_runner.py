@@ -21,6 +21,7 @@ import tempfile
 from typing import Any
 import uuid
 
+from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.validation import require_int_range
@@ -160,15 +161,6 @@ def _collect_artifacts(base_dir: str) -> dict[str, Any]:
     return {"count": len(artifacts), "files": artifacts, "truncated": truncated, "max_files": _MAX_ARTIFACT_FILES}
 
 
-# @tool(
-#     agent=["MainAgent"],
-#     name="python_runner",
-#     label="Run Python",
-#     description="Run Python code in a subprocess scoped to a workspace directory. Supports reading/writing files.",
-#     tags=["data", "python", "runner", "workspace"],
-#     group="data_analysis",
-#     icon="python_brand",
-# )
 def python_runner(
     code: str,
     workspace_dir: str | None = None,
@@ -240,9 +232,7 @@ def python_runner(
             max_output_chars=max_output_chars,
         )
         if timed_out:
-            return {
-                "status": "error",
-                "message": f"Execution timed out after {timeout}s",
+            details = {
                 "stdout": stdout,
                 "stderr": stderr,
                 "workspace_dir": ws_dir,
@@ -250,6 +240,11 @@ def python_runner(
                 "output_truncated": output_truncated,
                 "output_char_limit": max_output_chars,
             }
+            raise ToolError(
+                f"Execution timed out after {timeout}s",
+                tool_name="python_runner",
+                details=details,
+            )
 
         status = "success" if return_code == 0 else "error"
         result: dict[str, Any] = {
@@ -265,16 +260,21 @@ def python_runner(
         if save_artifacts:
             result["artifacts"] = _collect_artifacts(ws_dir)
 
-        if status == "error" and not result.get("stderr"):
-            result["message"] = "Process failed without stderr output"
+        if status == "error":
+            message = stderr or "Process failed without stderr output"
+            raise ToolError(
+                f"Python process failed with return code {return_code}: {message}",
+                tool_name="python_runner",
+                details=result,
+            )
 
         return result
 
     except (OSError, RuntimeError, ValueError) as e:
         safe_error = redact_text(str(e), max_chars=1000)
         logger.error(f"python_runner failed: {safe_error}")
-        return {
-            "status": "error",
-            "message": f"Runner failed: {safe_error}",
-            "workspace_dir": ws_dir,
-        }
+        raise ToolError(
+            f"Runner failed: {safe_error}",
+            tool_name="python_runner",
+            details={"workspace_dir": ws_dir},
+        ) from e

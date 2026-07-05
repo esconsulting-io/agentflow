@@ -37,7 +37,7 @@ def test_build_toolkit_manifest_requires_toolkit_tool_entries() -> None:
             name="Bad",
             version="0.1.0",
             description="Malformed entries",
-            tools=["syncly_toolkit_ping"],  # type: ignore[list-item]
+            tools=["not_a_toolkit_tool"],  # type: ignore[list-item]
         )
 
 

@@ -20,6 +20,7 @@ import pandas as pd
 
 from framework.attachments.ingestion import get_attachment_content
 from framework.context.tool_context import get_tenant_id, get_user_id
+from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 
@@ -158,15 +159,6 @@ def get_duckdb_connection():
         return connection
 
 
-# @tool(
-#     agent=["MainAgent"],
-#     name="load_data",
-#     label="Load Data",
-#     description="Load uploaded files into DuckDB tables for SQL analysis. Supports CSV, JSON, XLSX files.",
-#     tags=["data", "duckdb", "loading"],
-#     group="data_analysis",
-#     icon="duckdb",
-# )
 async def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str, Any]:
     """
     Load uploaded files into DuckDB tables.
@@ -299,25 +291,9 @@ async def load_data(file_ids: list[str], table_prefix: str = "data") -> dict[str
     except (duckdb.Error, KeyError, OSError, RuntimeError, TypeError, ValueError) as e:
         safe_error = redact_text(str(e), max_chars=1000)
         logger.error(f"Error in load_data: {safe_error}")
-        return {
-            "status": "error",
-            "message": f"Failed to load data: {safe_error}",
-            "loaded_tables": [],
-            "total_tables": 0,
-            "total_rows": 0,
-            "table_info": {},
-        }
+        raise ToolError(f"Failed to load data: {safe_error}", tool_name="load_data") from e
 
 
-# @tool(
-#     agent=["MainAgent"],
-#     name="list_tables",
-#     label="List Tables",
-#     description="List all available tables in the DuckDB database with their schema information.",
-#     tags=["data", "duckdb", "schema"],
-#     group="data_analysis",
-#     icon="duckdb",
-# )
 def list_tables() -> dict[str, Any]:
     """
     List all tables in the current DuckDB database.
@@ -367,9 +343,4 @@ def list_tables() -> dict[str, Any]:
     except (duckdb.Error, OSError, RuntimeError, ValueError) as e:
         safe_error = redact_text(str(e), max_chars=1000)
         logger.error(f"Error in list_tables: {safe_error}")
-        return {
-            "status": "error",
-            "message": f"Failed to list tables: {safe_error}",
-            "tables": [],
-            "schemas": {},
-        }
+        raise ToolError(f"Failed to list tables: {safe_error}", tool_name="list_tables") from e

@@ -119,12 +119,7 @@ def test_import_toolkit_modules_recurses_into_toolkit_packages(tmp_path, monkeyp
     _remove_modules("sample_toolkits")
 
 
-@pytest.mark.asyncio
-async def test_syncly_toolkit_registers_main_agent_tool(isolated_service_registry):  # noqa: ARG001
-    from framework.agents.agent import Agent
-    from framework.models.executable import EventType
-    from framework.registry import tool_registry
-
+def test_production_toolkits_do_not_register_syncly_ping(isolated_service_registry):  # noqa: ARG001
     registry_snapshot = _snapshot_tool_registry(tool_registry)
 
     _remove_modules("toolkits")
@@ -133,42 +128,8 @@ async def test_syncly_toolkit_registers_main_agent_tool(isolated_service_registr
     try:
         result = import_toolkit_modules()
 
-        assert "toolkits.syncly.TOOLKIT" in result.loaded_modules
-        assert tool_registry.get_tool("syncly_toolkit_ping") is not None
-
-        assert "toolkits.syncly.TOOLKIT" in sys.modules
-        toolkit_module = sys.modules["toolkits.syncly.TOOLKIT"]
-        assert hasattr(toolkit_module, "TOOLKIT_MANIFEST")
-        manifest = toolkit_module.TOOLKIT_MANIFEST
-        assert manifest["mode"] == "local"
-        assert "endpoint" not in manifest
-        assert manifest["tools"][0]["name"] == "syncly_toolkit_ping"
-        assert manifest["tools"][0]["auth_mode"] == "current"
-        assert manifest["tools"][0]["visible_to"] == {"agents": ["MainAgent"]}
-        assert manifest["tools"][0]["input_schema"]["properties"]["message"]["type"] == "string"
-
-        main_agent = Agent(name="MainAgent")
-        assert "syncly_toolkit_ping" in main_agent.list_tools()
-
-        other_agent = Agent(name="OtherAgent")
-        assert "syncly_toolkit_ping" not in other_agent.list_tools()
-
-        toolkit_tool = main_agent.tool_manager.get_tool("syncly_toolkit_ping")
-        events = [
-            event
-            async for event in toolkit_tool.run(
-                input={"message": "hello from syncly toolkit", "uppercase": True},
-                stream=False,
-                verbose=False,
-            )
-        ]
-        assert not any(event.type == EventType.ERROR for event in events)
-        assert any(
-            event.type == EventType.END
-            and isinstance(event.content, dict)
-            and event.content.get("result", {}).get("message") == "HELLO FROM SYNCLY TOOLKIT"
-            for event in events
-        )
+        assert "toolkits.syncly.TOOLKIT" not in result.loaded_modules
+        assert tool_registry.get_tool("syncly_toolkit_ping") is None
     finally:
         _restore_tool_registry(tool_registry, registry_snapshot)
         _assert_tool_registry_matches_snapshot(tool_registry, registry_snapshot)

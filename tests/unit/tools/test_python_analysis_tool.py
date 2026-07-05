@@ -2,6 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
+from framework.exceptions import ToolError
 from tools.data import python_analysis as python_analysis_module
 
 # Mark all tests in this module
@@ -105,40 +106,32 @@ def test_python_analysis_reads_result_field(monkeypatch):
 def test_python_analysis_reports_executor_errors(monkeypatch):
     monkeypatch.setattr(python_analysis_module, "SecureExecutor", _FailingSecureExecutor)
 
-    resp = python_analysis_module.python_analysis(code='result = {"a": 1}')
+    with pytest.raises(ToolError, match="Python execution failed: boom") as exc_info:
+        python_analysis_module.python_analysis(code='result = {"a": 1}')
 
-    assert isinstance(resp, dict)
-    assert resp.get("status") == "error"
-    assert resp.get("message") == "Python execution failed: boom"
-    assert resp.get("stdout") == "partial output"
-    assert resp.get("execution_time") == 0.456
+    assert exc_info.value.details["stdout"] == "partial output"
+    assert exc_info.value.details["execution_time"] == 0.456
 
 
 def test_python_analysis_returns_structured_error_for_backend_exceptions(monkeypatch):
     monkeypatch.setattr(python_analysis_module, "SecureExecutor", _RaisingSecureExecutor)
 
-    resp = python_analysis_module.python_analysis(code='result = {"a": 1}')
-
-    assert resp["status"] == "error"
-    assert resp["message"] == "Python execution failed: sandbox backend exploded"
+    with pytest.raises(ToolError, match="Python execution failed: sandbox backend exploded"):
+        python_analysis_module.python_analysis(code='result = {"a": 1}')
 
 
 def test_python_analysis_rejects_unsafe_table_name(monkeypatch):
     monkeypatch.setattr(python_analysis_module, "SecureExecutor", _FakeSecureExecutor)
 
-    resp = python_analysis_module.python_analysis(code='result = {"a": 1}', table_name="data_1; DROP TABLE data_2")
-
-    assert resp["status"] == "error"
-    assert "bare DuckDB identifier" in resp["message"]
+    with pytest.raises(ToolError, match="bare DuckDB identifier"):
+        python_analysis_module.python_analysis(code='result = {"a": 1}', table_name="data_1; DROP TABLE data_2")
 
 
 def test_python_analysis_rejects_padded_table_name(monkeypatch):
     monkeypatch.setattr(python_analysis_module, "SecureExecutor", _FakeSecureExecutor)
 
-    resp = python_analysis_module.python_analysis(code='result = {"a": 1}', table_name=" data_1 ")
-
-    assert resp["status"] == "error"
-    assert "canonical, unpadded DuckDB identifier" in resp["message"]
+    with pytest.raises(ToolError, match="canonical, unpadded DuckDB identifier"):
+        python_analysis_module.python_analysis(code='result = {"a": 1}', table_name=" data_1 ")
 
 
 def test_python_analysis_allows_exact_common_imports(monkeypatch):
@@ -160,15 +153,13 @@ result = {"ok": True}
 
 
 def test_python_analysis_rejects_unpinned_third_party_imports():
-    resp = python_analysis_module.python_analysis(
-        code="""
+    with pytest.raises(ToolError, match="Import 'matplotlib.pyplot' is not allowed"):
+        python_analysis_module.python_analysis(
+            code="""
 import matplotlib.pyplot as plt
 result = {"ok": True}
 """
-    )
-
-    assert resp["status"] == "error"
-    assert "Import 'matplotlib.pyplot' is not allowed" in resp["message"]
+        )
 
 
 def test_python_analysis_redacts_and_bounds_executor_output(monkeypatch):
@@ -187,20 +178,18 @@ def test_python_analysis_redacts_and_bounds_executor_output(monkeypatch):
 
     monkeypatch.setattr(python_analysis_module, "SecureExecutor", _SecretOutputExecutor)
 
-    resp = python_analysis_module.python_analysis(code='result = {"a": 1}', max_output_chars=20)
+    with pytest.raises(ToolError) as exc_info:
+        python_analysis_module.python_analysis(code='result = {"a": 1}', max_output_chars=20)
 
-    assert resp["status"] == "error"
-    assert resp["stdout_char_limit"] == 20
-    assert resp["stdout_truncated"] is True
-    assert "sk-testsecret" not in resp["stdout"]
-    assert "password=supersecret" not in resp["message"]
+    assert exc_info.value.details["stdout_char_limit"] == 20
+    assert exc_info.value.details["stdout_truncated"] is True
+    assert "sk-testsecret" not in exc_info.value.details["stdout"]
+    assert "password=supersecret" not in exc_info.value.message
 
 
 def test_python_analysis_rejects_invalid_output_limit():
-    resp = python_analysis_module.python_analysis(code="print('ok')", max_output_chars=0)
-
-    assert resp["status"] == "error"
-    assert "max_output_chars must be between" in resp["message"]
+    with pytest.raises(ToolError, match="max_output_chars must be between"):
+        python_analysis_module.python_analysis(code="print('ok')", max_output_chars=0)
 
 
 def test_python_analysis_bounds_structured_result(monkeypatch):

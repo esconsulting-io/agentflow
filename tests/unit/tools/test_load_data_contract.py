@@ -3,6 +3,7 @@
 import pytest
 
 from framework.context.tool_context import clear_context, set_full_context
+from framework.exceptions import ToolError
 from tools.data import load_data as load_data_module
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
@@ -202,23 +203,20 @@ def test_duckdb_connection_cache_evicts_and_closes_oldest(monkeypatch, tmp_path)
 
 @pytest.mark.asyncio
 async def test_load_data_requires_non_empty_file_ids():
-    result = await load_data_module.load_data([])
-    assert result["status"] == "error"
-    assert "non-empty list" in result["message"]
+    with pytest.raises(ToolError, match="non-empty list"):
+        await load_data_module.load_data([])
 
 
 @pytest.mark.asyncio
 async def test_load_data_rejects_padded_file_ids():
-    result = await load_data_module.load_data([" file-1 "])
-    assert result["status"] == "error"
-    assert "canonical, unpadded strings" in result["message"]
+    with pytest.raises(ToolError, match="canonical, unpadded strings"):
+        await load_data_module.load_data([" file-1 "])
 
 
 @pytest.mark.asyncio
 async def test_load_data_rejects_non_canonical_table_prefix():
-    result = await load_data_module.load_data(["file-1"], table_prefix='sales"drop')
-    assert result["status"] == "error"
-    assert "table_prefix must match" in result["message"]
+    with pytest.raises(ToolError, match="table_prefix must match"):
+        await load_data_module.load_data(["file-1"], table_prefix='sales"drop')
 
 
 @pytest.mark.asyncio
@@ -229,9 +227,8 @@ async def test_load_data_fails_on_missing_attachment(monkeypatch):
     monkeypatch.setattr(load_data_module, "get_attachment_content", _fake_get_attachment_content)
     monkeypatch.setattr(load_data_module, "get_duckdb_connection", lambda: _FakeConn())
 
-    result = await load_data_module.load_data(["file-1"])
-    assert result["status"] == "error"
-    assert "Attachment not found: file-1" in result["message"]
+    with pytest.raises(ToolError, match="Attachment not found: file-1"):
+        await load_data_module.load_data(["file-1"])
 
 
 @pytest.mark.asyncio
@@ -242,9 +239,8 @@ async def test_load_data_rejects_malformed_attachment_metadata(monkeypatch):
     monkeypatch.setattr(load_data_module, "get_attachment_content", _fake_get_attachment_content)
     monkeypatch.setattr(load_data_module, "get_duckdb_connection", lambda: _FakeConn())
 
-    result = await load_data_module.load_data(["file-1"])
-    assert result["status"] == "error"
-    assert "Attachment metadata must be a dictionary: file-1" in result["message"]
+    with pytest.raises(ToolError, match="Attachment metadata must be a dictionary: file-1"):
+        await load_data_module.load_data(["file-1"])
 
 
 @pytest.mark.asyncio
@@ -261,9 +257,8 @@ async def test_load_data_fails_on_unsupported_file_type(monkeypatch):
     monkeypatch.setattr(load_data_module, "get_attachment_content", _fake_get_attachment_content)
     monkeypatch.setattr(load_data_module, "get_duckdb_connection", lambda: _FakeConn())
 
-    result = await load_data_module.load_data(["file-1"])
-    assert result["status"] == "error"
-    assert "Unsupported file type for data loading: .txt" in result["message"]
+    with pytest.raises(ToolError, match=r"Unsupported file type for data loading: \.txt"):
+        await load_data_module.load_data(["file-1"])
 
 
 @pytest.mark.asyncio
@@ -291,19 +286,15 @@ async def test_load_data_succeeds_for_csv(monkeypatch):
     assert fake_conn.queries[0][1] == ["/tmp/sales'2026.csv"]
 
 
-def test_list_tables_returns_structured_error_for_duckdb_failure(monkeypatch):
+def test_list_tables_raises_tool_error_for_duckdb_failure(monkeypatch):
     class BrokenConn:
         def execute(self, _query: str):
             raise load_data_module.duckdb.Error("duckdb failed")
 
     monkeypatch.setattr(load_data_module, "get_duckdb_connection", lambda: BrokenConn())
 
-    result = load_data_module.list_tables()
-
-    assert result["status"] == "error"
-    assert "Failed to list tables: duckdb failed" in result["message"]
-    assert result["tables"] == []
-    assert result["schemas"] == {}
+    with pytest.raises(ToolError, match="Failed to list tables: duckdb failed"):
+        load_data_module.list_tables()
 
 
 @pytest.mark.asyncio
