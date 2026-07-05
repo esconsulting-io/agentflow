@@ -47,7 +47,7 @@ _MAX_TRACKED_CONVERSATIONS = 5000
 _schedule_counter: OrderedDict[str, int] = OrderedDict()
 # Substantive part count at last creation, per conversation (LRU-bounded).
 _last_creation_count: OrderedDict[str, int] = OrderedDict()
-# Conversations where the agent explicitly wrote Core/Archival memory via the update_memory tool.
+# Conversations where the agent explicitly wrote Core/Archival memory via the save_memory tool.
 _suppressed_conversations: OrderedDict[str, bool] = OrderedDict()
 
 _REDIS_GEN_KEY_PREFIX = "agentflow_sleep_gen:"

@@ -1,6 +1,9 @@
+import json
 from typing import Annotated, Literal
+from uuid import UUID
 
 from pydantic import Field
+from sqlalchemy.exc import SQLAlchemyError
 
 from framework.context.tool_context import get_agent_id, get_user_id
 from framework.decorators.tool import tool
@@ -11,7 +14,8 @@ from framework.memory.memory_service import (
     MEMORY_CONTENT_LIMITS as MEMORY_CONTENT_LIMITS,
     MemoryOperation,
     create_memory,
-    recall_archival,
+    delete_memory,
+    recall_archival_entries,
 )
 from framework.memory.sleep_time import suppress_memory_creation
 from framework.prompts.system_context import untrusted_context_data
@@ -39,11 +43,63 @@ MemoryQuery = Annotated[
         description="Query for archival memory (semantic + keyword); empty returns all entries.",
     ),
 ]
+MemoryId = Annotated[
+    str,
+    Field(description="Stable memory row ID returned by save_memory or recall_memory."),
+]
+
+
+def _recall_item(index: int, result: object) -> dict[str, object]:
+    missing = object()
+    memory_id = getattr(result, "id", missing)
+    content = getattr(result, "content", missing)
+    kind = getattr(result, "kind", missing)
+    scope = getattr(result, "scope", missing)
+    agent_id = getattr(result, "agent_id", missing)
+    if any(value is missing for value in (memory_id, content, kind, scope, agent_id)):
+        raise ValueError("missing memory result attribute")
+    if memory_id is None or content is None or kind is None or scope is None:
+        raise ValueError("memory result has empty required attribute")
+    if not isinstance(content, str):
+        raise ValueError("memory result has non-string content")
+    if kind not in {"core", "archival"}:
+        raise ValueError("memory result has invalid kind")
+    if scope not in {"user", "agent"}:
+        raise ValueError("memory result has invalid scope")
+    # User-scope rows deliberately carry no agent_id; agent-scope rows require
+    # the non-empty id validated by the memory service.
+    if scope == "agent" and (not isinstance(agent_id, str) or not agent_id):
+        raise ValueError("agent-scope memory result requires agent_id")
+    if scope == "user" and agent_id is not None:
+        raise ValueError("user-scope memory result must not include agent_id")
+    item: dict[str, object] = {
+        "number": index,
+        "id": memory_id,
+        "content": content,
+        "kind": kind,
+        "scope": scope,
+    }
+    if scope == "agent":
+        item["agent_id"] = agent_id
+    return item
+
+
+def _validate_memory_id(raw_memory_id: object, *, tool_name: str, source: str) -> str:
+    if raw_memory_id is None or raw_memory_id == "":
+        raise ToolError(f"{source} an empty memory id", tool_name=tool_name)
+    memory_id = str(raw_memory_id)
+    try:
+        parsed_memory_id = UUID(memory_id)
+    except ValueError as e:
+        raise ToolError(f"{source} a malformed memory id", tool_name=tool_name) from e
+    if str(parsed_memory_id) != memory_id:
+        raise ToolError(f"{source} a malformed memory id", tool_name=tool_name)
+    return memory_id
 
 
 @tool(
     agent=[],
-    name="update_memory",
+    name="save_memory",
     label="Remember",
     description=(
         "Save one memory about the current user. Your memory persists across "
@@ -61,7 +117,7 @@ MemoryQuery = Annotated[
     group="Memory",
     icon="sparkles",
 )
-async def update_memory(
+async def save_memory(
     content: MemoryContent,
     kind: MemoryKind = "core",
     scope: MemoryScope = "user",
@@ -75,15 +131,15 @@ async def update_memory(
     """
     user_id = get_user_id()
     if not user_id:
-        return "Cannot save memory: no active user in context."
+        raise ToolError("save_memory requires user_id context", tool_name="save_memory")
     agent_id = get_agent_id() if scope == "agent" else None
     if scope == "agent" and not agent_id:
-        return "Cannot save agent-scope memory: no active agent in context."
+        raise ToolError("save_memory with scope='agent' requires agent_id context", tool_name="save_memory")
     try:
         operation = MemoryOperation(action="add", content=content, kind=kind, scope=scope, agent_id=agent_id)
         if operation.content is None or operation.kind is None:
             raise ValueError("add memory operation requires content and kind")
-        await create_memory(
+        memory = await create_memory(
             user_id,
             operation.content,
             operation.kind,
@@ -91,11 +147,45 @@ async def update_memory(
             agent_id=operation.agent_id,
         )
     except ValueError as e:
-        return f"Memory rejected: {e}."
+        raise ToolError(f"Memory rejected: {e}.", tool_name="save_memory") from e
+    except SQLAlchemyError as e:
+        raise ToolError(f"Memory operation failed: {e}", tool_name="save_memory") from e
     conversation_id = kwargs.get("conversation_id")
     if conversation_id:
         suppress_memory_creation(conversation_id)
-    return "Memory saved."
+    raw_memory_id = None if memory.id is None else str(memory.id)
+    memory_id = _validate_memory_id(raw_memory_id, tool_name="save_memory", source="save_memory returned")
+    return f"Memory saved. id={memory_id}"
+
+
+@tool(
+    agent=[],
+    name="forget_memory",
+    label="Forget Memory",
+    description=(
+        "Delete one stored memory by its stable memory ID. Use recall_memory first when you need to find the "
+        "specific memory to forget. This removes the row from future recall and core-memory context."
+    ),
+    tags=["memory", "internal"],
+    group="Memory",
+    icon="sparkles",
+)
+async def forget_memory(memory_id: MemoryId) -> str:
+    """
+    Args:
+        memory_id: Stable memory row ID returned by save_memory or recall_memory.
+    """
+    user_id = get_user_id()
+    if not user_id:
+        raise ToolError("forget_memory requires user_id context", tool_name="forget_memory")
+    validated_memory_id = _validate_memory_id(memory_id, tool_name="forget_memory", source="forget_memory received")
+    try:
+        deleted = await delete_memory(user_id, validated_memory_id)
+    except SQLAlchemyError as e:
+        raise ToolError(f"Memory operation failed: {e}", tool_name="forget_memory") from e
+    if not deleted:
+        raise ToolError(f"Memory not found: {validated_memory_id}", tool_name="forget_memory")
+    return "Memory forgotten."
 
 
 @tool(
@@ -120,16 +210,19 @@ async def recall_memory(query: MemoryQuery = "") -> str:
         query: Search text (semantic + keyword). Empty string returns all
             archival memory entries in scope-then-recency order.
     """
-    if not isinstance(query, str):
-        raise ToolError("query must be a string", tool_name="recall_memory")
-    if len(query) > MAX_MEMORY_QUERY_CHARS:
-        raise ToolError(f"query cannot exceed {MAX_MEMORY_QUERY_CHARS} characters", tool_name="recall_memory")
     user_id = get_user_id()
     if not user_id:
         raise ToolError("recall_memory requires user_id context", tool_name="recall_memory")
-    results = await recall_archival(user_id, query, agent_id=get_agent_id())
+    results = await recall_archival_entries(user_id, query, agent_id=get_agent_id())
     if results is None:
         return "No memories stored."
     if not results:
         return "No matching memories found."
-    return untrusted_context_data("\n".join(results), source="memory recall")
+    # Preserve the service-owned ranking: hybrid relevance for searched queries,
+    # scope-then-recency for empty "view all" queries.
+    try:
+        items = [_recall_item(index, result) for index, result in enumerate(results, start=1)]
+        payload = json.dumps(items, indent=2)
+    except ValueError as e:
+        raise ToolError("recall_memory received malformed memory result", tool_name="recall_memory") from e
+    return untrusted_context_data(payload, source="memory recall")
