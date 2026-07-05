@@ -151,7 +151,6 @@ def _stream_chunk(
     content: str | None = None,
     tool_calls: list[SimpleNamespace] | None = None,
     reasoning_content: str | None = None,
-    tool_calls: list[SimpleNamespace] | None = None,
     finish_reason: str | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(

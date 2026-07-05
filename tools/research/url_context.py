@@ -43,6 +43,12 @@ DEFAULT_TIMEOUT = 10
 MAX_CONTENT_LENGTH = 15000
 MAX_URLS = 10
 MAX_CONCURRENT_FETCHES = 4
+TRUNCATION_MARKER_TEMPLATE = "\n[TRUNCATED at {max_chars} chars — page continues]"
+GET_URL_CONTEXT_DESCRIPTION = (
+    f"Fetches up to {MAX_URLS} URLs; returns up to {MAX_CONTENT_LENGTH:,} chars of extracted text per URL plus "
+    "a truncation marker when cut. JS-rendered or paywalled pages often yield no extractable content — don't retry "
+    "those. Useful for gathering context from online articles, documentation, or other web resources."
+)
 
 # Many CDNs / origin servers block or rate-limit aiohttp's default
 # ``Python/aiohttp`` User-Agent. The legacy ``get_url_context`` set a
@@ -107,6 +113,12 @@ def _validate_urls(urls: list[str]) -> list[str]:
     return validated
 
 
+def _truncate_extracted_text(extracted: str, *, max_chars: int) -> str:
+    if len(extracted) <= max_chars:
+        return extracted
+    return f"{extracted[:max_chars]}{TRUNCATION_MARKER_TEMPLATE.format(max_chars=max_chars)}"
+
+
 async def _fetch_url_text_internal(
     url: str,
     *,
@@ -160,7 +172,7 @@ async def _fetch_url_text_internal(
             return "", f"extract failed ({type(exc).__name__})"
         if not extracted:
             return "", "no extractable content"
-        return extracted[:max_chars], None
+        return _truncate_extracted_text(extracted, max_chars=max_chars), None
     finally:
         if owns_session:
             await session.close()
@@ -193,6 +205,7 @@ async def fetch_url_text(
 @tool(
     agent=["MainAgent", "ResearchAgent", "ModelCouncilAgent"],
     label="Get URL Context",
+    description=GET_URL_CONTEXT_DESCRIPTION,
     tags=["web", "search", "url"],
     group="Web & Search",
     icon="globe_alt",
@@ -200,12 +213,12 @@ async def fetch_url_text(
 )
 async def get_url_context(urls: list[str]) -> dict[str, str]:
     """
-    Asynchronously fetches and extracts the main content from a list of URLs.
-    This tool is useful for gathering context from online articles, documentation,
-    or other web resources.
+    Fetches up to 10 URLs; returns up to 15,000 chars of extracted text per URL plus a truncation marker when cut.
+    JS-rendered or paywalled pages often yield no extractable content — don't retry those.
+    This tool is useful for gathering context from online articles, documentation, or other web resources.
 
     Args:
-        urls: One or more full URLs to retrieve text from. Must not be empty.
+        urls: One to 10 full URLs to retrieve text from. Must not be empty.
     """
     validated_urls = _validate_urls(urls)
 

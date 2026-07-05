@@ -21,6 +21,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.knowledge.sources.url_safety import UnsafeUrlError
+from tools.research import url_context
 from tools.research.url_context import fetch_url_text, get_url_context
 
 pytestmark = pytest.mark.unit
@@ -105,10 +106,10 @@ async def test_fetch_url_text_returns_empty_when_extract_yields_nothing() -> Non
 
 
 @pytest.mark.asyncio
-async def test_fetch_url_text_truncates_to_max_chars() -> None:
+async def test_fetch_url_text_marks_truncation() -> None:
     """Trafilatura output is bounded to ``max_chars`` so a very long
-    article doesn't blow out the prompt budget. Default cap matches the
-    existing tool-level ``MAX_CONTENT_LENGTH``."""
+    article doesn't blow out the prompt budget, and the returned text
+    makes truncation explicit."""
     long_text = "x" * 50_000
     with (
         patch(
@@ -122,8 +123,7 @@ async def test_fetch_url_text_truncates_to_max_chars() -> None:
     ):
         result = await fetch_url_text("https://example.com/article", max_chars=2_500)
 
-    assert len(result) == 2_500
-    assert result == "x" * 2_500
+    assert result == "x" * 2_500 + "\n[TRUNCATED at 2500 chars — page continues]"
 
 
 @pytest.mark.asyncio
@@ -185,6 +185,26 @@ async def test_get_url_context_uses_ssrf_safe_fetch() -> None:
 
 
 @pytest.mark.asyncio
+async def test_get_url_context_marks_truncated_content() -> None:
+    long_text = "x" * (url_context.MAX_CONTENT_LENGTH + 1)
+    with (
+        patch(
+            "tools.research.url_context.fetch_text_with_safe_redirects",
+            new=AsyncMock(side_effect=_fetch_returns),
+        ),
+        patch(
+            "tools.research.url_context.trafilatura.extract",
+            return_value=long_text,
+        ),
+    ):
+        result = await get_url_context(["https://example.com/long-article"])
+
+    text = result["https://example.com/long-article"]
+    marker = url_context.TRUNCATION_MARKER_TEMPLATE.format(max_chars=url_context.MAX_CONTENT_LENGTH)
+    assert text == "x" * url_context.MAX_CONTENT_LENGTH + marker
+
+
+@pytest.mark.asyncio
 async def test_get_url_context_rejects_repaired_or_duplicate_urls() -> None:
     """URL lists are an exact contract: callers must pass clean, unique URLs."""
     from framework.exceptions import ToolError
@@ -224,3 +244,12 @@ async def test_get_url_context_rejects_empty_input() -> None:
 
     with pytest.raises(ToolError):
         await get_url_context([])
+
+
+def test_get_url_context_wire_description_documents_caps() -> None:
+    description = get_url_context.get().get_tool_definition()["function"]["description"]
+
+    assert "up to 10 URLs" in description
+    assert "15,000 chars" in description
+    assert "truncation marker" in description
+    assert "no extractable content" in description
