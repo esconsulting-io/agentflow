@@ -87,6 +87,7 @@ def _tool_request_part(
     tool_name: str,
     args: dict,
     extra_metadata: dict | None = None,
+    status: str = "completed",
 ) -> ConversationPartData:
     return ConversationPartData(
         id=call_id,
@@ -98,7 +99,7 @@ def _tool_request_part(
         root_call_id=ROOT_CALL_ID,
         tool_name=tool_name,
         input_data=args,
-        status="completed",
+        status=status,
         extra_metadata=extra_metadata or {},
         started_at=datetime.now(timezone.utc).replace(tzinfo=None),
     )
@@ -292,7 +293,7 @@ def test_rebuild_tool_request_without_matching_response_synthesizes_placeholder(
     parts = [
         _user_part(1, "do A"),
         _agent_text_part(2, "trying"),
-        _tool_request_part(3, call_id="tc_orphan", tool_name="do_a", args={}),
+        _tool_request_part(3, call_id="tc_orphan", tool_name="do_a", args={}, status="failed_partial"),
         # No matching tool_response.
         _agent_text_part(4, "gave up", final=True),
     ]
@@ -620,6 +621,7 @@ def _root_tool_request_part(
     tool_name: str,
     args: dict,
     extra_metadata: dict | None = None,
+    status: str = "completed",
 ) -> ConversationPartData:
     return ConversationPartData(
         id=call_id,
@@ -631,7 +633,7 @@ def _root_tool_request_part(
         root_call_id=_ROOT_AGENT_CALL,
         tool_name=tool_name,
         input_data=args,
-        status="completed",
+        status=status,
         extra_metadata=extra_metadata or {},
         started_at=datetime.now(timezone.utc).replace(tzinfo=None),
     )
@@ -780,14 +782,14 @@ def test_interrupted_tool_placeholder_identical_across_scopes():
     root_parts = [
         _root_user_part(1, "do A"),
         _root_agent_text_part(2, "trying"),
-        _root_tool_request_part(3, call_id="tc_orphan", tool_name="do_a", args={}),
+        _root_tool_request_part(3, call_id="tc_orphan", tool_name="do_a", args={}, status="failed_partial"),
         # No matching tool_response.
         _root_agent_text_part(4, "gave up", final=True),
     ]
     sub_parts = [
         _user_part(1, "do A"),
         _agent_text_part(2, "trying"),
-        _tool_request_part(3, call_id="tc_orphan", tool_name="do_a", args={}),
+        _tool_request_part(3, call_id="tc_orphan", tool_name="do_a", args={}, status="failed_partial"),
         _agent_text_part(4, "gave up", final=True),
     ]
 
@@ -799,6 +801,35 @@ def test_interrupted_tool_placeholder_identical_across_scopes():
     assert root_tool["content"] == _INTERRUPTED_TOOL_PLACEHOLDER
     assert sub_tool["content"] == _INTERRUPTED_TOOL_PLACEHOLDER
     assert root_tool["content"] == sub_tool["content"]
+
+
+def test_completed_tool_without_response_row_uses_marker_across_scopes():
+    root_parts = [
+        _root_user_part(1, "do A"),
+        _root_agent_text_part(2, "trying"),
+        _root_tool_request_part(3, call_id="tc_empty", tool_name="do_a", args={}),
+        # No matching tool_response, but the request itself reached completed.
+        _root_agent_text_part(4, "done", final=True),
+    ]
+    sub_parts = [
+        _user_part(1, "do A"),
+        _agent_text_part(2, "trying"),
+        _tool_request_part(3, call_id="tc_empty", tool_name="do_a", args={}),
+        _agent_text_part(4, "done", final=True),
+    ]
+
+    root_history = _rebuild_root(root_parts)
+    sub_history = build_sub_agent_scoped_history(sub_parts)
+
+    root_tool = next(m for m in root_history if m["role"] == "tool")
+    sub_tool = next(m for m in sub_history if m["role"] == "tool")
+    expected = {
+        "status": "completed",
+        "result": None,
+        "note": "Tool 'do_a' completed without returning any output.",
+    }
+    assert root_tool["content"] == sub_tool["content"]
+    assert json.loads(root_tool["content"]) == expected
 
 
 # ---------------------------------------------------------------------------

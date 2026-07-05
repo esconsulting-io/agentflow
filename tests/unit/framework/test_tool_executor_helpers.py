@@ -6,6 +6,8 @@ dispatch scaffolding — a plain ``ExecutionContext`` is enough.
 """
 
 import asyncio
+import json
+from typing import Any
 
 import pytest
 
@@ -1080,6 +1082,143 @@ class _SingleToolManager(_StubToolManager):
 
 def _tool_call(name: str, call_id: str = "call_1", arguments: str = "{}") -> dict:
     return {"id": call_id, "type": "function", "function": {"name": name, "arguments": arguments}}
+
+
+class _CapturingToolExecutor(ToolExecutor):
+    def __init__(self, **kwargs) -> None:
+        super().__init__(**kwargs)
+        self.captured_batch: _ToolCallBatch | None = None
+
+    async def _run_single_tool(self, tool_call: dict[str, Any], batch: _ToolCallBatch) -> None:
+        await super()._run_single_tool(tool_call, batch)
+        self.captured_batch = batch
+
+
+class _TerminalResultTool:
+    role = ExecutionType.TOOL
+    auth = None
+    supports_async = False
+
+    def __init__(self, *, name: str, result: Any) -> None:
+        self.id = f"tool_{name}"
+        self.name = name
+        self.result = result
+
+    def get_display_metadata(self):
+        return {}
+
+    def run(self, **kwargs):
+        async def _events():
+            yield Event.end(call_id=kwargs["call_id"], result=self.result)
+
+        return _events()
+
+
+class _TerminalNoneErrorTool(_TerminalResultTool):
+    def __init__(self, *, name: str) -> None:
+        super().__init__(name=name, result=None)
+
+    def run(self, **kwargs):
+        async def _events():
+            yield Event(EventType.ERROR, call_id=kwargs["call_id"], content=None)
+
+        return _events()
+
+
+async def _execute_terminal_result_tool(
+    *,
+    monkeypatch: pytest.MonkeyPatch,
+    tool_name: str,
+    result: Any,
+) -> tuple[ExecutionContext, _ToolCallBatch, list[dict[str, Any]]]:
+    cache_calls: list[dict[str, Any]] = []
+
+    async def _skip_cache_large_result(**kwargs):
+        cache_calls.append(kwargs)
+        return None
+
+    monkeypatch.setattr("framework.agents.tool_executor.cache_large_result", _skip_cache_large_result)
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(_TerminalResultTool(name=tool_name, result=result)),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+
+    async for _ in executor.execute(tool_calls=[_tool_call(tool_name)], context=ctx):
+        pass
+
+    assert executor.captured_batch is not None
+    return ctx, executor.captured_batch, cache_calls
+
+
+@pytest.mark.asyncio
+async def test_terminal_end_with_none_result_records_completed_without_output_marker(monkeypatch):
+    ctx, batch, cache_calls = await _execute_terminal_result_tool(
+        monkeypatch=monkeypatch,
+        tool_name="empty_result",
+        result=None,
+    )
+
+    tool_messages = [m for m in ctx.conversation_history if m.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    expected_result = {
+        "status": "completed",
+        "result": None,
+        "note": "Tool 'empty_result' completed without returning any output.",
+    }
+    assert json.loads(tool_messages[0]["content"]) == expected_result
+    assert batch.tool_results["call_1"]["result"] == expected_result
+    assert batch.tool_results["call_1"]["success"] is True
+    assert cache_calls == []
+
+
+@pytest.mark.asyncio
+async def test_terminal_end_with_empty_string_result_preserves_empty_string(monkeypatch):
+    ctx, batch, cache_calls = await _execute_terminal_result_tool(
+        monkeypatch=monkeypatch,
+        tool_name="empty_string_result",
+        result="",
+    )
+
+    tool_messages = [m for m in ctx.conversation_history if m.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    assert json.loads(tool_messages[0]["content"]) == ""
+    assert batch.tool_results["call_1"]["result"] == ""
+    assert batch.tool_results["call_1"]["success"] is True
+    assert cache_calls == []
+
+
+@pytest.mark.asyncio
+async def test_terminal_error_with_none_result_records_incomplete_error(monkeypatch):
+    cache_calls: list[dict[str, Any]] = []
+
+    async def _skip_cache_large_result(**kwargs):
+        cache_calls.append(kwargs)
+        return None
+
+    monkeypatch.setattr("framework.agents.tool_executor.cache_large_result", _skip_cache_large_result)
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(_TerminalNoneErrorTool(name="empty_error")),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+
+    async for _ in executor.execute(tool_calls=[_tool_call("empty_error")], context=ctx):
+        pass
+
+    assert executor.captured_batch is not None
+    expected_result = {
+        "error_message": "Tool 'empty_error' did not produce a result before the executor stopped waiting",
+        "error_type": "ToolIncomplete",
+    }
+    tool_messages = [m for m in ctx.conversation_history if m.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    assert json.loads(tool_messages[0]["content"]) == expected_result
+    assert executor.captured_batch.tool_results["call_1"]["result"] == expected_result
+    assert executor.captured_batch.tool_results["call_1"]["success"] is False
+    assert cache_calls == []
 
 
 @pytest.mark.asyncio

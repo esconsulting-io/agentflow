@@ -76,6 +76,14 @@ def _build_root_result(output_data) -> str:
     return _rebuilder([req, resp])._build_tool_result(req)
 
 
+def _completed_without_output_marker() -> dict:
+    return {
+        "status": "completed",
+        "result": None,
+        "note": "Tool 'list_records' completed without returning any output.",
+    }
+
+
 @pytest.mark.parametrize("falsy", [{}, [], 0, False, ""])
 def test_root_falsy_output_serializes_value_not_placeholder(falsy):
     root_content = _build_root_result(falsy)
@@ -93,11 +101,27 @@ def test_root_matches_sub_agent_scope_for_falsy_output(falsy):
     assert root_content == sub_content
 
 
-def test_root_none_output_completed_no_response_row_is_interrupted():
-    # A completed request with no response row and ``output_data is None`` is a
-    # genuine interruption, not an empty result — keep the informative
-    # placeholder rather than serializing ``null``.
+def test_completed_none_output_uses_completed_without_output_marker_across_scopes():
+    root_content = _build_root_result(None)
+    sub_content = format_tool_response_content(_tool_response_part(output_data=None))
+    root_marker_content = _build_root_result(_completed_without_output_marker())
+    sub_marker_content = format_tool_response_content(
+        _tool_response_part(output_data=_completed_without_output_marker())
+    )
+
+    expected = _completed_without_output_marker()
+    assert root_content == sub_content == root_marker_content == sub_marker_content
+    assert json.loads(root_content) == expected
+
+
+def test_root_completed_no_response_row_uses_completed_without_output_marker():
     req = _tool_request_part(status="completed")
+    rb = _rebuilder([req])
+    assert json.loads(rb._build_tool_result(req)) == _completed_without_output_marker()
+
+
+def test_root_no_response_row_without_terminal_status_is_interrupted():
+    req = _tool_request_part(status="failed_partial")
     rb = _rebuilder([req])
     assert rb._build_tool_result(req) == _INTERRUPTED_TOOL_PLACEHOLDER
 

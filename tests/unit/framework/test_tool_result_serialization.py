@@ -1,7 +1,7 @@
 import json
 
 from framework.tools import result_serialization
-from framework.tools.result_serialization import tool_result_to_json_string
+from framework.tools.result_serialization import completed_without_output_tool_result, tool_result_to_json_string
 
 
 def test_tool_history_serialization_truncates_oversized_success_result(monkeypatch):
@@ -137,3 +137,11 @@ def test_tool_history_serialization_preserves_small_success_result():
     payload = {"answer": 42, "items": [{"id": "one"}]}
 
     assert json.loads(tool_result_to_json_string(payload, tool_name="small_fixture")) == payload
+
+
+def test_completed_without_output_tool_result_handles_missing_tool_name():
+    assert completed_without_output_tool_result(None) == {
+        "status": "completed",
+        "result": None,
+        "note": "Tool completed without returning any output.",
+    }

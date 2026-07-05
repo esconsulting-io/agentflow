@@ -33,7 +33,7 @@ from framework.prompts.context_aggregation import (
 )
 from framework.prompts.system_context import wrap_system_context
 from framework.services.conversation_service import ConversationService
-from framework.tools.result_serialization import tool_result_to_json_string
+from framework.tools.result_serialization import completed_without_output_tool_result, tool_result_to_json_string
 from framework.tools.ui_only_fields import llm_facing_result
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.datetime_utils import format_datetime_block
@@ -862,6 +862,8 @@ class _HistoryRebuilder:
                 include_retrieval_hint=True,
             )
 
+        if _is_completed_without_output_marker(source.output_data, source.tool_name):
+            return _completed_without_output_content(source.tool_name, tp.call_id)
         if source.output_data is not None:
             return tool_result_to_json_string(
                 llm_facing_result(source.output_data, source.tool_name),
@@ -882,6 +884,8 @@ class _HistoryRebuilder:
             return json.dumps({"status": "cancelled", "tool_call_id": tp.call_id})
         if source.status == "failed":
             return "Tool call failed"
+        if source.status == "completed" and source.output_data is None:
+            return _completed_without_output_content(source.tool_name, tp.call_id)
         # No response row and no recognized terminal/non-blocking status: the
         # run was interrupted (cancellation, crash, abort) before the result
         # was persisted. Use the same informative placeholder as the sub-agent
@@ -965,12 +969,25 @@ class _HistoryRebuilder:
 # ---------------------------------------------------------------------------
 
 
-# Placeholder content for a ``tool`` message whose ``tool_response`` row is
-# missing (the run was interrupted — cancellation, crash, abort — before the
-# result was persisted). The chat-completion contract requires every
-# ``tool_calls`` entry to be followed by a matching ``tool`` message, so both
-# scopes synthesize this rather than leave the turn unpaired.
+# Placeholder content for a ``tool`` message whose persisted request has no
+# terminal completion/result evidence (cancellation, crash, abort). The
+# chat-completion contract requires every ``tool_calls`` entry to be followed by
+# a matching ``tool`` message, so both scopes synthesize this rather than leave
+# the turn unpaired.
 _INTERRUPTED_TOOL_PLACEHOLDER = "Tool execution was interrupted before completion."
+
+
+def _completed_without_output_content(tool_name: str | None, tool_call_id: str | None) -> str:
+    return tool_result_to_json_string(
+        completed_without_output_tool_result(tool_name),
+        tool_name=tool_name,
+        tool_call_id=tool_call_id,
+        include_retrieval_hint=True,
+    )
+
+
+def _is_completed_without_output_marker(output_data: Any, tool_name: str | None) -> bool:
+    return isinstance(output_data, dict) and output_data == completed_without_output_tool_result(tool_name)
 
 
 def _dedupe_tool_request_parts(tool_parts: list[Any]) -> list[Any]:
@@ -1129,6 +1146,10 @@ def format_tool_response_content(part: Any) -> str:
     (``_build_tool_result``) and the live ``ToolExecutor.execute()`` path apply —
     an oversized result must be truncated identically on rebuild and live.
     """
+    if _is_completed_without_output_marker(part.output_data, part.tool_name) or (
+        part.status == "completed" and part.output_data is None
+    ):
+        return _completed_without_output_content(part.tool_name, part.call_id)
     if part.output_data is not None:
         return tool_result_to_json_string(
             llm_facing_result(part.output_data, part.tool_name),
@@ -1246,6 +1267,11 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
             else (pending_tool_calls[0][1] if pending_tool_calls else None)
         )
         history.append(_stamp(assistant_msg, assistant_seq))
+        request_parts_by_call_id: dict[str, Any] = {}
+        for request_part in pending_tool_parts:
+            request_call_id = getattr(request_part, "call_id", None)
+            if isinstance(request_call_id, str) and request_call_id not in request_parts_by_call_id:
+                request_parts_by_call_id[request_call_id] = request_part
         for tool_call, request_seq in pending_tool_calls:
             call_id = tool_call.get("id")
             response_candidates = responses_by_call_id.get(call_id) if call_id else None
@@ -1264,13 +1290,22 @@ def build_sub_agent_scoped_history(parts: list[Any] | None) -> list[dict[str, An
                     )
                 )
                 continue
+            request_part = request_parts_by_call_id.get(call_id) if isinstance(call_id, str) else None
+            content = (
+                _completed_without_output_content(
+                    getattr(request_part, "tool_name", None),
+                    call_id if isinstance(call_id, str) else None,
+                )
+                if getattr(request_part, "status", None) == "completed"
+                else _INTERRUPTED_TOOL_PLACEHOLDER
+            )
             history.append(
                 _stamp(
                     {
                         "role": "tool",
                         "tool_call_id": call_id,
                         "name": tool_call.get("function", {}).get("name", ""),
-                        "content": _INTERRUPTED_TOOL_PLACEHOLDER,
+                        "content": content,
                     },
                     request_seq,
                 )

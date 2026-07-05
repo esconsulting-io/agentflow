@@ -79,7 +79,7 @@ from framework.tools.clean_validation import (
     validate_pydantic_arguments_preserving_explicit_nulls,
 )
 from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES, TOOL_PROGRESS_CONTENT_TYPE, ToolProgress
-from framework.tools.result_serialization import tool_result_to_json_string
+from framework.tools.result_serialization import completed_without_output_tool_result, tool_result_to_json_string
 from framework.tools.result_summarizers import cache_large_result
 from framework.tools.ui_only_fields import llm_facing_result
 from framework.utils.async_tasks import fire_and_forget
@@ -380,6 +380,10 @@ def _fallback_tool_result(tool_name: str | None, *, cancelled: bool) -> dict[str
         "error_message": f"Tool '{tool_name}' did not produce a result before the executor stopped waiting",
         "error_type": "ToolIncomplete",
     }
+
+
+def _terminal_error_result(content: Any, tool_name: str | None) -> Any:
+    return content if content is not None else _fallback_tool_result(tool_name, cancelled=False)
 
 
 def _is_tool_error_result(result: Any) -> bool:
@@ -1919,6 +1923,8 @@ class ToolExecutor:
             if is_sub_agent:
                 await _await_sub_agent_setup(raise_on_error=True)
             runner = make_runner()
+            terminal_event_seen = False
+            terminal_end_seen = False
             if runner is not None:
                 # Consume events from tool/sub-agent execution.
                 # Use a per-event timeout to prevent indefinite hangs
@@ -1946,7 +1952,6 @@ class ToolExecutor:
                             display_metadata=display_metadata,
                         )
                     )
-                terminal_event_seen = False
                 pending_runner_interactions: set[str] = set()
                 while True:
                     try:
@@ -2028,11 +2033,12 @@ class ToolExecutor:
                             final_result = event_with_seq.content.get("result")
                             terminal_part_seq = event_with_seq.seq
                             terminal_event_seen = True
+                            terminal_end_seen = True
                         child_final_counter = event_with_seq.content.get("final_seq_counter")
                         if type(child_final_counter) is int and child_final_counter > context.seq_counter:
                             context.seq_counter = child_final_counter
                     elif event_with_seq.type == EventType.ERROR and event_with_seq.call_id == tool_call_id:
-                        final_result = event_with_seq.content
+                        final_result = _terminal_error_result(event_with_seq.content, tool_name)
                         terminal_part_seq = event_with_seq.seq
                         terminal_event_seen = True
                         # A sub-agent-as-tool emits its own terminal ERROR (e.g.
@@ -2072,10 +2078,18 @@ class ToolExecutor:
             # Record result
             tool_result_ready_time = time.perf_counter()
             is_error_result = _is_tool_error_result(final_result)
-            llm_result = final_result if final_result is not None else ""
+            empty_output_marker = terminal_end_seen and final_result is None
+            if final_result is not None:
+                llm_result = final_result
+            elif empty_output_marker:
+                # batch.tool_results feeds both LLM history and persisted output_data;
+                # replay should preserve this completed-without-output contract.
+                llm_result = completed_without_output_tool_result(tool_name)
+            else:
+                llm_result = ""
 
             cached_summary = None
-            if not is_error_result and isinstance(llm_result, dict):
+            if not is_error_result and isinstance(llm_result, dict) and not empty_output_marker:
                 cache_start = time.perf_counter()
                 cached_summary = await cache_large_result(
                     result=llm_result,

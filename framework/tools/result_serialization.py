@@ -29,6 +29,19 @@ TRUNCATED_TOOL_RESULT_TYPE = "tool_result_truncated_preview"
 TRUNCATED_TOOL_RESULT_SCHEMA_VERSION = 1
 
 
+def completed_without_output_tool_result(tool_name: str | None) -> dict[str, Any]:
+    note = (
+        f"Tool '{tool_name}' completed without returning any output."
+        if tool_name
+        else "Tool completed without returning any output."
+    )
+    return {
+        "status": "completed",
+        "result": None,
+        "note": note,
+    }
+
+
 class _HistoryBudget:
     def __init__(self, max_chars: int) -> None:
         self.remaining = max_chars
