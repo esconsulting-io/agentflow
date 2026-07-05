@@ -12,6 +12,7 @@ import asyncio
 from dataclasses import dataclass
 from datetime import datetime
 import json
+import re
 from typing import Any
 
 from framework.agents.hydration_retention import INJECTED_CONTINUATION_KEY
@@ -40,6 +41,9 @@ from framework.utils.datetime_utils import format_datetime_block
 from framework.utils.shared_cache import SharedCache
 
 logger = get_logger()
+
+_HIDDEN_COMPACTION_EVENT_BLOCKS = frozenset({"history_compacted"})
+_SYSTEM_EVENT_INNER_BLOCK_RE = re.compile(r"\A<system_events>\s*<([A-Za-z_][\w.-]*)(?:\s[^>]*)?>", re.DOTALL)
 
 
 # ---------------------------------------------------------------------------
@@ -338,6 +342,41 @@ def _is_reasoning_segment(part: Any) -> bool:
     return getattr(part, "part_type", None) == AGENT_REASONING_PART_TYPE
 
 
+def _system_event_inner_block_name(content: str) -> str | None:
+    match = _SYSTEM_EVENT_INNER_BLOCK_RE.match(content)
+    if match is None:
+        return None
+    return match.group(1)
+
+
+def _is_hidden_compaction_context_part(part: Any) -> bool:
+    if getattr(part, "part_type", None) not in SYSTEM_EVENT_PART_TYPES:
+        return False
+
+    metadata = getattr(part, "extra_metadata", None)
+    if not isinstance(metadata, dict) or metadata.get("show_in_timeline") is not False:
+        return False
+
+    content = getattr(part, "content", None)
+    if not isinstance(content, str):
+        return False
+
+    inner_block_name = _system_event_inner_block_name(content)
+    if inner_block_name in _HIDDEN_COMPACTION_EVENT_BLOCKS:
+        return True
+
+    if metadata.get("trigger_type") == "history_compaction":
+        logger.warning(
+            "Hidden history compaction system event has unknown block name; replaying to LLM history",
+            data={
+                "part_id": getattr(part, "id", None),
+                "part_type": getattr(part, "part_type", None),
+                "inner_block_name": inner_block_name,
+            },
+        )
+    return False
+
+
 @dataclass
 class _TextSegment:
     """One ``agent_text`` row's contribution to the rebuilt history.
@@ -393,9 +432,13 @@ class _HistoryRebuilder:
     def _scope_parts(self, all_parts: list[Any]) -> None:
         """Separate root parts and build children index, then scope to the
         requested parent_call_id."""
+        # Hidden compaction context is UI/metadata-only in every rebuilt
+        # history scope; the visible compaction event remains replayable.
+        filtered_parts = [p for p in all_parts if not _is_hidden_compaction_context_part(p)]
+
         root_parts: list[Any] = []
         children_by_parent: dict[str, list[Any]] = {}
-        for p in all_parts:
+        for p in filtered_parts:
             if p.parent_call_id is None:
                 root_parts.append(p)
             else:
@@ -409,7 +452,7 @@ class _HistoryRebuilder:
                 if getattr(p, "part_type", None) in AGENT_TRANSCRIPT_PART_TYPES and p.call_id
             }
             execution_anchor_call_ids = set(root_agent_call_ids)
-            for p in all_parts:
+            for p in filtered_parts:
                 if (
                     p.parent_call_id
                     and p.root_call_id == p.parent_call_id

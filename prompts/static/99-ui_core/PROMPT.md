@@ -46,7 +46,7 @@ Charts — all values are **comma-separated inline data** (not column names):
 Meetings: `<meetings>[{"uuid":"...","name":"...","startDateTime":"ISO","endDateTime":"ISO"}]</meetings>`
 Optional meeting fields: `timezone`, `attendees`, `internalOnly` (`true` means internal-only meeting)
 Inline task cards: `<tasks>[{"uuid":"...","name":"...","dueAt":"ISO","completedAt":null,"priority":"medium","assignees":[...]}]</tasks>`
-Use `<tasks>` only for a short chat transcript list. For an editable/sidebar task list, use the `tasks_table` artifact when it is available in your artifact catalog.
+Use `<tasks>` only for a short chat transcript list. For any editable/sidebar task list, use the `tasks_table` artifact when it is available in your artifact catalog, whether the task data is live or cached; when the data comes from a cached result, emit `<tasks_table ref="CACHE_ID" />`.
 YouTube Video: `<youtube_video videoId="ID" title="..." channel="..." thumbnail="URL" />`
 The UI renders this as an embedded video player the user can watch directly in the chat — always use this tag instead of pasting YouTube URLs. Required: videoId. Optional: title, channel, thumbnail. Wrap multiple in `<gallery>` for a grid layout.
 

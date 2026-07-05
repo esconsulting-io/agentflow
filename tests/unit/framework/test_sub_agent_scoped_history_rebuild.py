@@ -15,6 +15,7 @@ import pytest
 from framework.agents.history_rebuilder import build_sub_agent_scoped_history
 from framework.agents.message_seq import SEQ_KEY, message_seq, strip_seq_keys
 from framework.database.base import ConversationPartData
+from framework.prompts.system_context import system_event_block
 
 pytestmark = pytest.mark.unit
 
@@ -34,6 +35,20 @@ def _user_part(seq: int, content: str) -> ConversationPartData:
         parent_call_id=SUB_CALL_ID,
         root_call_id=ROOT_CALL_ID,
         started_at=datetime.now(timezone.utc).replace(tzinfo=None),
+    )
+
+
+def _system_event_part(seq: int, content: str, *, show_in_timeline: bool = True) -> ConversationPartData:
+    return ConversationPartData(
+        id=f"system_event_{seq}",
+        conversation_id=CONV,
+        part_type="system_event",
+        seq=seq,
+        content=content,
+        parent_call_id=SUB_CALL_ID,
+        root_call_id=ROOT_CALL_ID,
+        started_at=datetime.now(timezone.utc).replace(tzinfo=None),
+        extra_metadata={"show_in_timeline": show_in_timeline},
     )
 
 
@@ -666,6 +681,30 @@ def _rebuild_root(parts: list[ConversationPartData]) -> list[dict]:
 
     rb = _HistoryRebuilder(conversation_id=CONV, parent_call_id=None, all_parts=parts)
     return rb.run()
+
+
+def test_sub_agent_rebuilder_filters_hidden_compaction_context_marker():
+    from framework.agents.history_rebuilder import _HistoryRebuilder
+
+    parts = [
+        _user_part(1, "sub-agent question"),
+        _system_event_part(
+            2,
+            system_event_block("history_compacted", "use search_past_conversations"),
+            show_in_timeline=False,
+        ),
+        _system_event_part(
+            3,
+            system_event_block("history_compacted_visible", "Compacted 3 earlier messages into a summary"),
+        ),
+    ]
+
+    history = _HistoryRebuilder(conversation_id=CONV, parent_call_id=SUB_CALL_ID, all_parts=parts).run()
+
+    rendered = "\n".join(str(message.get("content") or "") for message in history)
+    assert "<history_compacted>" not in rendered
+    assert "search_past_conversations" not in rendered
+    assert "<history_compacted_visible>" in rendered
 
 
 def test_root_rebuilder_round_trips_all_reasoning_on_interrupted_tool_turn():

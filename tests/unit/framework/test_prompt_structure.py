@@ -91,6 +91,15 @@ def test_main_agent_prompt_keeps_root_only_blocks() -> None:
     assert "<sub_agent_context>" not in prompt
 
 
+def test_main_agent_prompt_single_homes_cache_and_task_protocols() -> None:
+    prompt = _resolve_system_prompt(MAIN_AGENT_NAME)
+
+    assert prompt.count("<cache_handoff") == 1
+    assert prompt.count("<cache_summary>") == 1
+    assert prompt.count("<tasks_table") == 1
+    assert prompt.count("Use `<tasks>` only for a short chat transcript list") == 1
+
+
 def test_sub_agent_prompts_keep_worker_context_without_root_ui() -> None:
     for agent_name in _sub_agent_names():
         prompt = _resolve_system_prompt(agent_name)

@@ -120,6 +120,24 @@ def _sub_agent_part(
     )
 
 
+def test_system_event_inner_block_name_parses_only_exact_envelopes():
+    assert (
+        history_rebuilder._system_event_inner_block_name(
+            system_event_block(
+                "history_compacted",
+                "summary",
+                attrs={"trigger_type": "history_compaction"},
+            )
+        )
+        == "history_compacted"
+    )
+    assert (
+        history_rebuilder._system_event_inner_block_name("prefix\n" + system_event_block("history_compacted", ""))
+        is None
+    )
+    assert history_rebuilder._system_event_inner_block_name("<system_events>\n</history_compacted>") is None
+
+
 @pytest.mark.asyncio
 async def test_rebuild_writes_through_cache_on_first_call(monkeypatch):
     monkeypatch.setattr(
@@ -920,6 +938,86 @@ async def test_rebuild_replays_user_cancellation_system_event_as_user_role(monke
     assert "auth0|" not in content
     assert "User cancelled the in-flight" in content
     assert "call_root_1" in content
+
+
+@pytest.mark.asyncio
+async def test_rebuild_filters_hidden_compaction_context_marker(monkeypatch):
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+    warnings: list[dict[str, Any]] = []
+
+    def _capture_warning(message, *args, **kwargs):
+        warnings.append({"message": message, **kwargs})
+
+    monkeypatch.setattr(history_rebuilder.logger, "warning", _capture_warning)
+
+    parts = [
+        _part(1, "user", "start"),
+        _part(
+            2,
+            "system_event",
+            system_event_block("history_compacted", "use search_past_conversations"),
+            extra_metadata={"show_in_timeline": False},
+        ),
+        _part(
+            3,
+            "system_event",
+            system_event_block("history_compacted_visible", "Compacted 5 earlier messages into a summary"),
+            extra_metadata={"show_in_timeline": True},
+        ),
+        _part(
+            4,
+            "system_event",
+            system_event_block("history_compacted", "use search_past_conversations"),
+            extra_metadata={"show_in_timeline": False},
+        ),
+        _part(
+            5,
+            "system_event",
+            system_event_block("history_compacted_visible", "Compacted 9 earlier messages into a summary"),
+            extra_metadata={"show_in_timeline": True},
+        ),
+        _part(
+            6,
+            "system_event",
+            system_event_block("history_compacted_visible", "Visible marker with hidden timeline metadata"),
+            extra_metadata={"show_in_timeline": False},
+        ),
+        _part(
+            7,
+            "system_event",
+            system_event_block("history_compacted_v2", "Unknown hidden compaction variant"),
+            extra_metadata={"show_in_timeline": False, "trigger_type": "history_compaction"},
+        ),
+    ]
+
+    with patch(
+        "framework.services.conversation_service.ConversationService.get_conversation_parts",
+        new_callable=AsyncMock,
+        return_value=parts,
+    ):
+        history = await history_rebuilder.rebuild("conv-compacted")
+
+    rendered = "\n".join(msg["content"] for msg in history)
+    visible_markers = [msg for msg in history if "<history_compacted_visible>" in (msg.get("content") or "")]
+    unknown_markers = [msg for msg in history if "<history_compacted_v2>" in (msg.get("content") or "")]
+    hidden_markers = [msg for msg in history if "<history_compacted>" in (msg.get("content") or "")]
+    assert len(visible_markers) == 3
+    assert "Visible marker with hidden timeline metadata" in visible_markers[-1]["content"]
+    assert len(unknown_markers) == 1
+    assert hidden_markers == []
+    assert all(msg["role"] == MessageRole.USER for msg in [*visible_markers, *unknown_markers])
+    assert warnings == [
+        {
+            "message": "Hidden history compaction system event has unknown block name; replaying to LLM history",
+            "data": {
+                "part_id": "p7",
+                "part_type": "system_event",
+                "inner_block_name": "history_compacted_v2",
+            },
+        }
+    ]
+    assert "search_past_conversations" not in rendered
+    assert "<history_compacted>" not in rendered
 
 
 @pytest.mark.asyncio

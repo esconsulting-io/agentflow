@@ -2440,6 +2440,15 @@ class Agent(PromptMixin, Executable):
         is_sub_agent_call = bool(context.parent_call_id)
         checkpoint_scope_key = scoped_state_key if is_sub_agent_call else None
 
+        # Shrink stale hydrated tool payloads before the turn-start tail fit,
+        # matching the mid-turn path in ``ToolExecutor.execute``. This is
+        # idempotent, so a later mid-turn pass safely skips already-stubbed
+        # results.
+        evict_stale_tool_results(
+            context.conversation_history,
+            conversation_id=context.conversation_id,
+        )
+
         async def _manage_memory(*, trace_parent_call_id: str | None = None):
             if resolved_max_turns <= 0:
                 # Compaction can call the summarizer LLM; a zero-turn run is
@@ -2513,12 +2522,6 @@ class Agent(PromptMixin, Executable):
                     task.cancel()
             await asyncio.gather(load_task, memory_task, return_exceptions=True)
             raise
-        # Each retained message keeps its source part seq on the dict (``_seq``),
-        # so compaction-driven pruning carries seq coverage without a parallel map.
-        evict_stale_tool_results(
-            context.conversation_history,
-            conversation_id=context.conversation_id,
-        )
 
         max_reflection_attempts = self.config.max_reflection_attempts
         effective_reflection = enable_reflection if enable_reflection is not None else self.config.enable_reflection

@@ -20,7 +20,9 @@ from framework.agents.agent import Agent
 from framework.agents.conversation_memory import HistoryBudgetExceeded
 from framework.agents.message_seq import SEQ_KEY, message_seq
 from framework.llm.litellm_service import InvalidPreviousResponseIdError
+from framework.models.enums import MessageRole
 from framework.models.executable import EventType, ExecutionContext
+from framework.registry import tool_registry
 from framework.utils.kwargs_utils import build_call_id
 
 pytestmark = pytest.mark.unit
@@ -214,6 +216,47 @@ async def test_turn_start_compaction_forwards_active_model(monkeypatch):
     assert captured["active_model"] == run_model
     # The forwarded value must be exactly the model pinned on context by the run.
     assert captured["active_model"] == context.active_model
+
+
+@pytest.mark.asyncio
+async def test_turn_start_eviction_runs_before_memory_manager_token_budgeting(monkeypatch):
+    agent = Agent(name="TestAgent")
+
+    def _is_evictable(tool_name: str, _tenant_id: str | None = None) -> bool:
+        return tool_name == "heavy_tool"
+
+    class _Stop(Exception):
+        pass
+
+    captured: dict[str, str] = {}
+
+    async def _capture(conversation_history, **_kwargs):
+        captured["tool_content"] = conversation_history[2]["content"]
+        raise _Stop
+
+    monkeypatch.setattr(tool_registry, "is_evictable", _is_evictable)
+    monkeypatch.setattr(agent.memory_manager, "manage_conversation_history", _capture)
+
+    context = _make_context()
+    context.conversation_history.extend(
+        [
+            {
+                "role": MessageRole.TOOL,
+                "name": "heavy_tool",
+                "tool_call_id": "cache_token_budget",
+                "content": "x" * 1500,
+            },
+            {"role": MessageRole.USER, "content": "follow up"},
+        ]
+    )
+
+    with pytest.raises(_Stop):
+        async for _event in agent._do("new question", context, model="openai/gpt-5.4"):
+            pass
+
+    assert captured["tool_content"] == (
+        "[Evicted heavy_tool result. To re-fetch, call get_cached_result with cache_id='cache_token_budget'.]"
+    )
 
 
 @pytest.mark.asyncio
