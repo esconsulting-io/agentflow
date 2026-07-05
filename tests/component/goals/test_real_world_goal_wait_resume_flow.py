@@ -12,15 +12,19 @@ from app.endpoints.principal_guards import MACHINE_GOAL_CONTINUATIONS_REQUEST_SC
 from app.middleware.auth0_middleware import Auth0User
 from app.schemas.goals import GoalContinuationCallbackRequest
 import framework.batch.processor as processor_module
+from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.services.agent_follow_up_service import AgentFollowUpResult
+from framework.goals.turn_context import add_goal_prompt_blocks
+from framework.services.goal_checkpoint_controller import GoalCheckpointRunResult
 import framework.services.goal_continuation_jobs as continuation_jobs
 from framework.services.goal_continuation_jobs import (
     GOAL_CONTINUATION_FOLLOW_UP_OPERATION,
     goal_continuation_follow_up_job_id,
 )
 from framework.services.goal_continuation_runner import goal_continuation_follow_up_part_id
+from framework.services.goal_follow_up_context import GoalFollowUpContext
 from framework.services.goal_service import GoalContinuationRequestRecord, GoalService
+from framework.services.root_agent_follow_up_service import AgentFollowUpResult
 from framework.workers.batch_worker import BatchJobWorker
 
 pytestmark = [pytest.mark.component, pytest.mark.fast]
@@ -78,6 +82,12 @@ def _world_wake_record() -> GoalContinuationRequestRecord:
         },
         continuation_status="active",
     )
+
+
+def _follow_up_context(snapshot: GoalSnapshot) -> GoalFollowUpContext:
+    request_context = RuntimeContext()
+    add_goal_prompt_blocks(request_context, snapshot=snapshot)
+    return GoalFollowUpContext(snapshot=snapshot, request_context=request_context)
 
 
 async def test_external_world_event_returns_waiting_ack_then_worker_completes_goal(
@@ -157,13 +167,15 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
             root_call_id="root_after_calendar_acceptance",
         )
     )
-    checkpoint_goal = AsyncMock(return_value=completed_snapshot)
+    checkpoint_goal = AsyncMock(return_value=GoalCheckpointRunResult("checkpointed", completed_snapshot))
     complete_continuation = AsyncMock()
     get_record = AsyncMock(return_value=record)
     mark_processing = AsyncMock(return_value=True)
     save_results = AsyncMock()
     mark_completed = AsyncMock(return_value=True)
     mark_failed = AsyncMock(return_value=True)
+    create_run = AsyncMock(return_value="run_1")
+    finish_run = AsyncMock()
     load_parent_agent = AsyncMock()
     processor_logger = Mock()
 
@@ -180,8 +192,15 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     monkeypatch.setattr(processor_module, "_load_async_job_parent_agent", load_parent_agent)
     monkeypatch.setattr(processor_module, "logger", processor_logger)
     monkeypatch.setattr(GoalService, "get_continuation_request_record", get_record)
+    monkeypatch.setattr(
+        goal_continuation_runner,
+        "load_goal_follow_up_context",
+        AsyncMock(return_value=_follow_up_context(record.snapshot)),
+    )
+    monkeypatch.setattr(goal_continuation_runner, "_create_continuation_run", create_run)
+    monkeypatch.setattr(goal_continuation_runner, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(goal_continuation_runner, "trigger_agent_follow_up", trigger_follow_up)
-    monkeypatch.setattr(goal_continuation_runner, "checkpoint_active_goal_after_completed_run", checkpoint_goal)
+    monkeypatch.setattr(goal_continuation_runner, "checkpoint_active_goal_after_completed_run_result", checkpoint_goal)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", complete_continuation)
 
     worker = BatchJobWorker(tenant="tenant_a")
@@ -199,6 +218,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
         idempotency_key=record.idempotency_key,
     )
     load_parent_agent.assert_not_awaited()
+    create_run.assert_awaited_once()
     trigger_follow_up.assert_awaited_once()
     follow_up_kwargs = trigger_follow_up.await_args.kwargs
     assert follow_up_kwargs["conversation_id"] == "conv_1"
@@ -214,6 +234,7 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
         expected_goal_version=2,
     )
     complete_continuation.assert_awaited_once_with(record.continuation_id)
+    finish_run.assert_awaited_once_with(run_id="run_1", status="completed")
     save_results.assert_awaited_once()
     saved_result = save_results.await_args.args[1][0]["result"]
     assert saved_result == {

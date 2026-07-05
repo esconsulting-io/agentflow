@@ -200,15 +200,15 @@ async def reflection(
         original_query, reflection_model=llm_config.get("model")
     )
 
-    user_followup = ""
+    user_follow_up = ""
     if conversation_text:
-        user_followup += REFLECTION_CONVERSATION_TEMPLATE.format(conversation_history_text=conversation_text)
-    user_followup += REFLECTION_ANSWER_TEMPLATE.format(agent_answer=response)
+        user_follow_up += REFLECTION_CONVERSATION_TEMPLATE.format(conversation_history_text=conversation_text)
+    user_follow_up += REFLECTION_ANSWER_TEMPLATE.format(agent_answer=response)
 
     messages: list[dict[str, Any]] = [
         {"role": "system", "content": REFLECTION_RUBRIC},
         {"role": "user", "content": request_content},
-        {"role": "user", "content": user_followup},
+        {"role": "user", "content": user_follow_up},
     ]
 
     # Create LLM call params (no streaming — we need the full response before processing)

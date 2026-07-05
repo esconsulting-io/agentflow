@@ -13,9 +13,16 @@ from typing import Any
 
 import sqlalchemy as sa
 
-from framework.database.base import is_execution_request_part_type, response_part_type_for_request
+from framework.batch.background_follow_up import (
+    background_result_output_data,
+    build_background_completion_follow_up_payload,
+)
+from framework.database.base import is_execution_request_part_type
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.services.execution_service import ExecutionService
+from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 
 logger = get_logger()
@@ -30,6 +37,10 @@ ASYNC_JOB_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 ASYNC_JOB_RUNNING_STATUSES = frozenset({"queued", "processing"})
 SELF_MANAGED_JOB_MARKER = "request_task"
 JOB_ITEM_WRITE_CHUNK_SIZE = 1000
+_BACKGROUND_COMPLETION_ROLES_BY_OPERATION = {
+    "sub_agent_async": "sub-agent",
+    "tool_async": "tool",
+}
 
 
 def _sql_string_set(values: Iterable[str]) -> str:
@@ -649,6 +660,40 @@ async def mark_completed(job_id: str) -> bool:
         )
         await session.commit()
         return (result.rowcount or 0) > 0
+
+
+async def mark_async_job_terminal_in_session(
+    session: Any,
+    *,
+    job_id: str,
+    status: str,
+    error: str | None,
+    completed_at: datetime | None = None,
+) -> bool:
+    """Mark an async job terminal inside the caller's transaction."""
+    if status not in ASYNC_JOB_TERMINAL_STATUSES:
+        raise ValueError(f"Unsupported async job terminal status: {status!r}")
+    now = completed_at or datetime.now(timezone.utc)
+    result = await session.execute(
+        sa.text(
+            """
+            UPDATE batch_jobs
+            SET status = :status,
+                completed_at = :completed_at,
+                error = :error,
+                metadata = COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at'
+            WHERE id = :job_id
+              AND status = 'processing'
+            """
+        ),
+        {
+            "job_id": job_id,
+            "status": status,
+            "completed_at": now,
+            "error": error,
+        },
+    )
+    return (result.rowcount or 0) > 0
 
 
 async def mark_failed(job_id: str, error: str) -> bool:
@@ -1382,6 +1427,26 @@ async def recover_stale_batch_jobs(
     return recovered + failed_managed
 
 
+def _recovered_background_result(status: str, item_rows: list[Any], error: str | None) -> Any:
+    if status == "completed":
+        results = [_decode_json_column(getattr(item_row, "result", None)) for item_row in item_rows]
+        if len(results) == 1:
+            return results[0]
+        return {"results": results}
+
+    item_error = next(
+        (
+            str(item_row.error)
+            for item_row in item_rows
+            if getattr(item_row, "error", None) is not None and str(item_row.error)
+        ),
+        None,
+    )
+    message = item_error or error or "Recovered stale async job with terminal item state"
+    error_type = "OperationCancelled" if status == "cancelled" else "RecoveredStaleAsyncJob"
+    return {"error_message": message, "error_type": error_type}
+
+
 async def recover_stale_async_jobs(
     tenant_id: str | None = None,
     stale_after_seconds: int = 900,
@@ -1391,6 +1456,7 @@ async def recover_stale_async_jobs(
     db = await get_database()
     recovered = 0
     changed_conversations: set[tuple[str | None, str]] = set()
+    follow_up_outbox_rows: list[tuple[str, dict[str, Any]]] = []
     async with db.async_session_factory() as session:
         try:
             tenant_clause = "AND metadata->>'tenant_id' = :tenant_id" if tenant_id is not None else ""
@@ -1428,7 +1494,6 @@ async def recover_stale_async_jobs(
                 metadata_tenant_id = metadata.get("tenant_id")
                 config = metadata.get("config") if isinstance(metadata.get("config"), dict) else {}
                 tool_call_id = config.get("tool_call_id")
-                conversation_id = config.get("conversation_id")
                 if operation not in ASYNC_JOB_OPERATIONS:
                     continue
                 if tenant_id is not None and metadata_tenant_id != tenant_id:
@@ -1438,7 +1503,7 @@ async def recover_stale_async_jobs(
                 item_rows = await session.execute(
                     sa.text(
                         """
-                        SELECT status
+                        SELECT status, result, error
                         FROM batch_job_items
                         WHERE job_id = :job_id
                         ORDER BY item_index
@@ -1446,7 +1511,8 @@ async def recover_stale_async_jobs(
                     ),
                     {"job_id": job_id},
                 )
-                item_statuses = [str(item_row.status) for item_row in item_rows.fetchall()]
+                item_records = item_rows.fetchall()
+                item_statuses = [str(item_row.status) for item_row in item_records]
                 if not item_statuses:
                     item_statuses = ["pending"]
 
@@ -1538,166 +1604,96 @@ async def recover_stale_async_jobs(
                     logger.info(f"Skipping stale job {job_id} — processing lease changed (worker still alive?)")
                     continue
                 if isinstance(tool_call_id, str) and tool_call_id.strip():
-                    await session.execute(
+                    part_id = tool_call_id.strip()
+                    request_result = await session.execute(
                         sa.text(
                             """
-                            UPDATE conversation_parts
-                            SET status = :status,
-                                completed_at = COALESCE(completed_at, :completed_at)
+                            SELECT conversation_id, part_type, call_id, parent_call_id, root_call_id,
+                                   tool_name, started_at
+                            FROM conversation_parts
                             WHERE id = :part_id
                             """
                         ),
-                        {
-                            "part_id": tool_call_id.strip(),
-                            "status": status,
-                            "completed_at": now,
-                        },
+                        {"part_id": part_id},
                     )
-                    if isinstance(conversation_id, str) and conversation_id.strip():
-                        request_result = await session.execute(
+                    request_row = request_result.fetchone()
+                    if request_row and is_execution_request_part_type(request_row.part_type):
+                        request_conversation_id = request_row.conversation_id
+                        if (
+                            not isinstance(request_conversation_id, str)
+                            or not request_conversation_id
+                            or request_conversation_id != request_conversation_id.strip()
+                        ):
+                            raise ValueError("Recovered async job request row is missing a valid conversation_id")
+                        background_result = _recovered_background_result(status, item_records, error)
+                        output_data = background_result_output_data(background_result)
+                        error_info = None if status in {"completed", "cancelled"} else output_data
+                        completed_part = await ExecutionService.complete_execution_part(
+                            part_id=part_id,
+                            output_data=output_data,
+                            error_info=error_info,
+                            status=status,
+                            session=session,
+                        )
+                        if completed_part is None:
+                            raise ValueError(f"Background execution part not found: {part_id}")
+                        changed_conversations.add(
+                            (
+                                metadata_tenant_id if isinstance(metadata_tenant_id, str) else tenant_id,
+                                str(request_row.conversation_id),
+                            )
+                        )
+                        role = _BACKGROUND_COMPLETION_ROLES_BY_OPERATION.get(operation)
+                        if status in {"completed", "failed"} and role is not None:
+                            display_name = config.get("display_name")
+                            trigger_display = (
+                                f"{display_name} completed"
+                                if isinstance(display_name, str) and display_name
+                                else f"Background {role} completed"
+                            )
+                            follow_up_payload = build_background_completion_follow_up_payload(
+                                job_id=job_id,
+                                conversation_id=request_conversation_id,
+                                role=role,
+                                tool_name=request_row.tool_name,
+                                tool_call_id=part_id,
+                                success=status == "completed",
+                                result=background_result,
+                                trigger_display=trigger_display,
+                            )
+                            outbox_id = await enqueue_outbox_in_session(
+                                session,
+                                HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
+                                follow_up_payload,
+                            )
+                            follow_up_outbox_rows.append((outbox_id, follow_up_payload))
+                    else:
+                        await session.execute(
                             sa.text(
                                 """
-                                SELECT conversation_id, part_type, call_id, parent_call_id, root_call_id,
-                                       tool_name, started_at
-                                FROM conversation_parts
+                                UPDATE conversation_parts
+                                SET status = :status,
+                                    completed_at = COALESCE(completed_at, :completed_at)
                                 WHERE id = :part_id
                                 """
                             ),
-                            {"part_id": tool_call_id.strip()},
+                            {
+                                "part_id": part_id,
+                                "status": status,
+                                "completed_at": now,
+                            },
                         )
-                        request_row = request_result.fetchone()
-                        if request_row and is_execution_request_part_type(request_row.part_type):
-                            response_part_type = response_part_type_for_request(str(request_row.part_type))
-                            response_part_id = f"{tool_call_id.strip()}__response"
-                            seq_result = await session.execute(
-                                sa.text(
-                                    """
-                                    UPDATE conversations
-                                    SET next_conversation_part_seq = GREATEST(
-                                        next_conversation_part_seq,
-                                        (
-                                            SELECT COALESCE(MAX(seq), -1) + 1
-                                            FROM conversation_parts
-                                            WHERE conversation_id = :conversation_id
-                                        )
-                                    ) + 1
-                                    WHERE id = :conversation_id
-                                    RETURNING next_conversation_part_seq - 1 AS reserved_seq
-                                    """
-                                ),
-                                {"conversation_id": conversation_id.strip()},
-                            )
-                            seq_row = seq_result.fetchone()
-                            if seq_row is None:
-                                raise ValueError(f"Conversation not found: {conversation_id.strip()}")
-                            reserved_seq = int(seq_row.reserved_seq)
-                            duration_ms = None
-                            if request_row.started_at is not None:
-                                duration_ms = int((now - request_row.started_at).total_seconds() * 1000)
-                            error_info = {"error_message": error} if error else None
-                            await session.execute(
-                                sa.text(
-                                    """
-                                    INSERT INTO conversation_parts (
-                                        id,
-                                        conversation_id,
-                                        part_type,
-                                        seq,
-                                        content,
-                                        enrichment_data,
-                                        call_id,
-                                        parent_call_id,
-                                        root_call_id,
-                                        tool_name,
-                                        input_data,
-                                        output_data,
-                                        error_info,
-                                        status,
-                                        started_at,
-                                        completed_at,
-                                        duration_ms,
-                                        display_metadata,
-                                        extra_metadata
-                                    ) VALUES (
-                                        :part_id,
-                                        :conversation_id,
-                                        :part_type,
-                                        :seq,
-                                        NULL,
-                                        NULL,
-                                        :call_id,
-                                        :parent_call_id,
-                                        :root_call_id,
-                                        :tool_name,
-                                        NULL,
-                                        NULL,
-                                        :error_info,
-                                        :status,
-                                        :started_at,
-                                        :completed_at,
-                                        :duration_ms,
-                                        '{}'::jsonb,
-                                        '{}'::jsonb
-                                    )
-                                    ON CONFLICT (id) DO UPDATE
-                                    SET seq = EXCLUDED.seq,
-                                        error_info = EXCLUDED.error_info,
-                                        status = EXCLUDED.status,
-                                        started_at = EXCLUDED.started_at,
-                                        completed_at = EXCLUDED.completed_at,
-                                        duration_ms = EXCLUDED.duration_ms
-                                    """
-                                ),
-                                {
-                                    "part_id": response_part_id,
-                                    "conversation_id": request_row.conversation_id,
-                                    "part_type": response_part_type,
-                                    "seq": reserved_seq,
-                                    "call_id": request_row.call_id,
-                                    "parent_call_id": request_row.parent_call_id,
-                                    "root_call_id": request_row.root_call_id,
-                                    "tool_name": request_row.tool_name,
-                                    "error_info": error_info,
-                                    "status": status,
-                                    "started_at": now,
-                                    "completed_at": now,
-                                    "duration_ms": duration_ms,
-                                },
-                            )
-                            # Match the parent-conversation bump that
-                            # ``create_conversation_part`` issues so the
-                            # sidebar's most-recently-active sort and SSE
-                            # ``replay_version`` tick fire when a stale
-                            # batch tool's response row is materialized here.
-                            # ``GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now)``
-                            # keeps the column monotonic if a concurrent
-                            # visible-part write commits with a later
-                            # ``now`` while recovery is running — naked
-                            # ``:now`` would drag the column backwards.
-                            # The response row materialized here is a
-                            # tool/sub_agent response (not user-visible),
-                            # so ``last_message_at`` is intentionally not
-                            # touched.
-                            await session.execute(
-                                sa.text(
-                                    """
-                                    UPDATE conversations
-                                    SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now),
-                                        replay_version = replay_version + 1
-                                    WHERE id = :conversation_id
-                                    """
-                                ),
-                                {"now": now, "conversation_id": request_row.conversation_id},
-                            )
-                            changed_conversations.add(
-                                (
-                                    metadata_tenant_id if isinstance(metadata_tenant_id, str) else tenant_id,
-                                    str(request_row.conversation_id),
-                                )
-                            )
                 recovered += 1
 
             await session.commit()
+            for outbox_id, payload in follow_up_outbox_rows:
+                try:
+                    schedule_outbox_apply(outbox_id, HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, payload)
+                except (ValueError, TypeError, RuntimeError) as exc:
+                    logger.warning(
+                        "Failed to schedule recovered background follow-up outbox apply",
+                        data={"outbox_id": outbox_id, "job_id": payload.get("job_id"), "error": str(exc)},
+                    )
             for changed_tenant_id, changed_conversation_id in changed_conversations:
                 await notify_conversation_stream_changed(changed_conversation_id, tenant_id=changed_tenant_id)
             return recovered
@@ -1734,6 +1730,7 @@ __all__ = [
     "get_pending_items",
     "get_submitted_provider_jobs",
     "increment_child_message_wake_count",
+    "mark_async_job_terminal_in_session",
     "mark_processing",
     "mark_completed",
     "mark_failed",

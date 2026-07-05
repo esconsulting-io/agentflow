@@ -135,37 +135,45 @@ async def enqueue_outbox(
     at enqueue time rather than silently accumulate orphaned rows. The
     payload must be JSON-serializable.
     """
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        outbox_id = await enqueue_outbox_in_session(session, handler_name, payload)
+        await session.commit()
+
+    if apply_inline:
+        schedule_outbox_apply(outbox_id, handler_name, payload)
+
+    return outbox_id
+
+
+async def enqueue_outbox_in_session(session: Any, handler_name: str, payload: dict[str, Any]) -> str:
+    """Insert an outbox row using the caller's transaction."""
     if handler_name not in _handlers:
         raise ValueError(f"Unknown outbox handler {handler_name!r}. Registered handlers: {sorted(_handlers)}")
 
     payload_json = json.dumps(payload)
+    row = await session.execute(
+        sa.text(
+            "INSERT INTO persistence_outbox (handler, payload) VALUES (:handler, CAST(:payload AS jsonb)) RETURNING id"
+        ),
+        {"handler": handler_name, "payload": payload_json},
+    )
+    return str(row.scalar_one())
 
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        row = await session.execute(
-            sa.text(
-                "INSERT INTO persistence_outbox (handler, payload) "
-                "VALUES (:handler, CAST(:payload AS jsonb)) "
-                "RETURNING id"
-            ),
-            {"handler": handler_name, "payload": payload_json},
-        )
-        outbox_id = row.scalar_one()
-        await session.commit()
 
-    outbox_id_str = str(outbox_id)
+def schedule_outbox_apply(outbox_id: str, handler_name: str, payload: dict[str, Any]) -> None:
+    """Apply an already-committed outbox row on the happy path."""
+    if handler_name not in _handlers:
+        raise ValueError(f"Unknown outbox handler {handler_name!r}. Registered handlers: {sorted(_handlers)}")
 
-    if apply_inline:
-        # Happy-path optimisation: apply the row immediately. The
-        # ``fire_and_forget`` task inherits the current tenant / request
-        # context (Python 3.11+ ``asyncio.create_task`` copies
-        # contextvars), so the apply runs under the right tenant DB.
-        fire_and_forget(
-            _apply_with_claim(outbox_id_str, handler_name, payload),
-            description=f"outbox.apply_inline[{handler_name}]",
-        )
-
-    return outbox_id_str
+    # Happy-path optimisation: apply the row immediately. The
+    # ``fire_and_forget`` task inherits the current tenant / request
+    # context (Python 3.11+ ``asyncio.create_task`` copies
+    # contextvars), so the apply runs under the right tenant DB.
+    fire_and_forget(
+        _apply_with_claim(outbox_id, handler_name, payload),
+        description=f"outbox.apply_inline[{handler_name}]",
+    )
 
 
 async def enqueue_outbox_and_apply(handler_name: str, payload: dict[str, Any]) -> str:
@@ -475,7 +483,9 @@ __all__ = [
     "drain_outbox",
     "enqueue_outbox",
     "enqueue_outbox_and_apply",
+    "enqueue_outbox_in_session",
     "get_outbox_queue_depth",
     "get_registered_handlers",
     "register_outbox_handler",
+    "schedule_outbox_apply",
 ]

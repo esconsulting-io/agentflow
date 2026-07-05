@@ -47,9 +47,9 @@ async def test_chat_run_serializes_with_concurrent_follow_up(_no_redis):
 
     async def _follow_up_holder() -> None:
         async with serialize_conversation_follow_up(tenant_id="t", conversation_id="conv-1"):
-            marks.append("enter-followup")
+            marks.append("enter-follow_up")
             await asyncio.sleep(0.02)
-            marks.append("exit-followup")
+            marks.append("exit-follow_up")
 
     async def _chat() -> list[str]:
         collected: list[str] = []
@@ -69,10 +69,10 @@ async def test_chat_run_serializes_with_concurrent_follow_up(_no_redis):
     assert chat_events == ["chat"]
     # The follow-up fully completes before the chat run's body enters (or vice
     # versa) — the two windows are disjoint, never interleaved.
-    enter_followup = marks.index("enter-followup")
-    exit_followup = marks.index("exit-followup")
+    enter_follow_up = marks.index("enter-follow_up")
+    exit_follow_up = marks.index("exit-follow_up")
     enter_chat = marks.index("enter-chat")
-    assert exit_followup < enter_chat or marks.index("exit-chat") < enter_followup
+    assert exit_follow_up < enter_chat or marks.index("exit-chat") < enter_follow_up
 
 
 @pytest.mark.asyncio

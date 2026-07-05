@@ -7,35 +7,35 @@ import pytest
 
 from framework.batch.processor import (
     _resolve_scheduled_sleep_origin,
-    _trigger_scheduled_sleep_followup,
-    _trigger_sub_agent_scheduled_sleep_followup,
+    _trigger_scheduled_sleep_follow_up,
+    _trigger_sub_agent_scheduled_sleep_follow_up,
 )
 
 
 @pytest.mark.asyncio
-async def test_trigger_scheduled_sleep_followup_routes_root_origin_to_agent_followup():
+async def test_trigger_scheduled_sleep_follow_up_routes_root_origin_to_agent_follow_up():
     with (
         patch(
             "framework.batch.processor._resolve_scheduled_sleep_origin",
             new=AsyncMock(return_value=None),
         ),
         patch(
-            "framework.batch.processor._trigger_agent_background_followup",
+            "framework.batch.processor._trigger_agent_background_follow_up",
             new=AsyncMock(),
         ) as trigger_agent_mock,
         patch(
-            "framework.batch.processor._trigger_sub_agent_scheduled_sleep_followup",
+            "framework.batch.processor._trigger_sub_agent_scheduled_sleep_follow_up",
             new=AsyncMock(),
         ) as trigger_sub_agent_mock,
     ):
-        await _trigger_scheduled_sleep_followup(
+        await _trigger_scheduled_sleep_follow_up(
             job_id="wake_123",
             conversation_id="conv_123",
             tool_call_id="call_123",
             scheduled_seconds=120,
             elapsed_seconds=130,
             note="follow up",
-            followup_prompt="[2 minutes elapsed]\nfollow up",
+            follow_up_prompt="[2 minutes elapsed]\nfollow up",
             trigger_display="2 minutes elapsed",
         )
 
@@ -53,33 +53,33 @@ async def test_trigger_scheduled_sleep_followup_routes_root_origin_to_agent_foll
     assert trigger_kwargs["result"]["note"] == "follow up"
     assert trigger_kwargs["trigger_type"] == "scheduled_sleep"
     assert trigger_kwargs["trigger_display"] == "2 minutes elapsed"
-    assert trigger_kwargs["followup_prompt"] == "[2 minutes elapsed]\nfollow up"
+    assert trigger_kwargs["follow_up_prompt"] == "[2 minutes elapsed]\nfollow up"
 
 
 @pytest.mark.asyncio
-async def test_trigger_scheduled_sleep_followup_routes_sub_agent_origin():
+async def test_trigger_scheduled_sleep_follow_up_routes_sub_agent_origin():
     with (
         patch(
             "framework.batch.processor._resolve_scheduled_sleep_origin",
             new=AsyncMock(return_value="RecordsAgent"),
         ),
         patch(
-            "framework.batch.processor._trigger_agent_background_followup",
+            "framework.batch.processor._trigger_agent_background_follow_up",
             new=AsyncMock(),
         ) as trigger_agent_mock,
         patch(
-            "framework.batch.processor._trigger_sub_agent_scheduled_sleep_followup",
+            "framework.batch.processor._trigger_sub_agent_scheduled_sleep_follow_up",
             new=AsyncMock(),
         ) as trigger_sub_agent_mock,
     ):
-        await _trigger_scheduled_sleep_followup(
+        await _trigger_scheduled_sleep_follow_up(
             job_id="wake_456",
             conversation_id="conv_456",
             tool_call_id="call_456",
             scheduled_seconds=60,
             elapsed_seconds=65,
             note="resume sub-agent",
-            followup_prompt="[1 minute elapsed]\nresume sub-agent",
+            follow_up_prompt="[1 minute elapsed]\nresume sub-agent",
             trigger_display="1 minute elapsed",
         )
 
@@ -89,7 +89,7 @@ async def test_trigger_scheduled_sleep_followup_routes_sub_agent_origin():
     assert trigger_sub_kwargs["conversation_id"] == "conv_456"
     assert trigger_sub_kwargs["tool_call_id"] == "call_456"
     assert trigger_sub_kwargs["sub_agent_name"] == "RecordsAgent"
-    assert trigger_sub_kwargs["followup_prompt"] == "[1 minute elapsed]\nresume sub-agent"
+    assert trigger_sub_kwargs["follow_up_prompt"] == "[1 minute elapsed]\nresume sub-agent"
     assert trigger_sub_kwargs["trigger_display"] == "1 minute elapsed"
 
 
@@ -170,7 +170,7 @@ async def test_resolve_scheduled_sleep_origin_detects_sub_agent_origin():
 
 
 @pytest.mark.asyncio
-async def test_trigger_sub_agent_scheduled_sleep_followup_persists_background_message():
+async def test_trigger_sub_agent_scheduled_sleep_follow_up_persists_background_message():
     fake_main_agent = _FakeMainAgent()
 
     with (
@@ -211,12 +211,12 @@ async def test_trigger_sub_agent_scheduled_sleep_followup_persists_background_me
             new=AsyncMock(),
         ) as record_text_mock,
     ):
-        await _trigger_sub_agent_scheduled_sleep_followup(
+        await _trigger_sub_agent_scheduled_sleep_follow_up(
             job_id="wake_789",
             conversation_id="conv_789",
             tool_call_id="call_789",
             sub_agent_name="RecordsAgent",
-            followup_prompt="[2 minutes elapsed]\nresume work",
+            follow_up_prompt="[2 minutes elapsed]\nresume work",
             trigger_display="2 minutes elapsed",
         )
 

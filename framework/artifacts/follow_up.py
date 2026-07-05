@@ -17,11 +17,11 @@ from framework.database.connection import get_current_tenant
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text, redact_value
-from framework.services.agent_follow_up_service import trigger_agent_follow_up
 from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run_result
 from framework.services.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
 from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
 from framework.services.goal_service import GoalService
+from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 
 logger = get_logger()
 _FAILURE_ACTOR_ID = "artifact_action_follow_up"
@@ -55,13 +55,13 @@ def artifact_action_follow_up_part_id(*, artifact_id: str, action_name: str, eve
 def artifact_action_follow_up_call_id(*, artifact_id: str, action_name: str, event_id: str) -> str:
     """Deterministic root call id for one artifact action follow-up run."""
     digest = hashlib.sha256(f"{artifact_id}|{action_name}|{event_id}".encode()).hexdigest()
-    return f"artifact_followup_{digest[:32]}"
+    return f"artifact_follow_up_{digest[:32]}"
 
 
 def artifact_action_follow_up_job_id(*, artifact_id: str, action_name: str, event_id: str) -> str:
     """Deterministic batch job id for one artifact action follow-up."""
     digest = hashlib.sha256(f"{artifact_id}|{action_name}|{event_id}".encode()).hexdigest()
-    return f"artifact_goal_followup_{digest[:32]}"
+    return f"artifact_goal_follow_up_{digest[:32]}"
 
 
 def goal_progress_after_artifact_action_job_id(*, conversation_id: str, action_part_id: str) -> str:
@@ -227,7 +227,7 @@ async def trigger_artifact_action_follow_up(
             seed_part_id=seed_part_id,
             trigger_type="artifact_action_follow_up",
             trigger_display=artifact_action_follow_up_display(label=label, action_name=action_name),
-            call_id_prefix="artifact_followup",
+            call_id_prefix="artifact_follow_up",
             root_call_id=artifact_action_follow_up_call_id(
                 artifact_id=artifact_id,
                 action_name=action_name,

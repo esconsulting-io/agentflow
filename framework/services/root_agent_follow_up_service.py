@@ -7,6 +7,7 @@ from typing import Any
 
 from framework.agents.message_seq import message_seq
 from framework.context.tool_context import get_tenant_context
+from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.logging.enhanced_logger import get_logger
 from framework.services.agent_chat_runtime import (
     error_info_from_event,
@@ -69,6 +70,27 @@ async def remove_seed_part_from_history(
     return filtered
 
 
+async def _seed_has_completed_root_text_response(conversation_id: str, seed_part: Any) -> bool:
+    root_call_id = getattr(seed_part, "root_call_id", None)
+    if not isinstance(root_call_id, str) or not root_call_id:
+        return False
+
+    parts = await ConversationService.get_conversation_parts(
+        conversation_id,
+        parent_call_id=None,
+        root_call_id=root_call_id,
+    )
+    for part in parts:
+        if getattr(part, "id", None) == getattr(seed_part, "id", None):
+            continue
+        if getattr(part, "part_type", None) != AGENT_TEXT_PART_TYPE:
+            continue
+        status = getattr(part, "status", None)
+        if status == "completed" or (status is None and getattr(part, "completed_at", None) is not None):
+            return True
+    return False
+
+
 async def trigger_agent_follow_up(
     *,
     conversation_id: str,
@@ -80,6 +102,7 @@ async def trigger_agent_follow_up(
     root_call_id: str | None = None,
     extra_metadata: dict[str, Any] | None = None,
     run_on_duplicate_seed: bool = False,
+    run_on_incomplete_duplicate_seed: bool = False,
     run_kwargs: dict[str, Any] | None = None,
     conversation_run_id: str | None = None,
 ) -> AgentFollowUpResult:
@@ -89,6 +112,9 @@ async def trigger_agent_follow_up(
     ``Agent.run(input=...)`` appends ``input`` during normal run preparation.
     Rebuilding after the insert would show the synthetic user prompt to the LLM
     twice.
+
+    ``run_on_incomplete_duplicate_seed`` allows durable retries to reuse an
+    existing hidden seed only until a completed root response exists under it.
     """
     conversation = await ConversationService.get_conversation(conversation_id)
     if not conversation or not conversation.agent_id:
@@ -101,7 +127,16 @@ async def trigger_agent_follow_up(
     # not reserve seq blocks and rebuild/append root history concurrently.
     async with serialize_conversation_follow_up(tenant_id=tenant_id, conversation_id=conversation_id):
         run_call_id = root_call_id or build_call_id(call_id_prefix)
-        if not run_on_duplicate_seed and await ConversationService.get_conversation_part(seed_part_id) is not None:
+        run_existing_seed = False
+        existing_seed = None
+        if not run_on_duplicate_seed:
+            existing_seed = await ConversationService.get_conversation_part(seed_part_id)
+        if existing_seed is not None:
+            run_existing_seed = run_on_incomplete_duplicate_seed and not await _seed_has_completed_root_text_response(
+                conversation_id,
+                existing_seed,
+            )
+        if existing_seed is not None and not run_existing_seed:
             logger.info(
                 "Follow-up seed part already exists",
                 data={
@@ -120,42 +155,49 @@ async def trigger_agent_follow_up(
             parent_call_id=None,
         )
         initial_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=2)
-        metadata = {
-            "ui_hidden": True,
-            "trigger_type": trigger_type,
-            "trigger_display": trigger_display,
-        }
-        if extra_metadata:
-            metadata.update(extra_metadata)
-
-        try:
-            await ConversationService.add_user_message_part(
-                conversation_id=conversation_id,
-                content=prompt,
-                seq=initial_seq,
-                part_id=seed_part_id,
-                root_call_id=run_call_id,
-                extra_metadata=metadata,
-            )
-        except Exception as exc:
-            if not is_duplicate_conversation_part_error(exc):
-                raise
-            logger.info(
-                "Follow-up seed part already exists",
-                data={
-                    "conversation_id": conversation_id,
-                    "seed_part_id": seed_part_id,
-                    "trigger_type": trigger_type,
-                    "continuing": run_on_duplicate_seed,
-                },
-            )
-            if not run_on_duplicate_seed:
-                return AgentFollowUpResult(seed_part_id=seed_part_id, skipped=True)
+        if run_existing_seed:
             history = await remove_seed_part_from_history(
                 conversation_id=conversation_id,
                 seed_part_id=seed_part_id,
                 history=history,
             )
+        else:
+            metadata = {
+                "ui_hidden": True,
+                "trigger_type": trigger_type,
+                "trigger_display": trigger_display,
+            }
+            if extra_metadata:
+                metadata.update(extra_metadata)
+
+            try:
+                await ConversationService.add_user_message_part(
+                    conversation_id=conversation_id,
+                    content=prompt,
+                    seq=initial_seq,
+                    part_id=seed_part_id,
+                    root_call_id=run_call_id,
+                    extra_metadata=metadata,
+                )
+            except Exception as exc:
+                if not is_duplicate_conversation_part_error(exc):
+                    raise
+                logger.info(
+                    "Follow-up seed part already exists",
+                    data={
+                        "conversation_id": conversation_id,
+                        "seed_part_id": seed_part_id,
+                        "trigger_type": trigger_type,
+                        "continuing": run_on_duplicate_seed,
+                    },
+                )
+                if not run_on_duplicate_seed:
+                    return AgentFollowUpResult(seed_part_id=seed_part_id, skipped=True)
+                history = await remove_seed_part_from_history(
+                    conversation_id=conversation_id,
+                    seed_part_id=seed_part_id,
+                    history=history,
+                )
 
         from framework.agents.agent_factory import AgentFactory
 

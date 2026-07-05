@@ -799,7 +799,7 @@ class TimelineBuilder:
             # timeline row at all — it must not surface even as an event chip.
             if bool(user_extra.get("fully_hidden")):
                 return {"_hide_user": True}
-            trigger_type = str(user_extra.get("trigger_type") or "background_followup")
+            trigger_type = str(user_extra.get("trigger_type") or "background_follow_up")
             trigger_display = str(user_extra.get("trigger_display") or "System event")
             return {
                 "type": "event",

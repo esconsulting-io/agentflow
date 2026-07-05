@@ -509,7 +509,7 @@ async def test_rebuild_non_blocking_sub_agent_pending_status_preserved():
 
 
 @pytest.mark.asyncio
-async def test_rebuild_non_blocking_completion_as_followup_assistant_turn():
+async def test_rebuild_non_blocking_completion_as_follow_up_assistant_turn():
     """Completed non-blocking background result should be a later assistant turn in history."""
     parts = [
         _make_part("user", "Fetch my upcoming meetings", 0),
@@ -593,7 +593,7 @@ async def test_rebuild_non_blocking_tool_pending_status_preserved():
 
 
 @pytest.mark.asyncio
-async def test_rebuild_non_blocking_tool_completion_as_followup_assistant_turn():
+async def test_rebuild_non_blocking_tool_completion_as_follow_up_assistant_turn():
     """Completed non-blocking tool result should be a later assistant turn in history."""
     parts = [
         _make_part("user", "Fetch latest CRM activity", 0),

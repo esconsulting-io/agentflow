@@ -28,6 +28,7 @@ from framework.services.outbox_handlers import (
     HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+    HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
     _absorb_integrity_error,
     _artifact_action_follow_up,
     _complete_execution_part,
@@ -35,6 +36,7 @@ from framework.services.outbox_handlers import (
     _outbox_usage_cost,
     _outbox_usage_int,
     _record_agent_text_segment,
+    _trigger_background_follow_up,
     _validate_artifact_action_user,
     register_default_outbox_handlers,
 )
@@ -102,6 +104,65 @@ def test_artifact_goal_handler_names_are_registered() -> None:
 
     assert HANDLER_ARTIFACT_ACTION_FOLLOW_UP in registered
     assert HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION in registered
+
+
+def test_background_follow_up_handler_name_is_registered() -> None:
+    assert HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP == "trigger_background_follow_up"
+
+    register_default_outbox_handlers()
+    registered = get_registered_handlers()
+
+    assert HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP in registered
+
+
+@pytest.mark.asyncio
+async def test_background_follow_up_handler_delegates_to_batch_processor(monkeypatch) -> None:
+    trigger_follow_up = AsyncMock()
+    monkeypatch.setattr("framework.batch.processor._trigger_agent_background_follow_up", trigger_follow_up)
+
+    await _trigger_background_follow_up(
+        {
+            "job_id": "job_1",
+            "conversation_id": "conv_1",
+            "role": "tool",
+            "tool_name": "search_web",
+            "tool_call_id": "call_1",
+            "success": True,
+            "result": {"ok": True},
+            "trigger_type": "background_tool",
+            "trigger_display": "Background tool completed",
+        }
+    )
+
+    trigger_follow_up.assert_awaited_once_with(
+        job_id="job_1",
+        conversation_id="conv_1",
+        role="tool",
+        tool_name="search_web",
+        tool_call_id="call_1",
+        success=True,
+        result={"ok": True},
+        trigger_type="background_tool",
+        trigger_display="Background tool completed",
+    )
+
+
+@pytest.mark.asyncio
+async def test_background_follow_up_handler_rejects_non_bool_success() -> None:
+    with pytest.raises(ValueError, match="success"):
+        await _trigger_background_follow_up(
+            {
+                "job_id": "job_1",
+                "conversation_id": "conv_1",
+                "role": "tool",
+                "tool_name": "search_web",
+                "tool_call_id": "call_1",
+                "success": "true",
+                "result": {"ok": True},
+                "trigger_type": "background_tool",
+                "trigger_display": "Background tool completed",
+            }
+        )
 
 
 def test_llm_usage_numeric_helpers_reject_bool_and_negative_values() -> None:

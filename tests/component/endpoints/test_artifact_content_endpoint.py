@@ -499,7 +499,7 @@ def test_record_artifact_action_duplicate_event_id_does_not_queue_goal_progress(
     queue_goal_progress_mock.assert_not_awaited()
 
 
-def test_record_artifact_action_duplicate_followup_event_id_does_not_queue_artifact_followup():
+def test_record_artifact_action_duplicate_follow_up_event_id_does_not_queue_artifact_follow_up():
     app = _build_test_app(_test_user)
     client = TestClient(app)
     artifact = _artifact(

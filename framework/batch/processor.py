@@ -21,10 +21,17 @@ from pydantic import ValidationError
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cached
+from framework.batch.background_follow_up import (
+    background_follow_up_call_id,
+    background_follow_up_seed_part_id,
+    background_result_output_data,
+    build_background_completion_follow_up_payload,
+)
 from framework.batch.job_store import (
     count_item_statuses,
     get_pending_items,
     get_status,
+    mark_async_job_terminal_in_session,
     mark_cancelled,
     mark_completed,
     mark_failed,
@@ -76,16 +83,19 @@ from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, Eve
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import request_principal_type, request_user_id
 from framework.security.redaction import redact_text, redact_value
-from framework.services.agent_follow_up_service import trigger_agent_follow_up
 from framework.services.conversation_service import ConversationService
 from framework.services.executable_approval import handle_executable_approval_workflow
 from framework.services.execution_service import ExecutionService
 from framework.services.graphql_client import get_internal_api_token
+from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
+from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
+from framework.services.root_agent_follow_up_service import trigger_agent_follow_up
 from framework.tools.auth import validate_tool_execution_policy
 from framework.tools.clean_validation import (
     parse_tool_input_to_args,
     validate_pydantic_arguments_preserving_explicit_nulls,
 )
+from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.validation import require_non_empty_str
 
@@ -1749,16 +1759,6 @@ async def process_artifact_goal_follow_up_job(
         clear_context()
 
 
-def _coerce_output_data(result: Any) -> dict[str, Any] | None:
-    if isinstance(result, dict):
-        return result
-    if isinstance(result, str):
-        return {"result": result, "type": "string"}
-    if result is not None:
-        return {"result": str(result), "type": "other"}
-    return None
-
-
 def _is_cancelled_result(result: Any) -> bool:
     return isinstance(result, dict) and str(result.get("error_type") or "") == "OperationCancelled"
 
@@ -1767,7 +1767,7 @@ def _single_result(success: bool, result: Any) -> list[dict[str, Any]]:
     return [{"index": 0, "success": success, "result": result, "error": None if success else str(result)}]
 
 
-async def _trigger_agent_background_followup(
+async def _trigger_agent_background_follow_up(
     *,
     job_id: str,
     conversation_id: str,
@@ -1776,9 +1776,9 @@ async def _trigger_agent_background_followup(
     tool_call_id: str,
     success: bool,
     result: Any,
-    trigger_type: str = "background_followup",
+    trigger_type: str = "background_follow_up",
     trigger_display: str = "Background task completed",
-    followup_prompt: str | None = None,
+    follow_up_prompt: str | None = None,
 ) -> None:
     """
     Trigger a root-level agent turn when a background task finishes.
@@ -1787,12 +1787,12 @@ async def _trigger_agent_background_followup(
     This follow-up asks the main agent to produce the user-facing update, avoiding
     direct raw-output injection into the timeline.
 
-    Callers may supply followup_prompt to override the default template (e.g. sleep
+    Callers may supply follow_up_prompt to override the default template (e.g. sleep
     wake-ups use a different prompt structure than tool/sub-agent completions).
     """
-    if followup_prompt is None:
+    if follow_up_prompt is None:
         status = "completed" if success else ("cancelled" if _is_cancelled_result(result) else "failed")
-        followup_prompt = (
+        follow_up_prompt = (
             f"A non-blocking {role} call you initiated has finished.\n"
             f"- name: {tool_name}\n"
             f"- call_id: {tool_call_id}\n"
@@ -1826,15 +1826,23 @@ async def _trigger_agent_background_followup(
 
     follow_up = await trigger_agent_follow_up(
         conversation_id=conversation_id,
-        prompt=followup_prompt,
-        seed_part_id=f"msg_bg_{job_id}",
+        prompt=follow_up_prompt,
+        seed_part_id=background_follow_up_seed_part_id(job_id),
         trigger_type=trigger_type,
         trigger_display=trigger_display,
-        call_id_prefix="agent_bg_followup",
-        run_on_duplicate_seed=True,
+        call_id_prefix="agent_bg_follow_up",
+        root_call_id=background_follow_up_call_id(job_id),
+        run_on_duplicate_seed=False,
+        run_on_incomplete_duplicate_seed=True,
         run_kwargs=run_kwargs,
     )
     if follow_up.failed:
+        error_payload = follow_up.error or {}
+        error_message = (
+            str(error_payload.get("error_message"))
+            if isinstance(error_payload, dict) and error_payload.get("error_message")
+            else str(error_payload or "unknown background follow-up failure")
+        )
         logger.error(
             "Background completion follow-up run failed",
             data={
@@ -1843,9 +1851,11 @@ async def _trigger_agent_background_followup(
                 "role": role,
                 "tool_name": tool_name,
                 "tool_call_id": tool_call_id,
-                "error": follow_up.error,
+                "error": error_message,
             },
         )
+        raise RuntimeError(error_message)
+    if follow_up.skipped:
         return
     if goal_context is not None and follow_up.root_call_id is not None:
         from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run_result
@@ -1888,7 +1898,7 @@ async def wake_parent_with_child_message(
 ) -> None:
     """Wake the parent with an interim message a running sub-agent sent it.
 
-    Distinct from the completion follow-up (``_trigger_agent_background_followup``):
+    Distinct from the completion follow-up (``_trigger_agent_background_follow_up``):
     the sub-agent is still running and is asking the parent to read/answer a
     mid-run message, not reporting terminal results. The wake seed is a
     root-scope ``ui_hidden`` user part (it never becomes a timeline-visible
@@ -1908,7 +1918,7 @@ async def wake_parent_with_child_message(
         else "Take it into account. Reply with message_sub_agent(task_id=...) only if the sub-agent needs guidance; "
         "otherwise let it keep working."
     )
-    followup_prompt = (
+    follow_up_prompt = (
         f"The {sub_agent_name} sub-agent you delegated to (still running) sent you a message:\n"
         f'"{message}"\n'
         f"- task_id: {job_id}\n"
@@ -1926,11 +1936,11 @@ async def wake_parent_with_child_message(
     async with interim_wake_slot():
         follow_up = await trigger_agent_follow_up(
             conversation_id=conversation_id,
-            prompt=followup_prompt,
+            prompt=follow_up_prompt,
             seed_part_id=child_message_wake_seed_part_id(job_id, seq),
             trigger_type="background_sub_agent_message",
             trigger_display=f"{sub_agent_name} sent a message",
-            call_id_prefix="agent_childmsg_followup",
+            call_id_prefix="agent_childmsg_follow_up",
             # ``fully_hidden`` suppresses the timeline event chip entirely: an
             # interim child→parent message must not surface a "X sent a message"
             # row in the main timeline (it lives only in the sub-agent container).
@@ -2040,13 +2050,13 @@ def _result_text_for_background_message(result: Any, *, fallback: str) -> str:
     return text or fallback
 
 
-async def _trigger_sub_agent_scheduled_sleep_followup(
+async def _trigger_sub_agent_scheduled_sleep_follow_up(
     *,
     job_id: str,
     conversation_id: str,
     tool_call_id: str,
     sub_agent_name: str,
-    followup_prompt: str,
+    follow_up_prompt: str,
     trigger_display: str,
 ) -> None:
     """
@@ -2088,7 +2098,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
         conversation_id=conversation_id,
         tool_name=sub_agent_name,
         part_type="sub_agent_request",
-        input_data={"message": followup_prompt, "source": "scheduled_sleep"},
+        input_data={"message": follow_up_prompt, "source": "scheduled_sleep"},
         parent_call_id=root_call_id,
         root_call_id=root_call_id,
         seq=start_seq,
@@ -2097,7 +2107,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
         conversation_id=conversation_id,
         parent_call_id=sub_agent_call_id,
         root_call_id=root_call_id,
-        content=followup_prompt,
+        content=follow_up_prompt,
         seq=start_seq + 1,
     )
 
@@ -2111,7 +2121,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
     try:
         runner = _sub_agent_runner(
             sub_agent,
-            message=followup_prompt,
+            message=follow_up_prompt,
             call_id=sub_agent_call_id,
             parent_call_id=root_call_id,
             root_call_id=root_call_id,
@@ -2133,7 +2143,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
             tool_call_id=sub_agent_call_id,
         )
 
-        output_data = _coerce_output_data(sub_agent_result)
+        output_data = background_result_output_data(sub_agent_result)
         if sub_agent_failed:
             terminal_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
             await ExecutionService.complete_execution_part(
@@ -2160,7 +2170,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
         )
         part_completed = True
 
-        response_text = _result_text_for_background_message(sub_agent_result, fallback=followup_prompt)
+        response_text = _result_text_for_background_message(sub_agent_result, fallback=follow_up_prompt)
         await ExecutionService.record_agent_text_segment(
             conversation_id=conversation_id,
             call_id=root_call_id,
@@ -2193,7 +2203,7 @@ async def _trigger_sub_agent_scheduled_sleep_followup(
         raise
 
 
-async def _trigger_scheduled_sleep_followup(
+async def _trigger_scheduled_sleep_follow_up(
     *,
     job_id: str,
     conversation_id: str,
@@ -2201,7 +2211,7 @@ async def _trigger_scheduled_sleep_followup(
     scheduled_seconds: int,
     elapsed_seconds: int,
     note: str,
-    followup_prompt: str,
+    follow_up_prompt: str,
     trigger_display: str,
 ) -> None:
     """Route scheduled sleep wake-up follow-up to root agent or sub-agent origin."""
@@ -2211,17 +2221,17 @@ async def _trigger_scheduled_sleep_followup(
     )
 
     if sub_agent_name is not None:
-        await _trigger_sub_agent_scheduled_sleep_followup(
+        await _trigger_sub_agent_scheduled_sleep_follow_up(
             job_id=job_id,
             conversation_id=conversation_id,
             tool_call_id=tool_call_id,
             sub_agent_name=sub_agent_name,
-            followup_prompt=followup_prompt,
+            follow_up_prompt=follow_up_prompt,
             trigger_display=trigger_display,
         )
         return
 
-    await _trigger_agent_background_followup(
+    await _trigger_agent_background_follow_up(
         job_id=job_id,
         conversation_id=conversation_id,
         role="sleep",
@@ -2236,7 +2246,7 @@ async def _trigger_scheduled_sleep_followup(
         },
         trigger_type="scheduled_sleep",
         trigger_display=trigger_display,
-        followup_prompt=followup_prompt,
+        follow_up_prompt=follow_up_prompt,
     )
 
 
@@ -2570,29 +2580,132 @@ async def _finalize_background_job(
     success: bool,
     background_result: Any,
 ) -> None:
-    output_data = _coerce_output_data(background_result)
+    output_data = background_result_output_data(background_result)
     is_cancelled = _is_cancelled_result(background_result)
-    terminal_applied = False
+    terminal_status = "completed" if success else ("cancelled" if is_cancelled else "failed")
+    terminal_error = (
+        None if success else ("Operation cancelled by user request" if is_cancelled else str(background_result))
+    )
 
-    if success:
-        try:
-            terminal_applied = await mark_completed(job_id)
-        except (ValueError, TypeError, RuntimeError) as exc:
-            logger.error(
-                f"Failed to mark background {role} job completed",
-                extra={"job_id": job_id, "error": str(exc)},
-            )
-    else:
-        try:
-            if is_cancelled:
-                terminal_applied = await mark_cancelled(job_id, "Operation cancelled by user request")
+    if not conversation_id:
+        terminal_applied = False
+        if success:
+            try:
+                terminal_applied = await mark_completed(job_id)
+            except (ValueError, TypeError, RuntimeError) as exc:
+                logger.error(
+                    f"Failed to mark background {role} job completed",
+                    extra={"job_id": job_id, "error": str(exc)},
+                )
+        else:
+            try:
+                if is_cancelled:
+                    terminal_applied = await mark_cancelled(job_id, "Operation cancelled by user request")
+                else:
+                    terminal_applied = await mark_failed(job_id, str(background_result))
+            except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError) as exc:
+                logger.error(
+                    f"Failed to mark background {role} job failed",
+                    extra={"job_id": job_id, "error": str(exc)},
+                )
+        if not terminal_applied:
+            current = await get_status(job_id)
+            current_status = current.get("status") if current else None
+            if current_status == "cancelled":
+                logger.info(
+                    f"Skipping background {role} finalization because job is already cancelled",
+                    extra={"job_id": job_id, "tool_call_id": tool_call_id},
+                )
             else:
-                terminal_applied = await mark_failed(job_id, str(background_result))
-        except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError) as exc:
-            logger.error(
-                f"Failed to mark background {role} job failed",
-                extra={"job_id": job_id, "error": str(exc)},
-            )
+                logger.warning(
+                    f"Skipping background {role} finalization because terminal status did not advance",
+                    extra={"job_id": job_id, "tool_call_id": tool_call_id, "current_status": current_status},
+                )
+        return
+
+    display_label = None
+    try:
+        db = await get_database()
+    except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError, SQLAlchemyError) as exc:
+        logger.error(
+            f"Failed to finalize background {role} job",
+            extra={
+                "job_id": job_id,
+                "conversation_id": conversation_id,
+                "tool_call_id": tool_call_id,
+                "error": str(exc),
+            },
+        )
+        return
+    try:
+        parts = await db.get_parts_by_call_id(tool_call_id)
+        request_part = next((p for p in parts if p.id == tool_call_id), None)
+        if request_part:
+            display_metadata = request_part.display_metadata or {}
+            display_label = display_metadata.get("label") or display_metadata.get("display_name")
+    except Exception as exc:  # noqa: BLE001 - display label lookup must not block durable follow-up enqueue
+        logger.warning(
+            f"Failed to load display metadata for background {role} follow-up",
+            data={"job_id": job_id, "tool_call_id": tool_call_id, "error": str(exc)},
+        )
+
+    follow_up_payload = None
+    if not is_cancelled:
+        follow_up_payload = build_background_completion_follow_up_payload(
+            job_id=job_id,
+            conversation_id=conversation_id,
+            role=role,
+            tool_name=tool_name,
+            tool_call_id=tool_call_id,
+            success=success,
+            result=background_result,
+            trigger_display=f"{display_label} completed" if display_label else f"Background {role} completed",
+        )
+
+    terminal_applied = False
+    outbox_id: str | None = None
+    try:
+        async with db.async_session_factory() as session:
+            try:
+                terminal_applied = await mark_async_job_terminal_in_session(
+                    session,
+                    job_id=job_id,
+                    status=terminal_status,
+                    error=terminal_error,
+                )
+                if not terminal_applied:
+                    await session.rollback()
+                else:
+                    completed_part = await ExecutionService.complete_execution_part(
+                        part_id=tool_call_id,
+                        output_data=output_data,
+                        error_info=None if (success or is_cancelled) else output_data,
+                        status=terminal_status,
+                        session=session,
+                    )
+                    if completed_part is None:
+                        raise ValueError(f"Background {role} execution part not found: {tool_call_id}")
+                    if follow_up_payload is not None:
+                        outbox_id = await enqueue_outbox_in_session(
+                            session,
+                            HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
+                            follow_up_payload,
+                        )
+                    await session.commit()
+            except Exception:
+                await session.rollback()
+                raise
+    except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError, SQLAlchemyError) as exc:
+        logger.error(
+            f"Failed to finalize background {role} job",
+            extra={
+                "job_id": job_id,
+                "conversation_id": conversation_id,
+                "tool_call_id": tool_call_id,
+                "error": str(exc),
+            },
+        )
+        return
 
     if not terminal_applied:
         current = await get_status(job_id)
@@ -2609,70 +2722,29 @@ async def _finalize_background_job(
             )
         return
 
-    if conversation_id:
-        try:
-            response_seq = await ConversationService.reserve_conversation_part_seq_block(
-                conversation_id,
-                block_size=1,
-            )
-            await ExecutionService.complete_execution_part(
-                part_id=tool_call_id,
-                output_data=output_data,
-                error_info=None if (success or is_cancelled) else output_data,
-                status="completed" if success else ("cancelled" if is_cancelled else "failed"),
-                seq=response_seq,
-            )
-        except (ValueError, TypeError, RuntimeError) as exc:
-            logger.error(
-                f"Failed to complete execution part for background {role} job",
-                extra={"job_id": job_id, "tool_call_id": tool_call_id, "error": str(exc)},
-            )
+    try:
+        await notify_conversation_stream_changed(conversation_id)
+    except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError) as exc:
+        logger.warning(
+            f"Failed to notify conversation stream after background {role} completion",
+            extra={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
+        )
 
-    if conversation_id:
+    try:
+        await ConversationService.clear_last_response_id(conversation_id)
+    except (ValueError, TypeError, RuntimeError) as exc:
+        logger.warning(
+            f"Failed to clear stale last_response_id after background {role} completion",
+            extra={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
+        )
+
+    if outbox_id is not None and follow_up_payload is not None:
         try:
-            await ConversationService.clear_last_response_id(conversation_id)
+            schedule_outbox_apply(outbox_id, HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, follow_up_payload)
         except (ValueError, TypeError, RuntimeError) as exc:
             logger.warning(
-                f"Failed to clear stale last_response_id after background {role} completion",
+                f"Failed to schedule background {role} follow-up outbox apply",
                 extra={"job_id": job_id, "conversation_id": conversation_id, "error": str(exc)},
-            )
-
-    if conversation_id and not is_cancelled:
-        try:
-            normalized_role = role.replace("-", "_")
-            display_label = None
-            try:
-                db = await get_database()
-                parts = await db.get_parts_by_call_id(tool_call_id)
-                request_part = next((p for p in parts if p.id == tool_call_id), None)
-                display_label = (request_part.display_metadata or {}).get("label") if request_part else None
-            except Exception as exc:  # noqa: BLE001 - display label lookup must not block follow-up
-                logger.warning(
-                    f"Failed to load display metadata for background {role} follow-up",
-                    data={"job_id": job_id, "tool_call_id": tool_call_id, "error": str(exc)},
-                )
-            await _trigger_agent_background_followup(
-                job_id=job_id,
-                conversation_id=conversation_id,
-                role=role,
-                tool_name=tool_name,
-                tool_call_id=tool_call_id,
-                success=success,
-                result=background_result,
-                trigger_type=f"background_{normalized_role}",
-                trigger_display=f"{display_label} completed" if display_label else f"Background {role} completed",
-            )
-        except (ValueError, TypeError, RuntimeError) as exc:
-            logger.error(
-                f"Failed to trigger background {role} follow-up",
-                extra={
-                    "job_id": job_id,
-                    "conversation_id": conversation_id,
-                    "role": role,
-                    "tool_name": tool_name,
-                    "tool_call_id": tool_call_id,
-                    "error": str(exc),
-                },
             )
 
 
@@ -3103,5 +3175,5 @@ __all__ = [
     "process_tool_job",
     "process_kb_ingest_job",
     "wake_parent_with_child_message",
-    "_trigger_scheduled_sleep_followup",
+    "_trigger_scheduled_sleep_follow_up",
 ]

@@ -7,7 +7,7 @@ Tools for background sub-agent communication.
 - stop_sub_agent: Cancel a running or queued non-blocking sub-agent (parent → child).
 
 Background task completion is delivered by a pushed root-agent follow-up turn
-(framework/batch/processor.py -> framework/services/agent_follow_up_service.py),
+(framework/batch/processor.py -> framework/services/root_agent_follow_up_service.py),
 so there is no terminal-result poll tool.
 """
 

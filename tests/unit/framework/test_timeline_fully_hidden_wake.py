@@ -90,7 +90,7 @@ def test_fully_hidden_interim_wake_seed_produces_no_timeline_row():
     assert all(m.get("id") != "msg_childmsg_sub_agent_sub_call_1_3" for m in messages)
 
 
-def test_completion_followup_seed_keeps_its_event_chip():
+def test_completion_follow_up_seed_keeps_its_event_chip():
     """The completion follow-up seed does NOT set fully_hidden, so its chip is
     preserved — finding F must not regress completion-follow-up behavior."""
     parts = [
@@ -102,7 +102,7 @@ def test_completion_followup_seed_keeps_its_event_chip():
             content="The background task completed ...",
             extra_metadata={
                 "ui_hidden": True,
-                "trigger_type": "background_followup",
+                "trigger_type": "background_follow_up",
                 "trigger_display": "Background task completed",
             },
         ),

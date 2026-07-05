@@ -277,7 +277,7 @@ def test_rebuilder_wraps_each_user_part_with_its_started_at():
         part_id="p2",
         part_type="user",
         seq=2,
-        content="followup",
+        content="follow_up",
         enrichment_data=None,
         started_at=datetime(2026, 4, 21, 10, 0, 0),
         parent_call_id=None,
@@ -290,7 +290,7 @@ def test_rebuilder_wraps_each_user_part_with_its_started_at():
     assert "utc_date: 2026-04-20" in msg_a["content"]
     assert "first question" in msg_a["content"]
     assert "utc_date: 2026-04-21" in msg_b["content"]
-    assert "followup" in msg_b["content"]
+    assert "follow_up" in msg_b["content"]
 
 
 def test_rebuilder_falls_through_when_started_at_missing():

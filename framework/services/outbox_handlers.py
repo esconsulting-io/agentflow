@@ -130,6 +130,7 @@ HANDLER_RECORD_LLM_USAGE = "record_llm_usage"
 HANDLER_RECORD_LLM_REQUEST_SNAPSHOT = "record_llm_request_snapshot"
 HANDLER_ARTIFACT_ACTION_FOLLOW_UP = "artifact_action_follow_up"
 HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION = "goal_progress_after_artifact_action"
+HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP = "trigger_background_follow_up"
 
 
 # ``llm_usage_events`` columns that the payload MUST carry explicitly.
@@ -597,6 +598,26 @@ async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
     )
 
 
+async def _trigger_background_follow_up(payload: dict[str, Any]) -> None:
+    from framework.batch.processor import _trigger_agent_background_follow_up
+
+    success = payload.get("success")
+    if not isinstance(success, bool):
+        raise ValueError("Background follow-up payload success must be a bool")
+
+    await _trigger_agent_background_follow_up(
+        job_id=require_non_empty_str(payload.get("job_id"), "job_id"),
+        conversation_id=require_non_empty_str(payload.get("conversation_id"), "conversation_id"),
+        role=require_non_empty_str(payload.get("role"), "role"),
+        tool_name=require_non_empty_str(payload.get("tool_name"), "tool_name"),
+        tool_call_id=require_non_empty_str(payload.get("tool_call_id"), "tool_call_id"),
+        success=success,
+        result=payload.get("result"),
+        trigger_type=require_non_empty_str(payload.get("trigger_type"), "trigger_type"),
+        trigger_display=require_non_empty_str(payload.get("trigger_display"), "trigger_display"),
+    )
+
+
 def register_default_outbox_handlers() -> None:
     """Register every handler the outbox worker expects at runtime.
 
@@ -610,6 +631,7 @@ def register_default_outbox_handlers() -> None:
     register_outbox_handler(HANDLER_RECORD_LLM_REQUEST_SNAPSHOT, _record_llm_request_snapshot)
     register_outbox_handler(HANDLER_ARTIFACT_ACTION_FOLLOW_UP, _artifact_action_follow_up)
     register_outbox_handler(HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION, _goal_progress_after_artifact_action)
+    register_outbox_handler(HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP, _trigger_background_follow_up)
 
 
 # Register at import time so any module that imports
@@ -623,6 +645,7 @@ __all__ = [
     "HANDLER_COMPLETE_EXECUTION_PART",
     "HANDLER_ARTIFACT_ACTION_FOLLOW_UP",
     "HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION",
+    "HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP",
     "HANDLER_RECORD_LLM_USAGE",
     "HANDLER_RECORD_LLM_REQUEST_SNAPSHOT",
     "HANDLER_RECORD_AGENT_REASONING_SEGMENT",

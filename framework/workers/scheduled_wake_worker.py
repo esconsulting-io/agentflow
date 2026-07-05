@@ -13,7 +13,7 @@ from datetime import datetime, timedelta, timezone
 import os
 from typing import Any
 
-from framework.batch.processor import _trigger_scheduled_sleep_followup
+from framework.batch.processor import _trigger_scheduled_sleep_follow_up
 from framework.context.tool_context import clear_context, set_tenant_context
 from framework.database.connection import set_current_tenant, validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
@@ -82,7 +82,7 @@ class ScheduledWakeWorker(PollingWorker):
         # Bind both tenant ContextVars: the DB-routing one
         # (``set_current_tenant``) so this worker's own queries are tenant
         # scoped, and the tool-execution one (``set_tenant_context``) so the
-        # woken agent run triggered via ``_trigger_scheduled_sleep_followup``
+        # woken agent run triggered via ``_trigger_scheduled_sleep_follow_up``
         # — which inherits this ambient context rather than re-binding it —
         # resolves tenant-scoped reads (``ResultCache``) instead of failing
         # closed. There is no user principal for a tenant background worker.
@@ -150,7 +150,7 @@ class ScheduledWakeWorker(PollingWorker):
             prompt = f"[{elapsed} elapsed]\n{note}" if note else f"[{elapsed} elapsed]"
 
             await asyncio.wait_for(
-                _trigger_scheduled_sleep_followup(
+                _trigger_scheduled_sleep_follow_up(
                     job_id=wakeup_id,
                     conversation_id=conversation_id,
                     tool_call_id=tool_call_id,
@@ -158,7 +158,7 @@ class ScheduledWakeWorker(PollingWorker):
                     elapsed_seconds=elapsed_seconds,
                     note=note,
                     trigger_display=f"{elapsed} elapsed",
-                    followup_prompt=prompt,
+                    follow_up_prompt=prompt,
                 ),
                 timeout=self.process_timeout_seconds,
             )

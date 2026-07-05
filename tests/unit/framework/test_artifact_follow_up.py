@@ -20,9 +20,9 @@ from framework.artifacts.follow_up import (
 )
 from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalRunData, GoalSnapshot
-from framework.services.agent_follow_up_service import AgentFollowUpResult
 from framework.services.goal_checkpoint_controller import GoalCheckpointRunResult
 from framework.services.goal_follow_up_context import GoalFollowUpContext
+from framework.services.root_agent_follow_up_service import AgentFollowUpResult
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
@@ -77,7 +77,7 @@ def test_artifact_action_follow_up_call_id_is_deterministic():
     )
 
     assert first == second
-    assert first.startswith("artifact_followup_")
+    assert first.startswith("artifact_follow_up_")
 
 
 def test_artifact_action_follow_up_job_id_is_deterministic():
@@ -93,7 +93,7 @@ def test_artifact_action_follow_up_job_id_is_deterministic():
     )
 
     assert first == second
-    assert first.startswith("artifact_goal_followup_")
+    assert first.startswith("artifact_goal_follow_up_")
 
 
 def test_goal_progress_after_artifact_action_job_id_is_deterministic():
@@ -259,7 +259,7 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
     assert runner_kwargs["seed_part_id"] == seed_part_id
     assert runner_kwargs["trigger_type"] == "artifact_action_follow_up"
     assert runner_kwargs["trigger_display"] == "Choice Card: choice selected"
-    assert runner_kwargs["call_id_prefix"] == "artifact_followup"
+    assert runner_kwargs["call_id_prefix"] == "artifact_follow_up"
     assert runner_kwargs["root_call_id"] == artifact_action_follow_up_call_id(
         artifact_id="art_123",
         action_name="choice_selected",

@@ -1,22 +1,4 @@
-"""Unit tests pinning the parent-conversation bump on stale-async-job recovery.
-
-When ``recover_stale_async_jobs`` materializes a tool/sub_agent response row
-for a stale job, it must issue the same monotonic-clamp
-``UPDATE conversations SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now),
-       replay_version = replay_version + 1``
-that ``create_conversation_part`` does. Otherwise:
-
-* the sidebar's most-recently-active sort doesn't update;
-* SSE clients don't see ``replay_version`` tick and miss the auto-refresh;
-* a concurrent visible-part write committing during recovery can drag
-  ``updated_at`` backwards (naked ``:now`` SET).
-
-The response row materialized here is a tool/sub_agent response (not
-user-visible), so ``last_message_at`` is intentionally not touched.
-
-These tests drive a fake session that captures every SQL statement so we can
-assert the bump fires alongside the response-part INSERT.
-"""
+"""Unit tests pinning stale-async-job recovery's parent wake behavior."""
 
 from __future__ import annotations
 
@@ -66,6 +48,21 @@ class _RowsResult:
 
     def fetchone(self) -> Any | None:
         return self._rows[0] if self._rows else None
+
+
+class _ScalarResult:
+    def __init__(self, value: Any) -> None:
+        self._value = value
+        self.rowcount = 1
+
+    def fetchall(self) -> list[Any]:
+        return []
+
+    def fetchone(self) -> Any | None:
+        return None
+
+    def scalar_one(self) -> Any:
+        return self._value
 
 
 class _ScriptedSession:
@@ -119,8 +116,8 @@ def _stale_job_row(
     )
 
 
-def _item_row(status: str) -> SimpleNamespace:
-    return SimpleNamespace(status=status)
+def _item_row(status: str, *, result: Any = None, error: str | None = None) -> SimpleNamespace:
+    return SimpleNamespace(status=status, result=result, error=error)
 
 
 def _request_part_row(
@@ -142,23 +139,12 @@ def _request_part_row(
     )
 
 
-def _bump_executes(captured: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    bumps: list[dict[str, Any]] = []
-    for entry in captured:
-        sql = str(entry["stmt"])
-        if "UPDATE conversations" in sql and "updated_at" in sql and "replay_version" in sql:
-            bumps.append(entry)
-    return bumps
-
-
 @pytest.mark.asyncio
 async def test_recover_stale_async_jobs_bumps_parent_when_writing_response_part(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """Stale tool job that completes must bump ``conversations.updated_at`` /
-    ``replay_version`` after the response-part INSERT — mirrors what
-    ``create_conversation_part`` does on the happy path so the sidebar
-    sort and SSE replay tick still fire on recovery."""
+    """Completed stale tool jobs delegate response persistence to the shared
+    execution completion path and enqueue a durable parent follow-up."""
     tenant_id = "tenant_a"
     conversation_id = "conv_target"
     tool_call_id = "call_abc"
@@ -167,115 +153,209 @@ async def test_recover_stale_async_jobs_bumps_parent_when_writing_response_part(
         "tenant_id": tenant_id,
         "config": {
             "tool_call_id": tool_call_id,
-            "conversation_id": conversation_id,
+            "conversation_id": "conv_stale_metadata",
+            "tool_name": "my_tool",
         },
     }
     stale_row = _stale_job_row(metadata=job_metadata)
 
     # Result scripting in the order the recovery code dispatches:
-    #   1. SELECT stale_jobs                              -> [stale_row]
-    #   2. SELECT batch_job_items                         -> [completed item]
-    #   3. UPDATE batch_jobs ... terminal               -> rowcount=1
-    #   4. UPDATE conversation_parts ... status          -> ()
-    #   5. SELECT conversation_parts (request_row)        -> request_part_row
-    #   6. UPDATE conversations next_conversation_part_seq -> reserved seq=42
-    #   7. INSERT INTO conversation_parts (response row) -> ()
-    #   8. UPDATE conversations updated_at + replay      -> rowcount=1  <-- under test
+    #   1. SELECT stale_jobs                       -> [stale_row]
+    #   2. SELECT batch_job_items                  -> [completed item with saved result]
+    #   3. UPDATE batch_jobs ... terminal          -> rowcount=1
+    #   4. SELECT conversation_parts (request_row) -> request_part_row
+    #   5. INSERT INTO persistence_outbox          -> outbox id
     results: list[Any] = [
         _RowsResult([stale_row]),  # SELECT stale_jobs
-        _RowsResult([_item_row("completed")]),  # SELECT batch_job_items
+        _RowsResult([_item_row("completed", result={"answer": "done"})]),  # SELECT batch_job_items
         _RowcountResult(1),  # UPDATE batch_jobs terminal
-        _EmptyResult(),  # UPDATE conversation_parts status
         _RowsResult([_request_part_row(conversation_id=conversation_id, call_id=tool_call_id)]),  # SELECT request_row
-        _RowsResult([SimpleNamespace(reserved_seq=42)]),  # UPDATE conversations seq RETURNING
-        _EmptyResult(),  # INSERT conversation_parts response
-        _RowcountResult(1),  # UPDATE conversations updated_at + replay_version
+        _ScalarResult("outbox_1"),  # INSERT persistence_outbox
     ]
     session = _ScriptedSession(results)
     notifications: list[tuple[str, str | None, bool]] = []
+    scheduled_outbox: list[tuple[str, str, dict[str, Any]]] = []
+    completed_parts: list[dict[str, Any]] = []
 
     async def _notify(conversation_id: str, *, tenant_id: str | None = None) -> None:
         notifications.append((conversation_id, tenant_id, session.committed))
 
+    async def _complete_execution_part(**kwargs: Any) -> SimpleNamespace:
+        completed_parts.append(kwargs)
+        return SimpleNamespace(id=f"{kwargs['part_id']}__response")
+
     monkeypatch.setattr(job_store, "get_database", AsyncMock(return_value=_FakeDatabase(session)))
+    monkeypatch.setattr(job_store.ExecutionService, "complete_execution_part", _complete_execution_part)
     monkeypatch.setattr(job_store, "notify_conversation_stream_changed", _notify)
+    monkeypatch.setattr(
+        job_store,
+        "schedule_outbox_apply",
+        lambda outbox_id, handler, payload: scheduled_outbox.append((outbox_id, handler, payload)),
+    )
 
     recovered = await job_store.recover_stale_async_jobs(tenant_id=tenant_id, stale_after_seconds=10)
 
     assert recovered == 1
     assert session.committed is True
+    assert completed_parts == [
+        {
+            "part_id": tool_call_id,
+            "output_data": {"answer": "done"},
+            "error_info": None,
+            "status": "completed",
+            "session": session,
+        }
+    ]
     assert notifications == [(conversation_id, tenant_id, True)]
-
-    bumps = _bump_executes(session.calls)
-    assert len(bumps) == 1, f"Expected exactly one parent updated_at + replay_version bump, calls: {session.calls}"
-
-    bump = bumps[0]
-    assert bump["params"]["conversation_id"] == conversation_id
-    assert isinstance(bump["params"]["now"], datetime)
-
-    # The bump must wrap ``updated_at`` in ``GREATEST(COALESCE(..., epoch), :now)``
-    # so a concurrent visible-part commit landing during recovery can never
-    # drag the column backwards (mirrors ``create_conversation_part``).
-    # The response row materialized here is a tool/sub_agent response — not
-    # user-visible — so ``last_message_at`` is intentionally not touched.
-    sql = str(bump["stmt"])
-    assert "GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now)" in sql
-    assert "last_message_at" not in sql
-
-    insert_call = next(entry for entry in session.calls if "INSERT INTO conversation_parts" in str(entry["stmt"]))
-    insert_sql = str(insert_call["stmt"])
-    assert "'{}'::jsonb" in insert_sql
-    assert "display_metadata" in insert_sql
-    assert "extra_metadata" in insert_sql
-
-    # And the bump must be issued *after* the INSERT of the response part so a
-    # mid-recovery crash never leaves a dangling response without the sort tick.
-    insert_index = next(
-        idx for idx, entry in enumerate(session.calls) if "INSERT INTO conversation_parts" in str(entry["stmt"])
-    )
-    bump_index = session.calls.index(bump)
-    assert bump_index > insert_index
+    assert scheduled_outbox == [
+        (
+            "outbox_1",
+            job_store.HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
+            {
+                "job_id": "job-1",
+                "conversation_id": conversation_id,
+                "role": "tool",
+                "tool_name": "my_tool",
+                "tool_call_id": tool_call_id,
+                "success": True,
+                "result": {"answer": "done"},
+                "trigger_type": "background_tool",
+                "trigger_display": "Background tool completed",
+            },
+        )
+    ]
+    assert not any("INSERT INTO conversation_parts" in str(entry["stmt"]) for entry in session.calls)
 
 
 @pytest.mark.asyncio
 async def test_recover_stale_async_jobs_skips_bump_when_no_response_part_written(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """If the request row isn't an execution-request type, no response part is
-    written and therefore no parent bump should fire either — the sidebar tick
-    is only earned when an actual conversation_part is materialized."""
+    """Non-request rows keep the legacy status update and skip follow-up delivery."""
     job_metadata = {
         "operation": "tool_async",
         "tenant_id": "tenant_a",
         "config": {
             "tool_call_id": "call_abc",
             "conversation_id": "conv_target",
+            "tool_name": "my_tool",
         },
     }
     stale_row = _stale_job_row(metadata=job_metadata)
 
-    # Same script through step 5, but step 5 returns a non-execution-request
-    # part type — the recovery code short-circuits, no INSERT, no bump.
     results: list[Any] = [
         _RowsResult([stale_row]),
-        _RowsResult([_item_row("completed")]),
+        _RowsResult([_item_row("completed", result={"answer": "done"})]),
         _RowcountResult(1),
-        _EmptyResult(),
         _RowsResult([_request_part_row(part_type="agent")]),  # non-request part
+        _EmptyResult(),  # UPDATE conversation_parts status
     ]
     session = _ScriptedSession(results)
     notifications: list[str] = []
+    complete_execution_part = AsyncMock()
 
     async def _notify(conversation_id: str, *, tenant_id: str | None = None) -> None:
         _ = tenant_id
         notifications.append(conversation_id)
 
     monkeypatch.setattr(job_store, "get_database", AsyncMock(return_value=_FakeDatabase(session)))
+    monkeypatch.setattr(job_store.ExecutionService, "complete_execution_part", complete_execution_part)
     monkeypatch.setattr(job_store, "notify_conversation_stream_changed", _notify)
+    monkeypatch.setattr(job_store, "schedule_outbox_apply", lambda *_args: None)
 
     recovered = await job_store.recover_stale_async_jobs(tenant_id="tenant_a", stale_after_seconds=10)
 
     assert recovered == 1  # job itself was reconciled, just no response row needed
     assert session.committed is True
-    assert _bump_executes(session.calls) == []
+    complete_execution_part.assert_not_awaited()
     assert notifications == []
+
+
+@pytest.mark.asyncio
+async def test_recover_stale_async_jobs_enqueues_failure_follow_up(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tenant_id = "tenant_a"
+    conversation_id = "conv_target"
+    tool_call_id = "call_abc"
+    job_metadata = {
+        "operation": "sub_agent_async",
+        "tenant_id": tenant_id,
+        "config": {
+            "tool_call_id": tool_call_id,
+            "conversation_id": "conv_stale_metadata",
+            "tool_name": "ResearchAgent",
+        },
+    }
+    stale_row = _stale_job_row(metadata=job_metadata)
+    results: list[Any] = [
+        _RowsResult([stale_row]),
+        _RowsResult([_item_row("failed", error="worker died mid-run")]),
+        _RowcountResult(1),
+        _RowsResult(
+            [
+                _request_part_row(
+                    conversation_id=conversation_id,
+                    call_id=tool_call_id,
+                    part_type="sub_agent_request",
+                    tool_name="ResearchAgent",
+                )
+            ]
+        ),
+        _ScalarResult("outbox_2"),
+    ]
+    session = _ScriptedSession(results)
+    scheduled_outbox: list[tuple[str, str, dict[str, Any]]] = []
+    completed_parts: list[dict[str, Any]] = []
+
+    async def _complete_execution_part(**kwargs: Any) -> SimpleNamespace:
+        completed_parts.append(kwargs)
+        return SimpleNamespace(id=f"{kwargs['part_id']}__response")
+
+    monkeypatch.setattr(job_store, "get_database", AsyncMock(return_value=_FakeDatabase(session)))
+    monkeypatch.setattr(job_store.ExecutionService, "complete_execution_part", _complete_execution_part)
+    monkeypatch.setattr(job_store, "notify_conversation_stream_changed", AsyncMock())
+    monkeypatch.setattr(
+        job_store,
+        "schedule_outbox_apply",
+        lambda outbox_id, handler, payload: scheduled_outbox.append((outbox_id, handler, payload)),
+    )
+
+    recovered = await job_store.recover_stale_async_jobs(tenant_id=tenant_id, stale_after_seconds=10)
+
+    assert recovered == 1
+    assert completed_parts == [
+        {
+            "part_id": tool_call_id,
+            "output_data": {
+                "error_message": "worker died mid-run",
+                "error_type": "RecoveredStaleAsyncJob",
+            },
+            "error_info": {
+                "error_message": "worker died mid-run",
+                "error_type": "RecoveredStaleAsyncJob",
+            },
+            "status": "failed",
+            "session": session,
+        }
+    ]
+    assert scheduled_outbox == [
+        (
+            "outbox_2",
+            job_store.HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
+            {
+                "job_id": "job-1",
+                "conversation_id": conversation_id,
+                "role": "sub-agent",
+                "tool_name": "ResearchAgent",
+                "tool_call_id": tool_call_id,
+                "success": False,
+                "result": {
+                    "error_message": "worker died mid-run",
+                    "error_type": "RecoveredStaleAsyncJob",
+                },
+                "trigger_type": "background_sub_agent",
+                "trigger_display": "Background sub-agent completed",
+            },
+        )
+    ]

@@ -9,7 +9,7 @@ import pytest
 from framework.context.tool_context import clear_context, set_full_context
 from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE
 from framework.exceptions import ToolError
-from framework.services.agent_follow_up_service import AgentFollowUpResult
+from framework.services.root_agent_follow_up_service import AgentFollowUpResult
 from tools.internal import background_sub_agents
 from tools.internal.background_sub_agents import (
     _build_progress_context,
@@ -1389,7 +1389,7 @@ async def test_interim_wake_semaphore_bounds_concurrent_parent_wakes(monkeypatch
 
 
 @pytest.mark.asyncio
-async def test_completion_followup_not_gated_by_interim_wake_cap(monkeypatch):
+async def test_completion_follow_up_not_gated_by_interim_wake_cap(monkeypatch):
     """REGRESSION (F1 guard): a sub-agent COMPLETION follow-up runs inline,
     bounded only by the worker pool — it must NOT be gated by the interim-wake
     semaphore. With the interim cap fully saturated (all slots held), a completion
@@ -1416,49 +1416,71 @@ async def test_completion_followup_not_gated_by_interim_wake_cap(monkeypatch):
     completion_ran = asyncio.Event()
     events: list[tuple[str, Any]] = []
 
-    async def _trigger_completion(**kwargs):
-        events.append(("trigger_followup", kwargs))
-        completion_ran.set()
+    class _Session:
+        async def __aenter__(self):
+            return self
 
-    async def _reserve(_conversation_id, block_size=1):
-        return 99
+        async def __aexit__(self, *_exc):
+            return None
 
-    async def _mark_completed(job_id):
-        events.append(("mark_completed", job_id))
+        async def commit(self):
+            events.append(("commit", None))
+
+        async def rollback(self):
+            events.append(("rollback", None))
+
+    session = _Session()
+
+    async def _mark_terminal(_session, **kwargs):
+        assert _session is session
+        events.append(("mark_terminal", kwargs))
         return True
+
+    async def _enqueue_outbox(_session, handler, payload):
+        assert _session is session
+        events.append(("enqueue_outbox", {"handler": handler, "payload": payload}))
+        return "outbox_1"
+
+    def _schedule_outbox(outbox_id, handler, payload):
+        events.append(("schedule_outbox", {"outbox_id": outbox_id, "handler": handler, "payload": payload}))
+        completion_ran.set()
 
     async def _complete_execution_part(**kwargs):
         events.append(("complete_execution_part", kwargs))
-        return None
+        return SimpleNamespace(id="sub_call_done__response")
 
     async def _clear_last_response_id(conversation_id):
         events.append(("clear_last_response_id", conversation_id))
         return None
 
-    async def _get_status(_job_id):
-        return {"status": "completed"}
+    async def _notify(conversation_id):
+        events.append(("notify", conversation_id))
 
     async def _get_database():
         class _DB:
+            def async_session_factory(self):
+                return session
+
             async def get_parts_by_call_id(self, _call_id):
                 return []
 
         return _DB()
 
-    monkeypatch.setattr("framework.batch.processor._trigger_agent_background_followup", _trigger_completion)
-    monkeypatch.setattr("framework.batch.processor.mark_completed", _mark_completed)
     monkeypatch.setattr(
-        "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block", _reserve
+        "framework.batch.processor.mark_async_job_terminal_in_session",
+        _mark_terminal,
     )
     monkeypatch.setattr(
         "framework.services.execution_service.ExecutionService.complete_execution_part",
         _complete_execution_part,
     )
+    monkeypatch.setattr("framework.batch.processor.enqueue_outbox_in_session", _enqueue_outbox)
+    monkeypatch.setattr("framework.batch.processor.schedule_outbox_apply", _schedule_outbox)
+    monkeypatch.setattr("framework.batch.processor.notify_conversation_stream_changed", _notify)
     monkeypatch.setattr(
         "framework.services.conversation_service.ConversationService.clear_last_response_id",
         _clear_last_response_id,
     )
-    monkeypatch.setattr("framework.batch.processor.get_status", _get_status)
     monkeypatch.setattr("framework.batch.processor.get_database", _get_database)
 
     try:
@@ -1478,12 +1500,15 @@ async def test_completion_followup_not_gated_by_interim_wake_cap(monkeypatch):
         assert completion_ran.is_set()
         assert wake_throttle.interim_wake_slot().locked()
         assert [event[0] for event in events] == [
-            "mark_completed",
+            "mark_terminal",
             "complete_execution_part",
+            "enqueue_outbox",
+            "commit",
+            "notify",
             "clear_last_response_id",
-            "trigger_followup",
+            "schedule_outbox",
         ]
-        assert events[-1][1] == {
+        assert events[2][1]["payload"] == {
             "job_id": "sub_agent_done",
             "conversation_id": "conv_done",
             "role": "sub-agent",
@@ -1500,23 +1525,44 @@ async def test_completion_followup_not_gated_by_interim_wake_cap(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_completion_followup_trigger_failure_is_logged(monkeypatch):
+async def test_completion_follow_up_outbox_enqueue_failure_rolls_back_terminal_state(monkeypatch):
     from framework.batch.processor import _finalize_background_job
 
-    async def _mark_completed(_job_id):
+    events: list[tuple[str, Any]] = []
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return None
+
+        async def commit(self):
+            events.append(("commit", None))
+
+        async def rollback(self):
+            events.append(("rollback", None))
+
+    session = _Session()
+
+    async def _mark_terminal(_session, **kwargs):
+        assert _session is session
+        events.append(("mark_terminal", kwargs))
         return True
 
-    async def _reserve(_conversation_id, block_size=1):
-        return 99
+    async def _complete_execution_part(**kwargs):
+        events.append(("complete_execution_part", kwargs))
+        return SimpleNamespace(id="sub_call_done__response")
 
-    async def _noop(*_args, **_kwargs):
-        return None
-
-    async def _trigger_failure(**_kwargs):
-        raise RuntimeError("wake failed")
+    async def _enqueue_outbox(*_args, **_kwargs):
+        events.append(("enqueue_outbox", None))
+        raise RuntimeError("outbox insert failed")
 
     async def _get_database():
         class _DB:
+            def async_session_factory(self):
+                return session
+
             async def get_parts_by_call_id(self, _call_id):
                 return []
 
@@ -1527,14 +1573,23 @@ async def test_completion_followup_trigger_failure_is_logged(monkeypatch):
     def _log_error(message, **kwargs):
         logged_errors.append((message, kwargs))
 
-    monkeypatch.setattr("framework.batch.processor.mark_completed", _mark_completed)
     monkeypatch.setattr(
-        "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block", _reserve
+        "framework.batch.processor.mark_async_job_terminal_in_session",
+        _mark_terminal,
     )
-    monkeypatch.setattr("framework.services.execution_service.ExecutionService.complete_execution_part", _noop)
-    monkeypatch.setattr("framework.services.conversation_service.ConversationService.clear_last_response_id", _noop)
+    monkeypatch.setattr(
+        "framework.services.execution_service.ExecutionService.complete_execution_part",
+        _complete_execution_part,
+    )
+    monkeypatch.setattr("framework.batch.processor.enqueue_outbox_in_session", _enqueue_outbox)
+    monkeypatch.setattr(
+        "framework.batch.processor.schedule_outbox_apply", lambda *_args: events.append(("schedule", None))
+    )
+    monkeypatch.setattr(
+        "framework.batch.processor.notify_conversation_stream_changed",
+        lambda *_args, **_kwargs: events.append(("notify", None)),
+    )
     monkeypatch.setattr("framework.batch.processor.get_database", _get_database)
-    monkeypatch.setattr("framework.batch.processor._trigger_agent_background_followup", _trigger_failure)
     monkeypatch.setattr("framework.batch.processor.logger.error", _log_error)
 
     await _finalize_background_job(
@@ -1547,21 +1602,14 @@ async def test_completion_followup_trigger_failure_is_logged(monkeypatch):
         background_result={"ok": True},
     )
 
-    assert logged_errors == [
-        (
-            "Failed to trigger background sub-agent follow-up",
-            {
-                "extra": {
-                    "job_id": "sub_agent_done",
-                    "conversation_id": "conv_done",
-                    "role": "sub-agent",
-                    "tool_name": "ResearchAgent",
-                    "tool_call_id": "sub_call_done",
-                    "error": "wake failed",
-                }
-            },
-        )
+    assert [event[0] for event in events] == [
+        "mark_terminal",
+        "complete_execution_part",
+        "enqueue_outbox",
+        "rollback",
     ]
+    assert logged_errors[0][0] == "Failed to finalize background sub-agent job"
+    assert logged_errors[0][1]["extra"]["error"] == "outbox insert failed"
 
 
 @pytest.mark.asyncio

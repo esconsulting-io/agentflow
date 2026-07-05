@@ -10,7 +10,6 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
 from framework.goals.turn_context import add_goal_prompt_blocks
 from framework.prompts.runtime_block_names import ACTIVE_GOAL_RUNTIME_BLOCK_NAME, GOAL_MODE_PROMPT_BLOCK_NAME
-from framework.services.agent_follow_up_service import AgentFollowUpResult
 from framework.services.goal_checkpoint_controller import GoalCheckpointRunResult
 from framework.services.goal_follow_up_context import GoalFollowUpContext
 from framework.services.goal_progress_follow_up import (
@@ -19,6 +18,7 @@ from framework.services.goal_progress_follow_up import (
     goal_progress_follow_up_prompt,
     run_goal_progress_follow_up,
 )
+from framework.services.root_agent_follow_up_service import AgentFollowUpResult
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 

@@ -229,7 +229,7 @@ def test_calculate_recent_count_extends_split_left_across_assistant_tool_pair():
             "tool_calls": [{"id": "tc1", "function": {"name": "f", "arguments": "{}"}}],
         },
         {"role": "tool", "tool_call_id": "tc1", "content": "t1"},
-        {"role": "assistant", "content": "a4_followup"},
+        {"role": "assistant", "content": "a4_follow_up"},
         {"role": "user", "content": "u4"},
         {"role": "assistant", "content": "a5"},
     ]
