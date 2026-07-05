@@ -10,6 +10,7 @@ from framework.agents._models import ChatTurnResult
 from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
 from framework.execution.runtime_context import RuntimeContext
+from framework.models.enums import ExecutionType
 from framework.services.conversation_service import ConversationService
 
 pytestmark = pytest.mark.unit
@@ -510,6 +511,7 @@ def test_workflow_updated_context_rejects_padded_node_key():
 async def test_prompt_block_sources_build_root_snapshot_only(monkeypatch):
     class _ParentAgent:
         name = "MainAgent"
+        role = ExecutionType.AGENT
         _db_agent_id = "main-db-id"
 
     async def _fake_build_registered_prompt_blocks(agent_name, **_kwargs):
@@ -763,6 +765,9 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
         return {}, []
 
+    async def _fake_load_db_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
+        return []
+
     async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user, **_kwargs):  # noqa: ARG001
         return []
 
@@ -791,6 +796,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     monkeypatch.setattr(prep_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(prep_mod, "_load_prompt_configs", _fake_load_prompt_configs)
+    monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(prep_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
     from framework.utils import request_dedup as request_dedup_module

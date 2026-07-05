@@ -25,6 +25,7 @@ from unittest.mock import patch
 import pytest
 
 from framework.agents._prompt_mixin import PromptMixin
+from framework.models.enums import ExecutionType
 
 pytestmark = pytest.mark.unit
 
@@ -35,6 +36,7 @@ class _MixinHost(PromptMixin):
 
     def __init__(self, name: str = "TestAgent"):
         self.name = name
+        self.role = ExecutionType.AGENT
         self.config = SimpleNamespace(custom_instructions=None)
         self._configured_prompt_cache: OrderedDict[str, tuple[str, float]] = OrderedDict()
         self._db_agent_id = None
@@ -46,8 +48,9 @@ class _StubBuilder:
 
     instances: list[_StubBuilder] = []
 
-    def __init__(self, agent_name: str):
+    def __init__(self, agent_name: str, *, role: Any = None):
         self.agent_name = agent_name
+        self.role = role
         self.enabled_blocks: list[str] | None = None
         self.custom_instructions: str | None = None
         self.block_overrides: dict[str, str] = {}
@@ -74,9 +77,14 @@ class _StubBuilder:
 def _reset_stub_builder() -> Iterator[None]:
     _StubBuilder.instances = []
 
-    def _allowed_static_blocks(_agent_name: str, overrides: dict[str, Any] | None = None) -> list[str]:
+    def _allowed_static_blocks(
+        _agent_name: str,
+        *,
+        role: Any = None,
+        prompt_block_overrides: dict[str, Any] | None = None,
+    ) -> list[str]:
         blocks = ["a", "b", "communication", "fresh-config", "role"]
-        if isinstance(overrides, dict) and overrides.get("role", {}).get("enabled") is False:
+        if isinstance(prompt_block_overrides, dict) and prompt_block_overrides.get("role", {}).get("enabled") is False:
             return [block for block in blocks if block != "role"]
         return blocks
 
@@ -250,7 +258,7 @@ def test_default_system_prompt_uses_static_content_override():
     with (
         patch(
             "framework.agents._prompt_mixin.get_agent_blocks_with_overrides",
-            lambda _agent_name, _overrides: ["soul", "communication", "constitution"],
+            lambda _agent_name, **_kwargs: ["soul", "communication", "constitution"],
         ),
         patch("framework.agents._prompt_mixin.build_prompt", _build_prompt),
     ):
@@ -275,7 +283,7 @@ def test_default_system_prompt_filters_disabled_static_override():
     with (
         patch(
             "framework.agents._prompt_mixin.get_agent_blocks_with_overrides",
-            lambda _agent_name, _overrides: ["soul", "constitution"],
+            lambda _agent_name, **_kwargs: ["soul", "constitution"],
         ),
         patch("framework.agents._prompt_mixin.build_prompt", _build_prompt),
     ):

@@ -228,6 +228,7 @@ def tool(
     label: str | None = None,
     description: str | None = None,
     agent: str | list[str] | None = None,
+    agent_role: str | list[str] | None = None,
     tags: list[str] | None = None,
     group: str | None = None,
     icon: str | None = None,
@@ -261,6 +262,7 @@ def tool(
     label: str | None = None,
     description: str | None = None,
     agent: str | list[str] | None = None,
+    agent_role: str | list[str] | None = None,
     tags: list[str] | None = None,
     group: str | None = None,
     icon: str | None = None,
@@ -299,6 +301,7 @@ def tool(
         label: UI-friendly display label (defaults to tool name)
         description: Tool description (defaults to first line of docstring)
         agent: Target agent name(s) (optional, for targeting specific agents)
+        agent_role: Target agent execution role(s), e.g. "sub_agent" (optional)
         tags: Tags for categorization
         group: Group for organization
         icon: Icon identifier for UI display
@@ -402,7 +405,10 @@ def tool(
         )
         from framework.content_layout import validate_agent_names
 
-        target_agents = validate_agent_names(agent, field_name="agent", allow_single=True)
+        target_agents = validate_agent_names(agent, field_name="agent", allow_single=True) or None
+        from framework.registry import validate_tool_agent_roles
+
+        target_agent_roles = validate_tool_agent_roles(agent_role)
 
         # Check if tool already exists in global registry
         existing_tool = tool_registry.get_tool(func_name)
@@ -466,7 +472,7 @@ def tool(
                     # first decoration. Attribute drift on an old instance remains harmless.
                     pass
             # Keep global target-agent mapping in sync for re-decorated tools.
-            tool_instance = tool_registry.register_tool(tool_instance, target_agents)
+            tool_instance = tool_registry.register_tool(tool_instance, target_agents, target_agent_roles)
         else:
             # Create new Tool instance and register it globally
             tool_instance = Tool(
@@ -501,11 +507,11 @@ def tool(
             )
 
             # Register with global registry
-            tool_instance = tool_registry.register_tool(tool_instance, target_agents)
+            tool_instance = tool_registry.register_tool(tool_instance, target_agents, target_agent_roles)
 
             logger.debug(
                 f"Created and registered new tool '{func_name}' "
-                f"(ID: {tool_instance.id}) for agents: {target_agents or 'all'}"
+                f"(ID: {tool_instance.id}) for agents: {target_agents or sorted(target_agent_roles) or 'all'}"
             )
 
         # Create the enhanced decorated function with method binding support

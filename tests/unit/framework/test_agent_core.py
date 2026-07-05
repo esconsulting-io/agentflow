@@ -323,7 +323,7 @@ class TestToolRegistrationPropagatesErrors:
         """``_register_agent_specific_tools`` must propagate registry errors."""
         from framework.registry import tool_registry
 
-        def _boom(_name: str) -> list:
+        def _boom(_name: str, **_kwargs) -> list:
             raise RuntimeError("registry down")
 
         monkeypatch.setattr(tool_registry, "get_code_tools_for_agent", _boom)
@@ -340,7 +340,7 @@ class TestToolRegistrationPropagatesErrors:
         """``reload_tools_from_registry`` must raise, not return 0, on registry failure."""
         from framework.registry import tool_registry
 
-        def _boom(_name: str) -> list:
+        def _boom(_name: str, **_kwargs) -> list:
             raise RuntimeError("registry down")
 
         monkeypatch.setattr(tool_registry, "get_code_tools_for_agent", _boom)

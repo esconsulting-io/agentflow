@@ -38,6 +38,7 @@ from config.settings import (
     DEFAULT_RETRIEVAL_TOP_K,
     MAIN_AGENT_NAME,
 )
+from framework.agents.agent import Agent
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import (
     set_agent_id,
@@ -60,6 +61,7 @@ from framework.execution.request_preparation import (
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.search_models import SearchParams
 from framework.prompts.agent_blocks import get_agent_blocks_with_overrides
+from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.builder import (
     build_prompt_preview as build_static_prompt_preview,
@@ -109,15 +111,25 @@ async def _load_prompt_block_overrides(agent_name: str) -> dict[str, dict[str, A
     return registered_prompt_block_overrides(await load_db_prompt_blocks(agent_name, include_disabled=True))
 
 
+def _role(agent: Agent) -> str | None:
+    return validate_agent_execution_role(agent.role)
+
+
 def _get_default_prompt_config(
     agent_name: str,
     *,
+    role: Any = None,
     prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
 ) -> dict[str, list[str]]:
     """Get default static and dynamic block selections for an agent."""
-    static_block_ids = get_agent_blocks_with_overrides(agent_name, prompt_block_overrides)
+    static_block_ids = get_agent_blocks_with_overrides(
+        agent_name,
+        role=role,
+        prompt_block_overrides=prompt_block_overrides,
+    )
     dynamic_block_ids = get_default_dynamic_block_ids(
         agent_name,
+        role=role,
         prompt_block_overrides=prompt_block_overrides,
     )
     return {
@@ -130,6 +142,7 @@ def _validate_prompt_config(
     agent_name: str,
     request: PromptConfigurationRequest,
     *,
+    role: Any = None,
     prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
 ) -> None:
     """Validate prompt configuration request payload."""
@@ -138,6 +151,7 @@ def _validate_prompt_config(
         {
             "static_block_ids": request.static_block_ids,
             "dynamic_block_ids": request.dynamic_block_ids,
+            "role": role,
             "prompt_block_overrides": validate_prompt_block_overrides(prompt_block_overrides),
         },
     )
@@ -150,6 +164,7 @@ def _reconcile_saved_prompt_config(
     agent_name: str,
     saved: dict[str, Any],
     *,
+    role: Any = None,
     prompt_block_overrides: dict[str, dict[str, Any]],
 ) -> dict[str, Any]:
     """Return saved prompt config filtered to blocks available in the current catalog."""
@@ -158,12 +173,20 @@ def _reconcile_saved_prompt_config(
 
     allowed_static_block_ids = {
         block.id
-        for block in list_prompt_blocks(agent_name, prompt_block_overrides=prompt_block_overrides)
+        for block in list_prompt_blocks(
+            agent_name,
+            role=role,
+            prompt_block_overrides=prompt_block_overrides,
+        )
         if block.block_type == "static"
     }
     allowed_static_block_ids.add(CUSTOM_INSTRUCTIONS_BLOCK_ID)
     allowed_dynamic_block_ids = set(
-        get_configurable_dynamic_block_ids(agent_name, prompt_block_overrides=prompt_block_overrides)
+        get_configurable_dynamic_block_ids(
+            agent_name,
+            role=role,
+            prompt_block_overrides=prompt_block_overrides,
+        )
     )
 
     reconciled_static_block_ids = [block_id for block_id in static_block_ids if block_id in allowed_static_block_ids]
@@ -190,7 +213,13 @@ def _reconcile_saved_prompt_config(
     }
 
 
-async def _load_config(config_key: str, agent_name: str, current_user: Auth0User) -> PromptConfigurationResponse:
+async def _load_config(
+    config_key: str,
+    agent_name: str,
+    current_user: Auth0User,
+    *,
+    role: Any = None,
+) -> PromptConfigurationResponse:
     """Load prompt config from prompt config service; fall back to defaults."""
     prompt_config_service = await get_prompt_config_service()
     saved = await prompt_config_service.get_effective_prompt_config(
@@ -199,7 +228,11 @@ async def _load_config(config_key: str, agent_name: str, current_user: Auth0User
     )
     prompt_block_overrides = await _load_prompt_block_overrides(agent_name)
     if not isinstance(saved, dict):
-        defaults = _get_default_prompt_config(agent_name, prompt_block_overrides=prompt_block_overrides)
+        defaults = _get_default_prompt_config(
+            agent_name,
+            role=role,
+            prompt_block_overrides=prompt_block_overrides,
+        )
         return PromptConfigurationResponse(
             agent_name=agent_name,
             static_block_ids=defaults["static_block_ids"],
@@ -211,6 +244,7 @@ async def _load_config(config_key: str, agent_name: str, current_user: Auth0User
     reconciled = _reconcile_saved_prompt_config(
         agent_name,
         saved,
+        role=role,
         prompt_block_overrides=prompt_block_overrides,
     )
     return PromptConfigurationResponse(
@@ -244,13 +278,24 @@ async def _persist_config(
     }
 
 
-async def _build_prompt_preview(agent_name: str, request: PromptConfigurationRequest) -> dict[str, Any]:
+async def _build_prompt_preview(
+    agent_name: str,
+    request: PromptConfigurationRequest,
+    *,
+    role: Any = None,
+) -> dict[str, Any]:
     """Build the lightweight prompt-builder preview for root agents and sub-agents."""
     db_prompt_blocks = await load_db_prompt_blocks(agent_name, include_disabled=True)
     prompt_block_overrides = registered_prompt_block_overrides(db_prompt_blocks)
-    _validate_prompt_config(agent_name, request, prompt_block_overrides=prompt_block_overrides)
+    _validate_prompt_config(
+        agent_name,
+        request,
+        role=role,
+        prompt_block_overrides=prompt_block_overrides,
+    )
     preview = build_static_prompt_preview(
         agent_name=agent_name,
+        role=role,
         static_block_ids=request.static_block_ids,
         custom_instructions=request.custom_instructions,
         prompt_block_overrides=prompt_block_overrides,
@@ -258,6 +303,7 @@ async def _build_prompt_preview(agent_name: str, request: PromptConfigurationReq
     prompt_config = {"dynamic_block_ids": request.dynamic_block_ids}
     context_blocks_snapshot, _ = await build_registered_prompt_blocks(
         agent_name,
+        role=role,
         prompt_config=prompt_config,
         db_prompt_blocks=db_prompt_blocks,
     )
@@ -322,9 +368,11 @@ async def _save_and_persist(
     agent_name: str,
     request: PromptConfigurationRequest,
     current_user: Auth0User,
+    *,
+    role: Any = None,
 ) -> PromptConfigurationResponse:
     prompt_block_overrides = await _load_prompt_block_overrides(agent_name)
-    _validate_prompt_config(agent_name, request, prompt_block_overrides=prompt_block_overrides)
+    _validate_prompt_config(agent_name, request, role=role, prompt_block_overrides=prompt_block_overrides)
     persisted = await _persist_config(config_key, request, current_user)
     return PromptConfigurationResponse(
         agent_name=agent_name,
@@ -349,10 +397,19 @@ async def get_prompt_blocks(
     agent = await get_agent_by_id(id)
     prompt_block_overrides = await _load_prompt_block_overrides(agent.name)
     blocks_dict = [
-        block.dict() for block in list_prompt_blocks(agent.name, prompt_block_overrides=prompt_block_overrides)
+        block.dict()
+        for block in list_prompt_blocks(
+            agent.name,
+            role=_role(agent),
+            prompt_block_overrides=prompt_block_overrides,
+        )
     ]
     categories = sorted({category for block in blocks_dict if isinstance(category := block.get("category"), str)})
-    defaults = _get_default_prompt_config(agent.name, prompt_block_overrides=prompt_block_overrides)
+    defaults = _get_default_prompt_config(
+        agent.name,
+        role=_role(agent),
+        prompt_block_overrides=prompt_block_overrides,
+    )
 
     return PromptBlocksResponse(
         blocks=blocks_dict,
@@ -370,7 +427,7 @@ async def get_prompt_configuration(
     """Get current prompt configuration for an agent."""
     agent = await get_agent_by_id(id)
     config_key = _resolve_agent_db_id(agent, id)
-    return await _load_config(config_key, agent.name, current_user)
+    return await _load_config(config_key, agent.name, current_user, role=_role(agent))
 
 
 @router.put("/{id}/prompts/config", response_model=PromptConfigurationResponse)
@@ -382,7 +439,7 @@ async def save_prompt_configuration(
     """Save prompt configuration for an agent."""
     agent = await get_agent_by_id(id)
     config_key = _resolve_agent_db_id(agent, id)
-    return await _save_and_persist(config_key, agent.name, request, current_user)
+    return await _save_and_persist(config_key, agent.name, request, current_user, role=_role(agent))
 
 
 @router.delete("/{id}/prompts/config", response_model=PromptConfigurationResponse)
@@ -405,7 +462,7 @@ async def reset_prompt_configuration(
             "user_id": current_user.auth0_user_id,
         },
     )
-    return await _load_config(config_key, agent.name, current_user)
+    return await _load_config(config_key, agent.name, current_user, role=_role(agent))
 
 
 @router.post("/{id}/prompts/preview")
@@ -419,7 +476,7 @@ async def get_prompt_preview(
     set_agent_name(agent.name)
     if agent._db_agent_id:
         set_agent_id(agent._db_agent_id)
-    return await _build_prompt_preview(agent.name, request)
+    return await _build_prompt_preview(agent.name, request, role=_role(agent))
 
 
 @router.post("/{id}/prompts/full-preview", response_model=SystemPromptPreviewResponse)
@@ -553,6 +610,7 @@ async def preview_system_prompt(
                 Awaitable[Any],
                 build_registered_prompt_blocks(
                     agent.name,
+                    role=_role(agent),
                     registry=prompt_block_registry,
                     prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
                 ),
@@ -701,6 +759,7 @@ async def validate_prompt_config(
         {
             "static_block_ids": request.static_block_ids,
             "dynamic_block_ids": request.dynamic_block_ids,
+            "role": _role(agent),
             "prompt_block_overrides": prompt_block_overrides,
         },
     )
@@ -715,7 +774,12 @@ async def get_prompt_block_details(
     """Get detailed information about a specific prompt block."""
     agent = await get_agent_by_id(id)
     prompt_block_overrides = await _load_prompt_block_overrides(agent.name)
-    details = get_block_details(block_id, agent.name, prompt_block_overrides=prompt_block_overrides)
+    details = get_block_details(
+        block_id,
+        agent.name,
+        role=_role(agent),
+        prompt_block_overrides=prompt_block_overrides,
+    )
     if not details:
         raise HTTPException(status_code=404, detail=f"Block '{block_id}' not found")
     return details
@@ -741,10 +805,19 @@ async def get_subagent_prompt_blocks(
 
     prompt_block_overrides = await _load_prompt_block_overrides(sub_agent.name)
     blocks_dict = [
-        block.dict() for block in list_prompt_blocks(sub_agent.name, prompt_block_overrides=prompt_block_overrides)
+        block.dict()
+        for block in list_prompt_blocks(
+            sub_agent.name,
+            role=_role(sub_agent),
+            prompt_block_overrides=prompt_block_overrides,
+        )
     ]
     categories = sorted({category for block in blocks_dict if isinstance(category := block.get("category"), str)})
-    defaults = _get_default_prompt_config(sub_agent.name, prompt_block_overrides=prompt_block_overrides)
+    defaults = _get_default_prompt_config(
+        sub_agent.name,
+        role=_role(sub_agent),
+        prompt_block_overrides=prompt_block_overrides,
+    )
 
     return PromptBlocksResponse(
         blocks=blocks_dict,
@@ -766,7 +839,12 @@ async def get_subagent_prompt_block_details(
     sub_agent = await require_sub_agent(agent, subagent_id)
 
     prompt_block_overrides = await _load_prompt_block_overrides(sub_agent.name)
-    details = get_block_details(block_id, sub_agent.name, prompt_block_overrides=prompt_block_overrides)
+    details = get_block_details(
+        block_id,
+        sub_agent.name,
+        role=_role(sub_agent),
+        prompt_block_overrides=prompt_block_overrides,
+    )
     if not details:
         raise HTTPException(
             status_code=404,
@@ -789,7 +867,7 @@ async def get_subagent_prompt_configuration(
     sub_agent = await require_sub_agent(agent, subagent_id)
 
     config_agent_id = _resolve_agent_db_id(sub_agent, subagent_id)
-    return await _load_config(config_agent_id, sub_agent.name, current_user)
+    return await _load_config(config_agent_id, sub_agent.name, current_user, role=_role(sub_agent))
 
 
 @router.put(
@@ -807,7 +885,7 @@ async def save_subagent_prompt_configuration(
     sub_agent = await require_sub_agent(agent, subagent_id)
 
     config_key = _resolve_agent_db_id(sub_agent, subagent_id)
-    return await _save_and_persist(config_key, sub_agent.name, request, current_user)
+    return await _save_and_persist(config_key, sub_agent.name, request, current_user, role=_role(sub_agent))
 
 
 @router.delete(
@@ -825,7 +903,7 @@ async def reset_subagent_prompt_configuration(
 
     config_key = _resolve_agent_db_id(sub_agent, subagent_id)
     await _reset_config(config_key, current_user)
-    return await _load_config(config_key, sub_agent.name, current_user)
+    return await _load_config(config_key, sub_agent.name, current_user, role=_role(sub_agent))
 
 
 @router.post("/{id}/subagents/{subagent_id}/prompts/preview")
@@ -841,4 +919,4 @@ async def get_subagent_prompt_preview(
     set_agent_name(sub_agent.name)
     if sub_agent_id := getattr(sub_agent, "_db_agent_id", None):
         set_agent_id(sub_agent_id)
-    return await _build_prompt_preview(sub_agent.name, request)
+    return await _build_prompt_preview(sub_agent.name, request, role=_role(sub_agent))

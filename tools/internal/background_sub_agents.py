@@ -20,7 +20,7 @@ from typing import Annotated, Any, Literal, cast
 from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
-from config.settings import DEFAULT_TOOL_LLM_MODEL, SUB_AGENT_NAMES
+from config.settings import DEFAULT_TOOL_LLM_MODEL, MAIN_AGENT_NAME
 from framework import tool
 from framework.batch.job_store import (
     get_status,
@@ -69,7 +69,6 @@ _MESSAGE_MAX_CHARS = 4000
 _PROGRESS_QUESTION_MAX_CHARS = 1000
 _TASK_STATUS_NEXT_CHECK_SECONDS = 5
 _TASK_STALE_AFTER_SECONDS = 900
-_BACKGROUND_SUB_AGENT_TOOL_AGENTS = ["MainAgent", *SUB_AGENT_NAMES]
 # Per-delegation cap on how many times a running child may wake its parent.
 # Free-form child↔parent exchange can otherwise ping-pong forever (child wakes
 # parent -> parent messages child -> child wakes parent -> ...). When the cap is
@@ -421,7 +420,8 @@ async def _parent_wake_turn_ran(*, job_id: str, seq: int) -> bool:
 
 @tool(
     name="get_sub_agent_progress",
-    agent=_BACKGROUND_SUB_AGENT_TOOL_AGENTS,
+    agent=MAIN_AGENT_NAME,
+    agent_role="sub_agent",
     label="Get Sub-agent Progress",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
@@ -568,7 +568,8 @@ async def get_sub_agent_progress(
 
 
 @tool(
-    agent=_BACKGROUND_SUB_AGENT_TOOL_AGENTS,
+    agent=MAIN_AGENT_NAME,
+    agent_role="sub_agent",
     label="Message Sub-agent",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
@@ -731,7 +732,7 @@ async def _persist_child_message_in_scope(
 
 
 @tool(
-    agent=list(SUB_AGENT_NAMES),
+    agent_role="sub_agent",
     label="Message Parent Agent",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
@@ -949,7 +950,8 @@ async def message_parent(
 
 
 @tool(
-    agent=_BACKGROUND_SUB_AGENT_TOOL_AGENTS,
+    agent=MAIN_AGENT_NAME,
+    agent_role="sub_agent",
     label="Stop Sub-agent",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",

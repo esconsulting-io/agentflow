@@ -38,7 +38,7 @@ async def test_context_blocks_request_rejects_malformed_runtime_scope_values():
 
 
 def _agent() -> SimpleNamespace:
-    return SimpleNamespace(name="RuntimeAgent", _db_agent_id="agent-db-id")
+    return SimpleNamespace(name="RuntimeAgent", role="agent", _db_agent_id="agent-db-id")
 
 
 def _user() -> Auth0User:
@@ -118,6 +118,7 @@ async def test_list_context_blocks_returns_session_metadata_without_content(monk
     assert calls == [
         {
             "agent_name": "RuntimeAgent",
+            "role": "agent",
             "block_type": "dynamic",
             "renderable_only": True,
         }
@@ -158,7 +159,7 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
 
     def _list(agent_name: str, **kwargs: Any) -> list[PromptBlockRegistration]:
         assert agent_name == "RuntimeAgent"
-        assert kwargs == {"block_type": "dynamic", "renderable_only": True}
+        assert kwargs == {"role": "agent", "block_type": "dynamic", "renderable_only": True}
         return [
             _reg("personalization", order=1),
             _reg("available_artifacts", order=2, category="capabilities"),
@@ -283,7 +284,7 @@ async def test_preload_context_blocks_returns_per_block_status(monkeypatch):
         return {}
 
     def _list(_agent_name: str, **kwargs: Any) -> list[PromptBlockRegistration]:
-        assert kwargs == {"block_type": "dynamic", "renderable_only": True}
+        assert kwargs == {"role": "agent", "block_type": "dynamic", "renderable_only": True}
         return [
             _reg("ok_block", order=1),
             _reg("empty_block", order=2),
@@ -353,7 +354,7 @@ async def test_preload_context_blocks_skips_non_preloadable_blocks(monkeypatch):
         return {}
 
     def _list(_agent_name: str, **kwargs: Any) -> list[PromptBlockRegistration]:
-        assert kwargs == {"block_type": "dynamic", "renderable_only": True}
+        assert kwargs == {"role": "agent", "block_type": "dynamic", "renderable_only": True}
         return [
             _reg("cached_context", order=1),
             _reg("turn_context", order=2, scope="turn"),
@@ -428,7 +429,7 @@ async def test_preload_context_blocks_respects_prompt_block_metadata_overrides(m
 
     def _list(agent_name: str | None, **kwargs: Any) -> list[PromptBlockRegistration]:
         assert agent_name is None
-        assert kwargs == {"block_type": "dynamic", "renderable_only": True}
+        assert kwargs == {"role": None, "block_type": "dynamic", "renderable_only": True}
         return [
             _reg("cached_context", order=10),
             _reg("turn_context", order=20, scope="turn"),

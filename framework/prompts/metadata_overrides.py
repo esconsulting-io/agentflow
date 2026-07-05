@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping
 from typing import Any
 
-from framework.prompts.agent_targets import validate_prompt_block_agents
+from framework.prompts.agent_targets import prompt_block_targets_runtime_agent, validate_prompt_block_agents
 from framework.prompts.errors import PromptBlockContractError
 
 PROMPT_BLOCK_METADATA_OVERRIDE_FIELDS = (
@@ -83,19 +83,30 @@ def prompt_block_enabled(reg: Any, override: Mapping[str, Any] | None) -> bool:
     return bool(reg.enabled)
 
 
-def prompt_block_targets_agent(reg: Any, agent_name: str | None, override: Mapping[str, Any] | None) -> bool:
+def prompt_block_targets_agent(
+    reg: Any,
+    agent_name: str | None,
+    override: Mapping[str, Any] | None,
+    *,
+    role: Any = None,
+) -> bool:
     """Return whether a registration applies to ``agent_name`` after overrides."""
     override_agents = _validate_override_agent_targets(override)
     if agent_name is None:
         return True
     if override_agents is not None:
-        return not override_agents or agent_name in override_agents
-    return not reg.agents or agent_name in reg.agents
+        if override_agents:
+            return agent_name in override_agents
+        if getattr(reg, "roles", []):
+            return prompt_block_targets_runtime_agent(reg, agent_name=agent_name, role=role)
+        return True
+    return prompt_block_targets_runtime_agent(reg, agent_name=agent_name, role=role)
 
 
 def prompt_block_registrations_with_overrides(
     *,
     agent_name: str | None,
+    role: Any = None,
     registrations: Iterable[Any],
     overrides: Mapping[str, Mapping[str, Any]],
 ) -> list[tuple[Any, Mapping[str, Any] | None]]:
@@ -103,7 +114,12 @@ def prompt_block_registrations_with_overrides(
     resolved: list[tuple[Any, Mapping[str, Any] | None]] = []
     for reg in registrations:
         override = effective_prompt_block_override(agent_name, overrides.get(reg.name))
-        if prompt_block_enabled(reg, override) and prompt_block_targets_agent(reg, agent_name, override):
+        if prompt_block_enabled(reg, override) and prompt_block_targets_agent(
+            reg,
+            agent_name,
+            override,
+            role=role,
+        ):
             resolved.append((reg, override))
     return resolved
 

@@ -26,6 +26,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import ExecutionType
 from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_ALWAYS, TOOL_RUNTIME_VISIBILITY_VALUES, Tool
 
@@ -54,6 +55,62 @@ def _tool_implementation_key(tool: Tool) -> tuple[str, str] | None:
     if isinstance(function_code, str) and function_code.strip():
         return ("code", function_code.strip())
     return None
+
+
+_TOOL_AGENT_ROLE_VALUES = frozenset({ExecutionType.AGENT.value, ExecutionType.SUB_AGENT.value})
+
+
+def validate_tool_agent_roles(agent_roles: str | list[str] | None) -> set[str]:
+    """Validate decorator-declared role targets for a tool."""
+    if agent_roles is None:
+        return set()
+    if isinstance(agent_roles, str):
+        raw_roles = [agent_roles]
+    elif isinstance(agent_roles, list):
+        raw_roles = agent_roles
+    else:
+        raise ValueError("agent_role must be str | list[str] | None")
+    if not raw_roles:
+        raise ValueError("agent_role=[] is ambiguous; omit agent_role to target all roles")
+
+    validated: set[str] = set()
+    for index, raw_role in enumerate(raw_roles):
+        if not isinstance(raw_role, str):
+            raise ValueError(f"agent_role at index {index} must be a string")
+        if raw_role not in _TOOL_AGENT_ROLE_VALUES:
+            raise ValueError(f"unknown agent_role {raw_role!r}; expected one of: {sorted(_TOOL_AGENT_ROLE_VALUES)}")
+        if raw_role in validated:
+            raise ValueError(f"duplicate agent_role {raw_role!r}")
+        validated.add(raw_role)
+    return validated
+
+
+def validate_runtime_tool_agent_role(agent_role: ExecutionType | str | None) -> str | None:
+    """Validate the runtime agent role used for tool lookup."""
+    if agent_role is None:
+        return None
+    value = agent_role.value if isinstance(agent_role, ExecutionType) else agent_role
+    if not isinstance(value, str):
+        raise ValueError(f"agent_role must be str | ExecutionType | None; got {type(agent_role).__name__}")
+    if value not in _TOOL_AGENT_ROLE_VALUES:
+        raise ValueError(f"unknown agent_role {value!r}; expected one of: {sorted(_TOOL_AGENT_ROLE_VALUES)}")
+    return value
+
+
+def _tool_targets_agent(
+    *,
+    agent_name: str,
+    agent_role: ExecutionType | str | None = None,
+    target_agents: AbstractSet[str] | None = None,
+    target_roles: AbstractSet[str] | None = None,
+) -> bool:
+    names = target_agents or set()
+    roles = target_roles or set()
+    if not names and not roles:
+        return True
+    if agent_name in names:
+        return True
+    return validate_runtime_tool_agent_role(agent_role) in roles
 
 
 class TenantToolState:
@@ -198,7 +255,7 @@ class TenantToolState:
             )
             return 0
 
-        all_tools, all_targets = tool_registry._code_tool_snapshot()
+        all_tools, all_targets, all_role_targets = tool_registry._code_tool_snapshot()
 
         if not all_tools:
             return 0
@@ -208,13 +265,47 @@ class TenantToolState:
 
             from sqlalchemy import text
 
+            from framework.agents.agent_factory import AgentFactory
+            from framework.agents.sub_agent import SubAgent
+
             active_tool_names = set(all_tools.keys())
 
             async with db.async_session_factory() as session:
+                result = await session.execute(text("SELECT id, name FROM agents WHERE is_active = true"))
+                agent_name_to_id = {row.name: str(row.id) for row in result.fetchall()}
+                sub_agent_rows = await session.execute(
+                    text("""
+                        SELECT DISTINCT child.name
+                        FROM agent_subagents rel
+                        JOIN agents child ON child.id = rel.child_id
+                        JOIN agents parent ON parent.id = rel.parent_id
+                        WHERE rel.is_active = true
+                          AND child.is_active = true
+                          AND parent.is_active = true
+                    """)
+                )
+                system_sub_agent_names = {
+                    name for name, cls in AgentFactory.list_implementations().items() if issubclass(cls, SubAgent)
+                }
+                sub_agent_names = {row.name for row in sub_agent_rows.fetchall()} | (
+                    system_sub_agent_names & set(agent_name_to_id)
+                )
+                root_agent_names = set(agent_name_to_id) - sub_agent_names
+                expanded_targets: dict[str, set[str]] = {}
+                for tool_name in all_tools:
+                    targets = set(all_targets.get(tool_name, set()))
+                    role_targets = all_role_targets.get(tool_name, set())
+                    if ExecutionType.SUB_AGENT.value in role_targets:
+                        targets.update(sub_agent_names)
+                    if ExecutionType.AGENT.value in role_targets:
+                        targets.update(root_agent_names)
+                    if targets or tool_name in all_targets or role_targets:
+                        expanded_targets[tool_name] = targets
+
                 # --- Upsert tool metadata ---
                 tools_synced = 0
                 for tool_name, tool in all_tools.items():
-                    target_agents = sorted(all_targets.get(tool_name, set()))
+                    target_agents = sorted(expanded_targets.get(tool_name, set()))
                     runtime_visibility = _tool_runtime_visibility(tool)
                     runtime_visible_tool = runtime_visibility != TOOL_RUNTIME_VISIBILITY_ALWAYS
                     approval_config = getattr(tool, "approval_config", None)
@@ -309,11 +400,8 @@ class TenantToolState:
                 active_system_tool_names = {row.name for row in system_tool_rows.fetchall()}
 
                 # --- Upsert agent_tools assignments ---
-                result = await session.execute(text("SELECT id, name FROM agents WHERE is_active = true"))
-                agent_name_to_id = {row.name: str(row.id) for row in result.fetchall()}
-
                 assignments_synced = 0
-                for tool_name, agent_names in all_targets.items():
+                for tool_name, agent_names in expanded_targets.items():
                     if tool_name not in active_system_tool_names:
                         continue
                     for agent_name in agent_names:
@@ -363,9 +451,9 @@ class TenantToolState:
                 # deactivate the (EmailsAgent, send_email) row.
                 reassignments_pruned = 0
                 for tool_name in active_system_tool_names:
-                    if tool_name not in all_targets:
+                    if tool_name not in expanded_targets:
                         continue
-                    agent_names = all_targets[tool_name]
+                    agent_names = expanded_targets[tool_name]
                     valid_agent_ids = [agent_name_to_id[a] for a in agent_names if a in agent_name_to_id]
                     if valid_agent_ids:
                         result = await session.execute(
@@ -492,8 +580,10 @@ class TenantToolState:
         self,
         agent_name: str,
         *,
+        agent_role: Any = None,
         code_tools: Mapping[str, Tool],
         decorator_targets_by_tool: Mapping[str, AbstractSet[str]],
+        decorator_role_targets_by_tool: Mapping[str, AbstractSet[str]] | None = None,
     ) -> list[Tool]:
         """
         Return code tools filtered by decorator scope plus tenant disables, and user tools by tenant assignment.
@@ -507,6 +597,7 @@ class TenantToolState:
             List of Tool instances available to this agent for this tenant
         """
         available_tools = []
+        decorator_role_targets_by_tool = decorator_role_targets_by_tool or {}
 
         # Add code tools based on decorator scope plus tenant activity/disabled rows.
         for tool_name, tool in code_tools.items():
@@ -520,7 +611,13 @@ class TenantToolState:
             if agent_name in self._tenant_disabled_assignments.get(tool_name, set()) and not runtime_visible_tool:
                 continue
             decorator_targets = decorator_targets_by_tool.get(tool_name)
-            if not decorator_targets or agent_name in decorator_targets:
+            decorator_role_targets = decorator_role_targets_by_tool.get(tool_name)
+            if _tool_targets_agent(
+                agent_name=agent_name,
+                agent_role=agent_role,
+                target_agents=decorator_targets,
+                target_roles=decorator_role_targets,
+            ):
                 available_tools.append(tool)
 
         # Add user-created tools only when actively assigned to this agent.
@@ -574,6 +671,7 @@ class GlobalToolRegistry:
         # Global code-based tool targets (from @tool(agent="X") decorators).
         # These are populated at import time and are the same for all tenants.
         self._decorator_declared_targets: dict[str, set[str]] = defaultdict(set)  # tool_name -> agent_names
+        self._decorator_declared_role_targets: dict[str, set[str]] = defaultdict(set)  # tool_name -> role values
         # ``planning`` is a normal MainAgent/SlackAgent tool (decorator-targeted,
         # catalog-disablable). ``reflection`` is the only true capability tool:
         # it has no LLM-callable tool and is gated purely by ``enable_reflection``.
@@ -624,7 +722,12 @@ class GlobalToolRegistry:
         for hook in hooks:
             hook(tool)
 
-    def register_tool(self, tool: Tool, target_agents: list[str] | None = None) -> Tool:
+    def register_tool(
+        self,
+        tool: Tool,
+        target_agents: list[str] | None = None,
+        target_agent_roles: set[str] | None = None,
+    ) -> Tool:
         """
         Register a tool in the global registry.
 
@@ -634,6 +737,7 @@ class GlobalToolRegistry:
         Args:
             tool: Tool instance to register
             target_agents: List of agent names this tool should be available to
+            target_agent_roles: ExecutionType role values this tool should be available to
 
         Returns:
             The registered tool instance (may be existing if name matches)
@@ -658,6 +762,8 @@ class GlobalToolRegistry:
                 # Update target agents for existing tool
                 if target_agents:
                     self._decorator_declared_targets[tool_name].update(target_agents)
+                if target_agent_roles:
+                    self._decorator_declared_role_targets[tool_name].update(target_agent_roles)
 
                 registered_tool = existing_tool
 
@@ -677,8 +783,11 @@ class GlobalToolRegistry:
                 # Set target agents
                 if target_agents:
                     self._decorator_declared_targets[tool_name].update(target_agents)
+                if target_agent_roles:
+                    self._decorator_declared_role_targets[tool_name].update(target_agent_roles)
 
-                logger.debug(f"Registered new tool '{tool_name}' (ID: {tool.id}) for agents: {target_agents or 'all'}")
+                target_summary = target_agents or sorted(target_agent_roles or []) or "all"
+                logger.debug(f"Registered new tool '{tool_name}' (ID: {tool.id}) for agents: {target_summary}")
                 registered_tool = tool
 
         self._run_tool_registration_hooks(registered_tool)
@@ -742,7 +851,7 @@ class GlobalToolRegistry:
         user_tool = state.get_user_tool(tool_name)
         return user_tool is not None and bool(user_tool.evictable)
 
-    def get_code_tools_for_agent(self, agent_name: str) -> list[Tool]:
+    def get_code_tools_for_agent(self, agent_name: str, *, agent_role: Any = None) -> list[Tool]:
         """
         Get all code-based tools available to a specific agent.
 
@@ -761,18 +870,25 @@ class GlobalToolRegistry:
             for tool_name, tool in self._tools_by_name.items():
                 # Check if tool is targeted to this agent or has no specific target
                 target_agents = self._decorator_declared_targets.get(tool_name, set())
+                target_roles = self._decorator_declared_role_targets.get(tool_name, set())
 
-                if not target_agents or agent_name in target_agents:
+                if _tool_targets_agent(
+                    agent_name=agent_name,
+                    agent_role=agent_role,
+                    target_agents=target_agents,
+                    target_roles=target_roles,
+                ):
                     available_tools.append(tool)
 
             return available_tools
 
-    def _code_tool_snapshot(self) -> tuple[dict[str, Tool], dict[str, set[str]]]:
+    def _code_tool_snapshot(self) -> tuple[dict[str, Tool], dict[str, set[str]], dict[str, set[str]]]:
         """Return copied code-tool state for tenant-aware resolution."""
         with self._lock:
             return (
                 dict(self._tools_by_name),
                 {name: set(targets) for name, targets in self._decorator_declared_targets.items()},
+                {name: set(targets) for name, targets in self._decorator_declared_role_targets.items()},
             )
 
     async def get_tenant_state(self) -> TenantToolState:
@@ -806,7 +922,7 @@ class GlobalToolRegistry:
 
         return await state.sync_decorator_targets_to_db(db, raise_on_error=raise_on_error)
 
-    async def get_effective_tools_for_agent(self, agent_name: str) -> list[Tool]:
+    async def get_effective_tools_for_agent(self, agent_name: str, *, agent_role: Any = None) -> list[Tool]:
         """
         Get all tools available to an agent in the current tenant.
 
@@ -820,11 +936,13 @@ class GlobalToolRegistry:
             List of Tool instances available to this agent for the current tenant
         """
         tenant_state = await self.get_tenant_state()
-        code_tools, decorator_targets_by_tool = self._code_tool_snapshot()
+        code_tools, decorator_targets_by_tool, decorator_role_targets_by_tool = self._code_tool_snapshot()
         tools = tenant_state._resolve_effective_tools_for_agent(
             agent_name,
+            agent_role=agent_role,
             code_tools=code_tools,
             decorator_targets_by_tool=decorator_targets_by_tool,
+            decorator_role_targets_by_tool=decorator_role_targets_by_tool,
         )
         from framework.integrations.availability import filter_required_integration_tools
 
@@ -876,6 +994,11 @@ class GlobalToolRegistry:
         with self._lock:
             return set(self._decorator_declared_targets.get(tool_name, set()))
 
+    def get_decorator_tool_target_agent_roles(self, tool_name: str) -> set[str]:
+        """Return decorator-declared target agent roles for a code-defined tool."""
+        with self._lock:
+            return set(self._decorator_declared_role_targets.get(tool_name, set()))
+
     def get_capability_tools(self) -> dict[str, Tool]:
         """Get all capability tools."""
         with self._lock:
@@ -891,6 +1014,7 @@ class GlobalToolRegistry:
             self._tools_by_name.clear()
             self._tools_by_id.clear()
             self._decorator_declared_targets.clear()
+            self._decorator_declared_role_targets.clear()
             self._sub_agent_evictability.clear()
         with self._tenant_lock:
             self._tenant_states.clear()
@@ -902,7 +1026,11 @@ class GlobalToolRegistry:
             stats = {
                 "total_tools": len(self._tools_by_name),
                 "capability_tools": len(self._capability_tools & set(self._tools_by_name.keys())),
-                "tools_with_targets": sum(1 for targets in self._decorator_declared_targets.values() if targets),
+                "tools_with_targets": sum(
+                    1
+                    for name in set(self._decorator_declared_targets) | set(self._decorator_declared_role_targets)
+                    if self._decorator_declared_targets.get(name) or self._decorator_declared_role_targets.get(name)
+                ),
                 "tool_names": list(self._tools_by_name.keys()),
             }
         with self._tenant_lock:

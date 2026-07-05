@@ -173,6 +173,9 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     async def _stub_build_prompt_blocks(*_args: Any, **_kwargs: Any) -> tuple[None, list]:
         return None, []
 
+    async def _stub_load_db_prompt_blocks(*_args: Any, **_kwargs: Any) -> list[Any]:
+        return []
+
     async def _stub_recall_archival(**_kwargs: Any) -> list[Any]:
         return []
 
@@ -242,6 +245,7 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(execution_module, "_active_conversation_run", _stub_active_conversation_run)
     monkeypatch.setattr(prep_mod, "resolve_entities", _stub_resolve_entities)
     monkeypatch.setattr(prep_mod, "search_knowledge_bases_by_ids", _stub_search_knowledge_bases_by_ids)
+    monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _stub_load_db_prompt_blocks)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _stub_build_prompt_blocks)
     monkeypatch.setattr(prep_mod, "recall_archival_for_memory_policy", _stub_recall_archival)
     monkeypatch.setattr(prep_mod, "recall_conversations_for_memory_policy", _stub_recall_conversations)

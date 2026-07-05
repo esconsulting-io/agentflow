@@ -47,6 +47,7 @@ def _remove_registered_tool(tool_name: str) -> None:
         if removed_tool is not None:
             tool_registry._tools_by_id.pop(removed_tool.id, None)
         tool_registry._decorator_declared_targets.pop(tool_name, None)
+        tool_registry._decorator_declared_role_targets.pop(tool_name, None)
 
 
 class TestToolDecorator:
@@ -1182,12 +1183,52 @@ class TestGlobalToolRegistry:
         for name in tool_names:
             assert name in existing_names
 
+    def test_agent_role_targeted_tool_registration(self, isolated_service_registry):  # noqa: ARG002
+        """Tools can target every sub-agent by role without naming the roster."""
+
+        @tool(name="sub_agent_role_targeted_tool", agent_role="sub_agent")
+        async def sub_agent_role_targeted_function():
+            return "role-targeted"
+
+        assert tool_registry.get_decorator_tool_target_agents("sub_agent_role_targeted_tool") == set()
+        assert tool_registry.get_decorator_tool_target_agent_roles("sub_agent_role_targeted_tool") == {"sub_agent"}
+
+        agent_tools = {
+            tool.name
+            for tool in tool_registry.get_code_tools_for_agent(
+                "AnyTenantSubAgent",
+                agent_role=ExecutionType.SUB_AGENT,
+            )
+        }
+        root_tools = {
+            tool.name
+            for tool in tool_registry.get_code_tools_for_agent(
+                "AnyRootAgent",
+                agent_role=ExecutionType.AGENT,
+            )
+        }
+
+        assert "sub_agent_role_targeted_tool" in agent_tools
+        assert "sub_agent_role_targeted_tool" not in root_tools
+
+    def test_agent_role_target_rejects_empty_list(self, isolated_service_registry):  # noqa: ARG002
+        """Empty role targeting is ambiguous; omit agent_role to target every role."""
+
+        with pytest.raises(ValueError, match="agent_role=\\[\\]"):
+
+            @tool(name="empty_agent_role_targeted_tool", agent_role=[])
+            async def empty_agent_role_targeted_function():
+                return "unreachable"
+
     def test_registry_clear_functionality(self, isolated_service_registry):  # noqa: ARG002
         """Test registry clear functionality."""
         original_tools_by_name = dict(tool_registry._tools_by_name)
         original_tools_by_id = dict(tool_registry._tools_by_id)
         original_tool_targets = {
             name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()
+        }
+        original_tool_role_targets = {
+            name: set(targets) for name, targets in tool_registry._decorator_declared_role_targets.items()
         }
         original_sub_agent_evictability = dict(tool_registry._sub_agent_evictability)
         original_tenant_states = dict(tool_registry._tenant_states)
@@ -1213,6 +1254,8 @@ class TestGlobalToolRegistry:
             tool_registry._tools_by_id.update(original_tools_by_id)
             tool_registry._decorator_declared_targets.clear()
             tool_registry._decorator_declared_targets.update(original_tool_targets)
+            tool_registry._decorator_declared_role_targets.clear()
+            tool_registry._decorator_declared_role_targets.update(original_tool_role_targets)
             tool_registry._sub_agent_evictability.clear()
             tool_registry._sub_agent_evictability.update(original_sub_agent_evictability)
             tool_registry._tenant_states.clear()

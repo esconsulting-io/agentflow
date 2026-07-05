@@ -48,7 +48,7 @@ class _FakePromptBlockDB:
     async def get_agent_by_name(self, name: str) -> SimpleNamespace | None:
         if name in self.missing_agent_names:
             return None
-        return SimpleNamespace(id=f"agent-{name}", name=name)
+        return SimpleNamespace(id=f"agent-{name}", name=name, role="agent" if name == "MainAgent" else "sub_agent")
 
     async def create_prompt_block(self, **kwargs: Any) -> PromptBlockData:
         if kwargs["name"] in self.integrity_error_names:

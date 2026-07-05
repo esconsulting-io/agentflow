@@ -1,6 +1,6 @@
 ---
-agents:
-- MainAgent
+roles:
+- agent
 category: core
 description: Sub-agent delegation overview for the orchestrator
 ---

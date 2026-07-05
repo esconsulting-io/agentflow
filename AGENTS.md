@@ -58,10 +58,10 @@ Every extension point is a single decorator or function call, all evaluated at i
 |---|---|---|---|
 | `@agent(...)` | Configure the main agent class | `cls._agent_config` (read by `AgentFactory`) | Import of `agents/main_agent.py` |
 | `@sub_agent(..., parents=[MAIN_AGENT_NAME])` | Configure a sub-agent + declare its parent(s) | `cls._agent_config`, `cls._parent_agent_names` | Import of `agents/<sub>.py` |
-| `@tool(..., agent=[MAIN_AGENT_NAME], auth=..., supports_async=...)` | Register a callable tool, optionally scoped to agent(s), with explicit auth/async capability | `tool_registry` | Import of `tools/**.py` |
+| `@tool(..., agent=MAIN_AGENT_NAME, agent_role="sub_agent", auth=..., supports_async=...)` | Register a callable tool, optionally scoped to exact agent name(s) or execution role(s), with explicit auth/async capability | `tool_registry` | Import of `tools/**.py` |
 | `@artifact(type="...", ...)` in `artifacts/<type>/ARTIFACT.py` | Register an artifact type + its summarizer + its teaching prompt | `_DEFAULTS` + `_SUMMARIZERS` + `_STRICT_TYPES` | Import of the `ARTIFACT.py` during discovery |
 | `register_cached_tool(tool_name=..., summarizer=fn)` next to `@artifact` | Wire a tool's result cache to use the sibling artifact summarizer (replaces the old `@tool(cache_ref=True)` kwarg) | `_REGISTRY` in `framework.tools.result_summarizers` | Same import as `@artifact` |
-| `@prompt_block(name, agents=...)` | Register a lazy async prompt-block builder | `prompt_block_registry` | Discovery/import of `prompts/dynamic/<name>/PROMPT.py` |
+| `@prompt_block(name, agents=..., roles=...)` | Register a lazy async prompt-block builder | `prompt_block_registry` | Discovery/import of `prompts/dynamic/<name>/PROMPT.py` |
 | `static_block(name, content, ...)` | Register a static prompt block | Same registry as `@prompt_block` | Import time |
 | `@entity_resolver(system)` | Resolve `@mentions` from a given system to LLM context | `_resolvers[system]` | Import of `framework/context/resolvers/*.py` |
 | `system_kb(id, name, agents=[...], ...)` | Declare a knowledge base that syncs to every tenant DB | `SYSTEM_KB_SPECS` → synced during `bootstrap_tenant()` | Import of `framework/knowledge/system_kbs.py` / `framework/bootstrap/seed_kbs.py` |

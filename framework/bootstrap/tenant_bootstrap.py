@@ -26,6 +26,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.logging.enhanced_logger import get_logger
+from framework.models.enums import ExecutionType
 
 logger = get_logger()
 
@@ -332,9 +333,14 @@ async def _sync_prompt_defaults(db: Any) -> int:
     from framework.prompts.db_blocks import prompt_block_data_to_dict, registered_prompt_block_overrides
     from framework.prompts.runtime_blocks import get_default_dynamic_block_ids
 
-    agent_names = list(AgentFactory.list_implementations().keys())
+    implementations = AgentFactory.list_implementations()
+    agent_names = list(implementations.keys())
     if not agent_names:
         return 0
+    agent_roles = {
+        name: ExecutionType.SUB_AGENT.value if issubclass(agent_cls, SubAgentBase) else ExecutionType.AGENT.value
+        for name, agent_cls in implementations.items()
+    }
 
     prompt_block_overrides = registered_prompt_block_overrides(
         [prompt_block_data_to_dict(block) for block in await db.list_prompt_blocks()]
@@ -370,10 +376,17 @@ async def _sync_prompt_defaults(db: Any) -> int:
                 ),
                 {
                     "agent_id": agent_id,
-                    "static_block_ids": json.dumps(get_agent_blocks_with_overrides(agent_name, prompt_block_overrides)),
+                    "static_block_ids": json.dumps(
+                        get_agent_blocks_with_overrides(
+                            agent_name,
+                            role=agent_roles[agent_name],
+                            prompt_block_overrides=prompt_block_overrides,
+                        )
+                    ),
                     "dynamic_block_ids": json.dumps(
                         get_default_dynamic_block_ids(
                             agent_name,
+                            role=agent_roles[agent_name],
                             prompt_block_overrides=prompt_block_overrides,
                         )
                     ),

@@ -4,6 +4,7 @@ Tests for the modular prompt system.
 
 import pytest
 
+from framework.models.enums import ExecutionType
 from framework.prompts import build_prompt, get_agent_blocks
 from framework.prompts.agent_blocks import get_agent_blocks_with_overrides
 from framework.prompts.block_registry import PromptBlockRegistration
@@ -15,6 +16,7 @@ from framework.prompts.builder import (
     validate_prompt_configuration,
 )
 from framework.prompts.configuration import CUSTOM_INSTRUCTIONS_BLOCK_ID
+from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.models import PromptResult
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.smoke, pytest.mark.unit]
@@ -25,7 +27,7 @@ class TestBuildPrompt:
 
     def test_build_with_defaults(self):
         """Test building with default blocks for a known agent."""
-        result = build_prompt(agent_name="MainAgent")
+        result = build_prompt(agent_name="MainAgent", role=ExecutionType.AGENT)
 
         assert isinstance(result, PromptResult)
         assert result.prompt
@@ -44,11 +46,10 @@ class TestBuildPrompt:
         assert "custom_instructions" in result.blocks_used
         assert "Be helpful and concise" in result.prompt
 
-    def test_unknown_agent_falls_back_to_default(self):
-        """Unknown agent names fall back to default block set."""
-        blocks = get_agent_blocks("UnknownAgent")
-        default_blocks = get_agent_blocks("default")
-        assert blocks == default_blocks
+    def test_unknown_agent_without_role_is_rejected(self):
+        """Role-targeted prompt lookup requires the caller to provide runtime role."""
+        with pytest.raises(PromptBlockContractError, match="role is required"):
+            get_agent_blocks("UnknownAgent")
 
     def test_action_guidance_block_registered_and_used_for_main_agent(self):
         """Regression: action_guidance must be imported and render in MainAgent's prompt.
@@ -65,17 +66,17 @@ class TestBuildPrompt:
         assert reg.content, "action_guidance content must be non-empty"
 
         # In MainAgent's block list
-        assert "action_guidance" in get_agent_blocks("MainAgent")
+        assert "action_guidance" in get_agent_blocks("MainAgent", role=ExecutionType.AGENT)
 
         # Rendered in the final prompt
-        result = build_prompt(agent_name="MainAgent")
+        result = build_prompt(agent_name="MainAgent", role=ExecutionType.AGENT)
         assert "action_guidance" in result.blocks_used
         assert "Drafting vs. Sending" in result.prompt
 
     @pytest.mark.asyncio
     async def test_async_build_skips_sync_token_estimation(self):
         """Prompt builds inside request handlers must not run tokenization on the event loop."""
-        result = build_prompt(agent_name="MainAgent")
+        result = build_prompt(agent_name="MainAgent", role=ExecutionType.AGENT)
 
         assert isinstance(result, PromptResult)
         assert result.prompt
@@ -87,7 +88,7 @@ class TestPromptBuilder:
 
     def test_build_with_disabled_block(self):
         """Disabled blocks are excluded from build output."""
-        builder = PromptBuilder("test_agent")
+        builder = PromptBuilder("MainAgent", role=ExecutionType.AGENT)
         if "role" in builder.blocks:
             builder.blocks["role"].enabled = False
         result = builder.build()
@@ -106,11 +107,11 @@ class TestPromptBuilder:
         real = agent_blocks.get_agent_blocks
         monkeypatch.setattr(
             "framework.prompts.builder.prompt_builder.get_agent_blocks",
-            lambda name: list(reversed(real(name))),
+            lambda name, **kwargs: list(reversed(real(name, **kwargs))),
         )
-        builder = PromptBuilder("MainAgent")
+        builder = PromptBuilder("MainAgent", role=ExecutionType.AGENT)
         got = list(builder.blocks.keys())
-        expected = real("MainAgent")
+        expected = real("MainAgent", role=ExecutionType.AGENT)
         assert got == expected, (
             "_load_default_blocks must re-sort so caller order into "
             "get_agent_blocks doesn't leak into the cache-bearing "
@@ -118,7 +119,7 @@ class TestPromptBuilder:
         )
 
     def test_set_enabled_blocks_rejects_unknown_static_ids(self):
-        builder = PromptBuilder("MainAgent")
+        builder = PromptBuilder("MainAgent", role=ExecutionType.AGENT)
 
         with pytest.raises(ValueError, match="Unknown static prompt block ids"):
             builder.set_enabled_blocks(["role", "renamed_static_block"])
@@ -129,7 +130,10 @@ class TestPromptValidation:
 
     def test_validate_empty_static_blocks_allowed(self):
         """Empty static block list is an explicit, valid selection."""
-        result = validate_prompt_configuration("test_agent", {"static_block_ids": []})
+        result = validate_prompt_configuration(
+            "MainAgent",
+            {"static_block_ids": [], "role": ExecutionType.AGENT},
+        )
         assert result["valid"] is True
         assert result["errors"] == []
 
@@ -139,6 +143,7 @@ class TestPromptValidation:
             {
                 "static_block_ids": ["role", "missing_static"],
                 "dynamic_block_ids": ["available_skills", "missing_context"],
+                "role": ExecutionType.AGENT,
             },
         )
 
@@ -154,6 +159,7 @@ class TestPromptValidation:
             {
                 "static_block_ids": [" role "],
                 "dynamic_block_ids": ["available_skills", "available_skills"],
+                "role": ExecutionType.AGENT,
             },
         )
 
@@ -165,6 +171,7 @@ class TestPromptValidation:
             {
                 "static_block_ids": ["role"],
                 "dynamic_block_ids": ["available_skills", "available_skills"],
+                "role": ExecutionType.AGENT,
             },
         )
 
@@ -177,6 +184,7 @@ class TestPromptValidation:
             {
                 "static_block_ids": ["available_skills"],
                 "dynamic_block_ids": ["role"],
+                "role": ExecutionType.AGENT,
             },
         )
 
@@ -193,6 +201,7 @@ class TestPromptValidation:
                 "static_block_ids": ["role", "communication"],
                 "dynamic_block_ids": ["available_skills"],
                 "prompt_block_overrides": {"available_skills": {"enabled": False}},
+                "role": ExecutionType.AGENT,
             },
         )
 
@@ -213,6 +222,7 @@ class TestPromptValidation:
             {
                 "static_block_ids": [],
                 "dynamic_block_ids": ["optional_context"],
+                "role": ExecutionType.AGENT,
             },
         )
 
@@ -226,6 +236,7 @@ class TestPromptValidation:
                 "static_block_ids": ["role", "communication"],
                 "dynamic_block_ids": [],
                 "prompt_block_overrides": {"role": {"type": "static", "enabled": False}},
+                "role": ExecutionType.AGENT,
             },
         )
 
@@ -236,6 +247,7 @@ class TestPromptValidation:
         """Preview returns expected structure."""
         preview = build_prompt_preview(
             agent_name="MainAgent",
+            role=ExecutionType.AGENT,
             static_block_ids=["role", "communication"],
             custom_instructions="Test",
         )
@@ -253,10 +265,12 @@ class TestPromptValidation:
         # prompt cache without any real configuration difference.
         preview_a = build_prompt_preview(
             agent_name="MainAgent",
+            role=ExecutionType.AGENT,
             static_block_ids=["communication", "role"],
         )
         preview_b = build_prompt_preview(
             agent_name="MainAgent",
+            role=ExecutionType.AGENT,
             static_block_ids=["role", "communication"],
         )
 
@@ -269,6 +283,7 @@ class TestPromptValidation:
     def test_build_prompt_preview_honors_static_content_overrides(self):
         preview = build_prompt_preview(
             agent_name="MainAgent",
+            role=ExecutionType.AGENT,
             static_block_ids=["role"],
             prompt_block_overrides={"role": {"type": "static", "enabled": True, "content": "Tenant role."}},
         )
@@ -279,30 +294,32 @@ class TestPromptValidation:
     def test_build_prompt_preview_ignores_non_targeted_static_content_override(self):
         preview = build_prompt_preview(
             agent_name="MainAgent",
+            role=ExecutionType.AGENT,
             static_block_ids=["role"],
             prompt_block_overrides={
                 "role": {
                     "type": "static",
                     "agents": ["OtherAgent"],
                     "enabled": True,
-                    "content": "Other agent role.",
+                    "content": "Other role.",
                 }
             },
         )
 
         assert preview["blocks_used"] == ["role"]
-        assert "Other agent role." not in preview["preview"]
+        assert "Other role." not in preview["preview"]
 
     def test_build_prompt_preview_rejects_disabled_static_overrides(self):
         with pytest.raises(ValueError, match="Unknown static prompt blocks"):
             build_prompt_preview(
                 agent_name="MainAgent",
+                role=ExecutionType.AGENT,
                 static_block_ids=["role"],
                 prompt_block_overrides={"role": {"type": "static", "enabled": False, "content": "Tenant role."}},
             )
 
     def test_get_block_details_returns_prompt_block_shape(self):
-        details = get_block_details("role", "MainAgent")
+        details = get_block_details("role", "MainAgent", role=ExecutionType.AGENT)
 
         assert details is not None
         assert details["block_type"] == "static"
@@ -510,6 +527,7 @@ class TestPromptValidation:
 
         prompt = build_system_prompt_from_decorator(
             agent_name="RecordsAgent",
+            execution_role=ExecutionType.SUB_AGENT.value,
             system_prompt=None,
             role="Custom delegated role",
             blocks=None,
@@ -523,7 +541,10 @@ class TestPromptValidation:
         from framework.decorators._prompt_assembly import build_system_prompt_from_decorator
         from framework.prompts.errors import PromptBlockContractError
 
-        monkeypatch.setattr("framework.prompts.agent_blocks.get_agent_blocks", lambda _agent_name: ["role", "role"])
+        monkeypatch.setattr(
+            "framework.prompts.agent_blocks.get_agent_blocks",
+            lambda _agent_name, **_kwargs: ["role", "role"],
+        )
 
         with pytest.raises(PromptBlockContractError, match="duplicate blocks value 'role'"):
             build_system_prompt_from_decorator(

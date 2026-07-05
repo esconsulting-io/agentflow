@@ -634,7 +634,7 @@ class Agent(PromptMixin, Executable):
         """
         agent_tools = [
             tool
-            for tool in tool_registry.get_code_tools_for_agent(self.name)
+            for tool in tool_registry.get_code_tools_for_agent(self.name, agent_role=self.role)
             if not tool_registry.is_capability_tool(tool.name)
         ]
         tools_registered = self._register_tools(agent_tools)
@@ -647,7 +647,7 @@ class Agent(PromptMixin, Executable):
         Raises on registration failure rather than returning ``0`` — callers
         cannot otherwise distinguish "no new tools" from a failed reload.
         """
-        return self._register_tools(tool_registry.get_code_tools_for_agent(self.name))
+        return self._register_tools(tool_registry.get_code_tools_for_agent(self.name, agent_role=self.role))
 
     @cached_property
     def tool_manager(self) -> ToolManager:

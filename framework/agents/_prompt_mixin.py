@@ -76,6 +76,7 @@ class PromptMixin:
 
         result = build_prompt(
             agent_name=self.name,
+            role=self.role,
             custom_instructions=self.config.custom_instructions,
         )
         return result.prompt
@@ -109,8 +110,18 @@ class PromptMixin:
         elif isinstance(self.config.custom_instructions, str):
             custom_instruction_text = self.config.custom_instructions
         static_block_ids = static_block_ids_with_custom_instructions(static_block_ids, custom_instruction_text)
-        static_overrides = get_agent_static_content_overrides(self.name, prompt_block_overrides)
-        allowed_static_block_ids = set(get_agent_blocks_with_overrides(self.name, prompt_block_overrides))
+        static_overrides = get_agent_static_content_overrides(
+            self.name,
+            role=self.role,
+            prompt_block_overrides=prompt_block_overrides,
+        )
+        allowed_static_block_ids = set(
+            get_agent_blocks_with_overrides(
+                self.name,
+                role=self.role,
+                prompt_block_overrides=prompt_block_overrides,
+            )
+        )
         allowed_static_block_ids.add(CUSTOM_INSTRUCTIONS_BLOCK_ID)
         unavailable_static_block_ids = [
             block_id for block_id in static_block_ids if block_id not in allowed_static_block_ids
@@ -144,7 +155,7 @@ class PromptMixin:
             self._configured_prompt_cache.pop(cache_key, None)
 
         try:
-            builder = PromptBuilder(self.name)
+            builder = PromptBuilder(self.name, role=self.role)
             if prompt_block_overrides:
                 builder.set_enabled_blocks(static_block_ids, load_missing_known_blocks=True)
             else:
@@ -170,12 +181,21 @@ class PromptMixin:
     ) -> str | None:
         if not _has_static_prompt_block_overrides(prompt_block_overrides):
             return None
-        static_overrides = get_agent_static_content_overrides(self.name, prompt_block_overrides)
+        static_overrides = get_agent_static_content_overrides(
+            self.name,
+            role=self.role,
+            prompt_block_overrides=prompt_block_overrides,
+        )
         try:
-            static_block_ids = get_agent_blocks_with_overrides(self.name, prompt_block_overrides)
+            static_block_ids = get_agent_blocks_with_overrides(
+                self.name,
+                role=self.role,
+                prompt_block_overrides=prompt_block_overrides,
+            )
             return build_prompt(
                 blocks=static_block_ids,
                 agent_name=self.name,
+                role=self.role,
                 custom_instructions=self.config.custom_instructions,
                 block_overrides={block_id: {"content": content} for block_id, content in static_overrides.items()},
             ).prompt
@@ -364,6 +384,7 @@ class PromptMixin:
             session_block_names = configured_dynamic_block_names(
                 self.name,
                 prompt_config,
+                role=self.role,
                 prompt_block_overrides=agent_prompt_block_overrides,
             )
             if isinstance(snapshot, dict):
@@ -382,6 +403,7 @@ class PromptMixin:
                     )
                 build_blocks_coro = prompt_block_registry.build_blocks(
                     self.name,
+                    role=self.role,
                     block_type="dynamic",
                     names=session_block_names,
                     metadata_overrides=agent_prompt_block_overrides,

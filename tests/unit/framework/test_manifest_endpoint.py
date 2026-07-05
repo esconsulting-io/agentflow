@@ -16,6 +16,7 @@ from app.endpoints.manifests import artifacts, prompts, sub_agents, tools
 from framework.artifacts import Artifact
 from framework.models.enums import ExecutionType
 import framework.prompts  # noqa: F401 — triggers content discovery
+from framework.prompts.errors import PromptBlockContractError
 from framework.tools.integration_dependencies import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
     ToolIntegrationDependency,
@@ -26,7 +27,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 
 def test_prompts_for_main_agent_includes_core_blocks() -> None:
-    result = prompts("MainAgent")
+    result = prompts("MainAgent", role=ExecutionType.AGENT)
     static_names = [b["name"] for b in result["static"]]
     assert "soul" in static_names
     assert "role" in static_names
@@ -35,21 +36,14 @@ def test_prompts_for_main_agent_includes_core_blocks() -> None:
     assert orders == sorted(orders)
 
 
-def test_prompts_for_unknown_agent_returns_globals_only() -> None:
-    """Agents not targeted by any name-specific block get only ``agents=[]`` globals."""
-    result = prompts("NotARealAgent")
-    names = [b["name"] for b in result["static"]]
-    assert "communication" in names
-    assert "tool_guidance" in names
-    assert "cached_results" in names
-    assert "error_handling" in names
-    assert "role" not in names
-    assert "soul" not in names
-    assert "constitution" not in names
+def test_prompts_for_unknown_agent_requires_role() -> None:
+    """The manifest endpoint resolves agents before building role-targeted prompt metadata."""
+    with pytest.raises(PromptBlockContractError, match="role is required"):
+        prompts("NotARealAgent")
 
 
 def test_prompts_dynamic_blocks_surfaced_for_main_agent() -> None:
-    result = prompts("MainAgent")
+    result = prompts("MainAgent", role=ExecutionType.AGENT)
     names = [b["name"] for b in result["dynamic"]]
     assert "crm_context" in names
     assert "available_knowledge_bases" in names

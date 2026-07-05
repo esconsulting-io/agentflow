@@ -440,13 +440,24 @@ async def test_sync_prompt_defaults_seeds_only_existing_system_agents(monkeypatc
             "GhostAgent": _MissingInDbAgent,
         },
     )
+    static_default_calls = []
+    dynamic_default_calls = []
+
+    def _static_defaults(agent_name, **kwargs):
+        static_default_calls.append((agent_name, kwargs.get("role")))
+        return [f"{agent_name.lower()}-role", "shared-capabilities"]
+
+    def _dynamic_defaults(agent_name, **kwargs):
+        dynamic_default_calls.append((agent_name, kwargs.get("role")))
+        return [f"{agent_name.lower()}-catalog"]
+
     monkeypatch.setattr(
         "framework.prompts.agent_blocks.get_agent_blocks_with_overrides",
-        lambda agent_name, _overrides: [f"{agent_name.lower()}-role", "shared-capabilities"],
+        _static_defaults,
     )
     monkeypatch.setattr(
         "framework.prompts.runtime_blocks.get_default_dynamic_block_ids",
-        lambda agent_name, **_kwargs: [f"{agent_name.lower()}-catalog"],
+        _dynamic_defaults,
     )
 
     seeded = await _sync_prompt_defaults(fake_db)
@@ -466,6 +477,8 @@ async def test_sync_prompt_defaults_seeds_only_existing_system_agents(monkeypatc
         "static_block_ids": '["mainagent-role", "shared-capabilities"]',
         "dynamic_block_ids": '["mainagent-catalog"]',
     }
+    assert static_default_calls == [("MainAgent", "agent")]
+    assert dynamic_default_calls == [("MainAgent", "agent")]
 
 
 @pytest.mark.asyncio
@@ -488,7 +501,7 @@ async def test_sync_prompt_defaults_converges_existing_tenant_defaults(monkeypat
     )
     monkeypatch.setattr(
         "framework.prompts.agent_blocks.get_agent_blocks_with_overrides",
-        lambda _agent_name, _overrides: ["generic-role"],
+        lambda _agent_name, **_kwargs: ["generic-role"],
     )
     monkeypatch.setattr(
         "framework.prompts.runtime_blocks.get_default_dynamic_block_ids",
@@ -555,7 +568,7 @@ async def test_sync_prompt_defaults_honors_tenant_prompt_block_overrides(monkeyp
     )
     monkeypatch.setattr(
         "framework.prompts.agent_blocks.get_agent_blocks_with_overrides",
-        lambda _agent_name, _overrides: ["role"],
+        lambda _agent_name, **_kwargs: ["role"],
     )
     try:
         seeded = await _sync_prompt_defaults(fake_db)

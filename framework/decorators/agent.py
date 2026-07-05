@@ -9,6 +9,7 @@ from typing import Any
 
 from framework.decorators.exceptions import InvalidAgentDefinitionError
 from framework.models.agent_models import AgentConfig
+from framework.models.enums import ExecutionType
 
 
 def agent(
@@ -67,6 +68,7 @@ def agent(
 
         resolved_system_prompt = build_system_prompt_from_decorator(
             agent_name=agent_name,
+            execution_role=ExecutionType.AGENT.value,
             system_prompt=system_prompt,
             role=role,
             blocks=blocks,

@@ -13,6 +13,7 @@ from typing import Any
 import pytest
 
 from app.endpoints import chat_preparation as exec_mod
+from framework.models.enums import ExecutionType
 from framework.prompts.errors import PromptBlockContractError
 
 pytestmark = pytest.mark.unit
@@ -157,7 +158,7 @@ async def test_prompt_block_contract_error_does_not_degrade(monkeypatch):
 
     monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _raise_contract_error)
 
-    agent = SimpleNamespace(name="PromptAgent", _db_agent_id="agent-db-id")
+    agent = SimpleNamespace(name="PromptAgent", role=ExecutionType.AGENT, _db_agent_id="agent-db-id")
     with pytest.raises(ValueError, match="dynamic_block_ids must be a list"):
         await exec_mod._build_prompt_block_sources_for_agent(
             agent,
@@ -175,7 +176,7 @@ async def test_prompt_block_builder_value_error_degrades(monkeypatch):
 
     monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _raise_builder_error)
 
-    agent = SimpleNamespace(name="PromptAgent", _db_agent_id="agent-db-id")
+    agent = SimpleNamespace(name="PromptAgent", role=ExecutionType.AGENT, _db_agent_id="agent-db-id")
     snapshot, rows = await exec_mod._build_prompt_block_sources_for_agent(
         agent,
         prompt_configs={"agent-db-id": {"dynamic_block_ids": ["tenant_context"]}},

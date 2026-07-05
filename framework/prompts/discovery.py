@@ -41,7 +41,7 @@ logger = get_logger()
 
 _PROMPT_MD = "PROMPT.md"
 _PROMPT_PY = "PROMPT.py"
-_ALLOWED_FRONTMATTER = frozenset(("agents", "order", "category", "description"))
+_ALLOWED_FRONTMATTER = frozenset(("agents", "roles", "order", "category", "description"))
 _STATIC_SUBDIR = "static"
 _DYNAMIC_SUBDIR = "dynamic"
 
@@ -164,6 +164,12 @@ def _register_static_from_md(path: Path, *, name: str, order: int | None) -> Non
             f"(got {type(raw_agents).__name__}). Use ``agents: [MainAgent]`` or "
             "a multi-line list; single-string form is no longer accepted."
         )
+    raw_roles = frontmatter.get("roles")
+    if raw_roles is not None and not isinstance(raw_roles, list):
+        raise ValueError(
+            f"{path}: ``roles`` frontmatter field must be a YAML list "
+            f"(got {type(raw_roles).__name__}). Use ``roles: [sub_agent]`` or a multi-line list."
+        )
     category = _frontmatter_string(frontmatter, "category", path, default="context")
     description = _frontmatter_string(frontmatter, "description", path, default="")
     final_order = _frontmatter_order(frontmatter, path, default=order)
@@ -175,6 +181,7 @@ def _register_static_from_md(path: Path, *, name: str, order: int | None) -> Non
             name,
             body,
             agents=raw_agents,
+            roles=raw_roles,
             category=category,
             order=final_order,
             description=description,

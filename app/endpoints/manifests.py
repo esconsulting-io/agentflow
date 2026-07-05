@@ -35,7 +35,7 @@ async def get_agent_manifest(name: str = Path(..., description="Agent name, e.g.
     db = await get_database()
     return {
         "agent": name,
-        "prompts": prompts(name),
+        "prompts": prompts(name, role=agent.role),
         "artifacts": await artifacts(db, agent_id),
         "skills": await skills(db, agent_id),
         "tools": tools(agent),
@@ -58,10 +58,11 @@ def _require_db_agent_id(agent: Agent, name: str) -> str:
     return agent_id
 
 
-def prompts(agent_name: str) -> dict[str, list[dict]]:
+def prompts(agent_name: str, *, role=None) -> dict[str, list[dict]]:
     """Split prompt blocks into static + dynamic buckets, preserving render order."""
     static_regs = prompt_block_registry.list(
         agent_name,
+        role=role,
         block_type="static",
         renderable_only=True,
     )
@@ -72,12 +73,14 @@ def prompts(agent_name: str) -> dict[str, list[dict]]:
             "category": r.category,
             "order": r.order,
             "description": r.description,
+            "roles": list(r.roles),
         }
         for r in static_regs
     ]
 
     dynamic_regs = prompt_block_registry.list(
         agent_name,
+        role=role,
         block_type="dynamic",
         renderable_only=True,
     )
@@ -87,6 +90,7 @@ def prompts(agent_name: str) -> dict[str, list[dict]]:
             "category": r.category,
             "ttl": r.ttl,
             "description": r.description,
+            "roles": list(r.roles),
         }
         for r in dynamic_regs
     ]

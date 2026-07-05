@@ -28,7 +28,7 @@ from framework.prompts.metadata_overrides import (
 _UNORDERED_SORT_KEY: int = 10_000
 
 
-def get_agent_blocks(agent_name: str) -> list[str]:
+def get_agent_blocks(agent_name: str, *, role: Any = None) -> list[str]:
     """Return the ordered list of static block names for ``agent_name``.
 
     Blocks are included when their targeting matches the agent (omitted
@@ -46,6 +46,7 @@ def get_agent_blocks(agent_name: str) -> list[str]:
     """
     regs = prompt_block_registry.list(
         agent_name,
+        role=role,
         block_type="static",
         renderable_only=True,
     )
@@ -55,14 +56,17 @@ def get_agent_blocks(agent_name: str) -> list[str]:
 
 def get_agent_blocks_with_overrides(
     agent_name: str,
+    *,
+    role: Any = None,
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[str]:
     """Return effective static block defaults after tenant metadata overrides."""
     if not prompt_block_overrides:
-        return get_agent_blocks(agent_name)
+        return get_agent_blocks(agent_name, role=role)
 
     registrations = prompt_block_registrations_with_overrides(
         agent_name=agent_name,
+        role=role,
         registrations=prompt_block_registry.list(None, block_type="static", renderable_only=True),
         overrides=prompt_block_overrides,
     )
@@ -72,6 +76,8 @@ def get_agent_blocks_with_overrides(
 
 def get_agent_static_content_overrides(
     agent_name: str,
+    *,
+    role: Any = None,
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, str]:
     """Return effective static content overrides that apply to ``agent_name``."""
@@ -89,7 +95,7 @@ def get_agent_static_content_overrides(
         if (
             not isinstance(effective_override, Mapping)
             or not prompt_block_enabled(reg, effective_override)
-            or not prompt_block_targets_agent(reg, agent_name, effective_override)
+            or not prompt_block_targets_agent(reg, agent_name, effective_override, role=role)
         ):
             continue
         content = effective_override.get("content")

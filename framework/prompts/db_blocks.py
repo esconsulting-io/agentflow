@@ -288,6 +288,7 @@ def runtime_db_prompt_blocks(blocks: list[dict[str, Any]]) -> list[dict[str, Any
 async def build_registered_prompt_blocks(
     agent_name: str,
     *,
+    role: Any = None,
     registry: PromptBlockRegistry = prompt_block_registry,
     preload_only: bool = False,
     names: list[str] | None = None,
@@ -309,7 +310,12 @@ async def build_registered_prompt_blocks(
             reg.name
             for reg, override in prompt_block_registrations_with_overrides(
                 agent_name=agent_name,
-                registrations=registry.list(None if metadata_overrides else agent_name, block_type="dynamic"),
+                role=role,
+                registrations=registry.list(
+                    None if metadata_overrides else agent_name,
+                    role=None if metadata_overrides else role,
+                    block_type="dynamic",
+                ),
                 overrides=metadata_overrides,
             )
             if prompt_block_is_preloadable(reg, override)
@@ -320,11 +326,13 @@ async def build_registered_prompt_blocks(
         names = configured_dynamic_block_names(
             agent_name,
             prompt_config,
+            role=role,
             prompt_block_overrides=metadata_overrides,
             registry=registry,
         )
     context_blocks = await registry.build_blocks(
         agent_name,
+        role=role,
         block_type="dynamic",
         names=names,
         metadata_overrides=metadata_overrides,

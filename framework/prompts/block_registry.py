@@ -33,7 +33,13 @@ import time
 from typing import Any, Literal, cast, get_args
 
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.agent_targets import validate_prompt_block_agents
+from framework.models.enums import ExecutionType
+from framework.prompts.agent_targets import (
+    prompt_block_targets_runtime_agent,
+    validate_agent_execution_role,
+    validate_prompt_block_agents,
+    validate_prompt_block_roles,
+)
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import (
     prompt_block_order,
@@ -81,6 +87,7 @@ class PromptContext:
     """Runtime context passed to dynamic prompt block builders that accept ``ctx``."""
 
     agent_name: str
+    role: str | None = None
     tenant_id: str | None = None
     user_id: str | None = None
     agent_id: str | None = None
@@ -88,7 +95,7 @@ class PromptContext:
     memory_policy: dict[str, Any] | None = None
 
     @classmethod
-    def current(cls, *, agent_name: str) -> PromptContext:
+    def current(cls, *, agent_name: str, role: ExecutionType | str | None = None) -> PromptContext:
         from framework.context.tool_context import (
             get_agent_id,
             get_memory_policy,
@@ -99,6 +106,7 @@ class PromptContext:
 
         return cls(
             agent_name=agent_name,
+            role=validate_agent_execution_role(role),
             tenant_id=get_tenant_id(),
             user_id=get_user_id(),
             agent_id=get_agent_id(),
@@ -378,6 +386,7 @@ class PromptBlockRegistration:
     name: str
     description: str = ""
     agents: list[str] = field(default_factory=list)
+    roles: list[str] = field(default_factory=list)
     content: str | None = None
     builder: BlockBuilder | None = None
     ttl: int | None = None
@@ -413,6 +422,8 @@ class PromptBlockRegistration:
 
     def __post_init__(self) -> None:
         self.name = _validate_prompt_block_tag_name(self.name)
+        self.agents = validate_prompt_block_agents(self.agents, allow_empty=True)
+        self.roles = validate_prompt_block_roles(self.roles, allow_empty=True)
         if self.category not in _VALID_CATEGORIES:
             raise ValueError(
                 f"Invalid category {self.category!r} for block {self.name!r}. "
@@ -528,6 +539,7 @@ class PromptBlockRegistry:
         description: str = "",
         category: Category = "core",
         agents: list[str] | None = None,
+        roles: list[str] | None = None,
         order: int | None = None,
     ) -> None:
         self._register(
@@ -535,6 +547,7 @@ class PromptBlockRegistry:
                 name=name,
                 description=description,
                 agents=agents if agents is not None else [],
+                roles=roles if roles is not None else [],
                 content=content,
                 category=category,
                 configurable=True,
@@ -549,6 +562,7 @@ class PromptBlockRegistry:
         self,
         agent_name: str | None = None,
         *,
+        role: Any = None,
         block_type: PromptBlockType | None = None,
         renderable_only: bool = False,
     ) -> list[PromptBlockRegistration]:
@@ -571,7 +585,7 @@ class PromptBlockRegistry:
         for reg in self._blocks.values():
             if not reg.enabled:
                 continue
-            if agent_name is not None and reg.agents and agent_name not in reg.agents:
+            if not prompt_block_targets_runtime_agent(reg, agent_name=agent_name, role=role):
                 continue
             if block_type is not None and reg.block_type != block_type:
                 continue
@@ -875,6 +889,7 @@ class PromptBlockRegistry:
         cache_key: PromptBlockCacheKey,
         reg: PromptBlockRegistration,
         agent_name: str,
+        role: Any = None,
     ) -> None:
         if cache_key in self._refresh_tasks:
             return
@@ -883,7 +898,7 @@ class PromptBlockRegistry:
             current_task = asyncio.current_task()
             try:
                 try:
-                    result = await self._run_builder_timed(reg, agent_name)
+                    result = await self._run_builder_timed(reg, agent_name, role)
                 except SkipPromptBlockCache:
                     return
                 except PromptBlockEmpty:
@@ -925,6 +940,7 @@ class PromptBlockRegistry:
         self,
         agent_name: str,
         *,
+        role: Any = None,
         block_type: PromptBlockType | None = None,
         names: list[str] | None = None,
         metadata_overrides: dict[str, dict[str, Any]] | None = None,
@@ -938,10 +954,15 @@ class PromptBlockRegistry:
         reporting can set ``raise_on_error=True``.
         """
         overrides = validate_prompt_block_overrides(metadata_overrides, field_name="metadata_overrides")
-        candidates = self.list(None if overrides else agent_name, block_type=block_type)
+        candidates = self.list(
+            None if overrides else agent_name,
+            role=None if overrides else role,
+            block_type=block_type,
+        )
         candidate_overrides = (
             prompt_block_registrations_with_overrides(
                 agent_name=agent_name,
+                role=role,
                 registrations=candidates,
                 overrides=overrides,
             )
@@ -1022,7 +1043,12 @@ class PromptBlockRegistry:
                         continue
                     if not raise_on_error:
                         self._cache[cache_key] = (content, write_ts, now)
-                        self._schedule_cache_refresh(cache_key=cache_key, reg=reg, agent_name=agent_name)
+                        self._schedule_cache_refresh(
+                            cache_key=cache_key,
+                            reg=reg,
+                            agent_name=agent_name,
+                            role=role,
+                        )
                         self._emit_cache_metric("stale", reg.name)
                         if content:
                             content_by_name[reg.name] = content
@@ -1040,7 +1066,7 @@ class PromptBlockRegistry:
             }
 
         built = await asyncio.gather(
-            *(self._run_builder_with_timeout(reg, agent_name) for reg, _override in to_build),
+            *(self._run_builder_with_timeout(reg, agent_name, role) for reg, _override in to_build),
             return_exceptions=True,
         )
 
@@ -1107,9 +1133,10 @@ class PromptBlockRegistry:
     async def _run_builder_with_timeout(
         reg: PromptBlockRegistration,
         agent_name: str,
+        role: Any = None,
     ) -> tuple[str | None, float]:
         return await asyncio.wait_for(
-            PromptBlockRegistry._run_builder_timed(reg, agent_name),
+            PromptBlockRegistry._run_builder_timed(reg, agent_name, role),
             timeout=_PROMPT_BLOCK_BUILDER_TIMEOUT_SECONDS,
         )
 
@@ -1117,13 +1144,14 @@ class PromptBlockRegistry:
     async def _run_builder_timed(
         reg: PromptBlockRegistration,
         agent_name: str,
+        role: Any = None,
     ) -> tuple[str | None, float]:
         assert reg.builder is not None
         start = time.perf_counter()
         try:
             with prompt_block_name_context(reg.name):
                 if _builder_takes_prompt_context(reg.builder):
-                    content = await reg.builder(PromptContext.current(agent_name=agent_name))
+                    content = await reg.builder(PromptContext.current(agent_name=agent_name, role=role))
                 elif _builder_takes_agent_name(reg.builder):
                     content = await reg.builder(agent_name)
                 else:
@@ -1199,6 +1227,7 @@ def _is_same_prompt_block_source(existing: PromptBlockRegistration, incoming: Pr
         return False
     return (
         existing.agents == incoming.agents
+        and existing.roles == incoming.roles
         and existing.description == incoming.description
         and existing.content == incoming.content
         and existing.ttl == incoming.ttl
@@ -1254,6 +1283,7 @@ def static_block(
     content: str,
     *,
     agents: list[str] | None = None,
+    roles: list[str] | None = None,
     category: Category = "core",
     order: int | None = None,
     description: str = "",
@@ -1264,8 +1294,9 @@ def static_block(
     The returned string is the same content passed in, so block
     constants remain importable (``SOUL = static_block(...)``).
 
-    ``agents`` accepts exact agent names as ``list[str] | None``. Omit
-    ``agents`` to target all agents.
+    ``agents`` accepts exact agent names as ``list[str] | None``. ``roles``
+    accepts exact :class:`ExecutionType` values such as ``"sub_agent"``.
+    Omit both to target all agents.
 
     Usage::
 
@@ -1280,10 +1311,12 @@ def static_block(
         )
     """
     validated_agents = validate_prompt_block_agents(agents)
+    validated_roles = validate_prompt_block_roles(roles)
     prompt_block_registry._register_static_block(
         name,
         content,
         agents=validated_agents,
+        roles=validated_roles,
         category=category,
         order=order,
         description=description,
@@ -1295,6 +1328,7 @@ def prompt_block(
     name: str | None = None,
     *,
     agents: list[str] | None = None,
+    roles: list[str] | None = None,
     ttl: int | None = None,
     category: Category = "context",
     order: int | None = None,
@@ -1315,8 +1349,9 @@ def prompt_block(
     the ``prompts/dynamic/<name>/PROMPT.py`` folder name; direct imports fall
     back to the decorated function name.
 
-    ``agents`` accepts exact agent names as ``list[str] | None``. Omit
-    ``agents`` to target all agents.
+    ``agents`` accepts exact agent names as ``list[str] | None``. ``roles``
+    accepts exact :class:`ExecutionType` values such as ``"sub_agent"``.
+    Omit both to target all agents.
 
     If the decorated function has an ``agent_name`` parameter, the current
     agent's name is passed at build time (detected via ``inspect.signature``).
@@ -1344,6 +1379,7 @@ def prompt_block(
         if name != name.strip():
             raise ValueError("prompt_block(name=...) cannot contain leading or trailing whitespace")
     validated_agents = validate_prompt_block_agents(agents)
+    validated_roles = validate_prompt_block_roles(roles)
     explicit_name = name if isinstance(name, str) else None
 
     def decorator(fn: BlockBuilder) -> BlockBuilder:
@@ -1356,6 +1392,7 @@ def prompt_block(
         registration = PromptBlockRegistration(
             name=resolved,
             agents=validated_agents,
+            roles=validated_roles,
             builder=fn,
             ttl=ttl,
             category=category,

@@ -9,7 +9,8 @@
 # number (like `15-my_block`) to pin its render order — stripped from the
 # name but used as `order` automatically.
 #
-# Omit `agents` for all-agent blocks. Add `agents: [MainAgent]` only when the
+# Omit `agents`/`roles` for all-agent blocks. Prefer `roles: [sub_agent]` or
+# `roles: [agent]` for role-wide blocks; use `agents: [MainAgent]` only when a
 # block is intentionally scoped to exact agent names.
 category: context              # core | capabilities | context
 description: One-line summary for the /capabilities endpoint and inspect CLI

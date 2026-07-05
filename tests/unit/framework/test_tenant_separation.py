@@ -540,6 +540,114 @@ class TestTenantToolState:
         assert "ELSE tools.is_active" in tool_upserts[0]
 
     @pytest.mark.asyncio
+    async def test_decorator_sync_expands_role_targets_from_registered_and_db_sub_agents(self, tool_state, monkeypatch):
+        """Role-targeted system tools follow registered sub-agent classes and DB parent links."""
+        from framework.agents.agent_factory import AgentFactory
+        from framework.agents.sub_agent import SubAgent
+        from framework.models.enums import ExecutionType
+        from framework.registry import tool_registry
+
+        class _Result:
+            def __init__(self, rows=None, rowcount=0):
+                self._rows = rows or []
+                self.rowcount = rowcount
+
+            def fetchall(self):
+                return self._rows
+
+        class _Session:
+            def __init__(self):
+                self.agent_tool_inserts: list[dict] = []
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def execute(self, statement, params=None):
+                sql = str(statement)
+                if "SELECT id, name FROM agents" in sql:
+                    return _Result(
+                        rows=[
+                            SimpleNamespace(id="agent-main", name="MainAgent"),
+                            SimpleNamespace(id="agent-registered-sub", name="RegisteredSubAgent"),
+                            SimpleNamespace(id="agent-db-sub", name="DbSubAgent"),
+                            SimpleNamespace(id="agent-tenant-root", name="TenantRootAgent"),
+                        ]
+                    )
+                if "FROM agent_subagents rel" in sql:
+                    return _Result(rows=[SimpleNamespace(name="DbSubAgent")])
+                if "SELECT name FROM tools" in sql and "NOT (name = ANY" in sql:
+                    return _Result(rows=[])
+                if "SELECT name FROM tools" in sql:
+                    return _Result(rows=[SimpleNamespace(name="root_role_tool"), SimpleNamespace(name="sub_role_tool")])
+                if "INSERT INTO agent_tools" in sql:
+                    self.agent_tool_inserts.append(params or {})
+                if "SELECT at.tool_name" in sql:
+                    return _Result(rows=[])
+                return _Result(rowcount=1)
+
+            async def commit(self):
+                return None
+
+        class _Db:
+            def __init__(self):
+                self.session = _Session()
+
+            def async_session_factory(self):
+                return self.session
+
+        root_tool = _make_mock_tool("root_role_tool")
+        sub_tool = _make_mock_tool("sub_role_tool")
+        for tool in (root_tool, sub_tool):
+            tool.auth = None
+            tool.supports_async = False
+            tool.approval_config = None
+
+        db = _Db()
+        monkeypatch.setattr(
+            AgentFactory,
+            "list_implementations",
+            classmethod(lambda _cls: {"RegisteredSubAgent": SubAgent}),
+        )
+
+        with tool_registry._lock:
+            original_tools = dict(tool_registry._tools_by_name)
+            original_targets = {
+                name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()
+            }
+            original_role_targets = {
+                name: set(targets) for name, targets in tool_registry._decorator_declared_role_targets.items()
+            }
+            tool_registry._tools_by_name.clear()
+            tool_registry._tools_by_name.update({"root_role_tool": root_tool, "sub_role_tool": sub_tool})
+            tool_registry._decorator_declared_targets.clear()
+            tool_registry._decorator_declared_role_targets.clear()
+            tool_registry._decorator_declared_role_targets["root_role_tool"] = {ExecutionType.AGENT.value}
+            tool_registry._decorator_declared_role_targets["sub_role_tool"] = {ExecutionType.SUB_AGENT.value}
+
+        try:
+            await tool_state.sync_decorator_targets_to_db(db)
+        finally:
+            with tool_registry._lock:
+                tool_registry._tools_by_name.clear()
+                tool_registry._tools_by_name.update(original_tools)
+                tool_registry._decorator_declared_targets.clear()
+                tool_registry._decorator_declared_targets.update(original_targets)
+                tool_registry._decorator_declared_role_targets.clear()
+                tool_registry._decorator_declared_role_targets.update(original_role_targets)
+
+        inserted_agent_ids_by_tool = {}
+        for params in db.session.agent_tool_inserts:
+            inserted_agent_ids_by_tool.setdefault(params["tool_name"], set()).add(params["agent_id"])
+
+        assert inserted_agent_ids_by_tool == {
+            "root_role_tool": {"agent-main", "agent-tenant-root"},
+            "sub_role_tool": {"agent-registered-sub", "agent-db-sub"},
+        }
+
+    @pytest.mark.asyncio
     async def test_decorator_sync_does_not_prune_unscoped_system_tool_rows(self, tool_state):
         """Unscoped system tools are global; active rows are not stale moved assignments."""
         from framework.registry import tool_registry

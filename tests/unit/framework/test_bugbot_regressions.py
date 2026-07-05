@@ -90,9 +90,9 @@ def test_available_skills_is_dynamic_prompt_block():
     assert reg is not None
     assert reg.block_type == "dynamic"
     assert reg.builder is not None
-    assert "available_skills" not in get_agent_blocks("RecordsAgent")
-    assert "available_skills" not in get_agent_blocks("MeetingsAgent")
-    assert "available_skills" not in get_agent_blocks("EmailsAgent")
+    assert "available_skills" not in get_agent_blocks("RecordsAgent", role=ExecutionType.SUB_AGENT)
+    assert "available_skills" not in get_agent_blocks("MeetingsAgent", role=ExecutionType.SUB_AGENT)
+    assert "available_skills" not in get_agent_blocks("EmailsAgent", role=ExecutionType.SUB_AGENT)
 
 
 @pytest.mark.asyncio

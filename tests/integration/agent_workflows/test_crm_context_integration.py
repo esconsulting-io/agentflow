@@ -192,7 +192,7 @@ class TestPromptBlockRegistry:
         async def my_block() -> str:
             return "<test>decorator</test>"
 
-        blocks = prompt_block_registry.list("TestDecoratorAgent")
+        blocks = prompt_block_registry.list("TestDecoratorAgent", role="agent")
         found = [b for b in blocks if b.name == "decorator_test"]
         assert len(found) == 1
 

@@ -398,26 +398,6 @@ DEFAULT_RECOMMENDER_SYSTEM_PROMPT = (
 # ============ AGENT NAMES ============
 MAIN_AGENT_NAME = "MainAgent"
 
-# Canonical names of the background-dispatchable MainAgent sub-agents (each
-# `@sub_agent` class defaults its name to the class name). Single source of
-# truth for tools scoped to every specialist sub-agent that can run as a
-# `sub_agent_async` background job but not the root agent, such as the
-# child-to-parent message channel. Only `@sub_agent` classes with
-# `parents=[MAIN_AGENT_NAME]` belong here. `ModelCouncilAgent` has `parents=[]`,
-# so it remains an internal tool implementation detail. A drift-guard test
-# (`tests/unit/config/test_sub_agent_names_roster.py`) cross-checks this list
-# against the actual registered roster.
-SUB_AGENT_NAMES = (
-    "DefaultSubAgent",
-    "ResearchAgent",
-    "RecordsAgent",
-    "EmailsAgent",
-    "TasksAgent",
-    "MeetingsAgent",
-    "SnowflakeAgent",
-    "SlackAgent",
-)
-
 # Auth0 custom-claim namespace + key. Override via env vars when AgentFlow
 # is deployed with a different Auth0 configuration.
 AUTH0_CLAIM_NAMESPACE = os.getenv("AUTH0_CLAIM_NAMESPACE", "https://useagentflow.co/")
@@ -797,7 +777,6 @@ __all__ = [
     "AGENTFLOW_STRICT_DISCOVERY",
     # Main agent name
     "MAIN_AGENT_NAME",
-    "SUB_AGENT_NAMES",
     "LOCAL_DEVELOPMENT_ENVIRONMENTS",
     # Settings instance
     "local_development_features_enabled",

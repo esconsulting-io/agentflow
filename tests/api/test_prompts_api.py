@@ -73,6 +73,7 @@ class FakePromptBlock:
 class FakeAgent:
     def __init__(self, name: str):
         self.name = name
+        self.role = "sub_agent" if name == "PromptSubAgent" else "agent"
         self._db_agent_id: str | None = None
         self.sub_agents: dict[str, FakeAgent] = {}
         self.system_message_requests: list[RuntimeContext] = []
@@ -261,6 +262,7 @@ def prompt_api_harness(monkeypatch):
     def _list_prompt_blocks(
         agent_name: str,
         *,
+        role: Any = None,
         prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
     ) -> list[FakePromptBlock]:
         blocks = [
@@ -322,6 +324,7 @@ def prompt_api_harness(monkeypatch):
     def _get_default_prompt_config(
         agent_name: str,
         *,
+        role: Any = None,
         prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
     ) -> dict[str, list[str]]:
         static_block_ids = list(_get_agent_defaults(agent_name)["static_block_ids"])
@@ -335,6 +338,7 @@ def prompt_api_harness(monkeypatch):
     def _get_configurable_dynamic_block_ids(
         _agent_name: str,
         *,
+        role: Any = None,
         prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
     ) -> list[str]:
         dynamic_block_ids = ["catalog_context", "optional_context"]
@@ -344,6 +348,8 @@ def prompt_api_harness(monkeypatch):
 
     def _get_agent_blocks_with_overrides(
         agent_name: str,
+        *,
+        role: Any = None,
         prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
     ) -> list[str]:
         static_block_ids = ["role", "communication", f"{agent_name}-custom"]
@@ -372,6 +378,8 @@ def prompt_api_harness(monkeypatch):
         static_block_ids: list[str],
         custom_instructions: str | None = None,
         prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
+        *,
+        role: Any = None,
     ) -> dict[str, Any]:
         blocks_used = list(static_block_ids)
         captures["preview_calls"].append(
@@ -405,6 +413,7 @@ def prompt_api_harness(monkeypatch):
         block_id: str,
         agent_name: str = "default",
         *,
+        role: Any = None,
         prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
     ) -> dict[str, Any] | None:
         captures["block_details_calls"].append(

@@ -1,14 +1,6 @@
 ---
-agents:
-- DefaultSubAgent
-- EmailsAgent
-- MeetingsAgent
-- ModelCouncilAgent
-- RecordsAgent
-- ResearchAgent
-- SlackAgent
-- SnowflakeAgent
-- TasksAgent
+roles:
+- sub_agent
 category: capabilities
 description: Delegation semantics and output syntax for sub-agents
 ---

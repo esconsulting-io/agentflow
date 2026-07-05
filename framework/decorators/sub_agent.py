@@ -19,6 +19,7 @@ from framework.decorators.exceptions import InvalidAgentDefinitionError
 from framework.decorators.tool import ApprovalConfigInput, _process_approval_config
 from framework.llm.model_registry import normalize_llm_config
 from framework.models.agent_models import AgentConfig
+from framework.models.enums import ExecutionType
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY
 
 
@@ -90,6 +91,7 @@ def sub_agent(
 
         resolved_system_prompt = build_system_prompt_from_decorator(
             agent_name=agent_name,
+            execution_role=ExecutionType.SUB_AGENT.value,
             system_prompt=system_prompt,
             role=role,
             blocks=blocks,

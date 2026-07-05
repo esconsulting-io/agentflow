@@ -7,8 +7,9 @@ and token estimation.
 
 Usage:
     from framework.prompts import build_prompt
+    from framework.models.enums import ExecutionType
 
-    result = build_prompt(agent_name="MainAgent")
+    result = build_prompt(agent_name="MainAgent", role=ExecutionType.AGENT)
     print(result.prompt)
 """
 
@@ -50,6 +51,8 @@ def build_prompt(
     custom_instructions: str | None = None,
     block_overrides: dict[str, dict[str, Any]] | None = None,
     token_count_model: str | None = None,
+    *,
+    role: Any = None,
 ) -> PromptResult:
     """Build a system prompt from blocks.
 
@@ -62,7 +65,7 @@ def build_prompt(
     Returns:
         PromptResult with assembled prompt and metadata.
     """
-    builder = PromptBuilder(agent_name)
+    builder = PromptBuilder(agent_name, role=role)
     if blocks is not None:
         builder.set_enabled_blocks(
             static_block_ids_with_custom_instructions(blocks, custom_instructions),
@@ -115,6 +118,7 @@ def _reg_to_prompt_block(reg: PromptBlockRegistration) -> PromptBlock:
         order=reg.order,
         ttl=reg.ttl,
         agents=list(reg.agents),
+        roles=list(reg.roles),
         enabled=reg.enabled,
     )
 
@@ -160,6 +164,7 @@ def _prompt_block_sort_key(block: PromptBlock) -> tuple[int, str]:
 def list_available_blocks(
     agent_name: str | None = None,
     *,
+    role: Any = None,
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[PromptBlock]:
     """List all available configurable blocks with metadata."""
@@ -167,7 +172,12 @@ def list_available_blocks(
     blocks: list[PromptBlock] = []
     registrations = prompt_block_registrations_with_overrides(
         agent_name=agent_name,
-        registrations=prompt_block_registry.list(None if overrides else agent_name, renderable_only=True),
+        role=role,
+        registrations=prompt_block_registry.list(
+            None if overrides else agent_name,
+            role=None if overrides else role,
+            renderable_only=True,
+        ),
         overrides=overrides,
     )
     for reg, override in registrations:
@@ -186,18 +196,19 @@ def list_available_blocks(
 def list_prompt_blocks(
     agent_name: str | None = None,
     *,
+    role: Any = None,
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> list[PromptBlock]:
     """List all available prompt blocks with metadata."""
-    return list_available_blocks(agent_name, prompt_block_overrides=prompt_block_overrides)
+    return list_available_blocks(agent_name, role=role, prompt_block_overrides=prompt_block_overrides)
 
 
-def get_agent_defaults(agent_name: str) -> dict[str, Any]:
+def get_agent_defaults(agent_name: str, *, role: Any = None) -> dict[str, Any]:
     """Get default configuration for an agent."""
     return {
         "agent_name": agent_name,
-        "static_block_ids": list(get_agent_blocks(agent_name)),
-        "dynamic_block_ids": get_default_dynamic_block_ids(agent_name),
+        "static_block_ids": list(get_agent_blocks(agent_name, role=role)),
+        "dynamic_block_ids": get_default_dynamic_block_ids(agent_name, role=role),
         "available_agents": list_agents(),
     }
 
@@ -207,6 +218,8 @@ def build_prompt_preview(
     static_block_ids: list[str],
     custom_instructions: str | None = None,
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
+    *,
+    role: Any = None,
 ) -> dict[str, Any]:
     """Build a prompt preview for the frontend."""
     overrides = validate_prompt_block_overrides(prompt_block_overrides)
@@ -216,16 +229,19 @@ def build_prompt_preview(
             "static_block_ids": static_block_ids,
             "dynamic_block_ids": [],
             "prompt_block_overrides": overrides,
+            "role": role,
         },
     )
     if not validation["valid"]:
         raise ValueError(f"Invalid prompt preview configuration: {validation['errors']}")
 
-    builder = PromptBuilder(agent_name)
+    builder = PromptBuilder(agent_name, role=role)
     selected_static_block_ids = static_block_ids_with_custom_instructions(static_block_ids, custom_instructions)
     builder.set_enabled_blocks(selected_static_block_ids, load_missing_known_blocks=bool(overrides))
     if overrides:
-        builder.set_block_contents(get_agent_static_content_overrides(agent_name, overrides))
+        builder.set_block_contents(
+            get_agent_static_content_overrides(agent_name, role=role, prompt_block_overrides=overrides)
+        )
 
     if custom_instructions:
         builder.set_custom_instructions(custom_instructions)
@@ -279,10 +295,12 @@ def validate_prompt_configuration(agent_name: str, blocks_config: dict[str, Any]
         return {"valid": False, "errors": errors, "warnings": warnings}
     prompt_block_overrides = blocks_config.get("prompt_block_overrides")
     effective_prompt_block_overrides = prompt_block_overrides if isinstance(prompt_block_overrides, dict) else None
+    role = blocks_config.get("role")
     allowed_static_block_ids = {
         block.id
         for block in list_available_blocks(
             agent_name,
+            role=role,
             prompt_block_overrides=effective_prompt_block_overrides,
         )
         if block.block_type == "static"
@@ -291,6 +309,7 @@ def validate_prompt_configuration(agent_name: str, blocks_config: dict[str, Any]
     allowed_dynamic_block_ids = set(
         get_configurable_dynamic_block_ids(
             agent_name,
+            role=role,
             prompt_block_overrides=effective_prompt_block_overrides,
         )
     )
@@ -315,6 +334,7 @@ def get_block_details(
     block_id: str,
     agent_name: str | None = None,
     *,
+    role: Any = None,
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
 ) -> dict[str, Any] | None:
     """Get detailed information about a specific block."""
@@ -323,6 +343,7 @@ def get_block_details(
             block
             for block in list_available_blocks(
                 agent_name,
+                role=role,
                 prompt_block_overrides=prompt_block_overrides,
             )
             if block.id == block_id
@@ -351,8 +372,9 @@ class PromptBuilder:
     Reads block metadata from the global PromptBlockRegistry.
     """
 
-    def __init__(self, agent_name: str = "default"):
+    def __init__(self, agent_name: str = "default", *, role: Any = None):
         self.agent_name = agent_name
+        self.role = role
         self.blocks: dict[str, PromptBlock] = {}
         self.custom_instructions: str | None = None
         self._include_custom_instructions = True
@@ -367,7 +389,7 @@ class PromptBuilder:
         future regression in that helper would otherwise surface as
         mysterious cache-miss cost/latency spikes with no obvious link.
         """
-        for block_id in get_agent_blocks(self.agent_name):
+        for block_id in get_agent_blocks(self.agent_name, role=self.role):
             reg = prompt_block_registry.get_block(block_id)
             if reg is not None:
                 self.blocks[block_id] = _reg_to_prompt_block(reg)

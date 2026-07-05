@@ -39,6 +39,7 @@ class PromptBlock(BaseModel):
     order: int | None = None
     ttl: int | None = None
     agents: list[str] = Field(default_factory=list)
+    roles: list[str] = Field(default_factory=list)
     enabled: bool = Field(True, description="Whether this block is active in the current configuration")
 
     @property

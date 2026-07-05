@@ -144,6 +144,7 @@ _DRAFT_REPLY_ROLE_FULL = _DRAFT_REPLY_ROLE + "\n\n" + _DRAFT_REPLY_SKILL_CONTENT
 _draft_reply_prompt_result = build_prompt(
     blocks=["role", "tool_guidance", "error_handling"],
     agent_name=MAIN_AGENT_NAME,
+    role="agent",
     block_overrides={"role": {"content": _DRAFT_REPLY_ROLE_FULL}},
 )
 DRAFT_REPLY_SYSTEM_PROMPT = _draft_reply_prompt_result.prompt
@@ -1132,6 +1133,7 @@ _DRAFT_EMAIL_ROLE_FULL = _DRAFT_EMAIL_ROLE + "\n\n" + _DRAFT_EMAIL_SKILL_CONTENT
 _draft_email_prompt_result = build_prompt(
     blocks=["role", "tool_guidance", "error_handling"],
     agent_name=MAIN_AGENT_NAME,
+    role="agent",
     block_overrides={"role": {"content": _DRAFT_EMAIL_ROLE_FULL}},
 )
 DRAFT_EMAIL_SYSTEM_PROMPT = _draft_email_prompt_result.prompt

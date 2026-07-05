@@ -30,6 +30,7 @@ from app.endpoints.shared import (
     PromptConfigurationRequest,
     PromptConfigurationResponse,
 )
+from framework.models.enums import ExecutionType
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.runtime_blocks import RuntimePromptBlockGroups
 
@@ -55,6 +56,7 @@ class TestPromptConfigurationEndpoints:
     def mock_agent(self):
         agent = AsyncMock()
         agent.name = "TestAgent"
+        agent.role = ExecutionType.AGENT
         agent._db_agent_id = "agent123"
         agent.get_sub_agent.return_value = None
         return agent
@@ -63,6 +65,7 @@ class TestPromptConfigurationEndpoints:
     def mock_sub_agent(self):
         sub_agent = Mock()
         sub_agent.name = "TestSubAgent"
+        sub_agent.role = ExecutionType.SUB_AGENT
         sub_agent._db_agent_id = "subagent123"
         return sub_agent
 
@@ -75,7 +78,7 @@ class TestPromptConfigurationEndpoints:
                     "name": "Agent Role",
                     "category": "core",
                     "type": "static",
-                    "description": "Basic agent role",
+                    "description": "Basic role",
                     "tags": ["core"],
                     "priority": 1000,
                     "enabled": True,
@@ -124,8 +127,16 @@ class TestPromptConfigurationEndpoints:
                 "static_block_ids": ["role", "background", "ui", "planning", "datetime"],
                 "dynamic_block_ids": ["catalog_context"],
             }
-            mock_get_static.assert_called_once_with("TestAgent", None)
-            mock_get_dynamic.assert_called_once_with("TestAgent", prompt_block_overrides=None)
+            mock_get_static.assert_called_once_with(
+                "TestAgent",
+                role=None,
+                prompt_block_overrides=None,
+            )
+            mock_get_dynamic.assert_called_once_with(
+                "TestAgent",
+                role=None,
+                prompt_block_overrides=None,
+            )
 
     def test_get_default_prompt_config_rejects_malformed_defaults(self):
         with (
@@ -329,6 +340,7 @@ class TestPromptConfigurationEndpoints:
         mock_details.assert_called_once_with(
             "available_skills",
             "TestAgent",
+            role=ExecutionType.AGENT,
             prompt_block_overrides=prompt_block_overrides,
         )
 
@@ -348,6 +360,7 @@ class TestPromptConfigurationEndpoints:
         mock_details.assert_called_once_with(
             "available_skills",
             "TestSubAgent",
+            role=ExecutionType.SUB_AGENT,
             prompt_block_overrides=prompt_block_overrides,
         )
 

@@ -142,7 +142,9 @@ async def test_create_from_db_filters_disabled_capability_tools(monkeypatch: pyt
             "framework.agents.agent.tool_registry.get_capability_tools",
             lambda: {"reflection": reflection_tool},
         )
-        monkeypatch.setattr("framework.agents.agent.tool_registry.get_code_tools_for_agent", lambda _agent_name: [])
+        monkeypatch.setattr(
+            "framework.agents.agent.tool_registry.get_code_tools_for_agent", lambda _agent_name, **_kwargs: []
+        )
         monkeypatch.setattr(
             "framework.agents.agent_factory.tool_registry.get_effective_tools_for_agent",
             AsyncMock(return_value=[reflection_tool, normal_tool]),
@@ -203,7 +205,9 @@ async def test_create_from_db_preserves_enabled_capability_tools_without_tenant_
             "framework.agents.agent.tool_registry.get_capability_tools",
             lambda: {"reflection": reflection_tool},
         )
-        monkeypatch.setattr("framework.agents.agent.tool_registry.get_code_tools_for_agent", lambda _agent_name: [])
+        monkeypatch.setattr(
+            "framework.agents.agent.tool_registry.get_code_tools_for_agent", lambda _agent_name, **_kwargs: []
+        )
         monkeypatch.setattr(
             "framework.agents.agent_factory.tool_registry.get_effective_tools_for_agent",
             AsyncMock(return_value=[normal_tool]),
@@ -378,7 +382,9 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
             AsyncMock(return_value=mock_db),
         )
         monkeypatch.setattr("framework.agents.agent.tool_registry.get_capability_tools", lambda: {})
-        monkeypatch.setattr("framework.agents.agent.tool_registry.get_code_tools_for_agent", lambda _agent_name: [])
+        monkeypatch.setattr(
+            "framework.agents.agent.tool_registry.get_code_tools_for_agent", lambda _agent_name, **_kwargs: []
+        )
         monkeypatch.setattr(
             "framework.agents.agent_factory.tool_registry.get_effective_tools_for_agent",
             scoped_lookup,
@@ -402,7 +408,7 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
 
         agent = await AgentFactory.create_from_db("agent_123")
 
-        scoped_lookup.assert_awaited_once_with("FactoryGateAgent")
+        scoped_lookup.assert_awaited_once_with("FactoryGateAgent", agent_role=agent.role)
         assert agent.tool_manager.get_tool("customer_lookup") is customer_tool
         assert customer_tool.secure_execution is True
         assert customer_tool.sandbox_mode == "deno"

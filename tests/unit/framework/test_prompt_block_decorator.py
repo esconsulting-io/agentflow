@@ -40,6 +40,7 @@ def test_decorator_infers_name_from_function_when_missing():
 
 
 def test_omitted_agents_target_every_agent_block_lookup():
+    from framework.models.enums import ExecutionType
     from framework.prompts.agent_blocks import get_agent_blocks
     from framework.prompts.block_registry import prompt_block, prompt_block_registry, static_block
     from framework.prompts.metadata_overrides import prompt_block_targets_agent
@@ -59,8 +60,28 @@ def test_omitted_agents_target_every_agent_block_lookup():
     assert dynamic_reg.agents == []
     assert prompt_block_targets_agent(static_reg, "MainAgent", None) is True
     assert prompt_block_targets_agent(dynamic_reg, "RecordsAgent", None) is True
-    assert "shared_static_block" in get_agent_blocks("MainAgent")
-    assert "shared_static_block" in get_agent_blocks("RecordsAgent")
+    assert "shared_static_block" in get_agent_blocks("MainAgent", role=ExecutionType.AGENT)
+    assert "shared_static_block" in get_agent_blocks("RecordsAgent", role=ExecutionType.SUB_AGENT)
+
+
+def test_prompt_context_uses_explicit_role():
+    from framework.models.enums import ExecutionType
+    from framework.prompts.block_registry import PromptContext
+
+    ctx = PromptContext.current(agent_name="PromptContextProbeAgent", role=ExecutionType.SUB_AGENT)
+
+    assert ctx.role == "sub_agent"
+
+
+def test_role_targeted_prompt_block_requires_role():
+    from framework.prompts.agent_targets import prompt_block_targets_runtime_agent
+    from framework.prompts.block_registry import PromptBlockRegistration
+    from framework.prompts.errors import PromptBlockContractError
+
+    reg = PromptBlockRegistration(name="role_targeted_probe", roles=["sub_agent"])
+
+    with pytest.raises(PromptBlockContractError, match="role is required"):
+        prompt_block_targets_runtime_agent(reg, agent_name="PromptContextProbeAgent")
 
 
 def test_decorator_rejects_empty_name():

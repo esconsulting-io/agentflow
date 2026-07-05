@@ -9,9 +9,10 @@ from __future__ import annotations
 import pytest
 
 from agents import register_agent_implementations
-from config.settings import MAIN_AGENT_NAME, SUB_AGENT_NAMES
+from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.sub_agent import SubAgent
+from framework.models.enums import ExecutionType
 from framework.prompts import build_prompt
 from framework.prompts.block_registry import prompt_block_registry
 from tools.internal.ask_question import _QUESTION_AGENT_NAMES
@@ -48,6 +49,13 @@ def _sub_agent_names() -> list[str]:
     )
 
 
+def _role(agent_name: str) -> ExecutionType | None:
+    if agent_name == _DEFAULT_PROMPT_NAME:
+        return None
+    implementation = AgentFactory.list_implementations()[agent_name]
+    return ExecutionType.SUB_AGENT if issubclass(implementation, SubAgent) else ExecutionType.AGENT
+
+
 def _resolve_system_prompt(agent_name: str) -> str:
     """Mirror ``PromptMixin.system_prompt``'s decorator-aware resolution."""
     impl = AgentFactory.list_implementations().get(agent_name)
@@ -55,7 +63,7 @@ def _resolve_system_prompt(agent_name: str) -> str:
     decorated = getattr(config, "system_prompt", None)
     if isinstance(decorated, str) and decorated:
         return decorated
-    return build_prompt(agent_name=agent_name).prompt
+    return build_prompt(agent_name=agent_name, role=_role(agent_name)).prompt
 
 
 def _assert_tags_once_in_order(prompt: str, tags: tuple[str, ...]) -> None:
@@ -119,11 +127,6 @@ def test_default_prompt_uses_only_global_static_blocks() -> None:
     assert "<ui>" not in prompt
 
 
-def test_background_dispatchable_sub_agents_are_registered() -> None:
-    missing = sorted(set(SUB_AGENT_NAMES) - set(_registered_agent_names()))
-    assert not missing, f"Unregistered background sub-agent(s): {', '.join(missing)}"
-
-
 def test_universal_static_protocol_blocks_are_global() -> None:
     """Shared protocol blocks should not copy the full current agent roster."""
     for block_name in ("instructions", "answer_format", "mentions", "citations"):
@@ -144,7 +147,9 @@ def test_question_capable_agents_receive_ask_policy_block() -> None:
     assert not missing_agents, f"Question-capable agent(s) are not registered: {', '.join(missing_agents)}"
 
     for agent_name in _QUESTION_AGENT_NAMES:
-        block_names = {block.name for block in prompt_block_registry.list(agent_name, block_type="static")}
+        block_names = {
+            block.name for block in prompt_block_registry.list(agent_name, role=_role(agent_name), block_type="static")
+        }
         assert "instructions" in block_names
 
 
@@ -153,4 +158,62 @@ def test_sub_agent_context_targets_registered_sub_agent_implementations() -> Non
     reg = prompt_block_registry.get_block("sub_agent_context")
 
     assert reg is not None
-    assert sorted(reg.agents) == _sub_agent_names()
+    assert reg.agents == []
+    assert reg.roles == [ExecutionType.SUB_AGENT.value]
+
+
+def test_sub_agent_overview_targets_root_role() -> None:
+    """Parent-side delegation policy follows the root-role, not MainAgent by name."""
+    reg = prompt_block_registry.get_block("sub_agents_overview")
+
+    assert reg is not None
+    assert reg.agents == []
+    assert reg.roles == [ExecutionType.AGENT.value]
+
+
+def test_throwaway_registered_sub_agent_gets_context_and_parent_message_tool() -> None:
+    from framework.decorators import sub_agent
+    from framework.registry import tool_registry
+    from tools.internal import background_sub_agents  # noqa: F401
+
+    @sub_agent(name="RoleTargetProbeAgent", parents=[MAIN_AGENT_NAME])
+    class RoleTargetProbeAgent(SubAgent):
+        """Temporary sub-agent used to prove role-based prompt/tool targeting."""
+
+    original_implementations = AgentFactory.list_implementations()
+    try:
+        AgentFactory.register_implementation("RoleTargetProbeAgent", RoleTargetProbeAgent)
+
+        prompt = build_prompt(agent_name="RoleTargetProbeAgent", role=ExecutionType.SUB_AGENT).prompt
+        tools = {
+            tool.name
+            for tool in tool_registry.get_code_tools_for_agent(
+                "RoleTargetProbeAgent",
+                agent_role=ExecutionType.SUB_AGENT,
+            )
+        }
+    finally:
+        AgentFactory.clear_registrations()
+        for name, implementation in original_implementations.items():
+            AgentFactory.register_implementation(name, implementation)
+
+    assert "<sub_agent_context>" in prompt
+    assert "message_parent" in tools
+
+
+def test_db_created_sub_role_gets_context_and_parent_message_tool() -> None:
+    from framework.agents.sub_agent import SubAgent as RuntimeSubAgent
+    from framework.models.agent_models import AgentConfig
+    from tools.internal import background_sub_agents  # noqa: F401
+
+    agent = RuntimeSubAgent(
+        config=AgentConfig(
+            name="TenantBuiltSubAgent",
+            description="Tenant-created background worker",
+            is_system_agent=False,
+        )
+    )
+    tools = {tool.name for tool in agent.get_tools()}
+
+    assert "<sub_agent_context>" in agent.system_prompt
+    assert "message_parent" in tools

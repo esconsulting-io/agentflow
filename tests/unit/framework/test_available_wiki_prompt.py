@@ -7,6 +7,7 @@ import pytest
 
 from framework.context.tool_context import clear_context, set_full_context
 from framework.database.base import WikiDirectorySummaryData, WikiPageSummaryData
+from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import PromptBlockEmpty
 from framework.prompts.runtime_blocks import get_default_dynamic_block_ids
 from prompts.dynamic.available_wiki import PROMPT as available_wiki_prompt
@@ -43,7 +44,7 @@ async def test_available_wiki_raises_empty_without_user_context() -> None:
 
 
 async def test_available_wiki_is_default_dynamic_prompt_block() -> None:
-    assert "available_wiki" in get_default_dynamic_block_ids("MainAgent")
+    assert "available_wiki" in get_default_dynamic_block_ids("MainAgent", role=ExecutionType.AGENT)
 
 
 async def test_available_wiki_renders_empty_map() -> None:

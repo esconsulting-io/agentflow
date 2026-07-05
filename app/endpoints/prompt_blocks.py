@@ -20,6 +20,7 @@ from framework.agents.agent_factory import AgentFactory
 from framework.context.tool_context import set_agent_id, set_agent_name
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.block_registry import (
     default_prompt_block_message,
     default_prompt_block_mode,
@@ -400,14 +401,18 @@ async def _db_prompt_block(name: str):
     return await db.get_prompt_block(name)
 
 
-async def _bind_preview_agent_context(agent_name: str, db: Any) -> None:
+async def _bind_preview_agent_context(agent_name: str, db: Any) -> str:
     agent = await db.get_agent_by_name(agent_name)
     if agent is None:
         raise HTTPException(status_code=404, detail=f"Agent {agent_name!r} not found")
+    role = validate_agent_execution_role(getattr(agent, "role", None))
+    if role is None:
+        raise HTTPException(status_code=500, detail=f"Agent {agent_name!r} has no execution role")
     agent_id = getattr(agent, "id", None)
     if agent_id:
         set_agent_id(str(agent_id))
     set_agent_name(agent_name)
+    return role
 
 
 async def _require_prompt_block_admin(current_principal: Auth0User = Depends(get_current_principal)) -> Auth0User:
@@ -717,7 +722,7 @@ async def preview_prompt_block(
     block_name = validate_prompt_block_name(name)
     preview_agent_name = request.agent_name
     db = await get_database()
-    await _bind_preview_agent_context(preview_agent_name, db)
+    preview_role = await _bind_preview_agent_context(preview_agent_name, db)
     db_row = await db.get_prompt_block(block_name)
     if db_row is not None and db_row.type == "static":
         body = request.body if request.body is not None else db_row.body
@@ -747,6 +752,7 @@ async def preview_prompt_block(
         built = await asyncio.wait_for(
             prompt_block_registry.build_blocks(
                 preview_agent_name,
+                role=preview_role,
                 names=[block_name],
                 metadata_overrides=metadata_overrides,
                 raise_on_error=True,

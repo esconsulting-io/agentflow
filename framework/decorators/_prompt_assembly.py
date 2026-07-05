@@ -6,6 +6,7 @@ from typing import Any
 def build_system_prompt_from_decorator(
     *,
     agent_name: str,
+    execution_role: str | None = None,
     system_prompt: str | None,
     role: str | None,
     blocks: list[str] | None,
@@ -28,7 +29,7 @@ def build_system_prompt_from_decorator(
     from framework.prompts.configuration import validate_prompt_block_ids
 
     resolved_blocks = validate_prompt_block_ids(
-        list(blocks) if blocks is not None else list(get_agent_blocks(agent_name)),
+        list(blocks) if blocks is not None else list(get_agent_blocks(agent_name, role=execution_role)),
         field_name="blocks",
     )
     if role is not None:
@@ -45,6 +46,7 @@ def build_system_prompt_from_decorator(
     return build_prompt(
         blocks=resolved_blocks,
         agent_name=agent_name,
+        role=execution_role,
         block_overrides=overrides or None,
     ).prompt
 

@@ -93,7 +93,8 @@ class ResearchAgent(SubAgent):         # Must inherit SubAgent, NOT Agent
 @sub_agent(name="DeepDigger", parents=["ResearchAgent"], ...)
 ```
 
-Tools do **not** cascade through the parent graph — each agent sees only tools explicitly targeted at it via `@tool(agent=...)`.
+Tools do **not** cascade through the parent graph — each agent sees only tools explicitly targeted at it via
+`@tool(agent=...)`, `@tool(agent_role="agent")`, or `@tool(agent_role="sub_agent")`.
 
 Key parameters: `name`, `label`, `description`, `parents` (parent agent names), `system_prompt`, `llm_config`, `reasoning_effort`, `max_tokens`, `icon`, `icon_type`, `enable_reflection`, `require_approval`, `custom_instructions`, `additional_context_for_prompt`, `evictable` (defaults to `True`; see *Sub-Agent Output Eviction* below), plus `voice` and `style` defaults pulled from `framework/personalization.py` (persisted on the `agents.voice` / `agents.style` columns added in `0059_agent_voice_style_defaults.py`). Parent agents can override a sub-agent invocation's `voice` / `style` per call through the sub-agent tool schema. Planning is instruction-driven and exposed through normally registered tools. Retrieval is not an agent capability flag: request-scoped KB context comes from the `knowledge_bases` request field, and direct/model-callable retrieval is exposed through normally registered or assigned tools.
 
@@ -176,7 +177,8 @@ async def search_records(query: str, limit: int = 10) -> dict:
 Supports bare usage (`@tool` with no args) for simple cases.
 Additional params: `icon_color`, `icon_variant`, `source_type`, `require_approval`, `retry_config`,
 `timeout` (per-tool execution timeout in seconds, overrides the framework default of 300s — `create_html_canvas`
-and `create_motion_html_canvas` set `timeout=600`), `auth`, `supports_async`, `inject_context_on_error`,
+and `create_motion_html_canvas` set `timeout=600`), `agent_role` (`"agent"` or `"sub_agent"` for role-wide tool
+targeting), `auth`, `supports_async`, `inject_context_on_error`,
 `show_prompt_to_user`, `show_in_timeline`, `show_in_panel`. `auth="user"` requires the active bearer token,
 `auth="service"` uses service/client/provider credentials, and `auth="internal"` uses tenant/user context plus
 `INTERNAL_API_TOKEN`. Only `supports_async=True` tools expose the framework-owned `blocking` control.
@@ -209,9 +211,9 @@ async def render(ctx: PromptContext) -> str:
     ...
 ```
 - `name`: optional unique block id; during `prompts/dynamic/<name>/PROMPT.py` discovery it defaults to the folder name, and direct imports fall back to the function name
-- `agents`: `""` / `str` / `list[str]` — which agents receive this block (empty = all); the decorator
-  parameter is also the YAML frontmatter key for `PROMPT.md` blocks, the internal field name, and the
-  helper function name (the older `agent=` kwarg has been retired)
+- `agents`: `list[str] | None` — exact agent names that receive this block. Omit for all agents.
+- `roles`: `list["agent" | "sub_agent"] | None` — execution roles that receive this block. Use for role-wide
+  targeting; keep `agents` for exact-name exceptions.
 - `tier`: `"agent"` | `"session"` — cache scope (session = per-request, agent = per-agent)
 - `ttl`: TTL seconds for cached content (1-3600 seconds when set)
 - `message`: `"system"` or `"user"` — final model-message placement
@@ -223,7 +225,7 @@ async def render(ctx: PromptContext) -> str:
 - `configurable`: surfaces the block in the prompt configuration UI
 - If the builder takes `ctx`/`context`, the registry passes `PromptContext`; if it takes `agent_name: str`, the registry passes the current agent name.
 
-`static_block(name, content, *, agent, category, order, description)` — immediate one-shot registration for fixed content (no builder function).
+`static_block(name, content, *, agents, roles, category, order, description)` — immediate one-shot registration for fixed content (no builder function).
 
 ## @entity_resolver Decorator
 
@@ -336,7 +338,9 @@ async def render() -> str:
     ...
 ```
 
-**Discovery + inclusion rules** — each block declares its own `agents=[...]` targeting; inclusion is computed from the registry. An empty `agents=[]` (or no `agents:` key in frontmatter) means "all agents."
+**Discovery + inclusion rules** — each block declares its own exact-name `agents=[...]` targeting, role-wide
+`roles=[...]` targeting, or neither. Inclusion is computed from the registry. Omit both keys for all agents; empty
+lists are rejected as ambiguous.
 
 **Pipeline scaffold for dynamic blocks** — `framework/prompts/data/` collapses the fetch → extract → skip →
 render → wrap → cache-on-degrade pattern into a single declarative call:

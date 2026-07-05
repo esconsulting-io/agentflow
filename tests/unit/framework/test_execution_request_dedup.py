@@ -19,6 +19,7 @@ from app.endpoints import (
 from app.middleware.auth0_middleware import Auth0User
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.execution.runtime_context import RuntimeContext
+from framework.models.enums import ExecutionType
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.request_dedup import RequestLockLease
 
@@ -54,6 +55,7 @@ def _unique_violation_error(constraint_name: str) -> IntegrityError:
 class _FakeAgent:
     def __init__(self) -> None:
         self.name = "TestAgent"
+        self.role = ExecutionType.AGENT
         self.config_as_json = None
         self._db_agent_id: str | None = None
         self.call_ids: list[str] = []
@@ -306,6 +308,9 @@ def _patch_common_chat_dependencies(
     async def _fake_load_prompt_configs(_user_id):  # noqa: ARG001
         return {}
 
+    async def _fake_load_db_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
+        return []
+
     async def _fake_build_blocks(_agent_name, block_type="dynamic", **_kwargs):  # noqa: ARG001
         return []
 
@@ -342,7 +347,7 @@ def _patch_common_chat_dependencies(
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     monkeypatch.setattr(prep_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(prep_mod, "_load_prompt_configs", _fake_load_prompt_configs)
-    monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", AsyncMock(return_value=[]))
+    monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(prep_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
     monkeypatch.setattr(prep_mod, "gather_authorized_attachment_contents", _fake_gather_authorized_attachment_contents)
@@ -399,6 +404,7 @@ def _patch_direct_subagent_lock_dependencies(
 ):
     class _FakeSubAgent:
         name = "TestSubAgent"
+        role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
         available_tool_names: set[str] = {"send_slack_dm", "send_slack_message"}
 
@@ -935,6 +941,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
 
     class _FakeSubAgent:
         name = "TestSubAgent"
+        role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
 
         def execute_as_tool(self, **_kwargs):  # noqa: ANN001
@@ -1035,6 +1042,7 @@ async def test_direct_subagent_cancels_started_pre_llm_tasks_when_prompt_configs
 
     class _FakeSubAgent:
         name = "TestSubAgent"
+        role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
@@ -2013,7 +2021,7 @@ async def test_chat_preloads_only_root_prompt_block_snapshot(monkeypatch):
 
     fake_agent = _FakeAgent()
     fake_agent._db_agent_id = "root-agent-db-id"
-    child_agent = SimpleNamespace(name="ChildAgent", _db_agent_id="child-agent-db-id")
+    child_agent = SimpleNamespace(name="ChildAgent", role=ExecutionType.SUB_AGENT, _db_agent_id="child-agent-db-id")
     fake_agent.list_sub_agent_ids = Mock(return_value=["child-agent"])  # type: ignore[attr-defined]
     fake_agent.get_sub_agent = AsyncMock(return_value=child_agent)  # type: ignore[attr-defined]
     _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
@@ -3772,6 +3780,7 @@ async def test_direct_subagent_second_turn_with_different_message_id_gets_turn_i
 
     class _FakeSubAgent:
         name = "TestSubAgent"
+        role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
@@ -3829,6 +3838,7 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
 
     class _FakeSubAgent:
         name = "TestSubAgent"
+        role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
@@ -3910,6 +3920,7 @@ def _patch_direct_subagent_execution_deps(
 
     class _FakeSubAgent:
         name = "TestSubAgent"
+        role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
 
         def resolve_selected_tool_names(self, selected_tools):  # noqa: ANN001

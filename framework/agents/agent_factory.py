@@ -262,7 +262,7 @@ class AgentFactory:
         # 3. Add tenant-specific tools (DB assignments, user-created tools).
         effective_tools = [
             tool
-            for tool in await tool_registry.get_effective_tools_for_agent(agent.name)
+            for tool in await tool_registry.get_effective_tools_for_agent(agent.name, agent_role=agent.role)
             if not tool_registry.is_capability_tool(tool.name) or tool.name in agent._capability_tool_names
         ]
         allowed_tool_names = {t.name for t in effective_tools} | set(agent._capability_tool_names)

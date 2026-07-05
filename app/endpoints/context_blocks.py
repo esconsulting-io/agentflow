@@ -24,6 +24,7 @@ from framework.context.tool_context import (
     set_skills,
 )
 from framework.execution.request_preparation import _extract_personalization, _load_user_settings
+from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_is_preloadable, prompt_block_registry
 from framework.prompts.db_blocks import dynamic_prompt_block_overrides, load_db_prompt_blocks
 from framework.prompts.metadata_overrides import (
@@ -89,6 +90,10 @@ def _block_type(reg: PromptBlockRegistration) -> str:
     return "unknown"
 
 
+def _role(agent: Agent) -> str | None:
+    return validate_agent_execution_role(agent.role)
+
+
 def _registration_metadata(
     reg: PromptBlockRegistration,
     *,
@@ -102,6 +107,7 @@ def _registration_metadata(
         "description": reg.description,
         "category": reg.category,
         "agents": prompt_block_agents(reg, override),
+        "roles": list(reg.roles),
         "ttl": prompt_block_ttl(reg, override),
         "order": prompt_block_order(reg, override),
         "configurable": reg.configurable,
@@ -125,16 +131,19 @@ def _session_registrations(
     agent_name: str,
     names: list[str] | None = None,
     *,
+    role: Any = None,
     prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
 ) -> list[PromptBlockRegistration]:
     registrations = prompt_block_registry.list(
         None if prompt_block_overrides else agent_name,
+        role=None if prompt_block_overrides else role,
         block_type="dynamic",
         renderable_only=True,
     )
     overrides = prompt_block_overrides or {}
     registration_overrides = prompt_block_registrations_with_overrides(
         agent_name=agent_name,
+        role=role,
         registrations=registrations,
         overrides=overrides,
     )
@@ -232,6 +241,7 @@ async def _bind_context_block_runtime(
 async def _build_one_block(
     *,
     agent_name: str,
+    role: Any = None,
     registration: PromptBlockRegistration,
     include_content: bool,
     prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
@@ -245,6 +255,7 @@ async def _build_one_block(
         rendered = await asyncio.wait_for(
             prompt_block_registry.build_blocks(
                 agent_name,
+                role=role,
                 block_type="dynamic",
                 names=[registration.name],
                 metadata_overrides=prompt_block_overrides,
@@ -297,6 +308,7 @@ async def _build_one_block(
 async def _build_session_block_statuses(
     *,
     agent_name: str,
+    role: Any = None,
     registrations: list[PromptBlockRegistration],
     include_content: bool,
     prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
@@ -307,6 +319,7 @@ async def _build_session_block_statuses(
         *(
             _build_one_block(
                 agent_name=agent_name,
+                role=role,
                 registration=registration,
                 include_content=include_content,
                 prompt_block_overrides=prompt_block_overrides,
@@ -342,6 +355,7 @@ async def _build_context_blocks_response(
 
     registrations = _session_registrations(
         agent.name,
+        role=_role(agent),
         names=request.names,
         prompt_block_overrides=prompt_block_overrides,
     )
@@ -367,6 +381,7 @@ async def _build_context_blocks_response(
         registrations = preloadable_registrations
     blocks = await _build_session_block_statuses(
         agent_name=agent.name,
+        role=_role(agent),
         registrations=registrations,
         include_content=request.include_content,
         prompt_block_overrides=prompt_block_overrides,
@@ -401,7 +416,11 @@ async def list_context_blocks(
     prompt_block_overrides = dynamic_prompt_block_overrides(
         await load_db_prompt_blocks(agent.name, include_disabled=True)
     )
-    registrations = _session_registrations(agent.name, prompt_block_overrides=prompt_block_overrides)
+    registrations = _session_registrations(
+        agent.name,
+        role=_role(agent),
+        prompt_block_overrides=prompt_block_overrides,
+    )
     return {
         "agent_id": id,
         "agent_name": agent.name,
