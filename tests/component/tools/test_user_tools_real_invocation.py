@@ -308,6 +308,7 @@ class TestResolveUsersHappyPath:
                     "lastName": "Stone",
                 },
             ],
+            "ambiguous": [],
             "unresolved": [],
         }
 
@@ -362,17 +363,18 @@ class TestResolveUsersEdgeCases:
         result = _terminal_result(events)
         assert result == {
             "resolved": [],
+            "ambiguous": [],
             "unresolved": ["Alex Smith", "jamie@example.com"],
         }
 
     @pytest.mark.asyncio
-    async def test_ambiguous_first_name_leaves_input_unresolved(
+    async def test_ambiguous_first_name_returns_candidates(
         self,
         resolve_users_tool: Tool,
     ) -> None:
         """Two users share the same first name, so a bare first-name input
-        must remain unresolved — picking one silently would be a correctness
-        bug.
+        must return candidates — picking one silently would be a correctness
+        bug, and callers need the candidate list without another lookup.
         """
         users_payload = {
             "users": [
@@ -395,7 +397,26 @@ class TestResolveUsersEdgeCases:
 
         result = _terminal_result(events)
         assert result["resolved"] == []
-        assert result["unresolved"] == ["Alex"]
+        assert result["ambiguous"] == [
+            {
+                "input": "Alex",
+                "candidates": [
+                    {
+                        "user_id": "u-1",
+                        "email": "alex.one@example.com",
+                        "first_name": "Alex",
+                        "last_name": "Smith",
+                    },
+                    {
+                        "user_id": "u-2",
+                        "email": "alex.two@example.com",
+                        "first_name": "Alex",
+                        "last_name": "Jones",
+                    },
+                ],
+            }
+        ]
+        assert result["unresolved"] == []
 
     @pytest.mark.asyncio
     async def test_users_missing_optional_fields_still_match_by_email(
@@ -432,6 +453,7 @@ class TestResolveUsersEdgeCases:
                     "lastName": None,
                 }
             ],
+            "ambiguous": [],
             "unresolved": [],
         }
 
@@ -468,6 +490,7 @@ class TestResolveUsersEdgeCases:
                 "lastName": "User",
             }
         ]
+        assert result["ambiguous"] == []
         assert sorted(result["unresolved"]) == [
             "blank@example.com",
             "no-id@example.com",

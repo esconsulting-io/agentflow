@@ -1537,7 +1537,7 @@ async def get_transcript(meeting_uuid: str) -> dict[str, Any]:
                 participant_names.append(p)
 
     users = await fetch_users()
-    resolved, _ = match_users_by_name(participant_names, users)
+    resolved, _, _ = match_users_by_name(participant_names, users)
     resolved_map = {r["input"].lower(): r for r in resolved}
 
     participants = []

@@ -549,7 +549,7 @@ async def _enrich_action_item_owners(
         return action_items
 
     users = await fetch_users()
-    resolved, _ = match_users_by_name(owner_names, users)
+    resolved, _, _ = match_users_by_name(owner_names, users)
     resolved_map = {r["input"].lower(): r for r in resolved}
 
     enriched: list[dict[str, Any]] = []

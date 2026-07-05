@@ -19,34 +19,55 @@ def test_match_users_case_insensitive_email_and_full_name() -> None:
     users = [
         {"userId": "u-1", "email": "alex@example.com", "firstName": "Alex", "lastName": "Smith"},
     ]
-    resolved, unresolved = user_tools.match_users_by_name(
+    resolved, ambiguous, unresolved = user_tools.match_users_by_name(
         ["  ALEX@example.com  ", "alex smith"],
         users,
     )
+    assert ambiguous == []
     assert unresolved == []
     assert [r["userId"] for r in resolved] == ["u-1", "u-1"]
 
 
-def test_match_users_duplicate_full_name_is_unresolved() -> None:
+def test_match_users_duplicate_full_name_is_ambiguous() -> None:
     users = [
         {"userId": "u-1", "email": "alex1@example.com", "firstName": "Alex", "lastName": "Smith"},
         {"userId": "u-2", "email": "alex2@example.com", "firstName": "Alex", "lastName": "Smith"},
     ]
-    resolved, unresolved = user_tools.match_users_by_name(["Alex Smith"], users)
+    resolved, ambiguous, unresolved = user_tools.match_users_by_name(["Alex Smith"], users)
     assert resolved == []
-    assert unresolved == ["Alex Smith"]
+    assert ambiguous == [
+        {
+            "input": "Alex Smith",
+            "candidates": [
+                {
+                    "user_id": "u-1",
+                    "email": "alex1@example.com",
+                    "first_name": "Alex",
+                    "last_name": "Smith",
+                },
+                {
+                    "user_id": "u-2",
+                    "email": "alex2@example.com",
+                    "first_name": "Alex",
+                    "last_name": "Smith",
+                },
+            ],
+        }
+    ]
+    assert unresolved == []
 
 
 def test_match_users_ignores_blank_inputs() -> None:
     users = [
         {"userId": "u-1", "email": "alex@example.com", "firstName": "Alex", "lastName": "Smith"},
     ]
-    resolved, unresolved = user_tools.match_users_by_name(
+    resolved, ambiguous, unresolved = user_tools.match_users_by_name(
         ["", "   ", "alex@example.com"],
         users,
     )
     # Blank / whitespace-only inputs are silently skipped (neither resolved
     # nor unresolved). This is the contract the existing callers rely on.
+    assert ambiguous == []
     assert unresolved == []
     assert [r["input"] for r in resolved] == ["alex@example.com"]
 
@@ -56,10 +77,75 @@ def test_match_users_unique_last_name_resolves() -> None:
         {"userId": "u-1", "email": "a@example.com", "firstName": "Alex", "lastName": "Smith"},
         {"userId": "u-2", "email": "b@example.com", "firstName": "Jamie", "lastName": "Rivera"},
     ]
-    resolved, unresolved = user_tools.match_users_by_name(["Rivera"], users)
+    resolved, ambiguous, unresolved = user_tools.match_users_by_name(["Rivera"], users)
+    assert ambiguous == []
     assert unresolved == []
     assert len(resolved) == 1
     assert resolved[0]["userId"] == "u-2"
+
+
+def test_match_users_ambiguous_first_name_caps_candidates_and_leaves_misses_unresolved() -> None:
+    users = [
+        {"userId": f"u-{index}", "email": f"john{index}@example.com", "firstName": "John", "lastName": f"User{index}"}
+        for index in range(1, 7)
+    ]
+
+    resolved, ambiguous, unresolved = user_tools.match_users_by_name(["John", "Nobody"], users)
+
+    assert resolved == []
+    assert unresolved == ["Nobody"]
+    assert ambiguous == [
+        {
+            "input": "John",
+            "candidates": [
+                {
+                    "user_id": f"u-{index}",
+                    "email": f"john{index}@example.com",
+                    "first_name": "John",
+                    "last_name": f"User{index}",
+                }
+                for index in range(1, user_tools.MAX_AMBIGUOUS_USER_CANDIDATES + 1)
+            ],
+        }
+    ]
+
+
+def test_match_users_combines_first_and_last_name_candidates_before_resolving() -> None:
+    users = [
+        {"userId": "u-1", "email": "taylor.first@example.com", "firstName": "Taylor", "lastName": "Reed"},
+        {"userId": "u-2", "email": "alex.taylor@example.com", "firstName": "Alex", "lastName": "Taylor"},
+        {"userId": "u-3", "email": "jamie.taylor@example.com", "firstName": "Jamie", "lastName": "Taylor"},
+    ]
+
+    resolved, ambiguous, unresolved = user_tools.match_users_by_name(["Taylor"], users)
+
+    assert resolved == []
+    assert unresolved == []
+    assert ambiguous == [
+        {
+            "input": "Taylor",
+            "candidates": [
+                {
+                    "user_id": "u-1",
+                    "email": "taylor.first@example.com",
+                    "first_name": "Taylor",
+                    "last_name": "Reed",
+                },
+                {
+                    "user_id": "u-2",
+                    "email": "alex.taylor@example.com",
+                    "first_name": "Alex",
+                    "last_name": "Taylor",
+                },
+                {
+                    "user_id": "u-3",
+                    "email": "jamie.taylor@example.com",
+                    "first_name": "Jamie",
+                    "last_name": "Taylor",
+                },
+            ],
+        }
+    ]
 
 
 def test_resolve_users_schema_exposes_input_bounds() -> None:
@@ -88,6 +174,7 @@ async def test_resolve_users_trims_lookup_inputs(monkeypatch: pytest.MonkeyPatch
                 "lastName": "Smith",
             }
         ],
+        "ambiguous": [],
         "unresolved": [],
     }
 
@@ -115,6 +202,7 @@ async def test_resolve_users_dedupes_equivalent_inputs(monkeypatch: pytest.Monke
 
     result = await user_tools.resolve_users(["Andy", "Andrew", "Andy ", "Andrew "])
 
+    assert result["ambiguous"] == []
     assert result["unresolved"] == []
     assert [(entry["input"], entry["userId"]) for entry in result["resolved"]] == [
         ("Andy", "u-1"),
