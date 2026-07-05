@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock
 from pydantic import ValidationError
 import pytest
 
-from framework.exceptions import ToolError
+from framework.exceptions import ToolError, ToolValidationError
 from framework.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
 from framework.services.goal_workflow_primitives import GoalWorkflowPrimitiveResult
 from tools.goals import primitives
@@ -74,6 +74,20 @@ def _result(summary: str = "Waiting for Justin to accept the meeting") -> GoalWo
 
 def _runtime_kwargs() -> dict[str, str]:
     return {"conversation_id": "conv_1", "user_id": "auth0|user_1", "call_id": "tool_call_1"}
+
+
+def test_wait_until_rejects_unknown_duration_argument_name() -> None:
+    with pytest.raises(ToolValidationError) as exc_info:
+        wait_until.get().validate_parameters(
+            {"purpose": "Pause until later", "wait_type": "timer", "durration_value": 5}
+        )
+
+    message = exc_info.value.message
+    assert "Unknown parameter 'durration_value'" in message
+    assert "duration_value" in message
+    assert "duration_unit" in message
+    assert "purpose" in message
+    assert "wait_type" in message
 
 
 async def test_delay_tool_requests_generated_delay_primitive(monkeypatch: pytest.MonkeyPatch) -> None:

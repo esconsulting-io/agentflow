@@ -278,7 +278,7 @@ def create_model_from_openai_schema(schema: dict[str, Any] | None, *, model_name
     if not fields:
         return None
 
-    model_config = ConfigDict(extra="ignore")
+    model_config = ConfigDict(extra="forbid")
     return create_model(model_name, __config__=model_config, **fields)
 
 
@@ -397,11 +397,11 @@ def create_model_from_signature(
     if not fields:
         return None
 
-    # `extra="ignore"` drops unknown args silently. Pydantic emits a UserWarning
-    # at class creation when a field shadows a parent attribute (e.g. `schema`
-    # shadows `BaseModel.schema()`); that's cosmetic — instance access resolves
-    # to the field, not the deprecated method — so suppress it to keep tool
-    # discovery quiet for tools whose natural parameter names collide.
+    # Pydantic emits a UserWarning at class creation when a field shadows a
+    # parent attribute (e.g. `schema` shadows `BaseModel.schema()`); that's
+    # cosmetic — instance access resolves to the field, not the deprecated
+    # method — so suppress it to keep tool discovery quiet for tools whose
+    # natural parameter names collide.
     try:
         with warnings.catch_warnings():
             warnings.filterwarnings(
@@ -409,7 +409,7 @@ def create_model_from_signature(
                 message=r'Field name ".*" in ".*" shadows an attribute in parent "BaseModel"',
                 category=UserWarning,
             )
-            return create_model(f"{func_name}Parameters", __config__=ConfigDict(extra="ignore"), **fields)
+            return create_model(f"{func_name}Parameters", __config__=ConfigDict(extra="forbid"), **fields)
     except (ValueError, TypeError, RuntimeError) as e:
         raise MalformedSchemaError(f"Failed to create parameter model for {func_name}: {e}") from e
 
@@ -456,12 +456,16 @@ def validate_parameters_clean(args: dict[str, Any], param_model: type[BaseModel]
             )
 
         # Create detailed error context
+        required_fields = [name for name, field in param_model.model_fields.items() if field.is_required()]
+        optional_fields = [name for name, field in param_model.model_fields.items() if not field.is_required()]
+        valid_fields = required_fields + optional_fields
         error_context = {
             "tool_name": tool_name,
             "validation_errors": error_details,
             "provided_args": args,
-            "required_fields": [name for name, field in param_model.model_fields.items() if field.is_required()],
-            "optional_fields": [name for name, field in param_model.model_fields.items() if not field.is_required()],
+            "required_fields": required_fields,
+            "optional_fields": optional_fields,
+            "valid_fields": valid_fields,
         }
 
         # Create human-readable error message
@@ -469,6 +473,8 @@ def validate_parameters_clean(args: dict[str, Any], param_model: type[BaseModel]
         for detail in error_details:
             if detail["error_type"] == "missing":
                 error_messages.append(f"Missing required parameter '{detail['field']}'")
+            elif detail["error_type"] == "extra_forbidden":
+                error_messages.append(f"Unknown parameter '{detail['field']}'. Valid parameters: {valid_fields}")
             elif detail["error_type"] == "type_error":
                 error_messages.append(f"Parameter '{detail['field']}' has wrong type: {detail['message']}")
             else:

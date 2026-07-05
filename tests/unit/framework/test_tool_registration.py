@@ -17,7 +17,7 @@ import pytest
 from framework import tool
 from framework.agents.agent import Agent
 from framework.base_client import depends_on_client
-from framework.exceptions import ToolExecutionError
+from framework.exceptions import ToolExecutionError, ToolValidationError
 from framework.models.approval_models import ApprovalConfig
 from framework.models.core_models import RetryConfig
 from framework.models.enums import ExecutionType, RetryStrategy
@@ -717,6 +717,136 @@ class TestGlobalToolRegistry:
                 func=schema_tool,
                 args_schema=HiddenContextSchema,
             )
+
+    def test_signature_tool_rejects_unknown_optional_argument_name(self):
+        def schema_tool(query: str, limit: int = 10) -> str:
+            return f"{query}:{limit}"
+
+        instance = Tool(name="strict_signature_schema_tool", description="schema", func=schema_tool)
+
+        with pytest.raises(ToolValidationError) as exc_info:
+            instance.validate_parameters({"query": "status", "limti": 2})
+
+        message = exc_info.value.message
+        assert "Unknown parameter 'limti'" in message
+        assert "Valid parameters:" in message
+        assert "query" in message
+        assert "limit" in message
+        assert "Required parameters" in message
+        assert "Optional parameters" in message
+        assert exc_info.value.details["valid_fields"] == ["query", "limit"]
+
+    def test_openai_schema_tool_rejects_unknown_argument_name(self):
+        def schema_tool(**kwargs):
+            return kwargs
+
+        instance = Tool(
+            name="strict_openai_schema_tool",
+            description="schema",
+            func=schema_tool,
+            args_schema={
+                "type": "object",
+                "properties": {
+                    "query": {"type": "string"},
+                    "limit": {"type": "integer", "default": 10},
+                },
+                "required": ["query"],
+            },
+        )
+
+        with pytest.raises(ToolValidationError) as exc_info:
+            instance.validate_parameters({"query": "status", "limti": 2})
+
+        message = exc_info.value.message
+        assert "Unknown parameter 'limti'" in message
+        assert "Valid parameters:" in message
+        assert "query" in message
+        assert "limit" in message
+        assert "Required parameters" in message
+        assert "Optional parameters" in message
+        assert exc_info.value.details["valid_fields"] == ["query", "limit"]
+
+    def test_tool_input_strips_framework_context_args_not_declared_by_tool(self):
+        def schema_tool(query: str) -> str:
+            return query
+
+        instance = Tool(name="strict_framework_context_tool", description="schema", func=schema_tool)
+
+        assert instance._parse_and_validate_input(
+            {
+                "query": "status",
+                "blocking": False,
+                "call_id": "call_1",
+                "parent_call_id": "parent_1",
+                "root_call_id": "root_1",
+                "user_id": "auth0|user_1",
+                "verbose": True,
+                "conversation_history": [],
+            }
+        ) == {"query": "status"}
+
+    def test_model_supplied_reserved_conversation_id_is_not_treated_as_business_arg(self):
+        def schema_tool(query: str) -> str:
+            return query
+
+        instance = Tool(name="strict_reserved_conversation_tool", description="schema", func=schema_tool)
+
+        assert instance._parse_and_validate_input(
+            {"query": "status", "conversation_id": "model_supplied_conversation"}
+        ) == {"query": "status"}
+
+    def test_var_kwargs_tool_rejects_undeclared_business_argument(self):
+        def schema_tool(query: str, **kwargs) -> dict[str, object]:
+            return {"query": query, **kwargs}
+
+        instance = Tool(name="strict_var_kwargs_extra_tool", description="schema", func=schema_tool)
+
+        with pytest.raises(ToolValidationError) as exc_info:
+            instance._parse_and_validate_input({"query": "status", "extra_business_arg": "surprise"})
+
+        assert "Unknown parameter 'extra_business_arg'" in exc_info.value.message
+
+    @pytest.mark.asyncio
+    async def test_var_kwargs_tool_receives_framework_context_from_run_after_input_stripping(self):
+        seen: dict[str, object] = {}
+
+        def schema_tool(query: str, **kwargs) -> dict[str, object]:
+            seen.update(kwargs)
+            return {
+                "query": query,
+                "conversation_id": kwargs.get("conversation_id"),
+                "message_id": kwargs.get("message_id"),
+            }
+
+        instance = Tool(name="strict_var_kwargs_context_tool", description="schema", func=schema_tool)
+        events = []
+        async for event in instance.run(
+            input={
+                "query": "status",
+                "call_id": "model_supplied_call",
+                "user_id": "model_supplied_user",
+            },
+            stream=False,
+            verbose=False,
+            call_id="call_1",
+            conversation_id="ctx_conversation",
+            message_id="ctx_message",
+            user_id="auth0|ctx_user",
+        ):
+            events.append(event)
+
+        assert seen["conversation_id"] == "ctx_conversation"
+        assert seen["message_id"] == "ctx_message"
+        assert seen["call_id"] == "call_1"
+        assert seen["user_id"] == "auth0|ctx_user"
+        assert "model_supplied_call" not in seen.values()
+        assert "model_supplied_user" not in seen.values()
+        assert any(
+            event.type == EventType.END
+            and isinstance(event.content, dict)
+            and event.content.get("result", {}).get("conversation_id") == "ctx_conversation"
+            for event in events
+        )
 
     def test_tool_execution_policy_validates_auth_and_async_contract(self):
         def schema_tool(query: str) -> str:

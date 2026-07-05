@@ -79,7 +79,7 @@ async def test_openai_schema_dict_is_converted_and_validated():
 
 
 @pytest.mark.asyncio
-async def test_openai_schema_ignores_extra_arguments():
+async def test_openai_schema_rejects_extra_arguments():
     schema = {
         "type": "object",
         "properties": {"x": {"type": "integer"}},
@@ -94,8 +94,12 @@ async def test_openai_schema_ignores_extra_arguments():
     async for event in tool.run(input={"x": 1, "typo": True}, stream=False, verbose=False):
         events.append(event)
 
-    assert not any(e.type == EventType.ERROR for e in events)
-    assert any(e.type == EventType.END and isinstance(e.content, dict) and e.content.get("result") == 1 for e in events)
+    err = next(e for e in events if e.type == EventType.ERROR)
+    assert isinstance(err.content, dict)
+    assert err.content.get("error_type") == "ToolValidationError"
+    assert isinstance(err.content.get("error_info"), dict)
+    assert "Unknown parameter 'typo'" in err.content["error_info"]["error_message"]
+    assert "x" in err.content["error_info"]["error_message"]
 
 
 def test_openai_schema_optional_containers_default_to_empty_values():
@@ -267,7 +271,7 @@ def test_registered_tool_schemas_do_not_emit_parameter_placeholders():
 
 
 @pytest.mark.asyncio
-async def test_signature_schema_ignores_extra_arguments():
+async def test_signature_schema_rejects_extra_arguments():
     def echo_x(x: int) -> int:
         return x
 
@@ -276,8 +280,12 @@ async def test_signature_schema_ignores_extra_arguments():
     async for event in tool.run(input={"x": 1, "typo": True}, stream=False, verbose=False):
         events.append(event)
 
-    assert not any(e.type == EventType.ERROR for e in events)
-    assert any(e.type == EventType.END and isinstance(e.content, dict) and e.content.get("result") == 1 for e in events)
+    err = next(e for e in events if e.type == EventType.ERROR)
+    assert isinstance(err.content, dict)
+    assert err.content.get("error_type") == "ToolValidationError"
+    assert isinstance(err.content.get("error_info"), dict)
+    assert "Unknown parameter 'typo'" in err.content["error_info"]["error_message"]
+    assert "x" in err.content["error_info"]["error_message"]
 
 
 def test_tool_registration_rejects_unresolvable_forward_ref_with_tool_name():
