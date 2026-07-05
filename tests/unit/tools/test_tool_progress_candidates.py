@@ -74,9 +74,11 @@ async def test_search_web_streams_tool_progress(monkeypatch: pytest.MonkeyPatch)
 
 
 async def test_search_web_rejects_invalid_result_count() -> None:
+    from framework.exceptions import ToolError
+
     search_web_module = importlib.import_module("tools.research.search_web")
 
-    with pytest.raises(ValueError, match="num_results must be between 1 and 10"):
+    with pytest.raises(ToolError, match="num_results must be between 1 and 10"):
         await search_web_module.search_web_text("agentflow", num_results=0)
 
 
@@ -360,8 +362,9 @@ async def test_search_web_text_skips_malformed_individual_results(monkeypatch: p
     result = await search_web_module.search_web_text("agentflow", num_results=1, include_metadata=True)
 
     assert result["results"][0]["content"].startswith("**AgentFlow progress**")
-    assert result["results"][0]["metadata"]["source_url"] == "https://example.com/progress"
-    assert result["search_metadata"]["citations"] == ["https://example.com/progress"]
+    assert result["results"][0]["content"].count("https://example.com/progress") == 1
+    assert "source_url" not in result["results"][0]["metadata"]
+    assert "citations" not in result["search_metadata"]
 
 
 async def test_search_web_text_labels_split_synthesis_sections_as_ai(monkeypatch: pytest.MonkeyPatch) -> None:
