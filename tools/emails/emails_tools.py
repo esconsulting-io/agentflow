@@ -1119,7 +1119,7 @@ async def manage_email(
 
 @depends_on_client("graphql")
 @tool(
-    agent=["MainAgent"],
+    agent=["MainAgent", EMAILS_AGENT_NAME],
     name="send_email",
     label="Send Email",
     description=(

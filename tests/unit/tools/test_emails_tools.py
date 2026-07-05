@@ -4,8 +4,11 @@ from graphql import parse
 from graphql.language import FieldNode, OperationDefinitionNode
 import pytest
 
+from config.settings import MAIN_AGENT_NAME
 from framework.exceptions import ToolError
+from framework.registry import tool_registry
 from tools.emails import emails_tools
+from tools.emails.emails_tools import EMAILS_AGENT_NAME
 
 pytestmark = [pytest.mark.unit]
 
@@ -71,6 +74,14 @@ def test_email_tool_schemas_advertise_bounds_and_patterns():
     assert attachment_schema["properties"]["max_chars"]["minimum"] == 1
     assert attachment_schema["properties"]["max_chars"]["maximum"] == emails_tools.MAX_EMAIL_ATTACHMENT_TEXT_CHARS
     assert "allow_db_only_when_not_found" not in _schema_for(emails_tools.manage_email)["properties"]
+
+
+def test_send_email_is_available_to_main_and_emails_agents():
+    assert tool_registry.get_decorator_tool_target_agents("send_email") == {
+        MAIN_AGENT_NAME,
+        EMAILS_AGENT_NAME,
+    }
+    assert emails_tools.send_email.get().requires_approval() is True
 
 
 def test_send_email_mutation_matches_api_response_contract():

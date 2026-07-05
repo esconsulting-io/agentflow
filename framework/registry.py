@@ -447,8 +447,8 @@ class TenantToolState:
                         assignments_synced += result.rowcount or 0
 
                 # --- Prune stale agent assignments for tools that moved between agents ---
-                # If send_email used to target EmailsAgent but now targets MainAgent,
-                # deactivate the (EmailsAgent, send_email) row.
+                # If a tool's decorator targets changed, deactivate DB rows for agents
+                # that are no longer declared targets.
                 reassignments_pruned = 0
                 for tool_name in active_system_tool_names:
                     if tool_name not in expanded_targets:
