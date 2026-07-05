@@ -165,6 +165,7 @@ class _FailingStreamLLM:
 def _stream_chunk(
     *,
     content: str | None = None,
+    tool_calls: list[SimpleNamespace] | None = None,
     reasoning_content: str | None = None,
     finish_reason: str | None = None,
 ) -> SimpleNamespace:
@@ -173,7 +174,7 @@ def _stream_chunk(
             SimpleNamespace(
                 delta=SimpleNamespace(
                     content=content,
-                    tool_calls=None,
+                    tool_calls=tool_calls,
                     reasoning_content=reasoning_content,
                 ),
                 finish_reason=finish_reason,
@@ -969,6 +970,9 @@ async def test_forced_final_steers_and_retries_then_succeeds(monkeypatch, captur
     final_prompt = seen_system_messages[0]
     assert "tool-calling budget is exhausted" in final_prompt
     assert "Do not attempt further tool calls" in final_prompt
+    assert "Be explicit about completeness" in final_prompt
+    assert "state what was finished and verified" in final_prompt
+    assert "do not present partial results as a complete answer" in final_prompt
     assert "Tool Usage Rules" not in final_prompt
     assert all(m.get("role") != MessageRole.SYSTEM for m in context.conversation_history), (
         "forced-final steering must not persist into conversation history"
@@ -1043,9 +1047,81 @@ async def test_forced_final_provider_request_preserves_system_prompt_after_tool_
     assert sent_messages[-1]["role"] == MessageRole.SYSTEM
     assert "tool-calling budget is exhausted" in sent_messages[-1]["content"]
     assert "Do not attempt further tool calls" in sent_messages[-1]["content"]
+    assert "Be explicit about completeness" in sent_messages[-1]["content"]
+    assert "state what was finished and verified" in sent_messages[-1]["content"]
+    assert "do not present partial results as a complete answer" in sent_messages[-1]["content"]
     assert all(message.get("role") != MessageRole.SYSTEM for message in context.conversation_history), (
         "forced-final steering must not persist into conversation history"
     )
+
+
+@pytest.mark.asyncio
+async def test_forced_final_low_turn_partial_work_discloses_unfinished_part(monkeypatch, captured_persist):
+    """A low max_turns wrap-up should surface partial completion instead of sounding all-done."""
+    lookup_tool_definition = {
+        "type": "function",
+        "function": {"name": "lookup", "description": "Look things up", "parameters": {"type": "object"}},
+    }
+    final_answer = (
+        "I finished parts 1 and 2 and verified their tool results. "
+        "Part 3 was not completed; the concrete next step is to run the remaining lookup."
+    )
+
+    class _PartialWorkLLM:
+        def __init__(self):
+            self.calls: list[dict] = []
+
+        async def create_response(self, **kwargs):
+            self.calls.append(kwargs)
+
+            async def _stream():
+                if kwargs["tool_choice"] == "none":
+                    steering = kwargs["messages"][-1]["content"]
+                    assert "Be explicit about completeness" in steering
+                    assert "state what was finished and verified" in steering
+                    assert "do not present partial results as a complete answer" in steering
+                    yield _stream_chunk(content=final_answer)
+                    yield _stream_chunk(finish_reason="stop")
+                    return
+
+                yield _stream_chunk(tool_calls=[_tool_call_delta("lookup")])
+                yield _stream_chunk(finish_reason="tool_calls")
+
+            return _stream()
+
+    llm = _PartialWorkLLM()
+    agent = Agent(name="ResilientAgent", llm_service=llm, enable_reflection=False, max_turns=1)
+    context = _context()
+    context.conversation_history.append(
+        {"role": MessageRole.USER, "content": "Do part 1, part 2, and part 3 before answering."}
+    )
+    run_state = _run_state(max_turns=1)
+    run_state.tools = [lookup_tool_definition]
+
+    async def _partial_dispatch(self, *, context, **_kwargs):  # noqa: ANN001
+        context.conversation_history.append(
+            {
+                "role": MessageRole.TOOL,
+                "tool_call_id": "call_lookup",
+                "name": "lookup",
+                "content": "Part 1 complete. Part 2 complete. Part 3 has not run.",
+            }
+        )
+        if False:
+            yield None
+
+    monkeypatch.setattr(Agent, "_dispatch_tool_calls", _partial_dispatch)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    assert len(llm.calls) == 2
+    assert llm.calls[-1]["tool_choice"] == "none"
+    assert any(event.type == EventType.DELTA for event in events)
+    assert captured_persist == [("final_no_tools", final_answer)]
+    persisted_answer = captured_persist[0][1]
+    assert "Part 3 was not completed" in persisted_answer
+    assert "concrete next step" in persisted_answer
+    assert run_state.turn_state.completed is True
 
 
 @pytest.mark.asyncio
@@ -1118,6 +1194,9 @@ async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_
     final_prompt = sent_messages[-1]["content"]
     assert "tool-calling budget is exhausted" in final_prompt
     assert "Do not attempt further tool calls" in final_prompt
+    assert "Be explicit about completeness" in final_prompt
+    assert "state what was finished and verified" in final_prompt
+    assert "do not present partial results as a complete answer" in final_prompt
     assert "Tool Usage Rules" not in final_prompt
     assert "Use tools proactively" not in final_prompt
     assert any(message.get("tool_calls") for message in sent_messages), "prior tool calls stay as history"

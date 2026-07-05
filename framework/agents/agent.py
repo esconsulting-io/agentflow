@@ -3575,8 +3575,10 @@ class Agent(PromptMixin, Executable):
             "role": MessageRole.SYSTEM,
             "content": (
                 "Your tool-calling budget is exhausted. Do not attempt further tool calls. "
-                "Produce your final answer to the user now, in plain prose, based on the "
-                "work completed so far."
+                "Deliver your answer to the user now, in plain prose, from the work completed "
+                "so far. Be explicit about completeness: state what was finished and verified, "
+                "and if any part of the request was not completed, say so plainly and name the "
+                "concrete next step — do not present partial results as a complete answer."
             ),
         }
         forced_params = dataclasses.replace(run_state.params, tool_choice="none")
