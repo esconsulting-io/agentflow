@@ -1139,6 +1139,56 @@ class Agent(PromptMixin, Executable):
                 model=target_model,
             )
 
+        def _clear_response_metadata_for_reopen() -> None:
+            trace_diagnostics = response_metadata.get(_LLM_TRACE_DIAGNOSTICS_KEY)
+            response_metadata.clear()
+            if isinstance(trace_diagnostics, dict):
+                response_metadata[_LLM_TRACE_DIAGNOSTICS_KEY] = trace_diagnostics
+
+        async def _open_stream() -> Any:
+            nonlocal working_messages
+
+            stale_id_recovered = False
+            context_window_recovered = False
+            while True:
+                # Diagnostic count of provider stream-open attempts, including terminal failed reopens.
+                open_stream_result["attempts"] += 1
+                try:
+                    _record_context_usage_attempt()
+                    return await asyncio.wait_for(
+                        self.llm_service.create_response(**create_response_kwargs),
+                        timeout=self._llm_timeout,
+                    )
+                except InvalidPreviousResponseIdError as e:
+                    if stale_id_recovered:
+                        raise
+                    stale_id_recovered = True
+                    open_stream_result["recovered_stale_response_id"] = True
+                    await chain.handle_stale_id_error(e)
+                    _clear_response_metadata_for_reopen()
+                except litellm.exceptions.ContextWindowExceededError:
+                    if context_window_recovered:
+                        raise
+                    context_window_recovered = True
+                    open_stream_result["reactive_context_recovery"] = True
+                    # Reactive recovery: trim history aggressively (last
+                    # ``HISTORY_KEEP_MESSAGES`` + summary at the front), retry once,
+                    # let a second context-window failure bubble out as terminal.
+                    canonical_history_for_recovery = list(context.conversation_history or messages)
+                    recovered_history = await self.memory_manager.reactive_recovery(
+                        canonical_history_for_recovery,
+                        model=target_model,
+                        conversation_id=context.conversation_id,
+                        parent_call_id=context.call_id if context.parent_call_id else None,
+                        root_call_id=context.root_call_id,
+                    )
+                    working_messages = _finalize_llm_messages(recovered_history)
+                    # Retained messages keep their ``_seq`` (same dict objects);
+                    # the synthesized summary has none. Strip it at the LLM boundary.
+                    context.conversation_history = recovered_history
+                    create_response_kwargs["messages"] = strip_seq_keys(working_messages)
+                    _clear_response_metadata_for_reopen()
+
         # ``create_response`` returns a stream that owns an LLM concurrency
         # slot, released only when the stream is ``aclose()``d
         # (``_LLMSlotStream.aclose``). The ``asyncio.wait_for`` below bounds
@@ -1150,74 +1200,28 @@ class Agent(PromptMixin, Executable):
         # with the service-side guard.
         open_stream_phase = TracePhase.start(context, _OPEN_MODEL_STREAM_DIAGNOSTIC, "Prepare/open model stream")
         yield open_stream_phase.start_event(), None
-        open_stream_result = {"attempts": 1}
+        open_stream_result = {"attempts": 0}
         try:
-            _record_context_usage_attempt()
-            stream_generator = await asyncio.wait_for(
-                self.llm_service.create_response(**create_response_kwargs),
-                timeout=self._llm_timeout,
-            )
-        except InvalidPreviousResponseIdError as e:
-            open_stream_result["attempts"] = 2
-            open_stream_result["recovered_stale_response_id"] = True
-            await chain.handle_stale_id_error(e)
-            trace_diagnostics = response_metadata.get(_LLM_TRACE_DIAGNOSTICS_KEY)
-            response_metadata.clear()
-            if isinstance(trace_diagnostics, dict):
-                response_metadata[_LLM_TRACE_DIAGNOSTICS_KEY] = trace_diagnostics
-            _record_context_usage_attempt()
-            stream_generator = await asyncio.wait_for(
-                self.llm_service.create_response(**create_response_kwargs),
-                timeout=self._llm_timeout,
-            )
-        except litellm.exceptions.ContextWindowExceededError:
-            open_stream_result["attempts"] = 2
-            open_stream_result["reactive_context_recovery"] = True
-            # Reactive recovery: trim history aggressively (last
-            # ``HISTORY_KEEP_MESSAGES`` + summary at the front), retry once,
-            # let the second failure bubble out as a terminal error.
-            try:
-                canonical_history_for_recovery = list(context.conversation_history or messages)
-                recovered_history = await self.memory_manager.reactive_recovery(
-                    canonical_history_for_recovery,
-                    model=target_model,
-                    conversation_id=context.conversation_id,
-                    parent_call_id=context.call_id if context.parent_call_id else None,
-                    root_call_id=context.root_call_id,
-                )
-                working_messages = _finalize_llm_messages(recovered_history)
-                # Retained messages keep their ``_seq`` (same dict objects);
-                # the synthesized summary has none. Strip it at the LLM boundary.
-                context.conversation_history = recovered_history
-                create_response_kwargs["messages"] = strip_seq_keys(working_messages)
-                trace_diagnostics = response_metadata.get(_LLM_TRACE_DIAGNOSTICS_KEY)
-                response_metadata.clear()
-                if isinstance(trace_diagnostics, dict):
-                    response_metadata[_LLM_TRACE_DIAGNOSTICS_KEY] = trace_diagnostics
-                _record_context_usage_attempt()
-                stream_generator = await asyncio.wait_for(
-                    self.llm_service.create_response(**create_response_kwargs),
-                    timeout=self._llm_timeout,
-                )
-            except HistoryBudgetExceeded as exc:
-                yield (
-                    Event.error(
-                        call_id=context.call_id,
-                        error_message=(
-                            f"Context too large to recover: most recent message is "
-                            f"{exc.message_tokens} tokens, exceeds the model's per-message "
-                            f"budget of {exc.budget_tokens}. Try a smaller query, add a row "
-                            f"limit, or use a model with a larger context window."
-                        ),
-                        error_type="HistoryBudgetExceeded",
-                        parent_call_id=context.parent_call_id,
-                        root_call_id=context.root_call_id,
-                        metadata=context.metadata,
-                        seq=context.next_seq(),
+            stream_generator = await _open_stream()
+        except HistoryBudgetExceeded as exc:
+            yield (
+                Event.error(
+                    call_id=context.call_id,
+                    error_message=(
+                        f"Context too large to recover: most recent message is "
+                        f"{exc.message_tokens} tokens, exceeds the model's per-message "
+                        f"budget of {exc.budget_tokens}. Try a smaller query, add a row "
+                        f"limit, or use a model with a larger context window."
                     ),
-                    None,
-                )
-                raise
+                    error_type="HistoryBudgetExceeded",
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=context.metadata,
+                    seq=context.next_seq(),
+                ),
+                None,
+            )
+            raise
         except Exception as exc:
             for diagnostic_event in _trace_diagnostic_phase_events(
                 context,

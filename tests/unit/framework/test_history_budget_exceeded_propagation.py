@@ -19,6 +19,7 @@ from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.conversation_memory import HistoryBudgetExceeded
 from framework.agents.message_seq import SEQ_KEY, message_seq
+from framework.llm.litellm_service import InvalidPreviousResponseIdError
 from framework.models.executable import EventType, ExecutionContext
 from framework.utils.kwargs_utils import build_call_id
 
@@ -38,6 +39,63 @@ def _make_context() -> ExecutionContext:
     )
 
 
+def _make_response_chain_context() -> ExecutionContext:
+    context = ExecutionContext(
+        call_id=build_call_id("agent"),
+        root_call_id="root",
+        conversation_history=[
+            {"role": "user", "content": "old question"},
+            {"role": "assistant", "content": "old answer"},
+            {"role": "user", "content": "follow up"},
+        ],
+    )
+    context.add_custom_metric("last_response_id", "resp_stale")
+    context.add_custom_metric("last_response_provider", "openai")
+    return context
+
+
+def _context_window_error() -> litellm.exceptions.ContextWindowExceededError:
+    return litellm.exceptions.ContextWindowExceededError(
+        message="window exceeded",
+        model="openai/gpt-5.4",
+        llm_provider="openai",
+    )
+
+
+def _stale_response_id_error(previous_response_id: str = "resp_stale") -> InvalidPreviousResponseIdError:
+    return InvalidPreviousResponseIdError(
+        model="openai/gpt-5.4",
+        previous_response_id=previous_response_id,
+        cause=RuntimeError(f"Response with id={previous_response_id} not found"),
+    )
+
+
+async def _text_stream(content: str = "ok"):
+    yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=content))])
+
+
+async def _drain_agent_chat(agent: Agent, context: ExecutionContext, events: list | None = None) -> list:
+    events = [] if events is None else events
+    async for event, _payload in agent.chat(
+        messages=list(context.conversation_history or []),
+        context=context,
+        params=LLMCallOverrides(model="openai/gpt-5.4"),
+        tools=[],
+        system_messages=[],
+    ):
+        if event is not None:
+            events.append(event)
+    return events
+
+
+def _open_stream_attempts(events: list) -> int:
+    for event in events:
+        phase_name = event.metadata.additional_data.get("phase_name") if event.metadata else None
+        if event.type == EventType.END and phase_name == "open_model_stream":
+            return event.content["result"]["attempts"]
+    raise AssertionError("expected open_model_stream end event")
+
+
 @pytest.mark.asyncio
 async def test_streaming_path_emits_event_error_before_reraise(monkeypatch):
     """When reactive_recovery raises HistoryBudgetExceeded, the chat loop
@@ -48,10 +106,7 @@ async def test_streaming_path_emits_event_error_before_reraise(monkeypatch):
 
     # First call: raise ContextWindowExceededError so the catch block runs.
     # Inside the catch, reactive_recovery raises HistoryBudgetExceeded.
-    call_count = {"n": 0}
-
     async def _create_response(**_kwargs):
-        call_count["n"] += 1
         raise litellm.exceptions.ContextWindowExceededError(
             message="window exceeded",
             model="openai/gpt-5.4",
@@ -227,6 +282,188 @@ async def test_reactive_recovery_uses_canonical_history_before_runtime_reinjecti
     ]
     assert all(SEQ_KEY not in m for m in captured["llm_messages"][1])
     assert any(event.type == EventType.DELTA for event in events)
+
+
+@pytest.mark.asyncio
+async def test_stale_response_id_reopen_can_recover_context_window_exceeded(monkeypatch):
+    agent = Agent(name="TestAgent")
+    context = _make_response_chain_context()
+    original_history = list(context.conversation_history or [])
+    recovered_history = [{"role": "user", "content": "trimmed follow up"}]
+    response_metadata_attempts: list[dict[str, object]] = []
+    recovery_inputs: list[list[dict]] = []
+
+    async def _reactive_recovery(messages, **_kwargs):
+        recovery_inputs.append(list(messages))
+        return recovered_history
+
+    async def _create_response(**kwargs):
+        response_metadata = dict(kwargs["response_metadata"])
+        response_metadata_attempts.append(response_metadata)
+        if len(response_metadata_attempts) == 1:
+            raise _stale_response_id_error(response_metadata["previous_response_id"])
+        if len(response_metadata_attempts) == 2:
+            raise _context_window_error()
+        return _text_stream()
+
+    monkeypatch.setattr(agent.memory_manager, "reactive_recovery", _reactive_recovery)
+    monkeypatch.setattr(agent.llm_service, "create_response", _create_response)
+
+    events = await _drain_agent_chat(agent, context)
+
+    assert response_metadata_attempts == [
+        {"previous_response_id": "resp_stale"},
+        {},
+        {},
+    ]
+    assert recovery_inputs == [original_history]
+    assert context.conversation_history == recovered_history
+    assert context.custom_metrics.get("response_chain_fallback_reason") == "stale_previous_response_id"
+    assert _open_stream_attempts(events) == 3
+    assert any(event.type == EventType.DELTA for event in events)
+
+
+@pytest.mark.asyncio
+async def test_context_window_recovery_reopen_can_clear_stale_response_id(monkeypatch):
+    agent = Agent(name="TestAgent")
+    context = _make_response_chain_context()
+    recovered_history = [{"role": "user", "content": "trimmed follow up"}]
+    response_metadata_attempts: list[dict[str, object]] = []
+    recovery_count = 0
+
+    async def _reactive_recovery(_messages, **_kwargs):
+        nonlocal recovery_count
+        recovery_count += 1
+        return recovered_history
+
+    async def _create_response(**kwargs):
+        response_metadata = dict(kwargs["response_metadata"])
+        response_metadata_attempts.append(response_metadata)
+        if len(response_metadata_attempts) == 1:
+            raise _context_window_error()
+        if len(response_metadata_attempts) == 2:
+            raise _stale_response_id_error()
+        return _text_stream()
+
+    monkeypatch.setattr(agent.memory_manager, "reactive_recovery", _reactive_recovery)
+    monkeypatch.setattr(agent.llm_service, "create_response", _create_response)
+
+    events = await _drain_agent_chat(agent, context)
+
+    assert response_metadata_attempts == [
+        {"previous_response_id": "resp_stale"},
+        {},
+        {},
+    ]
+    assert recovery_count == 1
+    assert context.conversation_history == recovered_history
+    assert "last_response_id" not in context.custom_metrics
+    assert _open_stream_attempts(events) == 3
+    assert any(event.type == EventType.DELTA for event in events)
+
+
+@pytest.mark.asyncio
+async def test_second_context_window_exceeded_after_recovery_stays_terminal(monkeypatch):
+    agent = Agent(name="TestAgent")
+    context = _make_context()
+    recovered_history = [{"role": "user", "content": "trimmed follow up"}]
+    calls = 0
+    recovery_count = 0
+
+    async def _reactive_recovery(_messages, **_kwargs):
+        nonlocal recovery_count
+        recovery_count += 1
+        return recovered_history
+
+    async def _create_response(**_kwargs):
+        nonlocal calls
+        calls += 1
+        raise _context_window_error()
+
+    monkeypatch.setattr(agent.memory_manager, "reactive_recovery", _reactive_recovery)
+    monkeypatch.setattr(agent.llm_service, "create_response", _create_response)
+
+    with pytest.raises(litellm.exceptions.ContextWindowExceededError):
+        await _drain_agent_chat(agent, context)
+
+    assert calls == 2
+    assert recovery_count == 1
+    assert context.conversation_history == recovered_history
+
+
+@pytest.mark.asyncio
+async def test_second_stale_response_id_after_recovery_stays_terminal(monkeypatch):
+    agent = Agent(name="TestAgent")
+    context = _make_response_chain_context()
+    response_metadata_attempts: list[dict[str, object]] = []
+
+    async def _create_response(**kwargs):
+        response_metadata = dict(kwargs["response_metadata"])
+        response_metadata_attempts.append(response_metadata)
+        raise _stale_response_id_error(response_metadata.get("previous_response_id", "resp_stale_again"))
+
+    monkeypatch.setattr(agent.llm_service, "create_response", _create_response)
+
+    with pytest.raises(InvalidPreviousResponseIdError):
+        await _drain_agent_chat(agent, context)
+
+    assert response_metadata_attempts == [
+        {"previous_response_id": "resp_stale"},
+        {},
+    ]
+    assert "last_response_id" not in context.custom_metrics
+
+
+@pytest.mark.parametrize(
+    ("failure_sequence", "expected_error"),
+    [
+        (("stale", "cwe", "stale"), InvalidPreviousResponseIdError),
+        (("cwe", "stale", "cwe"), litellm.exceptions.ContextWindowExceededError),
+    ],
+)
+@pytest.mark.asyncio
+async def test_mixed_recovery_repeats_stop_after_one_recovery_of_each_kind(
+    monkeypatch,
+    failure_sequence,
+    expected_error,
+):
+    agent = Agent(name="TestAgent")
+    context = _make_response_chain_context()
+    recovered_history = [{"role": "user", "content": "trimmed follow up"}]
+    remaining_failures = list(failure_sequence)
+    response_metadata_attempts: list[dict[str, object]] = []
+    recovery_count = 0
+
+    async def _reactive_recovery(_messages, **_kwargs):
+        nonlocal recovery_count
+        recovery_count += 1
+        return recovered_history
+
+    async def _create_response(**kwargs):
+        response_metadata = dict(kwargs["response_metadata"])
+        response_metadata_attempts.append(response_metadata)
+        failure = remaining_failures.pop(0)
+        if failure == "stale":
+            raise _stale_response_id_error(response_metadata.get("previous_response_id", "resp_stale_again"))
+        raise _context_window_error()
+
+    monkeypatch.setattr(agent.memory_manager, "reactive_recovery", _reactive_recovery)
+    monkeypatch.setattr(agent.llm_service, "create_response", _create_response)
+
+    events = []
+    with pytest.raises(expected_error):
+        await _drain_agent_chat(agent, context, events=events)
+
+    assert remaining_failures == []
+    assert response_metadata_attempts == [
+        {"previous_response_id": "resp_stale"},
+        {},
+        {},
+    ]
+    assert recovery_count == 1
+    assert context.conversation_history == recovered_history
+    assert "last_response_id" not in context.custom_metrics
+    assert _open_stream_attempts(events) == 3
 
 
 def test_non_streaming_endpoint_translates_history_budget_to_413():
