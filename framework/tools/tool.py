@@ -144,8 +144,10 @@ def _automated_workflow_interaction_error(
     )
 
 
-FRAMEWORK_INJECTED_PARAM_NAMES: frozenset[str] = frozenset(
+RESERVED_TOOL_CONTEXT_PARAM_NAMES: frozenset[str] = frozenset(
     {
+        "conversation_id",
+        "message_id",
         "conversation_history",
         "call_id",
         "parent_call_id",
@@ -157,9 +159,8 @@ FRAMEWORK_INJECTED_PARAM_NAMES: frozenset[str] = frozenset(
     }
 )
 RESERVED_TOOL_EXECUTION_PARAM_NAMES: frozenset[str] = frozenset({"blocking"})
-FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES: frozenset[str] = (
-    FRAMEWORK_INJECTED_PARAM_NAMES | RESERVED_TOOL_EXECUTION_PARAM_NAMES
-)
+RESERVED_TOOL_PARAM_NAMES: frozenset[str] = RESERVED_TOOL_CONTEXT_PARAM_NAMES | RESERVED_TOOL_EXECUTION_PARAM_NAMES
+
 
 MAX_TOOL_EVENT_CONTENT_CHARS = int(os.getenv("AGENTFLOW_TOOL_EVENT_MAX_CHARS", "262144"))
 
@@ -233,10 +234,10 @@ def _bounded_tool_result_to_jsonable(value: Any) -> Any:
 
 
 def _reserved_param_error(tool_name: str, param_name: str) -> ValueError:
-    return ValueError(f"Tool {tool_name!r} parameter {param_name!r} is reserved for framework execution control")
+    return ValueError(f"Tool {tool_name!r} parameter {param_name!r} is reserved for framework use")
 
 
-def _validate_schema_has_no_reserved_params(tool_name: str, schema: dict[str, Any]) -> None:
+def _validate_schema_has_no_reserved_execution_params(tool_name: str, schema: dict[str, Any]) -> None:
     properties = schema.get("properties")
     if isinstance(properties, dict):
         for param_name in RESERVED_TOOL_EXECUTION_PARAM_NAMES:
@@ -253,7 +254,7 @@ def _validate_model_has_no_reserved_params(tool_name: str, schema: Any) -> None:
     model_fields = getattr(schema, "model_fields", None)
     if not isinstance(model_fields, Mapping):
         return
-    for param_name in RESERVED_TOOL_EXECUTION_PARAM_NAMES:
+    for param_name in RESERVED_TOOL_PARAM_NAMES:
         if param_name in model_fields:
             raise _reserved_param_error(tool_name, param_name)
 
@@ -273,16 +274,23 @@ def _validate_function_code_has_no_reserved_params(tool_name: str, code: str) ->
         return
 
 
-def _strip_framework_injected_params_from_schema(schema: dict[str, Any]) -> dict[str, Any]:
-    """Remove hidden framework kwargs from a caller-provided tool argument schema."""
-    stripped = copy.deepcopy(schema)
-    properties = stripped.get("properties")
+def _strip_reserved_params_from_schema(
+    schema: dict[str, Any],
+    *,
+    reserved_param_names: frozenset[str],
+) -> dict[str, Any]:
+    """Remove reserved framework-owned params from a caller-provided tool argument schema."""
+    stripped = dict(schema)
+    properties = schema.get("properties")
     if isinstance(properties, dict):
-        for param_name in FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES:
-            properties.pop(param_name, None)
-    required = stripped.get("required")
+        stripped["properties"] = {
+            param_name: param_schema
+            for param_name, param_schema in properties.items()
+            if param_name not in reserved_param_names
+        }
+    required = schema.get("required")
     if isinstance(required, list):
-        stripped["required"] = [name for name in required if name not in FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES]
+        stripped["required"] = [name for name in required if name not in reserved_param_names]
     return stripped
 
 
@@ -315,7 +323,7 @@ class Tool(Executable):
     Return Type Contract:
         Tools may return any of these types:
         - JSON-serializable value (dict, list, str, int, float, bool, None)
-        - AsyncGenerator/AsyncIterator yielding JSON-serializable values (for streaming)
+        - AsyncGenerator/AsyncIterator yielding live progress/result deltas, then one terminal JSON-serializable value
         - AsyncGenerator yielding Event objects (forwarded directly as typed events)
         - Pydantic BaseModel (automatically serialized via model_dump)
 
@@ -325,6 +333,10 @@ class Tool(Executable):
         ``ToolProgress`` chunks yielded from an async generator are persisted
         as live inline progress while the tool request is still running.
         ``show_in_panel`` only controls whether a sidebar panel opens.
+        Streaming tools must yield at most one non-live terminal result. Live
+        chunks are identified by ``ToolProgress``/``ToolResultDelta`` content
+        types; any additional plain dict/list/string/object chunk is rejected
+        instead of being silently ignored or treated as "last wins".
     """
 
     # Default icon for all tools
@@ -534,7 +546,7 @@ class Tool(Executable):
                     if p.name not in ("self", "cls") and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
                 ]
                 self._param_names = [p.name for p in params]
-                self._has_public_params = any(p.name not in FRAMEWORK_INJECTED_PARAM_NAMES for p in params)
+                self._has_public_params = any(self._is_public_param_name(p.name) for p in params)
                 self._has_params = len(self._param_names) > 0
             except (TypeError, ValueError):
                 # Treat unknown signature as "has params" so we don't silently skip validation.
@@ -549,8 +561,11 @@ class Tool(Executable):
             if isinstance(provided_schema, dict):
                 # UI-created tools may provide an OpenAI/JSON-schema-like args dict.
                 # Convert it to a Pydantic model so validation is consistently enforced.
-                _validate_schema_has_no_reserved_params(self.name, provided_schema)
-                public_schema = _strip_framework_injected_params_from_schema(provided_schema)
+                _validate_schema_has_no_reserved_execution_params(self.name, provided_schema)
+                public_schema = _strip_reserved_params_from_schema(
+                    provided_schema,
+                    reserved_param_names=self._reserved_param_names,
+                )
                 converted = create_model_from_openai_schema(public_schema, model_name=f"{name}ParametersFromSchema")
                 self.args_schema = converted
             else:
@@ -559,8 +574,11 @@ class Tool(Executable):
         else:
             if self.sandbox_mode == "deno":
                 schema = provided_schema if isinstance(provided_schema, dict) else {"type": "object", "properties": {}}
-                _validate_schema_has_no_reserved_params(self.name, schema)
-                public_schema = _strip_framework_injected_params_from_schema(schema)
+                _validate_schema_has_no_reserved_execution_params(self.name, schema)
+                public_schema = _strip_reserved_params_from_schema(
+                    schema,
+                    reserved_param_names=self._reserved_param_names,
+                )
                 self.args_schema = create_model_from_openai_schema(
                     public_schema,
                     model_name=f"{name}ParametersFromSchema",
@@ -605,6 +623,13 @@ class Tool(Executable):
             )
         self.runtime_visibility = cast(ToolRuntimeVisibility, visibility)
 
+    @property
+    def _reserved_param_names(self) -> frozenset[str]:
+        return RESERVED_TOOL_PARAM_NAMES
+
+    def _is_public_param_name(self, param_name: str) -> bool:
+        return param_name not in RESERVED_TOOL_CONTEXT_PARAM_NAMES
+
     def refresh_function_contract(
         self,
         *,
@@ -630,7 +655,7 @@ class Tool(Executable):
                 if p.name not in ("self", "cls") and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
             ]
             self._param_names = [p.name for p in params]
-            self._has_public_params = any(p.name not in FRAMEWORK_INJECTED_PARAM_NAMES for p in params)
+            self._has_public_params = any(self._is_public_param_name(p.name) for p in params)
             self._has_params = len(self._param_names) > 0
         except (TypeError, ValueError):
             self._has_params = True
@@ -657,7 +682,7 @@ class Tool(Executable):
                 func=self.func,
                 func_name=self.name,
                 param_descriptions=self.param_descriptions,
-                exclude_parameters=FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES,
+                exclude_parameters=self._reserved_param_names,
             )
         except (ValueError, TypeError, RuntimeError) as e:
             raise MalformedSchemaError(f"Failed to generate schema for tool '{self.name}': {e}") from e
@@ -1401,7 +1426,7 @@ class Tool(Executable):
 
         runtime_kwargs = runtime_kwargs or {}
 
-        # Framework-injected context for tools that opt into hidden kwargs.
+        # Framework-injected context for tools that declare reserved hidden kwargs.
         # cancellation_token is included so tools that dispatch their
         # own sub-agents (e.g. model_council → ModelCouncilAgent via execute_as_tool)
         # can thread the parent's cancel signal into the child — otherwise
@@ -1424,12 +1449,15 @@ class Tool(Executable):
         if self._accepts_var_kwargs:
             validated_args = {
                 **runtime_kwargs,
-                **framework_kwargs,
                 **validated_args,
+                **framework_kwargs,
             }
         else:
-            for key, value in {**runtime_kwargs, **framework_kwargs}.items():
+            for key, value in runtime_kwargs.items():
                 if key in self._param_names and key not in validated_args:
+                    validated_args[key] = value
+            for key, value in framework_kwargs.items():
+                if key in self._param_names:
                     validated_args[key] = value
 
         # Execute function (empty validated_args is harmless for **-unpacking)
@@ -1510,7 +1538,7 @@ class Tool(Executable):
                 raw_input=input,
             )
         )
-        for param_name in FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES:
+        for param_name in self._reserved_param_names:
             args.pop(param_name, None)
 
         if self.args_schema is not None:
@@ -1554,7 +1582,7 @@ class Tool(Executable):
 
         def _validate_modified_arguments(modified_arguments: dict[str, Any]) -> dict[str, Any]:
             updated_args = dict(modified_arguments)
-            for param_name in FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES:
+            for param_name in self._reserved_param_names:
                 updated_args.pop(param_name, None)
             if self._has_public_params:
                 return self.validate_parameters(updated_args)
@@ -1592,8 +1620,26 @@ class Tool(Executable):
             interaction_timeout_pause_started_at: float | None = None
             emitted_result_delta = False
             terminal_result_from_events: Any | None = None
+            terminal_result_seen = False
             saw_live_output = False
             result_iterator: AsyncIterator[Any] = result.__aiter__()
+
+            def _mark_terminal_result() -> None:
+                nonlocal terminal_result_seen
+                if terminal_result_seen:
+                    raise ToolExecutionError(
+                        message=(
+                            f"Tool '{self.name}' streamed multiple non-live terminal results. "
+                            "Yield live ToolProgress/ToolResultDelta chunks while running, then one final result."
+                        ),
+                        tool_name=self.name,
+                        inputs={},
+                        execution_id=context.call_id,
+                        is_retryable=False,
+                        error_type="MULTIPLE_TERMINAL_RESULTS",
+                    )
+                terminal_result_seen = True
+
             try:
                 while True:
                     try:
@@ -1632,6 +1678,7 @@ class Tool(Executable):
 
                         is_own_end_event = chunk_type == EventType.END and chunk.call_id == context.call_id
                         if is_own_end_event and isinstance(chunk.content, dict) and "result" in chunk.content:
+                            _mark_terminal_result()
                             terminal_result_from_events = chunk.content.get("result")
                         if is_own_end_event:
                             # The wrapped Executable owns the public lifecycle
@@ -1653,6 +1700,14 @@ class Tool(Executable):
                             normalized_metadata = (normalized_metadata or EventMetadata()).with_live_output(
                                 live_content_type
                             )
+                        is_terminal_delta = (
+                            chunk_type == EventType.DELTA
+                            and chunk.call_id == context.call_id
+                            and chunk.content is not None
+                            and not live_content_type
+                        )
+                        if is_terminal_delta:
+                            _mark_terminal_result()
                         normalized_seq = chunk.seq if chunk.seq is not None else context.next_seq()
                         normalized_event = replace(
                             chunk,
@@ -1664,12 +1719,7 @@ class Tool(Executable):
                         )
                         await self._persist_live_output_delta(normalized_event, context)
                         yield normalized_event
-                        if (
-                            chunk_type == EventType.DELTA
-                            and chunk.call_id == context.call_id
-                            and chunk.content is not None
-                            and not live_content_type
-                        ):
+                        if is_terminal_delta:
                             emitted_result_delta = True
                     else:
                         # Otherwise, wrap raw content in Event.delta
@@ -1687,6 +1737,7 @@ class Tool(Executable):
                             else context.metadata
                         )
                         if not live_content_type:
+                            _mark_terminal_result()
                             emitted_result_delta = True
                         event = Event.delta(
                             call_id=context.call_id,
@@ -1699,7 +1750,7 @@ class Tool(Executable):
                         await self._persist_live_output_delta(event, context)
                         yield event
 
-                if saw_live_output and not emitted_result_delta and terminal_result_from_events is None:
+                if saw_live_output and not terminal_result_seen:
                     raise ToolExecutionError(
                         message=(
                             f"Tool '{self.name}' streamed live progress/result deltas but did not produce "
@@ -1712,7 +1763,7 @@ class Tool(Executable):
                         error_type="MISSING_TERMINAL_RESULT",
                     )
 
-                if not emitted_result_delta and terminal_result_from_events is not None:
+                if not emitted_result_delta and terminal_result_seen:
                     event = Event.delta(
                         call_id=context.call_id,
                         content=_bounded_tool_result_to_jsonable(terminal_result_from_events),

@@ -918,11 +918,13 @@ class ToolExecutor:
                 # Strip UI-only routing fields right before the LLM sees the
                 # result. The raw dict is still used for output_data (DB) and
                 # event streaming — both need the full fields.
+                # This is the live history serializer path; rebuild serializers pass the same retrieval hint.
                 content_for_history = tool_result_to_json_string(
                     llm_facing_result(cached if cached is not None else llm_result, tool_name),
                     tool_name=tool_name,
                     tool_call_id=tool_call_id,
                     error_result=not result.get("success", True),
+                    include_retrieval_hint=True,
                 )
                 self._append_history_message(
                     context,

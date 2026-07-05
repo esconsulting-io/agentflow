@@ -33,16 +33,11 @@ from collections.abc import Callable
 import functools
 import inspect
 import re
-import types
 from typing import (
     Any,
     Generic,
     Optional,
     TypeVar,
-    Union,
-    get_args,
-    get_origin,
-    get_type_hints,
     overload,
 )
 
@@ -74,57 +69,6 @@ P = ParamSpec("P")  # Captures function parameters
 R = TypeVar("R")  # Captures return type
 ApprovalConfigInput = bool | ApprovalConfig | dict[str, Any] | None
 ClientDependenciesInput = str | list[str] | tuple[str, ...] | set[str] | None
-
-
-# === Enhanced Helper Functions ===
-
-
-def _map_return_annotation_to_openai_type(annotation: Any) -> str | None:
-    """
-    Map a Python return annotation to an OpenAI-friendly JSON Schema base type string.
-    Returns None if the annotation is missing or cannot be determined.
-    """
-    try:
-        if annotation in (inspect.Signature.empty, None):
-            return None
-
-        type_map = {
-            str: "string",
-            int: "integer",
-            float: "number",
-            bool: "boolean",
-            list: "array",
-            dict: "object",
-        }
-
-        if annotation in type_map:
-            return type_map[annotation]
-
-        origin = get_origin(annotation)
-        args = get_args(annotation)
-
-        # Handle Optional/Union for both typing.Union and PEP-604 (X | None) spellings
-        if origin is Union or origin is types.UnionType:
-            non_none = [a for a in args if a is not type(None)]  # noqa: E721
-            if len(non_none) == 1:
-                return _map_return_annotation_to_openai_type(non_none[0])
-            # Fallback for complex unions
-            return "string"
-
-        # Common containers
-        if origin in (list, tuple, set):
-            return "array"
-        if origin is dict:
-            return "object"
-
-        # Classes and custom types
-        if hasattr(annotation, "__name__"):
-            return annotation.__name__
-
-        # Fallback to string form
-        return str(annotation)
-    except (ValueError, TypeError, RuntimeError):
-        return None
 
 
 def extract_param_descriptions(docstring: str) -> dict[str, str]:
@@ -445,30 +389,6 @@ def tool(
         else:
             func_description = f"Tool: {func_name}"
 
-        # If docstring lacks an explicit returns section, append return type to description when available
-        try:
-            parsed_for_returns = docstring_parser.parse(docstring) if docstring else None
-            has_returns_in_doc = bool(getattr(parsed_for_returns, "returns", None))
-        except (ValueError, TypeError, RuntimeError):
-            # Fallback: basic substring check
-            has_returns_in_doc = "Returns:" in docstring
-
-        if not has_returns_in_doc:
-            # Determine return annotation
-            return_annotation = None
-            try:
-                hints = get_type_hints(func)
-                return_annotation = hints.get("return", inspect.signature(func).return_annotation)
-            except (ValueError, TypeError, RuntimeError):
-                try:
-                    return_annotation = inspect.signature(func).return_annotation
-                except (ValueError, TypeError, RuntimeError):
-                    return_annotation = None
-
-            return_type_str = _map_return_annotation_to_openai_type(return_annotation)
-            if return_type_str:
-                func_description = f"{func_description}\n\nReturns:\n- type: {return_type_str}"
-
         # Extract parameter descriptions from docstring
         param_descriptions = extract_param_descriptions(docstring)
 
@@ -495,6 +415,7 @@ def tool(
             # Use existing shared tool instance
             tool_instance = existing_tool
             logger.debug(f"Using existing shared tool instance '{func_name}' (ID: {tool_instance.id})")
+            # Same-identity hot reload intentionally refreshes to the latest decorator contract.
             tool_instance.refresh_function_contract(
                 func=func,
                 description=func_description,

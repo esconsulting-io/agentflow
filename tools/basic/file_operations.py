@@ -819,7 +819,7 @@ async def edit_file(path: FileToolPath, old_text: FileToolContent, new_text: Fil
 async def search_attachments(
     query: AttachmentSearchText = "",
     file_type: AttachmentSearchText = "",
-    conversation_id: AttachmentConversationId = "",
+    attachment_conversation_id: AttachmentConversationId = "",
     limit: AttachmentSearchLimit = 10,
 ) -> str:
     """Search for uploaded file attachments matching the criteria.
@@ -827,7 +827,7 @@ async def search_attachments(
     Args:
         query: Search query for file names (optional)
         file_type: Filter by file type (.pdf, .csv, .txt, .docx, etc.)
-        conversation_id: Filter by conversation ID
+        attachment_conversation_id: Filter by conversation ID
         limit: Maximum number of results to return (default: 10)
 
     Returns:
@@ -844,7 +844,7 @@ async def search_attachments(
         search_attachments(file_type=".csv")
 
         # Search in specific conversation
-        search_attachments(conversation_id="conv-123")
+        search_attachments(attachment_conversation_id="conv-123")
     """
     try:
         query = _validate_text_field(
@@ -861,9 +861,9 @@ async def search_attachments(
             max_chars=MAX_ATTACHMENT_SEARCH_CHARS,
             reject_surrounding_whitespace=True,
         )
-        conversation_id = _validate_text_field(
-            conversation_id,
-            field_name="conversation_id",
+        attachment_conversation_id = _validate_text_field(
+            attachment_conversation_id,
+            field_name="attachment_conversation_id",
             tool_name="search_attachments",
             max_chars=MAX_ATTACHMENT_CONVERSATION_ID_CHARS,
             reject_surrounding_whitespace=True,
@@ -884,7 +884,7 @@ async def search_attachments(
         results = await search_attachment_files(
             query=query,
             file_type=file_type,
-            conversation_id=conversation_id,
+            conversation_id=attachment_conversation_id,
             agent_id="",  # Empty means search all agents
             limit=limit,
             tenant=tenant_id,
@@ -892,11 +892,11 @@ async def search_attachments(
         results = await _filter_authorized_attachment_results(results)
 
         if not results:
-            if query or file_type or conversation_id:
+            if query or file_type or attachment_conversation_id:
                 return (
                     f"No attachments found matching your criteria. Search parameters: "
                     f"query='{query}', file_type='{file_type}', "
-                    f"conversation_id='{conversation_id}'"
+                    f"attachment_conversation_id='{attachment_conversation_id}'"
                 )
             else:
                 return "No file attachments have been uploaded yet. Upload files first to see them here."

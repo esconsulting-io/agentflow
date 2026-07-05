@@ -4,6 +4,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.exceptions import FrameworkError
 from framework.models.executable import Event, EventType
 from framework.services.execution_service import ExecutionService
 from framework.tools.progress import (
@@ -126,6 +127,52 @@ async def test_live_stream_deltas_are_not_aggregated_into_tool_result(
 
     end_event = next(event for event in events if event.type == EventType.END)
     assert end_event.content["result"] == "final answer"
+
+
+async def test_aggregate_deltas_ignores_live_payloads_before_terminal_result() -> None:
+    tool = Tool(
+        name="aggregate_live_payload_tool",
+        description="Aggregates terminal chunks",
+        func=lambda: "unused",
+    )
+
+    result = tool._aggregate_deltas(
+        [
+            ToolProgress(phase="running", status="Working").model_dump(),
+            ToolResultDelta(result_type="partial_text", text="partial").model_dump(),
+            {"status": "completed"},
+        ]
+    )
+
+    assert result == {"status": "completed"}
+
+
+async def test_aggregate_deltas_rejects_multiple_tool_terminal_chunks_after_live_payloads() -> None:
+    tool = Tool(
+        name="aggregate_multiple_terminal_payload_tool",
+        description="Aggregates terminal chunks",
+        func=lambda: "unused",
+    )
+
+    with pytest.raises(FrameworkError, match="multiple terminal result chunks"):
+        tool._aggregate_deltas(
+            [
+                ToolProgress(phase="running", status="Working").model_dump(),
+                {"status": "completed"},
+                "extra terminal text",
+            ]
+        )
+
+
+async def test_aggregate_deltas_rejects_only_live_payloads_without_terminal_result() -> None:
+    tool = Tool(
+        name="aggregate_only_live_payload_tool",
+        description="Aggregates terminal chunks",
+        func=lambda: "unused",
+    )
+
+    with pytest.raises(FrameworkError, match="only live stream chunks"):
+        tool._aggregate_deltas([ToolProgress(phase="running", status="Working").model_dump()])
 
 
 async def test_live_stream_deltas_do_not_hide_terminal_event_result(

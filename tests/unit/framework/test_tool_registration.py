@@ -5,11 +5,11 @@ This test suite validates tool registration functionality while using standardiz
 testing patterns from the unified utilities and correct Tool/Registry APIs.
 """
 
+import ast
 import asyncio
 import copy
-import inspect
+from pathlib import Path
 from types import SimpleNamespace
-from typing import Optional, Union
 
 from pydantic import BaseModel
 import pytest
@@ -17,7 +17,6 @@ import pytest
 from framework import tool
 from framework.agents.agent import Agent
 from framework.base_client import depends_on_client
-from framework.decorators.tool import _map_return_annotation_to_openai_type
 from framework.exceptions import ToolExecutionError
 from framework.models.approval_models import ApprovalConfig
 from framework.models.core_models import RetryConfig
@@ -29,7 +28,11 @@ from framework.tools.integration_dependencies import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
     ToolIntegrationDependency,
 )
-from framework.tools.tool import Tool
+from framework.tools.tool import (
+    RESERVED_TOOL_PARAM_NAMES,
+    Tool,
+    _strip_reserved_params_from_schema,
+)
 from framework.tools.tool_manager import ToolManager
 from tests.conftest import create_unique_tool_copy
 from tests.utils.agent_dispatch import execute_agent_tool
@@ -92,6 +95,21 @@ class TestToolDecorator:
             return "ok"
 
         assert tagged_function.get().tags == ["crm", "records"]
+
+    def test_tool_description_does_not_append_return_annotation(self, isolated_service_registry):  # noqa: ARG002
+        class DecoratorResult(BaseModel):
+            value: str
+
+        @tool(name="annotated_description_tool")
+        async def annotated_function() -> DecoratorResult:
+            """Return a structured result."""
+            return DecoratorResult(value="ok")
+
+        description = annotated_function.get().description
+
+        assert description == "Return a structured result."
+        assert "Returns:" not in description
+        assert "DecoratorResult" not in description
 
     @pytest.mark.parametrize(
         ("tags", "error_type", "expected"),
@@ -264,6 +282,31 @@ class TestToolDecorator:
         assert set(instance.input_schema_openai["properties"]) == {"new_value", "limit"}
         assert instance.input_schema_openai is not old_schema
         assert instance.get_tool_definition()["function"]["description"].startswith("New description")
+
+    def test_redecorating_same_tool_identity_preserves_reserved_context_hiding(
+        self,
+        isolated_service_registry,  # noqa: ARG002
+    ):
+        unique_name = "redecorated_framework_param_tool"
+
+        @tool(name=unique_name)
+        async def reloadable_context_tool(conversation_id: str) -> str:
+            return conversation_id
+
+        instance = reloadable_context_tool.get()
+        assert instance.input_schema_openai["properties"] == {}
+
+        async def replacement(conversation_id: str) -> str:
+            return conversation_id
+
+        replacement.__module__ = instance.func.__module__
+        replacement.__qualname__ = instance.func.__qualname__
+
+        redecorated = tool(name=unique_name)(replacement)
+
+        assert redecorated.get() is instance
+        assert instance.input_schema_openai["properties"] == {}
+        assert instance._has_public_params is False
 
     def test_tool_with_complex_types(self, isolated_service_registry):  # noqa: ARG002
         """Test tool with complex parameter types."""
@@ -583,6 +626,97 @@ class TestGlobalToolRegistry:
         assert "blocking" not in sync_tool.input_schema_openai["properties"]
         assert async_tool.input_schema_openai["properties"]["blocking"]["default"] is True
         assert "blocking" not in async_tool.args_schema.model_fields
+
+    def test_framework_injected_params_are_hidden_from_schema_by_default(self):
+        def schema_tool(query: str, conversation_id: str, message_id: str | None = None) -> str:
+            return f"{query}:{conversation_id}:{message_id}"
+
+        instance = Tool(name="hidden_context_schema_tool", description="schema", func=schema_tool)
+
+        properties = instance.input_schema_openai["properties"]
+        assert set(properties) == {"query"}
+        assert "conversation_id" not in instance.args_schema.model_fields
+        assert "message_id" not in instance.args_schema.model_fields
+
+    def test_reserved_context_names_are_hidden_and_domain_specific_names_are_public(self):
+        def hidden_context_tool(conversation_id: str) -> str:
+            return conversation_id
+
+        def public_filter_tool(target_conversation_id: str) -> str:
+            return target_conversation_id
+
+        hidden = Tool(name="hidden_conversation_schema_tool", description="schema", func=hidden_context_tool)
+        public = Tool(name="public_conversation_filter_tool", description="schema", func=public_filter_tool)
+
+        assert hidden.input_schema_openai["properties"] == {}
+        assert hidden._has_public_params is False
+        assert set(public.input_schema_openai["properties"]) == {"target_conversation_id"}
+        assert public._has_public_params is True
+
+    def test_schema_strip_preserves_refs_without_mutating_source(self):
+        address_definition = {"type": "object", "properties": {"city": {"type": "string"}}}
+        schema = {
+            "type": "object",
+            "properties": {
+                "conversation_id": {"type": "string"},
+                "address": {"$ref": "#/$defs/Address"},
+            },
+            "required": ["conversation_id", "address"],
+            "$defs": {"Address": address_definition},
+        }
+
+        stripped = _strip_reserved_params_from_schema(
+            schema,
+            reserved_param_names=RESERVED_TOOL_PARAM_NAMES,
+        )
+
+        assert "conversation_id" in schema["properties"]
+        assert stripped["properties"] == {"address": {"$ref": "#/$defs/Address"}}
+        assert stripped["required"] == ["address"]
+        assert stripped["$defs"] is schema["$defs"]
+
+    def test_tool_decorators_do_not_use_reserved_context_escape_hatch(self):
+        offenders: list[str] = []
+        for path in sorted(Path("tools").glob("**/*.py")):
+            tree = ast.parse(path.read_text())
+            for node in ast.walk(tree):
+                if not isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
+                    continue
+
+                has_tool_decorator = False
+                for decorator in node.decorator_list:
+                    call = decorator if isinstance(decorator, ast.Call) else None
+                    target = call.func if call else decorator
+                    name = target.id if isinstance(target, ast.Name) else None
+                    if name != "tool":
+                        continue
+
+                    has_tool_decorator = True
+                    if call is None:
+                        continue
+                    for keyword in call.keywords:
+                        if keyword.arg in {"model_supplied_framework_params", "exposed_framework_params"}:
+                            offenders.append(f"{path}:{node.lineno}:{node.name} uses {keyword.arg}")
+
+                if not has_tool_decorator:
+                    continue
+
+        assert offenders == []
+
+    def test_pydantic_schema_rejects_reserved_context_params(self):
+        class HiddenContextSchema(BaseModel):
+            conversation_id: str
+
+        def schema_tool(conversation_id: str) -> str:
+            return conversation_id
+
+        with pytest.raises(ValueError, match="parameter 'conversation_id' is reserved for framework use"):
+            Tool(
+                name="hidden_context_pydantic_schema_tool",
+                description="schema",
+                func=schema_tool,
+                args_schema=HiddenContextSchema,
+            )
 
     def test_tool_execution_policy_validates_auth_and_async_contract(self):
         def schema_tool(query: str) -> str:
@@ -1089,46 +1223,3 @@ class TestToolIntegration:
 
         assert len(valid_events) > 0
         assert len(missing_events) > 0  # Should handle the error
-
-
-class TestReturnAnnotationMapping:
-    """Map Python return annotations to OpenAI JSON Schema base types."""
-
-    @pytest.mark.parametrize(
-        ("annotation", "expected"),
-        [
-            (str, "string"),
-            (int, "integer"),
-            (float, "number"),
-            (bool, "boolean"),
-            (list, "array"),
-            (dict, "object"),
-            (dict[str, int], "object"),
-            (list[int], "array"),
-            (tuple[int, str], "array"),
-            # PEP-604 unions (X | None) — the style used across this codebase.
-            (dict | None, "object"),
-            (str | None, "string"),
-            (int | None, "integer"),
-            (list | None, "array"),
-            # typing.Union / Optional spellings unwrap identically to PEP-604.
-            (Optional[dict], "object"),  # noqa: UP045
-            (Union[str, None], "string"),  # noqa: UP007
-            # Multi-arm unions fall back to "string" for both spellings.
-            (int | str | None, "string"),
-            (Union[int, str], "string"),  # noqa: UP007
-        ],
-    )
-    def test_maps_annotation_to_openai_type(self, annotation, expected):
-        assert _map_return_annotation_to_openai_type(annotation) == expected
-
-    def test_pep604_optional_does_not_leak_raw_annotation_string(self):
-        # Regression: PEP-604 unions previously skipped the unwrap branch and
-        # returned str(annotation) like "dict | None" in the Returns: hint.
-        result = _map_return_annotation_to_openai_type(dict | None)
-        assert result == "object"
-        assert "|" not in result
-
-    def test_missing_annotation_returns_none(self):
-        assert _map_return_annotation_to_openai_type(inspect.Signature.empty) is None
-        assert _map_return_annotation_to_openai_type(None) is None

@@ -317,7 +317,7 @@ async def find_slack_users(
     source_type="slack",
 )
 async def get_slack_channel_history(
-    conversation_id: SlackConversationId,
+    channel_id: SlackConversationId,
     limit: SlackHistoryLimit = 50,
     cursor: SlackCursor | None = None,
     oldest: SlackTimestamp | None = None,
@@ -327,7 +327,7 @@ async def get_slack_channel_history(
     Get recent message history for a Slack channel or conversation.
 
     Args:
-        conversation_id: Slack conversation ID (C.../D.../G...). Use list_slack_channels
+        channel_id: Slack conversation ID (C.../D.../G...). Use list_slack_channels
             to look up the id from a channel name, or find_slack_users + send_slack_dm
             for 1:1 DMs.
         limit: Max messages to return. Must be a positive integer.
@@ -350,7 +350,7 @@ async def get_slack_channel_history(
     latest = validate_optional_slack_ts(latest, field_name="latest", tool_name=tool_name)
 
     variables: dict[str, Any] = {
-        "channel": conversation_id,
+        "channel": channel_id,
         "limit": limit,
     }
     if cursor:
@@ -397,7 +397,7 @@ async def get_slack_channel_history(
     source_type="slack",
 )
 async def get_slack_thread_replies(
-    conversation_id: SlackConversationId,
+    channel_id: SlackConversationId,
     thread_ts: SlackTimestamp,
     limit: SlackHistoryLimit = 50,
     cursor: SlackCursor | None = None,
@@ -408,7 +408,7 @@ async def get_slack_thread_replies(
     Get replies for a Slack thread.
 
     Args:
-        conversation_id: Slack conversation ID (C.../D.../G...) containing the thread.
+        channel_id: Slack conversation ID (C.../D.../G...) containing the thread.
             Use list_slack_channels to look up the id.
         thread_ts: Thread timestamp (ts field) of the parent message from channel history.
         limit: Max replies to return. Must be a positive integer.
@@ -432,7 +432,7 @@ async def get_slack_thread_replies(
     latest = validate_optional_slack_ts(latest, field_name="latest", tool_name=tool_name)
 
     variables: dict[str, Any] = {
-        "channel": conversation_id,
+        "channel": channel_id,
         "thread_ts": thread_ts,
         "limit": limit,
     }
@@ -483,7 +483,7 @@ async def get_slack_thread_replies(
 )
 async def post_meeting_notes_to_slack(
     note_uuid: SlackNoteUuid,
-    conversation_id: SlackConversationId,
+    channel_id: SlackConversationId,
     body: SlackMessageText | None = None,
 ) -> dict[str, Any]:
     """
@@ -491,7 +491,7 @@ async def post_meeting_notes_to_slack(
 
     Args:
         note_uuid: UUID of the note to post.
-        conversation_id: Slack conversation ID (C.../D.../G...). Use list_slack_channels
+        channel_id: Slack conversation ID (C.../D.../G...). Use list_slack_channels
             to look up the id from a channel name.
         body: Custom body text. If omitted, uses note content.
     """
@@ -506,7 +506,7 @@ async def post_meeting_notes_to_slack(
 
     payload = {
         "noteUuid": note_uuid,
-        "channel": conversation_id,
+        "channel": channel_id,
     }
     if body is not None:
         payload["body"] = body
@@ -523,7 +523,7 @@ async def post_meeting_notes_to_slack(
         "success": True,
         "note_uuid": note_uuid,
         "note": result.get("note"),
-        "conversation_id": conversation_id,
+        "conversation_id": channel_id,
     }
 
 
@@ -598,9 +598,9 @@ async def _send_slack_message_via_graphql(
     description=(
         "Send a message, upload files, or add a reaction in a Slack channel or existing DM. "
         "Set action='message', 'upload_files', or 'reaction' to make the mode explicit. "
-        "For messages: provide conversation_id + text. "
+        "For messages: provide channel_id + text. "
         "For file uploads: set action='upload_files' and provide file_ids from prior tool results. "
-        "For reactions: provide conversation_id + reaction_emoji + message_ts (text is ignored). "
+        "For reactions: provide channel_id + reaction_emoji + message_ts (text is ignored). "
         "For 1:1 DMs by person-name, use find_slack_users + send_slack_dm instead."
     ),
     tags=["slack", "message", "send", "reaction", "file", "graphql"],
@@ -610,7 +610,7 @@ async def _send_slack_message_via_graphql(
     require_approval=True,
 )
 async def send_slack_message(
-    conversation_id: SlackConversationId,
+    channel_id: SlackConversationId,
     text: SlackMessageText | None = None,
     thread_ts: SlackTimestamp | None = None,
     scheduled_at: SlackScheduledAt | None = None,
@@ -623,7 +623,7 @@ async def send_slack_message(
     Send a message, upload files, or add a reaction in Slack.
 
     Args:
-        conversation_id: Slack conversation ID (C.../D.../G...). Use list_slack_channels
+        channel_id: Slack conversation ID (C.../D.../G...). Use list_slack_channels
             to look up the id from a channel name. For 1:1 DMs to a user id, use
             send_slack_dm instead.
         text: Message content. Supports Slack mrkdwn formatting. Required for messages, optional with file uploads.
@@ -677,7 +677,7 @@ async def send_slack_message(
             raise ToolError("message_ts is required when action is reaction", tool_name=tool_name)
 
         return await _add_slack_reaction(
-            channel=conversation_id,
+            channel=channel_id,
             emoji=reaction_value,
             message_ts=message_ts_value,
             tool_name=tool_name,
@@ -711,7 +711,7 @@ async def send_slack_message(
     file_results: list[dict[str, Any]] = []
     if has_files:
         file_results = await _upload_slack_files(
-            channel=conversation_id,
+            channel=channel_id,
             file_ids=file_values,
             thread_ts=thread_value,
             initial_comment=text_value if has_text else None,
@@ -722,7 +722,7 @@ async def send_slack_message(
     if file_results and has_text:
         return {
             "success": True,
-            "conversation_id": conversation_id,
+            "conversation_id": channel_id,
             "text": text_value if has_text else None,
             "files": file_results,
         }
@@ -731,7 +731,7 @@ async def send_slack_message(
     if file_results and not has_text:
         return {
             "success": True,
-            "conversation_id": conversation_id,
+            "conversation_id": channel_id,
             "files": file_results,
         }
 
@@ -740,7 +740,7 @@ async def send_slack_message(
         validate_scheduled_at(scheduled_at_text, tool_name=tool_name) if scheduled_at_text is not None else None
     )
     return await _send_slack_message_via_graphql(
-        channel=conversation_id,
+        channel=channel_id,
         text=text_value,
         thread_ts=thread_value,
         scheduled_at=scheduled_at_value,
@@ -756,7 +756,7 @@ async def send_slack_message(
     description=(
         "Send a 1:1 direct message to a Slack user by user ID. "
         "Use find_slack_users first to resolve a person's name to their user id. "
-        "For posting to channels or replying in threads, use send_slack_message with a conversation_id."
+        "For posting to channels or replying in threads, use send_slack_message with a channel_id."
     ),
     tags=["slack", "message", "send", "dm", "graphql"],
     group="Slack",

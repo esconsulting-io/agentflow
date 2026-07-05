@@ -93,8 +93,8 @@ async def test_file_tools_reject_padded_structured_inputs() -> None:
         await file_operations.edit_file(" notes.txt ", "hello", "hi")
     with pytest.raises(ToolError, match="query must not have surrounding whitespace"):
         await file_operations.search_attachments(query=" sales ")
-    with pytest.raises(ToolError, match="conversation_id must not have surrounding whitespace"):
-        await file_operations.search_attachments(conversation_id=" conv-123 ")
+    with pytest.raises(ToolError, match="attachment_conversation_id must not have surrounding whitespace"):
+        await file_operations.search_attachments(attachment_conversation_id=" conv-123 ")
 
 
 @pytest.mark.asyncio

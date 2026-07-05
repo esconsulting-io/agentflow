@@ -50,7 +50,7 @@ def _make_part(*, seq: int, part_type: str, content: str, tool_name: str | None 
 
 
 async def test_blank_conversation_id_raises():
-    with pytest.raises(ToolError, match="conversation_id is required"):
+    with pytest.raises(ToolError, match="target_conversation_id is required"):
         await rc.read_conversation("   ")
 
 
@@ -70,13 +70,13 @@ async def test_oversized_conversation_id_raises_before_service(monkeypatch):
 
     monkeypatch.setattr(rc.ConversationService, "get_conversation", fail_get_conversation)
 
-    with pytest.raises(ToolError, match="conversation_id cannot exceed"):
+    with pytest.raises(ToolError, match="target_conversation_id cannot exceed"):
         await rc.read_conversation("c" * (rc._MAX_CONVERSATION_ID_CHARS + 1))
 
 
 async def test_read_conversation_schema_exposes_bounds():
     schema = rc.read_conversation.get().input_schema_openai
-    assert schema["properties"]["conversation_id"]["maxLength"] == rc._MAX_CONVERSATION_ID_CHARS
+    assert schema["properties"]["target_conversation_id"]["maxLength"] == rc._MAX_CONVERSATION_ID_CHARS
     assert schema["properties"]["limit"]["maximum"] == rc._MAX_LIMIT
     from_seq_schema = schema["properties"]["from_seq"]
     integer_branch = next(branch for branch in from_seq_schema["anyOf"] if branch.get("type") == "integer")

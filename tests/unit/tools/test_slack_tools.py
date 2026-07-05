@@ -36,17 +36,17 @@ async def test_slack_tool_schemas_expose_bounds_patterns_and_action_enum() -> No
 
     history_schema = _schema_for(slack_tools.get_slack_channel_history)
     assert history_schema["properties"]["limit"]["maximum"] == slack_tools.MAX_SLACK_HISTORY_LIMIT
-    # ``conversation_id`` carries the prefix pattern at the Pydantic-type level
+    # ``channel_id`` carries the prefix pattern at the Pydantic-type level
     # so the LLM sees it in the input schema and can self-correct without
     # waiting for a runtime validator to reject.
-    assert history_schema["properties"]["conversation_id"]["pattern"] == "^[CDG]"
+    assert history_schema["properties"]["channel_id"]["pattern"] == "^[CDG]"
     oldest_schema = _schema_branch(history_schema, "oldest", "string")
     assert oldest_schema["pattern"] == slack_tools.SLACK_TS_PATTERN
     assert oldest_schema["minLength"] == 1
     assert oldest_schema["maxLength"] == slack_tools.MAX_SLACK_TS_CHARS
 
     send_schema = _schema_for(slack_tools.send_slack_message)
-    assert send_schema["properties"]["conversation_id"]["pattern"] == "^[CDG]"
+    assert send_schema["properties"]["channel_id"]["pattern"] == "^[CDG]"
     assert send_schema["properties"]["action"]["enum"] == ["message", "upload_files", "reaction"]
     assert "integration_uuid" not in send_schema["properties"]
     file_ids_schema = _schema_branch(send_schema, "file_ids", "array")
@@ -209,7 +209,7 @@ async def test_send_slack_message_passes_scheduled_at_and_returns_schedule_metad
     monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
 
     result = await slack_tools.send_slack_message(
-        conversation_id="C123",
+        channel_id="C123",
         text="Schedule this follow-up",
         thread_ts="1737678000.123456",
         scheduled_at="2026-03-07T14:22:14-05:00",
@@ -256,7 +256,7 @@ async def test_send_slack_message_preserves_free_text_whitespace(monkeypatch: py
 
     monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
 
-    result = await slack_tools.send_slack_message(conversation_id="C123", text="  Hello\n")
+    result = await slack_tools.send_slack_message(channel_id="C123", text="  Hello\n")
 
     assert captured["variables"]["input"]["text"] == "  Hello\n"
     assert result["text"] == "  Hello\n"
@@ -266,30 +266,30 @@ async def test_send_slack_message_preserves_free_text_whitespace(monkeypatch: py
 
 @pytest.mark.asyncio
 async def test_send_slack_message_rejects_channel_name() -> None:
-    # ``conversation_id`` has ``pattern=r'^[CDG]'`` on the Pydantic type, so the
+    # ``channel_id`` has ``pattern=r'^[CDG]'`` on the Pydantic type, so the
     # framework's input validation rejects bare channel names before the tool
     # body runs. The constraint surfaces in the LLM's input schema, so the LLM
     # can self-correct without a runtime round trip.
     with pytest.raises(ToolError, match=r"pattern '\^\[CDG\]'"):
-        slack_tools.send_slack_message.get().validate_parameters({"conversation_id": "general", "text": "Hello"})
+        slack_tools.send_slack_message.get().validate_parameters({"channel_id": "general", "text": "Hello"})
 
 
 async def test_send_slack_message_rejects_hash_prefixed_channel() -> None:
     with pytest.raises(ToolError, match=r"pattern '\^\[CDG\]'"):
-        slack_tools.send_slack_message.get().validate_parameters({"conversation_id": "#general", "text": "Hello"})
+        slack_tools.send_slack_message.get().validate_parameters({"channel_id": "#general", "text": "Hello"})
 
 
 async def test_send_slack_message_rejects_user_id_for_channel() -> None:
     """1:1 DMs must go through send_slack_dm, not send_slack_message."""
     with pytest.raises(ToolError, match=r"pattern '\^\[CDG\]'"):
-        slack_tools.send_slack_message.get().validate_parameters({"conversation_id": "U123ABC", "text": "Hello"})
+        slack_tools.send_slack_message.get().validate_parameters({"channel_id": "U123ABC", "text": "Hello"})
 
 
 async def test_send_slack_message_rejects_channel_whitespace() -> None:
     # A leading space doesn't match ``^[CDG]``, so the same pattern that gates
     # bad prefixes also blocks surrounding whitespace.
     with pytest.raises(ToolError, match=r"pattern '\^\[CDG\]'"):
-        slack_tools.send_slack_message.get().validate_parameters({"conversation_id": " C123 ", "text": "Hello"})
+        slack_tools.send_slack_message.get().validate_parameters({"channel_id": " C123 ", "text": "Hello"})
 
 
 async def test_get_channel_history_rejects_oversized_timestamp_before_graphql(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -300,12 +300,12 @@ async def test_get_channel_history_rejects_oversized_timestamp_before_graphql(mo
 
     with pytest.raises(ToolError, match=f"oldest cannot exceed {slack_tools.MAX_SLACK_TS_CHARS} characters"):
         await slack_tools.get_slack_channel_history(
-            conversation_id="C123",
+            channel_id="C123",
             oldest="1" * (slack_tools.MAX_SLACK_TS_CHARS + 1),
         )
     with pytest.raises(ToolError, match="surrounding whitespace"):
         await slack_tools.get_slack_channel_history(
-            conversation_id="C123",
+            channel_id="C123",
             oldest=" 1737678000.123456 ",
         )
 
@@ -313,7 +313,7 @@ async def test_get_channel_history_rejects_oversized_timestamp_before_graphql(mo
 async def test_send_slack_message_rejects_scheduled_at_without_timezone() -> None:
     with pytest.raises(ToolError, match="scheduled_at must include a timezone offset or Z"):
         await slack_tools.send_slack_message(
-            conversation_id="C123",
+            channel_id="C123",
             text="Hello",
             scheduled_at="2026-03-07T14:22:14",
         )
@@ -322,7 +322,7 @@ async def test_send_slack_message_rejects_scheduled_at_without_timezone() -> Non
 async def test_send_slack_message_rejects_scheduled_at_whitespace() -> None:
     with pytest.raises(ToolError, match="scheduled_at cannot contain surrounding whitespace"):
         await slack_tools.send_slack_message(
-            conversation_id="C123",
+            channel_id="C123",
             text="Hello",
             scheduled_at=" 2026-03-07T14:22:14Z ",
         )
@@ -331,7 +331,7 @@ async def test_send_slack_message_rejects_scheduled_at_whitespace() -> None:
 async def test_send_slack_message_rejects_mixed_reaction_and_message_inputs() -> None:
     with pytest.raises(ToolError, match="can only be used when action is reaction"):
         await slack_tools.send_slack_message(
-            conversation_id="C123",
+            channel_id="C123",
             text="Hello",
             reaction_emoji="thumbsup",
             message_ts="1737678000.123456",
@@ -341,7 +341,7 @@ async def test_send_slack_message_rejects_mixed_reaction_and_message_inputs() ->
 async def test_send_slack_message_rejects_colon_wrapped_reaction() -> None:
     with pytest.raises(ToolError, match="without colons"):
         await slack_tools.send_slack_message(
-            conversation_id="C123",
+            channel_id="C123",
             action="reaction",
             reaction_emoji=":thumbsup:",
             message_ts="1737678000.123456",
@@ -351,7 +351,7 @@ async def test_send_slack_message_rejects_colon_wrapped_reaction() -> None:
 async def test_send_slack_message_rejects_reaction_whitespace() -> None:
     with pytest.raises(ToolError, match="reaction_emoji cannot contain whitespace"):
         await slack_tools.send_slack_message(
-            conversation_id="C123",
+            channel_id="C123",
             action="reaction",
             reaction_emoji="thumbs up",
             message_ts="1737678000.123456",
@@ -361,7 +361,7 @@ async def test_send_slack_message_rejects_reaction_whitespace() -> None:
 async def test_send_slack_message_requires_explicit_upload_action_for_files() -> None:
     with pytest.raises(ToolError, match="file_ids can only be used when action is upload_files"):
         await slack_tools.send_slack_message(
-            conversation_id="C123",
+            channel_id="C123",
             text="See attached",
             file_ids=["file-1"],
         )
@@ -377,19 +377,19 @@ async def test_send_slack_message_rejects_duplicate_file_ids_before_resolving(
 
     with pytest.raises(ToolError, match="duplicate file ID"):
         await slack_tools.send_slack_message(
-            conversation_id="C123",
+            channel_id="C123",
             action="upload_files",
             file_ids=["file-1", "file-1"],
         )
     with pytest.raises(ToolError, match="at least one file ID"):
         await slack_tools.send_slack_message(
-            conversation_id="C123",
+            channel_id="C123",
             action="upload_files",
             file_ids=[],
         )
     with pytest.raises(ToolError, match="surrounding whitespace"):
         await slack_tools.send_slack_message(
-            conversation_id="C123",
+            channel_id="C123",
             action="upload_files",
             file_ids=[" file-1 "],
         )
@@ -405,7 +405,7 @@ async def test_send_slack_message_rejects_oversized_file_ids_before_resolving(
 
     with pytest.raises(ToolError, match="file_ids\\[\\] cannot exceed"):
         await slack_tools.send_slack_message(
-            conversation_id="C123",
+            channel_id="C123",
             action="upload_files",
             file_ids=["f" * (slack_tools.MAX_SLACK_FILE_ID_CHARS + 1)],
         )
@@ -439,7 +439,7 @@ async def test_send_slack_message_upload_failure_reports_partial_uploads(monkeyp
 
     with pytest.raises(ToolError, match="after 1 successful upload.*authorization: \\[REDACTED\\]") as exc_info:
         await slack_tools.send_slack_message(
-            conversation_id="C123",
+            channel_id="C123",
             action="upload_files",
             file_ids=["file-1", "file-2"],
         )
@@ -456,7 +456,7 @@ async def test_post_meeting_notes_omits_body_when_not_provided(monkeypatch: pyte
 
     monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
 
-    result = await slack_tools.post_meeting_notes_to_slack(note_uuid="note-1", conversation_id="C123")
+    result = await slack_tools.post_meeting_notes_to_slack(note_uuid="note-1", channel_id="C123")
 
     assert result["note_uuid"] == "note-1"
     assert captured["variables"]["input"] == {"noteUuid": "note-1", "channel": "C123"}
@@ -465,7 +465,7 @@ async def test_post_meeting_notes_omits_body_when_not_provided(monkeypatch: pyte
 async def test_post_meeting_notes_rejects_channel_name() -> None:
     with pytest.raises(ToolError, match=r"pattern '\^\[CDG\]'"):
         slack_tools.post_meeting_notes_to_slack.get().validate_parameters(
-            {"note_uuid": "note-1", "conversation_id": "general"}
+            {"note_uuid": "note-1", "channel_id": "general"}
         )
 
 
@@ -512,7 +512,7 @@ async def test_slack_history_returns_compact_bounded_messages(monkeypatch: pytes
     monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
 
     result = await slack_tools.get_slack_channel_history(
-        conversation_id="C123",
+        channel_id="C123",
         limit=slack_tools.MAX_SLACK_HISTORY_LIMIT,
     )
 

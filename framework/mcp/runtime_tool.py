@@ -37,11 +37,11 @@ from framework.security.redaction import redact_text, redact_value
 from framework.tools.clean_validation import parse_tool_input_to_args
 from framework.tools.tool import (
     _UNSET,
-    FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES,
     RESERVED_TOOL_EXECUTION_PARAM_NAMES,
+    RESERVED_TOOL_PARAM_NAMES,
     Tool,
     _Sentinel,
-    _strip_framework_injected_params_from_schema,
+    _strip_reserved_params_from_schema,
 )
 
 
@@ -113,7 +113,10 @@ class McpTool(Tool):
             read_timeout_seconds=float(execution_timeout),
         )
         approval_config = ApprovalConfig(enabled=True, timeout_seconds=approval_timeout) if require_approval else None
-        self._mcp_input_schema = _strip_framework_injected_params_from_schema(self.mcp_config.input_schema)
+        self._mcp_input_schema = _strip_reserved_params_from_schema(
+            self.mcp_config.input_schema,
+            reserved_param_names=RESERVED_TOOL_PARAM_NAMES,
+        )
         super().__init__(
             name=name,
             description=description or "",
@@ -145,7 +148,7 @@ class McpTool(Tool):
 
     def _parse_and_validate_input(self, input: str | dict[str, Any]) -> dict[str, Any]:
         args = dict(parse_tool_input_to_args(tool_name=self.name, raw_input=input))
-        for param_name in FRAMEWORK_SCHEMA_EXCLUDED_PARAM_NAMES:
+        for param_name in RESERVED_TOOL_PARAM_NAMES:
             args.pop(param_name, None)
         validated_args = super()._parse_and_validate_input(args)
         schema = self._mcp_input_schema

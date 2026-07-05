@@ -7,12 +7,14 @@ dispatch scaffolding — a plain ``ExecutionContext`` is enough.
 
 import asyncio
 import json
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
 from framework.agents._models import LLMCallOverrides
+from framework.agents.history_rebuilder import format_tool_response_content
 from framework.agents.message_seq import SEQ_KEY
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import (
@@ -38,6 +40,7 @@ from framework.models.executable import (
     EventType,
     ExecutionContext,
 )
+from framework.tools import result_serialization
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 from framework.tools.ui_only_fields import llm_facing_result
 
@@ -1365,6 +1368,47 @@ async def _execute_terminal_result_tool(
 
     assert executor.captured_batch is not None
     return ctx, executor.captured_batch, cache_calls
+
+
+@pytest.mark.asyncio
+async def test_live_tool_history_retrieval_hint_matches_db_rebuild_for_truncated_dict(monkeypatch):
+    payload = {
+        "records": [{"id": f"rec_{index}", "description": "x" * 80} for index in range(100)],
+        "next_page": "cursor_2",
+    }
+
+    with monkeypatch.context() as budget_patch:
+        budget_patch.setattr(result_serialization, "MAX_TOOL_HISTORY_RESULT_CHARS", 2000)
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_BUDGET_CHARS", 1000)
+        budget_patch.setattr(result_serialization, "HISTORY_RESULT_PREVIEW_CHARS", 300)
+
+        ctx, _batch, _cache_calls = await _execute_terminal_result_tool(
+            monkeypatch=budget_patch,
+            tool_name="oversized_fixture",
+            result=payload,
+        )
+        live_message = next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)
+        rebuilt_content = format_tool_response_content(
+            SimpleNamespace(
+                output_data=payload,
+                tool_name="oversized_fixture",
+                call_id="call_1",
+                status="completed",
+                error_info=None,
+                content=None,
+            )
+        )
+
+    live_payload = json.loads(live_message["content"])
+    rebuilt_payload = json.loads(rebuilt_content)
+
+    assert live_payload == rebuilt_payload
+    assert live_payload["tool_result_truncated"] is True
+    assert live_payload["retrieval"] == {
+        "tool": "get_cached_result",
+        "source": "tool_response",
+        "tool_call_id": "call_1",
+    }
 
 
 @pytest.mark.asyncio

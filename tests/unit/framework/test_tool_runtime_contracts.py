@@ -46,16 +46,20 @@ async def test_framework_injected_tool_kwargs_are_hidden_from_public_schema_but_
     assert events[-1].content["result"] == {"call_id": "tool_runtime_1"}
 
 
-def test_business_conversation_id_remains_public_tool_parameter():
-    def filters_by_conversation(conversation_id: str, query: str = "") -> dict[str, str]:
-        return {"conversation_id": conversation_id, "query": query}
+def test_domain_specific_conversation_filter_remains_public_tool_parameter():
+    def filters_by_conversation(target_conversation_id: str, query: str = "") -> dict[str, str]:
+        return {"target_conversation_id": target_conversation_id, "query": query}
 
-    tool = Tool(name="filters_by_conversation", description="Business argument probe", func=filters_by_conversation)
+    tool = Tool(
+        name="filters_by_conversation",
+        description="Business argument probe",
+        func=filters_by_conversation,
+    )
 
     schema = tool.input_schema_openai
-    assert "conversation_id" in schema["properties"]
+    assert "target_conversation_id" in schema["properties"]
     assert "query" in schema["properties"]
-    assert schema["required"] == ["conversation_id"]
+    assert schema["required"] == ["target_conversation_id"]
 
 
 def test_persisted_tool_runtime_restores_credentials_without_exposing_secret(monkeypatch):

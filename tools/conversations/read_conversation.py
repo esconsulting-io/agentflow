@@ -57,7 +57,7 @@ ConversationLimit = Annotated[int, Field(ge=_MIN_LIMIT, le=_MAX_LIMIT)]
     icon="chat_bubble_left_right",
 )
 async def read_conversation(
-    conversation_id: ConversationId,
+    target_conversation_id: ConversationId,
     from_seq: ConversationFromSeq | None = None,
     limit: ConversationLimit = _DEFAULT_LIMIT,
 ) -> str:
@@ -65,7 +65,7 @@ async def read_conversation(
     Read a paginated slice of messages from a past conversation.
 
     Args:
-        conversation_id: The conversation id (as returned by `search_past_conversations`).
+        target_conversation_id: The conversation id (as returned by `search_past_conversations`).
         from_seq: Lowest `seq` to include (inclusive). ``None`` or ``0`` starts
             from the very first part. Must be non-negative. When paginating,
             pass the exact integer from a prior call's `[next_seq: N]` marker.
@@ -76,27 +76,27 @@ async def read_conversation(
         `[next_seq: N]` (more available — pass N as the next call's `from_seq`)
         or `[end_of_conversation]`.
     """
-    if not isinstance(conversation_id, str) or not conversation_id:
+    if not isinstance(target_conversation_id, str) or not target_conversation_id:
         raise ToolError(
-            "conversation_id is required",
+            "target_conversation_id is required",
             tool_name="read_conversation",
         )
-    if not conversation_id.strip():
+    if not target_conversation_id.strip():
         raise ToolError(
-            "conversation_id is required",
+            "target_conversation_id is required",
             tool_name="read_conversation",
         )
-    if conversation_id != conversation_id.strip():
+    if target_conversation_id != target_conversation_id.strip():
         raise ToolError(
-            "conversation_id cannot contain surrounding whitespace",
+            "target_conversation_id cannot contain surrounding whitespace",
             tool_name="read_conversation",
-            details={"conversation_id": conversation_id},
+            details={"target_conversation_id": target_conversation_id},
         )
-    if len(conversation_id) > _MAX_CONVERSATION_ID_CHARS:
+    if len(target_conversation_id) > _MAX_CONVERSATION_ID_CHARS:
         raise ToolError(
-            f"conversation_id cannot exceed {_MAX_CONVERSATION_ID_CHARS} characters",
+            f"target_conversation_id cannot exceed {_MAX_CONVERSATION_ID_CHARS} characters",
             tool_name="read_conversation",
-            details={"conversation_id_length": len(conversation_id)},
+            details={"target_conversation_id_length": len(target_conversation_id)},
         )
 
     if from_seq is not None and (isinstance(from_seq, bool) or not isinstance(from_seq, int) or from_seq < 0):
@@ -132,15 +132,15 @@ async def read_conversation(
     # is a no-op (seq column is non-negative) so we leave min_seq=None.
     min_seq = (from_seq - 1) if isinstance(from_seq, int) and from_seq > 0 else None
 
-    conversation = await ConversationService.get_conversation(conversation_id)
+    conversation = await ConversationService.get_conversation(target_conversation_id)
     if conversation is None or conversation.agent_id != agent_id:
         raise ToolError(_NOT_FOUND, tool_name="read_conversation")
-    if not await verify_conversation_access(conversation_id, user_id, required_access_level="viewer"):
+    if not await verify_conversation_access(target_conversation_id, user_id, required_access_level="viewer"):
         raise ToolError(_NOT_FOUND, tool_name="read_conversation")
 
     # Fetch one extra row to detect "more available" without a second query.
     parts = await ConversationService.get_conversation_parts(
-        conversation_id,
+        target_conversation_id,
         parent_call_id="__unset__",
         limit=bounded_limit + 1,
         min_seq=min_seq,

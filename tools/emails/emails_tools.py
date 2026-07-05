@@ -990,7 +990,7 @@ async def email_threads(
 )
 async def manage_email(
     action: EmailAction,
-    message_id: str,
+    email_message_id: str,
     record_id: str | None = None,
 ) -> dict[str, Any]:
     """
@@ -998,12 +998,12 @@ async def manage_email(
 
     Args:
         action: Inbox action to perform.
-        message_id: Provider message ID (message_id field from email/thread tool results).
+        email_message_id: Provider message ID (message_id field from email/thread tool results).
         record_id: Record ID, needed for trash/restore actions.
     """
     validated_message_id = require_unpadded_str_tool(
-        message_id,
-        field_name="message_id",
+        email_message_id,
+        field_name="email_message_id",
         tool_name="manage_email",
         max_length=MAX_EMAIL_ID_CHARS,
     )

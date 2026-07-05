@@ -27,7 +27,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_chat_error_classifier import classify_agent_chat_error
-from framework.tools.progress import is_live_stream_content_type
+from framework.tools.progress import get_live_stream_content_type, is_live_stream_content_type
 from framework.utils.icon_resolver import get_icon_metadata
 from framework.utils.serialization import safe_json_loads
 
@@ -1245,10 +1245,9 @@ class Executable(ABC):
         """Aggregate delta events into final result."""
         if not full_result:
             return None
-        if len(full_result) == 1:
-            return full_result[0]
-        if all(isinstance(c, str) and c for c in full_result):
-            joined = "".join(full_result)
+
+        def _aggregate_string_chunks(chunks: list[str]) -> Any:
+            joined = "".join(chunks)
             # Agents and sub-agents stream a markdown answer (content_type
             # defaults to markdown for these roles in ``run()``), so the
             # joined string is the answer itself — never a serialized
@@ -1266,7 +1265,44 @@ class Executable(ABC):
                 if stripped in {"null", "true", "false"}:
                     return parsed
             return joined
-        return next((r for r in reversed(full_result) if not isinstance(r, str)), full_result[-1])
+
+        terminal_chunks = [chunk for chunk in full_result if get_live_stream_content_type(chunk) is None]
+        if len(terminal_chunks) != len(full_result):
+            if not terminal_chunks:
+                raise FrameworkError(
+                    "Execution produced only live stream chunks with no terminal result",
+                    details={"chunk_count": len(full_result), "execution_name": self.name},
+                )
+            # Live output is client/progress-only; aggregate the remaining
+            # terminal chunks explicitly so tool streams cannot fall back to
+            # the old "last structured chunk wins" behavior.
+            full_result = terminal_chunks
+        if len(full_result) == 1:
+            return full_result[0]
+        if all(isinstance(c, str) and c for c in full_result):
+            return _aggregate_string_chunks(full_result)
+        if all(isinstance(c, str) for c in full_result):
+            non_empty_chunks = [c for c in full_result if c]
+            if not non_empty_chunks:
+                return ""
+            return _aggregate_string_chunks(non_empty_chunks)
+        if self.role in (ExecutionType.TOOL, ExecutionType.SUB_TOOL):
+            raise FrameworkError(
+                "Execution produced multiple terminal result chunks",
+                details={"chunk_count": len(full_result), "execution_name": self.name},
+            )
+        # All-string streams, including empty deltas, returned above. From
+        # here on, strings are only incidental text around structured chunks;
+        # fail closed only when more than one structured terminal remains.
+        structured_terminal_results = [r for r in full_result if not isinstance(r, str)]
+        if not structured_terminal_results:
+            return _aggregate_string_chunks([r for r in full_result if isinstance(r, str) and r])
+        if len(structured_terminal_results) == 1:
+            return structured_terminal_results[0]
+        raise FrameworkError(
+            "Execution produced multiple structured terminal result chunks",
+            details={"chunk_count": len(structured_terminal_results), "execution_name": self.name},
+        )
 
 
 __all__ = [

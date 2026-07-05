@@ -91,6 +91,28 @@ async def test_sub_agent_markdown_answer_is_not_json_reparsed():
 
 
 @pytest.mark.asyncio
+async def test_agent_empty_string_deltas_are_joined_with_markdown_answer():
+    agent = _AgentExecutable(name="a-empty", parts=("", "visible answer"))
+
+    with patch("framework.models.executable.safe_json_loads") as parser:
+        result = await _final_result(agent)
+
+    parser.assert_not_called()
+    assert result == "visible answer"
+
+
+@pytest.mark.asyncio
+async def test_agent_all_empty_string_deltas_return_empty_string():
+    agent = _AgentExecutable(name="a-all-empty", parts=("", ""))
+
+    with patch("framework.models.executable.safe_json_loads") as parser:
+        result = await _final_result(agent)
+
+    parser.assert_not_called()
+    assert result == ""
+
+
+@pytest.mark.asyncio
 async def test_tool_json_result_is_still_parsed():
     """Tool results legitimately stream JSON — the reparse must still run
     and the dict must be returned unchanged."""

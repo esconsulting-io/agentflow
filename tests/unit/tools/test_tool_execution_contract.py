@@ -11,8 +11,8 @@ from pydantic import create_model as create_pydantic_model
 import pytest
 
 from framework.context.tool_context import clear_context, ensure_request_cache, set_full_context
-from framework.exceptions import MalformedSchemaError, ToolValidationError
-from framework.models.executable import Event, EventType
+from framework.exceptions import MalformedSchemaError, ToolExecutionError, ToolValidationError
+from framework.models.executable import Event, EventType, ExecutionContext
 from framework.tools.clean_validation import (
     _inline_local_refs,
     create_model_from_openai_schema,
@@ -203,6 +203,97 @@ async def test_schema_parameter_round_trips_to_function_kwarg():
 
     assert seen["schema"] == "public-name"
     assert not any(e.type == EventType.ERROR for e in events)
+
+
+@pytest.mark.asyncio
+async def test_framework_injected_context_params_override_model_payload():
+    seen: dict[str, str | None] = {}
+
+    def context_probe(query: str, conversation_id: str | None = None, message_id: str | None = None) -> dict:
+        seen["query"] = query
+        seen["conversation_id"] = conversation_id
+        seen["message_id"] = message_id
+        return dict(seen)
+
+    tool = Tool(name=f"context_probe_{uuid.uuid4().hex}", description="context probe", func=context_probe)
+
+    assert "conversation_id" not in tool.input_schema_openai["properties"]
+    assert "message_id" not in tool.input_schema_openai["properties"]
+
+    events = []
+    async for event in tool.run(
+        input={"query": "find", "conversation_id": "spoofed-conv", "message_id": "spoofed-msg"},
+        conversation_id="runtime-conv",
+        message_id="runtime-msg",
+        stream=False,
+        verbose=False,
+    ):
+        events.append(event)
+
+    assert seen == {"query": "find", "conversation_id": "runtime-conv", "message_id": "runtime-msg"}
+    assert not any(event.type == EventType.ERROR for event in events)
+    assert any(
+        event.type == EventType.END and isinstance(event.content, dict) and event.content.get("result") == dict(seen)
+        for event in events
+    )
+
+
+@pytest.mark.asyncio
+async def test_reserved_context_param_cannot_be_model_supplied():
+    seen: dict[str, str] = {}
+
+    def context_filter(conversation_id: str) -> str:
+        seen["conversation_id"] = conversation_id
+        return conversation_id
+
+    tool = Tool(
+        name=f"context_filter_{uuid.uuid4().hex}",
+        description="context filter",
+        func=context_filter,
+    )
+
+    assert "conversation_id" not in tool.input_schema_openai["properties"]
+
+    events = []
+    async for event in tool.run(
+        input={"conversation_id": "model-supplied-conv"},
+        conversation_id="runtime-conv",
+        stream=False,
+        verbose=False,
+    ):
+        events.append(event)
+
+    assert seen == {"conversation_id": "runtime-conv"}
+    assert not any(event.type == EventType.ERROR for event in events)
+
+
+@pytest.mark.asyncio
+async def test_domain_specific_context_filter_remains_model_supplied():
+    seen: dict[str, str] = {}
+
+    def public_filter(target_conversation_id: str) -> str:
+        seen["target_conversation_id"] = target_conversation_id
+        return target_conversation_id
+
+    tool = Tool(
+        name=f"public_filter_{uuid.uuid4().hex}",
+        description="public filter",
+        func=public_filter,
+    )
+
+    assert "target_conversation_id" in tool.input_schema_openai["properties"]
+
+    events = []
+    async for event in tool.run(
+        input={"target_conversation_id": "model-supplied-conv"},
+        conversation_id="runtime-conv",
+        stream=False,
+        verbose=False,
+    ):
+        events.append(event)
+
+    assert seen == {"target_conversation_id": "model-supplied-conv"}
+    assert not any(event.type == EventType.ERROR for event in events)
 
 
 @pytest.mark.asyncio
@@ -542,6 +633,28 @@ async def test_async_generator_tool_forwards_event_chunks_directly():
     assert not any(
         e.type == EventType.DELTA and isinstance(e.content, dict) and e.content.get("id") == "q1" for e in events
     )
+
+
+@pytest.mark.asyncio
+async def test_async_generator_tool_rejects_multiple_terminal_chunks():
+    async def multi_terminal_stream():
+        yield {"first": True}
+        yield {"second": True}
+
+    tool = Tool(
+        name=f"multi_terminal_stream_{uuid.uuid4().hex}",
+        description="stream with two terminal chunks",
+        func=multi_terminal_stream,
+    )
+    context = ExecutionContext(call_id="multi_terminal_call")
+    events = []
+
+    with pytest.raises(ToolExecutionError) as exc_info:
+        async for event in tool._emit_result_events(multi_terminal_stream(), context, timeout_seconds=None):
+            events.append(event)
+
+    assert exc_info.value.error_type == "MULTIPLE_TERMINAL_RESULTS"
+    assert [event.content for event in events if event.type == EventType.DELTA] == [{"first": True}]
 
 
 @pytest.mark.asyncio
