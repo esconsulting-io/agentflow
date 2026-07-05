@@ -13,7 +13,7 @@ from framework.tools.result_summarizers import register_cached_tool
     in_progress_status="Analyzing",
     supports_streaming=False,
     display_mode="panel",
-    description="The persisted set of recommended next actions for an account. Surface it by emitting the ref tag after get_account_recommendations returns a cache_id; use when the user wants suggested plays for an account.",
+    description="The persisted set of recommended next actions for an account. Surface it by emitting the ref tag after generate_account_recommendations returns a cache_id; use when the user wants suggested plays for an account.",
     actions=RECOMMENDATION_TASK_CREATED_ACTIONS,
     agent=["MainAgent"],
 )
@@ -36,4 +36,4 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
     return summary
 
 
-register_cached_tool(tool_name="get_account_recommendations", summarizer=summarize)
+register_cached_tool(tool_name="generate_account_recommendations", summarizer=summarize)

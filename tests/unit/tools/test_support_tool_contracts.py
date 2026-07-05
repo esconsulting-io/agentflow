@@ -67,13 +67,24 @@ def test_internal_support_tool_schemas_are_bounded_and_explicit() -> None:
 def test_account_research_tool_schemas_share_account_id_contract() -> None:
     for tool_func in (
         account_health.get_account_health,
-        account_recommendations.get_account_recommendations,
+        account_recommendations.generate_account_recommendations,
         account_summary.account_summary,
         churn_likelihood.get_churn_likelihood,
     ):
         account_schema = _schema_for(tool_func)["properties"]["account_id"]
         assert account_schema["maxLength"] == _contracts.MAX_ACCOUNT_ID_CHARS
         assert account_schema["pattern"] == _contracts.ACCOUNT_ID_PATTERN
+
+
+def test_account_recommendations_generator_tool_name_contract() -> None:
+    from framework.registry import tool_registry
+
+    tool = account_recommendations.generate_account_recommendations.get()
+
+    assert tool.name == account_recommendations._TOOL_NAME
+    assert tool.label == "Generate Account Recommendations"
+    assert tool_registry.get_tool(account_recommendations._TOOL_NAME) is tool
+    assert tool_registry.get_tool("get_account_recommendations") is None
 
 
 def test_opencorporates_schema_exposes_bounds() -> None:

@@ -152,8 +152,9 @@ Choose the most appropriate recommendation type from the list. Use \
     tags=["account", "recommendations", "intelligence", "artifact"],
     group="Account Intelligence",
     icon="sparkles",
+    require_approval=True,
 )
-def get_account_recommendations(
+def generate_account_recommendations(
     account_id: AccountId,
     force_refresh: bool = False,
 ) -> AwaitableToolStream:
@@ -191,7 +192,7 @@ async def generate_recommendations_for_account(account_id: str, *, force_refresh
     logic; the caller chooses caching via ``force_refresh``.
     """
     account_id = require_account_id(account_id, tool_name=_TOOL_NAME)
-    result = await get_account_recommendations(account_id=account_id, force_refresh=force_refresh)
+    result = await generate_account_recommendations(account_id=account_id, force_refresh=force_refresh)
     if not isinstance(result, dict):
         raise ToolError(
             f"Recommendation generation returned no result for account {account_id}.",
