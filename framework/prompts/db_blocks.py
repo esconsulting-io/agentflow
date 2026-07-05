@@ -278,7 +278,10 @@ def runtime_db_prompt_blocks(blocks: list[dict[str, Any]]) -> list[dict[str, Any
     for block in blocks:
         if prompt_block_registry.get_block(block["name"]) is not None:
             continue
-        runtime_blocks.append(block)
+        runtime_block = dict(block)
+        if runtime_block.get("scope") is None:
+            runtime_block["scope"] = "conversation"
+        runtime_blocks.append(runtime_block)
     return runtime_blocks
 
 

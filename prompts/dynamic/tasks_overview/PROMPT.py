@@ -8,9 +8,10 @@ from __future__ import annotations
 from datetime import datetime, timezone
 
 from config.settings import MAIN_AGENT_NAME
-from framework.context.tool_context import get_user_id
+from framework.context.tool_context import get_conversation_id, get_conversation_metadata, get_user_id
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache, prompt_block, wrap_prompt_block
+from framework.prompts.tasks_overview_snapshot import TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY
 from framework.services.graphql_client import GraphQLClientError
 from framework.utils.graphql_helper import execute_graphql
 
@@ -32,6 +33,17 @@ query TasksOverview($outstandingQuery: QueryPayload, $overdueQuery: QueryPayload
 
 def _now_iso() -> str:
     return datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%S.000Z")
+
+
+def _conversation_scope_key() -> str:
+    return get_conversation_id() or ""
+
+
+def _stored_snapshot() -> str | None:
+    snapshot = get_conversation_metadata().get(TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY)
+    if isinstance(snapshot, str) and snapshot and snapshot == snapshot.strip():
+        return snapshot
+    return None
 
 
 def _current_user_task_query() -> dict[str, object]:
@@ -62,11 +74,15 @@ def _task_total(response: dict[str, object], field: str) -> int:
 @prompt_block(
     name="tasks_overview",
     agents=[MAIN_AGENT_NAME, "TasksAgent"],
-    ttl=300,
+    ttl=3600,
+    scope_key=_conversation_scope_key,
     agent_cache_scope="shared",
 )
 async def render() -> str:
-    """Outstanding and overdue task counts assigned to the current user."""
+    """Conversation-start task count snapshot assigned to the current user."""
+    if snapshot := _stored_snapshot():
+        return snapshot
+
     base_query = _current_user_task_query()
     variables = {
         "outstandingQuery": {**base_query},
@@ -94,7 +110,12 @@ async def render() -> str:
     if not outstanding:
         raise PromptBlockEmpty()
 
-    body = f"  outstanding: {outstanding}"
+    body = (
+        "  These task counts were captured when this chat started. "
+        "They do not include tasks created or completed later in the conversation. "
+        "If current task status matters, use the task tools.\n"
+        f"  Outstanding tasks: {outstanding}"
+    )
     if overdue:
-        body = f"{body}\n  overdue: {overdue}"
+        body = f"{body}\n  Overdue tasks: {overdue}"
     return wrap_prompt_block("tasks_overview", body)

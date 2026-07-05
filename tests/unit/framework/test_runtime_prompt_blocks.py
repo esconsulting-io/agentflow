@@ -4,11 +4,13 @@ import asyncio
 
 import pytest
 
+from app.endpoints import chat_preparation
 from framework.agents import _prompt_mixin as prompt_mixin_mod
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import ExecutionContext
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
+from framework.prompts.db_blocks import runtime_db_prompt_blocks
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import effective_prompt_block_override, prompt_block_enabled, prompt_block_ttl
 from framework.prompts.runtime_blocks import (
@@ -66,7 +68,10 @@ def test_route_prompt_blocks_wraps_and_groups_by_message_and_reminder_tag():
 def test_route_prompt_blocks_rejects_blank_body_and_avoids_double_wrapping():
     groups = route_prompt_blocks(
         [
-            {"name": "wrapped_block", "body": "<wrapped_block>\nready\n</wrapped_block>"},
+            {
+                "name": "wrapped_block",
+                "body": "<wrapped_block>\nready\n</wrapped_block>",
+            },
         ]
     )
 
@@ -74,6 +79,24 @@ def test_route_prompt_blocks_rejects_blank_body_and_avoids_double_wrapping():
 
     with pytest.raises(PromptBlockContractError, match="body cannot be blank"):
         route_prompt_blocks([{"name": "blank_block", "body": "  "}])
+
+
+def test_runtime_db_prompt_blocks_default_sparse_rows_to_conversation_scope():
+    rows = runtime_db_prompt_blocks(
+        [
+            {
+                "name": "tenant_guidance",
+                "type": "static",
+                "scope": None,
+                "body": "Prefer concise updates.",
+            }
+        ]
+    )
+    groups = route_prompt_blocks(rows)
+
+    assert groups.sorted_system() == ["<tenant_guidance>\nPrefer concise updates.\n</tenant_guidance>"]
+    assert groups.sorted_user_prefixes() == []
+    assert groups.sorted_user_reminders() == []
 
 
 def test_route_prompt_blocks_rejects_invalid_block_names():
@@ -558,6 +581,62 @@ def test_build_user_turn_input_with_runtime_context_persists_model_only_context(
         "<current_view>Account page</current_view>\n"
         "</system_reminders>"
     )
+
+
+def test_build_persisted_turn_input_excludes_default_conversation_scope_db_block():
+    tenant_rows = runtime_db_prompt_blocks(
+        [
+            {"name": "tenant_guidance", "type": "static", "body": "Stable tenant policy."},
+        ]
+    )
+    runtime_groups = route_prompt_blocks(
+        [
+            *tenant_rows,
+            {"name": "selected_account", "body": "Acme Corp", "scope": "turn"},
+        ]
+    )
+    request_context = RuntimeContext()
+
+    persisted = chat_preparation._build_persisted_turn_input(
+        "What should I do next?",
+        request_context=request_context,
+        runtime_prompt_groups=runtime_groups,
+    )
+
+    assert persisted == {
+        "kind": "text",
+        "content": "<selected_account>\nAcme Corp\n</selected_account>\n\nWhat should I do next?",
+    }
+    assert "tenant_guidance" not in persisted["content"]
+
+
+def test_build_persisted_turn_input_excludes_reloaded_mutable_runtime_blocks():
+    request_context = RuntimeContext(
+        runtime_prompt_blocks={
+            "page": "<page_context>Pipeline</page_context>",
+            "selection": "<selection_context>Acme Corp</selection_context>",
+            "user_memory": "<user_memory>\n- User prefers concise answers.\n</user_memory>",
+            "available_wiki": "<available_wiki>\n  <page_count>4</page_count>\n</available_wiki>",
+        }
+    )
+    runtime_groups = route_prompt_blocks([])
+
+    persisted = chat_preparation._build_persisted_turn_input(
+        "What should I do next?",
+        request_context=request_context,
+        runtime_prompt_groups=runtime_groups,
+    )
+
+    assert persisted == {
+        "kind": "text",
+        "content": (
+            "What should I do next?\n\n"
+            "<system_context>\n"
+            "<page_context>Pipeline</page_context>\n\n"
+            "<selection_context>Acme Corp</selection_context>\n"
+            "</system_context>"
+        ),
+    }
 
 
 def test_build_user_turn_input_with_runtime_context_preserves_content_parts():

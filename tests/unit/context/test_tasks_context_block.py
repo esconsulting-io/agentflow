@@ -6,17 +6,27 @@ from typing import Any
 
 import pytest
 
+from config.settings import MAIN_AGENT_NAME
+from framework.context.tool_context import set_conversation_id, set_conversation_metadata, set_full_context
 import framework.prompts  # noqa: F401 — trigger content discovery
 from framework.prompts.block_registry import (
     PromptBlockEmpty,
     SkipPromptBlockCache,
     prompt_block_name_context,
+    prompt_block_registry,
 )
+from framework.prompts.tasks_overview_snapshot import TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY
 from framework.services.graphql_client import GraphQLClientError
 
 tasks = sys.modules["_prompts.tasks_overview"]
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+_TASKS_OVERVIEW_GUIDANCE = (
+    "  These task counts were captured when this chat started. "
+    "They do not include tasks created or completed later in the conversation. "
+    "If current task status matters, use the task tools."
+)
 
 
 @pytest.fixture(autouse=True)
@@ -81,7 +91,10 @@ async def test_render_returns_wrapped_counts_when_both_succeed(
 
     body = await tasks.render()
 
-    assert body == "<tasks_overview>\n  outstanding: 7\n  overdue: 2\n</tasks_overview>"
+    assert (
+        body == f"<tasks_overview>\n{_TASKS_OVERVIEW_GUIDANCE}\n  Outstanding tasks: 7\n"
+        "  Overdue tasks: 2\n</tasks_overview>"
+    )
     assert len(captured["calls"]) == 1
     assert {call["tool_name"] for call in captured["calls"]} == {"tasks_overview"}
     assert {call["operation_name"] for call in captured["calls"]} == {"TasksOverview"}
@@ -100,7 +113,7 @@ async def test_render_omits_overdue_line_when_overdue_is_zero(
 
     body = await tasks.render()
 
-    assert body == "<tasks_overview>\n  outstanding: 4\n</tasks_overview>"
+    assert body == f"<tasks_overview>\n{_TASKS_OVERVIEW_GUIDANCE}\n  Outstanding tasks: 4\n</tasks_overview>"
 
 
 async def test_render_raises_prompt_block_empty_when_outstanding_is_zero(
@@ -188,3 +201,70 @@ async def test_render_raises_skip_cache_with_empty_body_on_malformed_response(
 async def test_tasks_overview_uses_single_aliased_query() -> None:
     assert "outstanding: tasks" in tasks._TASKS_OVERVIEW_QUERY
     assert "overdue: tasks" in tasks._TASKS_OVERVIEW_QUERY
+
+
+async def test_tasks_overview_cache_is_scoped_to_conversation() -> None:
+    reg = prompt_block_registry.get_block("tasks_overview")
+    assert reg is not None
+    assert reg.scope_key is not None
+    assert reg.ttl == 3600
+    try:
+        set_conversation_id("conv-start")
+        assert reg.scope_key() == "conv-start"
+    finally:
+        set_conversation_id(None)
+
+
+async def test_render_reuses_stored_conversation_snapshot(monkeypatch: pytest.MonkeyPatch) -> None:
+    stored = f"<tasks_overview>\n{_TASKS_OVERVIEW_GUIDANCE}\n  Outstanding tasks: 3\n</tasks_overview>"
+    set_conversation_metadata({TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: stored})
+
+    async def fail_execute(*_args: object, **_kwargs: object) -> dict[str, Any]:
+        raise AssertionError("stored snapshot should avoid live task count query")
+
+    monkeypatch.setattr(tasks, "execute_graphql", fail_execute)
+    try:
+        assert await tasks.render() == stored
+    finally:
+        set_conversation_metadata(None)
+
+
+async def test_tasks_overview_registry_build_reuses_stored_conversation_start_snapshot(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_conversation_id("conv-start")
+    prompt_block_registry.invalidate_block_cache("tasks_overview", tenant_id="tenant-a")
+    counts = iter((7, 8))
+
+    async def fake_execute(
+        operation_name: str,
+        query: str,
+        variables: dict[str, Any] | None = None,
+        *,
+        tool_name: str = "",
+        timeout: float = 30.0,
+        max_attempts: int | None = None,
+    ) -> dict[str, Any]:
+        outstanding = next(counts)
+        return {
+            "outstanding": {"pagination": {"total": outstanding}},
+            "overdue": {"pagination": {"total": 0}},
+        }
+
+    monkeypatch.setattr(tasks, "execute_graphql", fake_execute)
+    try:
+        first = await prompt_block_registry.build_blocks(MAIN_AGENT_NAME, names=["tasks_overview"])
+        prompt_block_registry.invalidate_block_cache("tasks_overview", tenant_id="tenant-a")
+        set_conversation_metadata({TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: first["tasks_overview"]})
+        second = await prompt_block_registry.build_blocks(MAIN_AGENT_NAME, names=["tasks_overview"])
+    finally:
+        prompt_block_registry.invalidate_block_cache("tasks_overview", tenant_id="tenant-a")
+        set_conversation_id(None)
+        set_conversation_metadata(None)
+
+    assert first == second
+    assert (
+        first["tasks_overview"]
+        == f"<tasks_overview>\n{_TASKS_OVERVIEW_GUIDANCE}\n  Outstanding tasks: 7\n</tasks_overview>"
+    )

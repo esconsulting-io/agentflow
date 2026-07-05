@@ -162,7 +162,16 @@ def test_registered_static_prompt_block_override_is_not_routed_as_extra_runtime_
                 "content": "Tenant disabled role.",
             },
         }
-        assert db_blocks.runtime_db_prompt_blocks(rows) == [rows[1]]
+        assert db_blocks.runtime_db_prompt_blocks(rows) == [
+            {
+                "name": "extra_context",
+                "type": "static",
+                "agents": ["Agent"],
+                "body": "Extra context.",
+                "enabled": True,
+                "scope": "conversation",
+            }
+        ]
     finally:
         prompt_block_registry._blocks = snapshot
 

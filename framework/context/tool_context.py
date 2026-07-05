@@ -45,6 +45,10 @@ current_tenant_id: ContextVar[str | None] = ContextVar("current_tenant_id", defa
 current_user_id: ContextVar[str | None] = ContextVar("current_user_id", default=None)
 current_agent_id: ContextVar[str | None] = ContextVar("current_agent_id", default=None)
 current_agent_name: ContextVar[str | None] = ContextVar("current_agent_name", default=None)
+current_conversation_id: ContextVar[str | None] = ContextVar("current_conversation_id", default=None)
+current_conversation_metadata: ContextVar[dict[str, Any] | None] = ContextVar(
+    "current_conversation_metadata", default=None
+)
 current_is_tenant_admin: ContextVar[bool] = ContextVar("current_is_tenant_admin", default=False)
 current_request_cache: ContextVar[dict[str, Any] | None] = ContextVar("current_request_cache", default=None)
 current_personalization: ContextVar[dict[str, Any] | None] = ContextVar("current_personalization", default=None)
@@ -224,6 +228,26 @@ def set_agent_name(agent_name: str | None) -> None:
 def get_agent_name() -> str | None:
     """Return the agent name currently bound to the execution context."""
     return current_agent_name.get()
+
+
+def set_conversation_id(conversation_id: str | None) -> None:
+    """Set the active conversation id for prompt blocks that cache per conversation."""
+    current_conversation_id.set(_validate_optional_context_value(conversation_id, "conversation_id"))
+
+
+def get_conversation_id() -> str | None:
+    """Return the active conversation id for the current execution context."""
+    return current_conversation_id.get()
+
+
+def set_conversation_metadata(metadata: dict[str, Any] | None) -> None:
+    """Set a request-local snapshot of the active conversation metadata."""
+    current_conversation_metadata.set(dict(metadata) if metadata is not None else None)
+
+
+def get_conversation_metadata() -> dict[str, Any]:
+    """Return a copy of active conversation metadata for prompt rendering."""
+    return dict(current_conversation_metadata.get() or {})
 
 
 def ensure_request_cache() -> dict[str, Any]:
@@ -480,6 +504,8 @@ def get_memory_policy() -> dict[str, Any] | None:
 def _clear_request_scoped_state() -> None:
     """Reset data that must not leak between request roots."""
     current_agent_name.set(None)
+    current_conversation_id.set(None)
+    current_conversation_metadata.set(None)
     # Includes run-scoped KB, skill, artifact, and approval policy filters.
     current_request_cache.set(None)
     current_personalization.set(None)

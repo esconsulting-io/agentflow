@@ -1,4 +1,4 @@
-"""User + agent memory context block — loads core memory (always injected into system prompt)."""
+"""User + agent memory context block; runtime block routing owns final placement."""
 
 from __future__ import annotations
 

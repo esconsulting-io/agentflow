@@ -31,7 +31,13 @@ from framework.agents._prompt_mixin import PromptMixin
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
+import framework.prompts  # noqa: F401 - trigger prompt block discovery
+from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
 from framework.prompts.runtime_block_names import ACTIVE_GOAL_RUNTIME_BLOCK_NAME
+from framework.prompts.runtime_blocks import (
+    add_prompt_block_groups_to_request_context,
+    route_registered_prompt_blocks,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -128,6 +134,62 @@ def test_session_context_block_is_stable_across_page_changes():
     assert block_a == block_b  # byte-identical → prompt cache stays hot
 
 
+def test_session_context_block_keeps_tasks_overview_snapshot_in_system_prefix():
+    host = _MixinHost()
+
+    request_context = RuntimeContext(user_name="Ada")
+    add_prompt_block_groups_to_request_context(
+        request_context,
+        route_registered_prompt_blocks(
+            {
+                "crm_context": "<crm_context>stable</crm_context>",
+                "tasks_overview": (
+                    "<tasks_overview>\n"
+                    "  These task counts were captured when this chat started. "
+                    "They do not include tasks created or completed later in the conversation. "
+                    "If current task status matters, use the task tools.\n"
+                    "  Outstanding tasks: 1\n"
+                    "</tasks_overview>"
+                ),
+            },
+            agent_name=MAIN_AGENT_NAME,
+        ),
+    )
+
+    block = host._build_session_context_block(request_context)
+
+    assert block is not None
+    assert "crm_context" in block
+    assert "tasks_overview" in block
+    assert "These task counts were captured when this chat started." in block
+    assert request_context.user_prompt_prefix_blocks == []
+    assert host._build_runtime_user_context_blocks(request_context) == []
+
+
+def test_mutable_catalog_blocks_route_to_runtime_user_context_not_system_prefix():
+    host = _MixinHost()
+    registry = PromptBlockRegistry()
+    registry._register(PromptBlockRegistration(name="available_wiki", scope="conversation"))
+    registry._register(PromptBlockRegistration(name="user_memory", scope="conversation"))
+    groups = route_registered_prompt_blocks(
+        {
+            "available_wiki": "<available_wiki>\n  <page_count>1</page_count>\n</available_wiki>",
+            "user_memory": "<user_memory>\nremembered fact\n</user_memory>",
+        },
+        agent_name=MAIN_AGENT_NAME,
+        registry=registry,
+    )
+    request_context = RuntimeContext()
+    add_prompt_block_groups_to_request_context(request_context, groups)
+
+    assert groups.sorted_user_prefixes() == []
+    assert host._build_session_context_block(request_context) is None
+    assert host._build_runtime_user_context_blocks(request_context) == [
+        "<available_wiki>\n  <page_count>1</page_count>\n</available_wiki>",
+        "<user_memory>\nremembered fact\n</user_memory>",
+    ]
+
+
 def test_session_context_block_none_when_only_page_and_no_identity():
     host = _MixinHost()
     request_context = RuntimeContext(
@@ -156,7 +218,7 @@ def test_session_context_block_keeps_non_reminder_runtime_blocks():
     assert "personalization" in result
 
 
-def test_sub_agent_session_context_keeps_user_memory_block():
+def test_sub_agent_session_context_routes_user_memory_and_page_to_current_turn():
     host = _MixinHost()
     host.name = "ResearchAgent"
     host.role = ExecutionType.SUB_AGENT
@@ -169,10 +231,11 @@ def test_sub_agent_session_context_keeps_user_memory_block():
 
     result = host._build_session_context_block(request_context)
 
-    assert result is not None
-    assert "<user_memory>" in result
-    assert "User prefers concise answers." in result
-    assert "page_context" not in result
+    assert result is None
+    assert host._build_runtime_user_context_blocks(request_context) == [
+        "<page_context>dashboard</page_context>",
+        "<user_memory>\n- User prefers concise answers.\n</user_memory>",
+    ]
 
 
 async def _stub_builder() -> str:

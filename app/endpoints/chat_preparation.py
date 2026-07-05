@@ -30,7 +30,7 @@ from config.settings import (
     GOAL_REMINDER_USER_TURN_INTERVAL,
 )
 from framework.context.entity_resolvers import resolve_entities
-from framework.context.tool_context import set_agent_id, set_agent_name
+from framework.context.tool_context import set_agent_id, set_agent_name, set_conversation_id, set_conversation_metadata
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import (
     USER_VISIBLE_CHAT_ORIGIN_TYPES,
@@ -75,6 +75,7 @@ from framework.prompts.runtime_blocks import (
     route_registered_prompt_blocks,
 )
 from framework.prompts.system_context import conversation_summary_event
+from framework.prompts.tasks_overview_snapshot import TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY
 from framework.services import agent_chat_runtime
 from framework.services.conversation_service import (
     SYSTEM_CHAT_ORIGIN_TYPE,
@@ -1050,6 +1051,9 @@ async def _prepare_agent_chat_run(
     preparation_start = time.perf_counter()
     preparation_timings_ms: dict[str, float] = {}
     model_message = request.message
+    conversation_metadata = conversation.metadata if isinstance(getattr(conversation, "metadata", None), dict) else {}
+    set_conversation_id(conversation_id)
+    set_conversation_metadata(conversation_metadata)
 
     def record_preparation_timing(name: str, started_at: float) -> None:
         duration_ms = round((time.perf_counter() - started_at) * 1000, 1)
@@ -1308,6 +1312,20 @@ async def _prepare_agent_chat_run(
     simulated_workflow_turn = _resolve_simulated_workflow_turn(conversation_origin_type, origin_metadata)
     schedule_memory = not automated_turn
     context_blocks_snapshot, db_prompt_blocks = prompt_block_sources  # type: ignore[misc]
+    if (
+        isinstance(context_blocks_snapshot, dict)
+        and TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY not in conversation_metadata
+        and isinstance(task_overview_snapshot := context_blocks_snapshot.get("tasks_overview"), str)
+        and task_overview_snapshot
+    ):
+        try:
+            await ConversationService.update_conversation(
+                conversation_id,
+                metadata={TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: task_overview_snapshot},
+                return_updated=False,
+            )
+        except Exception as exc:  # noqa: BLE001 - prompt snapshot persistence must not break chat preparation
+            logger.warning(f"Failed to persist tasks_overview conversation snapshot: {exc}")
     all_entities = context_resolution.entities
     kb_results = kb_search.results
     # The root agent's registered-block snapshot is ``None`` only when the
