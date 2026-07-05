@@ -390,8 +390,7 @@ def tool(
         # Extract parameter descriptions from docstring
         param_descriptions = extract_param_descriptions(docstring)
 
-        # Process approval configuration. ``@tool(agent=...)`` with None or []
-        # means "register globally"; exact agent names are preserved.
+        # Process approval configuration
         approval_config = _process_approval_config(require_approval, func_name)
         retry_kwargs = _process_retry_config(retry_config, func_name)
         validated_tags = _validate_tool_tags(tags, tool_name=func_name)
@@ -403,7 +402,7 @@ def tool(
         )
         from framework.content_layout import validate_agent_names
 
-        target_agents = validate_agent_names(agent, field_name="agent", allow_single=True) or None
+        target_agents = validate_agent_names(agent, field_name="agent", allow_single=True)
 
         # Check if tool already exists in global registry
         existing_tool = tool_registry.get_tool(func_name)

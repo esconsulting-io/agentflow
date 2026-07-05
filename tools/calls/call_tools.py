@@ -282,7 +282,7 @@ def _extract_result(call_data: dict[str, Any]) -> dict[str, Any]:
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
+    agent=[MAIN_AGENT_NAME],
     name=_TOOL_NAME,
     label="Make Call",
     description=(

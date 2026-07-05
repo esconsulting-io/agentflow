@@ -307,8 +307,8 @@ async def test_fetch_company_news_sources_returns_when_one_provider_is_slow(monk
         return {"success": True, "posts": []}
 
     monkeypatch.setattr(company_news, "search_web_text", fast_web)
-    monkeypatch.setattr(company_news, "fetch_company_news_newsapi", fast_success)
-    monkeypatch.setattr(company_news, "fetch_company_filings_sec", fast_success)
+    monkeypatch.setattr(company_news, "get_company_news_newsapi", fast_success)
+    monkeypatch.setattr(company_news, "get_company_filings_sec", fast_success)
     monkeypatch.setattr(company_news, "search_company_x_mentions", fast_success)
     monkeypatch.setattr(company_news, "search_company_reddit", slow_reddit)
     monkeypatch.setattr(company_news, "search_company_job_postings", fast_success)

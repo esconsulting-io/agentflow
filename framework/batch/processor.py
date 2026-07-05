@@ -1951,7 +1951,7 @@ async def wake_parent_with_child_message(
                 # Give the woken parent its full toolset (selected_tools omitted ⇒
                 # full set, see Agent._resolve_selected_tool_definitions) so it
                 # can actually respond — at minimum message_sub_agent /
-                # stop_sub_agent / fetch_sub_agent_progress to continue the
+                # stop_sub_agent / get_sub_agent_progress to continue the
                 # dialogue, plus its own tools to answer substantive clarifying
                 # questions. Decoupling send_and_wait (the child polls without
                 # holding the conversation mutex) makes handing the parent

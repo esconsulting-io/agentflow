@@ -42,12 +42,12 @@ _SEC_NAME_TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 @tool(
     agent="ResearchAgent",
-    label="Fetch SEC Filings",
+    label="Get SEC Filings",
     tags=["research", "sec", "edgar", "filings", "financials", "10-k", "10-q"],
     group="Account Research",
     icon="sec_seal",
 )
-async def fetch_company_filings_sec(
+async def get_company_filings_sec(
     company_name: str | None = None,
     stock_ticker: str | None = None,
     cik: str | None = None,

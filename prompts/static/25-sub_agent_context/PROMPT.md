@@ -32,4 +32,4 @@ For normal blocking delegation, go straight to the first needed tool call. Do no
 
 Internal reasoning can be verbose; final reply is the smallest token count that still carries the synthesis and IDs.
 
-If you are running in the background, report meaningful progress as you work so the parent's `fetch_sub_agent_progress` has real signal to surface. When you hit a blocker that needs a parent decision, state it plainly and concisely in your output rather than guessing or stalling.
+If you are running in the background, report meaningful progress as you work so the parent's `get_sub_agent_progress` has real signal to surface. When you hit a blocker that needs a parent decision, state it plainly and concisely in your output rather than guessing or stalling.

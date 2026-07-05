@@ -521,7 +521,8 @@ async def test_list_records_passes_rep_ids_and_translated_filters():
     assert result["records"] == []
     assert result["count"] == 0
     assert result["total"] == 0
-    assert result["hasMore"] is False
+    assert result["has_more"] is False
+    assert "hasMore" not in result
 
     variables = mock_execute.await_args_list[1].args[2]
     assert variables["input"]["query"] == "Acme"

@@ -47,13 +47,13 @@ def _redact_newsapi_text(value: str) -> str:
 
 @tool(
     agent="ResearchAgent",
-    label="Fetch Company News",
+    label="Get Company News",
     tags=["research", "news", "newsapi", "company", "articles"],
     group="Account Research",
     icon="newspaper",
     integration_dependencies=({"provider_id": "newsapi", "capability": "company_news"},),
 )
-async def fetch_company_news_newsapi(
+async def get_company_news_newsapi(
     company_name: str,
     lookback_days: NewsAPILookbackDays = 30,
     max_results: NewsAPIResultLimit = 10,

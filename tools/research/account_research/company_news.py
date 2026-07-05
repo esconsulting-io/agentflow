@@ -36,9 +36,9 @@ from tools.research.account_research.sources._utils import (
     is_cache_fresh,
     preview_text,
 )
-from tools.research.account_research.sources.news_api import fetch_company_news_newsapi
+from tools.research.account_research.sources.news_api import get_company_news_newsapi
 from tools.research.account_research.sources.reddit import search_company_reddit
-from tools.research.account_research.sources.sec_edgar import fetch_company_filings_sec
+from tools.research.account_research.sources.sec_edgar import get_company_filings_sec
 from tools.research.account_research.sources.technology_checker import get_company_technology_stack
 from tools.research.account_research.sources.theirstack import search_company_job_postings
 from tools.research.account_research.sources.x_api import search_company_x_mentions
@@ -383,12 +383,12 @@ async def _fetch_company_news_sources(
             num_results=COMPANY_NEWS_WEB_RESULTS,
             include_metadata=True,
         ),
-        "newsapi": fetch_company_news_newsapi(
+        "newsapi": get_company_news_newsapi(
             company_name=company_name,
             lookback_days=30,
             max_results=COMPANY_NEWS_NEWSAPI_RESULTS,
         ),
-        "sec": fetch_company_filings_sec(company_name=company_name, company_domain=domain),
+        "sec": get_company_filings_sec(company_name=company_name, company_domain=domain),
         "x": search_company_x_mentions(company_name=company_name, max_results=COMPANY_NEWS_SOCIAL_RESULTS),
         "reddit": search_company_reddit(
             company_name=company_name,

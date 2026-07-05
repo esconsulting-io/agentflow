@@ -180,7 +180,7 @@ async def test_newsapi_ignores_malformed_articles_and_sources(monkeypatch) -> No
         lambda *args, **kwargs: _FakeAsyncClient(response, *args, **kwargs),
     )
 
-    result = await news_api.fetch_company_news_newsapi("Acme")
+    result = await news_api.get_company_news_newsapi("Acme")
 
     assert result["success"] is True
     assert len(result["articles"]) == 1
@@ -551,7 +551,7 @@ async def test_sources_return_structured_failure_on_transport_error(
     )
 
     if module is news_api:
-        result = await module.fetch_company_news_newsapi(**kwargs)
+        result = await module.get_company_news_newsapi(**kwargs)
     elif module is opencorporates:
         result = await module.search_company_opencorporates(**kwargs)
     elif module is x_api:
@@ -583,7 +583,7 @@ async def test_sources_return_structured_failure_on_json_decode_error(monkeypatc
         lambda *args, **kwargs: _FakeAsyncClient(response, *args, **kwargs),
     )
 
-    result = await news_api.fetch_company_news_newsapi("Acme")
+    result = await news_api.get_company_news_newsapi("Acme")
 
     assert result["success"] is False
     assert result["source"] == "NewsAPI"

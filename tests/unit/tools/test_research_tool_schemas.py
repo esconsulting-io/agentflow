@@ -3,7 +3,7 @@ import inspect
 import pytest
 
 from tools.research.account_research.activity_timeline import get_account_activity_timeline
-from tools.research.account_research.sources.news_api import fetch_company_news_newsapi
+from tools.research.account_research.sources.news_api import get_company_news_newsapi
 from tools.research.account_research.sources.reddit import search_company_reddit
 from tools.research.account_research.sources.technology_checker import get_company_technology_stack
 from tools.research.account_research.sources.x_api import search_company_x_mentions
@@ -17,7 +17,7 @@ def _properties(wrapped_tool):
 
 
 def test_research_source_schemas_expose_provider_enums() -> None:
-    news_props = _properties(fetch_company_news_newsapi)
+    news_props = _properties(get_company_news_newsapi)
     reddit_props = _properties(search_company_reddit)
     tech_props = _properties(get_company_technology_stack)
     timeline_props = _properties(get_account_activity_timeline)

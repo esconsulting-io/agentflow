@@ -51,7 +51,7 @@ async def test_present_when_tenant_user_and_token(monkeypatch):
     set_full_context(bearer_token=None, tenant_id="t", user_id="u1")
     result = await background_delegation_mod.render(_prompt_context())
     assert "blocking by default" in result
-    assert "fetch_sub_agent_progress" in result
+    assert "get_sub_agent_progress" in result
     assert "message_sub_agent" in result
     assert "background work is the only outstanding work" in result
     assert "do not call sleep, schedule a heartbeat, or re-dispatch" in result

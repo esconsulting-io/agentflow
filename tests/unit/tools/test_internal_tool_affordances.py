@@ -46,7 +46,7 @@ def test_background_sub_agent_task_id_schema_points_to_delegation_result():
     expected = "The task_id returned by the delegation tool result."
 
     for tool in (
-        background_sub_agents.fetch_sub_agent_progress.get(),
+        background_sub_agents.get_sub_agent_progress.get(),
         background_sub_agents.message_sub_agent.get(),
         background_sub_agents.stop_sub_agent.get(),
     ):

@@ -974,6 +974,6 @@ async def _list_records_impl(
         "records": result["records"],
         "count": count,
         "total": total,
-        "hasMore": has_more,
+        "has_more": has_more,
         "pagination": pagination,
     }

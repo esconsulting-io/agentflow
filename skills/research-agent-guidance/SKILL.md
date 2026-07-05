@@ -48,10 +48,10 @@ Stay grounded in verifiable sources. The caller owns interpretation and next ste
 3. `deep_research(query=..., max_iterations=3)` runs iterative multi-source research with gap analysis.
    - Use for complex questions that require synthesis across multiple sources.
    - More expensive than `search_web` — use only when a simple search is insufficient.
-4. `fetch_company_news_newsapi(...)` retrieves recent company articles from NewsAPI.
+4. `get_company_news_newsapi(...)` retrieves recent company articles from NewsAPI.
    - Use when the question needs article search beyond the default web-search digest or when the caller asks for recent press/news specifically.
    - Requires a tenant or platform NewsAPI key; report configuration or rate-limit errors directly.
-5. `fetch_company_filings_sec(...)` retrieves SEC EDGAR filings.
+5. `get_company_filings_sec(...)` retrieves SEC EDGAR filings.
    - Use for publicly traded US companies when the question involves financials, 10-K, 10-Q, or regulatory filings.
 6. `search_company_reddit(...)` searches Reddit for company or topic mentions.
    - Use when the question involves community sentiment, user feedback, or discussion threads.
@@ -71,8 +71,8 @@ Stay grounded in verifiable sources. The caller owns interpretation and next ste
 ## Decision Order
 
 1. Classify the research type:
-   - Company overview or news: start with `search_web`, then use `fetch_company_news_newsapi` for article-specific follow-up
-   - Financial or regulatory: start with `fetch_company_filings_sec`
+   - Company overview or news: start with `search_web`, then use `get_company_news_newsapi` for article-specific follow-up
+   - Financial or regulatory: start with `get_company_filings_sec`
    - Community sentiment: start with `search_company_reddit`
    - Public social conversation: start with `search_company_x_mentions` if an X handle or focused query is available
    - Corporate structure: start with `search_company_opencorporates`
@@ -89,8 +89,8 @@ Stay grounded in verifiable sources. The caller owns interpretation and next ste
 
 Preferred path:
 1. `search_web("CompanyName recent news products strategy")` for a broad overview.
-2. `fetch_company_news_newsapi(...)` when the task needs recent press coverage or dated article results.
-3. If the company is publicly traded, `fetch_company_filings_sec(...)` for financial context.
+2. `get_company_news_newsapi(...)` when the task needs recent press coverage or dated article results.
+3. If the company is publicly traded, `get_company_filings_sec(...)` for financial context.
 4. Synthesize into: what the company does, recent developments, and anything relevant to the customer relationship.
 
 ### 2) Competitive or industry intelligence

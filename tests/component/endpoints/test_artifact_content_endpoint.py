@@ -1762,11 +1762,11 @@ def test_schedule_meeting_from_artifact_calls_create_meeting_and_persists_state(
 
     create_meeting_mock.assert_awaited_once_with(
         name="Sync edited",
-        startDateTime="2026-05-04T15:00:00Z",
-        endDateTime="2026-05-04T15:30:00Z",
+        start_date_time="2026-05-04T15:00:00Z",
+        end_date_time="2026-05-04T15:30:00Z",
         timezone="America/New_York",
         description="Quarterly check-in",
-        attendeeEmails=["a@example.com", "b@example.com"],
+        attendee_emails=["a@example.com", "b@example.com"],
         attachments=None,
     )
 
@@ -1800,7 +1800,7 @@ def test_schedule_meeting_from_artifact_calls_create_meeting_and_persists_state(
 
 
 def test_schedule_meeting_accepts_canonical_attendee_emails_field():
-    """``attendeeEmails`` is the create_meeting tool's canonical field.
+    """``attendeeEmails`` is the endpoint's canonical JSON field.
 
     The artifact endpoint should accept that payload from the SPA instead of
     treating it as an unknown key and scheduling a meeting with no invitees.
@@ -1863,7 +1863,7 @@ def test_schedule_meeting_accepts_canonical_attendee_emails_field():
 
     assert response.status_code == 200, response.json()
     create_meeting_mock.assert_awaited_once()
-    assert create_meeting_mock.await_args.kwargs["attendeeEmails"] == ["a@example.com", "b@example.com"]
+    assert create_meeting_mock.await_args.kwargs["attendee_emails"] == ["a@example.com", "b@example.com"]
 
 
 def test_schedule_meeting_rejects_ambiguous_attendee_fields():
@@ -2376,7 +2376,7 @@ def test_schedule_meeting_returns_action_error_on_tool_validation_failure():
             "tools.meetings.meetings_tools.create_meeting",
             new=AsyncMock(
                 side_effect=ToolError(
-                    "attendeeEmails[] contains an invalid email address: nope",
+                    "attendee_emails[] contains an invalid email address: nope",
                     tool_name="create_meeting",
                 )
             ),
@@ -2410,7 +2410,7 @@ def test_schedule_meeting_returns_action_error_on_tool_validation_failure():
     assert response.status_code == 200
     payload = response.json()
     assert payload["success"] is False
-    assert payload["error"] == "attendeeEmails[] contains an invalid email address: nope"
+    assert payload["error"] == "attendee_emails[] contains an invalid email address: nope"
     create_meeting_mock.assert_awaited_once()
     record_action_state_mock.assert_not_awaited()
     state_updates = [call.args[1] for call in update_state_mock.await_args_list]

@@ -22,7 +22,7 @@ from framework.models.approval_models import ApprovalConfig
 from framework.models.core_models import RetryConfig
 from framework.models.enums import ExecutionType, RetryStrategy
 from framework.models.executable import EventType, Executable, ExecutionContext
-from framework.registry import tool_registry  # Fix: Import instance, not class
+from framework.registry import GlobalToolRegistry, tool_registry  # Fix: Import instance, not class
 from framework.services.approval_manager import ApprovalManager
 from framework.tools.integration_dependencies import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
@@ -96,6 +96,15 @@ class TestToolDecorator:
             schema_str = str(tool_instance.args_schema)
             # Should contain parameter information
             assert "text" in schema_str.lower() or "parameterized" in schema_str
+
+    def test_empty_agent_list_registers_global_tool_via_decorator(self, isolated_service_registry):  # noqa: ARG002
+        @tool(name="decorator_empty_global_tool", agent=[])
+        async def empty_global_tool():
+            return "empty"
+
+        assert tool_registry.get_decorator_tool_target_agents("decorator_empty_global_tool") == set()
+        agent_tool_names = {tool.name for tool in tool_registry.get_code_tools_for_agent("AnyAgent")}
+        assert empty_global_tool.get().name in agent_tool_names
 
     def test_tool_tags_preserve_exact_values(self, isolated_service_registry):  # noqa: ARG002
         @tool(name="tagged_test_tool", tags=["crm", "records"])
@@ -535,6 +544,19 @@ class TestGlobalToolRegistry:
 
         assert "auto_registered_tool" in tool_names
         assert len(all_tools) > initial_count
+
+    def test_none_and_empty_target_agent_lists_both_register_global_tools(self):
+        registry = GlobalToolRegistry()
+        none_target_tool = Tool(name="none_target_tool", description="schema", func=lambda: "none")
+        empty_target_tool = Tool(name="empty_target_tool", description="schema", func=lambda: "empty")
+
+        registry.register_tool(none_target_tool, None)
+        registry.register_tool(empty_target_tool, [])
+
+        assert registry.get_decorator_tool_target_agents("none_target_tool") == set()
+        assert registry.get_decorator_tool_target_agents("empty_target_tool") == set()
+        agent_tool_names = {tool.name for tool in registry.get_code_tools_for_agent("AnyAgent")}
+        assert {"none_target_tool", "empty_target_tool"} <= agent_tool_names
 
     def test_tool_manager_duplicate_name_rejects_without_partial_id_insert(self):
         manager = ToolManager(agent_name="TestAgent")

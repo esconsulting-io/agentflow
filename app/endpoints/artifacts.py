@@ -471,10 +471,11 @@ class CreateTaskFromArtifactResponse(BaseModel):
 class ScheduleMeetingFromArtifactRequest(BaseModel):
     """Request body for scheduling a meeting from a draft_meeting_invite artifact.
 
-    Field names mirror the ``create_meeting`` tool signature where the SPA has
-    already adopted it (``startDateTime`` / ``attendeeEmails``). ``attendees``
-    remains accepted as the older artifact-content field name, but the endpoint
-    does not split, trim, or drop values before calling the tool validator.
+    The SPA payload uses camelCase JSON aliases (``startDateTime`` /
+    ``attendeeEmails``), then this endpoint maps to the snake_case
+    ``create_meeting`` tool signature. ``attendees`` remains accepted as the
+    older artifact-content field name, but the endpoint does not split, trim, or
+    drop values before calling the tool validator.
 
     ``extra="forbid"`` rejects unknown keys with a 422 so misnamed fields
     surface immediately instead of being silently dropped.
@@ -1311,11 +1312,11 @@ async def schedule_meeting_from_artifact(
 
                 result = await create_meeting(
                     name=name,
-                    startDateTime=body.start_date_time,
-                    endDateTime=body.end_date_time,
+                    start_date_time=body.start_date_time,
+                    end_date_time=body.end_date_time,
                     timezone=body.timezone,
                     description=body.description,
-                    attendeeEmails=body.attendee_email_values(),
+                    attendee_emails=body.attendee_email_values(),
                     attachments=attachments,
                 )
 

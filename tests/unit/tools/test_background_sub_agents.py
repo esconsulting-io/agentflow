@@ -157,7 +157,7 @@ def test_elapsed_seconds_since_accepts_naive_database_timestamps():
 
 
 @pytest.mark.asyncio
-async def test_fetch_sub_agent_progress_uses_llm_history(monkeypatch):
+async def test_get_sub_agent_progress_uses_llm_history(monkeypatch):
     set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
     captured: dict[str, object] = {}
 
@@ -206,7 +206,7 @@ async def test_fetch_sub_agent_progress_uses_llm_history(monkeypatch):
     )
 
     try:
-        result = await background_sub_agents.fetch_sub_agent_progress(
+        result = await background_sub_agents.get_sub_agent_progress(
             "task_1",
             question="What should I tell the user?",
         )
@@ -224,7 +224,7 @@ async def test_fetch_sub_agent_progress_uses_llm_history(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_fetch_sub_agent_progress_reports_queued_without_llm(monkeypatch):
+async def test_get_sub_agent_progress_reports_queued_without_llm(monkeypatch):
     set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
 
     async def _get_status(_task_id: str):
@@ -254,7 +254,7 @@ async def test_fetch_sub_agent_progress_reports_queued_without_llm(monkeypatch):
     )
 
     try:
-        result = await background_sub_agents.fetch_sub_agent_progress("task_queued")
+        result = await background_sub_agents.get_sub_agent_progress("task_queued")
     finally:
         clear_context()
 
@@ -266,7 +266,7 @@ async def test_fetch_sub_agent_progress_reports_queued_without_llm(monkeypatch):
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool_name", ["fetch_sub_agent_progress", "message_sub_agent"])
+@pytest.mark.parametrize("tool_name", ["get_sub_agent_progress", "message_sub_agent"])
 async def test_sub_agent_message_tools_reject_plain_tool_async_jobs(monkeypatch, tool_name):
     set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
 
@@ -288,8 +288,8 @@ async def test_sub_agent_message_tools_reject_plain_tool_async_jobs(monkeypatch,
 
     try:
         with pytest.raises(ToolError, match="sub_agent_async"):
-            if tool_name == "fetch_sub_agent_progress":
-                await background_sub_agents.fetch_sub_agent_progress("task_tool")
+            if tool_name == "get_sub_agent_progress":
+                await background_sub_agents.get_sub_agent_progress("task_tool")
             else:
                 await background_sub_agents.message_sub_agent("task_tool", "Any update?")
     finally:
@@ -297,7 +297,7 @@ async def test_sub_agent_message_tools_reject_plain_tool_async_jobs(monkeypatch,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool_name", ["fetch_sub_agent_progress", "message_sub_agent"])
+@pytest.mark.parametrize("tool_name", ["get_sub_agent_progress", "message_sub_agent"])
 async def test_sub_agent_message_tools_reject_cross_conversation_jobs(monkeypatch, tool_name):
     set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
 
@@ -320,8 +320,8 @@ async def test_sub_agent_message_tools_reject_cross_conversation_jobs(monkeypatc
 
     try:
         with pytest.raises(ToolError, match="current conversation"):
-            if tool_name == "fetch_sub_agent_progress":
-                await background_sub_agents.fetch_sub_agent_progress("task_1", conversation_id="conv_1")
+            if tool_name == "get_sub_agent_progress":
+                await background_sub_agents.get_sub_agent_progress("task_1", conversation_id="conv_1")
             else:
                 await background_sub_agents.message_sub_agent("task_1", "Any update?", conversation_id="conv_1")
     finally:
@@ -329,7 +329,7 @@ async def test_sub_agent_message_tools_reject_cross_conversation_jobs(monkeypatc
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("tool_name", ["fetch_sub_agent_progress", "message_sub_agent"])
+@pytest.mark.parametrize("tool_name", ["get_sub_agent_progress", "message_sub_agent"])
 async def test_sub_agent_message_tools_reject_cross_agent_jobs(monkeypatch, tool_name):
     set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
 
@@ -352,8 +352,8 @@ async def test_sub_agent_message_tools_reject_cross_agent_jobs(monkeypatch, tool
 
     try:
         with pytest.raises(ToolError, match="current agent"):
-            if tool_name == "fetch_sub_agent_progress":
-                await background_sub_agents.fetch_sub_agent_progress("task_1", conversation_id="conv_1")
+            if tool_name == "get_sub_agent_progress":
+                await background_sub_agents.get_sub_agent_progress("task_1", conversation_id="conv_1")
             else:
                 await background_sub_agents.message_sub_agent("task_1", "Any update?", conversation_id="conv_1")
     finally:

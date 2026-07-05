@@ -1,7 +1,7 @@
 """
 Tools for background sub-agent communication.
 
-- fetch_sub_agent_progress: Read-only progress answer from recent sub-agent history.
+- get_sub_agent_progress: Read-only progress answer from recent sub-agent history.
 - message_sub_agent: Inject a persistent parent message into a sub-agent conversation (parent → child).
 - message_parent: A running non-blocking sub-agent sends a message to its parent (child → parent).
 - stop_sub_agent: Cancel a running or queued non-blocking sub-agent (parent → child).
@@ -107,7 +107,7 @@ def _extract_job_config(
     """Extract the config dict from a batch job's metadata.
 
     Parent-side callers (``message_sub_agent``, ``stop_sub_agent``,
-    ``fetch_sub_agent_progress``) own the job and must match its
+    ``get_sub_agent_progress``) own the job and must match its
     ``config.agent_id``, so ``get_agent_id()`` is passed as ``expected_agent_id``.
 
     The child-side caller (``message_parent``) is the running sub-agent itself,
@@ -420,8 +420,9 @@ async def _parent_wake_turn_ran(*, job_id: str, seq: int) -> bool:
 
 
 @tool(
+    name="get_sub_agent_progress",
     agent=_BACKGROUND_SUB_AGENT_TOOL_AGENTS,
-    label="Fetch Sub-agent Progress",
+    label="Get Sub-agent Progress",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
     icon="progress-circle-3-of-4",
@@ -431,7 +432,7 @@ async def _parent_wake_turn_ran(*, job_id: str, seq: int) -> bool:
         "Completed tasks deliver their result via a pushed follow-up turn; do not poll for completion."
     ),
 )
-async def fetch_sub_agent_progress(
+async def get_sub_agent_progress(
     task_id: BackgroundTaskId, question: ProgressQuestion = None, **kwargs: Any
 ) -> dict[str, Any]:
     """

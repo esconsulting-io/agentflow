@@ -52,7 +52,7 @@ def _tool_result_not_ready_payload(*, tool_call_id: str, retrieval_source: str) 
 
 
 @tool(
-    agent=None,
+    agent=[],
     name="get_cached_result",
     label="Get Cached Result",
     description=(

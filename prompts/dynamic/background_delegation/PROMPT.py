@@ -23,9 +23,9 @@ _GUIDANCE = (
     "status and stop; do not call sleep, schedule a heartbeat, or re-dispatch the task just to wait for "
     "completion. When the background sub-agent finishes, its result is persisted and a completion "
     "follow-up wakes you automatically; if the user returns before that follow-up appears, use the "
-    "conversation history and fetch_sub_agent_progress "
+    "conversation history and get_sub_agent_progress "
     "to inspect status rather than assuming success. Continue non-overlapping work while the child runs. "
-    "Before interrupting, use fetch_sub_agent_progress. Use message_sub_agent for new constraints or corrections. "
+    "Before interrupting, use get_sub_agent_progress. Use message_sub_agent for new constraints or corrections. "
     "Cancel only "
     "when the task is duplicate, obsolete, heartbeat-stale, or explicitly superseded; do not re-dispatch "
     "the same task while an active child is already handling it."
@@ -43,7 +43,7 @@ async def render(ctx: PromptContext | None = None) -> str:
     from framework.registry import tool_registry
 
     ctx = ctx or PromptContext.current(agent_name="MainAgent")
-    target_agents = tool_registry.get_decorator_tool_target_agents("fetch_sub_agent_progress")
+    target_agents = tool_registry.get_decorator_tool_target_agents("get_sub_agent_progress")
     if target_agents and ctx.agent_name not in target_agents:
         raise PromptBlockEmpty()
     return _GUIDANCE

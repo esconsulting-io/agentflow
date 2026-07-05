@@ -195,7 +195,7 @@ async def search_records(
     description=(
         "Search or filter warehouse-backed account, opportunity, or contact records. "
         "`object_type` is one of: accounts, contacts, opportunities. Returns "
-        "{records: [{id, name, fields...}], total: int, hasMore: bool}."
+        "{records: [{id, name, fields...}], total: int, has_more: bool}."
     ),
     tags=["records", "list", "graphql"],
     group="Records",

@@ -53,6 +53,8 @@ def test_task_tool_schemas_expose_bounds() -> None:
 
     create_schema = tasks_tools.create_task.get().input_schema_openai
     assert create_schema["properties"]["name"]["maxLength"] == tasks_tools.MAX_TASK_NAME_CHARS
+    assert "due_at" in create_schema["properties"]
+    assert "dueAt" not in create_schema["properties"]
 
     linear_schema = tasks_tools.create_linear_issue.get().input_schema_openai
     assert set(linear_schema["required"]) == {"title", "description"}
@@ -326,7 +328,48 @@ async def test_create_task_rejects_blank_or_padded_optional_values_before_graphq
     with pytest.raises(ToolError, match="description is required"):
         await tasks_tools.create_task(name="Follow up", description="   ")
     with pytest.raises(ToolError, match="surrounding whitespace"):
-        await tasks_tools.create_task(name="Follow up", dueAt=" 2026-05-22 ")
+        await tasks_tools.create_task(name="Follow up", due_at=" 2026-05-22 ")
+
+
+@pytest.mark.asyncio
+async def test_task_due_at_flow_uses_due_at_public_parameter(monkeypatch):
+    calls: list[dict] = []
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        calls.append(
+            {
+                "operation_name": operation_name,
+                "query": query,
+                "variables": variables,
+                "kwargs": kwargs,
+            }
+        )
+        if operation_name == "NewTask":
+            return {"newTask": {"task": {"uuid": "task-1", "dueAt": variables["input"]["dueAt"]}}}
+        if operation_name == "TasksQuery":
+            return {
+                "tasks": {
+                    "data": [{"uuid": "task-1", "dueAt": variables["query"]["dueAt"]}],
+                    "pagination": {"total": 1, "offset": 0, "limit": tasks_tools.DEFAULT_TASK_LIMIT},
+                }
+            }
+        if operation_name == "TaskLookup":
+            return {"tasks": {"data": [{"uuid": "task-1"}]}}
+        if operation_name == "SetDueDateTask":
+            return {"setDueDateTask": {"task": {"uuid": "task-1", "dueAt": variables["input"]["dueAt"]}}}
+        raise AssertionError(f"unexpected operation {operation_name}")
+
+    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
+    monkeypatch.setattr(tasks_tools, "get_user_id", lambda: "user-1")
+
+    await tasks_tools.create_task(name="Follow up", due_at="2026-05-22T10:00:00Z")
+    await tasks_tools.list_tasks(due_at="2026-05-22T10:00:00Z")
+    await tasks_tools.update_task(uuid="task-1", due_at="2026-05-23T10:00:00Z")
+
+    assert [call["operation_name"] for call in calls] == ["NewTask", "TasksQuery", "TaskLookup", "SetDueDateTask"]
+    assert calls[0]["variables"]["input"]["dueAt"] == "2026-05-22T10:00:00Z"
+    assert calls[1]["variables"]["query"]["dueAt"] == "2026-05-22T10:00:00Z"
+    assert calls[3]["variables"]["input"]["dueAt"] == "2026-05-23T10:00:00Z"
 
 
 @pytest.mark.asyncio

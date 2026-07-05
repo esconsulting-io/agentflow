@@ -847,7 +847,7 @@ async def _require_visible_task(uuid: str, *, tool_name: str) -> dict[str, Any]:
 async def create_task(
     name: TaskName,
     description: TaskDescription | None = None,
-    dueAt: TaskDate | None = None,
+    due_at: TaskDate | None = None,
     priority: TaskPriority = "medium",
     assignee_user_ids: TaskAssigneeIds | None = None,
     record_type: Literal["Account", "Opportunity", "Contact", "Lead"] | None = None,
@@ -862,7 +862,7 @@ async def create_task(
     Args:
         name: Task name.
         description: Task description or details.
-        dueAt: Due date in ISO 8601 (e.g. "2026-04-01T09:00:00Z").
+        due_at: Due date in ISO 8601 (e.g. "2026-04-01T09:00:00Z").
         priority: Priority level for the task (high, medium, low).
         assignee_user_ids: User IDs to assign the task to.
         record_type: CRM record type to link. Use together with record_uuid.
@@ -879,7 +879,7 @@ async def create_task(
         tool_name=tool_name,
         max_chars=MAX_TASK_DESCRIPTION_CHARS,
     )
-    dueAt = _optional_unpadded_text(dueAt, field_name="dueAt", tool_name=tool_name, max_chars=MAX_TASK_DATE_CHARS)
+    due_at = _optional_unpadded_text(due_at, field_name="due_at", tool_name=tool_name, max_chars=MAX_TASK_DATE_CHARS)
     priority = _validate_choice(
         priority,
         field_name="priority",
@@ -910,8 +910,9 @@ async def create_task(
     }
     if description is not None:
         input_payload["description"] = description
-    if dueAt is not None:
-        input_payload["dueAt"] = dueAt
+    if due_at is not None:
+        # Syncly GraphQL still uses camelCase input fields; only the public tool parameter is snake_case.
+        input_payload["dueAt"] = due_at
     if assignee_user_ids is not None:
         input_payload["assignees"] = assignee_user_ids
     if record_type is not None:
@@ -1103,7 +1104,7 @@ async def update_task(
     uuid: TaskId,
     name: TaskName | None = None,
     description: TaskDescription | None = None,
-    dueAt: TaskDate | None = None,
+    due_at: TaskDate | None = None,
     priority: TaskPriority | None = None,
     assignee_user_ids: TaskAssigneeIds | None = None,
 ) -> dict[str, Any]:
@@ -1114,7 +1115,7 @@ async def update_task(
         uuid: Task UUID.
         name: New task name.
         description: New task description.
-        dueAt: New due date in ISO 8601.
+        due_at: New due date in ISO 8601.
         priority: New priority level for the task (high, medium, low).
         assignee_user_ids: New assignee list. Replaces all existing assignees — include everyone who should remain.
     """
@@ -1127,7 +1128,7 @@ async def update_task(
         tool_name=tool_name,
         max_chars=MAX_TASK_DESCRIPTION_CHARS,
     )
-    dueAt = _optional_unpadded_text(dueAt, field_name="dueAt", tool_name=tool_name, max_chars=MAX_TASK_DATE_CHARS)
+    due_at = _optional_unpadded_text(due_at, field_name="due_at", tool_name=tool_name, max_chars=MAX_TASK_DATE_CHARS)
     priority = _validate_choice(
         priority,
         field_name="priority",
@@ -1153,9 +1154,10 @@ async def update_task(
                 {"input": {"uuid": uuid, "description": description}},
             )
         )
-    if dueAt is not None:
+    if due_at is not None:
+        # field_name is for public partial-update reporting; GraphQL variables keep the API's dueAt wire key.
         updates.append(
-            ("dueAt", "SetDueDateTask", SET_DUE_DATE_TASK_MUTATION, {"input": {"uuid": uuid, "dueAt": dueAt}})
+            ("due_at", "SetDueDateTask", SET_DUE_DATE_TASK_MUTATION, {"input": {"uuid": uuid, "dueAt": due_at}})
         )
     if priority is not None:
         updates.append(

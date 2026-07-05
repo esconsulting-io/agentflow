@@ -153,6 +153,7 @@ streaming tool whose results are summarised into the `warehouse_query_result` ar
 
 Registers tool functions with agents:
 ```python
+from config.settings import MAIN_AGENT_NAME
 from framework import tool
 # or: from framework.decorators import tool
 
@@ -160,7 +161,7 @@ from framework import tool
     name="search_records",
     label="Search Records",
     description="Search CRM records by query",
-    agent="RecordsAgent",              # str | list[str] | None
+    agent=[MAIN_AGENT_NAME],           # list[str]; use [] for global tools
     tags=["crm", "search"],
     group="records",
     icon="search",
