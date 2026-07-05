@@ -31,6 +31,7 @@ logger = get_logger()
 NEWSAPI_BASE_URL = "https://newsapi.org/v2"
 NEWSAPI_MAX_LOOKBACK_DAYS = 30
 NEWSAPI_MAX_RESULTS = 100
+NEWSAPI_REQUEST_TIMEOUT_SECONDS = 30.0
 _NEWSAPI_KEY_RE = re.compile(r"(apiKey=)[^&\s'\"}]+", re.IGNORECASE)
 _NEWSAPI_STATUS_MESSAGES = {
     401: "Invalid NewsAPI key or unauthorized",
@@ -48,6 +49,10 @@ def _redact_newsapi_text(value: str) -> str:
 @tool(
     agent="ResearchAgent",
     label="Get Company News",
+    description=(
+        'Fetch company news and announcements from NewsAPI. On failure returns {"success": false, '
+        '"error": <reason>}; do not retry configuration or quota errors.'
+    ),
     tags=["research", "news", "newsapi", "company", "articles"],
     group="Account Research",
     icon="newspaper",
@@ -59,10 +64,10 @@ async def get_company_news_newsapi(
     max_results: NewsAPIResultLimit = 10,
     language: str = "en",
     sort_by: NewsAPISortBy = "publishedAt",
-    timeout: float = 30.0,
 ) -> dict[str, Any]:
     """
-    Fetch company news and announcements from NewsAPI.
+    Fetch company news and announcements from NewsAPI. On failure returns
+    {"success": false, "error": <reason>}; do not retry configuration or quota errors.
 
     Args:
         company_name: Company name to search for
@@ -70,10 +75,10 @@ async def get_company_news_newsapi(
         max_results: Maximum number of articles to return
         language: Language code (e.g., 'en', 'es')
         sort_by: How to sort results.
-        timeout: Request timeout in seconds
 
     Returns:
-        dict with news articles and metadata
+        dict with news articles and metadata. On failure returns
+        {"success": false, "error": <reason>}; do not retry configuration or quota errors.
     """
     lookback_days = require_int_range(
         lookback_days,
@@ -110,7 +115,7 @@ async def get_company_news_newsapi(
     }
 
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=NEWSAPI_REQUEST_TIMEOUT_SECONDS) as client:
             response = await client.get(f"{NEWSAPI_BASE_URL}/everything", params=params)
             response.raise_for_status()
             data = response.json()

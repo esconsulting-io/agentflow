@@ -33,7 +33,7 @@ from tools.research.account_research.sources._utils import (
     redacted_http_error,
     source_failure,
 )
-from tools.research.validation import require_float_range, require_int_range
+from tools.research.validation import require_int_range
 
 logger = get_logger()
 
@@ -41,8 +41,7 @@ OPENCORPORATES_BASE_URL = "https://api.opencorporates.com/v0.4"
 OPENCORPORATES_MAX_RESULTS = 100
 OPENCORPORATES_MAX_COMPANY_NAME_CHARS = 200
 OPENCORPORATES_MAX_JURISDICTION_CHARS = 32
-OPENCORPORATES_MIN_TIMEOUT_SECONDS = 1.0
-OPENCORPORATES_MAX_TIMEOUT_SECONDS = 60.0
+OPENCORPORATES_REQUEST_TIMEOUT_SECONDS = 30.0
 OPENCORPORATES_JURISDICTION_PATTERN = r"^[a-z]{2}(?:_[a-z0-9]+)*$"
 _OPENCORPORATES_TOKEN_RE = re.compile(r"(api[_-]?token=)[^&\s'\"}]+", re.IGNORECASE)
 _OPENCORPORATES_JURISDICTION_RE = re.compile(OPENCORPORATES_JURISDICTION_PATTERN)
@@ -60,10 +59,6 @@ OpenCorporatesJurisdiction = Annotated[
     ),
 ]
 OpenCorporatesMaxResults = Annotated[int, Field(ge=1, le=OPENCORPORATES_MAX_RESULTS)]
-OpenCorporatesTimeout = Annotated[
-    float,
-    Field(ge=OPENCORPORATES_MIN_TIMEOUT_SECONDS, le=OPENCORPORATES_MAX_TIMEOUT_SECONDS),
-]
 
 
 def _redact_opencorporates_text(value: str) -> str:
@@ -73,6 +68,10 @@ def _redact_opencorporates_text(value: str) -> str:
 @tool(
     agent="ResearchAgent",
     label="Search OpenCorporates",
+    description=(
+        'Search OpenCorporates registry data. On failure returns {"success": false, "error": <reason>}; '
+        "do not retry configuration or quota errors."
+    ),
     tags=["research", "opencorporates", "company", "registry", "incorporation"],
     group="Account Research",
     icon="building_office",
@@ -82,19 +81,20 @@ async def search_company_opencorporates(
     company_name: OpenCorporatesCompanyName,
     jurisdiction: OpenCorporatesJurisdiction | None = None,
     max_results: OpenCorporatesMaxResults = 10,
-    timeout: OpenCorporatesTimeout = 30.0,
 ) -> dict[str, Any]:
     """
-    Search for companies in OpenCorporates registry (140+ jurisdictions).
+    Search for companies in OpenCorporates registry (140+ jurisdictions). On
+    failure returns {"success": false, "error": <reason>}; do not retry
+    configuration or quota errors.
 
     Args:
         company_name: Company name to search for
         jurisdiction: Optional jurisdiction code (e.g., 'us_de' for Delaware, 'gb' for UK)
         max_results: Maximum number of results
-        timeout: Request timeout in seconds
 
     Returns:
-        dict with company search results (no API key required for free tier!)
+        dict with company search results (no API key required for free tier!). On failure returns
+        {"success": false, "error": <reason>}; do not retry configuration or quota errors.
     """
     if not isinstance(company_name, str):
         return source_failure("OpenCorporates", "company_name must be a string")
@@ -125,12 +125,6 @@ async def search_company_opencorporates(
             maximum=OPENCORPORATES_MAX_RESULTS,
             field_name="max_results",
         )
-        request_timeout = require_float_range(
-            timeout,
-            minimum=OPENCORPORATES_MIN_TIMEOUT_SECONDS,
-            maximum=OPENCORPORATES_MAX_TIMEOUT_SECONDS,
-            field_name="timeout",
-        )
     except ValueError as e:
         return source_failure("OpenCorporates", str(e))
 
@@ -153,7 +147,10 @@ async def search_company_opencorporates(
 
     try:
         async with httpx.AsyncClient(
-            timeout=httpx.Timeout(request_timeout, connect=min(request_timeout, 10.0))
+            timeout=httpx.Timeout(
+                OPENCORPORATES_REQUEST_TIMEOUT_SECONDS,
+                connect=min(OPENCORPORATES_REQUEST_TIMEOUT_SECONDS, 10.0),
+            )
         ) as client:
             url = f"{OPENCORPORATES_BASE_URL}/companies/search"
             response = await client.get(url, params=params, headers=headers)

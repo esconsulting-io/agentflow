@@ -25,6 +25,7 @@ from tools.research.validation import ResearchDomain, require_domain
 logger = get_logger()
 
 TECHNOLOGYCHECKER_BASE_URL = "https://api.technologychecker.io"
+TECHNOLOGYCHECKER_REQUEST_TIMEOUT_SECONDS = 30.0
 _TECHNOLOGYCHECKER_STATUS_MESSAGES = {
     401: "TechnologyChecker authentication failed - check TECHNOLOGYCHECKER_API_KEY",
     404: "TechnologyChecker record not found",
@@ -36,6 +37,10 @@ TechnologyLiveMode = Literal["fetch", "browser"]
 @tool(
     agent="ResearchAgent",
     label="Get Company Technology Stack",
+    description=(
+        'Fetch a company technology stack and optional firmographic data. On failure returns {"success": false, '
+        '"error": <reason>}; do not retry configuration or quota errors.'
+    ),
     tags=["research", "technologychecker", "technographics", "tech-stack", "company", "enrichment"],
     group="Account Research",
     icon="cpu_chip",
@@ -46,10 +51,11 @@ async def get_company_technology_stack(
     include_company_data: bool = True,
     live_fallback: bool = False,
     live_mode: TechnologyLiveMode = "fetch",
-    timeout: float = 30.0,
 ) -> dict[str, Any]:
     """
-    Fetch a company's technology stack and optional firmographic data.
+    Fetch a company's technology stack and optional firmographic data. On
+    failure returns {"success": false, "error": <reason>}; do not retry
+    configuration or quota errors.
 
     TechnologyChecker credit costs:
     - Domain technology lookup: 1 credit.
@@ -62,10 +68,10 @@ async def get_company_technology_stack(
         include_company_data: Also fetch firmographic company data by domain.
         live_fallback: Use live detection when the pre-crawled domain is not found.
         live_mode: Live detection mode, either "fetch" or "browser".
-        timeout: Request timeout in seconds.
 
     Returns:
-        Structured technology and company enrichment payload.
+        Structured technology and company enrichment payload. On failure returns
+        {"success": false, "error": <reason>}; do not retry configuration or quota errors.
     """
     api_key, failure = await resolve_required_source_key("technologychecker", "TechnologyChecker")
     if failure is not None:
@@ -85,7 +91,11 @@ async def get_company_technology_stack(
 
     logger.info(f"Fetching TechnologyChecker data for domain={domain}")
     try:
-        async with httpx.AsyncClient(timeout=timeout, headers=headers, base_url=TECHNOLOGYCHECKER_BASE_URL) as client:
+        async with httpx.AsyncClient(
+            timeout=TECHNOLOGYCHECKER_REQUEST_TIMEOUT_SECONDS,
+            headers=headers,
+            base_url=TECHNOLOGYCHECKER_BASE_URL,
+        ) as client:
             stack_data, stack_error = await _fetch_domain_technologies(client, domain)
 
             used_live_detection = False

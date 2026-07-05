@@ -26,6 +26,7 @@ logger = get_logger()
 
 SEC_USER_AGENT = "Syncly AgentFlow Research Tool admin@syncly.com"
 SEC_BASE_URL = "https://data.sec.gov"
+SEC_REQUEST_TIMEOUT_SECONDS = 30.0
 SEC_MAX_LOOKBACK_DAYS = 3650
 SEC_DEFAULT_FILING_TYPES = ["10-K", "10-Q", "8-K", "DEF 14A"]
 SecLookbackDays = Annotated[int, Field(ge=1, le=SEC_MAX_LOOKBACK_DAYS)]
@@ -118,6 +119,10 @@ _SEC_NAME_TOKEN_RE = re.compile(r"[a-z0-9]+")
 @tool(
     agent="ResearchAgent",
     label="Get SEC Filings",
+    description=(
+        'Fetch company financial filings from SEC EDGAR. On failure returns {"success": false, '
+        '"error": <reason>}; do not retry configuration or quota errors.'
+    ),
     tags=["research", "sec", "edgar", "filings", "financials", "10-k", "10-q"],
     group="Account Research",
     icon="sec_seal",
@@ -129,10 +134,11 @@ async def get_company_filings_sec(
     company_domain: str | None = None,
     lookback_days: SecLookbackDays = 365,
     filing_types: list[SecFilingType] | None = None,
-    timeout: float = 30.0,
 ) -> dict[str, Any]:
     """
-    Fetch company financial filings from SEC EDGAR (10-K, 10-Q, 8-K, etc.).
+    Fetch company financial filings from SEC EDGAR (10-K, 10-Q, 8-K, etc.). On
+    failure returns {"success": false, "error": <reason>}; do not retry
+    configuration or quota errors.
 
     Args:
         company_name: Company name to search for
@@ -142,10 +148,10 @@ async def get_company_filings_sec(
         lookback_days: How many days back to search for filings (max 3650)
         filing_types: List of filing types. Defaults to ['10-K', '10-Q', '8-K', 'DEF 14A'].
             Validated before SEC lookup, so malformed filters are reported before company-name resolution.
-        timeout: Request timeout in seconds
 
     Returns:
-        dict with SEC filings data
+        dict with SEC filings data. On failure returns
+        {"success": false, "error": <reason>}; do not retry configuration or quota errors.
     """
     return await _fetch_company_filings_sec_impl(
         company_name=company_name,
@@ -154,7 +160,6 @@ async def get_company_filings_sec(
         company_domain=company_domain,
         lookback_days=lookback_days,
         filing_types=filing_types,
-        timeout=timeout,
     )
 
 
@@ -165,7 +170,6 @@ async def _fetch_company_filings_sec_impl(
     company_domain: str | None = None,
     lookback_days: SecLookbackDays = 365,
     filing_types: list[SecFilingType] | None = None,
-    timeout: float = 30.0,
 ) -> dict[str, Any]:
     try:
         lookback_days = require_int_range(
@@ -182,9 +186,9 @@ async def _fetch_company_filings_sec_impl(
 
     if not cik:
         if stock_ticker:
-            cik = await _search_cik_by_ticker(stock_ticker, timeout)
+            cik = await _search_cik_by_ticker(stock_ticker)
         elif company_name:
-            cik_result = await _search_cik_by_name(company_name, timeout)
+            cik_result = await _search_cik_by_name(company_name)
             if cik_result is _AMBIGUOUS_CIK_MATCH:
                 return source_failure(
                     "SEC EDGAR",
@@ -205,7 +209,7 @@ async def _fetch_company_filings_sec_impl(
 
     await _rate_limit()
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=SEC_REQUEST_TIMEOUT_SECONDS) as client:
             headers = {"User-Agent": SEC_USER_AGENT, "Accept": "application/json"}
             response = await client.get(submissions_url, headers=headers)
             response.raise_for_status()
@@ -244,13 +248,13 @@ async def _fetch_company_filings_sec_impl(
     }
 
 
-async def _search_cik_by_ticker(ticker: str, timeout: float) -> str | None:
+async def _search_cik_by_ticker(ticker: str) -> str | None:
     """Search for CIK using stock ticker."""
     try:
         # Fixed: Use www.sec.gov instead of data.sec.gov
         url = "https://www.sec.gov/files/company_tickers.json"
         await _rate_limit()
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=SEC_REQUEST_TIMEOUT_SECONDS) as client:
             headers = {"User-Agent": SEC_USER_AGENT, "Accept": "application/json"}
             response = await client.get(url, headers=headers)
             response.raise_for_status()
@@ -269,13 +273,13 @@ async def _search_cik_by_ticker(ticker: str, timeout: float) -> str | None:
         return None
 
 
-async def _search_cik_by_name(company_name: str, timeout: float) -> str | _AmbiguousCikMatch | None:
+async def _search_cik_by_name(company_name: str) -> str | _AmbiguousCikMatch | None:
     """Search for CIK using company name."""
     try:
         # Fixed: Use www.sec.gov instead of data.sec.gov
         url = "https://www.sec.gov/files/company_tickers.json"
         await _rate_limit()
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=SEC_REQUEST_TIMEOUT_SECONDS) as client:
             headers = {"User-Agent": SEC_USER_AGENT, "Accept": "application/json"}
             response = await client.get(url, headers=headers)
             response.raise_for_status()

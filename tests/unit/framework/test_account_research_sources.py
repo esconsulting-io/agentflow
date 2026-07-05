@@ -177,7 +177,7 @@ async def test_sec_returns_error_for_invalid_filing_types_without_empty_success(
 
 @pytest.mark.asyncio
 async def test_sec_reports_invalid_filing_types_before_company_lookup(monkeypatch) -> None:
-    async def fake_search_cik_by_name(_company_name: str, _timeout: float):  # noqa: ANN202
+    async def fake_search_cik_by_name(_company_name: str):  # noqa: ANN202
         raise AssertionError("company lookup should not run before filing_types validation")
 
     monkeypatch.setattr(sec_edgar, "_search_cik_by_name", fake_search_cik_by_name)
@@ -217,7 +217,7 @@ async def test_sec_success_payload_includes_applied_filing_type_filter(monkeypat
 
 @pytest.mark.asyncio
 async def test_sec_ambiguous_company_name_suggests_ticker_or_cik(monkeypatch) -> None:
-    async def fake_search_cik_by_name(_company_name: str, _timeout: float):  # noqa: ANN202
+    async def fake_search_cik_by_name(_company_name: str):  # noqa: ANN202
         return sec_edgar._AMBIGUOUS_CIK_MATCH
 
     monkeypatch.setattr(sec_edgar, "_search_cik_by_name", fake_search_cik_by_name)

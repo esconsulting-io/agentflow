@@ -32,6 +32,7 @@ logger = get_logger()
 
 X_API_BASE_URL = "https://api.x.com/2"
 X_MAX_RESULTS = 100
+X_REQUEST_TIMEOUT_SECONDS = 30.0
 _X_STATUS_MESSAGES = {
     401: "X API authentication failed - check X_BEARER_TOKEN",
     403: "X API access denied - check project access and endpoint permissions",
@@ -43,6 +44,11 @@ XResultLimit = Annotated[int, Field(ge=1, le=X_MAX_RESULTS)]
 @tool(
     agent="ResearchAgent",
     label="Search X Mentions",
+    description=(
+        "Provide at least one of company_name, username, or query. For query, use X recent-search syntax such as "
+        '\'"Acme Corp" -is:retweet lang:en\'. On failure returns {"success": false, "error": <reason>}; '
+        "do not retry configuration or quota errors."
+    ),
     tags=["research", "x", "twitter", "social", "mentions", "company"],
     group="Account Research",
     icon="chat_bubble_left_right",
@@ -53,21 +59,25 @@ async def search_company_x_mentions(
     username: str | None = None,
     query: str | None = None,
     max_results: XResultLimit = 10,
-    timeout: float = 30.0,
 ) -> dict[str, Any]:
     """
-    Search X for recent company mentions and optionally fetch a public profile.
+    Provide at least one of company_name, username, or query to search X for
+    recent company mentions and optionally fetch a public profile. For query,
+    use X recent-search syntax such as '"Acme Corp" -is:retweet lang:en'. On
+    failure returns {"success": false, "error": <reason>}; do not retry
+    configuration or quota errors.
 
     Args:
         company_name: Optional company name to search for.
         username: Optional X username/handle or profile URL.
-        query: Optional raw X recent-search query. Overrides the default query.
+        query: Optional raw X recent-search query such as
+            '"Acme Corp" -is:retweet lang:en'. Overrides the default query.
         max_results: Maximum posts to return. X recent search accepts 10-100
             per request; smaller values are fetched at 10 and sliced locally.
-        timeout: Request timeout in seconds.
 
     Returns:
-        Structured X profile and recent post data.
+        Structured X profile and recent post data. On failure returns
+        {"success": false, "error": <reason>}; do not retry configuration or quota errors.
     """
     start_time = datetime.now(timezone.utc)
     bearer_token, failure = await resolve_required_source_key(
@@ -99,7 +109,7 @@ async def search_company_x_mentions(
 
     logger.info(f"Searching X for company={company}, username={x_username}")
     try:
-        async with httpx.AsyncClient(timeout=timeout, headers=headers) as client:
+        async with httpx.AsyncClient(timeout=X_REQUEST_TIMEOUT_SECONDS, headers=headers) as client:
             profile = None
             profile_error = None
             if x_username:

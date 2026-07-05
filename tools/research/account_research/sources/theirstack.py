@@ -31,6 +31,7 @@ logger = get_logger()
 THEIRSTACK_BASE_URL = "https://api.theirstack.com"
 MAX_JOB_RESULTS = 100
 MAX_POSTED_WITHIN_DAYS = 365
+THEIRSTACK_REQUEST_TIMEOUT_SECONDS = 30.0
 _THEIRSTACK_STATUS_MESSAGES = {
     401: "TheirStack authentication failed - check THEIRSTACK_API_KEY",
     402: "TheirStack payment or credit limit issue",
@@ -43,6 +44,10 @@ TheirStackJobLimit = Annotated[int, Field(ge=1, le=MAX_JOB_RESULTS)]
 @tool(
     agent="ResearchAgent",
     label="Search Company Job Postings",
+    description=(
+        'Search broad public job postings for a company using TheirStack. On failure returns {"success": false, '
+        '"error": <reason>}; do not retry configuration or quota errors.'
+    ),
     tags=["research", "theirstack", "jobs", "hiring", "growth", "company", "intent"],
     group="Account Research",
     icon="business_center",
@@ -57,10 +62,11 @@ async def search_company_job_postings(
     posted_within_days: TheirStackPostedWithinDays = 90,
     limit: TheirStackJobLimit = 25,
     include_descriptions: bool = False,
-    timeout: float = 30.0,
 ) -> dict[str, Any]:
     """
-    Search broad public job postings for a company using TheirStack.
+    Search broad public job postings for a company using TheirStack. On failure
+    returns {"success": false, "error": <reason>}; do not retry configuration
+    or quota errors.
 
     TheirStack aggregates job postings across job boards, ATS platforms, and
     public company career pages. The API consumes 1 credit per job returned.
@@ -74,10 +80,10 @@ async def search_company_job_postings(
         posted_within_days: Maximum posting age in days.
         limit: Maximum jobs to return; must be between 1 and 100.
         include_descriptions: Include full job descriptions in returned jobs.
-        timeout: Request timeout in seconds.
 
     Returns:
-        Structured job postings and hiring-signal aggregates.
+        Structured job postings and hiring-signal aggregates. On failure returns
+        {"success": false, "error": <reason>}; do not retry configuration or quota errors.
     """
     posted_within_days = _require_posted_within_days(posted_within_days)
     limit = _require_limit(limit)
@@ -114,7 +120,11 @@ async def search_company_job_postings(
 
     logger.info(f"Fetching TheirStack job postings for company={company}, domain={domain}")
     try:
-        async with httpx.AsyncClient(timeout=timeout, headers=headers, base_url=THEIRSTACK_BASE_URL) as client:
+        async with httpx.AsyncClient(
+            timeout=THEIRSTACK_REQUEST_TIMEOUT_SECONDS,
+            headers=headers,
+            base_url=THEIRSTACK_BASE_URL,
+        ) as client:
             response_payload = None
             used_attempt = None
             for attempt in attempts:

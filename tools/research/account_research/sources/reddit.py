@@ -36,6 +36,7 @@ logger = get_logger()
 REDDIT_OAUTH_URL = "https://oauth.reddit.com"
 REDDIT_AUTH_URL = "https://www.reddit.com/api/v1/access_token"
 REDDIT_MAX_RESULTS = 100
+REDDIT_REQUEST_TIMEOUT_SECONDS = 30.0
 _REDDIT_STATUS_MESSAGES = {
     401: "Reddit API authentication failed - check credentials",
     429: "Reddit rate limit exceeded (100/min with OAuth, 10/min without)",
@@ -48,6 +49,10 @@ RedditResultLimit = Annotated[int, Field(ge=1, le=REDDIT_MAX_RESULTS)]
 @tool(
     agent="ResearchAgent",
     label="Search Reddit Mentions",
+    description=(
+        'Search Reddit for company-related discussions and sentiment. On failure returns {"success": false, '
+        '"error": <reason>}; do not retry configuration or quota errors.'
+    ),
     tags=["research", "reddit", "social", "sentiment", "discussion"],
     group="Account Research",
     icon="chat_bubble_left_right",
@@ -59,10 +64,11 @@ async def search_company_reddit(
     time_filter: RedditTimeFilter = "month",
     limit: RedditResultLimit = 25,
     sort: RedditSort = "relevance",
-    timeout: float = 30.0,
 ) -> dict[str, Any]:
     """
-    Search Reddit for company-related discussions and sentiment.
+    Search Reddit for company-related discussions and sentiment. On failure
+    returns {"success": false, "error": <reason>}; do not retry configuration
+    or quota errors.
 
     Args:
         company_name: Company name to search for
@@ -70,14 +76,14 @@ async def search_company_reddit(
         time_filter: Time window for the search; use "hour" or "day" for breaking chatter.
         limit: Maximum number of posts (max 100)
         sort: Sort method; use "new" for breaking chatter and "top" for strongest historical posts.
-        timeout: Request timeout in seconds
 
     Returns:
-        dict with Reddit posts and metadata
+        dict with Reddit posts and metadata. On failure returns
+        {"success": false, "error": <reason>}; do not retry configuration or quota errors.
     """
     result_limit = require_int_range(limit, minimum=1, maximum=REDDIT_MAX_RESULTS, field_name="limit")
 
-    access_token = await _get_reddit_access_token(timeout)
+    access_token = await _get_reddit_access_token()
     if not access_token:
         return source_failure("Reddit", "Reddit API credentials are not configured")
 
@@ -101,7 +107,7 @@ async def search_company_reddit(
     }
 
     try:
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=REDDIT_REQUEST_TIMEOUT_SECONDS) as client:
             response = await client.get(
                 f"{REDDIT_OAUTH_URL}/search",
                 headers=headers,
@@ -196,7 +202,7 @@ def _format_permalink(value: Any) -> str | None:
     return f"https://reddit.com{permalink}"
 
 
-async def _get_reddit_access_token(timeout: float) -> str | None:
+async def _get_reddit_access_token() -> str | None:
     """Get OAuth access token for Reddit API."""
     try:
         client_id = await resolve_external_api_key("reddit_client_id")
@@ -221,7 +227,7 @@ async def _get_reddit_access_token(timeout: float) -> str | None:
             "grant_type": "client_credentials",
         }
 
-        async with httpx.AsyncClient(timeout=timeout) as client:
+        async with httpx.AsyncClient(timeout=REDDIT_REQUEST_TIMEOUT_SECONDS) as client:
             response = await client.post(REDDIT_AUTH_URL, headers=headers, data=data)
             response.raise_for_status()
             token_data = response.json()

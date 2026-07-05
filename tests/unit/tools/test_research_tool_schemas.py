@@ -4,8 +4,11 @@ import pytest
 
 from tools.research.account_research.activity_timeline import get_account_activity_timeline
 from tools.research.account_research.sources.news_api import get_company_news_newsapi
+from tools.research.account_research.sources.opencorporates import search_company_opencorporates
 from tools.research.account_research.sources.reddit import search_company_reddit
+from tools.research.account_research.sources.sec_edgar import get_company_filings_sec
 from tools.research.account_research.sources.technology_checker import get_company_technology_stack
+from tools.research.account_research.sources.theirstack import search_company_job_postings
 from tools.research.account_research.sources.x_api import search_company_x_mentions
 from tools.research.deep_research import deep_research
 
@@ -56,3 +59,43 @@ def test_deep_research_schema_only_exposes_user_relevant_size_controls() -> None
     assert "default 3" in schema["properties"]["max_iterations"]["description"]
     assert schema["properties"]["sources_per_iteration"]["default"] == 3
     assert "default 3" in schema["properties"]["sources_per_iteration"]["description"]
+
+
+def test_research_source_schemas_do_not_expose_transport_timeouts() -> None:
+    source_tools = [
+        get_company_news_newsapi,
+        search_company_x_mentions,
+        search_company_reddit,
+        get_company_filings_sec,
+        search_company_job_postings,
+        get_company_technology_stack,
+        search_company_opencorporates,
+    ]
+
+    for source_tool in source_tools:
+        # HTTP timeout budgets are internal source constants; the model should not tune transport behavior.
+        assert "timeout" not in _properties(source_tool)
+
+
+def test_research_source_descriptions_document_failure_contract() -> None:
+    source_tools = [
+        get_company_news_newsapi,
+        search_company_x_mentions,
+        search_company_reddit,
+        get_company_filings_sec,
+        search_company_job_postings,
+        get_company_technology_stack,
+        search_company_opencorporates,
+    ]
+
+    for source_tool in source_tools:
+        description = source_tool.get().description
+        assert '{"success": false, "error": <reason>}' in description
+        assert "do not retry configuration or quota errors" in description
+
+
+def test_x_mentions_description_documents_targeting_contract_and_query_example() -> None:
+    description = search_company_x_mentions.get().description
+
+    assert "Provide at least one of company_name, username, or query" in description
+    assert '"Acme Corp" -is:retweet lang:en' in description

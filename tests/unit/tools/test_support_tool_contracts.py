@@ -87,7 +87,7 @@ def test_account_recommendations_generator_tool_name_contract() -> None:
     assert tool_registry.get_tool("get_account_recommendations") is None
 
 
-def test_opencorporates_schema_exposes_bounds() -> None:
+def test_opencorporates_schema_exposes_structured_input_bounds_without_transport_timeout() -> None:
     schema = _schema_for(opencorporates.search_company_opencorporates)
     assert schema["properties"]["company_name"]["maxLength"] == opencorporates.OPENCORPORATES_MAX_COMPANY_NAME_CHARS
     assert _schema_branch(schema, "jurisdiction", "string")["maxLength"] == (
@@ -97,7 +97,7 @@ def test_opencorporates_schema_exposes_bounds() -> None:
         opencorporates.OPENCORPORATES_JURISDICTION_PATTERN
     )
     assert schema["properties"]["max_results"]["maximum"] == opencorporates.OPENCORPORATES_MAX_RESULTS
-    assert schema["properties"]["timeout"]["maximum"] == opencorporates.OPENCORPORATES_MAX_TIMEOUT_SECONDS
+    assert "timeout" not in schema["properties"]
 
 
 @pytest.mark.asyncio
