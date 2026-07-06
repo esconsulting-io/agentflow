@@ -29,6 +29,11 @@ def _positive_int_env(name: str, default: str) -> int:
     return value
 
 
+def _model_env(name: str, default: str) -> str:
+    """Read an import-time model override with a caller-owned fallback."""
+    return os.getenv(name, default)
+
+
 # ============ LLM CONFIG DATACLASS ============
 @dataclass(frozen=True)
 class LLMConfig:
@@ -56,7 +61,7 @@ _AUTOCOMPLETE_LLM = LLMConfig("openai/gpt-5.4-mini", 0.7, 100)
 _REFLECTION_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0, 1024)
 _PLANNING_LLM = LLMConfig("openai/gpt-5.4-mini", 0.5, 2048)
 _TITLE_LLM = LLMConfig("openai/gpt-5.4-mini", 0.3, 100)
-_GOAL_CHECKPOINT_LLM = LLMConfig(os.getenv("DEFAULT_GOAL_CHECKPOINT_LLM_MODEL", _AGENT_LLM.model), 0.0, 1400)
+_GOAL_CHECKPOINT_LLM = LLMConfig(_model_env("DEFAULT_GOAL_CHECKPOINT_LLM_MODEL", _TOOL_LLM.model), 0.0, 1400)
 _RECOMMENDER_LLM = LLMConfig(_REFLECTION_LLM.model, 0.0, 512)
 _TRANSCRIPT_SUMMARY_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0, 8192)
 _QUERY_PROCESSOR_LLM = LLMConfig("openai/gpt-5.4-mini", 0.3, 300)

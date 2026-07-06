@@ -11,7 +11,7 @@ from typing import Any
 import httpx
 import litellm
 
-from config.settings import DEFAULT_AGENT_LLM_MODEL, DEFAULT_AGENT_MAX_TOKENS
+from config.settings import DEFAULT_AGENT_MAX_TOKENS, DEFAULT_TOOL_LLM_MODEL
 from framework.batch.models import CompletionRequest
 from framework.llm.task_executor import _build_message_builder
 from framework.llm.utils import extract_provider
@@ -75,7 +75,7 @@ def provider_model_name(model: str) -> str:
 
 
 def request_model(request: CompletionRequest) -> str:
-    return (request.model or DEFAULT_AGENT_LLM_MODEL).strip()
+    return (request.model or DEFAULT_TOOL_LLM_MODEL).strip()
 
 
 def _has_explicit_model(request: CompletionRequest) -> bool:

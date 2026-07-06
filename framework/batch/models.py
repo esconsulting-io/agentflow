@@ -9,7 +9,11 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
-from config.settings import DEFAULT_AGENT_LLM_MODEL, DEFAULT_AGENT_LLM_TEMPERATURE, DEFAULT_AGENT_MAX_TOKENS
+from config.settings import (
+    DEFAULT_AGENT_LLM_TEMPERATURE,
+    DEFAULT_AGENT_MAX_TOKENS,
+    DEFAULT_TOOL_LLM_MODEL,
+)
 from framework.knowledge.enrichment.models import CategoryMode, EnrichmentSchema, EnrichmentType
 from framework.knowledge.sources.url_safety import UnsafeUrlError, is_public_ip, parse_http_url
 from framework.llm.response_formats import strict_json_schema
@@ -250,7 +254,7 @@ class CompletionRequest(BaseModel):
             schema = EnrichmentSchema.from_dict(
                 {
                     "fields": self.fields,
-                    "model": self.model or DEFAULT_AGENT_LLM_MODEL,
+                    "model": self.model or DEFAULT_TOOL_LLM_MODEL,
                     "temperature": (
                         self.temperature if self.temperature is not None else DEFAULT_AGENT_LLM_TEMPERATURE
                     ),
@@ -336,7 +340,7 @@ class CompletionRequest(BaseModel):
             user_prompt_template=user_template,
             template_name=self.template,
             response_format=response_format,
-            model=self.model or DEFAULT_AGENT_LLM_MODEL,
+            model=self.model or DEFAULT_TOOL_LLM_MODEL,
             temperature=(self.temperature if self.temperature is not None else DEFAULT_AGENT_LLM_TEMPERATURE),
             max_tokens=self.max_tokens or DEFAULT_AGENT_MAX_TOKENS,
             items=[item.to_operation_item() for item in self.items],

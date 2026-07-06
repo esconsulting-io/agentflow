@@ -2,6 +2,7 @@ from pathlib import Path
 
 import pytest
 
+from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.batch.models import CompletionRequest, JobResultsResponse, JobStatusResponse, OperationJobResponse
 from framework.knowledge.enrichment.models import CategoryMode, EnrichmentField, EnrichmentType
 from framework.utils.file_parsers import parse_upload_file
@@ -131,6 +132,22 @@ def test_completion_request_maps_enrichment_public_aliases_to_schema():
     properties = config.response_format["json_schema"]["schema"]["properties"]
     assert properties["industry"] == {"type": "string", "enum": ["SaaS", "Healthcare"]}
     assert "- industry (category): Classify the account industry." in (config.user_prompt_template or "")
+
+
+def test_completion_request_defaults_to_tool_model_for_omitted_model():
+    request = CompletionRequest(items=[{"content": "I love the product."}])
+
+    config = request.to_config()
+
+    assert config.model == DEFAULT_TOOL_LLM_MODEL
+
+
+def test_completion_request_preserves_explicit_model():
+    request = CompletionRequest(items=[{"content": "I love the product."}], model="openai/custom-labeler")
+
+    config = request.to_config()
+
+    assert config.model == "openai/custom-labeler"
 
 
 def test_label_operation_with_custom_system_prompt_keeps_json_response_format_default():

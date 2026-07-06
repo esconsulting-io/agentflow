@@ -94,7 +94,7 @@ async def test_validate_provider_batch_request_uses_tenant_default_when_model_is
     assert calls == [
         {
             "tenant_id": "tenant-a",
-            "model": provider_batches.DEFAULT_AGENT_LLM_MODEL,
+            "model": provider_batches.DEFAULT_TOOL_LLM_MODEL,
             "allow_fallback": True,
         }
     ]

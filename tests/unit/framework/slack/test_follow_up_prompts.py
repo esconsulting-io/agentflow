@@ -176,6 +176,7 @@ async def test_generate_slack_follow_up_prompts_calls_llm_like_spa(monkeypatch) 
     ]
     assert len(llm_service.calls) == 1
     call = llm_service.calls[0]
+    assert call["model"] == follow_up_prompts.DEFAULT_TOOL_LLM_MODEL
     assert call["stream"] is False
     assert call["response_format"] == {"type": "json_object"}
     assert call["max_tokens"] == 300

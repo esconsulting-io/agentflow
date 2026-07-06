@@ -5,7 +5,7 @@ import json
 import re
 from typing import Any, Literal, TypedDict
 
-from config.settings import DEFAULT_AGENT_LLM_MODEL
+from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import LLMUsageContext
@@ -143,7 +143,7 @@ async def generate_slack_follow_up_prompts(
                 {"role": "system", "content": FOLLOW_UP_PROMPT},
                 {"role": "user", "content": json.dumps(sanitized_messages)},
             ],
-            model=DEFAULT_AGENT_LLM_MODEL,
+            model=DEFAULT_TOOL_LLM_MODEL,
             temperature=_FOLLOW_UP_TEMPERATURE,
             stream=False,
             response_format={"type": "json_object"},
