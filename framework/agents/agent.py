@@ -976,6 +976,8 @@ class Agent(PromptMixin, Executable):
             if getattr(tool, "runtime_visibility", "always") == TOOL_RUNTIME_VISIBILITY_GOAL_MODE:
                 continue
             filtered.append(definition)
+        if len(filtered) == len(tools):
+            return tools
         return filtered
 
     def _tool_names_from_definitions(self, tools: list[dict[str, Any]] | None) -> set[str]:

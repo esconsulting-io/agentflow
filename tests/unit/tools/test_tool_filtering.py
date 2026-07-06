@@ -5,6 +5,7 @@ Tests the core tool filtering logic in isolation without dependencies on
 external services or databases.
 """
 
+from types import SimpleNamespace
 from unittest.mock import Mock
 
 from pydantic import ValidationError
@@ -12,10 +13,13 @@ import pytest
 
 from app.endpoints.shared import BaseAgentRequest
 from framework.agent_request_options import AGENT_REQUEST_REASONING_EFFORT_VALUES
+from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.execution.runtime_context import RuntimeContext
+from framework.llm import litellm_service
 from framework.llm.model_registry import get_model_spec, get_supported_model_ids
 from framework.models.enums import ExecutionType
+from framework.models.executable import ExecutionContext
 from framework.tools.tool import Tool
 from framework.tools.tool_manager import ToolManager
 from framework.utils.kwargs_utils import build_execution_kwargs
@@ -204,6 +208,69 @@ class TestAgentSelectedToolResolution:
             "send_slack_message",
             "list_tasks",
         }
+
+    def test_preserves_tool_definition_identity_when_runtime_filter_removes_nothing(self):
+        tools = self.agent.tool_definitions
+
+        resolved = self.agent._resolve_selected_tool_definitions(None)
+
+        assert resolved is tools
+
+    def test_tool_response_conversion_cache_hits_when_runtime_filter_removes_nothing(self):
+        litellm_service._TOOLS_TO_RESPONSES_CACHE.clear()
+        tools = self.agent._resolve_selected_tool_definitions(None)
+
+        converted_first = litellm_service.LiteLLMService._tools_to_responses_format(tools)
+        converted_second = litellm_service.LiteLLMService._tools_to_responses_format(
+            self.agent._resolve_selected_tool_definitions(None)
+        )
+
+        assert converted_second is converted_first
+        assert len(litellm_service._TOOLS_TO_RESPONSES_CACHE) == 1
+
+    @pytest.mark.asyncio
+    async def test_consecutive_chat_calls_pass_same_tool_list_to_create_response(self):
+        litellm_service._TOOLS_TO_RESPONSES_CACHE.clear()
+        captured_tools: list[list[dict]] = []
+        converted_tools: list[list[dict]] = []
+
+        async def _fake_create_response(**kwargs):
+            tools = kwargs["tools"]
+            captured_tools.append(tools)
+            converted_tools.append(litellm_service.LiteLLMService._tools_to_responses_format(tools))
+
+            async def _stream():
+                yield SimpleNamespace(
+                    choices=[SimpleNamespace(delta=SimpleNamespace(content="ok"), finish_reason=None)]
+                )
+                yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(), finish_reason="stop")])
+
+            return _stream()
+
+        self.agent.llm_service.create_response = _fake_create_response
+
+        for index in range(2):
+            async for _event, _payload in self.agent.chat(
+                messages=[{"role": "user", "content": f"hello {index}"}],
+                context=ExecutionContext(call_id=f"call-{index}", conversation_history=[]),
+                params=LLMCallOverrides(model="openai/gpt-5.4"),
+                tools=self.agent._resolve_selected_tool_definitions(None),
+                system_messages=[],
+            ):
+                pass
+
+        assert captured_tools[1] is captured_tools[0]
+        assert converted_tools[1] is converted_tools[0]
+        assert len(litellm_service._TOOLS_TO_RESPONSES_CACHE) == 1
+
+    def test_goal_mode_tool_filtering_returns_fresh_list_when_tool_is_hidden(self):
+        unfiltered_tools = self.agent.tool_definitions
+        self._register_goal_mode_tool()
+
+        filtered_tools = self.agent._resolve_selected_tool_definitions(None)
+
+        assert filtered_tools is not unfiltered_tools
+        assert "wait_until" not in self.agent._tool_names_from_definitions(filtered_tools)
 
     def test_goal_mode_tools_visible_with_goal_runtime_context(self):
         self._register_goal_mode_tool()
