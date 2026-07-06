@@ -160,6 +160,7 @@ def _require_id(value: Any, field_name: str) -> str:
     tags=["account", "activity", "timeline", "artifact"],
     group="Account Intelligence",
     icon="calendar",
+    evictable=True,
 )
 async def get_account_activity_timeline(
     account_id: SynclyRecordId,
@@ -195,6 +196,7 @@ async def get_account_activity_timeline(
     tags=["contact", "activity", "timeline", "artifact"],
     group="Account Intelligence",
     icon="calendar",
+    evictable=True,
 )
 async def get_contact_activity_timeline(
     contact_id: SynclyRecordId,
@@ -262,6 +264,7 @@ async def _resolve_opportunity_account_id(opportunity_id: str) -> str:
     tags=["opportunity", "activity", "timeline", "artifact"],
     group="Account Intelligence",
     icon="calendar",
+    evictable=True,
 )
 async def get_opportunity_activity_timeline(
     opportunity_id: SynclyRecordId,

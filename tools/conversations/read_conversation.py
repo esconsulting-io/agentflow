@@ -55,6 +55,7 @@ ConversationLimit = Annotated[int, Field(ge=_MIN_LIMIT, le=_MAX_LIMIT)]
     tags=["memory", "conversations"],
     group="Agent Capabilities",
     icon="chat_bubble_left_right",
+    evictable=True,
 )
 async def read_conversation(
     target_conversation_id: ConversationId,

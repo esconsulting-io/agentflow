@@ -44,6 +44,7 @@ ConversationSearchQuery = Annotated[str, Field(min_length=1, max_length=_MAX_QUE
     tags=["memory", "search", "conversations"],
     group="Agent Capabilities",
     icon="magnifying_glass",
+    evictable=True,
 )
 async def search_past_conversations(query: ConversationSearchQuery) -> str:
     """

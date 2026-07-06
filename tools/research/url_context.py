@@ -210,6 +210,7 @@ async def fetch_url_text(
     group="Web & Search",
     icon="globe_alt",
     progress_updates=(("fetching_urls", "Fetching URL content"),),
+    evictable=True,
 )
 async def get_url_context(urls: list[str]) -> dict[str, str]:
     """

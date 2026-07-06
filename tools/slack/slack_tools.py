@@ -317,6 +317,7 @@ async def find_slack_users(
     group="Slack",
     icon="slack",
     source_type="slack",
+    evictable=True,
 )
 async def get_slack_channel_history(
     channel_id: SlackConversationId,
@@ -397,6 +398,7 @@ async def get_slack_channel_history(
     group="Slack",
     icon="slack",
     source_type="slack",
+    evictable=True,
 )
 async def get_slack_thread_replies(
     channel_id: SlackConversationId,
@@ -1135,6 +1137,7 @@ async def _upload_slack_files(
     group="Slack",
     icon="slack",
     source_type="slack",
+    evictable=True,
 )
 async def search_slack_messages(
     query: SlackQuery,

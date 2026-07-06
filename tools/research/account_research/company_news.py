@@ -161,6 +161,7 @@ Summarize the most important and recent news in 2-3 paragraphs."""
         {"provider_id": "theirstack", "required": False, "capability": "job_postings"},
         {"provider_id": "technologychecker", "required": False, "capability": "technology_stack"},
     ),
+    evictable=True,
 )
 def company_news(
     account_id: str,

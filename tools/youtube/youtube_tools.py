@@ -126,6 +126,7 @@ async def list_youtube_videos(video_ids: YouTubeVideoIds) -> dict[str, Any]:
     icon_color="red",
     tags=["youtube", "transcript", "captions"],
     group="YouTube",
+    evictable=True,
 )
 async def get_youtube_transcript(
     video_url_or_id: YouTubeVideoRef,

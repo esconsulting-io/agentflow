@@ -79,6 +79,7 @@ You must respond with a JSON object containing:
     tags=["account", "summary", "intelligence", "artifact"],
     group="Account Intelligence",
     icon="document_text",
+    evictable=True,
 )
 def account_summary(
     account_id: AccountId,
