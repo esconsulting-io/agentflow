@@ -435,6 +435,87 @@ async def test_bridge_renders_pure_block_kit_payload_without_streaming_json() ->
 
 
 @pytest.mark.asyncio
+async def test_bridge_streams_non_block_kit_code_fence_before_generation_completes() -> None:
+    client = _StreamingSlackClient()
+
+    class StreamingRuntime:
+        async def stream_turn(self, request):  # noqa: ANN001
+            yield {"type": EventType.DELTA.value, "content": "```"}
+            yield {"type": EventType.DELTA.value, "content": "python\nprint('hello')\n"}
+            assert any(name == "chat.appendStream" for name, _ in client.calls)
+            yield {"type": EventType.DELTA.value, "content": "print('still streaming')\n```"}
+
+    assistant_text = await SlackAgentBridge(
+        runtime_service=StreamingRuntime(),
+        slack_client=client,
+        coalesce_chars=1,
+    ).handle_turn(_im_turn())
+
+    assert assistant_text == "```python\nprint('hello')\nprint('still streaming')\n```"
+    assert client.calls[1] == (
+        "chat.appendStream",
+        {"channel": "D123", "ts": "1737679000.000001", "markdown_text": "```python\nprint('hello')\n"},
+    )
+    assert client.calls[-1] == ("chat.stopStream", {"channel": "D123", "ts": "1737679000.000001"})
+
+
+@pytest.mark.asyncio
+async def test_bridge_flushes_ambiguous_json_prefix_after_sniffing_cap() -> None:
+    first_chunk = '{"analysis":"' + ("x" * 410)
+    final_chunk = '", "answer": "ordinary prose JSON, not Block Kit"}'
+    client = _StreamingSlackClient()
+
+    class StreamingRuntime:
+        async def stream_turn(self, request):  # noqa: ANN001
+            yield {"type": EventType.DELTA.value, "content": first_chunk}
+            assert any(name == "chat.appendStream" for name, _ in client.calls)
+            yield {"type": EventType.DELTA.value, "content": final_chunk}
+
+    assistant_text = await SlackAgentBridge(
+        runtime_service=StreamingRuntime(),
+        slack_client=client,
+        coalesce_chars=1,
+    ).handle_turn(_im_turn())
+
+    assert assistant_text == first_chunk + final_chunk
+    assert client.calls[1] == (
+        "chat.appendStream",
+        {"channel": "D123", "ts": "1737679000.000001", "markdown_text": first_chunk},
+    )
+    assert client.calls[-1] == ("chat.stopStream", {"channel": "D123", "ts": "1737679000.000001"})
+
+
+@pytest.mark.asyncio
+async def test_bridge_keeps_long_explicit_block_kit_fence_buffered_for_rendering() -> None:
+    payload = {
+        "text": "Weekly status",
+        "blocks": [{"type": "section", "text": {"type": "mrkdwn", "text": "*Green* " + ("ok " * 160)}}],
+    }
+    answer = f"```slack-block-kit\n{json.dumps(payload)}\n```"
+
+    class StreamingRuntime:
+        async def stream_turn(self, request):  # noqa: ANN001
+            yield {"type": EventType.DELTA.value, "content": answer[:30]}
+            yield {"type": EventType.DELTA.value, "content": answer[30:450]}
+            yield {"type": EventType.DELTA.value, "content": answer[450:]}
+
+    client = _StreamingSlackClient()
+
+    assistant_text = await SlackAgentBridge(
+        runtime_service=StreamingRuntime(),
+        slack_client=client,
+        coalesce_chars=1,
+    ).handle_turn(_im_turn())
+
+    assert assistant_text == answer
+    assert [name for name, _ in client.calls] == ["chat.startStream", "chat.stopStream"]
+    assert client.calls[-1] == (
+        "chat.stopStream",
+        {"channel": "D123", "ts": "1737679000.000001", "blocks": payload["blocks"]},
+    )
+
+
+@pytest.mark.asyncio
 async def test_bridge_keeps_mixed_json_block_kit_examples_as_streamed_text() -> None:
     payload = {
         "text": "Weekly status",

@@ -76,6 +76,21 @@ _POSSIBLE_BLOCK_PAYLOAD_PREFIXES = (
     "{",
     "[",
 )
+_EXPLICIT_BLOCK_PAYLOAD_PREFIXES = (
+    "<slack-block-kit",
+    "```agentflow-slack-block-kit",
+    "```slack-block-kit",
+    "```slack-blocks",
+    "```slack_block_kit",
+    "```slack_blocks",
+)
+_AMBIGUOUS_BLOCK_PAYLOAD_PREFIXES = (
+    "```json",
+    "```\n",
+    "{",
+    "[",
+)
+DEFAULT_BLOCK_KIT_AMBIGUOUS_PREFIX_MAX_CHARS = 400
 
 
 @dataclass(frozen=True)
@@ -104,6 +119,23 @@ def could_be_slack_block_kit_payload_prefix(text: str) -> bool:
     return any(prefix.startswith(lower) or lower.startswith(prefix) for prefix in _POSSIBLE_BLOCK_PAYLOAD_PREFIXES)
 
 
+def should_buffer_slack_block_kit_payload_prefix(
+    text: str,
+    *,
+    max_ambiguous_chars: int = DEFAULT_BLOCK_KIT_AMBIGUOUS_PREFIX_MAX_CHARS,
+) -> bool:
+    """Return True while Slack rendering is still worth delaying normal text streaming."""
+    stripped = text.lstrip()
+    if not stripped:
+        return True
+    lower = stripped.lower()
+    if _matches_any_prefix(lower, _EXPLICIT_BLOCK_PAYLOAD_PREFIXES):
+        return True
+    if len(stripped) > max_ambiguous_chars:
+        return False
+    return _matches_any_prefix(lower, _AMBIGUOUS_BLOCK_PAYLOAD_PREFIXES)
+
+
 def render_slack_response(text: str) -> SlackRenderedResponse:
     """Render Slack-specific payload markers into Block Kit while preserving normal markdown output."""
     payload_match = _extract_explicit_payload(text)
@@ -130,6 +162,10 @@ def render_slack_response(text: str) -> SlackRenderedResponse:
 
     stripped = text.strip()
     return SlackRenderedResponse(markdown_text=text, fallback_text=stripped or "AgentFlow response", blocks=None)
+
+
+def _matches_any_prefix(text: str, prefixes: Sequence[str]) -> bool:
+    return any(prefix.startswith(text) or text.startswith(prefix) for prefix in prefixes if text and prefix)
 
 
 def parse_slack_block_kit_payload(source: str) -> SlackBlockKitPayload | None:
