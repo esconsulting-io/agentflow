@@ -3999,6 +3999,7 @@ class Agent(PromptMixin, Executable):
         parent_call_id: str | None = None,
         min_seq: int | None = None,
         user_timezone: str | None = None,
+        conversation: Any | None = None,
     ) -> list[dict[str, Any]]:
         """Rebuild LLM-compatible conversation history from conversation_parts.
 
@@ -4014,6 +4015,7 @@ class Agent(PromptMixin, Executable):
             parent_call_id,
             min_seq=min_seq,
             user_timezone=user_timezone,
+            conversation=conversation,
         )
 
     async def _record_agent_text_segment_safe(

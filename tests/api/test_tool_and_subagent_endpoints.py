@@ -2622,6 +2622,7 @@ async def test_chat_continues_when_history_rebuild_integrity_fails(test_registry
         parent_call_id=None,
         min_seq=None,
         user_timezone=None,
+        conversation=ANY,
     )
     assert captured_history == []
 
@@ -2739,6 +2740,7 @@ async def test_chat_uses_canonical_db_history_for_agent_context(test_registry, m
         parent_call_id=None,
         min_seq=None,
         user_timezone=None,
+        conversation=ANY,
     )
     assert captured_history == canonical_history
 
@@ -2860,6 +2862,7 @@ async def test_chat_uses_canonical_history_verbatim_for_structured_content(test_
         parent_call_id=None,
         min_seq=None,
         user_timezone=None,
+        conversation=ANY,
     )
     assert captured_history == canonical_history
 

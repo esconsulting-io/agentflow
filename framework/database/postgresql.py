@@ -2600,7 +2600,16 @@ class PostgreSQLDatabase(
                 db_part.content = content
                 db_part.extra_metadata = extra_metadata
                 db_part.completed_at = now
-                await self._bump_conversation_activity_for_artifact(session, conversation_id)
+                await session.execute(
+                    text(
+                        "UPDATE conversations "
+                        "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
+                        "    replay_version = replay_version + 1, "
+                        "    structural_version = structural_version + 1 "
+                        "WHERE id = :conversation_id"
+                    ),
+                    {"now": now, "conversation_id": conversation_id},
+                )
                 continue
 
             reserved_seq = await self._reserve_conversation_part_seq_block_in_session(
@@ -2648,11 +2657,18 @@ class PostgreSQLDatabase(
                     )
                 raise ValueError(f"Conversation part {part_id} is not a system_event part")
 
+            structural_clause = (
+                ", structural_version = structural_version + 1"
+                if extra_metadata.get("trigger_type") == "history_compaction"
+                else ""
+            )
             await session.execute(
                 text(
                     "UPDATE conversations "
                     "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
-                    "    replay_version = replay_version + 1 "
+                    "    replay_version = replay_version + 1, "
+                    "    append_seq = append_seq + 1"
+                    f"{structural_clause} "
                     "WHERE id = :conversation_id"
                 ),
                 {"now": now, "conversation_id": conversation_id},
@@ -3005,6 +3021,8 @@ class PostgreSQLDatabase(
             updated_at=db_conversation.updated_at,
             is_active=db_conversation.is_active,
             replay_version=int(getattr(db_conversation, "replay_version", 0) or 0),
+            append_seq=int(getattr(db_conversation, "append_seq", 0) or 0),
+            structural_version=int(getattr(db_conversation, "structural_version", 0) or 0),
             has_active_generation=has_active_generation,
             message_count=message_count,
             attention_status=attention_status,

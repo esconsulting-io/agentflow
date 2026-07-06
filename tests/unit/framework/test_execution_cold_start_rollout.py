@@ -590,6 +590,7 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
         parent_call_id=None,
         min_seq=None,
         user_timezone=None,
+        conversation=None,
     ):
         return [
             {"role": "user", "content": "u1", SEQ_KEY: 1},
@@ -764,6 +765,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         parent_call_id=None,
         min_seq=None,
         user_timezone=None,
+        conversation=None,
     ):
         return []
 

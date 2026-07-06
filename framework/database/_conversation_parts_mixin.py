@@ -47,6 +47,11 @@ logger = get_logger()
 
 
 class _ConversationPartsMixin:
+    @staticmethod
+    def _part_is_structural_history_write(part: ConversationPartData) -> bool:
+        metadata = part.extra_metadata if isinstance(part.extra_metadata, dict) else {}
+        return metadata.get("trigger_type") == "history_compaction"
+
     def _conversation_part_model_from_data(self, part: ConversationPartData) -> ConversationPart:
         return ConversationPart(
             id=part.id,
@@ -80,6 +85,9 @@ class _ConversationPartsMixin:
             parent_call_id=part.parent_call_id,
             extra_metadata=part.extra_metadata,
         )
+        structural_clause = (
+            ", structural_version = structural_version + 1" if self._part_is_structural_history_write(part) else ""
+        )
         # ``GREATEST`` clamps both timestamps monotonically — two concurrent
         # inserts that capture ``now`` in Python may commit in the opposite
         # order, and a naked SET would let the later commit drag
@@ -94,7 +102,9 @@ class _ConversationPartsMixin:
                 "        THEN GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now) "
                 "        ELSE last_message_at "
                 "    END, "
-                "    replay_version = replay_version + 1 "
+                "    replay_version = replay_version + 1, "
+                "    append_seq = append_seq + 1"
+                f"{structural_clause} "
                 "WHERE id = :conversation_id"
             ),
             {
@@ -546,7 +556,11 @@ class _ConversationPartsMixin:
                 # GREATEST + COALESCE-to-epoch keeps both timestamps
                 # monotonic under concurrent commits — see the same
                 # pattern in ``create_conversation_part``.
-                replay_clause = ", replay_version = replay_version + 1" if bump_replay_version else ""
+                replay_clause = (
+                    ", replay_version = replay_version + 1, structural_version = structural_version + 1"
+                    if bump_replay_version
+                    else ""
+                )
                 await active_session.execute(
                     text(
                         "UPDATE conversations "
@@ -566,7 +580,12 @@ class _ConversationPartsMixin:
                 )
             elif bump_replay_version:
                 await active_session.execute(
-                    text("UPDATE conversations SET replay_version = replay_version + 1 WHERE id = :conversation_id"),
+                    text(
+                        "UPDATE conversations "
+                        "SET replay_version = replay_version + 1, "
+                        "    structural_version = structural_version + 1 "
+                        "WHERE id = :conversation_id"
+                    ),
                     {"conversation_id": db_part.conversation_id},
                 )
 
@@ -677,6 +696,7 @@ class _ConversationPartsMixin:
                 "failed",
                 "cancelled",
             )
+            response_row_created = response_row is None
             if response_row is not None:
                 _apply_part_updates(response_row, response_values)
                 if request_row.replaced_at is not None and response_row.replaced_at is None:
@@ -720,11 +740,15 @@ class _ConversationPartsMixin:
             # sub-agent responses are never user-visible, so
             # ``last_message_at`` is intentionally left alone — that
             # column drives the SPA's unread blue-dot.
+            history_cursor_clause = (
+                "append_seq = append_seq + 1" if response_row_created else "structural_version = structural_version + 1"
+            )
             await active_session.execute(
                 text(
                     "UPDATE conversations "
                     "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
-                    "    replay_version = replay_version + 1 "
+                    "    replay_version = replay_version + 1, "
+                    f"    {history_cursor_clause} "
                     "WHERE id = :conversation_id"
                 ),
                 {"now": utc_now_naive(), "conversation_id": request_row.conversation_id},
@@ -1161,6 +1185,7 @@ class _ConversationPartsMixin:
         before_seq: int,
         *,
         limit: int | None = None,
+        min_seq: int | None = None,
     ) -> list[ConversationPartData]:
         """Get parts from previous invocations of a named sub-agent in a conversation.
 
@@ -1211,6 +1236,8 @@ class _ConversationPartsMixin:
                         ConversationPart.id,
                     )
                 )
+                if min_seq is not None:
+                    children_stmt = children_stmt.where(ConversationPart.seq > min_seq)
                 if limit is not None:
                     children_stmt = children_stmt.limit(limit)
                 result = await session.execute(children_stmt)
@@ -1368,7 +1395,12 @@ class _ConversationPartsMixin:
                         metadata_assignment = f"extra_metadata = ({inner_expr})::json"
                     else:
                         metadata_assignment = None
-                    set_clauses = ["replay_version = replay_version + 1", "updated_at = :now"]
+                    set_clauses = [
+                        "replay_version = replay_version + 1",
+                        "append_seq = append_seq + 1",
+                        "structural_version = structural_version + 1",
+                        "updated_at = :now",
+                    ]
                     if metadata_assignment is not None:
                         set_clauses.append(metadata_assignment)
                     update_sql = "UPDATE conversations SET " + ", ".join(set_clauses) + " WHERE id = :conversation_id"

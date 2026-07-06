@@ -134,6 +134,8 @@ class Conversation(Base):
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
     replay_version = Column(BigInteger, nullable=False, server_default="0")
+    append_seq = Column(BigInteger, nullable=False, server_default="0")
+    structural_version = Column(BigInteger, nullable=False, server_default="0")
     next_conversation_part_seq = Column(BigInteger, nullable=False, server_default="0")
 
     # Relationships

@@ -331,6 +331,8 @@ class ConversationData(BaseModel):
     updated_at: datetime
     is_active: bool = True
     replay_version: int = 0
+    append_seq: int = 0
+    structural_version: int = 0
     has_active_generation: bool = False
     message_count: int | None = None
     attention_status: ConversationAttentionStatus | None = None
@@ -1301,7 +1303,13 @@ class DatabaseInterface(ABC):
 
     @abstractmethod
     async def get_sub_agent_history_parts(
-        self, conversation_id: str, tool_name: str, before_seq: int, *, limit: int = 1000
+        self,
+        conversation_id: str,
+        tool_name: str,
+        before_seq: int,
+        *,
+        limit: int | None = 1000,
+        min_seq: int | None = None,
     ) -> list[ConversationPartData]:
         """Get prior sub-agent history parts for a conversation/tool before a seq cutoff."""
         pass

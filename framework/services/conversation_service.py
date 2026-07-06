@@ -1527,10 +1527,12 @@ class ConversationService:
         conversation_id: str,
         tool_name: str,
         before_seq: int,
+        *,
+        min_seq: int | None = None,
     ) -> list[ConversationPartData]:
         """Get scoped sub-agent conversation history from previous invocations."""
         db = await get_database()
-        return await db.get_sub_agent_history_parts(conversation_id, tool_name, before_seq)
+        return await db.get_sub_agent_history_parts(conversation_id, tool_name, before_seq, min_seq=min_seq)
 
     @staticmethod
     async def get_pending_injections(

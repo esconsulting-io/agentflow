@@ -245,6 +245,28 @@ def _replay_version_executes(captured: list[dict[str, Any]]) -> list[dict[str, A
     return bumps
 
 
+def _append_seq_executes(captured: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    bumps: list[dict[str, Any]] = []
+    for entry in captured:
+        if entry.get("op") != "execute":
+            continue
+        sql = str(entry["stmt"])
+        if "UPDATE conversations" in sql and "append_seq = append_seq + 1" in sql:
+            bumps.append(entry)
+    return bumps
+
+
+def _structural_version_executes(captured: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    bumps: list[dict[str, Any]] = []
+    for entry in captured:
+        if entry.get("op") != "execute":
+            continue
+        sql = str(entry["stmt"])
+        if "UPDATE conversations" in sql and "structural_version = structural_version + 1" in sql:
+            bumps.append(entry)
+    return bumps
+
+
 def _seq_reservation_executes(captured: list[dict[str, Any]]) -> list[dict[str, Any]]:
     reservations: list[dict[str, Any]] = []
     for entry in captured:
@@ -296,6 +318,8 @@ async def test_create_conversation_part_bumps_parent_updated_at(monkeypatch: pyt
     assert "GREATEST(COALESCE(last_message_at" in sql
     assert "GREATEST(COALESCE(updated_at" in sql
     assert len(_replay_version_executes(captured)) == 1
+    assert len(_append_seq_executes(captured)) == 1
+    assert _structural_version_executes(captured) == []
     # Bump must commit alongside the part insert.
     assert any(e.get("op") == "commit" for e in captured)
     assert notifications == [("conv_target", True)]
@@ -322,6 +346,27 @@ async def test_create_user_message_part_bumps_last_message_at():
     assert len(bumps) == 1
     assert bumps[0]["params"]["is_visible"] is True
     assert bumps[0]["params"]["conversation_id"] == "conv_user_msg"
+
+
+@pytest.mark.asyncio
+async def test_create_history_compaction_part_bumps_structural_version():
+    captured: list[dict[str, Any]] = []
+    db = make_postgresql_db()
+    db._async_session_factory = _SessionFactory(captured, part_row=None)
+
+    part = ConversationPartData(
+        id="ctx_compaction_conv_1_10",
+        conversation_id="conv_compacted",
+        part_type="system_event",
+        seq=10,
+        content="<system_events><history_compacted/></system_events>",
+        extra_metadata={"trigger_type": "history_compaction"},
+    )
+
+    await db.create_conversation_part(part)
+
+    assert len(_append_seq_executes(captured)) == 1
+    assert len(_structural_version_executes(captured)) == 1
 
 
 @pytest.mark.asyncio
@@ -783,6 +828,8 @@ async def test_update_conversation_part_without_touch_still_bumps_replay_version
     replay_bumps = _replay_version_executes(captured)
     assert len(replay_bumps) == 1
     assert replay_bumps[0]["params"]["conversation_id"] == "conv_update"
+    assert _append_seq_executes(captured) == []
+    assert len(_structural_version_executes(captured)) == 1
 
 
 @pytest.mark.asyncio
@@ -810,6 +857,8 @@ async def test_update_conversation_part_can_skip_replay_version_bump_for_stream_
     assert bumps[0]["params"]["conversation_id"] == "conv_stream"
     assert "replay_version = replay_version + 1" not in str(bumps[0]["stmt"])
     assert _replay_version_executes(captured) == []
+    assert _append_seq_executes(captured) == []
+    assert _structural_version_executes(captured) == []
 
 
 @pytest.mark.asyncio

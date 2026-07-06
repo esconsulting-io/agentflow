@@ -106,15 +106,13 @@ def _tool_result_to_json_string_with_retrieval_source(
 #
 # Backed by ``SharedCache`` so multi-worker deployments share snapshots
 # across replicas. Each entry holds a
-# ``{history, replay_version, schema_version}`` dict keyed by
-# ``{tenant}:{conversation_id}``. ``history`` is the pre-built
-# LLM-ready messages, each carrying its source part seq under the reserved
-# ``_seq`` key; ``replay_version`` keys snapshot freshness. Every
-# conversation_part write bumps the conversation's ``replay_version``, so a
-# read whose live version matches the cached version is guaranteed to
-# reflect the same active rows and serves ``history`` without re-querying or
-# re-running the rebuilder. Any version change (new part, regenerate
-# soft-delete) misses the snapshot and full-rebuilds.
+# ``{history, structural_version, max_seq, schema_version}`` dict keyed by
+# ``{tenant}:{conversation_id}``. ``history`` is the pre-built LLM-ready
+# messages, each carrying its source part seq under the reserved ``_seq`` key.
+# ``structural_version`` tracks replacement/compaction mutations that can
+# change already-covered rows. Ordinary appends keep the same structural
+# version, letting readers fetch ``seq > max_seq`` and extend the snapshot
+# instead of scanning and rebuilding the whole conversation every turn.
 #
 # ``MessageRole`` is a ``str, Enum`` subclass, so json.dumps serializes
 # role values as plain strings and they round-trip cleanly; downstream
@@ -126,8 +124,8 @@ def _tool_result_to_json_string_with_retrieval_source(
 
 _HISTORY_CACHE_MAX_SIZE = 500
 _HISTORY_CACHE_TTL_SEC = 1800  # 30 minutes
-_HISTORY_CACHE_SCHEMA_VERSION = 5
-_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 2
+_HISTORY_CACHE_SCHEMA_VERSION = 6
+_SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION = 3
 
 _history_cache = SharedCache(
     cache_name="conversation_history",
@@ -154,9 +152,51 @@ def _cache_key(conversation_id: str) -> str:
     return f"{tenant}:{conversation_id}"
 
 
-def _sub_agent_history_cache_key(conversation_id: str, tool_name: str, replay_version: int, before_seq: int) -> str:
+def _sub_agent_history_cache_key(
+    conversation_id: str,
+    tool_name: str,
+    structural_version: int,
+) -> str:
+    # Intentionally omit before_seq so later delegations of the same sub-agent
+    # can extend one scoped snapshot. Reads still pass before_seq to the delta
+    # query and filter cached messages before returning, so earlier cutoffs do
+    # not see future scoped rows.
     tenant = get_current_tenant() or ""
-    return f"{tenant}:{conversation_id}:sub-agent:{tool_name}:replay:{replay_version}:before:{before_seq}"
+    return f"{tenant}:{conversation_id}:sub-agent:{tool_name}:struct:{structural_version}"
+
+
+def _max_seq_from_messages(messages: list[Any]) -> int | None:
+    seqs = [message_seq for message in messages if isinstance((message_seq := _message_seq(message)), int)]
+    return max(seqs) if seqs else None
+
+
+def _message_seq(message: Any) -> int | None:
+    if not isinstance(message, dict):
+        return None
+    value = message.get(SEQ_KEY)
+    return value if isinstance(value, int) else None
+
+
+def _max_seq_from_parts(parts: list[Any]) -> int | None:
+    seqs = [seq for part in parts if isinstance((seq := getattr(part, "seq", None)), int)]
+    return max(seqs) if seqs else None
+
+
+def _max_known_seq(*values: int | None) -> int:
+    seqs = [value for value in values if isinstance(value, int)]
+    return max(seqs) if seqs else 0
+
+
+def _filter_history_before_seq(history: list[Any], before_seq: int) -> list[dict[str, Any]]:
+    filtered: list[dict[str, Any]] = []
+    for message in history:
+        if not isinstance(message, dict):
+            continue
+        seq = _message_seq(message)
+        if seq is not None and seq >= before_seq:
+            continue
+        filtered.append(message)
+    return filtered
 
 
 def _wrap_with_datetime_reminder(content: Any, started_at: Any) -> Any:
@@ -357,6 +397,7 @@ async def rebuild(
     parent_call_id: str | None = None,
     min_seq: int | None = None,
     user_timezone: str | None = None,
+    conversation: Any | None = None,
 ) -> list[dict[str, Any]]:
     """Rebuild LLM-compatible conversation history from conversation_parts.
 
@@ -378,56 +419,60 @@ async def rebuild(
     redundant DB queries when no new parts have been appended.
     """
     use_cache = parent_call_id is None and min_seq is None
-    initial_replay_version = await _get_conversation_replay_version(conversation_id) if use_cache else None
+    initial_structural_version = _conversation_structural_version(conversation) if use_cache else None
+    if use_cache and initial_structural_version is None:
+        initial_structural_version = await _get_conversation_structural_version(conversation_id)
     # The cache is only consulted (read AND written) when we hold a concrete
-    # replay_version to key freshness against — mirroring the sub-agent path.
-    # A None version (DB error swallowed in ``_get_conversation_replay_version``
-    # or a missing column) means we cannot tell whether a cached snapshot still
-    # reflects the active rows, so force the full active-rows re-query and never
-    # write an unversioned entry that would poison the cache.
-    cache_versioned = use_cache and initial_replay_version is not None
+    # structural_version to key freshness against. A None version (DB error
+    # swallowed in ``_get_conversation_structural_version`` or a missing column)
+    # means we cannot tell whether a cached snapshot still reflects the active
+    # rows, so force the full active-rows re-query and never write an unversioned
+    # entry that would poison the cache.
+    cache_versioned = use_cache and initial_structural_version is not None
 
+    cached_history: list[Any] | None = None
+    cached_max_seq: int | None = None
     if cache_versioned:
         cache_key = _cache_key(conversation_id)
         snapshot = await _history_cache.get(cache_key)
         if isinstance(snapshot, dict) and snapshot.get("schema_version") != _HISTORY_CACHE_SCHEMA_VERSION:
             await _history_cache.delete(cache_key)
             snapshot = None
-        if isinstance(snapshot, dict) and snapshot.get("replay_version") == initial_replay_version:
-            cached_history = snapshot.get("history")
-            if isinstance(cached_history, list):
-                # Every conversation_part write bumps ``replay_version``, so a
-                # matching version guarantees the cached history still reflects
-                # the active rows. Each cached message already carries its
-                # source part seq under ``_seq``. Return a fresh list container
-                # so caller mutations (append, insert) don't leak into the
-                # cached snapshot.
-                return list(cached_history)
+        if isinstance(snapshot, dict) and snapshot.get("structural_version") == initial_structural_version:
+            snapshot_history = snapshot.get("history")
+            snapshot_max_seq = snapshot.get("max_seq")
+            if isinstance(snapshot_history, list) and isinstance(snapshot_max_seq, int):
+                cached_history = snapshot_history
+                cached_max_seq = snapshot_max_seq
 
-    # Full rebuild (cache miss, expired, malformed, or version changed)
+    # Full rebuild (cache miss, expired, malformed, or structure changed), or
+    # delta rebuild (same structure, ordinary appends only).
     all_parts = await ConversationService.get_conversation_parts(
         conversation_id,
         limit=None,
-        min_seq=min_seq,
+        min_seq=cached_max_seq if cached_history is not None else min_seq,
     )
     if not all_parts:
-        return []
+        return list(cached_history) if cached_history is not None else []
 
     rebuilder = _HistoryRebuilder(conversation_id, parent_call_id, all_parts, user_timezone=user_timezone)
-    history = await asyncio.to_thread(rebuilder.run)
+    rebuilt_history = await asyncio.to_thread(rebuilder.run)
+    history = [*cached_history, *rebuilt_history] if cached_history is not None else rebuilt_history
+    max_seq = _max_known_seq(cached_max_seq, _max_seq_from_parts(all_parts), _max_seq_from_messages(history))
 
     if cache_versioned and history:
-        # Reuse the replay_version read at the top of the rebuild instead of a
+        # Reuse the structural_version read at the top of the rebuild instead of a
         # second point read. A concurrent part append during the rebuild bumps
-        # the version, so the next reader's own initial read won't match this
-        # cached version and falls back to a full rebuild — the read-time
-        # comparison above already protects against serving a stale snapshot.
+        # append_seq but leaves structural_version unchanged; the next reader
+        # delta-fetches from this snapshot's max_seq. A concurrent structural
+        # mutation keys a different version and forces a full rebuild.
         # Each message carries its source part seq under ``_seq``.
         cache_key = _cache_key(conversation_id)
         snapshot = {
             "schema_version": _HISTORY_CACHE_SCHEMA_VERSION,
             "history": list(history),
-            "replay_version": initial_replay_version,
+            "structural_version": initial_structural_version,
+            "max_seq": max_seq,
         }
         _history_cache.set_local(cache_key, snapshot)
         fire_and_forget(
@@ -438,16 +483,22 @@ async def rebuild(
     return history
 
 
-async def _get_conversation_replay_version(conversation_id: str) -> int | None:
+def _conversation_structural_version(conversation: Any | None) -> int | None:
+    if conversation is None:
+        return None
+    value = getattr(conversation, "structural_version", None)
+    return value if isinstance(value, int) else None
+
+
+async def _get_conversation_structural_version(conversation_id: str) -> int | None:
     try:
         conversation = await ConversationService.get_conversation(conversation_id)
     except Exception as exc:  # noqa: BLE001 — cache freshness should not break replay fallback
-        logger.debug(f"history cache: replay_version lookup failed for {conversation_id}: {exc}")
+        logger.debug(f"history cache: structural_version lookup failed for {conversation_id}: {exc}")
         return None
     if conversation is None:
         return None
-    value = getattr(conversation, "replay_version", None)
-    return value if isinstance(value, int) else None
+    return _conversation_structural_version(conversation)
 
 
 async def get_sub_agent_scoped_history_cached(
@@ -455,7 +506,7 @@ async def get_sub_agent_scoped_history_cached(
     tool_name: str,
     before_seq: int,
 ) -> list[dict[str, Any]]:
-    """Return rebuilt sub-agent history using a replay-version-keyed cache.
+    """Return rebuilt sub-agent history using a structural-version-keyed cache.
 
     Each message carries its source part seq under the reserved ``_seq`` key;
     strip it before sending to an LLM (see ``strip_seq_keys``).
@@ -464,43 +515,51 @@ async def get_sub_agent_scoped_history_cached(
     shared cache payloads. Treat message dictionaries as immutable; replace list
     entries when pruning/evicting instead of mutating nested values.
     """
-    initial_replay_version = await _get_conversation_replay_version(conversation_id)
+    initial_structural_version = await _get_conversation_structural_version(conversation_id)
 
-    if initial_replay_version is not None:
-        cache_key = _sub_agent_history_cache_key(conversation_id, tool_name, initial_replay_version, before_seq)
+    cached_history: list[Any] | None = None
+    cached_max_seq: int | None = None
+    if initial_structural_version is not None:
+        cache_key = _sub_agent_history_cache_key(conversation_id, tool_name, initial_structural_version)
         snapshot = await _sub_agent_history_cache.get(cache_key)
         if isinstance(snapshot, dict) and snapshot.get("schema_version") != _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION:
             await _sub_agent_history_cache.delete(cache_key)
             snapshot = None
         if isinstance(snapshot, dict):
-            cached_history = snapshot.get("history")
-            cached_replay_version = snapshot.get("replay_version")
-            if cached_replay_version == initial_replay_version and isinstance(cached_history, list):
-                return list(cached_history)
+            snapshot_history = snapshot.get("history")
+            snapshot_max_seq = snapshot.get("max_seq")
+            if isinstance(snapshot_history, list) and isinstance(snapshot_max_seq, int):
+                cached_history = snapshot_history
+                cached_max_seq = snapshot_max_seq
 
     parts = await ConversationService.get_sub_agent_history(
         conversation_id=conversation_id,
         tool_name=tool_name,
         before_seq=before_seq,
+        min_seq=cached_max_seq,
     )
-    history = await asyncio.to_thread(build_sub_agent_scoped_history, parts) if parts else []
+    if not parts:
+        return _filter_history_before_seq(cached_history, before_seq) if cached_history is not None else []
 
-    if initial_replay_version is not None:
-        # Reuse the replay_version read at the top instead of a second point
-        # read. The cache key embeds the replay_version, so a concurrent part
-        # append during the rebuild bumps the version and the next reader's own
-        # initial read keys a different entry — it misses this snapshot and
-        # falls back to a full rebuild rather than serving a stale one. Each
-        # message carries its source part seq under ``_seq``.
-        cache_key = _sub_agent_history_cache_key(conversation_id, tool_name, initial_replay_version, before_seq)
+    rebuilt_history = await asyncio.to_thread(build_sub_agent_scoped_history, parts)
+    history = [*cached_history, *rebuilt_history] if cached_history is not None else rebuilt_history
+
+    if initial_structural_version is not None:
+        # Reuse the structural_version read at the top instead of a second point
+        # read. Ordinary appends to this scoped history are discovered via
+        # min_seq=max_seq on the next read; structural mutations key a different
+        # entry and force a full scoped rebuild.
+        cache_key = _sub_agent_history_cache_key(conversation_id, tool_name, initial_structural_version)
+        max_seq = _max_known_seq(cached_max_seq, _max_seq_from_parts(parts), _max_seq_from_messages(history))
         payload: dict[str, Any] = {
             "schema_version": _SUB_AGENT_HISTORY_CACHE_SCHEMA_VERSION,
-            "replay_version": initial_replay_version,
+            "structural_version": initial_structural_version,
+            "max_seq": max_seq,
             "history": list(history),
         }
         await _sub_agent_history_cache.set(cache_key, payload)
 
-    return history
+    return _filter_history_before_seq(history, before_seq)
 
 
 # ---------------------------------------------------------------------------

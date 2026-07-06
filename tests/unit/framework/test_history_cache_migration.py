@@ -2,9 +2,8 @@
 
 Covers:
 - A rebuilt history is written through the shared cache
-- A subsequent call at the same replay_version hits the cache and avoids a
-  full rebuild
-- A subsequent call whose replay_version changed falls through to a full
+- A subsequent call at the same structural_version fetches only append deltas
+- A subsequent call whose structural_version changed falls through to a full
   rebuild
 - Cache keys are tenant-scoped so two tenants with the same conversation
   id never collide
@@ -54,16 +53,24 @@ def _isolate_history_cache(monkeypatch):
     fresh_sub_agent = SharedCache(cache_name="sub_agent_history_migration_test", ttl_sec=60)
     monkeypatch.setattr(history_rebuilder, "_history_cache", fresh)
     monkeypatch.setattr(history_rebuilder, "_sub_agent_history_cache", fresh_sub_agent)
-    # Default the conversation lookup to a concrete replay_version so the cache
-    # is actually consulted. A None replay_version (the production DB-error /
+    # Default the conversation lookup to a concrete structural_version so the cache
+    # is actually consulted. A None structural_version (the production DB-error /
     # missing-row case) forces the full active-rows re-query and skips caching
     # entirely — tests that need that path or a changing version patch
     # ``ConversationService.get_conversation`` themselves, overriding this.
     monkeypatch.setattr(
         "framework.services.conversation_service.ConversationService.get_conversation",
-        AsyncMock(return_value=SimpleNamespace(replay_version=1)),
+        AsyncMock(return_value=_conversation_versions(structural_version=1, append_seq=2)),
     )
     yield fresh
+
+
+def _conversation_versions(*, structural_version: int, append_seq: int | None = None) -> SimpleNamespace:
+    return SimpleNamespace(
+        replay_version=append_seq if append_seq is not None else structural_version,
+        append_seq=append_seq if append_seq is not None else structural_version,
+        structural_version=structural_version,
+    )
 
 
 def _part(
@@ -272,7 +279,8 @@ async def test_rebuild_writes_through_cache_on_first_call(monkeypatch):
     cached = await history_rebuilder._history_cache.get("tenant-a:conv-1")
     assert isinstance(cached, dict)
     assert cached["schema_version"] == history_rebuilder._HISTORY_CACHE_SCHEMA_VERSION
-    assert cached["replay_version"] == 1
+    assert cached["structural_version"] == 1
+    assert cached["max_seq"] == 2
     assert len(cached["history"]) == 2
 
 
@@ -286,10 +294,10 @@ async def test_rebuild_hit_returns_cached_without_full_rebuild(monkeypatch):
 
     parts = [_part(1, "user", "hello"), _part(2, "agent_text", "hi", call_id="a1")]
 
-    # The autouse fixture pins replay_version=1 for both reads. The second call
-    # finds a snapshot at the matching version and returns it without ever
-    # re-querying parts — exactly one DB part-load happens across both rebuilds.
-    get_parts = AsyncMock(return_value=parts)
+    # The autouse fixture pins structural_version=1 for both reads. The second
+    # call finds a snapshot at the matching structure and asks only for rows
+    # beyond the cached max seq.
+    get_parts = AsyncMock(side_effect=[parts, []])
     with patch(
         "framework.services.conversation_service.ConversationService.get_conversation_parts",
         new=get_parts,
@@ -298,24 +306,25 @@ async def test_rebuild_hit_returns_cached_without_full_rebuild(monkeypatch):
         history = await history_rebuilder.rebuild("conv-1")
 
     assert len(history) == 2
-    assert get_parts.await_count == 1
+    assert get_parts.await_count == 2
+    assert [call.kwargs.get("min_seq") for call in get_parts.await_args_list] == [None, 2]
 
 
 @pytest.mark.asyncio
-async def test_rebuild_invalidates_same_seq_cache_when_replay_version_changes(monkeypatch):
+async def test_rebuild_invalidates_same_seq_cache_when_structural_version_changes(monkeypatch):
     monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
 
     stale = [_part(1, "agent_text", "stale", call_id="a1")]
     fresh = [_part(1, "agent_text", "fresh", call_id="a1")]
 
     get_parts = AsyncMock(side_effect=[stale, fresh])
-    # One replay_version read per rebuild: the first caches at v1, the second
+    # One structural_version read per rebuild: the first caches at v1, the second
     # reads v2 and the read-time comparison invalidates the stale snapshot —
     # there is no separate write-time drift read.
     get_conversation = AsyncMock(
         side_effect=[
-            SimpleNamespace(replay_version=1),
-            SimpleNamespace(replay_version=2),
+            _conversation_versions(structural_version=1, append_seq=1),
+            _conversation_versions(structural_version=2, append_seq=1),
         ]
     )
     with (
@@ -331,12 +340,12 @@ async def test_rebuild_invalidates_same_seq_cache_when_replay_version_changes(mo
 
 
 @pytest.mark.asyncio
-async def test_none_replay_version_forces_full_requery_and_skips_stale_snapshot(monkeypatch):
-    """A None replay_version (DB error swallowed in
-    ``_get_conversation_replay_version`` or a missing column) must skip the
+async def test_none_structural_version_forces_full_requery_and_skips_stale_snapshot(monkeypatch):
+    """A None structural_version (DB error swallowed in
+    ``_get_conversation_structural_version`` or a missing column) must skip the
     cache entirely and full-rebuild from active rows.
 
-    A regenerate bumps ``replay_version`` and soft-deletes rows at the same
+    A regenerate bumps ``structural_version`` and soft-deletes rows at the same
     seq. With no version to key freshness against, the read must not serve the
     stale snapshot (which still contains the regenerated/replaced row) — it
     must fall through to a full active-rows re-query.
@@ -358,7 +367,7 @@ async def test_none_replay_version_forces_full_requery_and_skips_stale_snapshot(
     # swallowed-DB-error / missing-column case).
     get_conversation = AsyncMock(
         side_effect=[
-            SimpleNamespace(replay_version=1),
+            _conversation_versions(structural_version=1, append_seq=1),
             None,
         ]
     )
@@ -378,7 +387,7 @@ async def test_none_replay_version_forces_full_requery_and_skips_stale_snapshot(
     # poison the next reader.
     cached = await history_rebuilder._history_cache.get("tenant-a:conv-1")
     assert isinstance(cached, dict)
-    assert cached.get("replay_version") == 1
+    assert cached.get("structural_version") == 1
 
 
 @pytest.mark.asyncio
@@ -389,8 +398,8 @@ async def test_sub_agent_scoped_history_hits_shared_cache(monkeypatch):
         _sub_agent_part(1, "user", "delegated question"),
         _sub_agent_part(2, "agent_text", "delegated answer", call_id="sub_call_1"),
     ]
-    get_history = AsyncMock(return_value=parts)
-    get_conversation = AsyncMock(return_value=SimpleNamespace(replay_version=1))
+    get_history = AsyncMock(side_effect=[parts, []])
+    get_conversation = AsyncMock(return_value=_conversation_versions(structural_version=1, append_seq=2))
 
     with (
         patch("framework.services.conversation_service.ConversationService.get_sub_agent_history", new=get_history),
@@ -414,7 +423,8 @@ async def test_sub_agent_scoped_history_hits_shared_cache(monkeypatch):
     ]
     # Scoped history carries the source-row seq under ``_seq``.
     assert [message_seq(m) for m in first] == [1, 2]
-    assert get_history.await_count == 1
+    assert get_history.await_count == 2
+    assert [call.kwargs.get("min_seq") for call in get_history.await_args_list] == [None, 2]
 
 
 @pytest.mark.asyncio
@@ -431,8 +441,9 @@ async def test_sub_agent_scoped_history_cache_key_includes_before_seq_boundary(m
         _sub_agent_part(43, "user", "later delegated question"),
         _sub_agent_part(44, "agent_text", "answer before 84", call_id="sub_call_2"),
     ]
-    get_history = AsyncMock(side_effect=[first_parts, second_parts])
-    get_conversation = AsyncMock(return_value=SimpleNamespace(replay_version=11))
+    later_parts = second_parts[2:]
+    get_history = AsyncMock(side_effect=[first_parts, later_parts])
+    get_conversation = AsyncMock(return_value=_conversation_versions(structural_version=11, append_seq=44))
 
     with (
         patch("framework.services.conversation_service.ConversationService.get_sub_agent_history", new=get_history),
@@ -453,6 +464,41 @@ async def test_sub_agent_scoped_history_cache_key_includes_before_seq_boundary(m
     assert second[-1]["content"] == "answer before 84"
     assert get_history.await_count == 2
     assert [call.kwargs["before_seq"] for call in get_history.await_args_list] == [42, 84]
+    assert [call.kwargs.get("min_seq") for call in get_history.await_args_list] == [None, 2]
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_scoped_history_filters_cached_future_boundary(monkeypatch):
+    monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
+
+    all_parts = [
+        _sub_agent_part(1, "user", "first delegated question"),
+        _sub_agent_part(2, "agent_text", "first answer", call_id="sub_call_1"),
+        _sub_agent_part(43, "user", "later delegated question", parent_call_id="sub_call_2"),
+        _sub_agent_part(44, "agent_text", "later answer", call_id="sub_call_2", parent_call_id="sub_call_2"),
+    ]
+    get_history = AsyncMock(side_effect=[all_parts, []])
+    get_conversation = AsyncMock(return_value=_conversation_versions(structural_version=1, append_seq=44))
+
+    with (
+        patch("framework.services.conversation_service.ConversationService.get_sub_agent_history", new=get_history),
+        patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
+    ):
+        later = await history_rebuilder.get_sub_agent_scoped_history_cached(
+            "conv-1",
+            "RecordsAgent",
+            before_seq=84,
+        )
+        earlier = await history_rebuilder.get_sub_agent_scoped_history_cached(
+            "conv-1",
+            "RecordsAgent",
+            before_seq=42,
+        )
+
+    assert [message_seq(m) for m in later] == [1, 2, 43, 44]
+    assert [message_seq(m) for m in earlier] == [1, 2]
+    assert [call.kwargs["before_seq"] for call in get_history.await_args_list] == [84, 42]
+    assert [call.kwargs.get("min_seq") for call in get_history.await_args_list] == [None, 44]
 
 
 @pytest.mark.asyncio
@@ -464,7 +510,7 @@ async def test_sub_agent_scoped_history_rebuild_runs_off_event_loop(monkeypatch)
         _sub_agent_part(2, "agent_text", "delegated answer", call_id="sub_call_1"),
     ]
     get_history = AsyncMock(return_value=parts)
-    get_conversation = AsyncMock(return_value=SimpleNamespace(replay_version=1))
+    get_conversation = AsyncMock(return_value=_conversation_versions(structural_version=1, append_seq=2))
     real_to_thread = history_rebuilder.asyncio.to_thread
     to_thread_targets: list[str] = []
 
@@ -491,7 +537,7 @@ async def test_sub_agent_scoped_history_rebuild_runs_off_event_loop(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_sub_agent_scoped_history_invalidates_on_replay_version_change(monkeypatch):
+async def test_sub_agent_scoped_history_invalidates_on_structural_version_change(monkeypatch):
     monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
 
     stale_parts = [
@@ -503,13 +549,13 @@ async def test_sub_agent_scoped_history_invalidates_on_replay_version_change(mon
         _sub_agent_part(2, "agent_text", "fresh answer", call_id="sub_call_1"),
     ]
     get_history = AsyncMock(side_effect=[stale_parts, fresh_parts])
-    # One replay_version read per call: the first caches at v1, the second
+    # One structural_version read per call: the first caches at v1, the second
     # reads v2 and the read-time comparison invalidates the stale snapshot —
     # there is no separate write-time drift read.
     get_conversation = AsyncMock(
         side_effect=[
-            SimpleNamespace(replay_version=1),
-            SimpleNamespace(replay_version=2),
+            _conversation_versions(structural_version=1, append_seq=2),
+            _conversation_versions(structural_version=2, append_seq=2),
         ]
     )
 
@@ -535,9 +581,8 @@ async def test_sub_agent_scoped_history_invalidates_on_replay_version_change(mon
 
 @pytest.mark.asyncio
 async def test_rebuild_falls_through_when_new_parts_exist(monkeypatch):
-    """New parts always bump ``replay_version`` (every insert touches the
-    conversation), so the next read sees a changed version, invalidates the
-    cached snapshot, and full-rebuilds to pick the new parts up.
+    """New parts keep ``structural_version`` stable, so the next read extends
+    the cached snapshot with a bounded ``seq > cached_max_seq`` query.
     """
     monkeypatch.setattr(
         history_rebuilder,
@@ -546,11 +591,15 @@ async def test_rebuild_falls_through_when_new_parts_exist(monkeypatch):
     )
 
     initial = [_part(1, "user", "hello"), _part(2, "agent_text", "hi", call_id="a1")]
-    with_new = initial + [_part(3, "user", "follow-up")]
+    new_parts = [_part(3, "user", "follow-up")]
 
-    get_parts = AsyncMock(side_effect=[initial, with_new])
-    # Version bumps from 1 -> 2 because part p3 was inserted between reads.
-    get_conversation = AsyncMock(side_effect=[SimpleNamespace(replay_version=1), SimpleNamespace(replay_version=2)])
+    get_parts = AsyncMock(side_effect=[initial, new_parts])
+    get_conversation = AsyncMock(
+        side_effect=[
+            _conversation_versions(structural_version=1, append_seq=2),
+            _conversation_versions(structural_version=1, append_seq=3),
+        ]
+    )
     with (
         patch("framework.services.conversation_service.ConversationService.get_conversation_parts", new=get_parts),
         patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
@@ -560,9 +609,7 @@ async def test_rebuild_falls_through_when_new_parts_exist(monkeypatch):
         second = await history_rebuilder.rebuild("conv-1")
 
     assert len(second) == 3
-    # Both reads take the full (min_seq=None) path: the first is a cache miss,
-    # the second is a version-invalidated full rebuild — never a delta query.
-    assert [call.kwargs.get("min_seq") for call in get_parts.await_args_list] == [None, None]
+    assert [call.kwargs.get("min_seq") for call in get_parts.await_args_list] == [None, 2]
 
 
 @pytest.mark.asyncio
@@ -605,7 +652,7 @@ async def test_cache_keys_are_not_timezone_scoped(monkeypatch):
 
     parts = [_part(1, "user", "hello", started_at=datetime(2026, 4, 20, 14, 30, 0, tzinfo=timezone.utc))]
 
-    get_parts = AsyncMock(return_value=parts)
+    get_parts = AsyncMock(side_effect=[parts, []])
     with patch(
         "framework.services.conversation_service.ConversationService.get_conversation_parts",
         new=get_parts,
@@ -614,7 +661,8 @@ async def test_cache_keys_are_not_timezone_scoped(monkeypatch):
         second = await history_rebuilder.rebuild("conv-1", user_timezone="Europe/London")
 
     assert first == second
-    assert get_parts.await_count == 1
+    assert get_parts.await_count == 2
+    assert [call.kwargs.get("min_seq") for call in get_parts.await_args_list] == [None, 1]
     cached = await history_rebuilder._history_cache.get("tenant-a:conv-1")
     assert isinstance(cached, dict)
     assert await history_rebuilder._history_cache.get("tenant-a:conv-1:tz:America/New_York") is None
@@ -837,7 +885,7 @@ async def test_rebuild_decays_invalid_stale_turn_input_to_raw_content_stub(monke
 @pytest.mark.asyncio
 async def test_background_cache_write_serializes_history_payload(monkeypatch, _isolate_history_cache):
     """The Redis payload written on a full rebuild must stay JSON-shaped and
-    carry the rebuilt history + replay_version (no raw parts)."""
+    carry the rebuilt history + structural cursor (no raw parts)."""
 
     class CaptureRedis:
         def __init__(self) -> None:
@@ -867,7 +915,8 @@ async def test_background_cache_write_serializes_history_payload(monkeypatch, _i
 
     assert redis.payload is not None
     payload = json.loads(redis.payload)
-    assert payload["replay_version"] == 1
+    assert payload["structural_version"] == 1
+    assert payload["max_seq"] == 2
     assert payload["schema_version"] == history_rebuilder._HISTORY_CACHE_SCHEMA_VERSION
     assert "parts" not in payload
     assert [msg["role"] for msg in payload["history"]] == ["user", "assistant"]
@@ -1136,7 +1185,7 @@ async def test_legacy_cache_snapshot_ignored_when_replay_semantics_change(monkey
         "tenant-a:conv-1",
         {
             "schema_version": 2,
-            "replay_version": 1,
+            "structural_version": 1,
             "history": [
                 {"role": "user", "content": "What is 2+2?"},
                 {"role": "assistant", "content": "Simple arithmetic.\n\nFour."},
@@ -1187,8 +1236,8 @@ async def test_legacy_cache_snapshot_ignored_when_replay_semantics_change(monkey
 @pytest.mark.asyncio
 async def test_empty_first_rebuild_then_new_parts_full_rebuilds(monkeypatch):
     """A conversation whose first rebuild returned no parts caches nothing
-    (empty history is never cached). On the next call, parts have been written
-    and the version changed, so the read full-rebuilds and picks them up.
+    (empty history is never cached). On the next call, parts have been written,
+    so the read full-rebuilds and picks them up.
     """
     monkeypatch.setattr(history_rebuilder, "get_current_tenant", lambda: "tenant-a")
 
@@ -1202,8 +1251,12 @@ async def test_empty_first_rebuild_then_new_parts_full_rebuilds(monkeypatch):
         # Second call: parts have been written
         return [_part(1, "user", "first message")]
 
-    # Empty conversation reads at v0; the inserted part bumps it to v1.
-    get_conversation = AsyncMock(side_effect=[SimpleNamespace(replay_version=0), SimpleNamespace(replay_version=1)])
+    get_conversation = AsyncMock(
+        side_effect=[
+            _conversation_versions(structural_version=0, append_seq=0),
+            _conversation_versions(structural_version=0, append_seq=1),
+        ]
+    )
     with (
         patch("framework.services.conversation_service.ConversationService.get_conversation_parts", new=_get_parts),
         patch("framework.services.conversation_service.ConversationService.get_conversation", new=get_conversation),
@@ -1362,7 +1415,8 @@ async def test_message_role_enum_roundtrips_through_json_as_string():
             {"role": MessageRole.USER, "content": "hello", SEQ_KEY: 1},
             {"role": MessageRole.ASSISTANT, "content": "hi", SEQ_KEY: 2},
         ],
-        "replay_version": 2,
+        "structural_version": 2,
+        "max_seq": 2,
     }
 
     serialized = json.dumps(snapshot, default=str)
@@ -1370,4 +1424,4 @@ async def test_message_role_enum_roundtrips_through_json_as_string():
 
     assert roundtripped["history"][0]["role"] == "user"
     assert roundtripped["history"][1]["role"] == "assistant"
-    assert roundtripped["replay_version"] == 2
+    assert roundtripped["structural_version"] == 2

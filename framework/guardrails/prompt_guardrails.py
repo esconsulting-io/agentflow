@@ -646,7 +646,8 @@ async def _bump_conversation_for_visible_guardrail_block(
             "UPDATE conversations "
             "SET updated_at = GREATEST(COALESCE(updated_at, 'epoch'::timestamp), :now), "
             "    last_message_at = GREATEST(COALESCE(last_message_at, 'epoch'::timestamp), :now), "
-            "    replay_version = replay_version + 1 "
+            "    replay_version = replay_version + 1, "
+            "    structural_version = structural_version + 1 "
             "WHERE id = :conversation_id"
         ),
         {"now": now, "conversation_id": conversation_id},

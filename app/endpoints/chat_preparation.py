@@ -1014,6 +1014,7 @@ async def _rebuild_chat_history_for_request(
                 parent_call_id=None,
                 min_seq=checkpoint_min_seq,
                 user_timezone=request.client_timezone,
+                conversation=conversation if checkpoint_min_seq is None and not checkpoint_invalidated else None,
             )
             if summary_text and history is not None:
                 # Synthesized summary carries no DB part seq.
