@@ -259,9 +259,11 @@ Preferred path:
 
 ### 8) Use the supported mutations
 
+- For CRM record create/update/delete requests, draft a `crm_change` artifact first and wait for user confirmation
+  before calling the write tool.
 - `update_account_owner(...)` for account reassignment
 - `update_contact_account(...)` for contact-account relationship changes
-- `create_contact(...)` for contact creation
+- `create_record(object_type="contacts", fields={...})` for contact creation
 
 Only call these when the request is explicitly mutating data.
 

@@ -1206,6 +1206,39 @@ async def test_edit_meeting_purpose_rejects_ambiguous_selector_before_graphql(mo
         )
 
 
+@pytest.mark.asyncio
+async def test_edit_meeting_purpose_accepts_null_outbox_and_omits_writeback(monkeypatch):
+    async def fake_get_meeting_purpose_field_mapping(*, tool_name):
+        return "field-1", [{"value": "purpose-demo", "label": "Demo", "color": "#22c55e"}]
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        assert operation_name == "UpsertFieldObjectValue"
+        assert variables["input"] == {
+            "fieldUuid": "field-1",
+            "objectType": "meetings",
+            "objectUuid": "meeting-1",
+            "value": "purpose-demo",
+        }
+        return {"upsertFieldObjectValue": {"success": True, "outbox": None}}
+
+    monkeypatch.setattr(meetings_tools, "_get_meeting_purpose_field_mapping", fake_get_meeting_purpose_field_mapping)
+    monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await meetings_tools.edit_meeting_purpose(meeting_uuid="meeting-1", purpose_name="Demo")
+
+    assert result == {
+        "success": True,
+        "meeting": {
+            "uuid": "meeting-1",
+            "purpose": {
+                "uuid": "purpose-demo",
+                "name": "Demo",
+                "color": "#22c55e",
+            },
+        },
+    }
+
+
 def test_resolve_meeting_purpose_value_rejects_partial_or_padded_matches():
     options = [
         {"value": "purpose-demo", "label": "Demo", "color": None},

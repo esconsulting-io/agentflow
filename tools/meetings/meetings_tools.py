@@ -22,6 +22,7 @@ from framework.utils.validation import (
 )
 from tools._record_metadata import load_field_mappings
 from tools.meetings.transcript_summary import extract_transcript_text
+from tools.records.queries import UPSERT_FIELD_OBJECT_VALUE_MUTATION
 from tools.users.user_tools import fetch_users, match_users_by_name
 
 logger = get_logger()
@@ -869,17 +870,6 @@ query AvailabilitySearch($input: SynclyMeetingSearchInput!) {
   searchSynclyMeetings(input: $input) {
     data { startDateTime endDateTime }
     pagination { total }
-  }
-}
-"""
-
-
-UPSERT_FIELD_OBJECT_VALUE_MUTATION = """
-mutation UpsertFieldObjectValue($input: UpsertFieldObjectValueInput!) {
-  upsertFieldObjectValue(input: $input) {
-    success
-    crmWritebackSuccess
-    esIndexSuccess
   }
 }
 """
@@ -1737,10 +1727,6 @@ async def edit_meeting_purpose(
                 "name": purpose["label"],
                 "color": purpose.get("color"),
             },
-        },
-        "writeback": {
-            "crm": payload.get("crmWritebackSuccess"),
-            "es": payload.get("esIndexSuccess"),
         },
     }
 

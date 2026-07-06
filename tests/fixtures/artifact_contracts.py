@@ -11,6 +11,25 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
     },
     "draft_slack_message": {"channel": "#general", "text": "hello"},
     "draft_task": {"name": "Follow up"},
+    "crm_change": {
+        "operation": "update",
+        "object_type": "accounts",
+        "record_id": "acct-123",
+        "record_name": "Acme",
+        "changes": [{"field": "status", "new_value": "Active"}],
+    },
+    "draft_custom_field": {
+        "object_type": "accounts",
+        "label": "Sponsor Status",
+        "field_type": "picklist",
+        "options": ["Identified", "Engaged"],
+    },
+    "crm_batch_result": {
+        "operation": "update",
+        "object_type": "contacts",
+        "summary": {"requested": 1, "succeeded": 1, "failed": 0},
+        "results": [{"index": 0, "ok": True, "id": "contact-123", "name": "Maria Chen"}],
+    },
     "automation": {
         "journeyUuid": "journey-123",
         "name": "Hourly check-in",

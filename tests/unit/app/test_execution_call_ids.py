@@ -2,7 +2,7 @@ from fastapi import HTTPException
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.direct_runs import _direct_tool_idempotency_key
+from app.endpoints.direct_runs import _direct_tool_idempotency_key, _direct_tool_runtime_context
 from app.endpoints.execution import _error_info, _http_exception_message
 from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
 
@@ -59,6 +59,18 @@ def test_direct_tool_idempotency_key_rejects_whitespace_repair():
         _direct_tool_idempotency_key(request, " idem-1 ")
 
     assert exc.value.status_code == 422
+
+
+def test_direct_tool_runtime_context_flattens_request_approval_policies():
+    request = ToolCallRequest(
+        arguments={},
+        stream=False,
+        tool_approval_policies={"never": {"tool_names": ["create_record"]}},
+    )
+
+    context = _direct_tool_runtime_context(request, origin_type="manual", origin_metadata=None)
+
+    assert context.tool_approval_policies == {"never": ["create_record"]}
 
 
 def test_http_exception_message_preserves_explicit_empty_detail():

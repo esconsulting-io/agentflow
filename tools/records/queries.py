@@ -238,8 +238,100 @@ UPSERT_FIELD_OBJECT_VALUE_MUTATION = """
 mutation UpsertFieldObjectValue($input: UpsertFieldObjectValueInput!) {
   upsertFieldObjectValue(input: $input) {
     success
-    crmWritebackSuccess
-    esIndexSuccess
+    outbox {
+      ids
+      status
+      targetSourceSystems
+    }
+  }
+}
+"""
+
+CREATE_RECORD_MUTATION = """
+mutation CreateRecord($input: CreateRecordInput!) {
+  createRecord(input: $input) {
+    record
+    objectType
+    recordId
+    outbox {
+      ids
+      status
+      targetSourceSystems
+    }
+  }
+}
+"""
+
+UPDATE_RECORD_MUTATION = """
+mutation UpdateRecord($input: UpdateRecordInput!) {
+  updateRecord(input: $input) {
+    record
+    objectType
+    recordId
+    outbox {
+      ids
+      status
+      targetSourceSystems
+    }
+  }
+}
+"""
+
+DELETE_RECORD_MUTATION = """
+mutation DeleteRecord($input: DeleteRecordInput!) {
+  deleteRecord(input: $input) {
+    recordId
+    objectType
+    outbox {
+      ids
+      status
+      targetSourceSystems
+    }
+  }
+}
+"""
+
+BATCH_CREATE_RECORDS_MUTATION = """
+mutation BatchCreateRecords($input: BatchCreateRecordsInput!) {
+  batchCreateRecords(input: $input) {
+    results {
+      index
+      ok
+      id
+      error
+    }
+    succeeded
+    failed
+  }
+}
+"""
+
+BATCH_UPDATE_RECORDS_MUTATION = """
+mutation BatchUpdateRecords($input: BatchUpdateRecordsInput!) {
+  batchUpdateRecords(input: $input) {
+    results {
+      index
+      ok
+      id
+      error
+    }
+    succeeded
+    failed
+  }
+}
+"""
+
+BATCH_DELETE_RECORDS_MUTATION = """
+mutation BatchDeleteRecords($input: BatchDeleteRecordsInput!) {
+  batchDeleteRecords(input: $input) {
+    results {
+      index
+      ok
+      id
+      error
+    }
+    succeeded
+    failed
   }
 }
 """
@@ -260,17 +352,26 @@ mutation UpdateContactAccount($input: UpdateContactAccountInput!) {
 }
 """
 
-CREATE_CONTACT_MUTATION = """
-mutation NewContact($input: NewContactInput!) {
-  newContact(input: $input) {
-    contact {
+CREATE_CUSTOM_FIELD_MUTATION = """
+mutation CreateCustomField($input: NewCustomFieldInput!) {
+  createCustomField(input: $input) {
+    id
+    name
+    label
+    type
+    targetTableName
+    snowflakeColumnName
+    snowflakeSynced
+    options
+    description
+    fieldOptions {
       id
-      email
-      firstName
-      lastName
-      title
-      accountId
-      updatedAt
+      value
+      label
+      orderIndex
+      color
+      icon
+      isActive
     }
   }
 }

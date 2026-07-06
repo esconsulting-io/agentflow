@@ -9,9 +9,9 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
-from typing import Annotated, Any
+from typing import Annotated, Any, Literal, cast, get_args
 
-from pydantic import Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from framework.base_client import depends_on_client
 from framework.decorators import tool
@@ -52,13 +52,17 @@ from tools.records.field_mapping import (
     _record_object_type_or_none,
     _require_limit,
     _require_offset,
-    _validate_email,
     _validate_object_type,
     _validate_object_types,
     _validate_rep_ids,
 )
 from tools.records.queries import (
-    CREATE_CONTACT_MUTATION,
+    BATCH_CREATE_RECORDS_MUTATION,
+    BATCH_DELETE_RECORDS_MUTATION,
+    BATCH_UPDATE_RECORDS_MUTATION,
+    CREATE_CUSTOM_FIELD_MUTATION,
+    CREATE_RECORD_MUTATION,
+    DELETE_RECORD_MUTATION,
     ENTITY_UPLOADS_QUERY,
     FIELD_BY_NAME_QUERY,
     GET_VIEW_QUERY,
@@ -66,6 +70,7 @@ from tools.records.queries import (
     METRIC_DRILLDOWN_QUERY,
     UPDATE_ACCOUNT_OWNER_MUTATION,
     UPDATE_CONTACT_ACCOUNT_MUTATION,
+    UPDATE_RECORD_MUTATION,
     UPSERT_FIELD_OBJECT_VALUE_MUTATION,
 )
 from tools.records.search import (
@@ -76,9 +81,8 @@ from tools.records.search import (
     _search_object,
 )
 from tools.records.value_coercion import (
-    _normalize_update_value,
+    _coerce_write_fields,
     _resolve_upsert_field_reference,
-    _validate_update_field_reference,
 )
 from tools.records.views import (
     _build_view_filter_logic,
@@ -88,6 +92,7 @@ from tools.records.views import (
     _summarize_view_filter,
     _view_filters_have_grouped_or_logic,
 )
+from tools.records.writeback import writeback_from_outbox
 
 RECORDS_AGENT_NAME = "RecordsAgent"
 
@@ -97,6 +102,213 @@ logger = get_logger()
 RecordSearchLimit = Annotated[int, Field(ge=1, le=50)]
 RecordPageLimit = Annotated[int, Field(ge=1, le=100)]
 RecordOffset = Annotated[int, Field(ge=0, le=RECORD_OFFSET_MAX)]
+RecordFields = Annotated[
+    dict[str, Any],
+    Field(min_length=1, description="Field name -> new value. Names must exist in the object's field registry."),
+]
+BATCH_MAX_ITEMS = 200  # must match BATCH_WRITE_MAX_ITEMS in api/03
+BatchCreateItems = Annotated[
+    list[RecordFields],
+    Field(min_length=1, max_length=BATCH_MAX_ITEMS, description="One field map per record to create."),
+]
+BatchRecordIds = Annotated[
+    list[str],
+    Field(min_length=1, max_length=BATCH_MAX_ITEMS, description="Record IDs to delete."),
+]
+CustomFieldType = Literal["text", "number", "boolean", "date", "picklist", "multi_picklist"]
+_CUSTOM_FIELD_TYPE_VALUES = frozenset(get_args(CustomFieldType))
+_CUSTOM_FIELD_OPTION_TYPES = frozenset({"picklist", "multi_picklist"})
+_API_CUSTOM_FIELD_TYPE: dict[CustomFieldType, str] = {
+    "text": "text",
+    "number": "number",
+    "boolean": "boolean",
+    "date": "date",
+    "picklist": "array",
+    "multi_picklist": "multiselect",
+}
+
+
+class BatchRecordUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    record_id: str = Field(min_length=1, description="Record ID from search_records, list_records, or get_record.")
+    fields: RecordFields
+
+
+BatchUpdateItems = Annotated[
+    list[BatchRecordUpdate],
+    Field(min_length=1, max_length=BATCH_MAX_ITEMS, description="One record update per item."),
+]
+
+
+def _require_record_write_payload(payload: Any, *, tool_name: str) -> dict[str, Any]:
+    if not isinstance(payload, dict):
+        raise ToolError(f"Expected {tool_name} to return an object", tool_name=tool_name)
+    return payload
+
+
+def _require_response_string(payload: dict[str, Any], key: str, *, tool_name: str) -> str:
+    value = payload.get(key)
+    if not isinstance(value, str) or not value:
+        raise ToolError(f"{tool_name} response did not include {key}", tool_name=tool_name)
+    return value
+
+
+def _require_batch_items_count(items: list[Any], *, field_name: str, tool_name: str) -> None:
+    if not isinstance(items, list) or len(items) == 0:
+        raise ToolError(
+            f"{field_name} must include at least one item",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+    if len(items) > BATCH_MAX_ITEMS:
+        raise ToolError(
+            f"{field_name} cannot include more than {BATCH_MAX_ITEMS} items",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+
+
+def _record_name_from_fields(fields: dict[str, Any]) -> str | None:
+    first = fields.get("firstName")
+    last = fields.get("lastName")
+    if isinstance(first, str) or isinstance(last, str):
+        full_name = " ".join(part for part in (first, last) if isinstance(part, str) and part.strip()).strip()
+        if full_name:
+            return full_name
+    for key in ("accountName", "opportunityName", "name", "email"):
+        value = fields.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    return None
+
+
+def _batch_result_with_name(result: dict[str, Any], name: str | None) -> dict[str, Any]:
+    if name is None:
+        return result
+    return {**result, "name": name}
+
+
+def _batch_summary(requested: int, payload: dict[str, Any], *, tool_name: str) -> dict[str, int]:
+    succeeded = payload.get("succeeded")
+    failed = payload.get("failed")
+    if not isinstance(succeeded, int) or not isinstance(failed, int):
+        raise ToolError(f"{tool_name} response did not include server batch counts", tool_name=tool_name)
+    return {"requested": requested, "succeeded": succeeded, "failed": failed}
+
+
+def _translate_batch_results(
+    payload_results: Any,
+    *,
+    names_by_index: dict[int, str | None],
+    requested: int,
+    tool_name: str,
+) -> list[dict[str, Any]]:
+    if not isinstance(payload_results, list):
+        raise ToolError(f"Expected {tool_name} to return batch results", tool_name=tool_name)
+    translated: list[dict[str, Any]] = []
+    seen_indices: set[int] = set()
+    for raw_result in payload_results:
+        if not isinstance(raw_result, dict):
+            raise ToolError(f"{tool_name} returned a malformed batch result", tool_name=tool_name)
+        raw_index = raw_result.get("index")
+        if not isinstance(raw_index, int) or raw_index < 0 or raw_index >= requested:
+            raise ToolError(f"{tool_name} returned an invalid batch result index", tool_name=tool_name)
+        if raw_index in seen_indices:
+            raise ToolError(f"{tool_name} returned duplicate batch result indexes", tool_name=tool_name)
+        ok = raw_result.get("ok")
+        if not isinstance(ok, bool):
+            raise ToolError(f"{tool_name} returned a malformed batch result status", tool_name=tool_name)
+        seen_indices.add(raw_index)
+        result = {
+            "index": raw_index,
+            "ok": ok,
+            "id": raw_result.get("id"),
+            "error": raw_result.get("error"),
+        }
+        translated.append(_batch_result_with_name(result, names_by_index.get(raw_index)))
+    if seen_indices != set(range(requested)):
+        raise ToolError(f"{tool_name} did not return one result per submitted item", tool_name=tool_name)
+    return translated
+
+
+async def _prepare_batch_field_items(
+    object_type: RecordObjectType,
+    items: list[dict[str, Any]],
+    *,
+    tool_name: str,
+) -> tuple[list[dict[str, Any]], dict[int, str | None]]:
+    # Batch write approval covers the exact submitted batch, so local validation is fail-fast before mutation.
+    valid_items: list[dict[str, Any]] = []
+    names_by_index: dict[int, str | None] = {}
+    errors: list[str] = []
+    for index, fields in enumerate(items):
+        name = _record_name_from_fields(fields) if isinstance(fields, dict) else None
+        names_by_index[index] = name
+        try:
+            valid_items.append(await _coerce_write_fields(object_type, fields, tool_name=tool_name))
+        except ToolError as exc:
+            errors.append(f"items[{index}]: {exc}")
+    if errors:
+        raise ToolError(
+            "; ".join(errors),
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+    return valid_items, names_by_index
+
+
+def _validate_custom_field_type(field_type: str, *, tool_name: str) -> CustomFieldType:
+    normalized = _require_unpadded_string(field_type, field_name="field_type", tool_name=tool_name)
+    if normalized not in _CUSTOM_FIELD_TYPE_VALUES:
+        raise ToolError(
+            "field_type must be one of: " + ", ".join(sorted(_CUSTOM_FIELD_TYPE_VALUES)),
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+    return cast(CustomFieldType, normalized)
+
+
+def _build_custom_field_options(
+    field_type: CustomFieldType,
+    options: list[str] | None,
+    *,
+    tool_name: str,
+) -> dict[str, dict[str, dict[str, list[dict[str, str]]]]] | None:
+    if field_type not in _CUSTOM_FIELD_OPTION_TYPES:
+        if options is not None:
+            raise ToolError(
+                "options are only supported for picklist and multi_picklist custom fields",
+                tool_name=tool_name,
+                is_retryable=False,
+                error_type="VALIDATION_ERROR",
+            )
+        return None
+    if not isinstance(options, list) or len(options) == 0:
+        raise ToolError(
+            "picklist and multi_picklist custom fields require non-empty options",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+    custom_options: list[dict[str, str]] = []
+    seen: set[str] = set()
+    for index, raw_option in enumerate(options):
+        option = _require_unpadded_string(raw_option, field_name=f"options[{index}]", tool_name=tool_name)
+        if option in seen:
+            raise ToolError(
+                f"options contains duplicate value `{option}`",
+                tool_name=tool_name,
+                is_retryable=False,
+                error_type="VALIDATION_ERROR",
+            )
+        seen.add(option)
+        custom_options.append({"value": option, "label": option})
+    return {"fieldSource": {"customFieldData": {"options": custom_options}}}
 
 
 # Field mappings for compact record representations.
@@ -686,8 +898,12 @@ async def update_record_field(
         field_id=field_id,
         tool_name="update_record_field",
     )
-    _validate_update_field_reference(field_reference, tool_name="update_record_field")
-    normalized_value = _normalize_update_value(value, field_reference, tool_name="update_record_field")
+    coerced_fields = await _coerce_write_fields(
+        normalized_object_type,
+        {str(field_reference.get("name")): value},
+        tool_name="update_record_field",
+    )
+    normalized_value = coerced_fields[str(field_reference.get("name"))]
 
     response = await execute_graphql(
         "UpsertFieldObjectValue",
@@ -713,6 +929,13 @@ async def update_record_field(
             tool_name="update_record_field",
         )
 
+    outbox = payload.get("outbox")
+    writeback = (
+        {"status": "skipped", "target_crms": [], "ids": []}
+        if outbox is None
+        else writeback_from_outbox(outbox, tool_name="update_record_field")
+    )
+
     return {
         "success": True,
         "object_type": normalized_object_type,
@@ -723,10 +946,7 @@ async def update_record_field(
             "label": field_reference.get("label"),
         },
         "value": normalized_value,
-        "writeback": {
-            "crm": payload.get("crmWritebackSuccess"),
-            "es": payload.get("esIndexSuccess"),
-        },
+        "writeback": writeback,
     }
 
 
@@ -854,80 +1074,462 @@ async def update_contact_account(
 @depends_on_client("graphql")
 @tool(
     agent=RECORDS_AGENT_NAME,
-    name="create_contact",
-    label="Create Contact",
-    description="Create a new contact through the GraphQL API.",
-    tags=["records", "contacts", "create", "graphql"],
+    name="create_record",
+    label="Create Record",
+    description=(
+        "Create a canonical Syncly record (accounts, contacts, or opportunities). Writes to Syncly's "
+        "warehouse-backed store, makes the record visible across the app immediately, and syncs to connected CRMs "
+        "asynchronously. Returns {success: bool, record: <raw canonical row with camelCase columns>, record_id: str, "
+        "writeback: {status: 'pending'|'skipped', target_crms: [str], ids: [str]}}."
+    ),
+    tags=["records", "write", "graphql"],
     group="Records",
-    icon="user_plus",
+    icon="plus_circle",
     source_type="records",
     require_approval=True,
 )
-async def create_contact(
-    first_name: str,
-    last_name: str,
-    email: str,
-    record_id: str | None = None,
-    meeting_uuid: str | None = None,
-) -> dict[str, Any]:
+async def create_record(object_type: RecordObjectType, fields: RecordFields) -> dict[str, Any]:
     """
-    Create a new contact.
+    Create a new account, contact, or opportunity in Syncly.
 
     Args:
-        first_name: Contact first name.
-        last_name: Contact last name.
-        email: Contact email address.
-        record_id: Optional account or related record ID to associate with the new contact.
-        meeting_uuid: Optional meeting UUID to link the new contact to a meeting context.
+        object_type: Plural canonical object type: accounts, contacts, or opportunities.
+        fields: Field name -> value map. Use get_record_fields to discover valid names,
+            required fields, and picklist options before creating.
     """
-    input_payload: dict[str, Any] = {
-        "firstName": _require_non_empty_string(first_name, field_name="first_name", tool_name="create_contact"),
-        "lastName": _require_non_empty_string(last_name, field_name="last_name", tool_name="create_contact"),
-        "email": _validate_email(email, field_name="email", tool_name="create_contact"),
+    tool_name = "create_record"
+    normalized_object_type = _validate_object_type(object_type, tool_name=tool_name)
+    coerced = await _coerce_write_fields(normalized_object_type, fields, tool_name=tool_name)
+    response = await execute_graphql(
+        "CreateRecord",
+        CREATE_RECORD_MUTATION,
+        {"input": {"objectType": normalized_object_type, "fields": coerced}},
+        tool_name=tool_name,
+    )
+    payload = _require_record_write_payload(
+        extract_graphql_payload(response, "createRecord", tool_name=tool_name),
+        tool_name=tool_name,
+    )
+    return {
+        "success": True,
+        "object_type": _require_response_string(payload, "objectType", tool_name=tool_name),
+        "record": payload.get("record"),
+        "record_id": _require_response_string(payload, "recordId", tool_name=tool_name),
+        "writeback": writeback_from_outbox(payload.get("outbox"), tool_name=tool_name),
     }
-    if record_id is not None:
-        input_payload["recordId"] = _require_unpadded_string(
-            record_id, field_name="record_id", tool_name="create_contact"
-        )
-    if meeting_uuid is not None:
-        input_payload["meetingUuid"] = _require_unpadded_string(
-            meeting_uuid, field_name="meeting_uuid", tool_name="create_contact"
+
+
+@depends_on_client("graphql")
+@tool(
+    agent=RECORDS_AGENT_NAME,
+    name="update_record",
+    label="Update Record",
+    description=(
+        "Update multiple fields on one canonical Syncly account, contact, or opportunity. Writes to Syncly's "
+        "warehouse-backed store, makes changes visible across the app immediately, and syncs to connected CRMs "
+        "asynchronously. Returns {success: bool, record: <raw canonical row with camelCase columns>, record_id: str, "
+        "writeback: {status: 'pending'|'skipped', target_crms: [str], ids: [str]}}."
+    ),
+    tags=["records", "write", "graphql"],
+    group="Records",
+    icon="pencil_square",
+    source_type="records",
+    require_approval=True,
+)
+async def update_record(object_type: RecordObjectType, record_id: str, fields: RecordFields) -> dict[str, Any]:
+    """
+    Update fields on one account, contact, or opportunity in Syncly.
+
+    Args:
+        object_type: Plural canonical object type: accounts, contacts, or opportunities.
+        record_id: Record ID from search_records, list_records, or get_record.
+        fields: Field name -> value map. Use get_record_fields to discover valid names and picklist options.
+    """
+    tool_name = "update_record"
+    normalized_object_type = _validate_object_type(object_type, tool_name=tool_name)
+    normalized_record_id = _require_unpadded_string(record_id, field_name="record_id", tool_name=tool_name)
+    coerced = await _coerce_write_fields(normalized_object_type, fields, tool_name=tool_name)
+    response = await execute_graphql(
+        "UpdateRecord",
+        UPDATE_RECORD_MUTATION,
+        {"input": {"objectType": normalized_object_type, "recordId": normalized_record_id, "fields": coerced}},
+        tool_name=tool_name,
+    )
+    payload = _require_record_write_payload(
+        extract_graphql_payload(response, "updateRecord", tool_name=tool_name),
+        tool_name=tool_name,
+    )
+    return {
+        "success": True,
+        "object_type": _require_response_string(payload, "objectType", tool_name=tool_name),
+        "record": payload.get("record"),
+        "record_id": _require_response_string(payload, "recordId", tool_name=tool_name),
+        "writeback": writeback_from_outbox(payload.get("outbox"), tool_name=tool_name),
+    }
+
+
+@depends_on_client("graphql")
+@tool(
+    agent=RECORDS_AGENT_NAME,
+    name="delete_record",
+    label="Delete Record",
+    description=(
+        "Soft-delete one canonical Syncly account, contact, or opportunity after the user has named the specific "
+        "record. The Syncly delete is recoverable by an admin; linked CRMs are archived/deleted asynchronously. "
+        "Returns {success: bool, object_type: str, record_id: str, writeback: {status: 'pending'|'skipped', "
+        "target_crms: [str], ids: [str]}}."
+    ),
+    tags=["records", "write", "graphql"],
+    group="Records",
+    icon="trash",
+    source_type="records",
+    require_approval=True,
+)
+async def delete_record(object_type: RecordObjectType, record_id: str) -> dict[str, Any]:
+    """
+    Delete one account, contact, or opportunity in Syncly.
+
+    Args:
+        object_type: Plural canonical object type: accounts, contacts, or opportunities.
+        record_id: Record ID from search_records, list_records, or get_record. Restate the record name
+            to the user before calling this tool.
+    """
+    tool_name = "delete_record"
+    normalized_object_type = _validate_object_type(object_type, tool_name=tool_name)
+    normalized_record_id = _require_unpadded_string(record_id, field_name="record_id", tool_name=tool_name)
+    response = await execute_graphql(
+        "DeleteRecord",
+        DELETE_RECORD_MUTATION,
+        {"input": {"objectType": normalized_object_type, "recordId": normalized_record_id}},
+        tool_name=tool_name,
+    )
+    payload = _require_record_write_payload(
+        extract_graphql_payload(response, "deleteRecord", tool_name=tool_name),
+        tool_name=tool_name,
+    )
+    return {
+        "success": True,
+        "object_type": _require_response_string(payload, "objectType", tool_name=tool_name),
+        "record_id": _require_response_string(payload, "recordId", tool_name=tool_name),
+        "writeback": writeback_from_outbox(payload.get("outbox"), tool_name=tool_name),
+    }
+
+
+@depends_on_client("graphql")
+@tool(
+    agent=RECORDS_AGENT_NAME,
+    name="batch_create_records",
+    label="Batch Create Records",
+    description=(
+        "Create up to 200 records in one approved operation. Local validation is fail-fast before any mutation; "
+        "server-side results are cached. The LLM-visible result is {cache_id, tool_name, summary: {title, subtitle}}. "
+        'Display details by emitting <crm_batch_result ref="CACHE_ID"/> on its own line.'
+    ),
+    tags=["records", "write", "graphql", "batch"],
+    group="Records",
+    icon="plus_circle",
+    source_type="records",
+    require_approval=True,
+)
+async def batch_create_records(object_type: RecordObjectType, records: BatchCreateItems) -> dict[str, Any]:
+    """
+    Create records in one batch.
+
+    Args:
+        object_type: Plural canonical object type: accounts, contacts, or opportunities.
+        records: One field map per record. Include human-readable names in fields where possible for approval review.
+    """
+    tool_name = "batch_create_records"
+    normalized_object_type = _validate_object_type(object_type, tool_name=tool_name)
+    _require_batch_items_count(records, field_name="records", tool_name=tool_name)
+    valid_records, names_by_index = await _prepare_batch_field_items(
+        normalized_object_type,
+        records,
+        tool_name=tool_name,
+    )
+
+    response = await execute_graphql(
+        "BatchCreateRecords",
+        BATCH_CREATE_RECORDS_MUTATION,
+        {"input": {"objectType": normalized_object_type, "records": valid_records}},
+        tool_name=tool_name,
+    )
+    payload = _require_record_write_payload(
+        extract_graphql_payload(response, "batchCreateRecords", tool_name=tool_name),
+        tool_name=tool_name,
+    )
+    remote_results = _translate_batch_results(
+        payload.get("results"),
+        names_by_index=names_by_index,
+        requested=len(records),
+        tool_name=tool_name,
+    )
+
+    results = sorted(remote_results, key=lambda result: result["index"])
+    summary = _batch_summary(len(records), payload, tool_name=tool_name)
+    return {
+        "success": summary["failed"] == 0,
+        "object_type": normalized_object_type,
+        "operation": "create",
+        "summary": summary,
+        "results": results,
+    }
+
+
+@depends_on_client("graphql")
+@tool(
+    agent=RECORDS_AGENT_NAME,
+    name="batch_update_records",
+    label="Batch Update Records",
+    description=(
+        "Update fields on up to 200 records in one approved operation. Local validation is fail-fast before any "
+        "mutation; server-side results are cached. The LLM-visible result is {cache_id, tool_name, summary: "
+        '{title, subtitle}}. Display details by emitting <crm_batch_result ref="CACHE_ID"/> on its own line.'
+    ),
+    tags=["records", "write", "graphql", "batch"],
+    group="Records",
+    icon="pencil_square",
+    source_type="records",
+    require_approval=True,
+)
+async def batch_update_records(object_type: RecordObjectType, updates: BatchUpdateItems) -> dict[str, Any]:
+    """
+    Update records in one batch.
+
+    Args:
+        object_type: Plural canonical object type: accounts, contacts, or opportunities.
+        updates: One record update per item. Include human-readable names in fields where possible for approval review.
+    """
+    tool_name = "batch_update_records"
+    normalized_object_type = _validate_object_type(object_type, tool_name=tool_name)
+    _require_batch_items_count(updates, field_name="updates", tool_name=tool_name)
+
+    valid_updates: list[dict[str, Any]] = []
+    names_by_index: dict[int, str | None] = {}
+    errors: list[str] = []
+    for index, update in enumerate(updates):
+        if isinstance(update, BatchRecordUpdate):
+            raw_record_id = update.record_id
+            fields = update.fields
+        elif isinstance(update, dict):
+            raw_record_id = update.get("record_id")
+            fields = update.get("fields")
+        else:
+            errors.append(f"updates[{index}]: updates[] must be an object")
+            continue
+        names_by_index[index] = _record_name_from_fields(fields) if isinstance(fields, dict) else None
+        try:
+            record_id = _require_unpadded_string(raw_record_id, field_name="updates[].record_id", tool_name=tool_name)
+            coerced = await _coerce_write_fields(normalized_object_type, fields, tool_name=tool_name)
+            valid_updates.append({"recordId": record_id, "fields": coerced})
+        except ToolError as exc:
+            errors.append(f"updates[{index}]: {exc}")
+    if errors:
+        raise ToolError(
+            "; ".join(errors),
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
         )
 
     response = await execute_graphql(
-        "NewContact",
-        CREATE_CONTACT_MUTATION,
+        "BatchUpdateRecords",
+        BATCH_UPDATE_RECORDS_MUTATION,
+        {"input": {"objectType": normalized_object_type, "updates": valid_updates}},
+        tool_name=tool_name,
+    )
+    payload = _require_record_write_payload(
+        extract_graphql_payload(response, "batchUpdateRecords", tool_name=tool_name),
+        tool_name=tool_name,
+    )
+    remote_results = _translate_batch_results(
+        payload.get("results"),
+        names_by_index=names_by_index,
+        requested=len(updates),
+        tool_name=tool_name,
+    )
+
+    results = sorted(remote_results, key=lambda result: result["index"])
+    summary = _batch_summary(len(updates), payload, tool_name=tool_name)
+    return {
+        "success": summary["failed"] == 0,
+        "object_type": normalized_object_type,
+        "operation": "update",
+        "summary": summary,
+        "results": results,
+    }
+
+
+@depends_on_client("graphql")
+@tool(
+    agent=RECORDS_AGENT_NAME,
+    name="batch_delete_records",
+    label="Batch Delete Records",
+    description=(
+        "Soft-delete up to 200 records in one approved operation. Local validation is fail-fast before any mutation; "
+        "server-side results are cached. The LLM-visible result is {cache_id, tool_name, summary: {title, subtitle}}. "
+        'Display details by emitting <crm_batch_result ref="CACHE_ID"/> on its own line.'
+    ),
+    tags=["records", "write", "graphql", "batch"],
+    group="Records",
+    icon="trash",
+    source_type="records",
+    require_approval=True,
+)
+async def batch_delete_records(object_type: RecordObjectType, record_ids: BatchRecordIds) -> dict[str, Any]:
+    """
+    Delete records in one batch.
+
+    Args:
+        object_type: Plural canonical object type: accounts, contacts, or opportunities.
+        record_ids: Record IDs to delete. Order children before parents when both appear in the same batch.
+    """
+    tool_name = "batch_delete_records"
+    normalized_object_type = _validate_object_type(object_type, tool_name=tool_name)
+    _require_batch_items_count(record_ids, field_name="record_ids", tool_name=tool_name)
+
+    valid_record_ids: list[str] = []
+    errors: list[str] = []
+    names_by_index: dict[int, str | None] = {}
+    for index, record_id in enumerate(record_ids):
+        try:
+            valid_record_ids.append(_require_unpadded_string(record_id, field_name="record_ids[]", tool_name=tool_name))
+        except ToolError as exc:
+            errors.append(f"record_ids[{index}]: {exc}")
+    if errors:
+        raise ToolError(
+            "; ".join(errors),
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+
+    response = await execute_graphql(
+        "BatchDeleteRecords",
+        BATCH_DELETE_RECORDS_MUTATION,
+        {"input": {"objectType": normalized_object_type, "recordIds": valid_record_ids}},
+        tool_name=tool_name,
+    )
+    payload = _require_record_write_payload(
+        extract_graphql_payload(response, "batchDeleteRecords", tool_name=tool_name),
+        tool_name=tool_name,
+    )
+    remote_results = _translate_batch_results(
+        payload.get("results"),
+        names_by_index=names_by_index,
+        requested=len(record_ids),
+        tool_name=tool_name,
+    )
+
+    results = sorted(remote_results, key=lambda result: result["index"])
+    summary = _batch_summary(len(record_ids), payload, tool_name=tool_name)
+    return {
+        "success": summary["failed"] == 0,
+        "object_type": normalized_object_type,
+        "operation": "delete",
+        "summary": summary,
+        "results": results,
+    }
+
+
+@depends_on_client("graphql")
+@tool(
+    agent=RECORDS_AGENT_NAME,
+    name="create_custom_field",
+    label="Create Custom Field",
+    description=(
+        "Create a new Syncly custom field on accounts, contacts, or opportunities. Supported field_type values are "
+        "text, number, boolean, date, picklist, and multi_picklist; picklist/multi_picklist require options. "
+        "Returns {success: bool, field: {id, name, label, type, object_type, options, snowflake_synced}}."
+    ),
+    tags=["records", "write", "graphql", "fields"],
+    group="Records",
+    icon="table_cells",
+    source_type="records",
+    require_approval=True,
+)
+async def create_custom_field(
+    object_type: RecordObjectType,
+    label: str,
+    field_type: CustomFieldType,
+    description: str | None = None,
+    options: list[str] | None = None,
+) -> dict[str, Any]:
+    """
+    Create a Syncly custom field definition.
+
+    Args:
+        object_type: Plural object type the field attaches to.
+        label: Human-facing label, e.g. "Migration Tier". The API owns final field metadata.
+        field_type: API-supported field data type. picklist/multi_picklist require options.
+        description: Optional help text shown in the app.
+        options: Option labels, in display order. Required for picklist/multi_picklist types.
+    """
+    tool_name = "create_custom_field"
+    normalized_object_type = _validate_object_type(object_type, tool_name=tool_name)
+    normalized_label = _require_unpadded_string(label, field_name="label", tool_name=tool_name)
+    normalized_field_type = _validate_custom_field_type(field_type, tool_name=tool_name)
+    normalized_description = None
+    if description is not None:
+        normalized_description = _require_unpadded_string(description, field_name="description", tool_name=tool_name)
+    field_options_payload = _build_custom_field_options(normalized_field_type, options, tool_name=tool_name)
+
+    field_mappings, object_definition = await load_record_metadata(
+        normalized_object_type,
+        tool_name=tool_name,
+    )
+    label_key = normalized_label.casefold()
+    for field in [*field_mappings, *object_definition]:
+        if not isinstance(field, dict):
+            continue
+        existing_label = field.get("label")
+        existing_name = field.get("name")
+        if (
+            isinstance(existing_label, str)
+            and existing_label.casefold() == label_key
+            or isinstance(existing_name, str)
+            and existing_name.casefold() == label_key
+        ):
+            raise ToolError(
+                f"Field `{normalized_label}` already exists as `{existing_name or existing_label}`",
+                tool_name=tool_name,
+                is_retryable=False,
+                error_type="VALIDATION_ERROR",
+            )
+
+    input_payload: dict[str, Any] = {
+        "name": normalized_label,
+        "label": normalized_label,
+        "type": _API_CUSTOM_FIELD_TYPE[normalized_field_type],
+        "targetTableName": normalized_object_type,
+    }
+    if normalized_description is not None:
+        input_payload["description"] = normalized_description
+    if field_options_payload is not None:
+        input_payload["options"] = field_options_payload
+
+    response = await execute_graphql(
+        "CreateCustomField",
+        CREATE_CUSTOM_FIELD_MUTATION,
         {"input": input_payload},
-        tool_name="create_contact",
+        tool_name=tool_name,
     )
-    payload = extract_graphql_payload(
-        response,
-        "newContact",
-        tool_name="create_contact",
-    )
-    if not isinstance(payload, dict):
-        raise ToolError(
-            "Expected newContact to return an object",
-            tool_name="create_contact",
-        )
-
-    contact = payload.get("contact")
-    if not isinstance(contact, dict):
-        raise ToolError(
-            "Expected newContact.contact to return a contact",
-            tool_name="create_contact",
-        )
-
+    field = extract_graphql_payload(response, "createCustomField", tool_name=tool_name)
+    if not isinstance(field, dict):
+        raise ToolError("Expected createCustomField to return a field", tool_name=tool_name)
+    field_options = field.get("fieldOptions")
+    target_table_name = _require_response_string(field, "targetTableName", tool_name=tool_name)
     return {
         "success": True,
-        "contact": {
-            "id": contact.get("id"),
-            "first_name": contact.get("firstName"),
-            "last_name": contact.get("lastName"),
-            "email": contact.get("email"),
-            "title": contact.get("title"),
-            "account_id": contact.get("accountId"),
-            "updated_at": contact.get("updatedAt"),
+        "field": {
+            "id": field.get("id"),
+            "name": field.get("name"),
+            "label": field.get("label"),
+            "type": field.get("type"),
+            "object_type": target_table_name,
+            "options": field_options if isinstance(field_options, list) else [],
+            "snowflake_column_name": field.get("snowflakeColumnName"),
+            "snowflake_synced": field.get("snowflakeSynced"),
         },
     }
 

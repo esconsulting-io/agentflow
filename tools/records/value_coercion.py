@@ -5,7 +5,11 @@ import json
 from typing import Any
 
 from framework.exceptions import ToolError
-from framework.utils.validation import require_non_empty_str_tool as _require_non_empty_string
+from framework.utils.validation import (
+    require_non_empty_str_tool as _require_non_empty_string,
+    require_unpadded_str_tool as _require_unpadded_string,
+)
+from tools._record_metadata import load_record_metadata
 from tools.records.field_mapping import _field_options_from_mapping, _find_field_mapping, _lower_string
 
 
@@ -28,6 +32,25 @@ def _build_mapping_field_reference(mapping: dict[str, Any]) -> dict[str, Any]:
         "kind": "mapped",
         "has_mapping": True,
         "field_options": _field_options_from_mapping(mapping),
+    }
+
+
+def _build_builtin_field_reference(field: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "field_uuid": field.get("id"),
+        "name": field.get("name"),
+        "label": field.get("label"),
+        "type": field.get("type"),
+        "category": field.get("category") or "builtin",
+        "readonly": field.get("readonly"),
+        "system_locked": field.get("systemLocked"),
+        "aggregate_children": field.get("aggregateChildren"),
+        "metadata": field.get("metadata"),
+        "options": field.get("options"),
+        "permissions": field.get("permissions"),
+        "kind": "builtin",
+        "has_mapping": False,
+        "field_options": _field_options_from_mapping(field),
     }
 
 
@@ -115,6 +138,77 @@ def _validate_update_field_reference(field_reference: dict[str, Any], *, tool_na
             f"System field `{field_name}` is not writable through update_record_field",
             tool_name=tool_name,
         )
+
+
+def _raise_write_field_validation_error(errors: list[str], *, tool_name: str) -> None:
+    raise ToolError(
+        "Invalid record fields: " + "; ".join(errors),
+        tool_name=tool_name,
+        is_retryable=False,
+        error_type="VALIDATION_ERROR",
+    )
+
+
+def _validate_write_fields_payload(fields: Any, *, tool_name: str) -> dict[str, Any]:
+    if not isinstance(fields, dict) or len(fields) == 0:
+        raise ToolError(
+            "fields must be a non-empty object",
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="VALIDATION_ERROR",
+        )
+
+    validated: dict[str, Any] = {}
+    errors: list[str] = []
+    for raw_name, value in fields.items():
+        if not isinstance(raw_name, str):
+            errors.append("field names must be strings")
+            continue
+        try:
+            field_name = _require_unpadded_string(raw_name, field_name="field name", tool_name=tool_name)
+        except ToolError as exc:
+            errors.append(str(exc))
+            continue
+        if field_name in validated:
+            errors.append(f"`{field_name}` is duplicated")
+            continue
+        validated[field_name] = value
+
+    if errors:
+        _raise_write_field_validation_error(errors, tool_name=tool_name)
+    return validated
+
+
+async def _coerce_write_fields(object_type: str, fields: Any, *, tool_name: str) -> dict[str, Any]:
+    validated_fields = _validate_write_fields_payload(fields, tool_name=tool_name)
+    field_mappings, object_definition = await load_record_metadata(object_type, tool_name=tool_name)
+    mapping_references = {
+        str(mapping.get("name")): _build_mapping_field_reference(mapping)
+        for mapping in field_mappings
+        if isinstance(mapping, dict) and isinstance(mapping.get("name"), str)
+    }
+    builtin_references = {
+        str(field.get("name")): _build_builtin_field_reference(field)
+        for field in object_definition
+        if isinstance(field, dict) and isinstance(field.get("name"), str)
+    }
+
+    coerced: dict[str, Any] = {}
+    errors: list[str] = []
+    for field_name, value in validated_fields.items():
+        field_reference = mapping_references.get(field_name) or builtin_references.get(field_name)
+        if field_reference is None:
+            errors.append(f"`{field_name}` is not a field on {object_type}")
+            continue
+        try:
+            _validate_update_field_reference(field_reference, tool_name=tool_name)
+            coerced[field_name] = _normalize_update_value(value, field_reference, tool_name=tool_name)
+        except ToolError as exc:
+            errors.append(f"`{field_name}`: {exc.message}")
+
+    if errors:
+        _raise_write_field_validation_error(errors, tool_name=tool_name)
+    return coerced
 
 
 def _field_type_name(field_reference: dict[str, Any]) -> str:

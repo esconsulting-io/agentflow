@@ -1,5 +1,6 @@
 import asyncio
 from contextlib import ExitStack, contextmanager
+import json
 import re
 from unittest.mock import AsyncMock, patch
 
@@ -8,7 +9,9 @@ from graphql.language import FieldNode, OperationDefinitionNode
 import pytest
 
 from framework.context.tool_context import clear_context, ensure_request_cache
-from framework.exceptions import ToolError
+from framework.exceptions import ToolError, ToolExecutionError
+from framework.execution.runtime_context import RuntimeContext
+from framework.models.executable import EventType
 from tools import _record_metadata
 from tools.records.custom_objects import CUSTOM_OBJECT_FILTER_OPERATORS
 from tools.records.field_mapping import (
@@ -16,9 +19,14 @@ from tools.records.field_mapping import (
     _require_limit,
     _require_offset,
 )
-from tools.records.queries import METRIC_DRILLDOWN_QUERY
+from tools.records.queries import CREATE_CUSTOM_FIELD_MUTATION, METRIC_DRILLDOWN_QUERY
 from tools.records.records_tools import (
-    create_contact,
+    batch_create_records,
+    batch_delete_records,
+    batch_update_records,
+    create_custom_field,
+    create_record,
+    delete_record,
     describe_picklist,
     get_record,
     get_record_fields,
@@ -31,6 +39,7 @@ from tools.records.records_tools import (
     search_records,
     update_account_owner,
     update_contact_account,
+    update_record,
     update_record_field,
 )
 from tools.records.search import FIELD_FILTER_OPERATORS, _compact_search_record
@@ -171,10 +180,16 @@ def test_records_tool_schema_has_specific_param_descriptions():
         list_views,
         get_view,
         record_metric_drilldown,
+        create_record,
+        update_record,
+        delete_record,
         update_record_field,
         update_account_owner,
         update_contact_account,
-        create_contact,
+        batch_create_records,
+        batch_update_records,
+        batch_delete_records,
+        create_custom_field,
         describe_picklist,
         list_custom_object_schemas,
         search_custom_objects,
@@ -308,10 +323,16 @@ def test_view_date_preset_dynamic_patterns_respect_prefix():
 
 def test_only_records_crm_write_tools_require_approval():
     write_tools = [
+        create_record,
+        update_record,
+        delete_record,
         update_record_field,
         update_account_owner,
         update_contact_account,
-        create_contact,
+        batch_create_records,
+        batch_update_records,
+        batch_delete_records,
+        create_custom_field,
     ]
     for tool_func in write_tools:
         assert tool_func._tool.requires_approval()
@@ -329,6 +350,57 @@ def test_only_records_crm_write_tools_require_approval():
     ]
     for tool_func in read_tools:
         assert not tool_func._tool.requires_approval()
+
+
+@pytest.mark.asyncio
+async def test_headless_create_record_requires_explicit_approval_policy():
+    with pytest.raises(ToolExecutionError) as exc_info:
+        async for _event in create_record._tool.run(
+            input=json.dumps({"object_type": "accounts", "fields": {"accountName": "Acme"}}),
+            call_id="crm-create-record",
+            request_context=RuntimeContext(automated=True, origin_type="workflow_chat"),
+        ):
+            pass
+
+    assert exc_info.value.error_type == "HEADLESS_APPROVAL_REQUIRED"
+
+
+@pytest.mark.asyncio
+async def test_direct_run_never_policy_allows_create_record_execution():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [],
+                "getSynclyObjectDefinition": [{"name": "accountName", "label": "Account Name", "type": "text"}],
+            },
+            {
+                "createRecord": {
+                    "record": {"id": "acct-1", "accountName": "Acme"},
+                    "objectType": "accounts",
+                    "recordId": "acct-1",
+                    "outbox": {"ids": ["outbox-1"], "status": "pending", "targetSourceSystems": ["salesforce"]},
+                }
+            },
+        ]
+    )
+
+    with patch_graphql(mock_execute):
+        events = [
+            event
+            async for event in create_record._tool.run(
+                input=json.dumps({"object_type": "accounts", "fields": {"accountName": "Acme"}}),
+                call_id="crm-create-record",
+                request_context=RuntimeContext(
+                    automated=True,
+                    origin_type="workflow_chat",
+                    tool_approval_policies={"never": ["create_record"]},
+                ),
+            )
+        ]
+
+    assert not any(event.type == EventType.APPROVAL_REQUIRED for event in events)
+    assert any(event.type == EventType.END for event in events)
+    assert mock_execute.await_count == 2
 
 
 @pytest.mark.asyncio
@@ -1232,8 +1304,7 @@ async def test_update_record_field_resolves_field_id_and_calls_upsert():
             {
                 "upsertFieldObjectValue": {
                     "success": True,
-                    "crmWritebackSuccess": True,
-                    "esIndexSuccess": True,
+                    "outbox": {"ids": ["outbox-1"], "status": "pending", "targetSourceSystems": ["salesforce"]},
                 }
             },
         ]
@@ -1250,6 +1321,11 @@ async def test_update_record_field_resolves_field_id_and_calls_upsert():
     assert result["success"] is True
     assert result["field"]["id"] == "17"
     assert result["value"] == "At Risk"
+    assert result["writeback"] == {
+        "status": "pending",
+        "target_crms": ["salesforce"],
+        "ids": ["outbox-1"],
+    }
 
     mutation_variables = mock_execute.await_args_list[1].args[2]
     assert mutation_variables["input"] == {
@@ -1296,8 +1372,7 @@ async def test_update_record_field_allows_mapped_builtin_and_canonicalizes_pickl
             {
                 "upsertFieldObjectValue": {
                     "success": True,
-                    "crmWritebackSuccess": True,
-                    "esIndexSuccess": True,
+                    "outbox": {"ids": ["outbox-2"], "status": "pending", "targetSourceSystems": ["hubspot"]},
                 }
             },
         ]
@@ -1404,8 +1479,7 @@ async def test_update_record_field_supports_explicit_clear_with_none():
             {
                 "upsertFieldObjectValue": {
                     "success": True,
-                    "crmWritebackSuccess": None,
-                    "esIndexSuccess": True,
+                    "outbox": None,
                 }
             },
         ]
@@ -1420,18 +1494,73 @@ async def test_update_record_field_supports_explicit_clear_with_none():
         )
 
     assert result["value"] is None
+    assert result["writeback"] == {"status": "skipped", "target_crms": [], "ids": []}
     mutation_variables = mock_execute.await_args_list[1].args[2]
     assert mutation_variables["input"]["value"] is None
 
 
 @pytest.mark.asyncio
-async def test_create_contact_rejects_malformed_email_before_graphql():
-    mock_execute = AsyncMock()
+async def test_create_record_coerces_fields_and_calls_generic_mutation():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [],
+                "getSynclyObjectDefinition": [
+                    {"name": "accountName", "label": "Account Name", "type": "text"},
+                    {"name": "renewalDate", "label": "Renewal Date", "type": "date"},
+                ],
+            },
+            {
+                "createRecord": {
+                    "record": {"id": "acct-1", "accountName": "Acme"},
+                    "objectType": "accounts",
+                    "recordId": "acct-1",
+                    "outbox": {"ids": ["outbox-1"], "status": "pending", "targetSourceSystems": ["salesforce"]},
+                }
+            },
+        ]
+    )
 
-    with patch_graphql(mock_execute), pytest.raises(ToolError, match="email must be a valid email address"):
-        await create_contact(first_name="Ada", last_name="Lovelace", email="ada-at-example")
+    with patch_graphql(mock_execute):
+        result = await create_record(
+            object_type="accounts",
+            fields={"accountName": "Acme", "renewalDate": "2027-09-01"},
+        )
 
-    assert mock_execute.await_count == 0
+    assert result["success"] is True
+    assert result["record_id"] == "acct-1"
+    assert result["writeback"] == {"ids": ["outbox-1"], "status": "pending", "target_crms": ["salesforce"]}
+    assert mock_execute.await_args_list[1].args[0] == "CreateRecord"
+    assert mock_execute.await_args_list[1].args[2] == {
+        "input": {
+            "objectType": "accounts",
+            "fields": {"accountName": "Acme", "renewalDate": "2027-09-01"},
+        }
+    }
+
+
+@pytest.mark.asyncio
+async def test_update_record_rejects_unknown_and_bad_fields_before_graphql_mutation():
+    mock_execute = AsyncMock(
+        return_value={
+            "getFieldMappings": [],
+            "getSynclyObjectDefinition": [
+                {"name": "renewalDate", "label": "Renewal Date", "type": "date"},
+            ],
+        }
+    )
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError) as exc_info:
+        await update_record(
+            object_type="accounts",
+            record_id="acct-1",
+            fields={"missing": "x", "renewalDate": "soon"},
+        )
+
+    message = str(exc_info.value)
+    assert "`missing` is not a field on accounts" in message
+    assert "`renewalDate`: Value for `renewalDate` must be YYYY-MM-DD" in message
+    assert mock_execute.await_count == 1
 
 
 @pytest.mark.asyncio
@@ -1463,28 +1592,215 @@ async def test_record_write_tools_reject_padded_structured_ids_before_graphql():
 
 
 @pytest.mark.asyncio
-async def test_create_contact_rejects_padded_email_and_link_ids_before_graphql():
-    mock_execute = AsyncMock(side_effect=AssertionError("GraphQL should not run for padded contact inputs"))
+async def test_generic_record_tools_reject_padded_ids_before_graphql():
+    mock_execute = AsyncMock(side_effect=AssertionError("GraphQL should not run for padded generic record inputs"))
 
     with patch_graphql(mock_execute):
-        with pytest.raises(ToolError, match="email cannot contain surrounding whitespace"):
-            await create_contact(first_name="Ada", last_name="Lovelace", email=" ada@example.com ")
+        with pytest.raises(ToolError, match="record_id cannot contain surrounding whitespace"):
+            await update_record(object_type="accounts", record_id=" acct-1 ", fields={"accountName": "Acme"})
 
         with pytest.raises(ToolError, match="record_id cannot contain surrounding whitespace"):
-            await create_contact(
-                first_name="Ada",
-                last_name="Lovelace",
-                email="ada@example.com",
-                record_id=" acct-1 ",
-            )
+            await delete_record(object_type="accounts", record_id=" acct-1 ")
 
-        with pytest.raises(ToolError, match="meeting_uuid cannot contain surrounding whitespace"):
-            await create_contact(
-                first_name="Ada",
-                last_name="Lovelace",
-                email="ada@example.com",
-                meeting_uuid=" meeting-1 ",
-            )
+    mock_execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_batch_update_records_rejects_local_validation_failures_before_mutation():
+    mock_execute = AsyncMock(
+        return_value={
+            "getFieldMappings": [],
+            "getSynclyObjectDefinition": [{"name": "stageName", "label": "Stage", "type": "text"}],
+        }
+    )
+
+    with (
+        patch_graphql(mock_execute),
+        pytest.raises(ToolError, match=r"updates\[1\].*record_id cannot contain surrounding whitespace"),
+    ):
+        await batch_update_records(
+            object_type="opportunities",
+            updates=[
+                {"record_id": "opp-1", "fields": {"stageName": "Proposal"}},
+                {"record_id": " opp-2 ", "fields": {"stageName": "Closed Won"}},
+                {"record_id": "opp-3", "fields": {"stageName": "Closed Lost"}},
+            ],
+        )
+
+    assert mock_execute.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_batch_update_records_rejects_incomplete_remote_results():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [],
+                "getSynclyObjectDefinition": [{"name": "stageName", "label": "Stage", "type": "text"}],
+            },
+            {
+                "batchUpdateRecords": {
+                    "results": [{"index": 0, "ok": True, "id": "opp-1", "error": None}],
+                    "succeeded": 2,
+                    "failed": 0,
+                }
+            },
+        ]
+    )
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="one result per submitted item"):
+        await batch_update_records(
+            object_type="opportunities",
+            updates=[
+                {"record_id": "opp-1", "fields": {"stageName": "Proposal"}},
+                {"record_id": "opp-2", "fields": {"stageName": "Closed Won"}},
+            ],
+        )
+
+
+@pytest.mark.asyncio
+async def test_batch_update_records_uses_server_summary_counts():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [],
+                "getSynclyObjectDefinition": [{"name": "stageName", "label": "Stage", "type": "text"}],
+            },
+            {
+                "batchUpdateRecords": {
+                    "results": [
+                        {"index": 0, "ok": True, "id": "opp-1", "error": None},
+                        {"index": 1, "ok": True, "id": "opp-2", "error": None},
+                    ],
+                    "succeeded": 1,
+                    "failed": 1,
+                }
+            },
+        ]
+    )
+
+    with patch_graphql(mock_execute):
+        result = await batch_update_records(
+            object_type="opportunities",
+            updates=[
+                {"record_id": "opp-1", "fields": {"stageName": "Proposal"}},
+                {"record_id": "opp-2", "fields": {"stageName": "Closed Won"}},
+            ],
+        )
+
+    assert result["summary"] == {"requested": 2, "succeeded": 1, "failed": 1}
+    assert result["success"] is False
+
+
+@pytest.mark.asyncio
+async def test_batch_delete_records_rejects_more_than_cap_before_graphql():
+    mock_execute = AsyncMock(side_effect=AssertionError("GraphQL should not run for oversized batch"))
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="record_ids cannot include more than 200"):
+        await batch_delete_records(object_type="contacts", record_ids=[f"contact-{index}" for index in range(201)])
+
+    mock_execute.assert_not_awaited()
+
+
+def test_create_custom_field_mutation_selects_only_field_schema_keys():
+    selection = _top_level_field_selection(CREATE_CUSTOM_FIELD_MUTATION, "createCustomField")
+
+    assert "objectType" not in selection
+    assert "targetTableName" in selection
+
+
+@pytest.mark.asyncio
+async def test_create_custom_field_sends_nested_options_payload_and_rejects_duplicate_label():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [],
+                "getSynclyObjectDefinition": [],
+            },
+            {
+                "createCustomField": {
+                    "id": "field-1",
+                    "name": "migration_tier",
+                    "label": "Migration Tier",
+                    "type": "array",
+                    "targetTableName": "accounts",
+                    "snowflakeColumnName": "cf_migration_tier",
+                    "snowflakeSynced": False,
+                    "fieldOptions": [
+                        {"id": "1", "value": "Gold", "label": "Gold", "orderIndex": 0, "color": None, "icon": None}
+                    ],
+                }
+            },
+        ]
+    )
+
+    with patch_graphql(mock_execute):
+        result = await create_custom_field(
+            object_type="accounts",
+            label="Migration Tier",
+            field_type="picklist",
+            options=["Gold"],
+        )
+
+    assert result["success"] is True
+    assert result["field"]["options"][0]["value"] == "Gold"
+    assert mock_execute.await_args_list[1].args[2] == {
+        "input": {
+            "name": "Migration Tier",
+            "label": "Migration Tier",
+            "type": "array",
+            "targetTableName": "accounts",
+            "options": {
+                "fieldSource": {
+                    "customFieldData": {
+                        "options": [{"value": "Gold", "label": "Gold"}],
+                    }
+                }
+            },
+        }
+    }
+
+
+@pytest.mark.asyncio
+async def test_create_custom_field_requires_returned_target_table_name():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [],
+                "getSynclyObjectDefinition": [],
+            },
+            {
+                "createCustomField": {
+                    "id": "field-1",
+                    "name": "migration_tier",
+                    "label": "Migration Tier",
+                    "type": "text",
+                    "snowflakeColumnName": "cf_migration_tier",
+                    "snowflakeSynced": False,
+                    "fieldOptions": [],
+                }
+            },
+        ]
+    )
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="response did not include targetTableName"):
+        await create_custom_field(object_type="accounts", label="Migration Tier", field_type="text")
+
+
+@pytest.mark.asyncio
+async def test_create_custom_field_validation_rejects_options_contracts_before_mutation():
+    mock_execute = AsyncMock(
+        return_value={
+            "getFieldMappings": [],
+            "getSynclyObjectDefinition": [],
+        }
+    )
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="require non-empty options"):
+        await create_custom_field(object_type="accounts", label="Migration Tier", field_type="picklist")
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="options are only supported"):
+        await create_custom_field(object_type="accounts", label="Migration Tier", field_type="text", options=["Gold"])
 
     mock_execute.assert_not_awaited()
 
@@ -2617,3 +2933,25 @@ def test_field_options_from_mapping_reads_custom_field_data_options():
         {"value": "open", "label": "Open"},
         {"value": "closed", "label": "Closed"},
     ]
+
+
+@pytest.mark.asyncio
+async def test_create_record_requires_server_record_id():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [],
+                "getSynclyObjectDefinition": [{"name": "accountName", "label": "Account Name", "type": "text"}],
+            },
+            {
+                "createRecord": {
+                    "record": {"id": "acct-1", "accountName": "Acme"},
+                    "objectType": "accounts",
+                    "outbox": {"ids": ["outbox-1"], "status": "pending", "targetSourceSystems": ["salesforce"]},
+                }
+            },
+        ]
+    )
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="response did not include recordId"):
+        await create_record(object_type="accounts", fields={"accountName": "Acme"})

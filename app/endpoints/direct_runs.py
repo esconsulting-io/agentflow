@@ -101,17 +101,23 @@ def _direct_tool_runtime_context(
     origin_type: str,
     origin_metadata: dict[str, Any] | None,
 ) -> RuntimeContext:
-    tool_approval_policies = request.tool_approval_policies
     return RuntimeContext(
-        tool_approval_policies=(
-            tool_approval_policies.model_dump(exclude_none=True)
-            if hasattr(tool_approval_policies, "model_dump")
-            else tool_approval_policies
-        ),
+        tool_approval_policies=_direct_tool_approval_policy_context(request.tool_approval_policies),
         automated=_resolve_automated_turn(request, origin_type),
         simulate=_resolve_simulated_workflow_turn(origin_type, origin_metadata),
         origin_type=origin_type,
     )
+
+
+def _direct_tool_approval_policy_context(policy: Any) -> str | dict[str, list[str]] | None:
+    if policy is None or isinstance(policy, str):
+        return policy
+    context: dict[str, list[str]] = {}
+    if getattr(policy, "always", None) is not None:
+        context["always"] = list(policy.always.tool_names)
+    if getattr(policy, "never", None) is not None:
+        context["never"] = list(policy.never.tool_names)
+    return context
 
 
 def _execution_output_data(result: Any) -> dict[str, Any] | None:
