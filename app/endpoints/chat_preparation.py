@@ -2,6 +2,7 @@
 persistence, context-loading warnings, and history rebuild for agent chat."""
 
 import asyncio
+from collections.abc import Awaitable, Callable
 import time
 from typing import Any, Literal, NamedTuple
 
@@ -113,6 +114,22 @@ _GATHER_TIMEOUT_PROMPT_CONFIGS = 5.0
 
 
 _GATHER_TIMEOUT_AUTO_SKIP_PENDING_QUESTIONS = 2.0
+
+
+# Only mapped preparation steps emit user-visible stream progress. Unmapped timed
+# steps still record metrics, but intentionally stay silent.
+_PREPARATION_PROGRESS_STATUSES = {
+    "history": "Loading conversation...",
+    "attachments": "Reading attachments...",
+    "context_refs": "Resolving context...",
+    "kb_search": "Searching knowledge bases...",
+    "archival_recall": "Checking memory...",
+    "conversation_recall": "Checking related conversations...",
+    "user_profile": "Loading profile...",
+    "prompt_block_rows": "Loading instructions...",
+    "prompt_configs": "Loading prompt configuration...",
+    "prompt_blocks": "Building context...",
+}
 
 
 _CONVERSATION_PART_PKEY_CONSTRAINT = "conversation_parts_pkey"
@@ -1083,6 +1100,7 @@ async def _prepare_agent_chat_run(
     origin_type: str,
     origin_metadata: dict[str, Any] | None = None,
     root_call_id: str | None = None,
+    preparation_progress_callback: Callable[[str, str], Awaitable[None]] | None = None,
     gather_label: str = "chat",
     kb_failure_label: str = "Knowledge base search",
     context_refs_failure_label: str = "Context reference resolution",
@@ -1096,14 +1114,43 @@ async def _prepare_agent_chat_run(
     conversation_metadata = conversation.metadata if isinstance(getattr(conversation, "metadata", None), dict) else {}
     set_conversation_id(conversation_id)
     set_conversation_metadata(conversation_metadata)
+    emitted_preparation_progress: set[str] = set()
 
     def record_preparation_timing(name: str, started_at: float) -> None:
         duration_ms = round((time.perf_counter() - started_at) * 1000, 1)
         preparation_timings_ms[name] = duration_ms
         _emit_preparation_timing(name, duration_ms, surface=gather_label)
 
+    def log_preparation_progress_failure(name: str, task: asyncio.Task[None]) -> None:
+        if task.cancelled():
+            return
+        exc = task.exception()
+        if exc is None:
+            return
+        logger.error(
+            "Failed to publish chat preparation progress",
+            event="chat_preparation.progress_publish_failed",
+            data={
+                "step": name,
+                "error_type": type(exc).__name__,
+                "error_message": str(exc),
+            },
+            exc_info=(type(exc), exc, exc.__traceback__),
+        )
+
     async def timed_preparation_step(name: str, awaitable):
         step_start = time.perf_counter()
+        if preparation_progress_callback is not None and name not in emitted_preparation_progress:
+            emitted_preparation_progress.add(name)
+            status = _PREPARATION_PROGRESS_STATUSES.get(name)
+            if status is not None:
+                progress_task = asyncio.create_task(
+                    preparation_progress_callback(name, status),
+                    name=f"{gather_label}_{name}_progress",
+                )
+                progress_task.add_done_callback(
+                    lambda task, step_name=name: log_preparation_progress_failure(step_name, task)
+                )
         try:
             return await awaitable
         finally:

@@ -869,8 +869,32 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     async for chunk in event_generator:
         chunks.append(chunk)
 
-    assert len(chunks) == 4
-    accepted_event = chunks[0]
+    progress_chunks = [
+        chunk
+        for chunk in chunks
+        if chunk.get("type") == "delta"
+        and isinstance(chunk.get("content"), dict)
+        and chunk["content"].get("type") == "tool_progress"
+    ]
+    assert progress_chunks
+    assert all(chunk["metadata"]["show_in_timeline"] is False for chunk in progress_chunks)
+    assert all(chunk["metadata"]["show_in_panel"] is False for chunk in progress_chunks)
+
+    non_progress_chunks = [
+        chunk
+        for chunk in chunks
+        if chunk.get("type") != "delta"
+        or not isinstance(chunk.get("content"), dict)
+        or chunk["content"].get("type") != "tool_progress"
+    ]
+
+    assert [chunk["type"] for chunk in non_progress_chunks] == [
+        "stream_accepted",
+        "stream_run_started",
+        "delta",
+        "delta",
+    ]
+    accepted_event = non_progress_chunks[0]
     assert accepted_event["type"] == "stream_accepted"
     assert accepted_event["content"] == {
         "conversation_id": "conv_test",
@@ -879,10 +903,10 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     }
     # The accepted event carried no run id (row created later); the follow-up
     # stream_run_started relays it once start_conversation_run returns.
-    run_started_event = chunks[1]
+    run_started_event = non_progress_chunks[1]
     assert run_started_event["type"] == "stream_run_started"
     assert run_started_event["content"]["conversation_run_id"] == "run-stream-dedup"
-    assert chunks[2:] == [
+    assert non_progress_chunks[2:] == [
         {"type": "delta", "content": "chunk-1"},
         {"type": "delta", "content": "chunk-2"},
     ]

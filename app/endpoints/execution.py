@@ -66,7 +66,7 @@ from app.endpoints.shared import (
     require_conversation_agent_scope,
     require_main_agent,
 )
-from app.endpoints.sse_event_shapes import stream_accepted_event, stream_run_started_event
+from app.endpoints.sse_event_shapes import stream_accepted_event, stream_progress_event, stream_run_started_event
 from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user, security
 
 # Third-party / framework imports
@@ -1744,6 +1744,18 @@ async def _chat_with_agent_impl(
                 conversation_run_id: str | None = None
                 conversation_run_task: asyncio.Task[str] | None = None
                 consume_started = False
+
+                async def _publish_preparation_progress(phase: str, status: str) -> None:
+                    await relay.publish(
+                        stream_progress_event(
+                            conversation_id=conversation_id,
+                            root_call_id=runtime_call_id,
+                            parent_call_id=None,
+                            phase=f"prep_{phase}",
+                            status=status,
+                        )
+                    )
+
                 try:
                     await _ensure_runtime_call_id_available(runtime_call_id)
                     conversation_run_task = asyncio.create_task(
@@ -1779,6 +1791,7 @@ async def _chat_with_agent_impl(
                         origin_type=origin_type,
                         origin_metadata=origin_metadata,
                         root_call_id=runtime_call_id,
+                        preparation_progress_callback=_publish_preparation_progress,
                     )
                     await artifact_types_task
                     if tool_approval_policy_context is not None:

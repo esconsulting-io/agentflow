@@ -10,12 +10,13 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
-from framework.agents.agent import Agent
+from app.endpoints.sse_event_shapes import stream_progress_event
+from framework.agents.agent import Agent, _is_client_visible_content_delta
 from framework.agents.sub_agent import SubAgent
 from framework.cancellation import OperationCancelled
 from framework.llm.litellm_service import InvalidPreviousResponseIdError
 from framework.models.enums import MessageRole
-from framework.models.executable import EventMetadata, EventType, ExecutionContext
+from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.services import ServiceRegistry
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from tests.utils.mock_services import MockLLMService
@@ -151,6 +152,69 @@ def isolated_registry():
 
 
 class TestReasoningEventEmission:
+    @pytest.mark.asyncio
+    async def test_chat_emits_thinking_progress_after_model_stream_opens_before_first_delta(self, isolated_registry):
+        mock_llm = MockLLMServiceWithReasoning(responses=["Hello there."])
+        ServiceRegistry.register("llm_service", mock_llm)
+
+        agent = Agent(name="TestAgent")
+        context = ExecutionContext(call_id="test_thinking_progress")
+        events = []
+        async for event, _payload in agent.chat(
+            messages=[{"role": "user", "content": "Say hello"}],
+            context=context,
+        ):
+            if event is not None:
+                events.append(event)
+
+        thinking_index = next(
+            index
+            for index, event in enumerate(events)
+            if event.type == EventType.DELTA
+            and isinstance(event.content, dict)
+            and event.content.get("type") == "tool_progress"
+            and event.content.get("phase") == "thinking"
+        )
+        first_text_index = next(
+            index
+            for index, event in enumerate(events)
+            if event.type == EventType.DELTA and isinstance(event.content, str) and event.content
+        )
+        thinking_event = events[thinking_index]
+
+        assert thinking_index < first_text_index
+        assert thinking_event.content["status"] == "Thinking..."
+        assert thinking_event.metadata.content_type == "tool_progress"
+        assert thinking_event.metadata.show_in_timeline is False
+        assert thinking_event.metadata.show_in_panel is False
+        assert thinking_event.metadata.additional_data["live_output"] is True
+        assert _is_client_visible_content_delta(thinking_event) is False
+
+    def test_tool_progress_delta_is_not_client_visible_answer_content(self):
+        progress_payload = stream_progress_event(
+            root_call_id="test_prep_progress_visibility",
+            parent_call_id="parent-progress",
+            phase="prep_kb_search",
+            status="Searching knowledge bases...",
+            conversation_id="conv-progress",
+        )
+        progress_event = Event(
+            EventType.DELTA,
+            call_id=progress_payload["call_id"],
+            parent_call_id=progress_payload["parent_call_id"],
+            root_call_id=progress_payload["root_call_id"],
+            content=progress_payload["content"],
+            metadata=EventMetadata(
+                content_type=progress_payload["metadata"]["content_type"],
+                show_in_timeline=progress_payload["metadata"]["show_in_timeline"],
+                show_in_panel=progress_payload["metadata"]["show_in_panel"],
+                additional_data={"live_output": progress_payload["metadata"]["live_output"]},
+            ),
+        )
+
+        assert progress_payload["parent_call_id"] == "parent-progress"
+        assert _is_client_visible_content_delta(progress_event) is False
+
     @pytest.mark.asyncio
     async def test_reasoning_summary_emitted_as_delta_event(self, isolated_registry):
         """When LLM returns reasoning_summary, chat() emits a delta with content_type='reasoning'."""

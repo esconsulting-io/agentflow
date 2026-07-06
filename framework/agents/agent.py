@@ -117,7 +117,7 @@ from framework.streaming.artifact_middleware import (
     supersede_streamed_artifacts,
 )
 from framework.tools.discovery import import_internal_capability_modules
-from framework.tools.progress import get_live_stream_content_type
+from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE, ToolProgress, get_live_stream_content_type
 from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_GOAL_MODE, Tool
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import fire_and_forget
@@ -247,6 +247,25 @@ class AgentStreamEventError(RuntimeError):
         self.error_type = error_type
         self.error_message = error_message
         super().__init__(f"{error_type}: {error_message}")
+
+
+def _is_client_visible_content_delta(event: Event) -> bool:
+    if event.type != EventType.DELTA:
+        return False
+    content_type = getattr(event.metadata, "content_type", None)
+    if is_reasoning_content_type(content_type):
+        return False
+    if isinstance(event.content, str):
+        return bool(event.content)
+    if isinstance(event.content, dict):
+        live_content_type = get_live_stream_content_type(event.content)
+        if live_content_type == TOOL_PROGRESS_CONTENT_TYPE:
+            return False
+        return bool(live_content_type)
+    # Unknown non-null delta payloads may still have reached a client through the
+    # generic DELTA stream. Treat them as visible so a retry never replays over a
+    # possibly rendered partial answer.
+    return event.content is not None
 
 
 async def _persist_trace_phase_completion_safe(context: ExecutionContext, event: Event) -> None:
@@ -1303,7 +1322,6 @@ class Agent(PromptMixin, Executable):
             ),
             None,
         )
-
         model_stream_phase = TracePhase.start(context, _STREAM_MODEL_RESPONSE_DIAGNOSTIC, "Stream model response")
         yield model_stream_phase.start_event(), None
         async with contextlib.aclosing(stream_generator):
@@ -1312,6 +1330,7 @@ class Agent(PromptMixin, Executable):
             tool_calls_buffer = {}
             reasoning_content_buffer = ""
             agent_artifact_processing_seconds = 0.0
+            thinking_progress_emitted = False
             # Anthropic thinking blocks: replay verbatim next turn to keep
             # extended thinking enabled. LiteLLM streams them as text-deltas
             # then a signature-only delta — accumulate text, flush on signature
@@ -1394,6 +1413,32 @@ class Agent(PromptMixin, Executable):
                         # chunk reflects the stream's newer terminal state.
                         finish_reason = choice_finish_reason
                     delta = getattr(choice, "delta", None) or getattr(choice, "message", None) or SimpleNamespace()
+                    has_model_payload = any(
+                        (
+                            getattr(delta, "content", None),
+                            getattr(delta, "reasoning_content", None),
+                            getattr(delta, "tool_calls", None),
+                            getattr(delta, "thinking_blocks", None),
+                        )
+                    )
+                    if has_model_payload and not thinking_progress_emitted:
+                        yield (
+                            Event.delta(
+                                call_id=context.call_id,
+                                content=ToolProgress(phase="thinking", status="Thinking...").model_dump(),
+                                parent_call_id=context.parent_call_id,
+                                root_call_id=context.root_call_id,
+                                metadata=EventMetadata(
+                                    content_type=TOOL_PROGRESS_CONTENT_TYPE,
+                                    show_in_timeline=False,
+                                    show_in_panel=False,
+                                    additional_data={"live_output": True},
+                                ),
+                                seq=context.next_seq(),
+                            ),
+                            None,
+                        )
+                        thinking_progress_emitted = True
 
                     if getattr(delta, "content", None):
                         content_buffer += delta.content
@@ -2929,21 +2974,6 @@ class Agent(PromptMixin, Executable):
         buffered_events: list[Event] = []
         streamed_visible_content_to_client = False
         attempt_start_assistant_part_id = context.assistant_message_state_part_id
-
-        def _is_client_visible_content_delta(event: Event) -> bool:
-            if event.type != EventType.DELTA:
-                return False
-            content_type = getattr(event.metadata, "content_type", None)
-            if is_reasoning_content_type(content_type):
-                return False
-            if isinstance(event.content, str):
-                return bool(event.content)
-            if isinstance(event.content, dict):
-                return bool(get_live_stream_content_type(event.content))
-            # Unknown non-null delta payloads may still have reached a client
-            # through the generic DELTA stream. Treat them as visible so a retry
-            # never replays over a possibly rendered partial answer.
-            return event.content is not None
 
         turn_result: ChatTurnResult | None = None
         with _agent_start_span(

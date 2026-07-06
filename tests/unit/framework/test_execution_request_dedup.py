@@ -2466,6 +2466,53 @@ async def test_chat_stream_emits_run_started_event_with_run_id_after_accepted(mo
 
 
 @pytest.mark.asyncio
+async def test_chat_stream_emits_preparation_progress_before_run_started(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    captured: dict[str, Any] = {}
+
+    def _fake_create_sse_response(event_generator, **kwargs):  # noqa: ANN001
+        captured["event_generator"] = event_generator
+        captured["kwargs"] = kwargs
+        return {"stream": True}
+
+    monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", AsyncMock(return_value=True))
+    monkeypatch.setattr(det_mod, "create_sse_response", _fake_create_sse_response)
+    scheduled: list[tuple[str, Any]] = []
+
+    def _capture_fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+        scheduled.append((description, coro))
+        return None
+
+    monkeypatch.setattr(det_mod, "fire_and_forget", _capture_fire_and_forget)
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=True, origin_type="system_chat"),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response == {"stream": True}
+    await scheduled[0][1]
+    events = await _collect_until_event(captured["event_generator"], "stream_run_started")
+
+    accepted_index = next(index for index, event in enumerate(events) if event["type"] == "stream_accepted")
+    run_started_index = next(index for index, event in enumerate(events) if event["type"] == "stream_run_started")
+    progress_events = [
+        event
+        for event in events[accepted_index + 1 : run_started_index]
+        if event["type"] == "delta" and event["content"].get("type") == "tool_progress"
+    ]
+
+    assert any(event["content"]["phase"] == "prep_kb_search" for event in progress_events)
+    assert any(event["content"]["status"] == "Searching knowledge bases..." for event in progress_events)
+    assert all(event["metadata"]["live_output"] is True for event in progress_events)
+    assert all(event["metadata"]["show_in_timeline"] is False for event in progress_events)
+
+
+@pytest.mark.asyncio
 async def test_chat_stream_preflight_failure_cancels_setup_tasks_when_fire_and_forget_returns_none(monkeypatch):
     from app.endpoints import execution as exec_mod
 
