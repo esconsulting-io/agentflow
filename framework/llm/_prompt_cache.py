@@ -14,7 +14,7 @@ stays focused on dispatch/streaming/accounting:
 - **OpenAI prompt_cache_key.** ``_openai_prompt_cache_key`` derives the stable
   routing key OpenAI uses for its automatic prompt cache.
 - **TTL.** ``_effective_anthropic_cache_ttl`` / ``_cache_control_marker`` resolve
-  the 5m (default) vs 1h ephemeral marker from ``ANTHROPIC_CACHE_TTL``.
+  the per-breakpoint 5m vs 1h ephemeral marker from ``ANTHROPIC_CACHE_TTL``.
 - **Cost pricing.** ``_cache_write_ttl_for_pricing`` reports the cache-write TTL
   that affects Anthropic billing.
 - **Metrics.** ``_emit_anthropic_cache_metric`` emits bounded-cardinality
@@ -130,37 +130,60 @@ def _emit_anthropic_cache_metric(
             )
 
 
-# Anthropic prompt-cache TTL: 5m by default, 1h via opt-in. 5m writes cost
-# 1.25x base vs 1h's 2x, and stay warm off reads inside active sub-5-minute
-# sessions; 1h only helps across pauses longer than 5 minutes. Toggle via
-# ANTHROPIC_CACHE_TTL.
+# Anthropic prompt-cache TTL defaults by breakpoint:
+#
+# * stable, tenant-shareable prefixes (system prompt and tool schemas) default
+#   to 1h so interactive pauses longer than 5 minutes still reuse the expensive
+#   static prefill;
+# * sliding conversation-history breakpoints default to 5m because their write
+#   position churns per conversation turn and is rarely tenant-shareable.
+#
+# ANTHROPIC_CACHE_TTL remains a static-prefix deployment override for
+# experiments/rollback. ANTHROPIC_HISTORY_CACHE_TTL exists only for explicit
+# history-breakpoint experiments; the legacy env no longer lengthens the
+# sliding breakpoints by accident.
 _VALID_ANTHROPIC_CACHE_TTLS: frozenset[str] = frozenset({"5m", "1h"})
+_DEFAULT_STATIC_ANTHROPIC_CACHE_TTL = "1h"
+_DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL = "5m"
+_STATIC_ANTHROPIC_CACHE_TTL_ENV = "ANTHROPIC_CACHE_TTL"
+_HISTORY_ANTHROPIC_CACHE_TTL_ENV = "ANTHROPIC_HISTORY_CACHE_TTL"
 
 
-def _effective_anthropic_cache_ttl() -> str:
+def _effective_anthropic_cache_ttl(
+    default_ttl: str = _DEFAULT_STATIC_ANTHROPIC_CACHE_TTL,
+    *,
+    env_var: str = _STATIC_ANTHROPIC_CACHE_TTL_ENV,
+) -> str:
     """Return the Anthropic prompt-cache TTL AgentFlow will send.
 
-    Defaults to 5m when unset; ``ANTHROPIC_CACHE_TTL=1h`` opts into the long
-    TTL. A set-but-unrecognized value fails loud rather than silently
-    reverting, so an ops typo can't quietly change cache cost — matching the
-    sibling ``_prior_turn_cache_min_turns``.
+    Defaults to the caller's breakpoint class when unset: 1h for stable
+    system/tools prefixes, 5m for sliding history breakpoints. A set-but-
+    unrecognized value fails loud rather than silently reverting, so an ops
+    typo can't quietly change cache cost — matching the sibling
+    ``_prior_turn_cache_min_turns``.
     """
-    raw = os.environ.get("ANTHROPIC_CACHE_TTL", "").strip().lower()
+    if default_ttl not in _VALID_ANTHROPIC_CACHE_TTLS:
+        raise ValueError(f"default_ttl={default_ttl!r} is not supported (valid: {sorted(_VALID_ANTHROPIC_CACHE_TTLS)})")
+    raw = os.environ.get(env_var, "").strip().lower()
     if not raw:
-        return "5m"
+        return default_ttl
     if raw not in _VALID_ANTHROPIC_CACHE_TTLS:
-        raise ValueError(f"ANTHROPIC_CACHE_TTL={raw!r} is not supported (valid: {sorted(_VALID_ANTHROPIC_CACHE_TTLS)})")
+        raise ValueError(f"{env_var}={raw!r} is not supported (valid: {sorted(_VALID_ANTHROPIC_CACHE_TTLS)})")
     return raw
 
 
-def _cache_control_marker() -> dict[str, Any]:
+def _cache_control_marker(
+    default_ttl: str = _DEFAULT_STATIC_ANTHROPIC_CACHE_TTL,
+    *,
+    env_var: str = _STATIC_ANTHROPIC_CACHE_TTL_ENV,
+) -> dict[str, Any]:
     """Build the Anthropic ``cache_control`` marker, honouring
-    ANTHROPIC_CACHE_TTL (default 5m, opt into 1h via ANTHROPIC_CACHE_TTL=1h).
+    ANTHROPIC_CACHE_TTL plus the caller's breakpoint-class default.
     Env is read each call so deployments can rotate without restart and tests
     can monkeypatch; cost is one os.environ.get. A set-but-unrecognized value
     raises ``ValueError`` (see :func:`_effective_anthropic_cache_ttl`).
     """
-    if _effective_anthropic_cache_ttl() == "5m":
+    if _effective_anthropic_cache_ttl(default_ttl, env_var=env_var) == "5m":
         return {"type": "ephemeral"}
     return {"type": "ephemeral", "ttl": "1h"}
 
@@ -219,7 +242,12 @@ def _is_message_tool_role(msg: dict[str, Any]) -> bool:
     return msg.get("type") == "function_call_output"
 
 
-def _mark_content_parts_for_cache(content: Any) -> Any:
+def _mark_content_parts_for_cache(
+    content: Any,
+    *,
+    default_ttl: str = _DEFAULT_STATIC_ANTHROPIC_CACHE_TTL,
+    ttl_env_var: str = _STATIC_ANTHROPIC_CACHE_TTL_ENV,
+) -> Any:
     """Return a content value with a ``cache_control`` marker on the last
     text-like part, converting a bare string into a single text part.
 
@@ -233,14 +261,20 @@ def _mark_content_parts_for_cache(content: Any) -> Any:
     if isinstance(content, str):
         if not content.strip():
             return content
-        return [{"type": "text", "text": content, "cache_control": _cache_control_marker()}]
+        return [
+            {
+                "type": "text",
+                "text": content,
+                "cache_control": _cache_control_marker(default_ttl, env_var=ttl_env_var),
+            }
+        ]
 
     if isinstance(content, list):
         new_parts: list[Any] = []
         marked = False
         for part in reversed(content):
             if not marked and isinstance(part, dict) and part.get("type") in ("text", "input_text"):
-                new_parts.append({**part, "cache_control": _cache_control_marker()})
+                new_parts.append({**part, "cache_control": _cache_control_marker(default_ttl, env_var=ttl_env_var)})
                 marked = True
                 continue
             new_parts.append(part)
@@ -722,7 +756,11 @@ def _apply_anthropic_history_cache(
         content = messages[latest_tool_result_idx].get("content")
         prior_turn_anchor_idx = latest_tool_result_idx
         if not _content_already_cache_marked(content):
-            marked = _mark_content_parts_for_cache(content)
+            marked = _mark_content_parts_for_cache(
+                content,
+                default_ttl=_DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL,
+                ttl_env_var=_HISTORY_ANTHROPIC_CACHE_TTL_ENV,
+            )
             if marked is not content:
                 prior_turn_idx = latest_tool_result_idx
                 prior_turn_content = marked
@@ -740,7 +778,11 @@ def _apply_anthropic_history_cache(
             if _content_already_cache_marked(content):
                 idx -= 1
                 continue
-            marked = _mark_content_parts_for_cache(content)
+            marked = _mark_content_parts_for_cache(
+                content,
+                default_ttl=_DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL,
+                ttl_env_var=_HISTORY_ANTHROPIC_CACHE_TTL_ENV,
+            )
             if marked is not content:
                 prior_turn_idx = idx
                 prior_turn_content = marked
@@ -774,7 +816,11 @@ def _apply_anthropic_history_cache(
         if distance > _HISTORY_LOOKBACK_BLOCKS:
             break
         if distance >= _HISTORY_INTERMEDIATE_BACK_BLOCKS and not _is_message_user_role(candidate):
-            marked = _mark_content_parts_for_cache(candidate_content)
+            marked = _mark_content_parts_for_cache(
+                candidate_content,
+                default_ttl=_DEFAULT_HISTORY_ANTHROPIC_CACHE_TTL,
+                ttl_env_var=_HISTORY_ANTHROPIC_CACHE_TTL_ENV,
+            )
             if marked is not candidate_content:
                 intermediate_idx = m
                 intermediate_content = marked
