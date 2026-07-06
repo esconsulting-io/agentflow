@@ -309,17 +309,18 @@ async def test_sse_tool_call_deltas_emit_preparing_progress_before_stream_comple
         for event in public_events
         if isinstance(event.get("content"), dict) and event["content"].get("type") == "tool_progress"
     ]
-    assert len(progress_events) == 1
-    assert progress_events[0]["call_id"] == "call_lookup"
-    assert progress_events[0]["content"] == {
+    preparing_progress_events = [event for event in progress_events if event["content"].get("phase") == "preparing"]
+    assert len(preparing_progress_events) == 1
+    assert preparing_progress_events[0]["call_id"] == "call_lookup"
+    assert preparing_progress_events[0]["content"] == {
         "type": "tool_progress",
         "phase": "preparing",
         "status": "Preparing lookup...",
     }
-    assert progress_events[0]["metadata"]["content_type"] == "tool_progress"
-    assert progress_events[0]["metadata"]["display_name"] == "lookup"
+    assert preparing_progress_events[0]["metadata"]["content_type"] == "tool_progress"
+    assert preparing_progress_events[0]["metadata"]["display_name"] == "lookup"
 
-    preparing_index = public_events.index(progress_events[0])
+    preparing_index = public_events.index(preparing_progress_events[0])
     stream_end_index = next(
         index
         for index, event in enumerate(public_events)
@@ -397,7 +398,8 @@ async def test_sse_tool_call_preparing_progress_dedupes_interleaved_delta_orders
         for event in public_events
         if isinstance(event.get("content"), dict) and event["content"].get("type") == "tool_progress"
     ]
-    progress_by_call_id = {event["call_id"]: event["content"] for event in progress_events}
+    preparing_progress_events = [event for event in progress_events if event["content"].get("phase") == "preparing"]
+    progress_by_call_id = {event["call_id"]: event["content"] for event in preparing_progress_events}
     assert progress_by_call_id == {
         "call_lookup": {"type": "tool_progress", "phase": "preparing", "status": "Preparing lookup..."},
         "call_late": {"type": "tool_progress", "phase": "preparing", "status": "Preparing late_tool..."},

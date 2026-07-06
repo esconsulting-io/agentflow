@@ -158,6 +158,10 @@ router = APIRouter(
     prefix="/agent",
     tags=["agent-execution"],
 )
+
+_FOLLOW_UP_MUTEX_WAIT_STATUS_AFTER_SECONDS = 1.0
+_FOLLOW_UP_MUTEX_WAIT_STATUS_PHASE = "conversation_follow_up_wait"
+_FOLLOW_UP_MUTEX_WAIT_STATUS = "Waiting for a background update on this conversation to finish..."
 internal_router = APIRouter(
     prefix="/internal/evals",
     tags=["agent-execution"],
@@ -1056,6 +1060,12 @@ async def _finish_conversation_run_from_events(
     return final_status, error_info
 
 
+def _completed_lock_acquire_succeeded(lock_task: asyncio.Task[Any]) -> bool:
+    if not lock_task.done() or lock_task.cancelled():
+        return False
+    return lock_task.exception() is None
+
+
 async def _serialized_chat_run(
     *,
     tenant_id: str | None,
@@ -1063,6 +1073,7 @@ async def _serialized_chat_run(
     event_generator: AsyncIterator[Any],
     request_context: RuntimeContext | None = None,
     goal_checkpoint_target: _GoalCheckpointTarget | None = None,
+    wait_status_root_call_id: str | None = None,
 ) -> AsyncIterator[Any]:
     """Hold the per-conversation root-turn mutex for the duration of a /chat run.
 
@@ -1079,20 +1090,50 @@ async def _serialized_chat_run(
     the worker process where completion/child wakes fire — so it never nests a
     follow-up under its own held lock (the serializer is re-entrant-unsafe).
     """
-    async with (
-        serialize_conversation_follow_up(tenant_id=tenant_id, conversation_id=conversation_id),
-        contextlib.aclosing(event_generator) as guarded,
-    ):
-        if request_context is not None and request_context.goal_mode_active:
-            snapshot = await refresh_active_goal_runtime_prompt_block(
-                request_context,
-                conversation_id=conversation_id,
-            )
-            if goal_checkpoint_target is not None:
-                goal_checkpoint_target.goal_id = snapshot.goal.id if snapshot is not None else None
-                goal_checkpoint_target.goal_version = snapshot.goal.version if snapshot is not None else None
-        async for event in guarded:
-            yield event
+    lock_context = serialize_conversation_follow_up(tenant_id=tenant_id, conversation_id=conversation_id)
+    lock_task = asyncio.create_task(
+        lock_context.__aenter__(),
+        name=f"conversation_follow_up_lock_{conversation_id}",
+    )
+    lock_entered = False
+    try:
+        done, _pending = await asyncio.wait(
+            {lock_task},
+            timeout=_FOLLOW_UP_MUTEX_WAIT_STATUS_AFTER_SECONDS,
+        )
+        if not done:
+            if wait_status_root_call_id is not None:
+                yield stream_progress_event(
+                    conversation_id=conversation_id,
+                    root_call_id=wait_status_root_call_id,
+                    phase=_FOLLOW_UP_MUTEX_WAIT_STATUS_PHASE,
+                    status=_FOLLOW_UP_MUTEX_WAIT_STATUS,
+                )
+            await lock_task
+        else:
+            await lock_task
+        lock_entered = True
+
+        async with contextlib.aclosing(event_generator) as guarded:
+            if request_context is not None and request_context.goal_mode_active:
+                snapshot = await refresh_active_goal_runtime_prompt_block(
+                    request_context,
+                    conversation_id=conversation_id,
+                )
+                if goal_checkpoint_target is not None:
+                    goal_checkpoint_target.goal_id = snapshot.goal.id if snapshot is not None else None
+                    goal_checkpoint_target.goal_version = snapshot.goal.version if snapshot is not None else None
+            async for event in guarded:
+                yield event
+    finally:
+        if lock_entered:
+            await lock_context.__aexit__(None, None, None)
+        else:
+            if not lock_task.done():
+                lock_task.cancel()
+                await asyncio.wait({lock_task})
+            if _completed_lock_acquire_succeeded(lock_task):
+                await lock_context.__aexit__(None, None, None)
 
 
 async def _execute_non_stream_run(
@@ -1865,6 +1906,7 @@ async def _chat_with_agent_impl(
                             event_generator=event_generator,
                             request_context=prepared_run.request_context,
                             goal_checkpoint_target=goal_checkpoint_target,
+                            wait_status_root_call_id=runtime_call_id,
                         ),
                         relay=relay,
                         conversation_id=conversation_id,

@@ -18,6 +18,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from app.endpoints import execution
 from app.endpoints.execution import _serialized_chat_run
 from framework.execution.runtime_context import RuntimeContext
 from framework.utils import conversation_serializer
@@ -76,6 +77,151 @@ async def test_chat_run_serializes_with_concurrent_follow_up(_no_redis):
     exit_follow_up = marks.index("exit-follow_up")
     enter_chat = marks.index("enter-chat")
     assert exit_follow_up < enter_chat or marks.index("exit-chat") < enter_follow_up
+
+
+@pytest.mark.asyncio
+async def test_chat_run_emits_wait_status_when_follow_up_mutex_is_contended(_no_redis, monkeypatch):
+    """A streaming /chat turn gets one visible status instead of heartbeat-only
+    silence while a background follow-up owns the conversation mutex."""
+    monkeypatch.setattr(execution, "_FOLLOW_UP_MUTEX_WAIT_STATUS_AFTER_SECONDS", 0.01)
+    entered_follow_up = asyncio.Event()
+    release_follow_up = asyncio.Event()
+
+    async def _follow_up_holder() -> None:
+        async with serialize_conversation_follow_up(tenant_id="t", conversation_id="conv-1"):
+            entered_follow_up.set()
+            await release_follow_up.wait()
+
+    follow_up_task = asyncio.create_task(_follow_up_holder())
+    await asyncio.wait_for(entered_follow_up.wait(), timeout=1.0)
+
+    stream = _serialized_chat_run(
+        tenant_id="t",
+        conversation_id="conv-1",
+        event_generator=_events("chat", [], hold=0),
+        wait_status_root_call_id="root-call",
+    )
+    released_follow_up = False
+    try:
+        wait_status = await asyncio.wait_for(stream.__anext__(), timeout=2.0)
+        assert wait_status["type"] == "delta"
+        assert wait_status["call_id"] == "root-call"
+        assert wait_status["root_call_id"] == "root-call"
+        assert wait_status["content"] == {
+            "type": "tool_progress",
+            "phase": "conversation_follow_up_wait",
+            "status": "Waiting for a background update on this conversation to finish...",
+            "conversation_id": "conv-1",
+        }
+        assert wait_status["metadata"]["content_type"] == "tool_progress"
+        assert wait_status["metadata"]["live_output"] is True
+
+        release_follow_up.set()
+        released_follow_up = True
+        assert await asyncio.wait_for(stream.__anext__(), timeout=1.0) == "chat"
+        with pytest.raises(StopAsyncIteration):
+            await asyncio.wait_for(stream.__anext__(), timeout=1.0)
+    finally:
+        await stream.aclose()
+        if not released_follow_up:
+            release_follow_up.set()
+        await follow_up_task
+
+
+@pytest.mark.asyncio
+async def test_chat_run_does_not_emit_wait_status_when_follow_up_mutex_is_uncontended(_no_redis, monkeypatch):
+    """The common uncontended path stays byte-for-byte boring for callers:
+    no new status event appears unless the mutex wait crosses the grace period."""
+    monkeypatch.setattr(execution, "_FOLLOW_UP_MUTEX_WAIT_STATUS_AFTER_SECONDS", 0.01)
+
+    events = [
+        event
+        async for event in _serialized_chat_run(
+            tenant_id="t",
+            conversation_id="conv-1",
+            event_generator=_events("chat", [], hold=0),
+            wait_status_root_call_id="root-call",
+        )
+    ]
+
+    assert events == ["chat"]
+
+
+@pytest.mark.asyncio
+async def test_chat_run_cancellation_while_waiting_does_not_strand_mutex(_no_redis, monkeypatch):
+    """If the client disconnects after the wait status, the pending acquire is
+    cancelled or released so the conversation mutex remains usable."""
+    monkeypatch.setattr(execution, "_FOLLOW_UP_MUTEX_WAIT_STATUS_AFTER_SECONDS", 0.01)
+    entered_follow_up = asyncio.Event()
+    release_follow_up = asyncio.Event()
+
+    async def _follow_up_holder() -> None:
+        async with serialize_conversation_follow_up(tenant_id="t", conversation_id="conv-1"):
+            entered_follow_up.set()
+            await release_follow_up.wait()
+
+    follow_up_task = asyncio.create_task(_follow_up_holder())
+    await asyncio.wait_for(entered_follow_up.wait(), timeout=1.0)
+
+    stream = _serialized_chat_run(
+        tenant_id="t",
+        conversation_id="conv-1",
+        event_generator=_events("chat", [], hold=0),
+        wait_status_root_call_id="root-call",
+    )
+    try:
+        wait_status = await asyncio.wait_for(stream.__anext__(), timeout=2.0)
+        assert wait_status["content"]["phase"] == "conversation_follow_up_wait"
+        await stream.aclose()
+    finally:
+        release_follow_up.set()
+        await follow_up_task
+
+    async def _acquire_after_cancel() -> bool:
+        async with serialize_conversation_follow_up(tenant_id="t", conversation_id="conv-1"):
+            return True
+
+    assert await asyncio.wait_for(_acquire_after_cancel(), timeout=1.0) is True
+
+
+@pytest.mark.asyncio
+async def test_chat_run_close_after_wait_status_releases_completed_acquire(_no_redis, monkeypatch):
+    """If the lock is acquired while the generator is paused at the wait-status
+    yield, closing the stream still releases the mutex."""
+    monkeypatch.setattr(execution, "_FOLLOW_UP_MUTEX_WAIT_STATUS_AFTER_SECONDS", 0.01)
+    entered_follow_up = asyncio.Event()
+    release_follow_up = asyncio.Event()
+
+    async def _follow_up_holder() -> None:
+        async with serialize_conversation_follow_up(tenant_id="t", conversation_id="conv-1"):
+            entered_follow_up.set()
+            await release_follow_up.wait()
+
+    follow_up_task = asyncio.create_task(_follow_up_holder())
+    await asyncio.wait_for(entered_follow_up.wait(), timeout=1.0)
+
+    stream = _serialized_chat_run(
+        tenant_id="t",
+        conversation_id="conv-1",
+        event_generator=_events("chat", [], hold=0),
+        wait_status_root_call_id="root-call",
+    )
+    try:
+        wait_status = await asyncio.wait_for(stream.__anext__(), timeout=2.0)
+        assert wait_status["content"]["phase"] == "conversation_follow_up_wait"
+        release_follow_up.set()
+        await follow_up_task
+        await asyncio.sleep(0.01)
+        await stream.aclose()
+    finally:
+        release_follow_up.set()
+        await follow_up_task
+
+    async def _acquire_after_close() -> bool:
+        async with serialize_conversation_follow_up(tenant_id="t", conversation_id="conv-1"):
+            return True
+
+    assert await asyncio.wait_for(_acquire_after_close(), timeout=1.0) is True
 
 
 @pytest.mark.asyncio
