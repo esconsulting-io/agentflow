@@ -1812,7 +1812,12 @@ class Agent(PromptMixin, Executable):
             durable_write_task = None
             await task
 
-        async def _begin_assistant_message_state_durable(part_id: str) -> None:
+        async def _begin_assistant_message_state_durable(
+            part_id: str,
+            *,
+            content: str,
+            started_at: datetime | None,
+        ) -> None:
             # Mirror ``ExecutionService.begin_assistant_message_state`` but route
             # the INSERT through the outbox so a hard kill before the apply still
             # recovers the row. ``enqueue_outbox_and_apply`` commits the durable
@@ -1828,7 +1833,7 @@ class Agent(PromptMixin, Executable):
                     "call_id": context.call_id,
                     "parent_call_id": None,
                     "root_call_id": context.root_call_id,
-                    "content": content_buffer,
+                    "content": content,
                     "seq": content_segment_start_seq,
                     "part_id": part_id,
                     "status": "streaming",
@@ -1837,7 +1842,7 @@ class Agent(PromptMixin, Executable):
                         "stream_state": "streaming",
                         "partial": True,
                     },
-                    "started_at": iso_or_none(content_started_at),
+                    "started_at": iso_or_none(started_at),
                 },
             )
 
@@ -1885,7 +1890,17 @@ class Agent(PromptMixin, Executable):
                         # the PK and is absorbed — exactly one row. Trailing
                         # deltas between checkpoints are not outboxed and are
                         # acceptable to lose on a crash.
-                        await _begin_assistant_message_state_durable(new_part_id)
+                        durable_write_task = fire_and_forget(
+                            _run_durable_write(
+                                _begin_assistant_message_state_durable(
+                                    new_part_id,
+                                    content=content_buffer,
+                                    started_at=content_started_at,
+                                ),
+                                "streaming",
+                            ),
+                            description="assistant message streaming begin",
+                        )
                     created = True
                     last_durable_checkpoint_at = checkpoint_at
                     last_durable_checkpoint_len = len(content_buffer)
@@ -1902,11 +1917,10 @@ class Agent(PromptMixin, Executable):
                 if should_checkpoint:
                     if terminal_checkpoint and durable_write_task is not None:
                         await _await_durable_write_task()
-                    elif not terminal_checkpoint:
-                        if durable_write_task is not None and durable_write_task.done():
-                            await _await_durable_write_task()
-                        if durable_write_task is not None:
+                    elif not terminal_checkpoint and durable_write_task is not None:
+                        if not durable_write_task.done():
                             return
+                        await _await_durable_write_task()
                     checkpoint_coro = ExecutionService.checkpoint_assistant_message_state(
                         part_id=durable_text_part_id,
                         content=content_buffer,

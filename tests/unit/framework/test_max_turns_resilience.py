@@ -18,6 +18,7 @@ and substitutes only the lowest persistence primitives
 durable-row idempotency, not a re-implementation.
 """
 
+import asyncio
 from types import SimpleNamespace
 
 import litellm
@@ -218,8 +219,7 @@ def _patch_prepared_run(monkeypatch, agent: Agent, *, max_turns: int) -> _RunSta
 
 def _close_agent_background_tasks(monkeypatch) -> None:
     def _close(coro, **_kwargs):  # noqa: ANN001
-        coro.close()
-        return SimpleNamespace()
+        return asyncio.create_task(coro)
 
     monkeypatch.setattr("framework.agents.agent.fire_and_forget", _close)
 

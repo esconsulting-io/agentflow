@@ -370,6 +370,65 @@ async def test_process_chat_turn_coalesces_small_visible_delta_checkpoints(monke
 
 
 @pytest.mark.asyncio
+async def test_process_chat_turn_yields_first_delta_before_durable_begin_finishes(monkeypatch):
+    agent = Agent(name="DurableAgent")
+    context = ExecutionContext(
+        call_id="call_1",
+        root_call_id="call_1",
+        conversation_id="conv_1",
+        message_id="message_1",
+    )
+    begin_started = asyncio.Event()
+    allow_begin_finish = asyncio.Event()
+    begin_finished = False
+
+    async def fake_chat(**_kwargs):
+        yield Event.delta(call_id="call_1", content="hel", root_call_id="call_1", seq=3), None
+        yield Event.delta(call_id="call_1", content="lo", root_call_id="call_1", seq=4), None
+        yield None, _terminal_payload(final_response="hello")
+
+    async def enqueue(_handler_name, _payload):
+        nonlocal begin_finished
+        begin_started.set()
+        await allow_begin_finish.wait()
+        begin_finished = True
+
+    checkpoint = AsyncMock()
+    monkeypatch.setattr(agent, "chat", fake_chat)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", enqueue)
+    monkeypatch.setattr("framework.agents.agent.ExecutionService.checkpoint_assistant_message_state", checkpoint)
+
+    stream = agent._process_chat_turn(context)
+    try:
+        first_event, first_result = await asyncio.wait_for(stream.__anext__(), timeout=0.5)
+
+        assert first_result is None
+        assert first_event is not None
+        assert first_event.content == "hel"
+        await asyncio.wait_for(begin_started.wait(), timeout=0.5)
+        assert begin_finished is False
+        checkpoint.assert_not_awaited()
+
+        allow_begin_finish.set()
+        remaining_events = []
+        result = None
+        async for event, maybe_result in stream:
+            if event is not None:
+                remaining_events.append(event)
+            if maybe_result is not None:
+                result = maybe_result
+    finally:
+        await stream.aclose()
+
+    assert [event.content for event in remaining_events if isinstance(event.content, str)] == ["lo"]
+    assert result is not None
+    assert result.content == "hello"
+    assert begin_finished is True
+    checkpoint.assert_awaited_once()
+    assert checkpoint.await_args.kwargs["content"] == "hello"
+
+
+@pytest.mark.asyncio
 async def test_process_chat_turn_forwards_live_artifact_progress_delta(monkeypatch):
     agent = Agent(name="DurableAgent")
     context = ExecutionContext(
