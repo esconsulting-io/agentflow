@@ -60,7 +60,7 @@ class LLMQueryRewriter:
         if not formatted_history:
             return query
 
-        from config.settings import DEFAULT_AGENT_LLM_MODEL
+        from config.settings import DEFAULT_QUERY_PROCESSOR_LLM_MODEL
         from framework.prompts.templates import QUERY_REWRITE_PROMPT as DEFAULT_QUERY_REWRITE_PROMPT
 
         prompt = DEFAULT_QUERY_REWRITE_PROMPT.format(history=formatted_history, query=query)
@@ -68,7 +68,7 @@ class LLMQueryRewriter:
         try:
             completion = await self.llm_service.create_chat_completion(
                 messages=[{"role": "user", "content": prompt}],
-                model=DEFAULT_AGENT_LLM_MODEL,
+                model=DEFAULT_QUERY_PROCESSOR_LLM_MODEL,
                 temperature=0.0,
                 max_tokens=120,
                 stream=False,
