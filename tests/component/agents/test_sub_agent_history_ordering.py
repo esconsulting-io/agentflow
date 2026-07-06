@@ -334,22 +334,38 @@ class TestInitialSeqPropagation:
                 },
             }
         ]
-        get_history = AsyncMock(return_value=[])
+        dispatch_setup_timeline: list[str] = []
+
+        get_history_kwargs: dict[str, object] = {}
+
+        async def _get_history(**kwargs):
+            get_history_kwargs.update(kwargs)
+            dispatch_setup_timeline.append("history_start")
+            await asyncio.sleep(0)
+            dispatch_setup_timeline.append("history_end")
+            return []
 
         async def _start_execution_part(**_kwargs):
             await asyncio.sleep(0.01)
+            dispatch_setup_timeline.append("start_write")
             setup_order.append("start")
 
         async def _record_delegated_query(**_kwargs):
+            dispatch_setup_timeline.append("delegated_write")
             setup_order.append("delegated")
 
         reserved_block_start = 100_000
-        reserve_block = AsyncMock(return_value=reserved_block_start)
+
+        async def _reserve_block(_conversation_id):
+            dispatch_setup_timeline.append("reserve_start")
+            await asyncio.sleep(0.01)
+            dispatch_setup_timeline.append("reserve_end")
+            return reserved_block_start
 
         with (
             patch(
                 "framework.agents.tool_executor.get_sub_agent_scoped_history_cached",
-                get_history,
+                _get_history,
             ),
             patch(
                 "framework.agents.tool_executor.ExecutionService.start_execution_part",
@@ -366,7 +382,7 @@ class TestInitialSeqPropagation:
             ),
             patch(
                 "framework.services.conversation_service.ConversationService.reserve_conversation_part_seq_block",
-                reserve_block,
+                _reserve_block,
             ),
         ):
             async for _ in executor.execute(
@@ -388,7 +404,11 @@ class TestInitialSeqPropagation:
         # so its first part sorts after the delegated query and inside the block.
         assert SeqCapturingSub.captured_initial_seq == reserved_block_start + 1
         assert SeqCapturingSub.captured_persist_trace_phases is True
-        assert get_history.await_args.kwargs["before_seq"] == parent_seq_before
+        assert get_history_kwargs["before_seq"] == parent_seq_before
+        assert dispatch_setup_timeline.index("history_start") < dispatch_setup_timeline.index("reserve_end")
+        assert dispatch_setup_timeline.index("reserve_start") < dispatch_setup_timeline.index("history_end")
+        assert dispatch_setup_timeline.index("history_end") < dispatch_setup_timeline.index("delegated_write")
+        assert dispatch_setup_timeline.index("reserve_end") < dispatch_setup_timeline.index("delegated_write")
         assert SeqCapturingSub.captured_kwargs.get("max_tokens") == 321
         assert SeqCapturingSub.captured_kwargs.get("top_p") == 0.55
         assert SeqCapturingSub.captured_kwargs.get("frequency_penalty") == -0.25

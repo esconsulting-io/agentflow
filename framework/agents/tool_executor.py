@@ -1366,32 +1366,12 @@ class ToolExecutor:
         *,
         tool_name: str,
         tool_call_id: str,
-        delegated_query: str,
-        delegated_query_seq: int,
         history_before_seq: int,
-        start_part_coro: Any | None,
-        execution_part_started: bool,
-    ) -> tuple[
-        list[dict[str, Any]],
-        asyncio.Task[tuple[bool, list[tuple[str, BaseException]]]] | None,
-    ]:
+    ) -> list[dict[str, Any]]:
         context = batch.context
         conversation_id = context.conversation_id
         if not conversation_id:
-            return [], None
-
-        def _start_setup_task() -> asyncio.Task[tuple[bool, list[tuple[str, BaseException]]]]:
-            return asyncio.create_task(
-                self._persist_sub_agent_setup(
-                    context=context,
-                    conversation_id=conversation_id,
-                    tool_call_id=tool_call_id,
-                    delegated_query=delegated_query,
-                    delegated_query_seq=delegated_query_seq,
-                    start_part_coro=start_part_coro,
-                    execution_part_started=execution_part_started,
-                )
-            )
+            return []
 
         if _sub_agent_scoped_history_known_empty(
             context,
@@ -1400,7 +1380,7 @@ class ToolExecutor:
             assistant_tool_turn_index=batch.assistant_tool_turn_index,
         ):
             context.add_custom_metric("sub_agent_scoped_history_empty_fast_path", True)
-            return [], _start_setup_task()
+            return []
 
         def _scoped_history_read_error(e: Exception, *, is_retryable: bool) -> ToolExecutionError:
             _record_context_error(context, "get_sub_agent_scoped_history_cached", e)
@@ -1438,7 +1418,32 @@ class ToolExecutor:
             raise _scoped_history_read_error(e, is_retryable=True) from e
         except non_retryable_scoped_history_errors as e:
             raise _scoped_history_read_error(e, is_retryable=False) from e
-        return scoped_history, _start_setup_task()
+        return scoped_history
+
+    def _start_sub_agent_setup_task(
+        self,
+        *,
+        context: ExecutionContext,
+        tool_call_id: str,
+        delegated_query: str,
+        delegated_query_seq: int,
+        start_part_coro: Any | None,
+        execution_part_started: bool,
+    ) -> asyncio.Task[tuple[bool, list[tuple[str, BaseException]]]] | None:
+        conversation_id = context.conversation_id
+        if not conversation_id:
+            return None
+        return asyncio.create_task(
+            self._persist_sub_agent_setup(
+                context=context,
+                conversation_id=conversation_id,
+                tool_call_id=tool_call_id,
+                delegated_query=delegated_query,
+                delegated_query_seq=delegated_query_seq,
+                start_part_coro=start_part_coro,
+                execution_part_started=execution_part_started,
+            )
+        )
 
     def _persist_foreground_interaction(self, event: Event, context: ExecutionContext) -> None:
         """Persist the already-scoped foreground interaction projection."""
@@ -1517,27 +1522,28 @@ class ToolExecutor:
         # each other's half-written delegated query as prior sub-agent memory.
         history_before_seq = batch.history_cutoff_seq
 
-        # Reserve a disjoint child seq block up front and draw BOTH the delegated
-        # query seq and the child's initial seq from it, so the delegated query
-        # (block_start) sorts before the child's first part (block_start + 1) and
-        # neither can collide with a sibling's block. The parent counter is
-        # advanced past the block; the child's END ``final_seq_counter`` stays
-        # inside it, so the reconciliation in ``_run_single_tool`` still holds.
-        delegated_query_seq, child_initial_seq = await self._reserve_child_seq_block(context)
-
         # Read scoped history before recording the delegated query, except when
-        # the in-memory root history proves first contact. This intentionally
-        # gives up the old read/write overlap: a read failure must not create
-        # sub-agent scope rows for a dispatch that never ran. Blocking
-        # sub-agents still await setup writes before their runner streams,
-        # preserving replay integrity.
-        scoped_history, sub_agent_setup_task = await self._prepare_sub_agent_history(
-            batch,
-            tool_name=tool_name,
+        # the in-memory root history proves first contact. Gather that read
+        # with the independent seq reservation, but still create the setup task
+        # only after the read succeeds so a read failure cannot leave sub-agent
+        # scope rows for a dispatch that never ran. Blocking sub-agents still
+        # await setup writes before their runner streams, preserving replay
+        # integrity.
+        seq_block, scoped_history = await asyncio.gather(
+            self._reserve_child_seq_block(context),
+            self._prepare_sub_agent_history(
+                batch,
+                tool_name=tool_name,
+                tool_call_id=tool_call_id,
+                history_before_seq=history_before_seq,
+            ),
+        )
+        delegated_query_seq, child_initial_seq = seq_block
+        sub_agent_setup_task = self._start_sub_agent_setup_task(
+            context=context,
             tool_call_id=tool_call_id,
             delegated_query=delegated_query,
             delegated_query_seq=delegated_query_seq,
-            history_before_seq=history_before_seq,
             start_part_coro=start_part_coro,
             execution_part_started=execution_part_started,
         )
