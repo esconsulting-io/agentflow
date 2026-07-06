@@ -87,6 +87,24 @@ class QuestionPayload(TypedDict):
     allow_freeform: NotRequired[bool]
 
 
+_FREEFORM_PLACEHOLDER_OPTION_IDS = frozenset({"freeform", "free-form", "free_form", "custom", "other", "write-in"})
+
+
+def _normalize_question_payload(raw: Any) -> Any:
+    if not isinstance(raw, dict):
+        return raw
+
+    normalized = dict(raw)
+    options = normalized.get("options")
+    if normalized.get("allow_freeform") is True and isinstance(options, list) and len(options) == 1:
+        option = options[0]
+        if isinstance(option, dict):
+            option_id = option.get("id")
+            if isinstance(option_id, str) and option_id.strip().lower() in _FREEFORM_PLACEHOLDER_OPTION_IDS:
+                normalized["options"] = []
+    return normalized
+
+
 def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionItem]:
     if not isinstance(raw_questions, list) or not raw_questions:
         raise ToolError(
@@ -105,7 +123,7 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
     parsed: list[QuestionItem] = []
     for i, raw in enumerate(raw_questions):
         try:
-            question = QuestionItem.model_validate(raw)
+            question = QuestionItem.model_validate(_normalize_question_payload(raw))
         except ValidationError as e:
             raise ToolError(
                 tool_name="ask_question",
@@ -113,13 +131,6 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
                 error_type="VALIDATION_ERROR",
                 inputs={"question": raw},
             ) from e
-        if question.allow_freeform and question.options:
-            raise ToolError(
-                tool_name="ask_question",
-                message=f"Freeform question at index {i} must not include options",
-                error_type="VALIDATION_ERROR",
-                inputs={"question_id": question.id},
-            )
         if len(question.prompt) > _MAX_PROMPT_CHARS:
             raise ToolError(
                 tool_name="ask_question",
