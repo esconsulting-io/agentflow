@@ -39,6 +39,8 @@ from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
 
+TokenCountMemoKey = tuple[str, int] | tuple[str, int, int]
+
 HISTORY_GAP_RETRIEVAL_DIRECTIVE = (
     "If the user references something outside your context, use search_past_conversations "
     "or a relevant domain tool to retrieve it before answering; only mention the gap "
@@ -96,14 +98,29 @@ async def count_message_tokens(messages: list[dict[str, Any]], model: str) -> in
     return await asyncio.to_thread(_count_message_tokens, messages, model)
 
 
+def _message_content_length(message: dict[str, Any]) -> int:
+    content = message.get("content")
+    try:
+        return len(content)
+    except TypeError:
+        return 0
+
+
+def _token_count_memo_key(message: dict[str, Any]) -> TokenCountMemoKey:
+    seq = message_seq(message)
+    if seq is not None:
+        return ("seq", seq, _message_content_length(message))
+    return ("identity", id(message))
+
+
 def _per_message_token_counts(
     messages: list[dict[str, Any]],
     model: str,
-    memo: "OrderedDict[int, tuple[dict[str, Any], int]]",
+    memo: "OrderedDict[TokenCountMemoKey, tuple[dict[str, Any], int]]",
     memo_max_entries: int,
     memo_lock: "threading.Lock",
 ) -> list[int]:
-    """Tokenize each message once, reusing prior counts via an ``id(msg)`` memo.
+    """Tokenize each message once, reusing prior counts via a stable memo key.
 
     Authoritative concurrency/safety contract for the token-count memo (the
     other touch points — ``fit_recent_tail_to_budget`` and the
@@ -112,13 +129,14 @@ def _per_message_token_counts(
     - Runs the whole loop synchronously in one shot; the single caller offloads
       it via a single ``asyncio.to_thread`` hop so a long history is not
       tokenized N times on the event loop.
-    - The memo is keyed by ``id(msg)``. Message dicts are identity-stable for
-      retained turns across the run (the same contract that lets pruning carry
-      each message's ``_seq`` forward by keeping the dict object), so a long
-      tail is not re-tokenized every turn — only newly appended messages are
-      counted. To stop ``id()`` reuse from
-      returning a stale count for a recycled object, each entry holds a strong
-      reference to its message; the memo is an LRU bounded to
+    - Persisted messages are keyed by their source conversation-part ``_seq``
+      and current content length. Rebuilt history dicts are fresh objects every
+      turn, but the DB part seq is stable and the content for a part is
+      immutable once written, so long tails are not re-tokenized across turns.
+    - In-flight messages without ``_seq`` fall back to ``id(msg)``. To stop
+      ``id()`` reuse from returning a stale count for a recycled object, each
+      entry holds a strong reference to its message and identity-key hits still
+      verify object identity. The memo is an LRU bounded to
       ``memo_max_entries``. No TTL/reset is needed: cleanup is LRU eviction
       plus manager teardown when the owning agent cache entry/process goes
       away.
@@ -134,10 +152,14 @@ def _per_message_token_counts(
     """
     counts: list[int] = []
     for msg in messages:
-        key = id(msg)
+        key = _token_count_memo_key(msg)
         with memo_lock:
             cached = memo.get(key)
-            if cached is not None and cached[0] is msg:
+            # Seq-keyed hits rely on the conversation-part contract: persisted
+            # part content is immutable for a given DB seq. The content length
+            # in the key is a cheap drift guard, avoiding O(n) content equality
+            # checks on the hot turn-start path.
+            if cached is not None and (key[0] == "seq" or cached[0] is msg):
                 memo.move_to_end(key)
                 counts.append(cached[1])
                 continue
@@ -155,7 +177,7 @@ async def fit_recent_tail_to_budget(
     *,
     max_tokens: int | None,
     model: str,
-    token_memo: "OrderedDict[int, tuple[dict[str, Any], int]] | None" = None,
+    token_memo: "OrderedDict[TokenCountMemoKey, tuple[dict[str, Any], int]] | None" = None,
     token_memo_max_entries: int = 0,
     token_memo_lock: "threading.Lock | None" = None,
 ) -> list[dict[str, Any]]:
@@ -182,7 +204,9 @@ async def fit_recent_tail_to_budget(
     """
     if max_tokens is None or not messages:
         return messages
-    memo: OrderedDict[int, tuple[dict[str, Any], int]] = token_memo if token_memo is not None else OrderedDict()
+    memo: OrderedDict[TokenCountMemoKey, tuple[dict[str, Any], int]] = (
+        token_memo if token_memo is not None else OrderedDict()
+    )
     # ``token_memo_max_entries`` sizes the caller-owned cross-turn memo; a
     # one-shot local memo only needs to hold this single call.
     memo_max_entries = token_memo_max_entries if token_memo is not None else len(messages)
@@ -316,9 +340,10 @@ class ConversationMemoryManager:
         # Per-conversation LRU of asyncio.Locks. Bounded so it cannot grow
         # unbounded under sustained high concurrency. See _get_conversation_lock.
         self._conversation_locks: OrderedDict[str, asyncio.Lock] = OrderedDict()
-        # LRU memo of per-message token counts keyed by ``id(msg)``.
+        # LRU memo of per-message token counts keyed by persisted part seq
+        # where available, falling back to identity for in-flight messages.
         # Concurrency contract: see ``_per_message_token_counts``.
-        self._token_count_memo: OrderedDict[int, tuple[dict[str, Any], int]] = OrderedDict()
+        self._token_count_memo: OrderedDict[TokenCountMemoKey, tuple[dict[str, Any], int]] = OrderedDict()
         # Guards ``_token_count_memo`` bookkeeping.
         # Concurrency contract: see ``_per_message_token_counts``.
         self._token_memo_lock = threading.Lock()

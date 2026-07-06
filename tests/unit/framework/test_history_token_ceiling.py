@@ -226,6 +226,118 @@ async def test_fit_recent_tail_empty_input():
     assert await fit_recent_tail_to_budget([], max_tokens=100, model="openai/gpt-5.4") == []
 
 
+@pytest.mark.asyncio
+async def test_fit_recent_tail_reuses_token_memo_across_rebuilt_seq_messages(monkeypatch):
+    """Fresh dicts rebuilt from the same persisted parts should hit the memo."""
+    counted_seqs: list[int] = []
+
+    def _count_with_seq_log(messages: list[dict], model: str) -> int:  # noqa: ARG001
+        assert len(messages) == 1
+        counted_seqs.append(messages[0][SEQ_KEY])
+        return _byte_token_count(messages, model)
+
+    monkeypatch.setattr(conv_memory, "_count_message_tokens", _count_with_seq_log)
+
+    memo: OrderedDict = OrderedDict()
+    memo_lock = threading.Lock()
+
+    first_rebuild = [{"role": "user", "content": f"message {seq}", SEQ_KEY: seq} for seq in range(1, 61)]
+    second_rebuild = [{"role": "user", "content": f"message {seq}", SEQ_KEY: seq} for seq in range(1, 61)]
+
+    first_result = await fit_recent_tail_to_budget(
+        first_rebuild,
+        max_tokens=10_000,
+        model="openai/gpt-5.4",
+        token_memo=memo,
+        token_memo_max_entries=100,
+        token_memo_lock=memo_lock,
+    )
+    assert first_result == first_rebuild
+    assert counted_seqs == list(range(1, 61))
+
+    second_result = await fit_recent_tail_to_budget(
+        second_rebuild,
+        max_tokens=10_000,
+        model="openai/gpt-5.4",
+        token_memo=memo,
+        token_memo_max_entries=100,
+        token_memo_lock=memo_lock,
+    )
+    assert second_result == second_rebuild
+    assert counted_seqs == list(range(1, 61))
+
+
+@pytest.mark.asyncio
+async def test_manage_history_core_second_turn_reuses_seq_token_memo(monkeypatch):
+    """Turn-start memory on a rebuilt long conversation should not recount the tail."""
+    counted_messages: list[str] = []
+
+    def _count_with_content_log(messages: list[dict], model: str) -> int:  # noqa: ARG001
+        assert len(messages) == 1
+        counted_messages.append(messages[0]["content"])
+        return _byte_token_count(messages, model)
+
+    monkeypatch.setattr(conv_memory, "_count_message_tokens", _count_with_content_log)
+    monkeypatch.setattr(conv_memory, "get_model_context_window", lambda _model: 100_000)
+
+    manager = ConversationMemoryManager(
+        config=MemoryConfig(max_conversation_messages=50, keep_messages=100, enable_summarization=False)
+    )
+
+    def _rebuilt_history() -> list[dict]:
+        return [{"role": "user", "content": f"message {seq}", SEQ_KEY: seq} for seq in range(1, 101)]
+
+    first_result = await manager._manage_history_core(
+        history=_rebuilt_history(),
+        conversation_id="conversation-1",
+        persist_checkpoint=False,
+        checkpoint_scope_key=None,
+        force_refresh_summary=False,
+        active_model="openai/gpt-5.4",
+    )
+    assert len(first_result) == 100
+    assert len(counted_messages) == 100
+
+    second_result = await manager._manage_history_core(
+        history=_rebuilt_history(),
+        conversation_id="conversation-1",
+        persist_checkpoint=False,
+        checkpoint_scope_key=None,
+        force_refresh_summary=False,
+        active_model="openai/gpt-5.4",
+    )
+    assert len(second_result) == 100
+    assert len(counted_messages) == 100
+
+
+@pytest.mark.asyncio
+async def test_token_memo_without_seq_keeps_identity_guard(monkeypatch):
+    """Unpersisted messages without ``_seq`` still count correctly."""
+    count_calls = 0
+
+    def _count_calls(messages: list[dict], model: str) -> int:  # noqa: ARG001
+        nonlocal count_calls
+        count_calls += 1
+        return _byte_token_count(messages, model)
+
+    monkeypatch.setattr(conv_memory, "_count_message_tokens", _count_calls)
+
+    memo: OrderedDict = OrderedDict()
+    memo_lock = threading.Lock()
+
+    first_message = {"role": "user", "content": "abc"}
+    first_counts = _per_message_token_counts([first_message], "openai/gpt-5.4", memo, 10, memo_lock)
+    second_counts = _per_message_token_counts([first_message], "openai/gpt-5.4", memo, 10, memo_lock)
+    rebuilt_counts = _per_message_token_counts(
+        [{"role": "user", "content": "abc"}], "openai/gpt-5.4", memo, 10, memo_lock
+    )
+
+    assert first_counts == [3]
+    assert second_counts == [3]
+    assert rebuilt_counts == [3]
+    assert count_calls == 2
+
+
 # ---------------------------------------------------------------------------
 # max_history_tokens_for — reserves system prefix + summary out of the budget
 # ---------------------------------------------------------------------------
