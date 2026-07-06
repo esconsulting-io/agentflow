@@ -1,5 +1,6 @@
 """Shared data models for the agent module."""
 
+import asyncio
 import dataclasses
 from datetime import datetime
 import enum
@@ -276,6 +277,7 @@ class _RunState:
     llmobs_handle: "LLMObsSpanHandle | None"
     execution_start: float
     trace_events: list["Event"] = dataclasses.field(default_factory=list)
+    context_usage_snapshot_tasks: list[asyncio.Task[Any]] = dataclasses.field(default_factory=list)
     resolved_tenant_model: "ResolvedTenantModel | None" = None
     mcp_use_user_credential: bool = False
     allowed_artifact_types: frozenset[str] | None = None

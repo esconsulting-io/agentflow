@@ -73,6 +73,7 @@ from framework.services.execution_contract import request_part_type_for_kind, re
 from framework.services.execution_service import ExecutionService
 from framework.services.graphql_client import get_internal_api_token
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.clean_validation import (
@@ -2386,16 +2387,24 @@ class ToolExecutor:
                         # at apply time, so a seq that was reserved before
                         # intervening commits can never collide with the unique
                         # ``idx_cp_conversation_seq`` and park the outbox row forever.
-                        await enqueue_outbox(
-                            HANDLER_COMPLETE_EXECUTION_PART,
-                            {
-                                "part_id": tool_call_id,
-                                "output_data": output_data,
-                                "error_info": exec_error,
-                                "status": exec_status,
-                                "extra_metadata": cached_meta,
-                            },
-                        )
+                        outbox_started_at = time.perf_counter()
+                        try:
+                            await enqueue_outbox(
+                                HANDLER_COMPLETE_EXECUTION_PART,
+                                {
+                                    "part_id": tool_call_id,
+                                    "output_data": output_data,
+                                    "error_info": exec_error,
+                                    "status": exec_status,
+                                    "extra_metadata": cached_meta,
+                                },
+                            )
+                        finally:
+                            record_outbox_enqueue_duration_metric(
+                                context,
+                                handler_name=HANDLER_COMPLETE_EXECUTION_PART,
+                                started_at=outbox_started_at,
+                            )
                 except Exception as e:  # noqa: BLE001 — must not stall the event-queue drain
                     # enqueue_outbox does a synchronous INSERT; letting a
                     # SQLAlchemy/asyncpg error escape would skip tool-task

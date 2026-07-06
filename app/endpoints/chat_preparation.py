@@ -1105,6 +1105,7 @@ async def _prepare_agent_chat_run(
     kb_failure_label: str = "Knowledge base search",
     context_refs_failure_label: str = "Context reference resolution",
     log_label: str = "agent",
+    preflight_started_at: float | None = None,
 ) -> ChatRunPreparation:
     """Gather turn context, build agent input, and persist the user message."""
 
@@ -1137,6 +1138,11 @@ async def _prepare_agent_chat_run(
             },
             exc_info=(type(exc), exc, exc.__traceback__),
         )
+
+    if preflight_started_at is not None:
+        # Endpoint receipt -> preparation start: dedup lock, auth, conversation
+        # resolution, replay check, and turn-serialization guard.
+        record_preparation_timing("endpoint_preflight", preflight_started_at)
 
     async def timed_preparation_step(name: str, awaitable):
         step_start = time.perf_counter()

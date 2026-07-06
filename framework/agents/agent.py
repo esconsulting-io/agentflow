@@ -67,7 +67,7 @@ from framework.context.tool_context import (
     set_agent_id,
     set_agent_name,
 )
-from framework.context_usage import record_context_usage_snapshot
+from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
 from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.knowledge_base import KnowledgeBase as _RuntimeKnowledgeBase
@@ -108,6 +108,7 @@ from framework.services.outbox_handlers import (
     HANDLER_RECORD_AGENT_REASONING_SEGMENT,
     HANDLER_RECORD_AGENT_TEXT_SEGMENT,
 )
+from framework.services.outbox_latency import OUTBOX_ENQUEUE_TIMINGS_METRIC, record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and_apply
 from framework.services.tenant_llm_service import ResolvedTenantModel, resolve_tenant_model
 from framework.skills import Skill, list_skills
@@ -275,6 +276,20 @@ async def _persist_trace_phase_completion_safe(context: ExecutionContext, event:
         _record_context_error(context, "Agent.persist trace phase", exc)
 
 
+def _record_trace_phase_duration_metric(context: ExecutionContext, event: Event) -> None:
+    if event.type != EventType.END or not is_trace_phase_event(event) or not isinstance(event.content, dict):
+        return
+    phase_name = event.metadata.additional_data.get("phase_name") if event.metadata else None
+    duration_seconds = event.content.get("duration")
+    if not isinstance(phase_name, str) or not phase_name or not isinstance(duration_seconds, int | float):
+        return
+    durations = context.get_custom_metrics().get("agent_trace_phase_timings_ms", {})
+    if not isinstance(durations, dict):
+        durations = {}
+    durations[phase_name] = round(max(0.0, float(duration_seconds)) * 1000.0, 1)
+    context.add_custom_metric("agent_trace_phase_timings_ms", durations)
+
+
 def _dispatch_trace_phase_completion(context: ExecutionContext, event: Event) -> None:
     """Persist a completed trace phase off the event-stream critical path.
 
@@ -288,12 +303,122 @@ def _dispatch_trace_phase_completion(context: ExecutionContext, event: Event) ->
     reach a DB write in ``persist_trace_phase_completion``; gating here keeps
     the per-delta hot path from spawning no-op tasks.
     """
-    if not context.persist_trace_phases or event.type != EventType.END or not is_trace_phase_event(event):
+    if event.type != EventType.END or not is_trace_phase_event(event):
+        return
+    _record_trace_phase_duration_metric(context, event)
+    if not context.persist_trace_phases:
         return
     fire_and_forget(
         _persist_trace_phase_completion_safe(context, event),
         description="trace phase persistence",
     )
+
+
+def _latency_stage_value_ms(value: Any) -> float | None:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return None
+    return round(max(0.0, float(value)), 1)
+
+
+def _build_latency_stage_summary_ms(custom_metrics: dict[str, Any]) -> dict[str, float]:
+    stages: dict[str, float] = {}
+
+    def add_stage(*, metric_key: str, prefix: str, name: Any, value: Any) -> None:
+        if not isinstance(name, str) or not name:
+            return
+        duration_ms = _latency_stage_value_ms(value)
+        if duration_ms is None:
+            logger.warning(
+                "Skipping invalid latency stage metric",
+                event="agent.latency_stage_metric_invalid",
+                data={"metric_key": metric_key, "stage": name, "value_type": type(value).__name__},
+            )
+            return
+        stages[f"{prefix}.{name}"] = duration_ms
+
+    preparation_timings = custom_metrics.get("chat_preparation_timings_ms")
+    if isinstance(preparation_timings, dict):
+        for name, value in preparation_timings.items():
+            add_stage(
+                metric_key="chat_preparation_timings_ms",
+                prefix="chat_preparation",
+                name=name,
+                value=value,
+            )
+
+    latency_timings = custom_metrics.get("chat_latency_timings_ms")
+    if isinstance(latency_timings, dict):
+        for name, value in latency_timings.items():
+            add_stage(
+                metric_key="chat_latency_timings_ms",
+                prefix="chat_latency",
+                name=name,
+                value=value,
+            )
+
+    trace_phase_timings = custom_metrics.get("agent_trace_phase_timings_ms")
+    if isinstance(trace_phase_timings, dict):
+        for name, value in trace_phase_timings.items():
+            add_stage(
+                metric_key="agent_trace_phase_timings_ms",
+                prefix="agent_trace",
+                name=name,
+                value=value,
+            )
+
+    outbox_timings = custom_metrics.get(OUTBOX_ENQUEUE_TIMINGS_METRIC)
+    if isinstance(outbox_timings, dict):
+        for name, value in outbox_timings.items():
+            add_stage(
+                metric_key=OUTBOX_ENQUEUE_TIMINGS_METRIC,
+                prefix="outbox.enqueue",
+                name=name,
+                value=value,
+            )
+
+    # Structured latency metrics reject bools rather than treating True/False
+    # as 1/0; a boolean here means a caller violated the numeric metric
+    # contract, not a legitimate zero/one-second duration.
+    first_chunk_seconds = custom_metrics.get("first_llm_first_chunk_seconds")
+    if not isinstance(first_chunk_seconds, bool) and isinstance(first_chunk_seconds, int | float):
+        stages["user_perceived.first_llm_first_chunk"] = round(max(0.0, float(first_chunk_seconds)) * 1000.0, 1)
+    elif first_chunk_seconds is not None:
+        logger.warning(
+            "Skipping invalid latency stage metric",
+            event="agent.latency_stage_metric_invalid",
+            data={
+                "metric_key": "first_llm_first_chunk_seconds",
+                "stage": "user_perceived.first_llm_first_chunk",
+                "value_type": type(first_chunk_seconds).__name__,
+            },
+        )
+    return stages
+
+
+def _record_first_llm_chunk_latency(
+    context: ExecutionContext,
+    *,
+    first_chunk_seconds: float | None,
+    stream_phase_started: float,
+) -> float:
+    if first_chunk_seconds is not None:
+        return first_chunk_seconds
+    first_chunk_seconds = time.perf_counter() - stream_phase_started
+    # User-perceived TTFT is the first LLM chunk for the whole run. Later model
+    # turns keep their own trace phase durations, but must not overwrite this
+    # value.
+    if "first_llm_first_chunk_seconds" not in context.custom_metrics:
+        context.add_custom_metric("first_llm_first_chunk_seconds", round(first_chunk_seconds, 3))
+    return first_chunk_seconds
+
+
+def _record_request_context_custom_metrics(context: ExecutionContext, request_context: RuntimeContext) -> None:
+    if request_context.context_blocks_injected:
+        context.add_custom_metric("context_blocks_injected", request_context.context_blocks_injected)
+    if request_context.preparation_timings_ms:
+        context.add_custom_metric("chat_preparation_timings_ms", request_context.preparation_timings_ms)
+    if request_context.latency_timings_ms:
+        context.add_custom_metric("chat_latency_timings_ms", request_context.latency_timings_ms)
 
 
 async def _complete_trace_phase(
@@ -311,6 +436,7 @@ async def _complete_trace_phase(
         error_type=type(exc).__name__ if exc else None,
         error_message=str(exc) if exc else None,
     )
+    _record_trace_phase_duration_metric(context, end_event)
     await _persist_trace_phase_completion_safe(context, end_event)
     return end_event
 
@@ -1053,6 +1179,7 @@ class Agent(PromptMixin, Executable):
         injection_invariants: RuntimeContextInvariants | None = None,
         allowed_artifact_types: frozenset[str] | None = None,
         resolved_tenant_model: ResolvedTenantModel | None = None,
+        context_usage_snapshot_tasks: list[asyncio.Task[Any]] | None = None,
     ) -> AsyncIterator[tuple[Event | None, ChatTurnPayload | None]]:
         """Chat with LLM and stream response.
 
@@ -1194,13 +1321,40 @@ class Agent(PromptMixin, Executable):
             None,
         )
 
-        def _record_context_usage_attempt() -> None:
-            record_context_usage_snapshot(
-                context,
-                messages=create_response_kwargs["messages"],
-                tools=create_response_kwargs.get("tools"),
-                model=target_model,
+        async def _build_context_usage_snapshot(
+            *,
+            messages: list[dict[str, Any]],
+            tools: list[dict[str, Any]] | None,
+            model: str,
+        ) -> dict[str, Any] | None:
+            try:
+                return await asyncio.to_thread(
+                    build_context_usage_snapshot,
+                    messages=messages,
+                    tools=tools,
+                    model=model,
+                )
+            except Exception as exc:  # noqa: BLE001 - diagnostics must never block a response
+                logger.warning(
+                    f"Failed to build context usage snapshot for call_id={getattr(context, 'call_id', None)}: {exc}",
+                    event="agent.context_usage_snapshot_failed",
+                    data={"call_id": getattr(context, "call_id", None), "model": model},
+                )
+                return None
+
+        def _schedule_context_usage_snapshot() -> None:
+            task = fire_and_forget(
+                _build_context_usage_snapshot(
+                    messages=create_response_kwargs["messages"],
+                    tools=create_response_kwargs.get("tools"),
+                    model=target_model,
+                ),
+                description="context usage snapshot",
             )
+            if context_usage_snapshot_tasks is None:
+                task.add_done_callback(lambda completed: self._attach_context_usage_snapshot_task(context, completed))
+                return
+            context_usage_snapshot_tasks.append(task)
 
         def _clear_response_metadata_for_reopen() -> None:
             trace_diagnostics = response_metadata.get(_LLM_TRACE_DIAGNOSTICS_KEY)
@@ -1217,12 +1371,14 @@ class Agent(PromptMixin, Executable):
                 # Diagnostic count of provider stream-open attempts, including terminal failed reopens.
                 open_stream_result["attempts"] += 1
                 try:
-                    _record_context_usage_attempt()
-                    return await asyncio.wait_for(
+                    stream = await asyncio.wait_for(
                         self.llm_service.create_response(**create_response_kwargs),
                         timeout=self._llm_timeout,
                     )
+                    _schedule_context_usage_snapshot()
+                    return stream
                 except InvalidPreviousResponseIdError as e:
+                    _schedule_context_usage_snapshot()
                     if stale_id_recovered:
                         raise
                     stale_id_recovered = True
@@ -1230,6 +1386,7 @@ class Agent(PromptMixin, Executable):
                     await chain.handle_stale_id_error(e)
                     _clear_response_metadata_for_reopen()
                 except litellm.exceptions.ContextWindowExceededError:
+                    _schedule_context_usage_snapshot()
                     if context_window_recovered:
                         raise
                     context_window_recovered = True
@@ -1251,6 +1408,9 @@ class Agent(PromptMixin, Executable):
                     context.conversation_history = recovered_history
                     create_response_kwargs["messages"] = strip_seq_keys(working_messages)
                     _clear_response_metadata_for_reopen()
+                except Exception:
+                    _schedule_context_usage_snapshot()
+                    raise
 
         # ``create_response`` returns a stream that owns an LLM concurrency
         # slot, released only when the stream is ``aclose()``d
@@ -1326,6 +1486,8 @@ class Agent(PromptMixin, Executable):
         )
         model_stream_phase = TracePhase.start(context, _STREAM_MODEL_RESPONSE_DIAGNOSTIC, "Stream model response")
         yield model_stream_phase.start_event(), None
+        stream_phase_started = time.perf_counter()
+        first_chunk_seconds: float | None = None
         async with contextlib.aclosing(stream_generator):
             content_buffer = ""  # raw LLM output (logging/debugging)
             processed_buffer = ""  # visible output after artifact marker extraction
@@ -1408,6 +1570,12 @@ class Agent(PromptMixin, Executable):
 
                     if not getattr(chunk, "choices", None):
                         continue
+                    if first_chunk_seconds is None:
+                        first_chunk_seconds = _record_first_llm_chunk_latency(
+                            context,
+                            first_chunk_seconds=first_chunk_seconds,
+                            stream_phase_started=stream_phase_started,
+                        )
                     choice = chunk.choices[0]
                     choice_finish_reason = _finish_reason_value(getattr(choice, "finish_reason", None))
                     if choice_finish_reason is not None:
@@ -1586,6 +1754,9 @@ class Agent(PromptMixin, Executable):
                             "reasoning_characters": len(reasoning_content_buffer),
                             "tool_call_count": len(tool_calls_buffer),
                             "agent_artifact_processing_ms": int(agent_artifact_processing_seconds * 1000),
+                            "first_chunk_ms": (
+                                int(first_chunk_seconds * 1000) if first_chunk_seconds is not None else None
+                            ),
                         },
                         success=False,
                         error_type=type(stream_exc).__name__,
@@ -1652,6 +1823,9 @@ class Agent(PromptMixin, Executable):
                         "reasoning_characters": len(reasoning_summary or ""),
                         "tool_call_count": len(tool_calls_list),
                         "agent_artifact_processing_ms": int(agent_artifact_processing_seconds * 1000),
+                        "first_chunk_ms": (
+                            int(first_chunk_seconds * 1000) if first_chunk_seconds is not None else None
+                        ),
                     },
                 ),
                 None,
@@ -1902,6 +2076,7 @@ class Agent(PromptMixin, Executable):
         allowed_artifact_types: frozenset[str] | None = None,
         resolved_tenant_model: ResolvedTenantModel | None = None,
         durable_stream: bool = True,
+        context_usage_snapshot_tasks: list[asyncio.Task[Any]] | None = None,
     ) -> AsyncIterator[tuple[Event | None, ChatTurnResult | None]]:
         """Run one LLM chat turn and yield (event, None) for streaming deltas.
 
@@ -1964,25 +2139,33 @@ class Agent(PromptMixin, Executable):
             # without that ordering a coalesced terminal checkpoint would find no
             # row and lose the full buffered content + failure metadata. The
             # streaming metadata/status match ``begin_assistant_message_state``.
-            await enqueue_outbox_and_apply(
-                HANDLER_RECORD_AGENT_TEXT_SEGMENT,
-                {
-                    "conversation_id": context.conversation_id,
-                    "call_id": context.call_id,
-                    "parent_call_id": None,
-                    "root_call_id": context.root_call_id,
-                    "content": content,
-                    "seq": content_segment_start_seq,
-                    "part_id": part_id,
-                    "status": "streaming",
-                    "extra_metadata": {
-                        "content_type": "text",
-                        "stream_state": "streaming",
-                        "partial": True,
+            outbox_started_at = time.perf_counter()
+            try:
+                await enqueue_outbox_and_apply(
+                    HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+                    {
+                        "conversation_id": context.conversation_id,
+                        "call_id": context.call_id,
+                        "parent_call_id": None,
+                        "root_call_id": context.root_call_id,
+                        "content": content,
+                        "seq": content_segment_start_seq,
+                        "part_id": part_id,
+                        "status": "streaming",
+                        "extra_metadata": {
+                            "content_type": "text",
+                            "stream_state": "streaming",
+                            "partial": True,
+                        },
+                        "started_at": iso_or_none(started_at),
                     },
-                    "started_at": iso_or_none(started_at),
-                },
-            )
+                )
+            finally:
+                record_outbox_enqueue_duration_metric(
+                    context,
+                    handler_name=HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+                    started_at=outbox_started_at,
+                )
 
         async def _checkpoint_durable_text(
             stream_state: str = "streaming",
@@ -2096,6 +2279,7 @@ class Agent(PromptMixin, Executable):
                 injection_invariants=injection_invariants,
                 allowed_artifact_types=allowed_artifact_types,
                 resolved_tenant_model=resolved_tenant_model,
+                context_usage_snapshot_tasks=context_usage_snapshot_tasks,
             ):
                 if payload is not None:
                     saw_terminal_payload = True
@@ -2512,11 +2696,7 @@ class Agent(PromptMixin, Executable):
         ):
             request_context = await self._prepare_request_context(request_context, context)
             request_context_result["context_blocks_injected"] = request_context.context_blocks_injected
-        injected = request_context.context_blocks_injected
-        if injected:
-            context.add_custom_metric("context_blocks_injected", injected)
-        if request_context.preparation_timings_ms:
-            context.add_custom_metric("chat_preparation_timings_ms", request_context.preparation_timings_ms)
+        _record_request_context_custom_metrics(context, request_context)
 
         # Root-only DB rebuild; ToolExecutor supplies sub-agent scoped history.
         # Each rebuilt message carries its source part seq under ``_seq``.
@@ -3090,6 +3270,7 @@ class Agent(PromptMixin, Executable):
                         injection_invariants=run_state.injection_invariants,
                         allowed_artifact_types=run_state.allowed_artifact_types,
                         resolved_tenant_model=run_state.resolved_tenant_model,
+                        context_usage_snapshot_tasks=run_state.context_usage_snapshot_tasks,
                     )
                     if will_reflect and context.stream:
                         turn_iter = turn_stream.__aiter__()
@@ -3569,27 +3750,35 @@ class Agent(PromptMixin, Executable):
 
             async def _persist_pre_tool_reasoning() -> None:
                 try:
-                    await enqueue_outbox(
-                        HANDLER_RECORD_AGENT_REASONING_SEGMENT,
-                        {
-                            "conversation_id": context.conversation_id,
-                            "call_id": context.call_id,
-                            "parent_call_id": text_parent,
-                            "root_call_id": context.root_call_id,
-                            "content": turn_result.reasoning,
-                            "seq": turn_result.reasoning_start_seq,
-                            "fallback_content_seq": turn_result.content_start_seq,
-                            "started_at": iso_or_none(turn_result.reasoning_started_at),
-                            "completed_at": iso_or_none(turn_result.reasoning_completed_at),
-                            "part_id": _segment_part_id(
-                                context,
-                                "pre_tool_reasoning",
-                                turn_result.reasoning_start_seq
-                                if turn_result.reasoning_start_seq is not None
-                                else turn_result.content_start_seq,
-                            ),
-                        },
-                    )
+                    outbox_started_at = time.perf_counter()
+                    try:
+                        await enqueue_outbox(
+                            HANDLER_RECORD_AGENT_REASONING_SEGMENT,
+                            {
+                                "conversation_id": context.conversation_id,
+                                "call_id": context.call_id,
+                                "parent_call_id": text_parent,
+                                "root_call_id": context.root_call_id,
+                                "content": turn_result.reasoning,
+                                "seq": turn_result.reasoning_start_seq,
+                                "fallback_content_seq": turn_result.content_start_seq,
+                                "started_at": iso_or_none(turn_result.reasoning_started_at),
+                                "completed_at": iso_or_none(turn_result.reasoning_completed_at),
+                                "part_id": _segment_part_id(
+                                    context,
+                                    "pre_tool_reasoning",
+                                    turn_result.reasoning_start_seq
+                                    if turn_result.reasoning_start_seq is not None
+                                    else turn_result.content_start_seq,
+                                ),
+                            },
+                        )
+                    finally:
+                        record_outbox_enqueue_duration_metric(
+                            context,
+                            handler_name=HANDLER_RECORD_AGENT_REASONING_SEGMENT,
+                            started_at=outbox_started_at,
+                        )
                 except Exception as exc:  # noqa: BLE001 — enqueue failure must not crash the turn
                     _record_context_error(context, "Agent.enqueue pre-tool reasoning", exc)
 
@@ -3970,6 +4159,7 @@ class Agent(PromptMixin, Executable):
                     injection_invariants=run_state.injection_invariants,
                     allowed_artifact_types=run_state.allowed_artifact_types,
                     resolved_tenant_model=run_state.resolved_tenant_model,
+                    context_usage_snapshot_tasks=run_state.context_usage_snapshot_tasks,
                 ):
                     if event is not None:
                         yield event
@@ -4166,8 +4356,12 @@ class Agent(PromptMixin, Executable):
         # etc.) doesn't propagate out of ``_do``'s ``finally`` block and
         # block ``_close_llmobs_span`` from running.
         try:
+            await self._drain_context_usage_snapshot_tasks(context, run_state)
             llm = context.get_llm_metrics()
             custom_metrics = dict(context.get_custom_metrics())
+            latency_stages_ms = _build_latency_stage_summary_ms(custom_metrics)
+            if latency_stages_ms:
+                custom_metrics["latency_stages_ms"] = latency_stages_ms
             await ExecutionService.log_execution_metrics(
                 call_id=context.call_id,
                 conversation_id=context.conversation_id,
@@ -4193,6 +4387,25 @@ class Agent(PromptMixin, Executable):
                 f"call={context.call_id} conversation={context.conversation_id}",
                 exc_info=True,
             )
+
+    @staticmethod
+    async def _drain_context_usage_snapshot_tasks(context: ExecutionContext, run_state: _RunState) -> None:
+        while run_state.context_usage_snapshot_tasks:
+            task = run_state.context_usage_snapshot_tasks.pop(0)
+            snapshot = await task
+            if snapshot is not None:
+                attach_context_usage_snapshot(context, snapshot)
+
+    @staticmethod
+    def _attach_context_usage_snapshot_task(context: ExecutionContext, task: asyncio.Task[Any]) -> None:
+        if task.cancelled():
+            return
+        try:
+            snapshot = task.result()
+        except asyncio.CancelledError:
+            return
+        if snapshot is not None:
+            attach_context_usage_snapshot(context, snapshot)
 
     def _close_llmobs_span(
         self,
@@ -4420,7 +4633,15 @@ class Agent(PromptMixin, Executable):
                     **(extra_metadata or {}),
                 }
             try:
-                await enqueue_outbox(HANDLER_RECORD_AGENT_TEXT_SEGMENT, payload)
+                outbox_started_at = time.perf_counter()
+                try:
+                    await enqueue_outbox(HANDLER_RECORD_AGENT_TEXT_SEGMENT, payload)
+                finally:
+                    record_outbox_enqueue_duration_metric(
+                        context,
+                        handler_name=HANDLER_RECORD_AGENT_TEXT_SEGMENT,
+                        started_at=outbox_started_at,
+                    )
             except Exception as exc:  # noqa: BLE001
                 _record_context_error(context, f"Agent.enqueue {phase} text", exc)
 

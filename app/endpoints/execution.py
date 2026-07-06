@@ -10,6 +10,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timezone
+import time
 from typing import Any, NamedTuple, Protocol
 
 from fastapi import APIRouter, Depends, HTTPException, Path
@@ -1136,6 +1137,20 @@ async def _serialized_chat_run(
                 await lock_context.__aexit__(None, None, None)
 
 
+def _record_agent_run_dispatch_latency(request_context: RuntimeContext, *, request_started_at: float) -> float:
+    request_to_agent_run_ms = round((time.perf_counter() - request_started_at) * 1000.0, 1)
+    preparation_timings = request_context.preparation_timings_ms
+    endpoint_preflight_ms = preparation_timings.get("endpoint_preflight", 0.0)
+    preparation_total_ms = preparation_timings.get("total", 0.0)
+    prep_to_agent_run_ms = max(0.0, request_to_agent_run_ms - endpoint_preflight_ms - preparation_total_ms)
+    request_context.latency_timings_ms = {
+        **request_context.latency_timings_ms,
+        "request_to_agent_run": request_to_agent_run_ms,
+        "prep_to_agent_run": round(prep_to_agent_run_ms, 1),
+    }
+    return request_to_agent_run_ms
+
+
 async def _execute_non_stream_run(
     *,
     event_generator: Any,
@@ -1610,6 +1625,7 @@ async def _chat_with_agent_impl(
     with tenant/user context only and use internal proxy auth where
     supported.
     """
+    preflight_started_at = time.perf_counter()
     _persisted_conversation_id: str | None = None
     lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
     chat_setup_tasks: list[asyncio.Task[Any]] = []
@@ -1833,6 +1849,7 @@ async def _chat_with_agent_impl(
                         origin_metadata=origin_metadata,
                         root_call_id=runtime_call_id,
                         preparation_progress_callback=_publish_preparation_progress,
+                        preflight_started_at=preflight_started_at,
                     )
                     await artifact_types_task
                     if tool_approval_policy_context is not None:
@@ -1876,6 +1893,14 @@ async def _chat_with_agent_impl(
                         user_text=request.message,
                         target_user_seq=prepared_run.initial_seq - 1,
                         target_assistant_seq=prepared_run.initial_seq,
+                    )
+                    dispatch_ms = _record_agent_run_dispatch_latency(
+                        prepared_run.request_context,
+                        request_started_at=preflight_started_at,
+                    )
+                    logger.info(
+                        f"[Latency] chat request_to_agent_run_ms={dispatch_ms:.1f} "
+                        f"conversation_id={conversation_id} root_call_id={runtime_call_id}"
                     )
                     event_generator = agent.run(
                         input=prepared_run.agent_input,
@@ -2042,6 +2067,7 @@ async def _chat_with_agent_impl(
                 origin_type=origin_type,
                 origin_metadata=origin_metadata,
                 root_call_id=lifecycle.runtime_call_id,
+                preflight_started_at=preflight_started_at,
             )
         except HTTPException as exc:
             await _assign_non_stream_run_id_after_preflight_failure(exc)
@@ -2095,6 +2121,14 @@ async def _chat_with_agent_impl(
             user_text=request.message,
             target_user_seq=prepared_run.initial_seq - 1,
             target_assistant_seq=prepared_run.initial_seq,
+        )
+        dispatch_ms = _record_agent_run_dispatch_latency(
+            prepared_run.request_context,
+            request_started_at=preflight_started_at,
+        )
+        logger.info(
+            f"[Latency] chat request_to_agent_run_ms={dispatch_ms:.1f} "
+            f"conversation_id={conversation_id} root_call_id={lifecycle.runtime_call_id}"
         )
         event_generator = agent.run(
             input=prepared_run.agent_input,

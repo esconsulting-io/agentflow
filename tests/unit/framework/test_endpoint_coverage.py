@@ -15,7 +15,12 @@ from pydantic import ValidationError
 import pytest
 
 import app.endpoints.chat_preparation as chat_preparation_endpoint
-from app.endpoints.execution import _apply_direct_sub_agent_setting_defaults, _apply_user_setting_defaults
+import app.endpoints.execution as execution_endpoint
+from app.endpoints.execution import (
+    _apply_direct_sub_agent_setting_defaults,
+    _apply_user_setting_defaults,
+    _record_agent_run_dispatch_latency,
+)
 from app.endpoints.management import _build_tool_info
 from app.endpoints.shared import (
     CONTEXT_REFS_MAX_ITEMS,
@@ -324,6 +329,26 @@ class TestRemovedFieldsRejected:
                 ["step:persist_user_message", "surface:direct_sub_agent"],
             )
         ]
+
+    def test_agent_run_dispatch_latency_records_total_and_post_prep_gap(self, monkeypatch):
+        now = 1000.25
+        monkeypatch.setattr(execution_endpoint.time, "perf_counter", lambda: now)
+        from framework.execution.runtime_context import RuntimeContext
+
+        request_context = RuntimeContext(
+            preparation_timings_ms={
+                "endpoint_preflight": 100.0,
+                "total": 125.0,
+            }
+        )
+
+        dispatch_ms = _record_agent_run_dispatch_latency(request_context, request_started_at=1000.0)
+
+        assert dispatch_ms == 250.0
+        assert request_context.latency_timings_ms == {
+            "request_to_agent_run": 250.0,
+            "prep_to_agent_run": 25.0,
+        }
 
     @pytest.mark.asyncio
     async def test_prompt_block_source_timeout_preserves_preloaded_db_rows(self, monkeypatch):

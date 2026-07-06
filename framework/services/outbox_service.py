@@ -33,12 +33,14 @@ from collections.abc import Awaitable, Callable
 import contextlib
 from inspect import Parameter, signature
 import json
+import time
 from typing import Any
 
 import sqlalchemy as sa
 
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.metrics import safe_histogram
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
@@ -135,10 +137,16 @@ async def enqueue_outbox(
     at enqueue time rather than silently accumulate orphaned rows. The
     payload must be JSON-serializable.
     """
+    enqueue_started = time.perf_counter()
     db = await get_database()
     async with db.async_session_factory() as session:
         outbox_id = await enqueue_outbox_in_session(session, handler_name, payload)
         await session.commit()
+    safe_histogram(
+        "outbox.enqueue.duration_ms",
+        (time.perf_counter() - enqueue_started) * 1000.0,
+        tags=[f"handler:{handler_name}"],
+    )
 
     if apply_inline:
         schedule_outbox_apply(outbox_id, handler_name, payload)

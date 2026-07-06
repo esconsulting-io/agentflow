@@ -444,6 +444,20 @@ class UsageMetricsResponse(BaseModel):
     heatmap: list[UsageHeatmapBucket]
 
 
+class UsageLatencyStageMetric(BaseModel):
+    stage: str
+    samples: int = 0
+    avg_duration_ms: float | None = None
+    p50_duration_ms: float | None = None
+    p95_duration_ms: float | None = None
+
+
+class UsageLatencyStagesResponse(BaseModel):
+    range: RangeLiteral
+    since: str = Field(..., description="ISO-8601 UTC start of the window, or epoch for 'all'")
+    stages: list[UsageLatencyStageMetric]
+
+
 class UsageEvent(BaseModel):
     id: str
     created_at: str
@@ -2309,4 +2323,70 @@ async def get_usage_metrics(
         by_user=by_user,
         by_agent=by_agent,
         heatmap=heatmap,
+    )
+
+
+@router.get("/latency-stages", response_model=UsageLatencyStagesResponse)
+async def get_usage_latency_stages(
+    range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
+    current_user: Auth0User = Depends(get_current_user),
+):
+    """Aggregate durable per-turn latency stage summaries from execution metrics."""
+    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for usage metrics.")
+    now = datetime.now(timezone.utc)
+    since = _resolve_since(range_, now)
+    db = await get_database()
+    sql = sa.text(
+        """
+        WITH stage_rows AS (
+            SELECT
+                stage.key AS stage,
+                (stage.value::text)::double precision AS duration_ms
+            FROM execution_metrics em
+            CROSS JOIN LATERAL jsonb_each(
+                CASE
+                    WHEN jsonb_typeof(em.custom_metrics::jsonb -> 'latency_stages_ms') = 'object'
+                    THEN em.custom_metrics::jsonb -> 'latency_stages_ms'
+                    ELSE '{}'::jsonb
+                END
+            ) AS stage(key, value)
+            WHERE em.timestamp >= :since
+              AND em.execution_type = 'agent'
+              AND jsonb_typeof(stage.value) = 'number'
+        )
+        SELECT
+            stage,
+            COUNT(*) AS samples,
+            AVG(duration_ms) AS avg_duration_ms,
+            percentile_cont(0.50) WITHIN GROUP (ORDER BY duration_ms) AS p50_duration_ms,
+            percentile_cont(0.95) WITHIN GROUP (ORDER BY duration_ms) AS p95_duration_ms
+        FROM stage_rows
+        GROUP BY stage
+        ORDER BY stage
+        """
+    )
+    try:
+        async with db.async_session_factory() as session:
+            rows = (await session.execute(sql, {"since": since})).mappings().all()
+    except SQLAlchemyError as exc:
+        logger.error(
+            f"Failed to load usage latency stages: {exc}",
+            event="usage_latency_stages_query_failed",
+            data={"range": range_},
+        )
+        raise HTTPException(status_code=500, detail="Failed to load usage latency stages") from exc
+
+    return UsageLatencyStagesResponse(
+        range=range_,
+        since=since.isoformat().replace("+00:00", "Z"),
+        stages=[
+            UsageLatencyStageMetric(
+                stage=row["stage"],
+                samples=int(row["samples"]),
+                avg_duration_ms=_optional_float(row["avg_duration_ms"]),
+                p50_duration_ms=_optional_float(row["p50_duration_ms"]),
+                p95_duration_ms=_optional_float(row["p95_duration_ms"]),
+            )
+            for row in rows
+        ],
     )

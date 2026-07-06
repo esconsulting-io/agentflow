@@ -43,6 +43,7 @@ class RuntimeContext:
     user_prompt_prefix_blocks: list[str] = field(default_factory=list)
     user_prompt_reminder_blocks: list[str] = field(default_factory=list)
     preparation_timings_ms: dict[str, float] = field(default_factory=dict)
+    latency_timings_ms: dict[str, float] = field(default_factory=dict)
     goal_mode_active: bool = False
     agent_response_preferences: dict[str, Any] = field(default_factory=dict)
 
@@ -89,6 +90,10 @@ class RuntimeContext:
         self.preparation_timings_ms = _number_mapping_copy(
             self.preparation_timings_ms,
             "preparation_timings_ms",
+        )
+        self.latency_timings_ms = _number_mapping_copy(
+            self.latency_timings_ms,
+            "latency_timings_ms",
         )
         self.goal_mode_active = _bool_or_default(self.goal_mode_active, "goal_mode_active", default=False)
         self.set_agent_response_preferences(self.agent_response_preferences)
@@ -144,6 +149,7 @@ class RuntimeContext:
             "user_prompt_prefix_blocks",
             "user_prompt_reminder_blocks",
             "preparation_timings_ms",
+            "latency_timings_ms",
             "agent_response_preferences",
         ):
             _set_optional(payload, key, getattr(context, key))

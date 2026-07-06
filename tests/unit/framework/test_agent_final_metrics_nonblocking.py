@@ -16,12 +16,129 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from framework.agents._models import LLMCallOverrides, RuntimeContextInvariants, TurnState, _RunState
-from framework.agents.agent import Agent
+from framework.agents.agent import Agent, _build_latency_stage_summary_ms, _record_request_context_custom_metrics
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventType, ExecutionContext
+from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.utils.async_tasks import drain_background_tasks
 
 pytestmark = pytest.mark.unit
+
+
+def test_build_latency_stage_summary_combines_persisted_turn_stages():
+    summary = _build_latency_stage_summary_ms(
+        {
+            "chat_preparation_timings_ms": {
+                "endpoint_preflight": 42.25,
+                "total": 100.0,
+                "bad": "12",
+            },
+            "chat_latency_timings_ms": {
+                "request_to_agent_run": 151.0,
+                "prep_to_agent_run": 8.75,
+            },
+            "agent_trace_phase_timings_ms": {
+                "prepare_request_context": 9.0,
+                "stream_model_response": 123.44,
+            },
+            "outbox_enqueue_timings_ms": {
+                "total": 3.21,
+                "record_agent_text_segment": 2.2,
+            },
+            "first_llm_first_chunk_seconds": 0.456,
+        }
+    )
+
+    assert summary == {
+        "chat_preparation.endpoint_preflight": 42.2,
+        "chat_preparation.total": 100.0,
+        "chat_latency.request_to_agent_run": 151.0,
+        "chat_latency.prep_to_agent_run": 8.8,
+        "agent_trace.prepare_request_context": 9.0,
+        "agent_trace.stream_model_response": 123.4,
+        "outbox.enqueue.total": 3.2,
+        "outbox.enqueue.record_agent_text_segment": 2.2,
+        "user_perceived.first_llm_first_chunk": 456.0,
+    }
+
+
+def test_build_latency_stage_summary_keeps_stages_when_first_chunk_is_invalid():
+    summary = _build_latency_stage_summary_ms(
+        {
+            "chat_preparation_timings_ms": {"endpoint_preflight": 42.25},
+            "first_llm_first_chunk_seconds": "missing",
+        }
+    )
+
+    assert summary == {"chat_preparation.endpoint_preflight": 42.2}
+
+
+def test_outbox_enqueue_metric_records_after_enqueue_failure_path():
+    context = ExecutionContext(call_id="call_outbox", root_call_id="call_outbox")
+
+    record_outbox_enqueue_duration_metric(
+        context,
+        handler_name="handler_failed_before_row",
+        started_at=time.perf_counter() - 0.001,
+    )
+
+    timings = context.get_custom_metrics()["outbox_enqueue_timings_ms"]
+    assert timings["total"] >= 0.0
+    assert timings["handler_failed_before_row"] >= 0.0
+
+
+@pytest.mark.asyncio
+async def test_log_final_metrics_persists_latency_stage_summary(monkeypatch):
+    agent = Agent(name="MetricsAgentLatency")
+    context = ExecutionContext(
+        call_id="call_latency",
+        root_call_id="call_latency",
+        conversation_id="conv_latency",
+        message_id="message_latency",
+    )
+    request_context = RuntimeContext(
+        preparation_timings_ms={
+            "endpoint_preflight": 40.0,
+            "total": 100.0,
+        },
+        latency_timings_ms={
+            "request_to_agent_run": 150.0,
+            "prep_to_agent_run": 10.0,
+        },
+    )
+    _record_request_context_custom_metrics(context, request_context)
+    captured_custom_metrics: list[dict[str, object]] = []
+
+    async def capture_log_execution_metrics(**kwargs):
+        captured_custom_metrics.append(dict(kwargs["metrics"].custom_metrics))
+
+    monkeypatch.setattr(
+        "framework.agents.agent.ExecutionService.log_execution_metrics",
+        capture_log_execution_metrics,
+    )
+    run_state = _minimal_run_state()
+    run_state.turn_state.completed = True
+
+    await agent._log_final_metrics(context=context, run_state=run_state, duration_seconds=0.25)
+
+    assert captured_custom_metrics == [
+        {
+            "chat_preparation_timings_ms": {
+                "endpoint_preflight": 40.0,
+                "total": 100.0,
+            },
+            "chat_latency_timings_ms": {
+                "request_to_agent_run": 150.0,
+                "prep_to_agent_run": 10.0,
+            },
+            "latency_stages_ms": {
+                "chat_preparation.endpoint_preflight": 40.0,
+                "chat_preparation.total": 100.0,
+                "chat_latency.request_to_agent_run": 150.0,
+                "chat_latency.prep_to_agent_run": 10.0,
+            },
+        }
+    ]
 
 
 def _minimal_run_state(*, execution_start: float = 0.0) -> _RunState:

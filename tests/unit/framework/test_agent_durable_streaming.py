@@ -307,7 +307,9 @@ async def test_sse_tool_call_deltas_emit_preparing_progress_before_stream_comple
     progress_events = [
         event
         for event in public_events
-        if isinstance(event.get("content"), dict) and event["content"].get("type") == "tool_progress"
+        if isinstance(event.get("content"), dict)
+        and event["content"].get("type") == "tool_progress"
+        and event["content"].get("phase") == "preparing"
     ]
     preparing_progress_events = [event for event in progress_events if event["content"].get("phase") == "preparing"]
     assert len(preparing_progress_events) == 1
@@ -396,7 +398,9 @@ async def test_sse_tool_call_preparing_progress_dedupes_interleaved_delta_orders
     progress_events = [
         event
         for event in public_events
-        if isinstance(event.get("content"), dict) and event["content"].get("type") == "tool_progress"
+        if isinstance(event.get("content"), dict)
+        and event["content"].get("type") == "tool_progress"
+        and event["content"].get("phase") == "preparing"
     ]
     preparing_progress_events = [event for event in progress_events if event["content"].get("phase") == "preparing"]
     progress_by_call_id = {event["call_id"]: event["content"] for event in preparing_progress_events}

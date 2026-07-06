@@ -334,6 +334,7 @@ def test_runtime_context_helpers_centralize_private_prompt_state():
     context.set_prepared_runtime_prompt_block_names(["company_context"])
     context.set_agent_response_preferences({"voice": "warm"})
     context.preparation_timings_ms = {"history": 12, "prompt_blocks": 34.5}
+    context.latency_timings_ms = {"request_to_agent_run": 80, "prep_to_agent_run": 5.5}
     copied = context.copy()
     restored = RuntimeContext.from_payload(context.to_payload())
 
@@ -355,6 +356,7 @@ def test_runtime_context_helpers_centralize_private_prompt_state():
     assert restored.prepared_runtime_prompt_block_names == ["company_context"]
     assert context.agent_response_preferences == {"voice": "warm"}
     assert restored.preparation_timings_ms == {"history": 12.0, "prompt_blocks": 34.5}
+    assert restored.latency_timings_ms == {"request_to_agent_run": 80.0, "prep_to_agent_run": 5.5}
 
 
 def test_runtime_context_strips_prepared_prompt_state_for_child_reuse():

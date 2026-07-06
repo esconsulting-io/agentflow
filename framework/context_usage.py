@@ -76,6 +76,11 @@ def record_context_usage_snapshot(
             data={"call_id": getattr(context, "call_id", None), "model": model},
         )
         return
+    attach_context_usage_snapshot(context, snapshot)
+
+
+def attach_context_usage_snapshot(context: Any, snapshot: dict[str, Any]) -> None:
+    """Attach a prebuilt context-usage snapshot to execution metrics."""
     context.add_custom_metric(CONTEXT_USAGE_SUMMARY_METRIC_KEY, snapshot["summary"])
     context.add_custom_metric(CONTEXT_USAGE_DETAIL_METRIC_KEY, snapshot["detail"])
 

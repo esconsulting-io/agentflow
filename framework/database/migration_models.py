@@ -825,6 +825,7 @@ class ExecutionMetric(Base):
         Index("idx_execution_metrics_call_id", "call_id"),
         Index("idx_execution_metrics_execution_type", "execution_type"),
         Index("idx_execution_metrics_timestamp", "timestamp"),
+        Index("idx_execution_metrics_timestamp_type", "timestamp", "execution_type"),
         Index("idx_execution_metrics_success", "success"),
     )
 
