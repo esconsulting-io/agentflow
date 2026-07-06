@@ -1278,6 +1278,8 @@ class Tool(Executable):
                 error_type="MISSING_TENANT_CONTEXT",
             )
 
+        host_event_loop = asyncio.get_running_loop()
+
         def execute_sync():
             assert self._deno_executor is not None
             from framework.tools.sandbox.host_bridge import SandboxHostBridge
@@ -1294,6 +1296,7 @@ class Tool(Executable):
                     self.name,
                     configuration,
                     tenant_id=tenant_id,
+                    event_loop=host_event_loop,
                 ),
             )
 

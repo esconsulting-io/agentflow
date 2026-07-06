@@ -2,7 +2,7 @@
 # AgentFlow Makefile - uv-native developer and Docker workflows
 # =============================================================================
 
-.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-ci test-ci-local test-skip-policy test-graphql-contracts test-verbose format lint type-check security db-setup db-migrate db-migrate-all db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-new-migration db-seed seed-agents seed-agents-docker seed-tools seed-tools-docker seed-all seed-all-docker sync-code redis-shell monitor health doctor debug security-scan update prune backup-volumes
+.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-ci test-ci-local test-skip-policy test-graphql-contracts test-verbose format lint type-check security db-setup db-migrate db-migrate-all db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-new-migration db-seed seed-agents seed-agents-docker seed-tools seed-tools-docker seed-all seed-all-docker sync-code redis-shell s3-create-bucket monitor health doctor debug security-scan update prune backup-volumes
 
 # Default target
 .DEFAULT_GOAL := help
@@ -34,7 +34,7 @@ help: ## Show this help message
 	@echo -e "  make test-quick     - Run quick tests locally in the uv environment"
 	@echo ""
 	@echo -e "$(YELLOW)Available Commands:$(NC)"
-	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z_-]+:.*?## / {printf "  $(GREEN)%-15s$(NC) %s\n", $$1, $$2}' $(MAKEFILE_LIST)
+	@awk 'BEGIN {FS = ":.*?## "} /^[a-zA-Z0-9_-]+:.*?## / {printf "  $(GREEN)%-15s$(NC) %s\n", $$1, $$2}' $(MAKEFILE_LIST)
 
 sync: ## Create or update the local uv-managed environment
 	@echo -e "$(BLUE)Syncing local environment...$(NC)"
@@ -257,6 +257,12 @@ sync-code: ## Sync code-defined agents/tools to current tenant DB
 redis-shell: ## Access Redis shell
 	@echo -e "$(BLUE)Accessing Redis shell...$(NC)"
 	@$(DOCKER_COMPOSE) exec redis redis-cli
+
+# S3 commands
+s3-create-bucket: ## Create and harden the tenant S3 bucket (usage: make s3-create-bucket TENANT=acme S3_ENDPOINT_URL=http://localhost:4569)
+	@echo -e "$(BLUE)Provisioning tenant S3 bucket...$(NC)"
+	@test -n "$(TENANT)" || (echo -e "$(RED)TENANT is required. Example: make s3-create-bucket TENANT=acme$(NC)" && exit 1)
+	@TENANT='$(TENANT)' S3_ENDPOINT_URL='$(S3_ENDPOINT_URL)' $(UV_RUN) python -c "import asyncio, os; from framework.services.s3_service import S3Service; svc = S3Service(os.environ['TENANT']); print('bucket=' + svc.bucket_name); print('endpoint_url=' + (svc.endpoint_url or '')); created = asyncio.run(svc.ensure_bucket_provisioned()); print('created=' + str(created))"
 
 # Monitoring and debugging
 monitor: ## Monitor resource usage

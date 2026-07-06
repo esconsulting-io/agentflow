@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
@@ -173,6 +174,42 @@ async def test_host_bridge_returns_declared_integration_credentials(monkeypatch:
     )
 
     credentials = await bridge.handle_async("integration.credential", {"integration_id": "alpaca"})
+    assert credentials == {"api_key_id": "key-id", "secret_key": "secret"}
+
+
+async def test_host_bridge_handle_dispatches_to_running_event_loop_from_worker_thread(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Sandbox worker threads must not call asyncio.run() against loop-bound DB pools."""
+    monkeypatch.setattr(
+        "framework.tools.sandbox.host_bridge.get_integration_availability",
+        AsyncMock(
+            return_value=IntegrationAvailability(
+                integration_id="alpaca",
+                configured=True,
+                source="tenant",
+                status="configured",
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        "framework.tools.sandbox.host_bridge.resolve_integration_credentials",
+        AsyncMock(return_value={"api_key_id": "key-id", "secret_key": "secret"}),
+    )
+
+    loop = asyncio.get_running_loop()
+    bridge = SandboxHostBridge.from_tool_configuration(
+        "customer_quote",
+        {"integration_dependencies": [{"integration_id": "alpaca", "mode": "required"}]},
+        tenant_id="tenant-1",
+        event_loop=loop,
+    )
+
+    credentials = await asyncio.to_thread(
+        bridge.handle,
+        "integration.credential",
+        {"integration_id": "alpaca"},
+    )
     assert credentials == {"api_key_id": "key-id", "secret_key": "secret"}
 
 

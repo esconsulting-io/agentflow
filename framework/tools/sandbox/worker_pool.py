@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from dataclasses import dataclass
 import json
 import os
@@ -69,6 +70,8 @@ class SandboxWorker:
         if process is None:
             return
         if process.poll() is None:
+            with contextlib.suppress(Exception):
+                self._rpc({"method": "shutdown"}, timeout=1.0)
             process.terminate()
             try:
                 process.wait(timeout=_TERMINATE_TIMEOUT_SECONDS)
@@ -245,7 +248,7 @@ class SandboxWorkerPool:
         if worker is not None and worker._process is not None and worker._process.poll() is None:
             return worker
         if len(self._workers) >= self._max_workers:
-            evictable = [key for key in self._workers if key not in self._active_workers]
+            evictable = [item for item in self._workers if item not in self._active_workers]
             if not evictable:
                 raise RuntimeError("Sandbox worker pool is at capacity")
             oldest_key = min(evictable, key=lambda item: self._workers[item].last_used)
