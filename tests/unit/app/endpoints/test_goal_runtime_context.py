@@ -172,7 +172,7 @@ async def test_active_goal_runtime_context_skips_without_active_goal(
     get_active_goal.assert_awaited_once_with("conv_1")
     list_continuations.assert_not_awaited()
     get_marker.assert_not_awaited()
-    count_messages.assert_not_awaited()
+    count_messages.assert_awaited_once_with("conv_1")
     mark_reminder.assert_not_awaited()
     assert ACTIVE_GOAL_RUNTIME_BLOCK_NAME not in request_context.runtime_prompt_blocks
     assert request_context.user_prompt_reminder_blocks == []

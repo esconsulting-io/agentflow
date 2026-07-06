@@ -15,6 +15,7 @@ from app.endpoints.shared import (
     ERROR_CODE_ALREADY_PROCESSED,
     ERROR_CODE_SEQ_RESERVATION_EXHAUSTED,
     BaseAgentRequest,
+    MemoryPolicy,
     _inject_memory_reminders,
     conflict_error,
     logger,
@@ -103,14 +104,6 @@ _GATHER_TIMEOUT_ARCHIVAL_RECALL = 5.0
 
 
 _GATHER_TIMEOUT_CONVERSATION_RECALL = 5.0
-
-
-# ``format_conversation_recall`` re-hydrates each matched conversation via
-# ``Agent._rebuild_llm_history_from_parts`` (DB read per match). The recall
-# search itself is bounded by ``_GATHER_TIMEOUT_CONVERSATION_RECALL`` above;
-# this bounds the rendering step so a stalled DB connection on the rebuild
-# side can't hang the turn either.
-_FORMAT_TIMEOUT_CONVERSATION_RECALL = 5.0
 
 
 _GATHER_TIMEOUT_USER_PROFILE = 5.0
@@ -788,7 +781,15 @@ async def _add_active_goal_runtime_prompt_block(
     conversation_id: str,
 ) -> GoalSnapshot | None:
     """Attach fresh active-goal state to this turn when the conversation has one."""
-    snapshot = await GoalService.get_active_goal(conversation_id)
+    reminder_interval = GOAL_REMINDER_USER_TURN_INTERVAL
+    if reminder_interval > 0:
+        snapshot, visible_message_count = await asyncio.gather(
+            GoalService.get_active_goal(conversation_id),
+            ConversationService.count_visible_root_message_parts(conversation_id),
+        )
+    else:
+        snapshot = await GoalService.get_active_goal(conversation_id)
+        visible_message_count = 0
     if snapshot is None:
         return None
     assert snapshot.goal is not None
@@ -804,7 +805,8 @@ async def _add_active_goal_runtime_prompt_block(
     )
     include_progress_reminder = await _mark_goal_reminder_if_due(
         snapshot=snapshot,
-        conversation_id=conversation_id,
+        visible_message_count=visible_message_count,
+        interval=reminder_interval,
     )
     add_goal_prompt_blocks(
         request_context,
@@ -843,11 +845,19 @@ def _clear_goal_runtime_prompt_blocks(request_context: RuntimeContext) -> None:
     request_context.goal_mode_active = False
 
 
-async def _mark_goal_reminder_if_due(*, snapshot: GoalSnapshot, conversation_id: str) -> bool:
-    interval = GOAL_REMINDER_USER_TURN_INTERVAL
+async def _load_active_goal_checkpoint_target(conversation_id: str) -> GoalSnapshot | None:
+    """Fetch only the active goal row needed for routing and checkpoint targets."""
+    return await GoalService.get_active_goal(conversation_id)
+
+
+async def _mark_goal_reminder_if_due(
+    *,
+    snapshot: GoalSnapshot,
+    visible_message_count: int,
+    interval: int,
+) -> bool:
     if interval <= 0:
         return False
-    visible_message_count = await ConversationService.count_visible_root_message_parts(conversation_id)
     return await GoalService.try_mark_goal_reminder_injected(
         snapshot.goal.id,
         message_count=visible_message_count + 1,
@@ -1030,6 +1040,31 @@ async def _rebuild_chat_history_for_request(
             )
 
     return [], preloaded_last_response, conversation_origin_type
+
+
+async def _recall_conversations_for_prompt(
+    *,
+    memory_policy: MemoryPolicy,
+    user_id: str,
+    agent_id: str | None,
+    query: str,
+    gather_label: str,
+) -> str | None:
+    matches = await recall_conversations_for_memory_policy(
+        memory_policy=memory_policy,
+        user_id=user_id,
+        agent_id=agent_id,
+        query=query,
+        timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
+        label=f"{gather_label} conversation_recall",
+    )
+    return await format_conversation_recall_best_effort(
+        matches,
+        max_total_chars=memory_policy.conversation_max_chars,
+        max_matches=memory_policy.conversation_limit,
+        timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
+        label=f"{gather_label} format_conversation_recall",
+    )
 
 
 async def _prepare_agent_chat_run(
@@ -1236,13 +1271,12 @@ async def _prepare_agent_chat_run(
     conversation_recall_task = (
         create_preparation_task(
             "conversation_recall",
-            recall_conversations_for_memory_policy(
+            _recall_conversations_for_prompt(
                 memory_policy=memory_policy,
                 user_id=current_user.auth0_user_id,
                 agent_id=agent_db_id,
                 query=model_message,
-                timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
-                label=f"{gather_label} conversation_recall",
+                gather_label=gather_label,
             ),
         )
         if memory_policy is not None and memory_policy.conversation_auto_recall
@@ -1313,7 +1347,7 @@ async def _prepare_agent_chat_run(
         _reserved_seq,
     ) = gathered[: len(fixed_tasks)]
     archival_recall_results = archival_recall_task.result() if archival_recall_task is not None else None
-    conversation_recall_matches = conversation_recall_task.result() if conversation_recall_task is not None else None
+    conversation_recall_body = conversation_recall_task.result() if conversation_recall_task is not None else None
 
     (
         conversation_history,
@@ -1378,19 +1412,6 @@ async def _prepare_agent_chat_run(
         file_contents=file_contents,
         all_entities=all_entities,
     )
-
-    if request.memory_policy is not None and conversation_recall_matches:
-        step_start = time.perf_counter()
-        conversation_recall_body = await format_conversation_recall_best_effort(
-            conversation_recall_matches,
-            max_total_chars=request.memory_policy.conversation_max_chars,
-            max_matches=request.memory_policy.conversation_limit,
-            timeout_sec=_FORMAT_TIMEOUT_CONVERSATION_RECALL,
-            label=f"{gather_label} format_conversation_recall",
-        )
-        record_preparation_timing("format_conversation_recall", step_start)
-    else:
-        conversation_recall_body = None
 
     memory_reminder_blocks: list[str] = []
     enrichment_data = _inject_memory_reminders(
@@ -1468,10 +1489,8 @@ async def _prepare_agent_chat_run(
     active_goal_snapshot = None
     if _conversation_has_active_goal_projection(conversation):
         step_start = time.perf_counter()
-        active_goal_snapshot = await _add_active_goal_runtime_prompt_block(
-            request_context,
-            conversation_id=conversation_id,
-        )
+        active_goal_snapshot = await _load_active_goal_checkpoint_target(conversation_id)
+        request_context.goal_mode_active = active_goal_snapshot is not None
         record_preparation_timing("active_goal", step_start)
     persisted_turn_input = _build_persisted_turn_input(
         agent_input,

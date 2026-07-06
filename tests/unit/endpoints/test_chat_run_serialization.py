@@ -13,10 +13,13 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
 from app.endpoints.execution import _serialized_chat_run
+from framework.execution.runtime_context import RuntimeContext
 from framework.utils import conversation_serializer
 from framework.utils.conversation_serializer import serialize_conversation_follow_up
 
@@ -104,6 +107,31 @@ async def test_chat_runs_on_different_conversations_run_in_parallel(_no_redis):
     await asyncio.gather(_chat("conv-1"), _chat("conv-2"))
 
     assert max_active == 2
+
+
+@pytest.mark.asyncio
+async def test_chat_run_refreshes_active_goal_prompt_under_serializer(_no_redis, monkeypatch):
+    request_context = RuntimeContext()
+    request_context.goal_mode_active = True
+    checkpoint_target = SimpleNamespace(goal_id="goal_old", goal_version=1)
+    snapshot = SimpleNamespace(goal=SimpleNamespace(id="goal_fresh", version=3))
+    refresh = AsyncMock(return_value=snapshot)
+    monkeypatch.setattr("app.endpoints.execution.refresh_active_goal_runtime_prompt_block", refresh)
+
+    collected: list[str] = []
+    async for event in _serialized_chat_run(
+        tenant_id="t",
+        conversation_id="conv-1",
+        event_generator=_events("chat", [], hold=0),
+        request_context=request_context,
+        goal_checkpoint_target=checkpoint_target,
+    ):
+        collected.append(event)
+
+    assert collected == ["chat"]
+    refresh.assert_awaited_once_with(request_context, conversation_id="conv-1")
+    assert checkpoint_target.goal_id == "goal_fresh"
+    assert checkpoint_target.goal_version == 3
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,6 @@
 """Unit tests for ``search_past_conversations``."""
 
+import asyncio
 from datetime import datetime, timezone
 from unittest.mock import AsyncMock, patch
 
@@ -256,6 +257,36 @@ async def test_render_drops_failed_matches_and_consumes_overfetched_candidates()
     assert 'id="conv_2"' in result
     assert 'id="conv_3"' in result
     assert 'id="conv_4"' in result
+
+
+async def test_render_rebuilds_candidate_histories_concurrently():
+    from tools.conversations._render import render_conversation_recall
+
+    matches = [_make_match(f"conv_{i}", anchor_seq=11) for i in range(5)]
+    started: list[str] = []
+    all_started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def rebuild(*, conversation_id: str, parent_call_id: str | None):  # noqa: ARG001
+        started.append(conversation_id)
+        if len(started) == len(matches):
+            all_started.set()
+        await release.wait()
+        return _HISTORY
+
+    async def release_after_all_started():
+        await asyncio.wait_for(all_started.wait(), timeout=1)
+        release.set()
+
+    with patch("framework.agents.agent.Agent._rebuild_llm_history_from_parts", new=rebuild):
+        rendered, _ = await asyncio.gather(
+            render_conversation_recall(matches, max_total_chars=12_000, max_matches=5),
+            release_after_all_started(),
+        )
+
+    assert started == [f"conv_{i}" for i in range(5)]
+    positions = [rendered.index(f'id="conv_{i}"') for i in range(5)]
+    assert positions == sorted(positions)
 
 
 async def test_render_returns_empty_string_when_all_matches_fail():

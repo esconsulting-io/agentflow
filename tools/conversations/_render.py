@@ -305,11 +305,9 @@ async def render_conversation_recall(
     # rebuilder pulls in the full Agent class.
     from framework.agents.agent import Agent
 
-    sections: list[str] = []
-    current_size = 0
-    for match in matches:
+    async def rebuild_history(match: ConversationRecallMatch) -> list[dict[str, Any]] | None:
         try:
-            history = await Agent._rebuild_llm_history_from_parts(
+            return await Agent._rebuild_llm_history_from_parts(
                 conversation_id=match.conversation.id,
                 parent_call_id=None,
             )
@@ -318,6 +316,13 @@ async def render_conversation_recall(
                 "render_conversation_recall: failed to rebuild conversation history",
                 data={"conversation_id": match.conversation.id, "error": str(e)},
             )
+            return None
+
+    histories = await asyncio.gather(*(rebuild_history(match) for match in matches))
+    sections: list[str] = []
+    current_size = 0
+    for match, history in zip(matches, histories, strict=True):
+        if history is None:
             continue
 
         section = _render_match_section(match, history)
