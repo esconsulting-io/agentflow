@@ -334,6 +334,9 @@ def _patch_common_chat_dependencies(
         _patch_common_chat_dependencies.last_persist_kwargs = dict(kwargs)
         return 0
 
+    async def _fake_reserve_conversation_part_seq_block(_conversation_id, *_args, **_kwargs):  # noqa: ANN001
+        return 0
+
     def _fake_build_runtime_kwargs(request, **kwargs):  # noqa: ANN001, ARG001
         if runtime_kwargs_error is not None:
             raise runtime_kwargs_error
@@ -351,6 +354,11 @@ def _patch_common_chat_dependencies(
     monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
     monkeypatch.setattr(prep_mod.prompt_block_registry, "build_blocks", _fake_build_blocks)
     monkeypatch.setattr(prep_mod, "gather_authorized_attachment_contents", _fake_gather_authorized_attachment_contents)
+    monkeypatch.setattr(
+        prep_mod.ConversationService,
+        "reserve_conversation_part_seq_block",
+        _fake_reserve_conversation_part_seq_block,
+    )
     monkeypatch.setattr(exec_mod, "collect_events_to_json", _fake_collect)
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", _fake_build_runtime_kwargs)
@@ -999,6 +1007,11 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         monkeypatch.setattr(prep_mod, "_build_request_context", _empty_request_context)
         monkeypatch.setattr(prep_mod, "build_context_snapshot_map", Mock(return_value={}))
         monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=0))
+        monkeypatch.setattr(
+            prep_mod.ConversationService,
+            "reserve_conversation_part_seq_block",
+            AsyncMock(return_value=0),
+        )
         monkeypatch.setattr(
             exec_mod.agent_chat_runtime,
             "start_conversation_run_best_effort",
@@ -1818,7 +1831,7 @@ async def test_chat_stream_duplicate_insert_returns_recovery_event_after_loading
             }
         ]
     )
-    start_run_mock = AsyncMock(side_effect=AssertionError("stream replay must not start a second run"))
+    start_run_mock = AsyncMock(return_value="run-duplicate-recovery")
     captured: dict[str, Any] = {}
 
     def _fake_create_sse_response(event_generator, **kwargs):  # noqa: ANN001
@@ -1862,7 +1875,13 @@ async def test_chat_stream_duplicate_insert_returns_recovery_event_after_loading
     release_lock_mock.assert_any_await("syncly", "conv-lock", "msg-lock", owner_token=None)
     persist_user_message_mock.assert_awaited_once()
     gather_attachments_mock.assert_awaited_once()
-    start_run_mock.assert_not_awaited()
+    start_run_mock.assert_awaited_once()
+    assert any(
+        finish_call.kwargs["run_id"] == "run-duplicate-recovery"
+        and finish_call.kwargs["status"] == "failed"
+        and finish_call.kwargs["error_info"]["error_type"] == "HTTPException"
+        for finish_call in exec_mod.agent_chat_runtime.finish_conversation_run_best_effort.await_args_list
+    )
     assert events[-1:] == [
         {
             "type": "stream_recovery",
@@ -1915,7 +1934,7 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
     }
     existing_response_mock = AsyncMock(side_effect=[None, existing_response])
     persist_user_message_mock = AsyncMock(side_effect=duplicate_error)
-    start_run_mock = AsyncMock(side_effect=AssertionError("duplicate insert race must not start a second run"))
+    start_run_mock = AsyncMock(return_value="run-duplicate-race")
     captured: dict[str, Any] = {}
 
     async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user, **_kwargs):  # noqa: ARG001
@@ -1995,7 +2014,13 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
         owner_token=None,
     )
     persist_user_message_mock.assert_awaited_once()
-    start_run_mock.assert_not_awaited()
+    start_run_mock.assert_awaited_once()
+    assert any(
+        finish_call.kwargs["run_id"] == "run-duplicate-race"
+        and finish_call.kwargs["status"] == "failed"
+        and finish_call.kwargs["error_info"]["error_type"] == "HTTPException"
+        for finish_call in exec_mod.agent_chat_runtime.finish_conversation_run_best_effort.await_args_list
+    )
     assert events[-1:] == [
         {
             "type": "stream_recovery",

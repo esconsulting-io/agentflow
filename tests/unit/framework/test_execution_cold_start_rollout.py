@@ -632,6 +632,9 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
     async def _fake_reserve_seq_and_persist_user_message(**kwargs):  # noqa: ARG001
         return 6
 
+    async def _fake_reserve_conversation_part_seq_block(_conversation_id, *_args, **_kwargs):  # noqa: ANN001
+        return 6
+
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     # Existing conversation (was_created=False) → the turn-serialization guard
@@ -641,6 +644,14 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
     monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _noop_persist_final_assistant_turn)
     monkeypatch.setattr(Agent, "_log_final_metrics", _noop_log_final_metrics)
+    monkeypatch.setattr(
+        "framework.services.execution_service.ExecutionService.log_execution_metrics",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "framework.services.execution_service.ExecutionService.record_agent_text_segment",
+        AsyncMock(return_value=None),
+    )
     monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     monkeypatch.setattr(prep_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(prep_mod, "_load_prompt_configs", _fake_load_prompt_configs)
@@ -656,6 +667,11 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
     monkeypatch.setattr(request_dedup_module, "release_request_lock", _fake_release_request_lock)
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
+    monkeypatch.setattr(
+        prep_mod.ConversationService,
+        "reserve_conversation_part_seq_block",
+        _fake_reserve_conversation_part_seq_block,
+    )
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", _empty_runtime_kwargs)
     monkeypatch.setattr(prep_mod, "_build_request_context", _empty_request_context)
     monkeypatch.setattr(exec_mod, "_agent_text_response_payload", AsyncMock(return_value={}))
@@ -782,6 +798,9 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     async def _fake_reserve_seq_and_persist_user_message(**kwargs):  # noqa: ARG001
         return 0
 
+    async def _fake_reserve_conversation_part_seq_block(_conversation_id, *_args, **_kwargs):  # noqa: ANN001
+        return 0
+
     async def _fake_try_acquire_sse_slot(**_kwargs):
         return True
 
@@ -805,6 +824,11 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", _fake_try_acquire_request_lock)
     monkeypatch.setattr(request_dedup_module, "release_request_lock", _fake_release_request_lock)
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq_and_persist_user_message)
+    monkeypatch.setattr(
+        prep_mod.ConversationService,
+        "reserve_conversation_part_seq_block",
+        _fake_reserve_conversation_part_seq_block,
+    )
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", _empty_runtime_kwargs)
     monkeypatch.setattr(prep_mod, "_build_request_context", _empty_request_context)
     monkeypatch.setattr(det_mod, "schedule_memory_creation", _noop_schedule_memory_creation)

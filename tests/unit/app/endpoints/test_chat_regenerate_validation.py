@@ -224,6 +224,9 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         captured["persist_calls"] = captured.get("persist_calls", []) + [kwargs]
         return 1
 
+    async def _stub_reserve_conversation_part_seq_block(_conversation_id: str, *_args: Any, **_kwargs: Any) -> int:
+        return 0
+
     async def _stub_active_conversation_run(_conversation_id: str) -> Any | None:
         return None
 
@@ -283,6 +286,11 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(ConversationService, "get_conversation_parts", staticmethod(_stub_get_conversation_parts))
     monkeypatch.setattr(ConversationService, "mark_parts_replaced_from_seq", staticmethod(_stub_mark_parts_replaced))
     monkeypatch.setattr(ConversationService, "invalidate_memory_checkpoint", staticmethod(_stub_invalidate_checkpoint))
+    monkeypatch.setattr(
+        ConversationService,
+        "reserve_conversation_part_seq_block",
+        staticmethod(_stub_reserve_conversation_part_seq_block),
+    )
 
     # Short-circuit Agent._rebuild_llm_history_from_parts so the happy
     # path doesn't try to hit the database after the validator passes.

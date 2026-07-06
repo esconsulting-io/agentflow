@@ -1742,9 +1742,23 @@ async def _chat_with_agent_impl(
 
             async def _run_stream_after_accepted(relay: _DetachedSseRelay) -> None:
                 conversation_run_id: str | None = None
+                conversation_run_task: asyncio.Task[str] | None = None
                 consume_started = False
                 try:
                     await _ensure_runtime_call_id_available(runtime_call_id)
+                    conversation_run_task = asyncio.create_task(
+                        agent_chat_runtime.start_conversation_run(
+                            conversation_id=conversation_id,
+                            message_id=message_id,
+                            root_call_id=runtime_call_id,
+                            user_id=current_user.auth0_user_id,
+                            agent_id=agent_db_id,
+                            stream=True,
+                            origin_type=origin_type,
+                            client_call_id=request.call_id,
+                        ),
+                        name=f"chat_start_conversation_run:{conversation_id}:{runtime_call_id}",
+                    )
                     background_allowed_kb_ids = allowed_kb_ids
                     if not request.knowledge_bases:
                         background_allowed_kb_ids = await allowed_kb_ids_task
@@ -1779,16 +1793,7 @@ async def _chat_with_agent_impl(
                         include_capability_overrides=True,
                         include_llm_overrides=True,
                     )
-                    conversation_run_id = await agent_chat_runtime.start_conversation_run(
-                        conversation_id=conversation_id,
-                        message_id=message_id,
-                        root_call_id=runtime_call_id,
-                        user_id=current_user.auth0_user_id,
-                        agent_id=agent_db_id,
-                        stream=True,
-                        origin_type=origin_type,
-                        client_call_id=request.call_id,
-                    )
+                    conversation_run_id = await conversation_run_task
                     conversation_run_id = _require_stream_conversation_run(
                         conversation_run_id,
                         surface="Agent chat",
@@ -1868,7 +1873,37 @@ async def _chat_with_agent_impl(
                     # free the conversation-turn lock so the retry isn't blocked.
                     await lifecycle.release_conversation_turn_lock()
                     await _cancel_and_drain_tasks(chat_setup_tasks)
+                    if isinstance(exc, asyncio.CancelledError):
+                        if conversation_run_task is not None and not conversation_run_task.done():
+                            conversation_run_task.cancel()
+                        if conversation_run_task is not None:
+                            with contextlib.suppress(asyncio.CancelledError):
+                                await conversation_run_task
+                        raise
+                    if conversation_run_task is not None and conversation_run_id is None:
+                        try:
+                            conversation_run_id = await conversation_run_task
+                        except asyncio.CancelledError:
+                            conversation_run_id = None
+                            logger.warning(
+                                f"Conversation run creation was cancelled during failed stream preflight "
+                                f"conversation_id={conversation_id} root_call_id={runtime_call_id}"
+                            )
+                        except Exception as run_exc:  # noqa: BLE001 - preserve the original preflight failure
+                            conversation_run_id = None
+                            logger.warning(
+                                f"Failed to create conversation run during failed stream preflight "
+                                f"conversation_id={conversation_id} root_call_id={runtime_call_id}: {run_exc}"
+                            )
                     if isinstance(exc, HTTPException) and _is_duplicate_user_message_error(exc):
+                        duplicate_run_finalized = False
+                        if conversation_run_id is not None:
+                            await agent_chat_runtime.finish_conversation_run_best_effort(
+                                run_id=conversation_run_id,
+                                status="failed",
+                                error_info=_error_info(exc, runtime_call_id),
+                            )
+                            duplicate_run_finalized = True
                         recovered = await _recover_duplicate_detached_stream(
                             relay=relay,
                             conversation_id=conversation_id,
@@ -1878,6 +1913,8 @@ async def _chat_with_agent_impl(
                         )
                         if recovered:
                             return
+                        if duplicate_run_finalized:
+                            conversation_run_id = None
                     await _fail_preflight_detached_stream(
                         relay=relay,
                         conversation_id=conversation_id,
@@ -1909,6 +1946,30 @@ async def _chat_with_agent_impl(
         # resolved up-front because everything downstream needs its id.
         lifecycle.runtime_call_id = _runtime_call_id(request, "agent")
         await _ensure_runtime_call_id_available(lifecycle.runtime_call_id)
+        conversation_run_task = asyncio.create_task(
+            agent_chat_runtime.start_conversation_run_best_effort(
+                conversation_id=conversation_id,
+                message_id=message_id,
+                root_call_id=lifecycle.runtime_call_id,
+                user_id=current_user.auth0_user_id,
+                agent_id=agent_db_id,
+                stream=False,
+                origin_type=origin_type,
+                client_call_id=request.call_id,
+            ),
+            name=f"chat_start_conversation_run:{conversation_id}:{lifecycle.runtime_call_id}",
+        )
+
+        async def _assign_non_stream_run_id_after_preflight_failure(exc: BaseException) -> None:
+            try:
+                lifecycle.run_id = await conversation_run_task
+            except Exception as run_exc:  # noqa: BLE001 - preserve the original preflight failure
+                lifecycle.run_id = None
+                logger.warning(
+                    f"Failed to create conversation run during failed chat preflight "
+                    f"conversation_id={conversation_id} root_call_id={lifecycle.runtime_call_id}: {run_exc}; "
+                    f"original_error={type(exc).__name__}: {exc}"
+                )
 
         try:
             prepared_run = await _prepare_agent_chat_run(
@@ -1928,11 +1989,15 @@ async def _chat_with_agent_impl(
                 root_call_id=lifecycle.runtime_call_id,
             )
         except HTTPException as exc:
+            await _assign_non_stream_run_id_after_preflight_failure(exc)
             if request.regenerate_after_user_part_id or not _is_duplicate_user_message_error(exc):
+                await lifecycle.fail(status="failed", error_info=_error_info(exc, lifecycle.runtime_call_id))
                 raise
             existing_response = await _existing_chat_response_payload(conversation_id, message_id)
             if existing_response is None:
+                await lifecycle.fail(status="failed", error_info=_error_info(exc, lifecycle.runtime_call_id))
                 raise
+            await lifecycle.fail(status="failed", error_info=_error_info(exc, lifecycle.runtime_call_id))
             await lifecycle.release_conversation_turn_lock()
             await _cancel_and_drain_tasks(chat_setup_tasks)
             response = await _existing_chat_turn_response(
@@ -1942,6 +2007,14 @@ async def _chat_with_agent_impl(
             )
             lifecycle.hand_off()
             return response
+        except asyncio.CancelledError:
+            conversation_run_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await conversation_run_task
+            raise
+        except Exception as exc:
+            await _assign_non_stream_run_id_after_preflight_failure(exc)
+            raise
         await artifact_types_task
         if tool_approval_policy_context is not None:
             prepared_run.request_context.tool_approval_policies = tool_approval_policy_context
@@ -1952,16 +2025,7 @@ async def _chat_with_agent_impl(
             include_capability_overrides=True,
             include_llm_overrides=True,
         )
-        lifecycle.run_id = await agent_chat_runtime.start_conversation_run_best_effort(
-            conversation_id=conversation_id,
-            message_id=message_id,
-            root_call_id=lifecycle.runtime_call_id,
-            user_id=current_user.auth0_user_id,
-            agent_id=agent_db_id,
-            stream=False,
-            origin_type=origin_type,
-            client_call_id=request.call_id,
-        )
+        lifecycle.run_id = await conversation_run_task
         # Run row exists (or run tracking is down and this turn proceeds
         # anyway); either way the check-then-create window is closed, so free
         # the conversation-turn lock for the next legitimate turn.

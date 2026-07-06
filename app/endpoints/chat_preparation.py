@@ -82,6 +82,7 @@ from framework.services.conversation_service import (
     ConversationService,
 )
 from framework.services.goal_service import GoalService
+from framework.utils.async_tasks import fire_and_forget
 from framework.vision import get_default_vision_model, supports_vision_model
 from framework.vision.message_formatter import is_vision_file
 from tools.conversations._render import format_conversation_recall_best_effort
@@ -384,15 +385,19 @@ async def _reserve_seq_and_persist_user_message(
     extra_metadata: dict[str, Any] | None = None,
     turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
+    reserved_seq_task: asyncio.Task[int] | None = None,
 ) -> int:
     """Reserve sequence range and persist the user message + link attachments.
 
     Both the seq reservation and the DB write are awaited to guarantee the
     message is persisted before the agent starts processing.
     """
-    initial_seq = (
-        await ConversationService.reserve_conversation_part_seq_block(conversation_id) if conversation_id else 0
-    )
+    if reserved_seq_task is not None:
+        initial_seq = await reserved_seq_task
+    else:
+        initial_seq = (
+            await ConversationService.reserve_conversation_part_seq_block(conversation_id) if conversation_id else 0
+        )
 
     if conversation_id and message_id:
         seq_to_persist = initial_seq
@@ -1075,6 +1080,10 @@ async def _prepare_agent_chat_run(
         return name if gather_label == "chat" else f"{gather_label} {name}"
 
     defer_kb_search_until_history = bool(allowed_kb_ids and _effective_enable_query_rewrite(request))
+    seq_reservation_task = create_preparation_task(
+        "seq_reservation",
+        ConversationService.reserve_conversation_part_seq_block(conversation_id),
+    )
 
     async def _auto_skip_pending_questions() -> None:
         """Resolve stale pending-question markers ahead of the history rebuild.
@@ -1288,6 +1297,7 @@ async def _prepare_agent_chat_run(
         prompt_configs_task,
         all_db_prompt_blocks_task,
         prompt_blocks_task,
+        seq_reservation_task,
     ]
     gathered = await _gather_or_cancel([*fixed_tasks, *recall_tasks])
     (
@@ -1299,6 +1309,7 @@ async def _prepare_agent_chat_run(
         prompt_configs,
         all_db_prompt_blocks,
         prompt_block_sources,
+        _reserved_seq,
     ) = gathered[: len(fixed_tasks)]
     archival_recall_results = archival_recall_task.result() if archival_recall_task is not None else None
     conversation_recall_matches = conversation_recall_task.result() if conversation_recall_task is not None else None
@@ -1319,14 +1330,21 @@ async def _prepare_agent_chat_run(
         and isinstance(task_overview_snapshot := context_blocks_snapshot.get("tasks_overview"), str)
         and task_overview_snapshot
     ):
-        try:
-            await ConversationService.update_conversation(
-                conversation_id,
-                metadata={TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: task_overview_snapshot},
-                return_updated=False,
-            )
-        except Exception as exc:  # noqa: BLE001 - prompt snapshot persistence must not break chat preparation
-            logger.warning(f"Failed to persist tasks_overview conversation snapshot: {exc}")
+
+        async def _persist_tasks_overview_snapshot() -> None:
+            try:
+                await ConversationService.update_conversation(
+                    conversation_id,
+                    metadata={TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: task_overview_snapshot},
+                    return_updated=False,
+                )
+            except Exception as exc:  # noqa: BLE001 - prompt snapshot persistence must not break chat preparation
+                logger.warning(f"Failed to persist tasks_overview conversation snapshot: {exc}")
+
+        fire_and_forget(
+            _persist_tasks_overview_snapshot(),
+            description="tasks_overview conversation snapshot persistence",
+        )
     all_entities = context_resolution.entities
     kb_results = kb_search.results
     # The root agent's registered-block snapshot is ``None`` only when the
@@ -1475,6 +1493,7 @@ async def _prepare_agent_chat_run(
         enrichment_data=enrichment_data,
         turn_input=persisted_turn_input,
         attachment_ids=request.attachment_ids,
+        reserved_seq_task=seq_reservation_task,
     )
     record_preparation_timing("persist_user_message", step_start)
     record_preparation_timing("total", preparation_start)
