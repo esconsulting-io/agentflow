@@ -57,6 +57,48 @@ def _content_chunk(text: str, finish_reason: object | None = None):
     return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=text), finish_reason=finish_reason)])
 
 
+def _tool_call_chunk(
+    *,
+    call_id: str | None,
+    name: str | None = None,
+    arguments: str | None = None,
+    index: int | None = 0,
+    finish_reason: object | None = None,
+    extra_tool_calls: list[SimpleNamespace] | None = None,
+):
+    tool_calls = [
+        SimpleNamespace(
+            index=index,
+            id=call_id,
+            function=SimpleNamespace(name=name, arguments=arguments),
+        )
+    ]
+    if extra_tool_calls:
+        tool_calls.extend(extra_tool_calls)
+    return SimpleNamespace(
+        choices=[
+            SimpleNamespace(
+                delta=SimpleNamespace(tool_calls=tool_calls),
+                finish_reason=finish_reason,
+            )
+        ]
+    )
+
+
+def _tool_call_delta(
+    *,
+    call_id: str | None,
+    name: str | None = None,
+    arguments: str | None = None,
+    index: int | None = 0,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        index=index,
+        id=call_id,
+        function=SimpleNamespace(name=name, arguments=arguments),
+    )
+
+
 class _NoopResponseChain:
     def prepare_metadata(self) -> dict:
         return {}
@@ -113,6 +155,22 @@ class _FinishReasonLLMService:
             yield _content_chunk("Partial ", finish_reason=self.intermediate_finish_reason)
             yield _content_chunk("answer")
             yield SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(), finish_reason=self.finish_reason)])
+
+        return _stream()
+
+
+class _ToolCallDeltaOnlyLLMService:
+    def __init__(self, chunks: list[SimpleNamespace] | None = None) -> None:
+        self.chunks = chunks or [
+            _tool_call_chunk(call_id="call_lookup", name="lookup", arguments='{"query":'),
+            _tool_call_chunk(call_id="call_lookup", arguments='"status"}'),
+            SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(), finish_reason="tool_calls")]),
+        ]
+
+    async def create_response(self, **_kwargs):
+        async def _stream():
+            for chunk in self.chunks:
+                yield chunk
 
         return _stream()
 
@@ -186,6 +244,183 @@ def test_live_stream_metadata_marks_live_output_without_mutating_base():
     assert metadata.display_name == "MainAgent"
     assert metadata.additional_data == {"existing": True, "live_output": True}
     assert base.additional_data == {"existing": True}
+
+
+def test_preparing_tool_call_events_skip_malformed_function_names():
+    agent = Agent(
+        name="ToolPreparingAgent",
+        llm_service=_ToolCallDeltaOnlyLLMService(),
+        llm_config={"model": "openai/gpt-5.4", "temperature": 0.0},
+    )
+    context = ExecutionContext(call_id="call_tool_prepare_bad_name", root_call_id="call_tool_prepare_bad_name")
+
+    events = agent._preparing_tool_call_events(
+        context=context,
+        tool_calls_buffer={
+            "index:0": {"id": "call_bad_type", "type": "function", "function": {"name": 123, "arguments": ""}},
+            "index:1": {"id": "call_blank", "type": "function", "function": {"name": " ", "arguments": ""}},
+        },
+        buffer_keys=["index:0", "index:1"],
+        emitted_tool_call_ids=set(),
+    )
+
+    assert events == []
+
+
+@pytest.mark.asyncio
+async def test_sse_tool_call_deltas_emit_preparing_progress_before_stream_completes():
+    agent = Agent(
+        name="ToolPreparingAgent",
+        llm_service=_ToolCallDeltaOnlyLLMService(),
+        llm_config={"model": "openai/gpt-5.4", "temperature": 0.0},
+    )
+    context = ExecutionContext(
+        call_id="call_tool_prepare",
+        root_call_id="call_tool_prepare",
+        message_id="message_tool_prepare",
+        conversation_history=[{"role": "user", "content": "Look this up."}],
+    )
+
+    events: list[Event] = []
+    async for event, payload in agent.chat(
+        messages=context.conversation_history,
+        context=context,
+        response_chain=_NoopResponseChain(),
+        tools=[],
+    ):
+        if event is not None:
+            events.append(event)
+        if payload is not None:
+            assert payload.tool_calls == [
+                {
+                    "id": "call_lookup",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": '{"query":"status"}'},
+                }
+            ]
+
+    async def _event_stream():
+        for event in events:
+            yield event
+
+    public_events = await collect_events_to_json(_event_stream())
+    progress_events = [
+        event
+        for event in public_events
+        if isinstance(event.get("content"), dict) and event["content"].get("type") == "tool_progress"
+    ]
+    assert len(progress_events) == 1
+    assert progress_events[0]["call_id"] == "call_lookup"
+    assert progress_events[0]["content"] == {
+        "type": "tool_progress",
+        "phase": "preparing",
+        "status": "Preparing lookup...",
+    }
+    assert progress_events[0]["metadata"]["content_type"] == "tool_progress"
+    assert progress_events[0]["metadata"]["display_name"] == "lookup"
+
+    preparing_index = public_events.index(progress_events[0])
+    stream_end_index = next(
+        index
+        for index, event in enumerate(public_events)
+        if event["type"] == "end"
+        and event.get("metadata", {}).get("trace_phase") is True
+        and event["metadata"].get("phase_name") == "stream_model_response"
+    )
+    assert preparing_index < stream_end_index
+
+
+@pytest.mark.asyncio
+async def test_sse_tool_call_preparing_progress_dedupes_interleaved_delta_orders():
+    chunks = [
+        _tool_call_chunk(
+            call_id="call_lookup",
+            arguments="{",
+            index=0,
+            extra_tool_calls=[
+                _tool_call_delta(call_id=None, name="late_tool", arguments="{", index=2),
+            ],
+        ),
+        _tool_call_chunk(
+            call_id="call_lookup",
+            name="lookup",
+            arguments='"query":',
+            index=0,
+            extra_tool_calls=[
+                _tool_call_delta(call_id="call_email", name="send_email", arguments="{", index=1),
+                _tool_call_delta(call_id="call_late", arguments='"value":', index=2),
+            ],
+        ),
+        _tool_call_chunk(
+            call_id="call_lookup",
+            arguments='"status"}',
+            index=0,
+            extra_tool_calls=[
+                _tool_call_delta(call_id="call_email", arguments='"body":"hello"}', index=1),
+                _tool_call_delta(call_id="call_late", arguments='"done"}', index=2),
+            ],
+        ),
+        SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(), finish_reason="tool_calls")]),
+    ]
+    agent = Agent(
+        name="ToolPreparingAgent",
+        llm_service=_ToolCallDeltaOnlyLLMService(chunks),
+        llm_config={"model": "openai/gpt-5.4", "temperature": 0.0},
+    )
+    context = ExecutionContext(
+        call_id="call_tool_prepare_interleaved",
+        root_call_id="call_tool_prepare_interleaved",
+        message_id="message_tool_prepare_interleaved",
+        conversation_history=[{"role": "user", "content": "Use several tools."}],
+    )
+
+    events: list[Event] = []
+    payload_tool_calls: list[dict] | None = None
+    async for event, payload in agent.chat(
+        messages=context.conversation_history,
+        context=context,
+        response_chain=_NoopResponseChain(),
+        tools=[],
+    ):
+        if event is not None:
+            events.append(event)
+        if payload is not None:
+            payload_tool_calls = payload.tool_calls
+
+    async def _event_stream():
+        for event in events:
+            yield event
+
+    public_events = await collect_events_to_json(_event_stream())
+    progress_events = [
+        event
+        for event in public_events
+        if isinstance(event.get("content"), dict) and event["content"].get("type") == "tool_progress"
+    ]
+    progress_by_call_id = {event["call_id"]: event["content"] for event in progress_events}
+    assert progress_by_call_id == {
+        "call_lookup": {"type": "tool_progress", "phase": "preparing", "status": "Preparing lookup..."},
+        "call_late": {"type": "tool_progress", "phase": "preparing", "status": "Preparing late_tool..."},
+        "call_email": {"type": "tool_progress", "phase": "preparing", "status": "Preparing send_email..."},
+    }
+    payload_by_call_id = {tool_call["id"]: tool_call for tool_call in payload_tool_calls or []}
+    assert payload_by_call_id == {
+        "call_lookup": {
+            "id": "call_lookup",
+            "type": "function",
+            "function": {"name": "lookup", "arguments": '{"query":"status"}'},
+        },
+        "call_late": {
+            "id": "call_late",
+            "type": "function",
+            "function": {"name": "late_tool", "arguments": '{"value":"done"}'},
+        },
+        "call_email": {
+            "id": "call_email",
+            "type": "function",
+            "function": {"name": "send_email", "arguments": '{"body":"hello"}'},
+        },
+    }
 
 
 @pytest.mark.parametrize("finish_reason", ["length", _FinishReasonEnum.LENGTH])

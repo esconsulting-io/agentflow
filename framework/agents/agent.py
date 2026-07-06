@@ -1330,6 +1330,7 @@ class Agent(PromptMixin, Executable):
             content_buffer = ""  # raw LLM output (logging/debugging)
             processed_buffer = ""  # visible output after artifact marker extraction
             tool_calls_buffer = {}
+            emitted_tool_call_ids: set[str] = set()
             reasoning_content_buffer = ""
             agent_artifact_processing_seconds = 0.0
             thinking_progress_emitted = False
@@ -1520,7 +1521,14 @@ class Agent(PromptMixin, Executable):
                         )
 
                     if getattr(delta, "tool_calls", None):
-                        self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
+                        updated_buffer_keys = self._process_tool_call_deltas(delta.tool_calls, tool_calls_buffer)
+                        for preparing_event in self._preparing_tool_call_events(
+                            context=context,
+                            tool_calls_buffer=tool_calls_buffer,
+                            buffer_keys=updated_buffer_keys,
+                            emitted_tool_call_ids=emitted_tool_call_ids,
+                        ):
+                            yield preparing_event, None
 
                     fold_thinking_delta(
                         getattr(delta, "thinking_blocks", None),
@@ -1754,10 +1762,11 @@ class Agent(PromptMixin, Executable):
 
         return events, "".join(visible_fragments), artifact_markers
 
-    def _process_tool_call_deltas(self, tool_call_deltas, tool_calls_buffer: dict[str, dict]) -> None:
+    def _process_tool_call_deltas(self, tool_call_deltas, tool_calls_buffer: dict[str, dict]) -> list[str]:
         """Accumulate OpenAI-style streaming tool-call deltas into ``tool_calls_buffer``."""
         if not tool_call_deltas:
-            return
+            return []
+        updated_buffer_keys: list[str] = []
         for delta in tool_call_deltas:
             try:
                 # Some fragments omit the call id but still carry a stable
@@ -1781,6 +1790,8 @@ class Agent(PromptMixin, Executable):
                     buffer_key = f"id:{delta_id}"
                 else:
                     continue
+                if buffer_key not in updated_buffer_keys:
+                    updated_buffer_keys.append(buffer_key)
 
                 if buffer_key not in tool_calls_buffer:
                     tool_calls_buffer[buffer_key] = {
@@ -1809,6 +1820,73 @@ class Agent(PromptMixin, Executable):
             except (ValueError, TypeError, KeyError) as e:
                 logger.warning(f"Error processing tool call delta: {e}")
                 continue
+        return updated_buffer_keys
+
+    def _preparing_tool_call_events(
+        self,
+        *,
+        context: ExecutionContext,
+        tool_calls_buffer: dict[str, dict],
+        buffer_keys: list[str],
+        emitted_tool_call_ids: set[str],
+    ) -> list[Event]:
+        events: list[Event] = []
+        for buffer_key in buffer_keys:
+            tool_call = tool_calls_buffer.get(buffer_key)
+            if not isinstance(tool_call, dict):
+                continue
+            tool_call_id = tool_call.get("id")
+            function = tool_call.get("function") if isinstance(tool_call, dict) else None
+            function_name = function.get("name") if isinstance(function, dict) else None
+            if (
+                not isinstance(tool_call_id, str)
+                or not tool_call_id
+                or not isinstance(function_name, str)
+                or not function_name
+                or function_name != function_name.strip()
+                or tool_call_id in emitted_tool_call_ids
+            ):
+                continue
+
+            emitted_tool_call_ids.add(tool_call_id)
+            events.append(self._preparing_tool_call_event(context, tool_call_id=tool_call_id, tool_name=function_name))
+        return events
+
+    def _preparing_tool_call_event(self, context: ExecutionContext, *, tool_call_id: str, tool_name: str) -> Event:
+        try:
+            resolved_tool_name = self.tool_manager.resolve_tool_name(tool_name)
+            tool_obj = self.tool_manager.get_tool(resolved_tool_name)
+        except (AttributeError, KeyError, TypeError, ValueError) as exc:
+            logger.warning(
+                f"Failed to resolve display metadata for streamed tool call {tool_name!r}: {exc}",
+                event="agent.tool_call_preparing_metadata_failed",
+                data={"tool_name": tool_name},
+            )
+            resolved_tool_name = tool_name
+            tool_obj = None
+        display_metadata = tool_obj.get_display_metadata() if tool_obj is not None else {}
+        display_name = display_metadata.get("display_name") or resolved_tool_name
+
+        return Event.delta(
+            call_id=tool_call_id,
+            content=ToolProgress(phase="preparing", status=f"Preparing {display_name}...").model_dump(),
+            parent_call_id=context.call_id,
+            root_call_id=context.root_call_id,
+            metadata=EventMetadata(
+                icon=display_metadata.get("icon"),
+                icon_color=display_metadata.get("icon_color"),
+                animation_type=display_metadata.get("animation_type"),
+                display_name=display_name,
+                description=display_metadata.get("description"),
+                content_type=TOOL_PROGRESS_CONTENT_TYPE,
+                show_prompt_to_user=display_metadata.get("show_prompt_to_user", False),
+                show_in_timeline=display_metadata.get("show_in_timeline", True),
+                show_in_panel=False,
+                source_type=display_metadata.get("source_type"),
+                additional_data={"live_output": True, "synthetic_progress": True},
+            ),
+            seq=context.next_seq(),
+        )
 
     async def _process_chat_turn(
         self,
