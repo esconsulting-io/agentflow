@@ -56,6 +56,11 @@ def test_email_tool_schemas_advertise_bounds_and_patterns():
     assert account_ids_schema["minItems"] == 1
     assert account_ids_schema["maxItems"] == emails_tools.MAX_EMAIL_FILTER_IDS
 
+    get_email_schema = _schema_for(emails_tools.get_email)
+    assert get_email_schema["properties"]["max_chars"]["minimum"] == 1
+    assert get_email_schema["properties"]["max_chars"]["maximum"] == emails_tools.MAX_EMAIL_BODY_CHARS
+    assert "Body defaults to 50,000 chars" in emails_tools.get_email.get().description
+
     threads_schema = _schema_for(emails_tools.email_threads)
     assert threads_schema["properties"]["offset"]["maximum"] == emails_tools.MAX_EMAIL_THREAD_OFFSET
     assert threads_schema["properties"]["limit"]["maximum"] == emails_tools.MAX_EMAIL_THREAD_LIMIT
@@ -208,7 +213,7 @@ async def test_emails_rejects_malformed_filters_before_graphql(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_get_email_returns_attachment_metadata_and_bounded_body(monkeypatch):
+async def test_get_email_returns_attachment_metadata_and_full_default_body(monkeypatch):
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
         assert "getEmailBody" not in query
         if operation_name == "SearchEmailById":
@@ -223,6 +228,7 @@ async def test_get_email_returns_attachment_metadata_and_bounded_body(monkeypatc
                             "subject": "Attachment",
                             "from": [{"email": "alex@example.com"}],
                             "to": [{"email": "sam@example.com"}],
+                            "headers": [{"name": "List-Unsubscribe", "value": "<mailto:unsubscribe@example.com>"}],
                             "bodyS3Key": "body/key",
                             "body": "<p>" + ("x" * (emails_tools._MAX_BODY_CHARS + 10)) + "</p>",
                             "attachments": [
@@ -258,9 +264,42 @@ async def test_get_email_returns_attachment_metadata_and_bounded_body(monkeypatc
             "content_id": "cid-1",
         }
     ]
-    assert len(email["body"]) == emails_tools._MAX_BODY_CHARS + 3
-    assert email["body_truncated"] is True
-    assert email["body_char_limit"] == emails_tools._MAX_BODY_CHARS
+    assert email["headers"] == [{"name": "List-Unsubscribe", "value": "<mailto:unsubscribe@example.com>"}]
+    assert len(email["body"]) == emails_tools._MAX_BODY_CHARS + 10
+    assert email["body_truncated"] is False
+    assert email["body_char_limit"] == emails_tools.MAX_EMAIL_BODY_CHARS
+
+
+@pytest.mark.asyncio
+async def test_get_email_respects_larger_body_cap(monkeypatch):
+    long_body = "x" * 20_000
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        assert operation_name == "SearchEmailById"
+        return {
+            "searchSynclyEmails": {
+                "data": [
+                    {
+                        "emailId": "email-1",
+                        "messageId": "msg-1",
+                        "threadId": "thread-1",
+                        "subject": "Long contract",
+                        "from": [{"email": "alex@example.com"}],
+                        "to": [{"email": "sam@example.com"}],
+                        "body": f"<p>{long_body}</p>",
+                    }
+                ]
+            }
+        }
+
+    monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await emails_tools.get_email("email-1", max_chars=20_000)
+
+    email = result["email"]
+    assert email["body"] == long_body
+    assert email["body_truncated"] is False
+    assert email["body_char_limit"] == 20_000
 
 
 @pytest.mark.asyncio

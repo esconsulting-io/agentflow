@@ -17,6 +17,7 @@ SortOrder = Literal["asc", "desc"]
 RECORD_OFFSET_MAX = 10_000
 
 _RECORD_OBJECT_TYPE_VALUES: frozenset[str] = frozenset(get_args(RecordObjectType))
+_PICKLIST_FIELD_TYPES = frozenset({"enum", "picklist", "select", "single_select", "dropdown"})
 
 
 def _require_limit(limit: int, *, tool_name: str, max_limit: int = 100) -> int:
@@ -303,6 +304,19 @@ def _field_options_from_mapping(mapping: dict[str, Any]) -> list[dict[str, Any]]
     return None
 
 
+def _field_requires_options(field_type: Any) -> bool:
+    return isinstance(field_type, str) and field_type.lower() in _PICKLIST_FIELD_TYPES
+
+
+def _require_picklist_options(field_name: Any, options: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
+    if options is not None:
+        return options
+    raise ToolError(
+        f"Picklist field `{field_name}` is missing options in record metadata",
+        tool_name="get_record_fields",
+    )
+
+
 def _compact_field_mapping(mapping: dict[str, Any]) -> dict[str, Any]:
     readonly = mapping.get("readonly")
     is_metric = _is_metric_mapping(mapping)
@@ -320,6 +334,8 @@ def _compact_field_mapping(mapping: dict[str, Any]) -> dict[str, Any]:
         "is_metric": is_metric,
     }
     options = _field_options_from_mapping(mapping)
+    if _field_requires_options(mapping.get("type")):
+        options = _require_picklist_options(mapping.get("name") or mapping.get("id"), options)
     if options is not None:
         field_data["options"] = options
     return field_data
@@ -337,8 +353,13 @@ def _compact_builtin_field(
     if isinstance(field_mapping, dict):
         field_data["readonly"] = field_mapping.get("readonly")
         options = _field_options_from_mapping(field_mapping)
+        field_type = field_mapping.get("type") or field_definition.get("type")
+        if _field_requires_options(field_type):
+            options = _require_picklist_options(field_definition.get("name") or field_mapping.get("name"), options)
         if options is not None:
             field_data["options"] = options
+    elif _field_requires_options(field_definition.get("type")):
+        _require_picklist_options(field_definition.get("name"), None)
     return field_data
 
 

@@ -385,7 +385,11 @@ def _build_custom_object_filters(
         if field_id is None:
             raise ToolError("Each custom object filter must include a field", tool_name=tool_name)
         if valid_fields and field_id not in valid_fields:
-            raise ToolError(f"Unknown custom object filter field `{field_id}`", tool_name=tool_name)
+            raise ToolError(
+                f"Unknown custom object filter field `{field_id}`. "
+                "Call list_custom_object_schemas(entity_uuid=...) for valid field ids.",
+                tool_name=tool_name,
+            )
         operator = _validate_custom_filter_operator(node, tool_name=tool_name)
         _validate_custom_filter_values(node, operator=operator, tool_name=tool_name)
         return {**node, "operator": operator}

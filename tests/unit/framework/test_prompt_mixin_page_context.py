@@ -29,7 +29,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.agents import _prompt_mixin as prompt_mixin_module
 from framework.agents._prompt_mixin import PromptMixin
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, ExecutionType, MessageRole
+from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
 import framework.prompts  # noqa: F401 - trigger prompt block discovery
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
@@ -827,7 +827,7 @@ def test_inject_runtime_context_puts_active_goal_on_main_agent_user_turn():
     assert "goal_1" in suffix_content
 
 
-def test_sub_agent_inject_runtime_context_appends_request_scoped_suffix():
+def test_sub_agent_inject_runtime_context_keeps_only_replay_safe_context_on_user_turn():
     host = _MixinHost()
     host.name = "ResearchAgent"
     host.role = ExecutionType.SUB_AGENT
@@ -850,15 +850,11 @@ def test_sub_agent_inject_runtime_context_appends_request_scoped_suffix():
     )
 
     assert updated[0]["content"] == "stable system prefix"
-    assert len(updated) == 3
+    assert len(updated) == 2
     user_content = updated[1]["content"]
     assert "<page_context>dashboard</page_context>" in user_content
     assert "<user_memory>" not in user_content
-    suffix = updated[2]
-    assert suffix["role"] == MessageRole.SYSTEM
-    assert suffix[ACTIVE_TURN_RUNTIME_CONTEXT_KEY] is True
-    assert "<user_memory>" in suffix["content"]
-    assert "<active_goal_context>" not in suffix["content"]
+    assert "<active_goal_context>" not in user_content
 
 
 def test_inject_runtime_context_prepends_user_prompt_blocks_and_appends_context():

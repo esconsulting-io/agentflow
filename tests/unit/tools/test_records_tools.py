@@ -200,6 +200,20 @@ def test_describe_picklist_object_type_schema_uses_record_object_enum():
     assert enum_values == {"accounts", "contacts", "opportunities"}
 
 
+def test_records_field_id_parameter_descriptions_reference_get_record_fields_id_key():
+    for tool_func in (record_metric_drilldown, update_record_field):
+        description = tool_func._tool.input_schema_openai["properties"]["field_id"]["description"]
+        assert "`id` value from get_record_fields" in description
+        assert "`field_id` from get_record_fields" not in description
+
+
+def test_describe_picklist_schema_is_direct_lookup_not_fallback():
+    description = describe_picklist._tool.description
+
+    assert "Fallback" not in description
+    assert "by name" in description
+
+
 @pytest.mark.asyncio
 async def test_get_record_fields_loads_plural_object_type():
     mock_execute = AsyncMock(
@@ -1531,6 +1545,39 @@ async def test_get_record_fields_enriches_builtin_fields_with_matching_mapping_o
 
 
 @pytest.mark.asyncio
+async def test_get_record_fields_rejects_picklist_mapping_without_options():
+    mock_execute = AsyncMock(
+        return_value={
+            "getFieldMappings": [
+                {
+                    "id": "17",
+                    "name": "healthFlag",
+                    "label": "Health Flag",
+                    "type": "picklist",
+                    "readonly": False,
+                }
+            ],
+            "getSynclyObjectDefinition": [
+                {
+                    "name": "healthFlag",
+                    "label": "Health Flag",
+                    "type": "text",
+                }
+            ],
+        }
+    )
+
+    with (
+        patch_graphql(mock_execute),
+        pytest.raises(
+            ToolError,
+            match="Picklist field `healthFlag` is missing options in record metadata",
+        ),
+    ):
+        await get_record_fields(object_type="accounts")
+
+
+@pytest.mark.asyncio
 async def test_get_record_uses_custom_fields_only_for_detail_payload():
     mock_execute = AsyncMock(
         return_value={
@@ -2407,7 +2454,10 @@ async def test_search_custom_objects_rejects_malformed_upload_payload():
             {"field": "status", "operator": "not_in", "value": "open"},
             "operator `not_in` requires a non-empty list value",
         ),
-        ({"field": "missing", "operator": "eq", "value": "open"}, "Unknown custom object filter field"),
+        (
+            {"field": "missing", "operator": "eq", "value": "open"},
+            "Call list_custom_object_schemas\\(entity_uuid=\\.\\.\\.\\) for valid field ids",
+        ),
         ({"operator": "eq", "value": "open"}, "must include a field"),
         ({"field": "status", "operator": "eq"}, "operator `eq` requires value"),
         ({"field": "status", "operator": "between", "value": "a"}, "operator `between` requires value2"),

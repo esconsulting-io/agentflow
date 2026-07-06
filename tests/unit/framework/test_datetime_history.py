@@ -329,8 +329,10 @@ def test_rebuilder_falls_through_when_started_at_missing():
 def test_live_turn_prefix_matches_rebuilt_replay_through_tool_result():
     """Turn N live rendering must match turn N+1 replay through the last tool result.
 
-    Volatile runtime context is still present for the live request, but only as a
-    trailing temporary suffix after the stable history prefix.
+    Volatile active-turn context is still present for the live request, but only
+    as a trailing temporary suffix after the stable history prefix. Session
+    context such as user memory is built into the stable system prefix outside
+    this active-turn injector.
     """
     host = _MixinHost()
     started_at = datetime(2026, 4, 20, 14, 30, 0)
@@ -422,5 +424,5 @@ def test_live_turn_prefix_matches_rebuilt_replay_through_tool_result():
     assert live_stable_prefix == replayed_stable_prefix
     assert live_rendered[-1]["role"] == MessageRole.SYSTEM
     assert "<datetime>" in live_rendered[-1]["content"]
-    assert "<user_memory>" in live_rendered[-1]["content"]
+    assert "<user_memory>" not in live_rendered[-1]["content"]
     assert "<user_memory>" not in replayed[0]["content"]

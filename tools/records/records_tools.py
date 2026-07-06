@@ -561,7 +561,7 @@ async def record_metric_drilldown(
         object_type: Record type. Use plural form: "accounts", "contacts",
             or "opportunities".
         record_id: Record to drill down on.
-        field_id: Metric field ID to expand. Use `field_id` from get_record_fields.
+        field_id: Metric field ID to expand. Use the `id` value from get_record_fields.
         limit: Max evidence items to return (1-100).
         offset: Pagination offset (0-10000).
         thread_id: Narrow results to a specific email thread.
@@ -672,7 +672,7 @@ async def update_record_field(
             or "opportunities".
         record_id: Record to update.
         value: New field value. Pass None to explicitly clear the field.
-        field_id: Field to update by ID. Use `field_id` from get_record_fields.
+        field_id: Field to update by ID. Use the `id` value from get_record_fields.
     """
     normalized_object_type = _validate_object_type(object_type, tool_name="update_record_field")
     normalized_record_id = _require_unpadded_string(record_id, field_name="record_id", tool_name="update_record_field")
@@ -937,7 +937,7 @@ async def create_contact(
     agent=RECORDS_AGENT_NAME,
     name="describe_picklist",
     label="Describe Picklist",
-    description="Get picklist/dropdown values for a specific field.",
+    description="Get active picklist/dropdown values for a specific field by name.",
     tags=["records", "fields", "picklist", "graphql"],
     group="Records",
     icon="list_bullet",
@@ -948,7 +948,7 @@ async def describe_picklist(
     object_type: RecordObjectType,
 ) -> dict[str, Any]:
     """
-    Get active picklist values for a field.
+    Get active picklist values for a field by name.
 
     Args:
         field_name: The field name.

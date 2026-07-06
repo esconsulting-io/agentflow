@@ -51,6 +51,7 @@ MAX_EMAIL_RECIPIENTS_CHARS = 2048
 MAX_EMAIL_THREAD_SCAN = 500
 MAX_EMAIL_ATTACHMENT_BYTES = 2 * 1024 * 1024
 MAX_EMAIL_ATTACHMENT_TEXT_CHARS = 12_000
+MAX_EMAIL_BODY_CHARS = 50_000
 EmailSearchLimit = Annotated[int, Field(ge=1, le=MAX_EMAIL_SEARCH_LIMIT)]
 EmailThreadLimit = Annotated[int, Field(ge=1, le=MAX_EMAIL_THREAD_LIMIT)]
 EmailLookbackDays = Annotated[int, Field(ge=1, le=MAX_EMAIL_LOOKBACK_DAYS)]
@@ -67,6 +68,7 @@ EmailRecipientString = Annotated[
         description="One or more email addresses separated by commas, with an optional single space after each comma.",
     ),
 ]
+EmailBodyChars = Annotated[int, Field(ge=1, le=MAX_EMAIL_BODY_CHARS)]
 
 
 # ---------------------------------------------------------------------------
@@ -414,7 +416,18 @@ def html_to_plain_text(html: str, max_chars: int = _MAX_BODY_CHARS) -> str:
     return text
 
 
-def _compact_email(email: dict[str, Any], include_body: bool = False) -> dict[str, Any]:
+def _cap_email_body(text: str, max_chars: int) -> tuple[str, bool]:
+    if len(text) <= max_chars:
+        return text, False
+    return text[:max_chars] + "...", True
+
+
+def _compact_email(
+    email: dict[str, Any],
+    include_body: bool = False,
+    *,
+    max_body_chars: int = _MAX_BODY_CHARS,
+) -> dict[str, Any]:
     provider_message_id = email.get("messageId")
     rfc_message_id = email_rfc_message_id(email)
     references = email_references(email)
@@ -435,14 +448,20 @@ def _compact_email(email: dict[str, Any], include_body: bool = False) -> dict[st
         "timestamp": email.get("messageTimestamp"),
         "preview": email.get("preview"),
     }
+    headers = email.get("headers")
+    if isinstance(headers, list) and headers:
+        compact["headers"] = [
+            {"name": header.get("name"), "value": header.get("value")} for header in headers if isinstance(header, dict)
+        ]
     if include_body:
         raw_body = email.get("body")
         if isinstance(raw_body, str) and raw_body.strip():
-            body = html_to_plain_text(raw_body)
+            plain_body = html_to_plain_text(raw_body, max_chars=0)
+            body, truncated = _cap_email_body(plain_body, max_chars=max_body_chars)
             compact["body"] = body
             compact["body_char_count"] = len(raw_body)
-            compact["body_truncated"] = len(body) > _MAX_BODY_CHARS
-            compact["body_char_limit"] = _MAX_BODY_CHARS
+            compact["body_truncated"] = truncated
+            compact["body_char_limit"] = max_body_chars
         accounts = email.get("accounts")
         if isinstance(accounts, list) and accounts:
             compact["account"] = accounts[0].get("accountName", "")
@@ -639,22 +658,31 @@ async def _parsed_attachment_text(
     description=(
         "Get a specific email by email_id. Returns "
         "{email: {email_id, provider_message_id, rfc_message_id, references, source, thread_id, subject, "
-        "from, to, cc, body, direction, timestamp, attachments, ...}}."
+        "from, to, cc, body, direction, timestamp, attachments, ...}}. Body defaults to 50,000 chars; "
+        "pass max_chars for a smaller cap."
     ),
     tags=["emails", "read", "graphql"],
     group="Emails",
     icon="gmail",
     source_type="emails",
 )
-async def get_email(email_id: str) -> dict[str, Any]:
+async def get_email(email_id: str, max_chars: EmailBodyChars = MAX_EMAIL_BODY_CHARS) -> dict[str, Any]:
     """
     Get an email with bounded body text and attachment metadata.
 
     Args:
         email_id: Email identifier (`email_id`) from email/thread tool results.
+        max_chars: Maximum body characters to return (1-50,000). Defaults to 50,000.
     """
+    max_chars = require_int_range_tool(
+        max_chars,
+        field_name="max_chars",
+        tool_name="get_email",
+        minimum=1,
+        maximum=MAX_EMAIL_BODY_CHARS,
+    )
     email = await _fetch_email_detail(email_id, include_body=True, tool_name="get_email")
-    return {"email": _compact_email(email, include_body=True)}
+    return {"email": _compact_email(email, include_body=True, max_body_chars=max_chars)}
 
 
 @depends_on_client("graphql")
