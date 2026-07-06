@@ -1,14 +1,32 @@
+from datetime import datetime, timezone
 import sys
 from unittest.mock import patch
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context, set_memory_policy
+from framework.context.tool_context import (
+    clear_context,
+    set_conversation_id,
+    set_conversation_metadata,
+    set_full_context,
+    set_memory_policy,
+)
 from framework.database.base import MemoryData
+from framework.models.enums import ExecutionType
 import framework.prompts  # noqa: F401 — trigger content discovery
 from framework.prompts.block_registry import prompt_block_registry
+from framework.prompts.user_memory_snapshot import (
+    USER_MEMORY_DELTA_BLOCK_NAME,
+    USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY,
+    USER_MEMORY_SNAPSHOT_METADATA_KEY,
+    USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY,
+    memory_policy_scope_key,
+    rendered_user_memory_snapshot_metadata,
+    stored_user_memory_snapshot,
+)
 
 user_memory_mod = sys.modules["_prompts.user_memory"]
+user_memory_delta_mod = sys.modules["_prompts.user_memory_delta"]
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -29,7 +47,13 @@ def _clean_context():
     clear_context()
 
 
-def _make_memory(content: str, scope: str = "user", agent_id: str | None = None) -> MemoryData:
+def _make_memory(
+    content: str,
+    scope: str = "user",
+    agent_id: str | None = None,
+    updated_at: datetime | None = None,
+) -> MemoryData:
+    timestamp = updated_at or datetime(2026, 1, 1, tzinfo=timezone.utc)
     return MemoryData(
         id=f"{scope}-memory",
         owner_user_id="u1",
@@ -37,8 +61,8 @@ def _make_memory(content: str, scope: str = "user", agent_id: str | None = None)
         agent_id=agent_id,
         kind="core",
         content=content,
-        created_at="2026-01-01T00:00:00",
-        updated_at="2026-01-01T00:00:00",
+        created_at=timestamp,
+        updated_at=timestamp,
     )
 
 
@@ -48,6 +72,16 @@ def _user_section(content: str) -> str:
 
 def _agent_section(content: str) -> str:
     return f"<agent_memory>\n{AGENT_MEMORY_NOTICE}\n{content}\n</agent_memory>"
+
+
+def _stored_snapshot_metadata(snapshot: str, *, anchor: datetime | None = None) -> dict[str, str]:
+    return {
+        USER_MEMORY_SNAPSHOT_METADATA_KEY: snapshot,
+        USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: memory_policy_scope_key(),
+        USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: (
+            anchor or datetime(2026, 1, 1, tzinfo=timezone.utc)
+        ).isoformat(),
+    }
 
 
 async def test_returns_empty_when_no_user_id():
@@ -90,6 +124,186 @@ async def test_renders_both_sections_when_agent_active_and_both_have_content():
         ]
     )
     assert result == expected
+
+
+async def test_render_records_policy_scope_and_data_anchor_metadata(monkeypatch: pytest.MonkeyPatch):
+    set_full_context(bearer_token=None, tenant_id="t", user_id="u1", agent_id="agent-x")
+    older = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    newer = datetime(2026, 1, 2, tzinfo=timezone.utc)
+
+    async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
+        if scope == "user":
+            return [_make_memory("Older user fact.", updated_at=older)]
+        return [_make_memory("Newer agent fact.", scope="agent", agent_id="agent-x", updated_at=newer)]
+
+    monkeypatch.setattr("framework.memory.memory_service.list_core_memories", fake_list)
+
+    await user_memory_mod.render()
+
+    assert rendered_user_memory_snapshot_metadata() == {
+        USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: memory_policy_scope_key(),
+        USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: newer.isoformat(),
+    }
+
+
+async def test_render_reuses_stored_conversation_snapshot(monkeypatch: pytest.MonkeyPatch):
+    stored = _user_section("- User prefers concise answers.")
+    set_conversation_metadata(_stored_snapshot_metadata(stored))
+
+    async def fail_list(*_args, **_kwargs):
+        raise AssertionError("stored snapshot should avoid live core memory lookup")
+
+    monkeypatch.setattr("framework.memory.memory_service.list_core_memories", fail_list)
+
+    assert await user_memory_mod.render() == stored
+    assert rendered_user_memory_snapshot_metadata() == {
+        USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY: memory_policy_scope_key(),
+        USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY: datetime(2026, 1, 1, tzinfo=timezone.utc).isoformat(),
+    }
+
+
+async def test_stored_snapshot_rejects_whitespace_only_metadata():
+    set_conversation_metadata({USER_MEMORY_SNAPSHOT_METADATA_KEY: "  "})
+
+    assert stored_user_memory_snapshot() is None
+
+
+async def test_registry_build_reuses_stored_conversation_start_snapshot(monkeypatch: pytest.MonkeyPatch):
+    first_content = _user_section("- First turn memory.")
+    second_content = _user_section("- Later memory.")
+    set_full_context(bearer_token=None, tenant_id="t", user_id="u1")
+    set_conversation_id("conv-memory")
+    prompt_block_registry.invalidate_block_cache("user_memory", tenant_id="t")
+    calls = 0
+
+    async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
+        nonlocal calls
+        calls += 1
+        return [_make_memory("First turn memory." if calls == 1 else "Later memory.")]
+
+    monkeypatch.setattr("framework.memory.memory_service.list_core_memories", fake_list)
+    try:
+        first = await prompt_block_registry.build_blocks("MainAgent", role=ExecutionType.AGENT, names=["user_memory"])
+        prompt_block_registry.invalidate_block_cache("user_memory", tenant_id="t")
+        set_conversation_metadata(_stored_snapshot_metadata(first["user_memory"]))
+        second = await prompt_block_registry.build_blocks("MainAgent", role=ExecutionType.AGENT, names=["user_memory"])
+    finally:
+        prompt_block_registry.invalidate_block_cache("user_memory", tenant_id="t")
+
+    assert first == {"user_memory": first_content}
+    assert second == {"user_memory": first_content}
+    assert second != {"user_memory": second_content}
+
+
+async def test_delta_reminder_renders_only_memories_missing_from_snapshot(monkeypatch: pytest.MonkeyPatch):
+    snapshot_anchor_updated_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    stored = "\n".join(
+        [
+            _user_section("- Existing user fact."),
+            _agent_section("- Existing agent fact."),
+        ]
+    )
+    set_full_context(bearer_token=None, tenant_id="t", user_id="u1", agent_id="agent-x")
+    set_conversation_metadata(_stored_snapshot_metadata(stored, anchor=snapshot_anchor_updated_at))
+
+    async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
+        if scope == "user":
+            return [
+                _make_memory("Existing user fact."),
+                _make_memory("New user fact.", updated_at=datetime(2026, 1, 2, tzinfo=timezone.utc)),
+            ]
+        return [
+            _make_memory("Existing agent fact.", scope="agent", agent_id="agent-x"),
+            _make_memory(
+                "New agent fact.",
+                scope="agent",
+                agent_id="agent-x",
+                updated_at=datetime(2026, 1, 2, tzinfo=timezone.utc),
+            ),
+        ]
+
+    monkeypatch.setattr("framework.memory.memory_service.list_core_memories", fake_list)
+
+    result = await user_memory_delta_mod.render()
+
+    assert "<user_memory_delta>" in result
+    assert "- New user fact." in result
+    assert "- Existing user fact." not in result
+    assert "<agent_memory_delta>" in result
+    assert "- New agent fact." in result
+    assert "- Existing agent fact." not in result
+
+
+async def test_delta_reminder_excludes_old_memories_omitted_from_truncated_snapshot(monkeypatch: pytest.MonkeyPatch):
+    snapshot_anchor_updated_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    set_full_context(bearer_token=None, tenant_id="t", user_id="u1")
+    set_conversation_metadata(
+        _stored_snapshot_metadata(_user_section("- Pinned fact."), anchor=snapshot_anchor_updated_at)
+    )
+
+    async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
+        return [
+            _make_memory("Pinned fact."),
+            _make_memory("Old fact omitted by snapshot cap."),
+            _make_memory("New fact.", updated_at=datetime(2026, 1, 2, tzinfo=timezone.utc)),
+        ]
+
+    monkeypatch.setattr("framework.memory.memory_service.list_core_memories", fake_list)
+
+    result = await user_memory_delta_mod.render()
+
+    assert "- New fact." in result
+    assert "- Old fact omitted by snapshot cap." not in result
+
+
+async def test_delta_reminder_excludes_memory_updated_exactly_at_snapshot_anchor(monkeypatch: pytest.MonkeyPatch):
+    snapshot_anchor_updated_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    set_full_context(bearer_token=None, tenant_id="t", user_id="u1")
+    set_conversation_metadata(
+        _stored_snapshot_metadata(_user_section("- Existing fact."), anchor=snapshot_anchor_updated_at)
+    )
+
+    async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
+        return [
+            _make_memory("Existing fact.", updated_at=snapshot_anchor_updated_at),
+            _make_memory(
+                "New fact.",
+                updated_at=datetime(2026, 1, 1, microsecond=1, tzinfo=timezone.utc),
+            ),
+        ]
+
+    monkeypatch.setattr("framework.memory.memory_service.list_core_memories", fake_list)
+
+    result = await user_memory_delta_mod.render()
+
+    assert "- New fact." in result
+    assert "- Existing fact." not in result
+
+
+async def test_stored_snapshot_policy_scope_mismatch_rerenders(monkeypatch: pytest.MonkeyPatch):
+    stored = _user_section("- Stored fact.")
+    set_full_context(bearer_token=None, tenant_id="t", user_id="u1", agent_id="agent-x")
+    set_conversation_metadata(_stored_snapshot_metadata(stored))
+    set_memory_policy({"include_user_core": False, "include_agent_core": True})
+
+    async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
+        assert scope == "agent"
+        return [_make_memory("Policy-specific agent fact.", scope="agent", agent_id="agent-x")]
+
+    monkeypatch.setattr("framework.memory.memory_service.list_core_memories", fake_list)
+
+    result = await user_memory_mod.render()
+
+    assert result == _agent_section("- Policy-specific agent fact.")
+
+
+async def test_delta_registration_is_uncached_reminder():
+    reg = prompt_block_registry.get_block(USER_MEMORY_DELTA_BLOCK_NAME)
+
+    assert reg is not None
+    assert reg.scope == "turn"
+    assert reg.no_cache is True
+    assert "reminder" in reg.tags
 
 
 async def test_renders_empty_when_both_scopes_empty():
@@ -135,23 +349,12 @@ async def test_core_memory_prompt_has_hard_render_budget():
     assert result == _user_section("- 12345")
 
 
-async def test_scope_key_changes_with_agent_id():
+async def test_user_memory_registration_bypasses_registry_cache():
     reg = prompt_block_registry.get_block("user_memory")
+
     assert reg is not None
-    assert reg.scope_key is not None
-
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1", agent_id="agent-x")
-    key_x = reg.scope_key()
-
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1", agent_id="agent-y")
-    key_y = reg.scope_key()
-
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1")
-    key_no_agent = reg.scope_key()
-
-    assert key_x != key_y
-    assert key_x != key_no_agent
-    assert key_y != key_no_agent
+    assert reg.no_cache is True
+    assert reg.scope_key is None
 
 
 async def test_user_memory_registration_targets_all_agents_by_default():

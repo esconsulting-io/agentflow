@@ -3,6 +3,7 @@ persistence, context-loading warnings, and history rebuild for agent chat."""
 
 import asyncio
 from collections.abc import Awaitable, Callable
+from datetime import datetime
 import time
 from typing import Any, Literal, NamedTuple
 
@@ -32,7 +33,13 @@ from config.settings import (
     GOAL_REMINDER_USER_TURN_INTERVAL,
 )
 from framework.context.entity_resolvers import resolve_entities
-from framework.context.tool_context import set_agent_id, set_agent_name, set_conversation_id, set_conversation_metadata
+from framework.context.tool_context import (
+    ensure_request_cache,
+    set_agent_id,
+    set_agent_name,
+    set_conversation_id,
+    set_conversation_metadata,
+)
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, constraint_name, sqlstate
 from framework.database.base import (
     USER_VISIBLE_CHAT_ORIGIN_TYPES,
@@ -78,6 +85,13 @@ from framework.prompts.runtime_blocks import (
 )
 from framework.prompts.system_context import conversation_summary_event
 from framework.prompts.tasks_overview_snapshot import TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY
+from framework.prompts.user_memory_snapshot import (
+    USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY,
+    USER_MEMORY_SNAPSHOT_METADATA_KEY,
+    USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY,
+    memory_policy_scope_key,
+    rendered_user_memory_snapshot_metadata,
+)
 from framework.services import agent_chat_runtime
 from framework.services.conversation_service import (
     SYSTEM_CHAT_ORIGIN_TYPE,
@@ -107,6 +121,12 @@ _GATHER_TIMEOUT_ARCHIVAL_RECALL = 5.0
 _GATHER_TIMEOUT_CONVERSATION_RECALL = 5.0
 
 
+_CONVERSATION_START_PROMPT_SNAPSHOT_BLOCKS: dict[str, str] = {
+    TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: "tasks_overview",
+    USER_MEMORY_SNAPSHOT_METADATA_KEY: "user_memory",
+}
+
+
 _GATHER_TIMEOUT_USER_PROFILE = 5.0
 
 
@@ -130,6 +150,22 @@ _PREPARATION_PROGRESS_STATUSES = {
     "prompt_configs": "Loading prompt configuration...",
     "prompt_blocks": "Building context...",
 }
+
+
+def _conversation_metadata_has_complete_user_memory_snapshot(conversation_metadata: dict[str, Any]) -> bool:
+    snapshot = conversation_metadata.get(USER_MEMORY_SNAPSHOT_METADATA_KEY)
+    if not isinstance(snapshot, str) or not snapshot or snapshot != snapshot.strip():
+        return False
+    if conversation_metadata.get(USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY) != memory_policy_scope_key():
+        return False
+    anchor_updated_at = conversation_metadata.get(USER_MEMORY_SNAPSHOT_ANCHOR_UPDATED_AT_METADATA_KEY)
+    if not isinstance(anchor_updated_at, str) or not anchor_updated_at:
+        return False
+    try:
+        datetime.fromisoformat(anchor_updated_at)
+    except ValueError:
+        return False
+    return True
 
 
 _CONVERSATION_PART_PKEY_CONSTRAINT = "conversation_parts_pkey"
@@ -300,6 +336,61 @@ async def _build_prompt_block_sources_for_agent(
     except Exception as exc:  # noqa: BLE001 - non-contract block build failures can degrade with a model warning
         logger.warning(f"Prompt block preload failed for agent {agent.name!r}: {exc}")
         return None, fallback_db_prompt_blocks
+
+
+def _conversation_start_prompt_snapshot_metadata(
+    conversation_metadata: dict[str, Any],
+    context_blocks_snapshot: Any,
+) -> dict[str, str]:
+    if not isinstance(context_blocks_snapshot, dict):
+        return {}
+
+    metadata: dict[str, str] = {}
+    tasks_snapshot = context_blocks_snapshot.get(
+        _CONVERSATION_START_PROMPT_SNAPSHOT_BLOCKS[TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY]
+    )
+    if (
+        TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY not in conversation_metadata
+        and isinstance(tasks_snapshot, str)
+        and tasks_snapshot
+        and tasks_snapshot == tasks_snapshot.strip()
+    ):
+        metadata[TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY] = tasks_snapshot
+
+    memory_snapshot = context_blocks_snapshot.get(
+        _CONVERSATION_START_PROMPT_SNAPSHOT_BLOCKS[USER_MEMORY_SNAPSHOT_METADATA_KEY]
+    )
+    rendered_memory_metadata = rendered_user_memory_snapshot_metadata()
+    if (
+        not _conversation_metadata_has_complete_user_memory_snapshot(conversation_metadata)
+        and isinstance(memory_snapshot, str)
+        and memory_snapshot
+        and memory_snapshot == memory_snapshot.strip()
+        and rendered_memory_metadata
+    ):
+        metadata[USER_MEMORY_SNAPSHOT_METADATA_KEY] = memory_snapshot
+        metadata.update(rendered_memory_metadata)
+
+    return metadata
+
+
+async def _persist_conversation_start_prompt_snapshots(
+    *,
+    conversation_id: str,
+    metadata: dict[str, str],
+) -> None:
+    if not metadata:
+        return
+
+    try:
+        await ConversationService.update_conversation(
+            conversation_id,
+            metadata=metadata,
+            return_updated=False,
+        )
+    except Exception as exc:  # noqa: BLE001 - prompt snapshot persistence must not break chat preparation
+        safe_increment("conversation_start_prompt_snapshot_persist_failed")
+        logger.warning(f"Failed to persist conversation-start prompt snapshots: {exc}")
 
 
 async def _persist_user_message(
@@ -1115,6 +1206,7 @@ async def _prepare_agent_chat_run(
     conversation_metadata = conversation.metadata if isinstance(getattr(conversation, "metadata", None), dict) else {}
     set_conversation_id(conversation_id)
     set_conversation_metadata(conversation_metadata)
+    ensure_request_cache()
     emitted_preparation_progress: set[str] = set()
 
     def record_preparation_timing(name: str, started_at: float) -> None:
@@ -1412,26 +1504,17 @@ async def _prepare_agent_chat_run(
     simulated_workflow_turn = _resolve_simulated_workflow_turn(conversation_origin_type, origin_metadata)
     schedule_memory = not automated_turn
     context_blocks_snapshot, db_prompt_blocks = prompt_block_sources  # type: ignore[misc]
-    if (
-        isinstance(context_blocks_snapshot, dict)
-        and TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY not in conversation_metadata
-        and isinstance(task_overview_snapshot := context_blocks_snapshot.get("tasks_overview"), str)
-        and task_overview_snapshot
-    ):
-
-        async def _persist_tasks_overview_snapshot() -> None:
-            try:
-                await ConversationService.update_conversation(
-                    conversation_id,
-                    metadata={TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: task_overview_snapshot},
-                    return_updated=False,
-                )
-            except Exception as exc:  # noqa: BLE001 - prompt snapshot persistence must not break chat preparation
-                logger.warning(f"Failed to persist tasks_overview conversation snapshot: {exc}")
-
+    snapshot_metadata = _conversation_start_prompt_snapshot_metadata(
+        conversation_metadata=conversation_metadata,
+        context_blocks_snapshot=context_blocks_snapshot,
+    )
+    if snapshot_metadata:
         fire_and_forget(
-            _persist_tasks_overview_snapshot(),
-            description="tasks_overview conversation snapshot persistence",
+            _persist_conversation_start_prompt_snapshots(
+                conversation_id=conversation_id,
+                metadata=snapshot_metadata,
+            ),
+            description="conversation-start prompt snapshot persistence",
         )
     all_entities = context_resolution.entities
     kb_results = kb_search.results

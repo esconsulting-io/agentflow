@@ -170,11 +170,9 @@ def test_mutable_catalog_blocks_route_to_runtime_user_context_not_system_prefix(
     host = _MixinHost()
     registry = PromptBlockRegistry()
     registry._register(PromptBlockRegistration(name="available_wiki", scope="conversation"))
-    registry._register(PromptBlockRegistration(name="user_memory", scope="conversation"))
     groups = route_registered_prompt_blocks(
         {
             "available_wiki": "<available_wiki>\n  <page_count>1</page_count>\n</available_wiki>",
-            "user_memory": "<user_memory>\nremembered fact\n</user_memory>",
         },
         agent_name=MAIN_AGENT_NAME,
         registry=registry,
@@ -186,8 +184,26 @@ def test_mutable_catalog_blocks_route_to_runtime_user_context_not_system_prefix(
     assert host._build_session_context_block(request_context) is None
     assert host._build_runtime_user_context_blocks(request_context) == [
         "<available_wiki>\n  <page_count>1</page_count>\n</available_wiki>",
-        "<user_memory>\nremembered fact\n</user_memory>",
     ]
+
+
+def test_user_memory_snapshot_routes_to_session_system_prefix():
+    host = _MixinHost()
+    registry = PromptBlockRegistry()
+    registry._register(PromptBlockRegistration(name="user_memory", scope="conversation"))
+    groups = route_registered_prompt_blocks(
+        {"user_memory": "<user_memory>\nremembered fact\n</user_memory>"},
+        agent_name=MAIN_AGENT_NAME,
+        registry=registry,
+    )
+    request_context = RuntimeContext()
+    add_prompt_block_groups_to_request_context(request_context, groups)
+
+    block = host._build_session_context_block(request_context)
+
+    assert block is not None
+    assert "<user_memory>\nremembered fact\n</user_memory>" in block
+    assert host._build_runtime_user_context_blocks(request_context) == []
 
 
 def test_session_context_block_none_when_only_page_and_no_identity():
@@ -218,7 +234,7 @@ def test_session_context_block_keeps_non_reminder_runtime_blocks():
     assert "personalization" in result
 
 
-def test_sub_agent_session_context_routes_user_memory_and_page_to_current_turn():
+def test_sub_agent_session_context_routes_page_to_current_turn_and_keeps_user_memory_snapshot_in_system():
     host = _MixinHost()
     host.name = "ResearchAgent"
     host.role = ExecutionType.SUB_AGENT
@@ -231,10 +247,10 @@ def test_sub_agent_session_context_routes_user_memory_and_page_to_current_turn()
 
     result = host._build_session_context_block(request_context)
 
-    assert result is None
+    assert result is not None
+    assert "<user_memory>\n- User prefers concise answers.\n</user_memory>" in result
     assert host._build_runtime_user_context_blocks(request_context) == [
         "<page_context>dashboard</page_context>",
-        "<user_memory>\n- User prefers concise answers.\n</user_memory>",
     ]
 
 

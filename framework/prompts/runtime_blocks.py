@@ -33,16 +33,15 @@ logger = get_logger()
 # Runtime prompt blocks whose content varies within a conversation and therefore
 # belongs on the active user turn rather than in the cached system prefix.
 # Only replay-safe, user-turn-local context belongs in the persisted subset.
-# Mutable catalog/controller state such as wiki counts, active goals, and memory
-# is reloaded fresh instead of being baked into historical turn input. Task
-# counts are a conversation-start snapshot and remain in the session/system
-# context instead.
+# Mutable catalog/controller state such as wiki counts and active goals is
+# reloaded fresh instead of being baked into historical turn input. Task counts
+# and core memory are conversation-start snapshots and remain in the
+# session/system context instead.
 PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS: tuple[str, ...] = ("page", "selection")
 RUNTIME_USER_CONTEXT_BLOCK_KEYS: tuple[str, ...] = (
     *PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS,
     ACTIVE_GOAL_RUNTIME_BLOCK_NAME,
     "available_wiki",
-    "user_memory",
 )
 
 
