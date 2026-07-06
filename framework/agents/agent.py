@@ -137,6 +137,7 @@ _OPEN_MODEL_STREAM_DIAGNOSTIC = "open_model_stream"
 _STREAM_MODEL_RESPONSE_DIAGNOSTIC = "stream_model_response"
 _EMPTY_RESPONSE_MAX_RETRIES = 1
 _TURN_STREAM_MAX_RETRIES = 2
+_REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS = 5.0
 _RETRYABLE_TURN_STREAM_EXCEPTIONS = (*LLM_INTERACTIVE_RETRYABLE_EXCEPTIONS, StreamIdleTimeout)
 _NON_RETRYABLE_TURN_STREAM_EXCEPTIONS = (
     litellm.exceptions.AuthenticationError,
@@ -429,6 +430,18 @@ class Agent(PromptMixin, Executable):
             ),
             seq=context.next_seq() if seq is None else seq,
         )
+
+    def _reflection_verifying_content(
+        self, *, context: ExecutionContext, attempt: int, max_attempts: int
+    ) -> dict[str, Any]:
+        content: dict[str, Any] = {
+            "reflection_verifying": True,
+            "reflection_attempt": attempt,
+            "reflection_max_attempts": max_attempts,
+        }
+        if context.conversation_id is not None:
+            content["conversation_id"] = context.conversation_id
+        return content
 
     def _validate_llm_config(self, llm_config: dict[str, Any]) -> None:
         """Validate required LLM configuration."""
@@ -2956,7 +2969,7 @@ class Agent(PromptMixin, Executable):
             )
             try:
                 try:
-                    async for event, result in self._process_chat_turn(
+                    turn_stream = self._process_chat_turn(
                         context,
                         durable_stream=True,
                         params=turn_params,
@@ -2967,16 +2980,75 @@ class Agent(PromptMixin, Executable):
                         injection_invariants=run_state.injection_invariants,
                         allowed_artifact_types=run_state.allowed_artifact_types,
                         resolved_tenant_model=run_state.resolved_tenant_model,
-                    ):
-                        if event is not None:
-                            if will_reflect:
-                                buffered_events.append(event)
-                            else:
-                                if _is_client_visible_content_delta(event):
-                                    streamed_visible_content_to_client = True
-                                yield event, None
-                        if result is not None:
-                            turn_result = result
+                    )
+                    if will_reflect and context.stream:
+                        turn_iter = turn_stream.__aiter__()
+                        next_turn_item: asyncio.Task[tuple[Event | None, ChatTurnResult | None]] | None = (
+                            asyncio.create_task(anext(turn_iter))
+                        )
+                        draft_status_started = False
+                        next_draft_status_at = time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
+                        try:
+                            while True:
+                                timeout = max(0.0, next_draft_status_at - time.monotonic())
+                                if next_turn_item is None:
+                                    next_turn_item = asyncio.create_task(anext(turn_iter))
+                                done, _ = await asyncio.wait({next_turn_item}, timeout=timeout)
+                                if not done:
+                                    draft_status_content: dict[str, Any] = {
+                                        "reflection_drafting": True,
+                                        "reflection_attempt": ts.reflection_attempts + 1,
+                                        "reflection_max_attempts": run_state.max_reflection_attempts,
+                                    }
+                                    yield self._turn_status_event(context, draft_status_content), None
+                                    next_draft_status_at = (
+                                        time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
+                                    )
+                                    continue
+                                try:
+                                    event, result = next_turn_item.result()
+                                except StopAsyncIteration:
+                                    break
+                                next_turn_item = None
+                                if event is not None and event.type == EventType.DELTA and not draft_status_started:
+                                    draft_status_started = True
+                                    next_draft_status_at = (
+                                        time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
+                                    )
+                                    draft_status_content = {
+                                        "reflection_drafting": True,
+                                        "reflection_attempt": ts.reflection_attempts + 1,
+                                        "reflection_max_attempts": run_state.max_reflection_attempts,
+                                    }
+                                    yield self._turn_status_event(context, draft_status_content), None
+                                if event is not None:
+                                    buffered_events.append(event)
+                                if result is not None:
+                                    turn_result = result
+                        finally:
+                            if next_turn_item is not None and not next_turn_item.done():
+                                next_turn_item.cancel()
+                                with contextlib.suppress(asyncio.CancelledError):
+                                    await next_turn_item
+                            try:
+                                await turn_iter.aclose()
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning(
+                                    f"Failed to close reflection-buffered turn stream: {exc}",
+                                    event="agent.reflection_progress_turn_stream_close_failed",
+                                    data={"agent": self.name, "error_type": type(exc).__name__},
+                                )
+                    else:
+                        async for event, result in turn_stream:
+                            if event is not None:
+                                if will_reflect:
+                                    buffered_events.append(event)
+                                else:
+                                    if _is_client_visible_content_delta(event):
+                                        streamed_visible_content_to_client = True
+                                    yield event, None
+                            if result is not None:
+                                turn_result = result
                 finally:
                     self._remove_turn_budget_warning_message(
                         context=context,
@@ -3075,11 +3147,11 @@ class Agent(PromptMixin, Executable):
                 # reflection decides; the reject/approve events remain the source
                 # of truth.
                 if context.stream:
-                    verifying_content: dict[str, Any] = {
-                        "reflection_verifying": True,
-                        "reflection_attempt": ts.reflection_attempts + 1,
-                        "reflection_max_attempts": run_state.max_reflection_attempts,
-                    }
+                    verifying_content = self._reflection_verifying_content(
+                        context=context,
+                        attempt=ts.reflection_attempts + 1,
+                        max_attempts=run_state.max_reflection_attempts,
+                    )
                     yield self._turn_status_event(context, verifying_content), None
                 reflection_phase = TracePhase.start(
                     context,
@@ -3092,15 +3164,70 @@ class Agent(PromptMixin, Executable):
                 )
                 yield reflection_phase.start_event(), None
                 try:
-                    async for event, refinement in self._run_reflection(
+                    reflection_stream = self._run_reflection(
                         context=context,
                         run_state=run_state,
                         turn_result=turn_result,
-                    ):
-                        if event is not None:
-                            yield event, None
-                        if refinement is not None:
-                            reflection_request = refinement
+                    )
+                    if context.stream:
+                        reflection_iter = reflection_stream.__aiter__()
+                        next_reflection_item: asyncio.Task[tuple[Event | None, str | None]] | None = (
+                            asyncio.create_task(anext(reflection_iter))
+                        )
+                        next_reflection_status_at = time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
+                        try:
+                            while True:
+                                timeout = max(0.0, next_reflection_status_at - time.monotonic())
+                                if next_reflection_item is None:
+                                    next_reflection_item = asyncio.create_task(anext(reflection_iter))
+                                done, _ = await asyncio.wait({next_reflection_item}, timeout=timeout)
+                                if not done:
+                                    yield (
+                                        self._turn_status_event(
+                                            context,
+                                            self._reflection_verifying_content(
+                                                context=context,
+                                                attempt=max(1, ts.reflection_attempts),
+                                                max_attempts=run_state.max_reflection_attempts,
+                                            ),
+                                        ),
+                                        None,
+                                    )
+                                    next_reflection_status_at = (
+                                        time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
+                                    )
+                                    continue
+                                try:
+                                    event, refinement = next_reflection_item.result()
+                                except StopAsyncIteration:
+                                    break
+                                next_reflection_item = None
+                                next_reflection_status_at = (
+                                    time.monotonic() + _REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS
+                                )
+                                if event is not None:
+                                    yield event, None
+                                if refinement is not None:
+                                    reflection_request = refinement
+                        finally:
+                            if next_reflection_item is not None and not next_reflection_item.done():
+                                next_reflection_item.cancel()
+                                with contextlib.suppress(asyncio.CancelledError):
+                                    await next_reflection_item
+                            try:
+                                await reflection_iter.aclose()
+                            except Exception as exc:  # noqa: BLE001
+                                logger.warning(
+                                    f"Failed to close reflection progress stream: {exc}",
+                                    event="agent.reflection_progress_stream_close_failed",
+                                    data={"agent": self.name, "error_type": type(exc).__name__},
+                                )
+                    else:
+                        async for event, refinement in reflection_stream:
+                            if event is not None:
+                                yield event, None
+                            if refinement is not None:
+                                reflection_request = refinement
                 except Exception as exc:
                     yield await _complete_trace_phase(context, reflection_phase, success=False, exc=exc), None
                     raise

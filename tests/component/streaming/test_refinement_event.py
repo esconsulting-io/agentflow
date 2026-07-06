@@ -13,6 +13,7 @@ The negative case also matters: when reflection accepts the preamble, the
 event must NOT fire, otherwise the hint would flash on every turn.
 """
 
+import asyncio
 from collections.abc import AsyncIterator
 from types import SimpleNamespace
 from typing import Any
@@ -142,6 +143,45 @@ class _ReflectionAgent(Agent):
         )
 
 
+class _SlowDraftReflectionAgent(_ReflectionAgent):
+    async def chat(self, messages, context, **_kwargs):  # noqa: ARG002
+        self._chat_turn += 1
+        text = self._turn_text[min(self._chat_turn - 1, len(self._turn_text) - 1)]
+        yield (
+            Event.delta(
+                call_id=context.call_id,
+                content=text[:20],
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+                metadata=context.metadata,
+                seq=context.next_seq(),
+            ),
+            None,
+        )
+        await asyncio.sleep(0.1)
+        yield (
+            Event.delta(
+                call_id=context.call_id,
+                content=text[20:],
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+                metadata=context.metadata,
+                seq=context.next_seq(),
+            ),
+            None,
+        )
+        yield (
+            None,
+            ChatTurnPayload(
+                final_response=text,
+                tool_calls=[],
+                reasoning_summary=None,
+                thinking_blocks=None,
+                reasoning_items=None,
+            ),
+        )
+
+
 def _reject_refinement_events(events: list[Event]) -> list[Event]:
     """REFINEMENT events that signal a rejected draft.
 
@@ -239,6 +279,106 @@ async def test_refinement_event_emitted_when_preamble_rejected():
         if e.type == EventType.DELTA and e.call_id == "root_call" and e.content == _REFINED_DRAFT
     )
     assert refining_idx < refined_delta_idx, "refinement must be emitted before the refined response starts"
+
+
+def _drafting_status_events(events: list[Event]) -> list[Event]:
+    return [
+        e
+        for e in events
+        if e.type == EventType.REFINEMENT
+        and isinstance(e.content, dict)
+        and e.content.get("reflection_drafting") is True
+    ]
+
+
+@pytest.mark.asyncio
+async def test_drafting_status_repeats_while_reflection_buffers_draft(monkeypatch):
+    """Reflection buffers answer deltas, but it must not make the live stream
+    look hung while a long draft is still being produced.
+    """
+    monkeypatch.setattr("framework.agents.agent._REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS", 0.02)
+    agent = _SlowDraftReflectionAgent(reflect_outcomes=[(True, "")])
+
+    events: list[Event] = []
+    with (
+        patch(
+            "framework.agents.agent.ExecutionService.record_agent_text_segment",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
+            "framework.agents.agent.ExecutionService.log_execution_metrics",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+    ):
+        async for event in agent.run(
+            input="explain reflection",
+            stream=True,
+            verbose=True,
+            call_id="root_call",
+            conversation_history=[],
+        ):
+            events.append(event)
+
+    drafting_events = _drafting_status_events(events)
+    assert len(drafting_events) >= 4
+    assert drafting_events[0].content == {
+        "reflection_drafting": True,
+        "reflection_attempt": 1,
+        "reflection_max_attempts": 1,
+    }
+
+    first_drafting_idx = events.index(drafting_events[0])
+    first_visible_draft_idx = next(
+        i for i, e in enumerate(events) if e.type == EventType.DELTA and e.call_id == "root_call"
+    )
+    assert first_drafting_idx < first_visible_draft_idx
+
+
+@pytest.mark.asyncio
+async def test_drafting_status_resumes_after_reflection_rejects_regeneration(monkeypatch):
+    monkeypatch.setattr("framework.agents.agent._REFLECTION_PROGRESS_STATUS_INTERVAL_SECONDS", 0.02)
+    agent = _SlowDraftReflectionAgent(
+        reflect_outcomes=[
+            (False, "first draft missed the point"),
+            (True, ""),
+        ]
+    )
+
+    events: list[Event] = []
+    with (
+        patch(
+            "framework.agents.agent.ExecutionService.record_agent_text_segment",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
+            "framework.agents.agent.ExecutionService.log_execution_metrics",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+    ):
+        async for event in agent.run(
+            input="explain reflection",
+            stream=True,
+            verbose=True,
+            call_id="root_call",
+            conversation_history=[],
+        ):
+            events.append(event)
+
+    reject_event = _reject_refinement_events(events)[0]
+    reject_idx = events.index(reject_event)
+    drafting_after_reject = [e for e in _drafting_status_events(events) if events.index(e) > reject_idx]
+    assert drafting_after_reject, "regeneration after a rejected draft must not be silent"
+
+    first_refined_delta_idx = next(
+        i
+        for i, e in enumerate(events)
+        if e.type == EventType.DELTA and e.call_id == "root_call" and e.content == _REFINED_DRAFT[:20]
+    )
+    assert events.index(drafting_after_reject[0]) < first_refined_delta_idx
 
 
 @pytest.mark.asyncio
