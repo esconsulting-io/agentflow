@@ -88,6 +88,29 @@ def test_agent_id_resolves_from_metadata_additional_data():
     assert resolved == AGENT_ID
 
 
+def test_explicit_agent_name_suppresses_inherited_agent_id():
+    """A direct name-only attribution context is canonical for platform work.
+    It must not half-inherit the request's agent id, or System/name-only rows
+    get filed under whichever agent turn spawned the background task."""
+    set_agent_id(AGENT_ID)
+    set_agent_name("MainAgent")
+
+    ctx = LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME)
+
+    assert _resolve_usage_agent_id(ctx) is None
+    assert _resolve_usage_agent_name(ctx) == SYSTEM_USAGE_AGENT_NAME
+
+
+def test_metadata_agent_name_suppresses_inherited_agent_id():
+    """Metadata-sourced name attribution follows the same contract as direct
+    context attributes: an explicit name without an id remains name-only."""
+    set_agent_id(AGENT_ID)
+    metadata = _Metadata({"agent_name": SYSTEM_USAGE_AGENT_NAME})
+
+    assert _resolve_usage_agent_id(_Ctx(metadata=metadata)) is None
+    assert _resolve_usage_agent_name(_Ctx(metadata=metadata)) == SYSTEM_USAGE_AGENT_NAME
+
+
 def test_falls_back_to_contextvar_when_context_silent():
     """The common Agent.run path passes an ``ExecutionContext`` that has no
     ``agent_name`` attribute. The contextvar set by ``Agent.run`` is the
@@ -193,10 +216,8 @@ class _RecordingLLMService:
 
 
 @pytest.mark.asyncio
-async def test_title_generation_carries_conversation_id_into_usage_context(monkeypatch):
-    """Title generation runs outside an Agent.run turn, so the recorder has no
-    agent contextvar to fall back on. The LLM call must carry the
-    conversation_id so the by-agent rollup can recover the owning agent."""
+async def test_title_generation_carries_conversation_id_and_call_id_into_usage_context(monkeypatch):
+    """Title generation must carry both rollup and trace join keys."""
 
     async def _noop_update(conversation_id: str, **kwargs):  # noqa: ARG001
         return None
@@ -210,7 +231,8 @@ async def test_title_generation_carries_conversation_id_into_usage_context(monke
     llm = _RecordingLLMService("Quarterly Revenue Questions")
     service = ConversationTitleService(llm_service=llm)
 
-    title = await service.generate_title("What was Q3 revenue?", "conv-title-1")
+    message = "What was Q3 revenue?"
+    title = await service.generate_title(message, "conv-title-1")
 
     # The LLM path ran (not the fallback-title path).
     assert title == "Quarterly Revenue Questions"
@@ -218,10 +240,60 @@ async def test_title_generation_carries_conversation_id_into_usage_context(monke
 
     ctx = llm.calls[0]["context"]
     assert getattr(ctx, "conversation_id", None) == "conv-title-1"
+    # The call_id is per title-generation EVENT: conversation id plus a
+    # deterministic digest of the triggering message, so re-titles of the same
+    # conversation don't shadow each other on the request-snapshot join.
+    import hashlib
+
+    expected_digest = hashlib.sha256(message.encode()).hexdigest()[:12]
+    assert getattr(ctx, "call_id", None) == f"title_conv-title-1_{expected_digest}"
     # No agent attribution is claimed — recovery happens via the
     # conversations → agents join in the rollup.
     assert _resolve_usage_agent_id(ctx) is None
     assert _resolve_usage_agent_name(ctx) is None
+
+
+@pytest.mark.asyncio
+async def test_title_generation_call_id_is_unique_per_retitle_event(monkeypatch):
+    """Re-titling the same conversation must NOT reuse one call_id: the snapshot
+    read path returns the most recent snapshot for a call_id, so a
+    per-conversation key would let each re-title shadow the earlier ones on the
+    join. Two different triggering messages for the same conversation must yield
+    distinct call_ids; the same message must stay deterministic across retries."""
+
+    async def _noop_update(conversation_id: str, **kwargs):  # noqa: ARG001
+        return None
+
+    async def _no_existing_conversation(conversation_id: str):  # noqa: ARG001
+        return None
+
+    monkeypatch.setattr(ConversationService, "update_conversation", staticmethod(_noop_update))
+    monkeypatch.setattr(ConversationService, "get_conversation", staticmethod(_no_existing_conversation))
+
+    llm = _RecordingLLMService("A Title")
+    service = ConversationTitleService(llm_service=llm)
+
+    # Force each call down the generation path (re-titling): otherwise the
+    # in-memory title cache populated by the first run would short-circuit the
+    # later calls, and we're pinning the per-event call_id, not the dedup cache.
+    async def _no_existing_title(conversation_id: str):  # noqa: ARG001
+        return None
+
+    monkeypatch.setattr(service, "get_title", _no_existing_title)
+
+    await service.generate_title("What was Q3 revenue?", "conv-shared")
+    await service.generate_title("How did marketing spend trend?", "conv-shared")
+    # A retry of the first triggering message reproduces its deterministic key.
+    await service.generate_title("What was Q3 revenue?", "conv-shared")
+
+    call_ids = [call["context"].call_id for call in llm.calls]
+    assert len(call_ids) == 3
+    # Distinct messages → distinct call_ids (no shadowing on the snapshot join).
+    assert call_ids[0] != call_ids[1]
+    # Same message → same deterministic call_id (retry dedups, no spurious row).
+    assert call_ids[0] == call_ids[2]
+    # Every key stays namespaced to the conversation.
+    assert all(cid.startswith("title_conv-shared_") for cid in call_ids)
 
 
 @pytest.mark.parametrize(

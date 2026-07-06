@@ -4,6 +4,7 @@ Conversation title generation service with database integration.
 
 import asyncio
 from collections import OrderedDict
+import hashlib
 import time
 
 from framework.context.tool_context import get_tenant_id
@@ -168,11 +169,20 @@ class ConversationTitleService:
                 tenant_id=get_tenant_id(),
                 service_tier=get_background_service_tier(),
                 model_use_case="title",
-                # Title calls run outside an Agent.run turn, so the usage
-                # recorder has no agent contextvar to fall back on. The
-                # conversation is owned by an agent — attributing via
-                # conversation_id lets the by-agent cost rollup recover it.
-                context=LLMUsageContext(conversation_id=conversation_id),
+                # The conversation owns by-agent rollup; the synthetic call id
+                # gives title generation a request-snapshot join key. It must be
+                # unique per title-generation EVENT, not per conversation:
+                # conversations are re-titled repeatedly (titleRegenerationInterval),
+                # and the snapshot read path returns the most recent snapshot for a
+                # call_id, so a per-conversation key would let every re-title shadow
+                # the earlier ones on the join. Hashing the triggering message makes
+                # the key unique per distinct re-title while staying deterministic,
+                # so a retried title-gen for the same message dedups instead of
+                # spawning a spurious snapshot row.
+                context=LLMUsageContext(
+                    conversation_id=conversation_id,
+                    call_id=f"title_{conversation_id}_{hashlib.sha256(message.encode()).hexdigest()[:12]}",
+                ),
             )
 
             # Extract title from response

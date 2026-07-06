@@ -3073,10 +3073,17 @@ def _resolve_usage_agent_id(context: Any | None = None) -> str | None:
     context_agent_id = getattr(context, "agent_id", None)
     if context_agent_id:
         return str(context_agent_id)
+    context_agent_name = getattr(context, "agent_name", None)
+    if isinstance(context_agent_name, str) and context_agent_name.strip():
+        return None
     metadata = getattr(context, "metadata", None)
     additional_data = getattr(metadata, "additional_data", None)
-    if isinstance(additional_data, dict) and additional_data.get("agent_id"):
-        return str(additional_data["agent_id"])
+    if isinstance(additional_data, dict):
+        if additional_data.get("agent_id"):
+            return str(additional_data["agent_id"])
+        agent_name = additional_data.get("agent_name")
+        if isinstance(agent_name, str) and agent_name.strip():
+            return None
     return get_agent_id()
 
 
