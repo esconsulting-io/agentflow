@@ -29,7 +29,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.agents import _prompt_mixin as prompt_mixin_module
 from framework.agents._prompt_mixin import PromptMixin
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.enums import ExecutionType
+from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, ExecutionType, MessageRole
 from framework.models.executable import ExecutionContext
 import framework.prompts  # noqa: F401 - trigger prompt block discovery
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
@@ -821,10 +821,44 @@ def test_inject_runtime_context_puts_active_goal_on_main_agent_user_turn():
     )
 
     assert updated[0]["content"] == "stable system prefix"
+    assert updated[1]["content"] == "continue"
+    suffix_content = updated[-1]["content"]
+    assert "<active_goal_context>" in suffix_content
+    assert "goal_1" in suffix_content
+
+
+def test_sub_agent_inject_runtime_context_appends_request_scoped_suffix():
+    host = _MixinHost()
+    host.name = "ResearchAgent"
+    host.role = ExecutionType.SUB_AGENT
+    messages = [
+        {"role": "system", "content": "stable system prefix"},
+        {"role": "user", "content": "investigate this"},
+    ]
+    request_context = RuntimeContext(
+        include_datetime=False,
+        runtime_prompt_blocks={
+            "page": "<page_context>dashboard</page_context>",
+            "user_memory": "<user_memory>\n- Prefers terse answers.\n</user_memory>",
+            ACTIVE_GOAL_RUNTIME_BLOCK_NAME: '<active_goal_context>{"goal":{"id":"goal_1"}}</active_goal_context>',
+        },
+    )
+
+    updated = host._inject_runtime_context_into_messages(
+        messages=messages,
+        request_context=request_context,
+    )
+
+    assert updated[0]["content"] == "stable system prefix"
+    assert len(updated) == 3
     user_content = updated[1]["content"]
-    assert "continue" in user_content
-    assert "<active_goal_context>" in user_content
-    assert "goal_1" in user_content
+    assert "<page_context>dashboard</page_context>" in user_content
+    assert "<user_memory>" not in user_content
+    suffix = updated[2]
+    assert suffix["role"] == MessageRole.SYSTEM
+    assert suffix[ACTIVE_TURN_RUNTIME_CONTEXT_KEY] is True
+    assert "<user_memory>" in suffix["content"]
+    assert "<active_goal_context>" not in suffix["content"]
 
 
 def test_inject_runtime_context_prepends_user_prompt_blocks_and_appends_context():
@@ -960,17 +994,21 @@ def test_injection_invariants_resolved_once_datetime_pinned_per_run():
     assert host.resolve_calls == 1
 
     c1, c2, c3 = out1[1]["content"], out2[1]["content"], out3[1]["content"]
-    assert "tick: 1" in c1
-    assert "tick: 1" in c2
-    assert "tick: 1" in c3
+    s1, s2, s3 = out1[-1]["content"], out2[-1]["content"], out3[-1]["content"]
+    assert "tick: 1" in s1
+    assert "tick: 1" in s2
+    assert "tick: 1" in s3
     assert host._datetime_tick == 1
-    # The whole injected prefix stays byte-identical across tool-loop turns.
+    # The replay-safe user turn and request-scoped suffix both stay byte-identical
+    # across tool-loop turns.
     assert c1 == c2 == c3
+    assert s1 == s2 == s3
     # Byte-identical to a from-scratch (no-memo) resolve of the same turn.
     fresh = _fresh_resolve(_CountingMixinHost, history, request_context)
     assert fresh[1]["content"] == c3
-    # Tool messages flow through untouched; only the user turn is rewritten.
-    assert out3[-1] == {"role": "tool", "tool_call_id": "t1", "content": "result"}
+    # Tool messages flow through untouched; only the user turn is rewritten and
+    # the request-scoped suffix is appended after history.
+    assert out3[-2] == {"role": "tool", "tool_call_id": "t1", "content": "result"}
     assert out3[0]["content"] == "stable system prefix"
 
 
@@ -998,14 +1036,14 @@ def test_injection_targets_appended_user_turn_without_reresolving_invariants():
         messages=list(history), request_context=request_context, invariants=invariants
     )
     # Injection now targets the newly appended user turn, not the old one.
-    assert "parent says: also do this" in out2[-1]["content"]
-    assert "<page_context>dashboard</page_context>" in out2[-1]["content"]
+    assert "parent says: also do this" in out2[-2]["content"]
+    assert "<page_context>dashboard</page_context>" in out2[-2]["content"]
     assert out2[1] == {"role": "user", "content": "first task"}
     # Re-deriving the target never re-resolves the run-invariant blocks.
     assert host.resolve_calls == 1
     # Byte-identical to a from-scratch resolve of this exact (post-append) turn.
     fresh = _fresh_resolve(_CountingMixinHost, history, request_context)
-    assert _strip_datetime_block(fresh[-1]["content"]) == _strip_datetime_block(out2[-1]["content"])
+    assert _strip_datetime_block(fresh[-2]["content"]) == _strip_datetime_block(out2[-2]["content"])
 
 
 def test_injection_target_rederived_after_compaction_shifts_same_content_turn():
@@ -1062,9 +1100,9 @@ def test_injection_target_rederived_after_compaction_shifts_same_content_turn():
     )
 
     # The genuine current turn (last message) receives the runtime context...
-    assert "now summarize the result" in out_post[-1]["content"]
-    assert "<page_context>dashboard</page_context>" in out_post[-1]["content"]
-    assert "<reminder>\nbe concise\n</reminder>" in out_post[-1]["content"]
+    assert "now summarize the result" in out_post[-2]["content"]
+    assert "<page_context>dashboard</page_context>" in out_post[-2]["content"]
+    assert "<reminder>\nbe concise\n</reminder>" in out_post[-2]["content"]
     # ...and the stale same-content collision at idx 3 is left PRISTINE
     # (no double injection into an already-answered turn).
     assert out_post[3] == {"role": "user", "content": "continue"}
@@ -1077,10 +1115,8 @@ def test_injection_target_rederived_after_compaction_shifts_same_content_turn():
 
 
 def test_injection_byte_identical_to_es_main_behavior_no_memo():
-    """The no-memo path (direct ``chat`` outside a run) is unchanged from
-    es/main: target = reverse-scan latest user, datetime included unless the
-    message already carries the rebuilder wrap, blocks composed in order
-    (datetime, then runtime context).
+    """The no-memo path and per-run memo path still target and compose the
+    same latest user turn; request-scoped datetime context is isolated in the suffix.
     """
     host = _MixinHost()
     request_context = RuntimeContext(
@@ -1102,8 +1138,7 @@ def test_injection_byte_identical_to_es_main_behavior_no_memo():
         request_context=request_context,
         invariants=host._resolve_runtime_context_invariants(request_context),
     )
-    # Same target (latest user, idx 3); same composition; only the live
-    # datetime "now" may differ between the two calls.
+    # Same target (latest user, idx 3); same replay-safe composition.
     assert no_memo[1] == {"role": "user", "content": "first"}
     assert "what's here?" in no_memo[3]["content"]
     assert no_memo[3]["content"].startswith("<selected_account>")
@@ -1128,7 +1163,7 @@ def test_injection_skips_datetime_when_target_already_wrapped_per_turn():
     out_a = host._inject_runtime_context_into_messages(
         messages=list(plain), request_context=request_context, invariants=invariants
     )
-    assert "<datetime>" in out_a[1]["content"]
+    assert "<datetime>" in out_a[-1]["content"]
 
     # Turn B: same run, but the latest user turn was rebuilt with the
     # rebuilder's anchored datetime wrap already present → no double-wrap.

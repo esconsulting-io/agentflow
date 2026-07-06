@@ -152,13 +152,16 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
         return RuntimeContext()
 
     async def _fake_reserve_seq(**_kwargs):
-        return 0
+        return 0, None
 
     async def _fake_resolve_requested_agent_knowledge_base_scope(**kwargs):
         return kwargs.get("requested_kb_ids")
 
     async def _fake_load_prompt_configs(_user_id):
         return {}
+
+    async def _fake_load_db_prompt_blocks(*_args, **_kwargs):
+        return []
 
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_auth)
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
@@ -168,6 +171,8 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
     monkeypatch.setattr(prep_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(prep_mod, "_build_request_context", _fake_build_request_context)
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq)
+    monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
+    monkeypatch.setattr(exec_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(
         exec_mod,
         "resolve_requested_agent_knowledge_base_scope",

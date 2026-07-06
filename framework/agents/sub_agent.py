@@ -17,6 +17,7 @@ import asyncio
 from collections.abc import AsyncGenerator, AsyncIterator
 import contextlib
 import copy
+from datetime import datetime
 from enum import Enum
 from functools import cached_property
 import json
@@ -314,6 +315,7 @@ class SubAgent(Agent):
         persist_trace_phases: bool = False,
         request_context: RuntimeContext | None = None,
         initial_seq: int | None = None,
+        user_turn_started_at: datetime | None = None,
         history_preloaded: bool = False,
         skip_initial_pending_injection_check: bool = False,
         is_blocking_sub_agent: bool = False,
@@ -424,6 +426,7 @@ class SubAgent(Agent):
             "message_id": message_id,
             "conversation_history": conversation_history,
             "history_preloaded": history_preloaded,
+            "user_turn_started_at": user_turn_started_at,
             "skip_initial_pending_injection_check": skip_initial_pending_injection_check,
             "is_blocking_sub_agent": is_blocking_sub_agent,
             "initial_seq": initial_seq,

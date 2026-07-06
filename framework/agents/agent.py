@@ -83,7 +83,7 @@ from framework.llm.litellm_service import (
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
-from framework.models.enums import ExecutionType, MessageRole
+from framework.models.enums import USER_TURN_STARTED_AT_KEY, ExecutionType, MessageRole
 from framework.models.executable import (
     Event,
     EventMetadata,
@@ -2494,6 +2494,7 @@ class Agent(PromptMixin, Executable):
         preloaded_last_response: tuple[str, str] | None = None,
         last_response_prechecked: bool = False,
         allow_background_cold_start_summary: bool = False,
+        user_turn_started_at: datetime | None = None,
         skip_initial_pending_injection_check: bool = False,
         is_blocking_sub_agent: bool = False,
         **kwargs,  # noqa: ARG002
@@ -2563,6 +2564,7 @@ class Agent(PromptMixin, Executable):
                 preloaded_last_response=preloaded_last_response,
                 last_response_prechecked=last_response_prechecked,
                 allow_background_cold_start_summary=allow_background_cold_start_summary,
+                user_turn_started_at=user_turn_started_at,
                 skip_initial_pending_injection_check=skip_initial_pending_injection_check,
                 is_blocking_sub_agent=is_blocking_sub_agent,
             )
@@ -2676,6 +2678,7 @@ class Agent(PromptMixin, Executable):
         preloaded_last_response: tuple[str, str] | None,
         last_response_prechecked: bool,
         allow_background_cold_start_summary: bool,
+        user_turn_started_at: datetime | None = None,
         skip_initial_pending_injection_check: bool = False,
         is_blocking_sub_agent: bool = False,
     ) -> _RunState:
@@ -2790,7 +2793,10 @@ class Agent(PromptMixin, Executable):
         # last-message role: a trailing user-role replay (e.g. artifact
         # system_event) would silently suppress the real user input. The fresh
         # user turn has no DB part seq yet, so it carries no ``_seq``.
-        context.conversation_history.append({"role": MessageRole.USER, "content": input})
+        user_message: dict[str, Any] = {"role": MessageRole.USER, "content": input}
+        if user_turn_started_at is not None:
+            user_message[USER_TURN_STARTED_AT_KEY] = user_turn_started_at
+        context.conversation_history.append(user_message)
 
         is_sub_agent_call = bool(context.parent_call_id)
         checkpoint_scope_key = scoped_state_key if is_sub_agent_call else None
@@ -2918,6 +2924,10 @@ class Agent(PromptMixin, Executable):
             ):
                 injection_invariants = self._resolve_runtime_context_invariants(request_context)
                 invariant_result["context_block_count"] = len(injection_invariants.context_blocks_without_datetime)
+                invariant_result["persisted_context_block_count"] = len(injection_invariants.persisted_context_blocks)
+                invariant_result["request_scoped_context_block_count"] = len(
+                    injection_invariants.request_scoped_context_blocks
+                )
                 invariant_result["reminder_count"] = len(injection_invariants.reminders)
                 invariant_result["prefix_count"] = len(injection_invariants.prefixes)
                 invariant_result["includes_datetime"] = injection_invariants.should_include_datetime

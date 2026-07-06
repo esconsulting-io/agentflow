@@ -16,14 +16,15 @@ import pytest
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm._prompt_cache import (
+    _apply_anthropic_history_cache,
     _apply_anthropic_prompt_cache,
     _apply_anthropic_tool_cache,
     _mark_content_parts_for_cache,
     _strip_system_cache_breakpoint_offset,
     _supports_anthropic_prompt_cache,
 )
-from framework.llm.litellm_service import LiteLLMService
-from framework.models.enums import SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
+from framework.llm.litellm_service import LiteLLMService, _strip_runtime_context_marker
+from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
 
 pytestmark = pytest.mark.unit
 
@@ -329,6 +330,26 @@ def test_responses_path_carries_sidecar_onto_developer_item():
     developer = next(item for item in api_input if item.get("role") == "developer")
     assert developer["content"] == _AGENT_STATIC + _SESSION_STATIC
     assert developer[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY] == len(_AGENT_STATIC)
+
+
+def test_responses_path_carries_runtime_context_marker_onto_developer_item():
+    model = "anthropic/claude-sonnet-4-5-20250929"
+    api_input = LiteLLMService._messages_to_responses_input(
+        [
+            _system_message_with_sidecar(),
+            {"role": "user", "content": "hi"},
+            {"role": "system", "content": "request-scoped context", ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True},
+        ],
+        model=model,
+    )
+    suffix = api_input[-1]
+    assert suffix["role"] == "developer"
+    assert suffix[ACTIVE_TURN_RUNTIME_CONTEXT_KEY] is True
+
+    tagged = _apply_anthropic_prompt_cache(api_input, model)
+    tagged = _apply_anthropic_history_cache(tagged, model)
+    dispatched = _strip_runtime_context_marker(_strip_system_cache_breakpoint_offset(tagged))
+    assert ACTIVE_TURN_RUNTIME_CONTEXT_KEY not in dispatched[-1]
 
 
 def test_responses_path_anthropic_breaks_at_agent_static_developer_part():

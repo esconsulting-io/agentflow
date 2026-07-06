@@ -2,20 +2,25 @@
 
 Prior user turns are wrapped at history-rebuild time with compact
 ``<sent_at/>`` anchors derived from ``conversation_parts.started_at``. The
-active-turn injector still adds the full current datetime block only to the
-live user turn.
+active-turn injector renders the live user turn with that same compact anchor
+and carries request-scoped datetime/current context in a trailing temporary suffix.
 """
 
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import json
 from types import SimpleNamespace
 
 import pytest
 
 from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.history_rebuilder import _wrap_with_datetime_reminder
+from framework.agents.message_seq import SEQ_KEY
+from framework.database.base import ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
+from framework.models.enums import USER_TURN_STARTED_AT_KEY, MessageRole
+from framework.prompts.context_aggregation import TURN_INPUT_ENRICHMENT_KEY, build_turn_input_artifact
 from framework.utils.datetime_utils import format_datetime_block
 
 pytestmark = pytest.mark.unit
@@ -203,9 +208,10 @@ def test_inject_still_adds_page_when_latest_has_datetime_already():
         ),
     )
     # Datetime still exactly once (from the rebuilder)
-    assert result[-1]["content"].count("<datetime>") == 1
-    # Page reminder was appended for the active turn
-    assert "<page_context>home</page_context>" in result[-1]["content"]
+    assert len(result) == 2
+    assert result[1]["content"].count("<datetime>") == 1
+    # Page reminder was appended to the active user turn.
+    assert "<page_context>home</page_context>" in result[1]["content"]
 
 
 def test_inject_adds_datetime_when_latest_has_none():
@@ -232,7 +238,7 @@ def test_inject_adds_full_datetime_when_latest_has_compact_sent_at_anchor():
         messages=messages,
         request_context=RuntimeContext(user_timezone="America/New_York", include_datetime=True),
     )
-    assert "<sent_at " in result[-1]["content"]
+    assert "<sent_at " in result[1]["content"]
     assert result[-1]["content"].count("<datetime>") == 1
     assert "user_timezone: America/New_York" in result[-1]["content"]
 
@@ -318,3 +324,103 @@ def test_rebuilder_falls_through_when_started_at_missing():
     (msg,) = rb._history
     # No reminder wrap, raw content preserved.
     assert msg["content"] == "anchor"
+
+
+def test_live_turn_prefix_matches_rebuilt_replay_through_tool_result():
+    """Turn N live rendering must match turn N+1 replay through the last tool result.
+
+    Volatile runtime context is still present for the live request, but only as a
+    trailing temporary suffix after the stable history prefix.
+    """
+    host = _MixinHost()
+    started_at = datetime(2026, 4, 20, 14, 30, 0)
+    replay_safe_content = "look this up\n\n<system_context>\n<page_context>Pipeline</page_context>\n</system_context>"
+    live_messages = [
+        {"role": "system", "content": "stable system prefix"},
+        {
+            "role": MessageRole.USER,
+            "content": "look this up",
+            USER_TURN_STARTED_AT_KEY: started_at,
+        },
+        {
+            "role": MessageRole.ASSISTANT,
+            "content": "",
+            "tool_calls": [
+                {
+                    "id": "tool_1",
+                    "type": "function",
+                    "function": {"name": "lookup", "arguments": json.dumps({"query": "x"})},
+                }
+            ],
+        },
+        {
+            "role": MessageRole.TOOL,
+            "tool_call_id": "tool_1",
+            "name": "lookup",
+            "content": json.dumps({"answer": "ok"}),
+        },
+    ]
+    request_context = RuntimeContext(
+        include_datetime=True,
+        runtime_prompt_blocks={
+            "page": "<page_context>Pipeline</page_context>",
+            "user_memory": "<user_memory>\n- prefers terse answers\n</user_memory>",
+        },
+    )
+
+    live_rendered = host._inject_runtime_context_into_messages(
+        messages=live_messages,
+        request_context=request_context,
+    )
+
+    parts = [
+        ConversationPartData(
+            id="u1",
+            conversation_id="conv-1",
+            part_type="user",
+            seq=1,
+            content="look this up",
+            enrichment_data={TURN_INPUT_ENRICHMENT_KEY: build_turn_input_artifact(replay_safe_content)},
+            started_at=started_at,
+        ),
+        ConversationPartData(
+            id="tr1",
+            conversation_id="conv-1",
+            part_type="tool_request",
+            seq=2,
+            call_id="tool_1",
+            parent_call_id="root_1",
+            root_call_id="root_1",
+            tool_name="lookup",
+            input_data={"query": "x"},
+            status="running",
+        ),
+        ConversationPartData(
+            id="tr1__response",
+            conversation_id="conv-1",
+            part_type="tool_response",
+            seq=3,
+            call_id="tool_1",
+            parent_call_id="root_1",
+            root_call_id="root_1",
+            tool_name="lookup",
+            output_data={"answer": "ok"},
+            status="completed",
+        ),
+    ]
+    replayed = _make_rebuilder_instance(parts).run()
+
+    stable_message_keys_to_strip = {USER_TURN_STARTED_AT_KEY, SEQ_KEY}
+    live_stable_prefix = [
+        {key: value for key, value in message.items() if key != USER_TURN_STARTED_AT_KEY}
+        for message in live_rendered[1:4]
+    ]
+    replayed_stable_prefix = [
+        {key: value for key, value in message.items() if key not in stable_message_keys_to_strip}
+        for message in replayed
+    ]
+    assert live_stable_prefix == replayed_stable_prefix
+    assert live_rendered[-1]["role"] == MessageRole.SYSTEM
+    assert "<datetime>" in live_rendered[-1]["content"]
+    assert "<user_memory>" in live_rendered[-1]["content"]
+    assert "<user_memory>" not in replayed[0]["content"]

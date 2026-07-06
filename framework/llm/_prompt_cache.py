@@ -37,7 +37,7 @@ from typing import Any
 
 from framework.llm.model_registry import get_model_provider, get_model_spec
 from framework.llm.utils import extract_provider
-from framework.models.enums import SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
+from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
 
 
 def _supports_anthropic_prompt_cache(model_name: str | None) -> bool:
@@ -355,6 +355,10 @@ def _count_user_turns(messages: list[dict[str, Any]]) -> int:
     return sum(1 for msg in messages if _is_message_user_role(msg))
 
 
+def _is_active_turn_runtime_context_message(msg: dict[str, Any]) -> bool:
+    return msg.get(ACTIVE_TURN_RUNTIME_CONTEXT_KEY) is True
+
+
 def _tool_request_ids(msg: dict[str, Any]) -> set[str]:
     ids: set[str] = set()
     tool_calls = msg.get("tool_calls")
@@ -407,9 +411,15 @@ def _latest_completed_tool_result_index_after_latest_user(messages: list[dict[st
     if latest_user_idx is None or latest_user_idx == len(messages) - 1:
         return None
 
+    last_stable_idx = len(messages) - 1
+    while last_stable_idx > latest_user_idx and _is_active_turn_runtime_context_message(messages[last_stable_idx]):
+        last_stable_idx -= 1
+    if last_stable_idx == latest_user_idx:
+        return None
+
     pending_tool_request_ids: set[str] = set()
     latest_completed_idx: int | None = None
-    for tool_idx, msg in enumerate(messages[latest_user_idx + 1 :], start=latest_user_idx + 1):
+    for tool_idx, msg in enumerate(messages[latest_user_idx + 1 : last_stable_idx + 1], start=latest_user_idx + 1):
         pending_tool_request_ids.update(_tool_request_ids(msg))
         result_id = _tool_result_id(msg)
         if result_id is None:
@@ -420,7 +430,7 @@ def _latest_completed_tool_result_index_after_latest_user(messages: list[dict[st
 
     if pending_tool_request_ids:
         return None
-    if latest_completed_idx != len(messages) - 1:
+    if latest_completed_idx != last_stable_idx:
         return None
     return latest_completed_idx
 
@@ -766,7 +776,11 @@ def _apply_anthropic_history_cache(
                 prior_turn_content = marked
     else:
         idx = len(messages) - 1
-        while idx >= 0 and (_is_message_user_role(messages[idx]) or _is_message_tool_role(messages[idx])):
+        while idx >= 0 and (
+            _is_message_user_role(messages[idx])
+            or _is_message_tool_role(messages[idx])
+            or _is_active_turn_runtime_context_message(messages[idx])
+        ):
             idx -= 1
 
         while idx >= 0:

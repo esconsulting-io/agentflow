@@ -199,7 +199,7 @@ def _filter_history_before_seq(history: list[Any], before_seq: int) -> list[dict
     return filtered
 
 
-def _wrap_with_datetime_reminder(content: Any, started_at: Any) -> Any:
+def wrap_user_content_with_sent_at_anchor(content: Any, started_at: Any) -> Any:
     """Prepend a compact ``<sent_at/>`` anchor to a historical user message.
 
     Gives the LLM a temporal anchor on prior user turns without replaying the
@@ -227,6 +227,10 @@ def _wrap_with_datetime_reminder(content: Any, started_at: Any) -> Any:
     # String / None / anything else — coerce to str and prepend.
     body = content or ""
     return f"{reminder}\n\n{body}" if body else reminder
+
+
+def _wrap_with_datetime_reminder(content: Any, started_at: Any) -> Any:
+    return wrap_user_content_with_sent_at_anchor(content, started_at)
 
 
 def _is_real_user_part(part: Any) -> bool:

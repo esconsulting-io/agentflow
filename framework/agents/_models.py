@@ -221,6 +221,8 @@ class RuntimeContextInvariants:
     should_include_datetime: bool = False
     datetime_context_block: str | None = None
     context_blocks_without_datetime: list[str] = dataclasses.field(default_factory=list)
+    persisted_context_blocks: list[str] = dataclasses.field(default_factory=list)
+    request_scoped_context_blocks: list[str] = dataclasses.field(default_factory=list)
     reminders: list[str] = dataclasses.field(default_factory=list)
     prefixes: list[str] = dataclasses.field(default_factory=list)
 

@@ -596,6 +596,70 @@ async def test_normalization_fast_path_skips_when_already_valid(service):
     assert passed_messages[1]["role"] == "user"
 
 
+@pytest.mark.asyncio
+async def test_anthropic_history_cache_sees_runtime_context_marker_before_dispatch_strip(service):
+    """The provider path must skip the request-scoped suffix before choosing the
+    latest stable history cache breakpoint, then strip the marker before
+    dispatch.
+    """
+    from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY
+
+    model = "anthropic/claude-sonnet-4-5-20250929"
+    messages = [
+        {"role": "system", "content": "system"},
+        {"role": "user", "content": "research this"},
+        {
+            "role": "assistant",
+            "content": "",
+            "tool_calls": [{"id": "call_1", "type": "function", "function": {"name": "lookup", "arguments": "{}"}}],
+        },
+        {"role": "tool", "tool_call_id": "call_1", "content": "small result"},
+        {"role": "system", "content": "request-scoped runtime context", ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True},
+    ]
+    fake_response = SimpleNamespace(
+        choices=[SimpleNamespace(message=SimpleNamespace(content="done", tool_calls=None))],
+        usage=SimpleNamespace(prompt_tokens=10, completion_tokens=5),
+    )
+
+    with (
+        patch("framework.llm.litellm_service.litellm") as mock_litellm,
+        patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _m, **p: p),
+        patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
+        patch("framework.llm.litellm_service.finish_llm_span"),
+        patch("framework.llm.litellm_service.annotate_llmobs_span"),
+        patch("framework.llm.litellm_service.annotation_context"),
+        patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
+        patch("framework.llm.litellm_service.build_input_data", return_value=[]),
+        patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock),
+        patch("framework.llm.litellm_service._emit_llm_histograms_async"),
+        patch("framework.observability.tracing.start_span"),
+        patch("framework.observability.metrics.MetricsClient.get"),
+        patch(
+            "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
+            new=AsyncMock(return_value=SimpleNamespace(params={})),
+        ),
+        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch("framework.llm.litellm_service.settle_tenant_budget_reservation", new=AsyncMock()),
+    ):
+        mock_litellm.get_supported_openai_params.return_value = ["temperature", "stream"]
+        mock_litellm.acompletion = AsyncMock(return_value=fake_response)
+
+        await service.create_chat_completion(
+            messages=messages,
+            model=model,
+            temperature=0.7,
+            stream=False,
+            _resolved_model=SimpleNamespace(model=model),
+            _model_pricing_checked=True,
+        )
+
+    dispatched_messages = mock_litellm.acompletion.call_args.kwargs["messages"]
+    assert all(ACTIVE_TURN_RUNTIME_CONTEXT_KEY not in message for message in dispatched_messages)
+    assert dispatched_messages[3]["content"][0]["text"] == "small result"
+    assert dispatched_messages[3]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert isinstance(dispatched_messages[4]["content"], str)
+
+
 # ---------------------------------------------------------------------------
 # 3. Message normalization converts Enum roles to strings
 # ---------------------------------------------------------------------------

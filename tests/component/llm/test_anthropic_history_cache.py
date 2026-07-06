@@ -35,6 +35,7 @@ from framework.llm._prompt_cache import (
     _prior_turn_cache_enabled,
     _prior_turn_cache_min_turns,
 )
+from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY
 
 pytestmark = pytest.mark.unit
 
@@ -259,6 +260,27 @@ def test_first_turn_tool_loop_bypasses_min_turn_gate(monkeypatch):
     assert result[3]["content"][0]["cache_control"] == {"type": "ephemeral"}
 
 
+def test_tool_loop_ignores_trailing_active_runtime_context_suffixes(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
+    monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "research this"},
+        {"role": "assistant", "tool_calls": [{"id": "t1", "function": {"name": "search", "arguments": "{}"}}]},
+        {"role": "tool", "tool_call_id": "t1", "content": "large search result"},
+        {"role": "system", "content": "request-scoped runtime context", ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True},
+        {"role": "system", "content": "refreshed runtime context", ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True},
+    ]
+
+    result = _chain(messages)
+
+    assert result is not messages
+    assert _marked_indices(result) == [0, 3]
+    assert result[3]["content"][0]["text"] == "large search result"
+    assert result[4] is messages[4]
+    assert result[5] is messages[5]
+
+
 def test_incomplete_first_turn_tool_request_still_obeys_min_turn_gate(monkeypatch):
     monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE", raising=False)
     monkeypatch.delenv("ANTHROPIC_PRIOR_TURN_CACHE_MIN_TURNS", raising=False)
@@ -271,6 +293,22 @@ def test_incomplete_first_turn_tool_request_still_obeys_min_turn_gate(monkeypatc
     result = _chain(messages)
 
     assert _marked_indices(result) == [0]
+
+
+def test_prior_turn_cache_ignores_trailing_active_runtime_context_suffix(_enable_prior_turn):
+    messages = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "u1"},
+        {"role": "assistant", "content": "a1"},
+        {"role": "user", "content": "u2"},
+        {"role": "system", "content": "request-scoped runtime context", ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True},
+    ]
+
+    result = _chain(messages)
+
+    assert _marked_indices(result) == [0, 2]
+    assert result[2]["content"][0]["text"] == "a1"
+    assert result[4] is messages[4]
 
 
 def test_tool_loop_marks_latest_completed_tool_result(monkeypatch):

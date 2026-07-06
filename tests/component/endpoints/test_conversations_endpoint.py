@@ -1475,7 +1475,7 @@ def test_add_conversation_message_uses_shared_seq_and_duplicate_contract():
     client = TestClient(app)
 
     part = _make_part(part_id="msg_123", part_type="user", seq=7, content="Manual note")
-    persist_mock = AsyncMock(return_value=8)
+    persist_mock = AsyncMock(return_value=(8, None))
     get_part_mock = AsyncMock(return_value=part)
 
     with (

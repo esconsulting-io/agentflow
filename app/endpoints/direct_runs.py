@@ -731,6 +731,7 @@ async def run_sub_agent_directly(
             conversation_history=prepared_run.conversation_history,
             history_preloaded=True,
             initial_seq=prepared_run.initial_seq,
+            user_turn_started_at=prepared_run.user_turn_started_at,
             persist_trace_phases=persist_trace_phases,
             request_context=prepared_run.request_context,
             **kwargs,

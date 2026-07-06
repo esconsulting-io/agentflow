@@ -631,7 +631,7 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
         return None
 
     async def _fake_reserve_seq_and_persist_user_message(**kwargs):  # noqa: ARG001
-        return 6
+        return 6, None
 
     async def _fake_reserve_conversation_part_seq_block(_conversation_id, *_args, **_kwargs):  # noqa: ANN001
         return 6
@@ -798,7 +798,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         release_calls.append((tenant_id, conversation_id, message_id))
 
     async def _fake_reserve_seq_and_persist_user_message(**kwargs):  # noqa: ARG001
-        return 0
+        return 0, None
 
     async def _fake_reserve_conversation_part_seq_block(_conversation_id, *_args, **_kwargs):  # noqa: ANN001
         return 0

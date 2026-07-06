@@ -46,6 +46,7 @@ from framework.database.base import (
     WORKFLOW_CHAT_ORIGIN_TYPE,
     AttachmentLinkingError,
     ConversationData,
+    ConversationPartData,
 )
 from framework.execution.attachments import build_user_content
 from framework.execution.request_preparation import _build_request_context, _fetch_user_profile, _load_prompt_configs
@@ -405,7 +406,7 @@ async def _persist_user_message(
     extra_metadata: dict[str, Any] | None = None,
     turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
-) -> None:
+) -> ConversationPartData:
     """Persist the raw user message and link attachments."""
     try:
         add_message_kwargs: dict[str, Any] = {
@@ -424,7 +425,7 @@ async def _persist_user_message(
         if attachment_ids:
             add_message_kwargs["attachment_ids"] = attachment_ids
 
-        await ConversationService.add_user_message_part(**add_message_kwargs)
+        return await ConversationService.add_user_message_part(**add_message_kwargs)
     except IntegrityError as e:
         db_sqlstate = sqlstate(e)
         db_constraint = constraint_name(e)
@@ -487,7 +488,7 @@ async def _reserve_seq_and_persist_user_message(
     turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
     reserved_seq_task: asyncio.Task[int] | None = None,
-) -> int:
+) -> tuple[int, datetime | None]:
     """Reserve sequence range and persist the user message + link attachments.
 
     Both the seq reservation and the DB write are awaited to guarantee the
@@ -504,7 +505,7 @@ async def _reserve_seq_and_persist_user_message(
         seq_to_persist = initial_seq
         for attempt in range(1, _USER_MESSAGE_SEQ_COLLISION_MAX_ATTEMPTS + 1):
             try:
-                await _persist_user_message(
+                persisted_part = await _persist_user_message(
                     conversation_id=conversation_id,
                     message_id=message_id,
                     content=content,
@@ -517,6 +518,7 @@ async def _reserve_seq_and_persist_user_message(
                     attachment_ids=attachment_ids,
                 )
                 initial_seq = seq_to_persist + 1
+                persisted_started_at = getattr(persisted_part, "started_at", None)
                 break
             except _UserMessageSeqCollision as exc:
                 if attempt >= _USER_MESSAGE_SEQ_COLLISION_MAX_ATTEMPTS:
@@ -552,8 +554,10 @@ async def _reserve_seq_and_persist_user_message(
                     f"recovered_seq={recovered_seq}"
                 )
                 seq_to_persist = recovered_seq
+    else:
+        persisted_started_at = None
 
-    return initial_seq
+    return initial_seq, persisted_started_at
 
 
 def _build_persisted_turn_input(
@@ -984,6 +988,7 @@ class ChatRunPreparation(NamedTuple):
     initial_seq: int
     active_goal_id: str | None = None
     active_goal_version: int | None = None
+    user_turn_started_at: datetime | None = None
 
 
 def _resolve_checkpoint_window(
@@ -1640,7 +1645,7 @@ async def _prepare_agent_chat_run(
     request_context.set_context_snapshots(context_snapshot_map)
 
     step_start = time.perf_counter()
-    initial_seq = await _reserve_seq_and_persist_user_message(
+    initial_seq, user_turn_started_at = await _reserve_seq_and_persist_user_message(
         conversation_id=conversation_id,
         message_id=message_id,
         content=request.message,
@@ -1665,4 +1670,5 @@ async def _prepare_agent_chat_run(
         initial_seq=initial_seq,
         active_goal_id=active_goal_snapshot.goal.id if active_goal_snapshot is not None else None,
         active_goal_version=active_goal_snapshot.goal.version if active_goal_snapshot is not None else None,
+        user_turn_started_at=user_turn_started_at,
     )

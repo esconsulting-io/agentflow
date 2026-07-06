@@ -1477,7 +1477,7 @@ async def _build_prewarm_request_context(*, user_id: str) -> RuntimeContext:
     Only the inputs ``_build_system_messages`` reads to assemble the agent-static
     base prompt (layer 1) are populated: the user's effective prompt
     configuration and the tenant's registered prompt-block overrides. Per-user
-    session context (identity, personalization) and per-turn volatile blocks
+    session context (identity, personalization) and per-turn request-scoped blocks
     (datetime, page, selection) are deliberately left unset — they land *after*
     the cache breakpoint, so excluding them keeps the warmed prefix byte-identical
     to the real turn's cacheable region without fragmenting the cache per user or
@@ -1912,6 +1912,7 @@ async def _chat_with_agent_impl(
                         conversation_history=prepared_run.conversation_history,
                         request_context=prepared_run.request_context,
                         initial_seq=prepared_run.initial_seq,
+                        user_turn_started_at=prepared_run.user_turn_started_at,
                         persist_trace_phases=persist_trace_phases,
                         history_preloaded=True,
                         preloaded_last_response=prepared_run.preloaded_last_response,
@@ -2142,6 +2143,7 @@ async def _chat_with_agent_impl(
             conversation_history=prepared_run.conversation_history,
             request_context=prepared_run.request_context,
             initial_seq=prepared_run.initial_seq,
+            user_turn_started_at=prepared_run.user_turn_started_at,
             persist_trace_phases=persist_trace_phases,
             history_preloaded=True,
             # Skip ResponseChainManager's DB lookup — already loaded the

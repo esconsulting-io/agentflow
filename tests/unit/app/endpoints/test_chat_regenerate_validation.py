@@ -221,9 +221,9 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         _ = (description, on_error)
         coro.close()
 
-    async def _stub_reserve_and_persist(**kwargs: Any) -> int:
+    async def _stub_reserve_and_persist(**kwargs: Any) -> tuple[int, None]:
         captured["persist_calls"] = captured.get("persist_calls", []) + [kwargs]
-        return 1
+        return 1, None
 
     async def _stub_reserve_conversation_part_seq_block(_conversation_id: str, *_args: Any, **_kwargs: Any) -> int:
         return 0

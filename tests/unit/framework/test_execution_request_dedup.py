@@ -332,7 +332,7 @@ def _patch_common_chat_dependencies(
 
     async def _fake_reserve_seq_and_persist_user_message(**kwargs):
         _patch_common_chat_dependencies.last_persist_kwargs = dict(kwargs)
-        return 0
+        return 0, None
 
     async def _fake_reserve_conversation_part_seq_block(_conversation_id, *_args, **_kwargs):  # noqa: ANN001
         return 0
@@ -572,7 +572,7 @@ async def test_reserve_seq_and_persist_user_message_recovers_seq_collision(monke
     monkeypatch.setattr(exec_mod.ConversationService, "reserve_conversation_part_seq_block", _reserve_seq)
     monkeypatch.setattr(prep_mod, "_persist_user_message", _persist_user_message)
 
-    next_seq = await prep_mod._reserve_seq_and_persist_user_message(
+    next_seq, started_at = await prep_mod._reserve_seq_and_persist_user_message(
         conversation_id="conv-seq",
         message_id="msg-new",
         content="hello",
@@ -581,6 +581,7 @@ async def test_reserve_seq_and_persist_user_message_recovers_seq_collision(monke
 
     assert persisted_seqs == [2, 65538]
     assert next_seq == 65539
+    assert started_at is None
 
 
 @pytest.mark.asyncio
@@ -682,7 +683,7 @@ async def test_goal_slash_text_is_preserved_as_ordinary_chat(monkeypatch):
 
     async def _capture_user_message(**kwargs):
         persisted_user_parts.append(kwargs)
-        return 0
+        return 0, None
 
     def _capture_title_request(conversation_id: str, message: str):
         title_requests.append((conversation_id, message))
@@ -1006,7 +1007,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _fake_build_registered_prompt_blocks)
         monkeypatch.setattr(prep_mod, "_build_request_context", _empty_request_context)
         monkeypatch.setattr(prep_mod, "build_context_snapshot_map", Mock(return_value={}))
-        monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=0))
+        monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=(0, None)))
         monkeypatch.setattr(
             prep_mod.ConversationService,
             "reserve_conversation_part_seq_block",
@@ -1201,12 +1202,12 @@ async def test_chat_overlaps_artifact_prime_with_user_message_persistence(monkey
         await release_artifact.wait()
         events.append("artifact_done")
 
-    async def _persist_user_message(**_kwargs: Any) -> int:
+    async def _persist_user_message(**_kwargs: Any) -> tuple[int, None]:
         await asyncio.wait_for(artifact_started.wait(), timeout=1)
         events.append("persist_user_message")
         assert not release_artifact.is_set()
         release_artifact.set()
-        return 0
+        return 0, None
 
     monkeypatch.setattr(exec_mod, "prime_tenant_artifact_types_best_effort", _blocked_prime_artifacts)
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _persist_user_message)
@@ -2747,7 +2748,7 @@ async def test_chat_surfaces_explicit_context_ref_resolution_failure(monkeypatch
 
     async def _capture_user_message(**kwargs):
         persisted_user_parts.append(kwargs)
-        return 0
+        return 0, None
 
     async def _failing_resolve_entities(_context_refs):
         raise RuntimeError("crm resolver unavailable")
@@ -3067,7 +3068,7 @@ async def test_chat_streaming_rejects_capacity_before_persisting_user_message(mo
 
     _, release_lock_mock = _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
     acquire_sse_mock = AsyncMock(return_value=False)
-    persist_user_message_mock = AsyncMock(return_value=0)
+    persist_user_message_mock = AsyncMock(return_value=(0, None))
     monkeypatch.setattr(exec_mod, "try_acquire_sse_slot", acquire_sse_mock)
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", persist_user_message_mock)
 
@@ -3756,7 +3757,7 @@ async def test_chat_agent_default_kb_timeout_warns_model_and_client(monkeypatch)
 
     async def _capture_reserve(**kwargs):
         captured.update(kwargs)
-        return 0
+        return 0, None
 
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _capture_reserve)
 

@@ -1285,7 +1285,9 @@ async def test_subagent_run_stream_response_failure_does_not_schedule_detached_c
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run)
     monkeypatch.setattr(direct_run_endpoints, "_persist_error_assistant_message", persist_error)
-    monkeypatch.setattr(chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=10))
+    monkeypatch.setattr(
+        chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=(10, None))
+    )
     monkeypatch.setattr(detached_stream_endpoints, "fire_and_forget", fire_and_forget)
     monkeypatch.setattr(detached_stream_endpoints, "create_sse_response", _raise_create_sse_response)
 
@@ -1365,7 +1367,9 @@ async def test_subagent_run_stream_requires_conversation_run_before_handoff(test
     monkeypatch.setattr(execution_endpoints.agent_chat_runtime, "start_conversation_run", start_run)
     monkeypatch.setattr(execution_endpoints, "_start_detached_sse_response", start_detached)
     monkeypatch.setattr(direct_run_endpoints, "_persist_error_assistant_message", persist_error)
-    monkeypatch.setattr(chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=10))
+    monkeypatch.setattr(
+        chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", AsyncMock(return_value=(10, None))
+    )
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
@@ -1417,7 +1421,7 @@ async def test_subagent_run_streaming_rejects_capacity_before_persisting(test_re
     master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
     agent_id = test_registry.register(master)
 
-    reserve_and_persist = AsyncMock(return_value=10)
+    reserve_and_persist = AsyncMock(return_value=(10, None))
     start_run = AsyncMock(return_value="run-sub-capacity")
     monkeypatch.setattr(execution_endpoints, "try_acquire_sse_slot", AsyncMock(return_value=False))
     monkeypatch.setattr(chat_preparation_endpoints, "_reserve_seq_and_persist_user_message", reserve_and_persist)

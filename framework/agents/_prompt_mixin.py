@@ -11,11 +11,14 @@ from typing import Any
 
 from config.settings import MAIN_AGENT_NAME
 from framework.agents._models import RuntimeContextInvariants
+from framework.agents.history_rebuilder import wrap_user_content_with_sent_at_anchor
 from framework.context.tool_context import bind_resource_scopes_from_request_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import (
+    ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
     SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY,
+    USER_TURN_STARTED_AT_KEY,
     ExecutionType,
     MessageRole,
     normalize_role,
@@ -42,12 +45,14 @@ from framework.prompts.db_blocks import (
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.runtime_block_names import ACTIVE_GOAL_RUNTIME_BLOCK_NAME
 from framework.prompts.runtime_blocks import (
+    PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS,
     RUNTIME_USER_CONTEXT_BLOCK_KEYS,
     add_prompt_block_groups_to_request_context,
     compose_user_content_with_runtime_context,
     configured_dynamic_block_names,
     route_registered_prompt_blocks,
 )
+from framework.prompts.system_context import wrap_system_context
 from framework.utils.datetime_utils import format_datetime_block
 
 logger = get_logger()
@@ -484,12 +489,11 @@ class PromptMixin:
 
     # Runtime prompt blocks whose content varies within a single conversation
     # (e.g. the user navigates to a different page) and therefore should NOT
-    # land in the system message — that would invalidate OpenAI's automatic
-    # prompt cache and our Anthropic ``cache_control`` breakpoint every time
-    # the value changes. These keys are routed through
-    # ``_build_runtime_system_context_blocks`` so the content is injected as
-    # per-turn context on the latest user message instead, leaving the
-    # system prefix stable across navigation.
+    # land in the session-static system prefix — that would invalidate OpenAI's
+    # automatic prompt cache and our Anthropic ``cache_control`` breakpoint
+    # every time the value changes. Replay-safe keys are injected on the latest
+    # user message; request-scoped keys are appended as a temporary trailing system
+    # suffix after history cache breakpoints.
     # Tuple (not set) — iteration order is the rendered context order, and
     # a stable order keeps provider prompt-cache behaviour deterministic
     # across turns. Extend by appending; don't reorder without a reason.
@@ -542,18 +546,18 @@ class PromptMixin:
         include_datetime: bool = True,
     ) -> list[str]:
         """
-        Build composable LLM-only dynamic blocks injected into the active user turn.
+        Build composable LLM-only dynamic blocks for active-turn runtime context.
 
         Returns a list so new context types can be appended here without changing
         the injection contract in _inject_runtime_context_into_messages.
 
-        Per-turn ephemeral context (page, selection) is produced upstream by
-        ``_build_request_context`` / ``_render_*`` helpers and lives in
-        ``runtime_prompt_blocks[<key>]``. We route it to the current-turn
-        ``<system_context>`` layer rather than the session-context block so
-        user navigation does not invalidate the stable system-message prefix
-        used by provider prompt caches. Extend by adding the key to
-        ``_RUNTIME_USER_CONTEXT_BLOCK_KEYS`` and rendering it via the renderer
+        Per-turn context (page, selection, active goals, memory, wiki) is
+        produced upstream by ``_build_request_context`` / ``_render_*`` helpers
+        and lives in ``runtime_prompt_blocks[<key>]``. We route it outside the
+        session-context block so user navigation and mutable controller state do
+        not invalidate the stable system-message prefix used by provider prompt
+        caches. Extend by adding the key to ``_RUNTIME_USER_CONTEXT_BLOCK_KEYS``
+        and rendering it via the renderer
         registry in request_preparation.
 
         ``include_datetime=False`` lets callers reuse this exact system-context
@@ -571,10 +575,32 @@ class PromptMixin:
         return context_blocks
 
     def _build_runtime_user_context_blocks(self, request_context: RuntimeContext | None) -> list[str]:
+        return self._build_runtime_user_context_blocks_for_keys(request_context, RUNTIME_USER_CONTEXT_BLOCK_KEYS)
+
+    def _build_persisted_runtime_user_context_blocks(self, request_context: RuntimeContext | None) -> list[str]:
+        return self._build_runtime_user_context_blocks_for_keys(
+            request_context,
+            PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS,
+        )
+
+    def _build_request_scoped_runtime_context_blocks(self, request_context: RuntimeContext | None) -> list[str]:
+        request_scoped_keys = tuple(
+            key for key in RUNTIME_USER_CONTEXT_BLOCK_KEYS if key not in PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS
+        )
+        return self._build_runtime_user_context_blocks_for_keys(
+            request_context,
+            request_scoped_keys,
+        )
+
+    def _build_runtime_user_context_blocks_for_keys(
+        self,
+        request_context: RuntimeContext | None,
+        keys: tuple[str, ...],
+    ) -> list[str]:
         context_blocks: list[str] = []
         if request_context is not None:
             agent_name = getattr(self, "name", MAIN_AGENT_NAME)
-            for key in self._RUNTIME_USER_CONTEXT_BLOCK_KEYS:
+            for key in keys:
                 if key == ACTIVE_GOAL_RUNTIME_BLOCK_NAME and agent_name != MAIN_AGENT_NAME:
                     continue
                 block = request_context.runtime_prompt_blocks.get(key)
@@ -609,14 +635,18 @@ class PromptMixin:
         invariants: RuntimeContextInvariants | None = None,
     ) -> list[dict[str, Any]]:
         """
-        Inject runtime context into the latest user message for the active turn.
+        Inject replay-safe context into the latest user message for the active
+        turn, and append request-scoped context as a trailing temporary
+        system message.
 
         Runtime context is injected on the LLM-bound message copy; the persisted
-        timeline is unchanged. The history rebuilder also wraps prior user
-        turns with a ``<datetime>`` block derived from ``started_at`` — if
-        the latest user message already carries one (rebuilder prepended it
-        before the active turn ran) the datetime slot is dropped here to
-        avoid a double-wrap. Page / selection context still applies.
+        timeline is unchanged. The active user turn is rendered with the same
+        compact ``<sent_at/>`` anchor the history rebuilder will emit on the
+        next request, so prompt-cache writes from this turn can be read by the
+        replayed turn. Page / selection context still applies to the user turn
+        because it is persisted and replayed. Mutable context (datetime, active
+        goal, wiki, user memory) is a trailing system suffix that is never
+        persisted and therefore never sits before a history cache breakpoint.
 
         ``request_context`` is fixed for the whole ``_do()`` run, so the
         prefixes, reminders, datetime, and dynamic blocks derive from it and
@@ -640,28 +670,44 @@ class PromptMixin:
         if invariants is None:
             invariants = self._resolve_runtime_context_invariants(request_context)
 
-        context_blocks: list[str] = []
-        if invariants.should_include_datetime and not self._rebuilder_datetime_prefix_present(
-            messages[latest_user_idx].get("content")
-        ):
+        original = messages[latest_user_idx]
+        persisted_context_blocks = invariants.persisted_context_blocks
+        request_scoped_context_blocks: list[str] = []
+        if invariants.should_include_datetime and not self._rebuilder_datetime_prefix_present(original.get("content")):
             datetime_block = invariants.datetime_context_block
             if datetime_block:
-                context_blocks.append(datetime_block)
-        context_blocks.extend(invariants.context_blocks_without_datetime)
+                request_scoped_context_blocks.append(datetime_block)
+        request_scoped_context_blocks.extend(invariants.request_scoped_context_blocks)
 
-        if not context_blocks and not invariants.reminders and not invariants.prefixes:
+        if (
+            not persisted_context_blocks
+            and not request_scoped_context_blocks
+            and not invariants.reminders
+            and not invariants.prefixes
+        ):
             return messages
 
         updated_messages = list(messages)
-        original = updated_messages[latest_user_idx]
         updated = dict(original)
-        updated["content"] = compose_user_content_with_runtime_context(
+        user_content = compose_user_content_with_runtime_context(
             original.get("content"),
             prefixes=invariants.prefixes,
-            context_blocks=context_blocks,
+            context_blocks=persisted_context_blocks,
             reminders=invariants.reminders,
         )
+        started_at = original.get(USER_TURN_STARTED_AT_KEY)
+        if started_at is not None and not self._rebuilder_datetime_prefix_present(user_content):
+            user_content = wrap_user_content_with_sent_at_anchor(user_content, started_at)
+        updated["content"] = user_content
         updated_messages[latest_user_idx] = updated
+        if request_scoped_context_blocks:
+            updated_messages.append(
+                {
+                    "role": MessageRole.SYSTEM,
+                    "content": wrap_system_context("\n\n".join(request_scoped_context_blocks)),
+                    ACTIVE_TURN_RUNTIME_CONTEXT_KEY: True,
+                }
+            )
         return updated_messages
 
     def _resolve_runtime_context_invariants(
@@ -689,6 +735,8 @@ class PromptMixin:
                 request_context,
                 include_datetime=False,
             ),
+            persisted_context_blocks=self._build_persisted_runtime_user_context_blocks(request_context),
+            request_scoped_context_blocks=self._build_request_scoped_runtime_context_blocks(request_context),
             reminders=list(request_context.user_prompt_reminder_blocks) if request_context is not None else [],
             prefixes=list(request_context.user_prompt_prefix_blocks) if request_context is not None else [],
         )

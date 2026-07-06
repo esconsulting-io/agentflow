@@ -18,6 +18,18 @@ from typing import Any
 # it without an import cycle.
 INJECTED_CONTINUATION_KEY = "_injected_continuation"
 
+# Internal timestamp stamped on the in-memory user-turn message after the raw
+# user part is persisted. The prompt mixin uses it to render the live turn with
+# the same compact ``<sent_at/>`` anchor the history rebuilder will emit on the
+# next request. The LLM layer strips it before provider dispatch.
+USER_TURN_STARTED_AT_KEY = "_user_turn_started_at"
+
+# Internal marker on the temporary trailing system message that carries
+# request-scoped runtime context. Prompt-cache placement skips it because it is
+# deliberately outside the persisted history prefix; provider dispatch strips
+# it like the other internal message keys.
+ACTIVE_TURN_RUNTIME_CONTEXT_KEY = "_active_turn_runtime_context"
+
 # Sidecar key stamped on the system message dict by the prompt mixin when the
 # system prompt has both an agent-static prefix and a per-user session-static
 # remainder. Its value is the character offset where the agent-static prefix

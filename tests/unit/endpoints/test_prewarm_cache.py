@@ -53,7 +53,7 @@ def test_warm_prefix_is_byte_prefix_of_real_system_message() -> None:
         user_email="ada@example.com",
         runtime_prompt_blocks={
             "crm_context": "<crm>account data</crm>",
-            # Per-turn volatile block — routed to the user turn, never the system prefix.
+            # Per-turn request-scoped block — routed to the user turn, never the system prefix.
             "page": "<page_context>dashboard</page_context>",
         },
     )
@@ -66,8 +66,8 @@ def test_warm_prefix_is_byte_prefix_of_real_system_message() -> None:
     assert len(real_system) > len(warm_system)
 
 
-def test_warm_prefix_excludes_per_user_and_volatile_content() -> None:
-    """The warmed region must not carry identity or per-turn volatile blocks."""
+def test_warm_prefix_excludes_per_user_and_request_scoped_content() -> None:
+    """The warmed region must not carry identity or per-turn request-scoped blocks."""
     host = _PrefixHost()
     warm_system = host._build_system_messages(request_context=RuntimeContext())[0]["content"]
 
@@ -76,7 +76,7 @@ def test_warm_prefix_excludes_per_user_and_volatile_content() -> None:
     assert "page_context" not in warm_system
 
     # And in the real system message, identity/CRM land after the breakpoint
-    # while the volatile page block is excluded from the system prefix entirely.
+    # while the request-scoped page block is excluded from the system prefix entirely.
     real_context = RuntimeContext(
         user_name="Ada Lovelace",
         runtime_prompt_blocks={

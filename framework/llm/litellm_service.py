@@ -115,7 +115,12 @@ from framework.llm.usage_helpers import embedding_input_pricing, usage_details, 
 from framework.llm.utils import RESPONSE_CHAINING_PROVIDERS, extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import RetryStrategy
-from framework.models.enums import INJECTED_CONTINUATION_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
+from framework.models.enums import (
+    ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
+    INJECTED_CONTINUATION_KEY,
+    SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY,
+    USER_TURN_STARTED_AT_KEY,
+)
 from framework.observability.llmobs import (
     LLMObsSpanHandle,
     annotate_llmobs_span,
@@ -3372,6 +3377,39 @@ def _strip_unsupported_litellm_params(
     return updated
 
 
+def _strip_internal_message_keys(
+    message: dict[str, Any],
+    *,
+    keep_runtime_context_marker: bool = False,
+) -> None:
+    """Remove AgentFlow-only message sidecars before provider dispatch."""
+    # Internal hydration-retention marker on parent-agent continuation
+    # injections; never a provider field.
+    message.pop(INJECTED_CONTINUATION_KEY, None)
+    # Internal user-turn timestamp marker used only while rendering live user
+    # messages byte-identically to replay.
+    message.pop(USER_TURN_STARTED_AT_KEY, None)
+    # Internal marker for the request-scoped runtime-context suffix. Prompt-cache
+    # placement needs to see it so the suffix is not mistaken for stable
+    # history, but provider dispatch must never receive it.
+    if not keep_runtime_context_marker:
+        message.pop(ACTIVE_TURN_RUNTIME_CONTEXT_KEY, None)
+
+
+def _strip_runtime_context_marker(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Remove the runtime-context suffix sidecar from provider payloads."""
+    updated_messages: list[dict[str, Any]] | None = None
+    for index, message in enumerate(messages):
+        if not isinstance(message, dict) or ACTIVE_TURN_RUNTIME_CONTEXT_KEY not in message:
+            continue
+        if updated_messages is None:
+            updated_messages = list(messages)
+        updated = dict(message)
+        updated.pop(ACTIVE_TURN_RUNTIME_CONTEXT_KEY, None)
+        updated_messages[index] = updated
+    return messages if updated_messages is None else updated_messages
+
+
 def split_gemini_thought_signature(tool_call_id: str) -> tuple[str, str | None]:
     """Split a Gemini thought signature out of a LiteLLM-encoded tool call id.
 
@@ -4786,9 +4824,7 @@ class LiteLLMService:
             nm["role"] = role
             if role != "user":
                 nm.pop("name", None)
-            # Internal hydration-retention marker on parent-agent continuation
-            # injections; never a provider field.
-            nm.pop(INJECTED_CONTINUATION_KEY, None)
+            _strip_internal_message_keys(nm, keep_runtime_context_marker=True)
             # Responses-API-only replay payload (OpenAI encrypted reasoning).
             # History rebuilt from a conversation that previously ran on an
             # OpenAI model can carry it into this path after a model switch;
@@ -4811,11 +4847,12 @@ class LiteLLMService:
         # breakpoint caches the conversation up to turn N-1, and an intermediate
         # anchor keeps it inside Anthropic's 20-block cache lookback window on
         # tool-heavy turns. Both helpers are no-ops for non-Anthropic providers.
-        # The strip pass then drops the internal cache-breakpoint sidecar key so
-        # no provider ever receives it.
+        # The strip passes then drop internal cache/runtime sidecars so no
+        # provider ever receives them.
         cache_tagged_messages = _apply_anthropic_prompt_cache(normalized_messages, target_model)
         cache_tagged_messages = _apply_anthropic_history_cache(cache_tagged_messages, target_model)
         cache_tagged_messages = _strip_system_cache_breakpoint_offset(cache_tagged_messages)
+        cache_tagged_messages = _strip_runtime_context_marker(cache_tagged_messages)
 
         litellm_params = {
             "model": target_model,
@@ -5857,12 +5894,14 @@ class LiteLLMService:
                     "role": "developer",
                     "content": _normalize_responses_input_content(content, model),
                 }
-                # Carry the cache-breakpoint sidecar onto the developer item so
-                # the Anthropic split can read it after conversion; the dispatch
-                # strip pass removes it before the provider call on every path.
+                # Carry internal prompt-cache sidecars onto the developer item so
+                # the Anthropic helpers can read them after conversion; dispatch
+                # strip passes remove them before the provider call on every path.
                 offset = msg.get(SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY)
                 if offset is not None:
                     developer_item[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY] = offset
+                if msg.get(ACTIVE_TURN_RUNTIME_CONTEXT_KEY) is True:
+                    developer_item[ACTIVE_TURN_RUNTIME_CONTEXT_KEY] = True
                 items.append(developer_item)
             elif role == "user":
                 items.append(
@@ -6540,9 +6579,7 @@ class LiteLLMService:
                 normalized_message["role"] = role
                 if role != "user" and "name" in normalized_message:
                     normalized_message.pop("name", None)
-                # Internal hydration-retention marker on parent-agent continuation
-                # injections; never a provider field.
-                normalized_message.pop(INJECTED_CONTINUATION_KEY, None)
+                _strip_internal_message_keys(normalized_message, keep_runtime_context_marker=True)
                 normalized_messages.append(normalized_message)
 
             # Build input: minimal continuation for server-side state, full history otherwise
@@ -6584,10 +6621,11 @@ class LiteLLMService:
             if not use_previous:
                 api_input = _apply_anthropic_prompt_cache(api_input, target_model)
                 api_input = _apply_anthropic_history_cache(api_input, target_model)
-            # Strip the internal cache-breakpoint sidecar on every path (the
-            # Anthropic split already drops it; this covers the non-Anthropic and
-            # ``use_previous`` paths) so no provider receives the internal key.
+            # Strip internal cache/runtime sidecars on every path (the Anthropic
+            # split already drops the cache offset; this covers non-Anthropic and
+            # ``use_previous`` paths too) so no provider receives internal keys.
             api_input = _strip_system_cache_breakpoint_offset(api_input)
+            api_input = _strip_runtime_context_marker(api_input)
 
             params: dict[str, Any] = {
                 "model": target_model,
