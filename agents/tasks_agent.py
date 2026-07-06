@@ -1,5 +1,6 @@
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
+from framework.artifacts import ProgressPhrase
 from framework.decorators import sub_agent
 
 TASKS_ROLE = (
@@ -45,6 +46,16 @@ TASKS_ROLE = (
     icon_type="heroicon",
     label="Tasks",
     verbosity="low",
+    progress_updates=(
+        ProgressPhrase(phase="scope", status="Reading the task request..."),
+        ProgressPhrase(phase="list", status="Checking task lists..."),
+        ProgressPhrase(phase="resolve", status="Resolving the task target..."),
+        ProgressPhrase(phase="details", status="Reading task details..."),
+        ProgressPhrase(phase="assignees", status="Checking owners and due dates..."),
+        ProgressPhrase(phase="update", status="Preparing the task update..."),
+        ProgressPhrase(phase="confirm", status="Confirming task state..."),
+        ProgressPhrase(phase="summarize", status="Summarizing the task answer..."),
+    ),
 )
 class TasksAgent(SubAgent):
     """Handles task listing, tracking, updates, and completion workflows."""

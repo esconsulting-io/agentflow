@@ -1,5 +1,6 @@
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
+from framework.artifacts import ProgressPhrase
 from framework.decorators import sub_agent
 
 DEFAULT_SUB_AGENT_ICON = "cpu_chip"
@@ -36,6 +37,14 @@ Execution rules:
     label="Default Sub-Agent",
     verbosity="low",
     require_approval=False,
+    progress_updates=(
+        ProgressPhrase(phase="scope", status="Reading the delegated task..."),
+        ProgressPhrase(phase="plan", status="Planning the next step..."),
+        ProgressPhrase(phase="tools", status="Checking available tools..."),
+        ProgressPhrase(phase="work", status="Working through the request..."),
+        ProgressPhrase(phase="verify", status="Checking the result..."),
+        ProgressPhrase(phase="summarize", status="Summarizing the delegated work..."),
+    ),
 )
 class DefaultSubAgent(SubAgent):
     """General-purpose delegated worker with parent-scoped plain tools."""

@@ -1,5 +1,6 @@
 from config.settings import DEFAULT_AGENT_LLM_CONFIG, MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
+from framework.artifacts import ProgressPhrase
 from framework.decorators import sub_agent
 
 SLACK_ROLE = (
@@ -27,6 +28,16 @@ SLACK_ROLE = (
     icon_type="custom",
     label="Slack",
     verbosity="low",
+    progress_updates=(
+        ProgressPhrase(phase="scope", status="Reading the Slack request..."),
+        ProgressPhrase(phase="thread", status="Opening the Slack thread..."),
+        ProgressPhrase(phase="context", status="Reading the conversation context..."),
+        ProgressPhrase(phase="users", status="Resolving Slack participants..."),
+        ProgressPhrase(phase="follow_up", status="Looking for follow-ups..."),
+        ProgressPhrase(phase="draft", status="Drafting the Slack reply..."),
+        ProgressPhrase(phase="review", status="Checking tone and next steps..."),
+        ProgressPhrase(phase="summarize", status="Summarizing the Slack answer..."),
+    ),
 )
 class SlackAgent(SubAgent):
     """Handles Slack thread interpretation and response drafting."""

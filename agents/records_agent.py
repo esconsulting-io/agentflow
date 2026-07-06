@@ -1,5 +1,6 @@
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
+from framework.artifacts import ProgressPhrase
 from framework.decorators import sub_agent
 
 RECORDS_ROLE = (
@@ -94,6 +95,16 @@ RECORDS_ROLE = (
     icon_type="heroicon",
     label="Records",
     verbosity="low",
+    progress_updates=(
+        ProgressPhrase(phase="scope", status="Reading the records request..."),
+        ProgressPhrase(phase="resolve", status="Resolving the record target..."),
+        ProgressPhrase(phase="fields", status="Checking record fields..."),
+        ProgressPhrase(phase="query", status="Querying Syncly records..."),
+        ProgressPhrase(phase="metrics", status="Reading related metrics..."),
+        ProgressPhrase(phase="validate", status="Validating record details..."),
+        ProgressPhrase(phase="mutation", status="Preparing the record update..."),
+        ProgressPhrase(phase="summarize", status="Summarizing the record answer..."),
+    ),
 )
 class RecordsAgent(SubAgent):
     """Handles warehouse-backed account, opportunity, and contact workflows."""

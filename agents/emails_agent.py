@@ -1,5 +1,6 @@
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
+from framework.artifacts import ProgressPhrase
 from framework.decorators import sub_agent
 
 EMAILS_ROLE = (
@@ -60,6 +61,16 @@ EMAILS_ROLE = (
     icon_type="custom",
     label="Email",
     verbosity="low",
+    progress_updates=(
+        ProgressPhrase(phase="scope", status="Reading the email request..."),
+        ProgressPhrase(phase="search", status="Searching the mailbox..."),
+        ProgressPhrase(phase="thread", status="Checking the conversation thread..."),
+        ProgressPhrase(phase="read", status="Reading the relevant messages..."),
+        ProgressPhrase(phase="ground", status="Grounding the email details..."),
+        ProgressPhrase(phase="draft", status="Drafting the email response..."),
+        ProgressPhrase(phase="review", status="Checking recipients and context..."),
+        ProgressPhrase(phase="polish", status="Polishing the email..."),
+    ),
 )
 class EmailsAgent(SubAgent):
     """Handles email search, threads, and composition."""

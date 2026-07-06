@@ -57,6 +57,7 @@ from framework.models.executable import (
     EventMetadata,
     EventType,
     ExecutionContext,
+    is_reasoning_content_type,
     progress_delta_event,
 )
 from framework.observability.llmobs import (
@@ -125,6 +126,25 @@ def _is_live_stream_event(event: Event) -> bool:
     if metadata is None:
         return False
     return metadata.content_type in LIVE_STREAM_CONTENT_TYPES
+
+
+def _is_nested_reasoning_event(event: Event) -> bool:
+    metadata = event.metadata
+    if metadata is None or event.parent_call_id is None:
+        return False
+    return is_reasoning_content_type(metadata.content_type)
+
+
+def _should_forward_runner_event(
+    event: Event,
+    *,
+    context_verbose: bool,
+    is_sub_agent: bool,
+    is_user_interaction_event: bool,
+) -> bool:
+    if context_verbose or is_user_interaction_event or _is_live_stream_event(event):
+        return True
+    return is_sub_agent and _is_nested_reasoning_event(event)
 
 
 def _interaction_wait_key(event: Event) -> str | None:
@@ -2092,8 +2112,12 @@ class ToolExecutor:
                         context=context,
                     ):
                         self._persist_foreground_interaction(event_with_seq, context)
-                    is_live_stream_event = _is_live_stream_event(event_with_seq)
-                    forwarded_to_client = context.verbose or is_user_interaction_event or is_live_stream_event
+                    forwarded_to_client = _should_forward_runner_event(
+                        event_with_seq,
+                        context_verbose=context.verbose,
+                        is_sub_agent=is_sub_agent,
+                        is_user_interaction_event=is_user_interaction_event,
+                    )
                     if forwarded_to_client:
                         await batch.event_queue.put(event_with_seq)
 

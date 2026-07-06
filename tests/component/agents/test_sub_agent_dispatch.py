@@ -793,6 +793,66 @@ async def test_dispatch_excludes_reasoning_from_sub_agent_tool_result():
 
 
 @pytest.mark.asyncio
+async def test_dispatch_forwards_nested_reasoning_when_verbose_false():
+    """Nested sub-agent reasoning is live timeline data, but not tool result text."""
+    master = Agent(name="NonVerboseReasoningDispatchMaster", description="t")
+    master.register_sub_agent(_ReasoningEchoSubAgent(name="NonVerboseReasoningDispatchSub"))
+
+    tool_calls = [
+        {
+            "id": "tc_non_verbose_reasoning_1",
+            "type": "function",
+            "function": {
+                "name": "NonVerboseReasoningDispatchSub",
+                "arguments": json.dumps({"message": "go"}),
+            },
+        }
+    ]
+
+    root_call_id = build_call_id("dispatch_parent")
+    context = ExecutionContext(
+        call_id=root_call_id,
+        root_call_id=root_call_id,
+        stream=True,
+        verbose=False,
+        conversation_history=[],
+    )
+
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+    )
+
+    events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="")]
+
+    reasoning_deltas = [
+        event
+        for event in events
+        if event.type == EventType.DELTA
+        and event.call_id == "tc_non_verbose_reasoning_1"
+        and getattr(event.metadata, "content_type", None) == "reasoning"
+    ]
+    assert [event.content for event in reasoning_deltas] == ["private reasoning"]
+    assert all(event.parent_call_id == root_call_id for event in reasoning_deltas)
+
+    visible_text_deltas = [
+        event
+        for event in events
+        if event.type == EventType.DELTA
+        and event.call_id == "tc_non_verbose_reasoning_1"
+        and getattr(event.metadata, "content_type", None) != "reasoning"
+        and event.content == "ack"
+    ]
+    assert visible_text_deltas == []
+
+    tool_messages = [message for message in context.conversation_history if message.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 1
+    assert tool_messages[0]["tool_call_id"] == "tc_non_verbose_reasoning_1"
+    assert json.loads(tool_messages[0]["content"]) == "ack"
+
+
+@pytest.mark.asyncio
 async def test_dispatch_validates_sub_agent_schema_before_calling_sub_agent():
     master = Agent(name="TypedHandoffMaster", description="t")
     sub = _TypedHandoffSubAgent(name="TypedHandoffSub")

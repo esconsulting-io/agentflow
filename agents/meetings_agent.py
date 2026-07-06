@@ -1,5 +1,6 @@
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
+from framework.artifacts import ProgressPhrase
 from framework.decorators import sub_agent
 
 MEETINGS_ROLE = (
@@ -58,6 +59,16 @@ MEETINGS_ROLE = (
     icon_type="custom",
     label="Calendar and Meetings",
     verbosity="low",
+    progress_updates=(
+        ProgressPhrase(phase="scope", status="Reading the meeting request..."),
+        ProgressPhrase(phase="calendar", status="Checking the calendar..."),
+        ProgressPhrase(phase="search", status="Searching meeting records..."),
+        ProgressPhrase(phase="availability", status="Checking availability..."),
+        ProgressPhrase(phase="transcript", status="Reviewing meeting context..."),
+        ProgressPhrase(phase="schedule", status="Shaping schedule options..."),
+        ProgressPhrase(phase="draft", status="Drafting the meeting details..."),
+        ProgressPhrase(phase="summarize", status="Summarizing the calendar answer..."),
+    ),
 )
 class MeetingsAgent(SubAgent):
     """Handles calendar scheduling, meeting lookup, and transcript workflows."""
