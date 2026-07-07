@@ -17,7 +17,7 @@ import pytest
 from framework import tool
 from framework.agents.agent import Agent
 from framework.base_client import depends_on_client
-from framework.exceptions import ToolExecutionError, ToolValidationError
+from framework.exceptions import ToolError, ToolExecutionError, ToolValidationError
 from framework.models.approval_models import ApprovalConfig
 from framework.models.core_models import RetryConfig
 from framework.models.enums import ExecutionType, RetryStrategy
@@ -544,6 +544,143 @@ class TestToolDecorator:
             event.type == EventType.END and isinstance(event.content, dict) and event.content.get("result") == "ok"
             for event in events
         )
+
+    @pytest.mark.asyncio
+    async def test_tool_run_retries_retryable_tool_error(self, isolated_service_registry):  # noqa: ARG002
+        attempts = 0
+
+        async def flaky_tool_error():
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                raise ToolError(
+                    "Provider temporarily unavailable",
+                    tool_name="retryable_tool_error",
+                    error_type="PROVIDER_ERROR",
+                    is_retryable=True,
+                )
+            return "ok"
+
+        tool_instance = Tool(
+            name="retryable_tool_error",
+            description="retry retryable ToolError",
+            func=flaky_tool_error,
+            retry_strategy=RetryStrategy.FIXED,
+            max_retries=1,
+            retry_delay=0,
+        )
+
+        events = []
+        async for event in tool_instance.run(input={}, stream=False, verbose=False):
+            events.append(event)
+
+        assert attempts == 2
+        assert not any(event.type == EventType.ERROR for event in events)
+        assert any(
+            event.type == EventType.END and isinstance(event.content, dict) and event.content.get("result") == "ok"
+            for event in events
+        )
+
+    @pytest.mark.asyncio
+    async def test_retry_enabled_tool_preserves_structured_tool_error(self, isolated_service_registry):  # noqa: ARG002
+        attempts = 0
+
+        async def misconfigured_function():
+            nonlocal attempts
+            attempts += 1
+            raise ToolError(
+                "Missing provider credentials",
+                tool_name="retry_preserves_tool_error",
+                error_type="CONFIGURATION_ERROR",
+                is_retryable=False,
+            )
+
+        tool_instance = Tool(
+            name="retry_preserves_tool_error",
+            description="retry preserves typed tool errors",
+            func=misconfigured_function,
+            retry_strategy=RetryStrategy.FIXED,
+            max_retries=1,
+            retry_delay=0,
+        )
+
+        events = []
+        async for event in tool_instance.run(input={}, stream=False, verbose=False):
+            events.append(event)
+
+        errors = [event for event in events if event.type == EventType.ERROR]
+        assert attempts == 1
+        assert len(errors) == 1
+        assert errors[0].content["error_type"] == "CONFIGURATION_ERROR"
+        assert errors[0].content["error_category"] == "tool_configuration"
+        assert errors[0].content["retryable"] is False
+        assert errors[0].content["error_info"]["tool_name"] == "retry_preserves_tool_error"
+
+    @pytest.mark.asyncio
+    async def test_retry_enabled_tool_marks_exhausted_retryable_tool_error_non_retryable(
+        self, isolated_service_registry
+    ):  # noqa: ARG002
+        attempts = 0
+
+        async def rate_limited_function():
+            nonlocal attempts
+            attempts += 1
+            raise ToolError(
+                "Rate limit still active",
+                tool_name="retry_exhausted_tool_error",
+                error_type="RATE_LIMITED",
+                is_retryable=True,
+            )
+
+        tool_instance = Tool(
+            name="retry_exhausted_tool_error",
+            description="retry exhausted retryable tool error",
+            func=rate_limited_function,
+            retry_strategy=RetryStrategy.FIXED,
+            max_retries=1,
+            retry_delay=0,
+        )
+
+        events = []
+        async for event in tool_instance.run(input={}, stream=False, verbose=False):
+            events.append(event)
+
+        errors = [event for event in events if event.type == EventType.ERROR]
+        assert attempts == 2
+        assert len(errors) == 1
+        assert errors[0].content["error_type"] == "RATE_LIMITED"
+        assert errors[0].content["error_category"] == "tool_rate_limit"
+        assert errors[0].content["retryable"] is False
+        assert errors[0].content["error_info"]["retryable"] is False
+
+    @pytest.mark.asyncio
+    async def test_retry_enabled_tool_marks_exhausted_non_tool_error_non_retryable(self, isolated_service_registry):  # noqa: ARG002
+        attempts = 0
+
+        async def exhausted_connection_error():
+            nonlocal attempts
+            attempts += 1
+            raise ConnectionError("network still unavailable")
+
+        tool_instance = Tool(
+            name="retry_exhausted_connection_error",
+            description="retry exhausted connection error",
+            func=exhausted_connection_error,
+            retry_strategy=RetryStrategy.FIXED,
+            max_retries=1,
+            retry_delay=0,
+        )
+
+        events = []
+        async for event in tool_instance.run(input={}, stream=False, verbose=False):
+            events.append(event)
+
+        errors = [event for event in events if event.type == EventType.ERROR]
+        assert attempts == 2
+        assert len(errors) == 1
+        assert errors[0].content["error_category"] == "tool_failure"
+        assert errors[0].content["retryable"] is False
+        assert errors[0].content["error_info"]["retryable"] is False
 
     def test_tool_timeout_is_applied(self, isolated_service_registry):  # noqa: ARG002
         """Test timeout decorator kwarg reaches the Tool instance via Executable."""

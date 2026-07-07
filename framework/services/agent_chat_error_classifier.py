@@ -10,6 +10,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
+from framework.exceptions import ToolError
 from framework.security.redaction import redact_text
 
 ERROR_CLASSIFICATION_KEYS = (
@@ -40,7 +41,10 @@ _CONTEXT_WINDOW_USER_MESSAGE = (
     "Try a smaller query, add a row limit, or use a model with a larger context window."
 )
 _APPROVAL_USER_MESSAGES = {
-    "APPROVAL_TIMEOUT": "The tool approval request timed out. Ask the approver to respond, then try again.",
+    "APPROVAL_TIMEOUT": (
+        "The tool approval request timed out with no response. Retrying re-enters the same approval queue "
+        "and will wait again — ask the user to approve it, or continue without this tool."
+    ),
     "APPROVAL_CANCELLED": (
         "The tool approval request was cancelled. Confirm whether the action should proceed before trying again."
     ),
@@ -48,6 +52,12 @@ _APPROVAL_USER_MESSAGES = {
         "The tool approval request lost its approver context. Start a fresh request before trying again."
     ),
     "APPROVAL_DENIED": "The tool approval request was denied. Do not retry unless the approval decision changes.",
+}
+_APPROVAL_ERROR_TYPES = frozenset(_APPROVAL_USER_MESSAGES) | {
+    "APPROVAL_UNAVAILABLE",
+    "APPROVAL_INVALID_STATUS",
+    "APPROVAL_ARGUMENT_VALIDATION",
+    "HEADLESS_USER_INTERACTION_REQUIRED",
 }
 
 _PROVIDER_RATE_LIMIT_TYPES = {
@@ -90,6 +100,25 @@ _PROVIDER_ERROR_TYPES = (
     | _PROVIDER_REQUEST_TYPES
     | _PROVIDER_SAFETY_TYPES
 )
+_TOOL_WRAPPER_ERROR_TYPES = frozenset({"ToolError", "ToolExecutionError"})
+_TOOL_ERROR_CATEGORY_BY_TYPE = {
+    "CONFIGURATION_ERROR": "tool_configuration",
+    "INTEGRATION_NOT_CONFIGURED": "tool_configuration",
+    "YOUTUBE_API_KEY_MISSING": "tool_configuration",
+    "GRAPHQL_AUTH_ERROR": "tool_auth",
+    "MCP_REAUTH_REQUIRED": "tool_auth",
+    "RATE_LIMITED": "tool_rate_limit",
+    "ToolNotFoundError": "tool_unavailable",
+    "VALIDATION": "tool_validation",
+    "VALIDATION_ERROR": "tool_validation",
+    "INVALID_ARGUMENT": "tool_validation",
+}
+
+
+def _specific_tool_error_type(exc: ToolError) -> str | None:
+    if isinstance(exc.error_type, str) and exc.error_type and exc.error_type not in _TOOL_WRAPPER_ERROR_TYPES:
+        return exc.error_type
+    return None
 
 
 def _message_key(value: Any) -> str:
@@ -145,6 +174,7 @@ def _default_retryable(category: str) -> bool:
         "provider_timeout",
         "provider_unavailable",
         "agent_rate_limit",
+        "tool_rate_limit",
         "tool_failure",
         "persistence_failure",
         "network",
@@ -174,6 +204,8 @@ def _category_from_error(
     error_message: str,
     status_code: int | None,
     *,
+    structured_tool_error: bool = False,
+    transported_error_type: bool = False,
     prefer_status_code: bool = False,
 ) -> str:
     normalized_message = _message_key(error_message)
@@ -193,7 +225,7 @@ def _category_from_error(
         return "request_too_large"
     if error_type in {"OperationCancelled", "CancelledError"}:
         return "request_cancelled"
-    if error_type in {"APPROVAL_TIMEOUT", "APPROVAL_CANCELLED", "APPROVAL_ORPHANED", "APPROVAL_DENIED"}:
+    if error_type in _APPROVAL_ERROR_TYPES:
         return "tool_approval"
 
     if error_type in _PROVIDER_RATE_LIMIT_TYPES:
@@ -216,10 +248,14 @@ def _category_from_error(
     if error_type in _PROVIDER_REQUEST_TYPES:
         return "provider_rejected_request"
 
-    if error_type in {"ToolNotFound", "ToolNotFoundError"} or "tool_not_found" in normalized_message:
-        return "tool_unavailable"
-    if error_type in {"ToolError", "ToolExecutionError"} or "tool_failed" in normalized_message:
+    if structured_tool_error:
+        if error_type in _TOOL_WRAPPER_ERROR_TYPES:
+            return "tool_failure"
+        return _TOOL_ERROR_CATEGORY_BY_TYPE.get(error_type, "tool_failure")
+    if transported_error_type and error_type in _TOOL_WRAPPER_ERROR_TYPES:
         return "tool_failure"
+    if transported_error_type and error_type == "ToolNotFoundError":
+        return _TOOL_ERROR_CATEGORY_BY_TYPE[error_type]
     if error_type in {"PersistenceError", "PersistenceFailure"} or "could_not_save" in normalized_message:
         return "persistence_failure"
 
@@ -241,20 +277,39 @@ def classify_agent_chat_error(
 ) -> dict[str, Any]:
     """Return optional public classification fields for a root chat error."""
 
-    effective_error_type = error_type or (type(exc).__name__ if exc is not None else "ExecutionError")
+    transported_error_type = False
+    if isinstance(exc, ToolError) and (not error_type or error_type in _TOOL_WRAPPER_ERROR_TYPES):
+        effective_error_type = _specific_tool_error_type(exc) or type(exc).__name__
+    elif error_type:
+        effective_error_type = error_type
+        transported_error_type = True
+    elif exc is not None:
+        exc_error_type = getattr(exc, "error_type", None)
+        if isinstance(exc_error_type, str) and exc_error_type:
+            effective_error_type = exc_error_type
+        else:
+            effective_error_type = type(exc).__name__
+    else:
+        effective_error_type = "ExecutionError"
     effective_error_message = error_message if error_message is not None else (str(exc) if exc is not None else "")
+    structured_tool_error = isinstance(exc, ToolError)
     category = _category_from_error(
         effective_error_type,
         effective_error_message,
         status_code,
+        structured_tool_error=structured_tool_error,
+        transported_error_type=transported_error_type,
         prefer_status_code=prefer_status_code,
     )
     clean_provider, clean_model = _extract_provider_and_model(exc, provider, model)
+    explicit_retryable = retryable
+    if explicit_retryable is None and isinstance(exc, ToolError):
+        explicit_retryable = exc.is_retryable
 
     result: dict[str, Any] = {
         "error_source": _source_for_category(category),
         "error_category": category,
-        "retryable": _default_retryable(category) if retryable is None else bool(retryable),
+        "retryable": _default_retryable(category) if explicit_retryable is None else bool(explicit_retryable),
     }
     if effective_error_type in _CONTEXT_WINDOW_ERROR_TYPES:
         result["user_message"] = _CONTEXT_WINDOW_USER_MESSAGE

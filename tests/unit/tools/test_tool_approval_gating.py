@@ -435,6 +435,16 @@ async def test_tool_emits_approval_timeout_before_error():
     error_events = [e for e in events if e.type == EventType.ERROR]
     assert len(error_events) == 1
 
+    # The result the model reads must classify a timed-out approval as
+    # non-retryable and carry actionable guidance, not a bare flag that pulls
+    # the model into a second 300 s hold on the same approval queue.
+    content = error_events[0].content
+    assert content["error_type"] == "APPROVAL_TIMEOUT"
+    assert content["error_category"] == "tool_approval"
+    assert content["retryable"] is False
+    assert "re-enters the same approval queue" in content["error_message"]
+    assert content["error_info"]["retryable"] is False
+
 
 @pytest.mark.asyncio
 async def test_cancelled_approval_does_not_execute_tool():

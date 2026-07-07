@@ -1036,8 +1036,23 @@ class Tool(Executable):
             except (asyncio.CancelledError, OperationCancelled):
                 raise
             except Exception as e:
-                # Create or enhance the error
-                if not isinstance(e, ToolExecutionError):
+                # RetryManager has already spent any retryable ToolError budget;
+                # the final model-facing result must not ask for another retry.
+                if isinstance(e, ToolError):
+                    if e.is_retryable:
+                        execution_error = ToolExecutionError(
+                            message=e.message,
+                            tool_name=e.tool_name or self.name,
+                            details=e.details,
+                            inputs=e.inputs,
+                            execution_id=e.execution_id or f"execute_{self.name}",
+                            is_retryable=False,
+                            error_type=e.error_type,
+                        )
+                        execution_error.__cause__ = e
+                    else:
+                        execution_error = e
+                else:
                     error_type = "TIMEOUT" if isinstance(e, asyncio.TimeoutError) else None
                     execution_error = ToolExecutionError(
                         message=redact_text(str(e)),
@@ -1048,8 +1063,6 @@ class Tool(Executable):
                         error_type=error_type,
                     )
                     execution_error.__cause__ = e
-                else:
-                    execution_error = e
 
                 logger.error(
                     f"Tool '{self.name}' failed after retries",

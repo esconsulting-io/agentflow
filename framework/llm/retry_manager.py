@@ -76,7 +76,7 @@ class RetryManager:
         max_retries: int = 3,
         retry_delay: float = 0.5,
         backoff_factor: float = 2.0,
-        retry_on_exceptions: list[type[Exception]] = None,
+        retry_on_exceptions: list[type[Exception]] | None = None,
         max_retry_time: float | None = None,
         max_total_retry_time: float | None = None,
     ) -> dict[str, Any]:
@@ -155,6 +155,7 @@ class RetryManager:
             else:
                 # Default transient errors: network/timeout + LLM rate-limits
                 default_retry_exceptions = (
+                    ToolError,
                     httpx.TimeoutException,
                     httpx.NetworkError,
                     httpx.ConnectError,
