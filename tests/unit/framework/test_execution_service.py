@@ -775,10 +775,14 @@ async def test_record_trace_phase_persists_strict_request_and_response_rows(mock
     assert len(payloads) == 2
     assert payloads[0].part_id == "call_1:phase:10:build_prompt"
     assert payloads[0].payload == {"input_data": {"scope": "root"}}
-    assert payloads[0].created_at == started_at.replace(tzinfo=None)
+    # ``agent_lab_trace_phase_payloads.created_at`` is timestamptz — the payload
+    # carries an aware UTC instant so asyncpg stores the right moment.
+    assert payloads[0].created_at == started_at
+    assert payloads[0].created_at.tzinfo is not None
     assert payloads[1].part_id == "call_1:phase:10:build_prompt__response"
     assert payloads[1].payload == {"output_data": {"message_count": 4}, "error_info": None}
-    assert payloads[1].created_at == completed_at.replace(tzinfo=None)
+    assert payloads[1].created_at == completed_at
+    assert payloads[1].created_at.tzinfo is not None
     session = mock_db.async_session_factory.session
     assert mock_db.update_conversation_part.await_args_list[0].kwargs["session"] is session
     assert mock_db.update_conversation_part.await_args_list[1].kwargs["session"] is session

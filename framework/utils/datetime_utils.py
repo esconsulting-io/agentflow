@@ -37,6 +37,20 @@ def as_utc_naive(value: datetime) -> datetime:
     return value.astimezone(timezone.utc).replace(tzinfo=None)
 
 
+def as_utc_aware(value: datetime) -> datetime:
+    """Return ``value`` normalized for TIMESTAMPTZ / DateTime(timezone=True) columns.
+
+    Naive inputs are treated as UTC (the codebase's naive datetimes are always
+    UTC wall-clock). This is the canonical rule at every timestamptz boundary:
+    bind an aware UTC datetime. The asyncpg engine encodes a naive datetime
+    bound to a timestamptz column using the client's local timezone, so binding
+    naive there stores the wrong instant on any non-UTC host.
+    """
+    if value.tzinfo is None:
+        return value.replace(tzinfo=timezone.utc)
+    return value.astimezone(timezone.utc)
+
+
 def seconds_between(start: datetime, end: datetime | None = None) -> int:
     """Return whole seconds between two datetimes after UTC-naive normalization."""
     effective_end = utc_now_naive() if end is None else end

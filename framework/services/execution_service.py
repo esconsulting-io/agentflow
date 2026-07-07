@@ -33,7 +33,7 @@ from framework.services.execution_contract import (
 )
 from framework.services.trace_phase_payloads import TracePhasePayloadWrite
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import as_utc_aware, utc_now_naive
 
 logger = get_logger()
 
@@ -603,12 +603,15 @@ class ExecutionService:
             TracePhasePayloadWrite(
                 part_id=call_id,
                 payload={"input_data": request_input},
-                created_at=started,
+                # ``agent_lab_trace_phase_payloads.created_at`` is a timestamptz
+                # column; ``started``/``completed`` stay naive for the
+                # ``conversation_parts`` (naive) columns and the duration below.
+                created_at=as_utc_aware(started),
             ),
             TracePhasePayloadWrite(
                 part_id=build_execution_response_part_id(call_id),
                 payload={"output_data": response_output, "error_info": response_error},
-                created_at=completed,
+                created_at=as_utc_aware(completed),
             ),
         ]
         request_updates = {

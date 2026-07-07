@@ -33,9 +33,12 @@ from framework.services.outbox_handlers import (
     _artifact_action_follow_up,
     _complete_execution_part,
     _goal_progress_after_artifact_action,
+    _outbox_aware_datetime,
+    _outbox_naive_datetime,
     _outbox_usage_cost,
     _outbox_usage_int,
     _record_agent_text_segment,
+    _record_llm_usage,
     _trigger_background_follow_up,
     _validate_artifact_action_user,
     register_default_outbox_handlers,
@@ -546,3 +549,77 @@ async def test_propagates_when_pgcode_is_unknown() -> None:
 
     exc = IntegrityError(statement="INSERT ...", params=None, orig=_UnknownDbError())
     assert await _absorb_integrity_error(exc, "record_agent_text_segment", {}) is False
+
+
+def test_outbox_aware_datetime_returns_aware_utc_for_timestamptz_columns() -> None:
+    """``timestamptz`` columns must receive an aware UTC datetime — asyncpg
+    encodes a naive bind using the client's local timezone and stores the wrong
+    instant on any non-UTC host."""
+    from datetime import datetime, timedelta, timezone
+
+    aware = _outbox_aware_datetime("2026-07-07T13:00:00+00:00", "created_at")
+    assert aware == datetime(2026, 7, 7, 13, 0, 0, tzinfo=timezone.utc)
+    assert aware.tzinfo is not None
+    assert aware.utcoffset() == timedelta(0)
+
+    # A non-UTC offset is normalized to the same UTC instant, still aware.
+    shifted = _outbox_aware_datetime("2026-07-07T09:00:00-04:00", "created_at")
+    assert shifted == datetime(2026, 7, 7, 13, 0, 0, tzinfo=timezone.utc)
+    assert shifted.tzinfo is not None
+
+    # A naive ISO string is treated as UTC and returned aware.
+    naive_input = _outbox_aware_datetime("2026-07-07T13:00:00", "created_at")
+    assert naive_input == datetime(2026, 7, 7, 13, 0, 0, tzinfo=timezone.utc)
+    assert naive_input.tzinfo is not None
+
+    assert _outbox_aware_datetime(None, "created_at") is None
+
+
+def test_outbox_naive_datetime_keeps_naive_utc_for_wall_clock_columns() -> None:
+    """``conversation_parts.started_at``/``completed_at`` are naive UTC by
+    design — the helper normalizes to naive UTC and never attaches tzinfo."""
+    from datetime import datetime
+
+    naive = _outbox_naive_datetime("2026-07-07T09:00:00-04:00", "started_at")
+    assert naive == datetime(2026, 7, 7, 13, 0, 0)
+    assert naive.tzinfo is None
+
+    already_naive = _outbox_naive_datetime("2026-07-07T13:00:00", "started_at")
+    assert already_naive == datetime(2026, 7, 7, 13, 0, 0)
+    assert already_naive.tzinfo is None
+
+    assert _outbox_naive_datetime(None, "started_at") is None
+
+
+@pytest.mark.asyncio
+async def test_record_llm_usage_binds_aware_created_at() -> None:
+    """The ``llm_usage_events.created_at`` bind must be aware UTC so asyncpg
+    stores the true instant. A naive bind lands +local-offset in the future on
+    a non-UTC host — the bug this fix closes."""
+    from datetime import datetime, timedelta, timezone
+
+    captured: dict[str, object] = {}
+
+    class _CapturingSession:
+        async def execute(self, _statement, params):
+            captured.update(params)
+
+    created_at_iso = "2026-07-07T13:00:00+00:00"
+    await _record_llm_usage(
+        {
+            "usage_event_key": "evt-1",
+            "tenant_name": "tenant",
+            "principal_type": "user",
+            "provider": "anthropic",
+            "model_name": "claude",
+            "pricing_version": "v1",
+            "success": True,
+            "created_at": created_at_iso,
+        },
+        session=_CapturingSession(),
+    )
+
+    bound = captured["created_at"]
+    assert bound.tzinfo is not None
+    assert bound.utcoffset() == timedelta(0)
+    assert bound == datetime(2026, 7, 7, 13, 0, 0, tzinfo=timezone.utc)

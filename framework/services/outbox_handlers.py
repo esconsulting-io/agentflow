@@ -47,7 +47,7 @@ handles transient faults.
 from __future__ import annotations
 
 import base64
-from datetime import datetime, timezone
+from datetime import datetime
 import json
 from typing import Any
 
@@ -60,6 +60,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_service import register_outbox_handler
+from framework.utils.datetime_utils import as_utc_aware, as_utc_naive
 from framework.utils.validation import require_non_empty_str
 
 logger = get_logger()
@@ -178,16 +179,36 @@ _LLM_USAGE_OPTIONAL_COLUMNS: tuple[str, ...] = (
 )
 
 
-def _outbox_datetime(value: Any, field_name: str) -> datetime | None:
+def _outbox_parse_iso(value: Any, field_name: str) -> datetime | None:
     if value is None:
         return None
     if not isinstance(value, str):
         raise ValueError(f"Outbox {field_name} must be an ISO datetime string")
     try:
-        parsed = datetime.fromisoformat(value)
+        return datetime.fromisoformat(value)
     except ValueError as exc:
         raise ValueError(f"Outbox {field_name} must be an ISO datetime string") from exc
-    return parsed.astimezone(timezone.utc).replace(tzinfo=None) if parsed.tzinfo else parsed
+
+
+def _outbox_naive_datetime(value: Any, field_name: str) -> datetime | None:
+    """Parse an ISO string for a ``timestamp without time zone`` column.
+
+    ``conversation_parts.started_at`` / ``completed_at`` are naive UTC by
+    design, so normalize to naive UTC.
+    """
+    parsed = _outbox_parse_iso(value, field_name)
+    return as_utc_naive(parsed) if parsed is not None else None
+
+
+def _outbox_aware_datetime(value: Any, field_name: str) -> datetime | None:
+    """Parse an ISO string for a ``timestamptz`` column.
+
+    Aware UTC at every timestamptz boundary: asyncpg encodes a naive datetime
+    bound to a timestamptz column using the client's local timezone, which
+    stores the wrong instant on any non-UTC host.
+    """
+    parsed = _outbox_parse_iso(value, field_name)
+    return as_utc_aware(parsed) if parsed is not None else None
 
 
 def _outbox_json_object(value: Any, field_name: str) -> dict[str, Any]:
@@ -282,8 +303,8 @@ async def _record_agent_text_segment(payload: dict[str, Any], *, session: Any | 
             extra_metadata=_outbox_json_object(payload.get("extra_metadata"), "extra_metadata"),
             part_id=payload.get("part_id"),
             status=payload.get("status"),
-            started_at=_outbox_datetime(payload.get("started_at"), "started_at"),
-            completed_at=_outbox_datetime(payload.get("completed_at"), "completed_at"),
+            started_at=_outbox_naive_datetime(payload.get("started_at"), "started_at"),
+            completed_at=_outbox_naive_datetime(payload.get("completed_at"), "completed_at"),
             session=session,
             reflection_forced_final=_outbox_bool(payload.get("reflection_forced_final"), "reflection_forced_final"),
             reflection_rejected_count=_outbox_non_negative_int(
@@ -318,8 +339,8 @@ async def _record_agent_reasoning_segment(payload: dict[str, Any], *, session: A
             seq=seq,
             extra_metadata=extra_metadata,
             part_id=payload.get("part_id"),
-            started_at=_outbox_datetime(payload.get("started_at"), "started_at"),
-            completed_at=_outbox_datetime(payload.get("completed_at"), "completed_at"),
+            started_at=_outbox_naive_datetime(payload.get("started_at"), "started_at"),
+            completed_at=_outbox_naive_datetime(payload.get("completed_at"), "completed_at"),
             session=session,
         )
     except IntegrityError as exc:
@@ -363,7 +384,7 @@ async def _record_llm_usage(payload: dict[str, Any], *, session: Any | None = No
 
     params: dict[str, Any] = {field: payload[field] for field in _LLM_USAGE_REQUIRED_FIELDS}
     params[_LLM_USAGE_IDEMPOTENCY_FIELD] = usage_event_key
-    created_at = _outbox_datetime(payload.get(_LLM_USAGE_CREATED_AT_FIELD), _LLM_USAGE_CREATED_AT_FIELD)
+    created_at = _outbox_aware_datetime(payload.get(_LLM_USAGE_CREATED_AT_FIELD), _LLM_USAGE_CREATED_AT_FIELD)
     if created_at is not None:
         params[_LLM_USAGE_CREATED_AT_FIELD] = created_at
     # ``success`` has a DB default of FALSE, but the writer always knows
@@ -496,7 +517,7 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
         raise KeyError(f"record_llm_request_snapshot payload missing required fields: {sorted(missing)}")
 
     params = _outbox_json_object(payload.get("params"), "params")
-    created_at = _outbox_datetime(payload.get("created_at"), "created_at")
+    created_at = _outbox_aware_datetime(payload.get("created_at"), "created_at")
     tools_hash_hex = payload.get("tools_hash")
 
     async def _apply(active_session: Any) -> None:
