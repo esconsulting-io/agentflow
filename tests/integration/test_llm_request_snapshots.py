@@ -40,6 +40,7 @@ from framework.services.outbox_handlers import (
 )
 from framework.services.outbox_service import enqueue_outbox
 from framework.workers.scheduled_job_handlers import handle_llm_request_snapshot_reaper
+from tools.basic.calculator import calculator
 
 pytestmark = [
     pytest.mark.integration,
@@ -313,6 +314,32 @@ class TestRequestSnapshotRedaction:
         snapshot = await get_request_snapshot("call_deep_params")
         assert snapshot is not None
         assert snapshot.params["response_format"] == response_format
+
+    @pytest.mark.asyncio
+    async def test_calculator_tool_description_survives_snapshot_redaction(self):
+        tool_schema = calculator._tool.get_tool_definition()
+        expected_tools_hash = _sha256(_canonical_bytes([tool_schema]))
+
+        ctx = SimpleNamespace(call_id="call_calculator_schema")
+        await record_llm_request_snapshot(
+            tenant_id=os.getenv("TENANT", "syncly"),
+            context=ctx,
+            usage_event_key="usage_calculator_schema",
+            messages=[{"role": "system", "content": "Use tools when useful."}],
+            tools=[tool_schema],
+            params={"model": "openai/gpt-5.4"},
+        )
+        await _drain_until_clear()
+
+        snapshot = await get_request_snapshot("call_calculator_schema")
+        assert snapshot is not None
+        assert snapshot.tools == [tool_schema]
+        assert snapshot.tools[0]["function"]["description"] == (
+            "Performs basic calculations with two numbers using standard mathematical operators"
+        )
+
+        rows = await _fetch_snapshots()
+        assert rows[0]["tools_hash"] == expected_tools_hash
 
 
 class TestGetRequestSnapshotReadPath:
