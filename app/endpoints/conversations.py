@@ -62,6 +62,7 @@ from framework.context_usage import context_usage_detail_from_metrics, public_co
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     AGENT_TEXT_PART_TYPE,
+    CONVERSATION_ATTENTION_PRIORITIES,
     CONVERSATION_DIRECT_SHARE_GRANT_SOURCE,
     CONVERSATION_ORIGIN_TYPES,
     CONVERSATION_OWNER_GRANT_SOURCE,
@@ -149,6 +150,7 @@ STALE_CONVERSATION_RUN_AFTER = timedelta(minutes=15)
 CONTEXT_REF_FILTER_SHORT_MAX_CHARS = 64
 CONTEXT_REF_FILTER_ID_MAX_CHARS = 255
 CONVERSATION_TITLE_MAX_LENGTH = 255
+DISMISSED_PENDING_ATTENTION_METADATA_KEY = "dismissed_pending_attention_item_keys"
 
 
 def _strip_string(value: Any) -> Any:
@@ -167,6 +169,8 @@ ConversationSeedMessage = Annotated[
     BeforeValidator(_strip_string),
     Field(min_length=1),
 ]
+ConversationMarkerId = Annotated[str, Field(min_length=1, max_length=255)]
+DismissedAttentionItemKey = Annotated[str, Field(min_length=1, max_length=512)]
 
 
 async def get_conversation_principal(
@@ -632,6 +636,31 @@ class ConversationMarkerListResponse(BaseModel):
     offset: int
 
 
+class ConversationAttentionDismissRequest(BaseModel):
+    """Request body for dismissing active attention banners."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    marker_ids: list[ConversationMarkerId] = Field(default_factory=list, max_length=100)
+    dismissed_attention_item_keys: list[DismissedAttentionItemKey] = Field(
+        default_factory=list,
+        max_length=100,
+    )
+
+    @model_validator(mode="after")
+    def _require_dismiss_target(self) -> ConversationAttentionDismissRequest:
+        if self.marker_ids or self.dismissed_attention_item_keys:
+            return self
+        raise ValueError("At least one marker id or dismissed attention item key must be provided")
+
+
+class ConversationAttentionDismissResponse(BaseModel):
+    """Response body for dismissed attention banners."""
+
+    markers: list[ConversationMarkerResponse]
+    dismissed_attention_item_keys: list[str] = Field(default_factory=list)
+
+
 class ConversationMessageCreateRequest(BaseModel):
     """Request body for appending a manual user message."""
 
@@ -866,6 +895,39 @@ def _conversation_marker_to_response(marker: ConversationMarkerData) -> Conversa
         updated_at=_to_iso(marker.updated_at) or "",
         resolved_at=_to_iso(marker.resolved_at),
     )
+
+
+def _merge_dismissed_attention_item_keys(metadata: Mapping[str, Any] | None, keys: list[str]) -> list[str]:
+    existing = metadata.get(DISMISSED_PENDING_ATTENTION_METADATA_KEY) if metadata else None
+    merged: list[str] = []
+    seen: set[str] = set()
+    for key in [*(existing if isinstance(existing, list) else []), *keys]:
+        if not isinstance(key, str) or not key or key in seen:
+            continue
+        seen.add(key)
+        merged.append(key)
+    return merged
+
+
+async def _get_attention_marker_for_dismissal(
+    *,
+    conversation_id: str,
+    marker_id: str,
+    user_id: str,
+) -> ConversationMarkerData:
+    marker = await ConversationService.get_marker(marker_id)
+    if (
+        marker is None
+        or marker.conversation_id != conversation_id
+        or marker.kind not in CONVERSATION_ATTENTION_PRIORITIES
+        or (marker.user_id is not None and marker.user_id != user_id)
+    ):
+        raise HTTPException(
+            status_code=404,
+            detail=f"Conversation attention marker {marker_id} not found",
+        )
+
+    return marker
 
 
 async def _goal_overview_for_snapshot(
@@ -2819,6 +2881,68 @@ async def resolve_conversation_marker(
     if resolved is None:
         raise HTTPException(status_code=404, detail=f"Conversation marker {marker_id} not found")
     return _conversation_marker_to_response(resolved)
+
+
+@router.post(
+    "/{conversation_id}/attention/dismiss",
+    response_model=ConversationAttentionDismissResponse,
+)
+async def dismiss_conversation_attention(
+    payload: ConversationAttentionDismissRequest,
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_conversation_principal),
+) -> ConversationAttentionDismissResponse:
+    """Dismiss visible conversation attention banners for the current user."""
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+        required_access_level="editor",
+    )
+
+    marker_ids = list(dict.fromkeys(payload.marker_ids))
+    markers_to_resolve = await asyncio.gather(
+        *[
+            _get_attention_marker_for_dismissal(
+                conversation_id=conversation_id,
+                marker_id=marker_id,
+                user_id=current_user.auth0_user_id,
+            )
+            for marker_id in marker_ids
+        ]
+    )
+
+    dismissed_keys: list[str] = []
+    if payload.dismissed_attention_item_keys:
+        conversation = await ConversationService.get_conversation(conversation_id)
+        if conversation is None:
+            raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
+        dismissed_keys = _merge_dismissed_attention_item_keys(
+            conversation.metadata,
+            payload.dismissed_attention_item_keys,
+        )
+
+    resolved_markers: list[ConversationMarkerData] = []
+    # Validate the whole batch before mutating so one bad marker cannot partially dismiss banners.
+    for marker in markers_to_resolve:
+        resolved = await ConversationService.resolve_marker(marker.id)
+        if resolved is None:
+            raise HTTPException(
+                status_code=404,
+                detail=f"Conversation attention marker {marker.id} not found",
+            )
+        resolved_markers.append(resolved)
+
+    if payload.dismissed_attention_item_keys:
+        await ConversationService.update_conversation(
+            conversation_id,
+            metadata={DISMISSED_PENDING_ATTENTION_METADATA_KEY: dismissed_keys},
+            return_updated=False,
+        )
+
+    return ConversationAttentionDismissResponse(
+        markers=[_conversation_marker_to_response(marker) for marker in resolved_markers],
+        dismissed_attention_item_keys=dismissed_keys,
+    )
 
 
 @router.get("/{conversation_id}/llm-format", response_model=ConversationLlmFormatResponse)

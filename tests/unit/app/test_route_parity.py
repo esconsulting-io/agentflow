@@ -15,7 +15,7 @@ These tests freeze both:
 - the total mounted route count, so an edit that adds or removes a route
   anywhere in the app is also caught.
 
-The expected sets below freeze the current surface: 380 non-doc mounted routes
+The expected sets below freeze the current surface: 382 non-doc mounted routes
 (see ``EXPECTED_NON_DOC_ROUTE_COUNT`` for how that figure is derived, plus the
 four documentation routes when ``public_docs_enabled()`` is true), with the
 agent-execution routes spread across the split modules.
@@ -63,9 +63,9 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # admin control-plane routes and runtime auth exchange endpoint; goal runtime
 # hardening adds continuation request and batch-control metadata endpoints.
 # Mention manifests add the agent-scoped mention manifest route surface.
-# This PR removes two legacy capability endpoints and adds the conversation goal
-# details update route.
-EXPECTED_NON_DOC_ROUTE_COUNT = 381
+# This PR adds POST /conversations/{conversation_id}/attention/dismiss to the
+# current 381-route surface.
+EXPECTED_NON_DOC_ROUTE_COUNT = 382
 
 # The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
 _DOC_ROUTE_COUNT = 4

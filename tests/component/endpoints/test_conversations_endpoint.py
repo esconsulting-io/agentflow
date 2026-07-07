@@ -4228,6 +4228,227 @@ def test_resolve_conversation_marker_rejects_marker_for_another_user():
     resolve_marker_mock.assert_not_awaited()
 
 
+def test_dismiss_conversation_attention_resolves_markers_and_persists_keys():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    marker = _make_marker(
+        marker_id="cm_review_1",
+        conversation_id="conv_review",
+        user_id=None,
+    )
+    resolved = _make_marker(
+        marker_id="cm_review_1",
+        conversation_id="conv_review",
+        user_id=None,
+        state="resolved",
+        resolved_at=datetime(2026, 4, 26, 12, 0, tzinfo=timezone.utc),
+    )
+    conversation = _make_conversation(
+        conversation_id="conv_review",
+        metadata={"dismissed_pending_attention_item_keys": ["conv_review:old"]},
+    )
+
+    with (
+        patch.object(
+            conversations,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ) as access_mock,
+        patch.object(
+            conversations.ConversationService,
+            "get_marker",
+            new=AsyncMock(return_value=marker),
+        ) as get_marker_mock,
+        patch.object(
+            conversations.ConversationService,
+            "resolve_marker",
+            new=AsyncMock(return_value=resolved),
+        ) as resolve_marker_mock,
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=conversation),
+        ) as get_conversation_mock,
+        patch.object(
+            conversations.ConversationService,
+            "update_conversation",
+            new=AsyncMock(return_value=conversation),
+        ) as update_conversation_mock,
+    ):
+        response = client.post(
+            "/conversations/conv_review/attention/dismiss",
+            json={
+                "marker_ids": ["cm_review_1"],
+                "dismissed_attention_item_keys": ["conv_review:new"],
+            },
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["markers"][0]["id"] == "cm_review_1"
+    assert body["markers"][0]["state"] == "resolved"
+    assert body["dismissed_attention_item_keys"] == ["conv_review:old", "conv_review:new"]
+    access_mock.assert_awaited_once_with(
+        "conv_review",
+        "auth0|user_test",
+        required_access_level="editor",
+    )
+    get_marker_mock.assert_awaited_once_with("cm_review_1")
+    resolve_marker_mock.assert_awaited_once_with("cm_review_1")
+    get_conversation_mock.assert_awaited_once_with("conv_review")
+    update_conversation_mock.assert_awaited_once_with(
+        "conv_review",
+        metadata={"dismissed_pending_attention_item_keys": ["conv_review:old", "conv_review:new"]},
+        return_updated=False,
+    )
+
+
+def test_dismiss_conversation_attention_rejects_non_attention_marker():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    marker = _make_marker(
+        marker_id="cm_pinned_1",
+        conversation_id="conv_review",
+        kind="pinned",
+        source_type=None,
+        source_id=None,
+    )
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_marker",
+            new=AsyncMock(return_value=marker),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "resolve_marker",
+            new=AsyncMock(),
+        ) as resolve_marker_mock,
+    ):
+        response = client.post(
+            "/conversations/conv_review/attention/dismiss",
+            json={"marker_ids": ["cm_pinned_1"]},
+        )
+
+    assert response.status_code == 404
+    resolve_marker_mock.assert_not_awaited()
+
+
+def test_dismiss_conversation_attention_rejects_marker_for_another_conversation():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    marker = _make_marker(
+        marker_id="cm_review_1",
+        conversation_id="conv_other",
+    )
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_marker",
+            new=AsyncMock(return_value=marker),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "resolve_marker",
+            new=AsyncMock(),
+        ) as resolve_marker_mock,
+    ):
+        response = client.post(
+            "/conversations/conv_review/attention/dismiss",
+            json={"marker_ids": ["cm_review_1"]},
+        )
+
+    assert response.status_code == 404
+    resolve_marker_mock.assert_not_awaited()
+
+
+def test_dismiss_conversation_attention_validates_all_markers_before_resolving():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    valid_marker = _make_marker(
+        marker_id="cm_review_1",
+        conversation_id="conv_review",
+    )
+    invalid_marker = _make_marker(
+        marker_id="cm_other_1",
+        conversation_id="conv_other",
+    )
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_marker",
+            new=AsyncMock(side_effect=[valid_marker, invalid_marker]),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "resolve_marker",
+            new=AsyncMock(),
+        ) as resolve_marker_mock,
+    ):
+        response = client.post(
+            "/conversations/conv_review/attention/dismiss",
+            json={"marker_ids": ["cm_review_1", "cm_other_1"]},
+        )
+
+    assert response.status_code == 404
+    resolve_marker_mock.assert_not_awaited()
+
+
+def test_dismiss_conversation_attention_validates_fallback_conversation_before_resolving_markers():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    marker = _make_marker(
+        marker_id="cm_review_1",
+        conversation_id="conv_review",
+    )
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_marker",
+            new=AsyncMock(return_value=marker),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "resolve_marker",
+            new=AsyncMock(),
+        ) as resolve_marker_mock,
+    ):
+        response = client.post(
+            "/conversations/conv_review/attention/dismiss",
+            json={
+                "marker_ids": ["cm_review_1"],
+                "dismissed_attention_item_keys": ["conv_review:fallback"],
+            },
+        )
+
+    assert response.status_code == 404
+    resolve_marker_mock.assert_not_awaited()
+
+
+def test_dismiss_conversation_attention_rejects_empty_payload():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(conversations, "require_conversation_access", new=AsyncMock()) as access_mock:
+        response = client.post("/conversations/conv_review/attention/dismiss", json={})
+
+    assert response.status_code == 422
+    access_mock.assert_not_awaited()
+
+
 # ---------------------------------------------------------------------------
 # mark-read
 # ---------------------------------------------------------------------------
