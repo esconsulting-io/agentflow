@@ -11,8 +11,11 @@ reader: it splits the string at that offset and caches the agent-static prefix
 across users. Every dispatch path strips the sidecar before the provider call.
 """
 
+from types import SimpleNamespace
+
 import pytest
 
+from framework.agents._prompt_mixin import PromptMixin
 from framework.agents.sub_agent import SubAgent
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm._prompt_cache import (
@@ -24,7 +27,7 @@ from framework.llm._prompt_cache import (
     _supports_anthropic_prompt_cache,
 )
 from framework.llm.litellm_service import LiteLLMService, _strip_runtime_context_marker
-from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
+from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY, ExecutionType
 
 pytestmark = pytest.mark.unit
 
@@ -32,6 +35,7 @@ pytestmark = pytest.mark.unit
 # string is what ``_build_system_messages`` emits as ``content``; the sidecar
 # offset is ``len(_AGENT_STATIC)``.
 _AGENT_STATIC = "BASE PROMPT"
+_TENANT_STATIC = "\n\n<available_artifacts>\nArtifact catalog\n</available_artifacts>"
 _SESSION_STATIC = "\n\n<current_user>\nName: Ada\n</current_user>"
 
 
@@ -42,6 +46,15 @@ def _system_message_with_sidecar(remainder: str = _SESSION_STATIC) -> dict:
         "role": "system",
         "content": _AGENT_STATIC + remainder,
         SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY: len(_AGENT_STATIC),
+    }
+
+
+def _system_message_with_tenant_sidecar(remainder: str = _SESSION_STATIC) -> dict:
+    content = _AGENT_STATIC + _TENANT_STATIC + remainder
+    return {
+        "role": "system",
+        "content": content,
+        SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY: (len(_AGENT_STATIC), len(_AGENT_STATIC + _TENANT_STATIC)),
     }
 
 
@@ -245,6 +258,29 @@ def test_apply_prompt_cache_splits_string_at_sidecar_offset():
     assert SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY not in result[0]
 
 
+def test_apply_prompt_cache_splits_string_at_multiple_sidecar_offsets():
+    result = _apply_anthropic_prompt_cache(
+        [_system_message_with_tenant_sidecar(), {"role": "user", "content": "ask"}],
+        "anthropic/claude-sonnet-4-5-20250929",
+    )
+    parts = result[0]["content"]
+    assert parts == [
+        {
+            "type": "text",
+            "text": _AGENT_STATIC,
+            "cache_control": {"type": "ephemeral"},
+        },
+        {
+            "type": "text",
+            "text": _TENANT_STATIC,
+            "cache_control": {"type": "ephemeral"},
+        },
+        {"type": "text", "text": _SESSION_STATIC},
+    ]
+    assert _count_cache_markers(parts) == 2
+    assert SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY not in result[0]
+
+
 def test_split_prefix_caches_across_users_with_breakpoint_before_identity():
     # Two users share the same agent-static base prompt but differ on identity.
     # The breakpoint sits AFTER the base prompt and BEFORE the identity, so the
@@ -272,6 +308,29 @@ def test_split_prefix_caches_across_users_with_breakpoint_before_identity():
     # The cached segment is byte-identical across users; the identity diverges.
     assert ada_parts[0] == bo_parts[0]
     assert ada_parts[1] != bo_parts[1]
+
+
+def test_tenant_prefix_caches_across_users_with_breakpoint_after_catalog():
+    result_ada = _apply_anthropic_prompt_cache(
+        [
+            _system_message_with_tenant_sidecar("\n\n<current_user>\nName: Ada\n</current_user>"),
+            {"role": "user", "content": "hi"},
+        ],
+        "anthropic/claude-sonnet-4-5-20250929",
+    )
+    result_bo = _apply_anthropic_prompt_cache(
+        [
+            _system_message_with_tenant_sidecar("\n\n<current_user>\nName: Bo\n</current_user>"),
+            {"role": "user", "content": "hi"},
+        ],
+        "anthropic/claude-sonnet-4-5-20250929",
+    )
+
+    ada_parts = result_ada[0]["content"]
+    bo_parts = result_bo[0]["content"]
+    assert ada_parts[:2] == bo_parts[:2]
+    assert ada_parts[2] != bo_parts[2]
+    assert _count_cache_markers(ada_parts) == 2
 
 
 def test_split_prefix_uses_exactly_one_system_breakpoint():
@@ -391,6 +450,22 @@ def test_responses_path_non_anthropic_developer_item_is_a_plain_string():
 # ---------------------------------------------------------------------------
 
 
+class _PromptHost(PromptMixin):
+    def __init__(self, system_prompt: str = "SHARED BASE PROMPT") -> None:
+        self.name = "CatalogSplitAgent"
+        self.role = ExecutionType.AGENT
+        self._db_agent_id = "agent-db-id"
+        self.system_prompt = system_prompt
+        self.config = SimpleNamespace(
+            custom_instructions=None,
+            max_turns=None,
+            model_fields_set=set(),
+            style=None,
+            verbosity=None,
+            voice=None,
+        )
+
+
 def test_build_system_messages_string_content_with_sidecar_offset():
     # Both layers present (agent-static base prompt + per-user session-static):
     # content is a plain string and the sidecar offset equals len(agent_static).
@@ -418,6 +493,83 @@ def test_build_system_messages_string_content_with_sidecar_offset():
     assert msg_bo["content"][: msg_bo[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY]] == content[:offset]
     assert msg_ada[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY] == msg_bo[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY]
     assert msg_ada["content"] != msg_bo["content"]
+
+
+def test_build_system_messages_adds_tenant_catalog_breakpoint_before_user_context():
+    host = _PromptHost()
+    shared_blocks = {
+        "available_artifacts": "<available_artifacts>Artifacts</available_artifacts>",
+        "available_skills": "<available_skills>Skills</available_skills>",
+        "available_knowledge_bases": "<available_knowledge_bases>Ada KB</available_knowledge_bases>",
+        "user_memory": "<user_memory>Ada memory</user_memory>",
+    }
+    msg_ada = host._build_system_messages(
+        request_context=RuntimeContext(user_name="Ada", runtime_prompt_blocks=shared_blocks)
+    )[0]
+    msg_bo = host._build_system_messages(
+        request_context=RuntimeContext(
+            user_name="Bo",
+            runtime_prompt_blocks={
+                **shared_blocks,
+                "available_knowledge_bases": "<available_knowledge_bases>Bo KB</available_knowledge_bases>",
+                "user_memory": "<user_memory>Bo memory</user_memory>",
+            },
+        )
+    )[0]
+
+    offsets = msg_ada[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY]
+    assert isinstance(offsets, tuple)
+    assert len(offsets) == 2
+    _, tenant_offset = offsets
+    assert msg_ada["content"][:tenant_offset] == msg_bo["content"][:tenant_offset]
+    assert "<available_artifacts>" in msg_ada["content"][:tenant_offset]
+    assert "<available_skills>" in msg_ada["content"][:tenant_offset]
+    assert "<available_knowledge_bases>" not in msg_ada["content"][:tenant_offset]
+    assert "<current_user>" not in msg_ada["content"][:tenant_offset]
+    assert msg_ada["content"].endswith("<user_memory>Ada memory</user_memory>")
+
+
+def test_build_system_messages_uses_single_tenant_breakpoint_when_agent_static_empty():
+    host = _PromptHost(system_prompt="   ")
+
+    msg = host._build_system_messages(
+        request_context=RuntimeContext(
+            user_name="Ada",
+            runtime_prompt_blocks={
+                "available_artifacts": "<available_artifacts>Artifacts</available_artifacts>",
+                "user_memory": "<user_memory>Ada memory</user_memory>",
+            },
+        )
+    )[0]
+
+    offset = msg[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY]
+    assert isinstance(offset, int)
+    assert 0 < offset < len(msg["content"])
+    assert msg["content"][:offset] == "<available_artifacts>Artifacts</available_artifacts>"
+    assert msg["content"][offset:].startswith("\n\n<current_user>")
+
+
+def test_build_system_messages_orders_tenant_catalog_prefix_deterministically():
+    host = _PromptHost()
+    blocks = {
+        "available_skills": "<available_skills>Skills</available_skills>",
+        "available_artifacts": "<available_artifacts>Artifacts</available_artifacts>",
+        "background_delegation": "<background_delegation>Delegate</background_delegation>",
+        "available_knowledge_bases": "<available_knowledge_bases>KBs</available_knowledge_bases>",
+    }
+    reversed_blocks = dict(reversed(list(blocks.items())))
+
+    msg = host._build_system_messages(request_context=RuntimeContext(user_name="Ada", runtime_prompt_blocks=blocks))[0]
+    msg_reversed = host._build_system_messages(
+        request_context=RuntimeContext(user_name="Ada", runtime_prompt_blocks=reversed_blocks)
+    )[0]
+
+    _, tenant_offset = msg[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY]
+    _, reversed_tenant_offset = msg_reversed[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY]
+    tenant_prefix = msg["content"][:tenant_offset]
+    assert tenant_prefix == msg_reversed["content"][:reversed_tenant_offset]
+    assert tenant_prefix.index("<available_artifacts>") < tenant_prefix.index("<available_skills>")
+    assert tenant_prefix.index("<available_skills>") < tenant_prefix.index("<background_delegation>")
 
 
 def test_build_system_messages_omits_sidecar_for_single_segment():

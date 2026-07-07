@@ -61,6 +61,21 @@ from framework.utils.datetime_utils import format_datetime_block
 logger = get_logger()
 
 _SNAPSHOT_MISSING = object()
+_TENANT_CACHEABLE_SYSTEM_BLOCK_ORDER = (
+    "available_artifacts",
+    "available_skills",
+    "background_delegation",
+)
+_TENANT_CACHEABLE_SYSTEM_BLOCK_KEYS = frozenset(_TENANT_CACHEABLE_SYSTEM_BLOCK_ORDER)
+# available_knowledge_bases is intentionally excluded: its read policy can
+# differ by user/admin, so it belongs after the tenant-shared breakpoint.
+_MUTABLE_USER_MEMORY_BLOCK_KEYS = frozenset({"user_memory", "user_memory_delta"})
+
+
+def _joined_offset(parts: list[str], count: int) -> int:
+    return len("\n\n".join(parts[:count]))
+
+
 _SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS = 2.0
 _ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS = 2.0
 
@@ -218,17 +233,17 @@ class PromptMixin:
         supports a single system parameter). ``content`` is a plain joined string
         for every consumer. When the system prompt has both an agent-static
         prefix and a per-user session-static remainder, the message also carries
-        a ``SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY`` sidecar: the character offset
-        where the agent-static prefix ends within ``content``. The Anthropic
-        cache helper is the sole reader — it splits ``content`` at that offset so
-        the agent-static prefix (identical across every user of an agent) becomes
-        a cross-user-shareable cached block while per-user identity stays outside
-        it. The sidecar is omitted when there is no real split point (a single
-        segment or empty), and every dispatch path strips it before the provider
-        call, so no consumer ever has to handle it.
+        a ``SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY`` sidecar: one or more character
+        offsets where stable prefixes end within ``content``. The Anthropic
+        cache helper is the sole reader — it splits ``content`` at those offsets
+        so the agent-static prefix and tenant-static catalog prefix become cached
+        blocks while per-user identity/memory stays outside them. The sidecar is
+        omitted when there is no real split point (a single segment or empty),
+        and every dispatch path strips it before the provider call, so no
+        consumer ever has to handle it.
 
         Layer 1 (agent static): base prompt blocks, custom instructions
-        Layer 2 (session static): user identity, personalization, runtime blocks
+        Layer 2 (session static): tenant catalogs, user identity, personalization, runtime blocks
         Layer 3 (turn ephemeral): datetime -- injected on the user message, not here
         """
         prompt_config = self._get_runtime_prompt_configuration(request_context)
@@ -252,10 +267,8 @@ class PromptMixin:
 
         agent_static = base_prompt if base_prompt.strip() else ""
 
-        session_parts: list[str] = []
-        session_context = self._build_session_context_block(request_context)
-        if session_context:
-            session_parts.append(session_context)
+        tenant_static_parts, user_session_parts = self._build_session_context_parts(request_context)
+        session_parts = [*tenant_static_parts, *user_session_parts]
 
         agent_response_preferences = self._build_agent_response_preferences_block(request_context)
         if agent_response_preferences:
@@ -277,12 +290,22 @@ class PromptMixin:
         content = "\n\n".join(parts)
 
         message: dict[str, Any] = {"role": MessageRole.SYSTEM, "content": content}
+        cache_offsets: list[int] = []
         if agent_static and session_parts:
-            # Real split point: carry the character offset where the agent-static
-            # prefix ends so the Anthropic cache helper can break there.
-            # ``content[:offset]`` is the agent-static prefix and
-            # ``content[offset:]`` the "\n\n"-led session-static remainder.
-            message[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY] = len(agent_static)
+            cache_offsets.append(len(agent_static))
+        if tenant_static_parts and user_session_parts:
+            tenant_prefix_part_count = (1 if agent_static else 0) + len(tenant_static_parts)
+            # If agent_static is empty, parts starts with tenant_static_parts,
+            # so this still points after the tenant prefix. The user-session
+            # guard above keeps this from becoming an end-of-content offset.
+            cache_offsets.append(_joined_offset(parts, tenant_prefix_part_count))
+        # End-of-content offsets would produce an empty volatile suffix, so they
+        # are not useful split points.
+        cache_offsets = [offset for offset in cache_offsets if 0 < offset < len(content)]
+        if cache_offsets:
+            message[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY] = (
+                cache_offsets[0] if len(cache_offsets) == 1 else tuple(cache_offsets)
+            )
 
         return [message]
 
@@ -510,10 +533,19 @@ class PromptMixin:
         are intentionally excluded so the system prefix stays stable across
         turns that would otherwise invalidate provider prompt caches.
         """
-        if request_context is None:
+        tenant_static_parts, user_session_parts = self._build_session_context_parts(request_context)
+        parts = [*tenant_static_parts, *user_session_parts]
+        if not parts:
             return None
+        return "\n\n".join(parts).strip()
 
-        parts: list[str] = []
+    def _build_session_context_parts(self, request_context: RuntimeContext | None) -> tuple[list[str], list[str]]:
+        if request_context is None:
+            return [], []
+
+        tenant_static_parts: list[str] = []
+        user_session_parts: list[str] = []
+        memory_parts: list[str] = []
 
         context_lines: list[str] = []
         if request_context.user_name:
@@ -531,17 +563,30 @@ class PromptMixin:
         if request_context.user_timezone:
             context_lines.append(f"Timezone: {escape(request_context.user_timezone)}")
         if context_lines:
-            parts.append("<current_user>\n" + "\n".join(context_lines) + "\n</current_user>")
+            user_session_parts.append("<current_user>\n" + "\n".join(context_lines) + "\n</current_user>")
+
+        for key in _TENANT_CACHEABLE_SYSTEM_BLOCK_ORDER:
+            block = request_context.runtime_prompt_blocks.get(key)
+            if block and block.strip():
+                tenant_static_parts.append(block)
 
         for key, block in request_context.runtime_prompt_blocks.items():
             if key in self._RUNTIME_USER_CONTEXT_BLOCK_KEYS:
                 continue
+            if key in _TENANT_CACHEABLE_SYSTEM_BLOCK_KEYS:
+                continue
+            # Preserve RuntimeContext insertion order for arbitrary
+            # user-session blocks: configured prompt blocks are inserted in
+            # sorted registry order upstream, while caller-supplied order is
+            # part of the runtime prompt contract.
             if block.strip():
-                parts.append(block)
+                if key in _MUTABLE_USER_MEMORY_BLOCK_KEYS:
+                    memory_parts.append(block)
+                else:
+                    user_session_parts.append(block)
 
-        if not parts:
-            return None
-        return "\n\n".join(parts).strip()
+        user_session_parts.extend(memory_parts)
+        return tenant_static_parts, user_session_parts
 
     def _build_runtime_system_context_blocks(
         self,

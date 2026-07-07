@@ -28,6 +28,7 @@ import pytest
 from framework.llm._prompt_cache import (
     _apply_anthropic_history_cache,
     _apply_anthropic_prompt_cache,
+    _apply_anthropic_tool_cache,
     _content_already_cache_marked,
     _count_message_content_blocks,
     _count_user_turns,
@@ -35,7 +36,7 @@ from framework.llm._prompt_cache import (
     _prior_turn_cache_enabled,
     _prior_turn_cache_min_turns,
 )
-from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY
+from framework.models.enums import ACTIVE_TURN_RUNTIME_CONTEXT_KEY, SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY
 
 pytestmark = pytest.mark.unit
 
@@ -64,6 +65,16 @@ def _enable_prior_turn(monkeypatch):
 
 def _marked_indices(messages: list[dict[str, Any]]) -> list[int]:
     return [i for i, m in enumerate(messages) if _content_already_cache_marked(m.get("content"))]
+
+
+def _cache_marker_count(content: Any) -> int:
+    if not isinstance(content, list):
+        return 0
+    return sum(1 for part in content if isinstance(part, dict) and "cache_control" in part)
+
+
+def _total_cache_marker_count(messages: list[dict[str, Any]]) -> int:
+    return sum(_cache_marker_count(message.get("content")) for message in messages)
 
 
 def _block_distance(messages: list[dict[str, Any]], lo_idx: int, hi_idx: int) -> int:
@@ -724,6 +735,56 @@ def test_treats_sidecar_split_system_as_front_breakpoint(_enable_prior_turn):
     sys_parts = result[0]["content"]
     assert [p.get("cache_control") for p in sys_parts] == [{"type": "ephemeral"}, None]
     assert _block_distance(result, intermediate_idx, prior_idx) <= 20
+
+
+def test_two_system_breakpoints_trade_away_intermediate_history_anchor(_enable_prior_turn):
+    split_system = {
+        "role": "system",
+        "content": [
+            {"type": "text", "text": "agent-static", "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": "tenant catalog", "cache_control": {"type": "ephemeral"}},
+            {"type": "text", "text": "per-user suffix"},
+        ],
+    }
+    messages: list[dict[str, Any]] = [split_system]
+    messages += [{"role": "assistant", "content": f"a{i}"} for i in range(1, 25)]
+    messages += [{"role": "user", "content": "active"}]
+
+    result = _apply_anthropic_history_cache(messages, MODEL)
+
+    marked = _marked_indices(result)
+    assert marked == [0, 24]
+    assert _cache_marker_count(result[0]["content"]) == 2
+    assert _cache_marker_count(result[24]["content"]) == 1
+    assert _total_cache_marker_count(result) == 3
+
+    cached_tools = _apply_anthropic_tool_cache(
+        [{"type": "function", "function": {"name": "search"}}],
+        MODEL,
+    )
+    assert sum(1 for tool in cached_tools if "cache_control" in tool) == 1
+    assert _total_cache_marker_count(result) + 1 <= 4
+
+
+def test_pending_two_offset_system_sidecar_trades_away_intermediate_history_anchor(_enable_prior_turn):
+    system_content = "agent-static\n\ntenant catalog\n\nper-user suffix"
+    messages: list[dict[str, Any]] = [
+        {
+            "role": "system",
+            "content": system_content,
+            SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY: (len("agent-static"), len("agent-static\n\ntenant catalog")),
+        }
+    ]
+    messages += [{"role": "assistant", "content": f"a{i}"} for i in range(1, 25)]
+    messages += [{"role": "user", "content": "active"}]
+
+    result = _apply_anthropic_history_cache(messages, MODEL)
+
+    marked = _marked_indices(result)
+    assert marked == [24]
+    assert result[0] is messages[0]
+    assert _cache_marker_count(result[24]["content"]) == 1
+    assert _total_cache_marker_count(result) == 1
 
 
 # ---------------------------------------------------------------------------
