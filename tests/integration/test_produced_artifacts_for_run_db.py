@@ -12,10 +12,12 @@ import os
 from uuid import uuid4
 
 import pytest
+from sqlalchemy import delete
 
 from framework.database.connection import parse_database_url
 from framework.database.migration_models import ArtifactInstance, Conversation
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.models.approval_models import ApprovalStatus
 from framework.services.artifact_service import (
     APPROVAL_ARTIFACT_TYPE,
     artifact_creator_part_id,
@@ -48,64 +50,83 @@ async def test_filters_to_run_calls_and_excludes_internal_and_other_runs() -> No
     sub_part = artifact_creator_part_id(sub_call_id)
     other_part = artifact_creator_part_id(other_call_id)
 
-    async with database.async_session_factory() as session:
-        session.add(Conversation(id=conversation_id, title="produced test", extra_metadata={}))
-        session.add_all(
-            [
-                ArtifactInstance(
-                    id=f"art_root_{suffix}",
-                    conversation_id=conversation_id,
-                    artifact_type="draft_email",
-                    content={"subject": "From root call"},
-                    created_by_part_id=root_part,
-                ),
-                ArtifactInstance(
-                    id=f"art_sub_{suffix}",
-                    conversation_id=conversation_id,
-                    artifact_type="draft_plan",
-                    content={"title": "From sub-agent call"},
-                    created_by_part_id=sub_part,
-                ),
-                # Created by another run, then updated by this run's root call: counts.
-                ArtifactInstance(
-                    id=f"art_updated_{suffix}",
-                    conversation_id=conversation_id,
-                    artifact_type="draft_email",
-                    content={"subject": "Updated by this run"},
-                    created_by_part_id=other_part,
-                    updated_by_part_id=root_part,
-                ),
-                # Internal type produced by this run: excluded.
-                ArtifactInstance(
-                    id=f"art_internal_{suffix}",
-                    conversation_id=conversation_id,
-                    artifact_type=APPROVAL_ARTIFACT_TYPE,
-                    content={"title": "Approval"},
-                    created_by_part_id=root_part,
-                ),
-                # Same conversation, different run only: excluded.
-                ArtifactInstance(
-                    id=f"art_other_{suffix}",
-                    conversation_id=conversation_id,
-                    artifact_type="draft_email",
-                    content={"subject": "Other run"},
-                    created_by_part_id=other_part,
-                ),
-            ]
+    try:
+        async with database.async_session_factory() as session:
+            session.add(Conversation(id=conversation_id, title="produced test", extra_metadata={}))
+            session.add_all(
+                [
+                    ArtifactInstance(
+                        id=f"art_root_{suffix}",
+                        conversation_id=conversation_id,
+                        artifact_type="draft_email",
+                        content={"subject": "From root call"},
+                        created_by_part_id=root_part,
+                    ),
+                    ArtifactInstance(
+                        id=f"art_sub_{suffix}",
+                        conversation_id=conversation_id,
+                        artifact_type="draft_plan",
+                        content={"title": "From sub-agent call"},
+                        created_by_part_id=sub_part,
+                    ),
+                    # Created by another run, then updated by this run's root call: counts.
+                    ArtifactInstance(
+                        id=f"art_updated_{suffix}",
+                        conversation_id=conversation_id,
+                        artifact_type="draft_email",
+                        content={"subject": "Updated by this run"},
+                        created_by_part_id=other_part,
+                        updated_by_part_id=root_part,
+                    ),
+                    # Internal type produced by this run: excluded.
+                    ArtifactInstance(
+                        id=f"art_internal_{suffix}",
+                        conversation_id=conversation_id,
+                        artifact_type=APPROVAL_ARTIFACT_TYPE,
+                        content={
+                            "tool_id": "tool_produced_artifacts_fixture",
+                            "tool_name": "fixture_requires_approval",
+                            "arguments": {"record_id": suffix},
+                            "description": "Internal approval fixture",
+                            "user_id": "auth0|produced-artifacts-fixture",
+                            "agent_name": "MainAgent",
+                            "call_id": root_call_id,
+                            "session_id": None,
+                            "timestamp": "2026-06-17T00:00:00+00:00",
+                            "timeout_seconds": 300,
+                            "expires_at": "2026-06-17T00:05:00+00:00",
+                        },
+                        state={"status": ApprovalStatus.PENDING.value},
+                        created_by_part_id=root_part,
+                    ),
+                    # Same conversation, different run only: excluded.
+                    ArtifactInstance(
+                        id=f"art_other_{suffix}",
+                        conversation_id=conversation_id,
+                        artifact_type="draft_email",
+                        content={"subject": "Other run"},
+                        created_by_part_id=other_part,
+                    ),
+                ]
+            )
+            await session.commit()
+
+        found = await database.get_artifacts_by_creator_part_ids(
+            conversation_id,
+            [root_part, sub_part],
+            exclude_artifact_types=(APPROVAL_ARTIFACT_TYPE,),
         )
-        await session.commit()
 
-    found = await database.get_artifacts_by_creator_part_ids(
-        conversation_id,
-        [root_part, sub_part],
-        exclude_artifact_types=(APPROVAL_ARTIFACT_TYPE,),
-    )
-
-    assert {a.id for a in found} == {
-        f"art_root_{suffix}",
-        f"art_sub_{suffix}",
-        f"art_updated_{suffix}",
-    }
+        assert {a.id for a in found} == {
+            f"art_root_{suffix}",
+            f"art_sub_{suffix}",
+            f"art_updated_{suffix}",
+        }
+    finally:
+        async with database.async_session_factory() as session:
+            await session.execute(delete(ArtifactInstance).where(ArtifactInstance.conversation_id == conversation_id))
+            await session.execute(delete(Conversation).where(Conversation.id == conversation_id))
+            await session.commit()
 
 
 async def test_empty_part_ids_returns_empty() -> None:
