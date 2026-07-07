@@ -29,6 +29,25 @@ class _MalformedApprovalManager:
         return None
 
 
+class _SimultaneousEscalationApprovalManager:
+    async def register_pending_request(self, _request, _config):
+        self.future = asyncio.get_running_loop().create_future()
+        return self.future
+
+    async def wait_for_escalation(self, _request_id, future):
+        future.set_result(
+            SimpleNamespace(
+                status=ApprovalStatus.APPROVED,
+                modified_arguments=None,
+                approver="tester",
+            )
+        )
+        return True
+
+    async def cleanup_request(self, _request_id):
+        return None
+
+
 @pytest.mark.asyncio
 async def test_approval_workflow_rejects_non_object_modified_arguments(monkeypatch):
     monkeypatch.setattr(
@@ -56,6 +75,32 @@ async def test_approval_workflow_rejects_non_object_modified_arguments(monkeypat
 
 
 @pytest.mark.asyncio
+async def test_approval_workflow_emits_escalation_when_response_completes_same_tick(monkeypatch):
+    monkeypatch.setattr(
+        "framework.services.executable_approval.get_approval_manager",
+        lambda: _SimultaneousEscalationApprovalManager(),
+    )
+
+    workflow = handle_executable_approval_workflow(
+        tool_id="tool_1",
+        tool_name="approval_tool",
+        arguments={"path": "/tmp/example"},
+        description="Approval tool",
+        approval_config=ApprovalConfig(timeout_seconds=30, escalate_on_timeout=True),
+        context=ExecutionContext(call_id="call_1"),
+        agent_name="TestAgent",
+    )
+
+    events = [event async for event in workflow]
+
+    assert [event.type for event in events] == [
+        EventType.APPROVAL_REQUIRED,
+        EventType.APPROVAL_ESCALATED,
+        EventType.APPROVAL_APPROVED,
+    ]
+
+
+@pytest.mark.asyncio
 async def test_automated_workflow_rejects_tools_that_need_approval():
     tool = Tool(
         name="headless_approval_probe",
@@ -64,24 +109,23 @@ async def test_automated_workflow_rejects_tools_that_need_approval():
         approval_config=ApprovalConfig(timeout_seconds=30),
     )
 
-    with pytest.raises(ToolExecutionError) as exc_info:
-        async for _event in tool.run(
+    events = [
+        event
+        async for event in tool.run(
             input="{}",
             call_id="approval_call",
             request_context=RuntimeContext(automated=True, origin_type="workflow_chat"),
-        ):
-            pass
+        )
+    ]
 
-    error = exc_info.value
-    assert error.error_type == "HEADLESS_APPROVAL_REQUIRED"
-    assert error.is_retryable is False
-    assert error.execution_id == "approval_call"
-    assert error.details == {
-        "origin_type": "workflow_chat",
-        "automated": True,
-        "requires_approval": True,
-        "show_prompt_to_user": False,
-    }
+    assert not any(event.type == EventType.APPROVAL_REQUIRED for event in events)
+    error_event = next(event for event in events if event.type == EventType.ERROR)
+    error_info = error_event.content.get("error_info") if isinstance(error_event.content, dict) else None
+    assert isinstance(error_info, dict)
+    assert error_info["error_type"] == "APPROVAL_UNAVAILABLE"
+    assert error_info["retryable"] is False
+    assert error_info["request_id"] == "approval_call"
+    assert error_info["details"] == {"tool_name": "headless_approval_probe"}
 
 
 @pytest.mark.asyncio
@@ -244,9 +288,28 @@ async def test_automated_workflow_rejects_user_prompt_tools():
     error = exc_info.value
     assert error.error_type == "HEADLESS_USER_INTERACTION_REQUIRED"
     assert error.is_retryable is False
-    assert error.details == {
-        "origin_type": "workflow_chat",
-        "automated": True,
-        "requires_approval": False,
-        "show_prompt_to_user": True,
-    }
+    assert error.details == {"show_prompt_to_user": True}
+
+
+@pytest.mark.asyncio
+async def test_automated_workflow_rejects_approval_prompt_tools_before_approval_wait():
+    tool = Tool(
+        name="headless_approval_prompt_probe",
+        description="prompt and approval probe",
+        func=lambda: {"ok": True},
+        show_prompt_to_user=True,
+        approval_config=ApprovalConfig(timeout_seconds=30),
+    )
+
+    with pytest.raises(ToolExecutionError) as exc_info:
+        async for _event in tool.run(
+            input="{}",
+            call_id="prompt_call",
+            request_context=RuntimeContext(automated=True, origin_type="workflow_chat"),
+        ):
+            pass
+
+    error = exc_info.value
+    assert error.error_type == "HEADLESS_USER_INTERACTION_REQUIRED"
+    assert error.is_retryable is False
+    assert error.details == {"show_prompt_to_user": True}

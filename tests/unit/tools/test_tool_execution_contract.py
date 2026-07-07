@@ -14,6 +14,7 @@ import pytest
 from framework.context.tool_context import clear_context, ensure_request_cache, set_full_context
 from framework.decorators.tool import extract_param_descriptions
 from framework.exceptions import MalformedSchemaError, ToolExecutionError, ToolValidationError
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.registry import tool_registry
 from framework.tools.clean_validation import (
@@ -975,6 +976,53 @@ async def test_ask_question_tool_preserves_typed_question_events(monkeypatch: py
         e.type == EventType.DELTA and isinstance(e.content, dict) and e.content.get("status") == "answered"
         for e in events
     )
+
+
+@pytest.mark.asyncio
+async def test_ask_question_noninteractive_returns_question_without_wait(monkeypatch: pytest.MonkeyPatch):
+    from tools.internal import ask_question as ask_question_module
+
+    class StubQuestionManager:
+        def register_request(self, request):  # pragma: no cover - must not be reached
+            raise AssertionError(f"non-interactive ask_question registered pending request {request.id}")
+
+    monkeypatch.setattr(
+        ask_question_module,
+        "get_question_manager",
+        lambda: StubQuestionManager(),
+    )
+
+    ask_question_tool = ask_question_module.ask_question.get()
+    payload = {
+        "questions": [
+            {
+                "id": "q1",
+                "prompt": "Which account should I use?",
+                "allow_freeform": True,
+            }
+        ]
+    }
+
+    events = [
+        event
+        async for event in ask_question_tool.run(
+            input=json.dumps(payload),
+            stream=True,
+            verbose=False,
+            request_context=RuntimeContext(interactive_client=False),
+        )
+    ]
+
+    required = [event for event in events if event.type == EventType.QUESTION_REQUIRED]
+    assert len(required) == 1
+    assert required[0].content["questions"][0]["prompt"] == "Which account should I use?"
+    assert not any(event.type == EventType.QUESTION_TIMEOUT for event in events)
+    result = next(
+        event.content for event in events if event.type == EventType.DELTA and isinstance(event.content, dict)
+    )
+    assert result["status"] == "needs_user_response"
+    assert result["timed_out"] is False
+    assert result["questions"] == required[0].content["questions"]
 
 
 def test_ask_question_schema_allows_freeform_questions_without_options():

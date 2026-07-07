@@ -279,11 +279,13 @@ def enrich_error_info(
 
     error_type = error_info.get("error_type")
     error_message = error_info.get("error_message")
+    retryable = error_info.get("retryable")
     classification = classify_agent_chat_error(
         error_type=str(error_type) if error_type is not None else None,
         error_message=str(error_message) if error_message is not None else None,
         exc=exc,
         status_code=status_code,
+        retryable=retryable if isinstance(retryable, bool) else None,
         retry_after_seconds=retry_after_seconds,
         request_id=request_id,
         provider=error_info.get("provider") if isinstance(error_info.get("provider"), str) else None,

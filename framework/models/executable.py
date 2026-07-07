@@ -66,6 +66,7 @@ class EventType(str, Enum):
     APPROVAL_DENIED = "approval_denied"
     APPROVAL_TIMEOUT = "approval_timeout"
     APPROVAL_ESCALATED = "approval_escalated"
+    APPROVAL_PENDING = "approval_pending"
 
     # Structured question workflow events
     QUESTION_REQUIRED = "question_required"
@@ -82,6 +83,7 @@ USER_INTERACTION_EVENT_TYPES: frozenset[EventType] = frozenset(
         EventType.APPROVAL_DENIED,
         EventType.APPROVAL_TIMEOUT,
         EventType.APPROVAL_ESCALATED,
+        EventType.APPROVAL_PENDING,
         EventType.QUESTION_REQUIRED,
         EventType.QUESTION_ANSWERED,
         EventType.QUESTION_TIMEOUT,
@@ -920,6 +922,7 @@ class Executable(ABC):
                 error_type=safe_error_type,
                 error_message=safe_error_message,
                 exc=e,
+                retryable=(error_info.get("retryable") if isinstance(error_info, dict) else None),
                 request_id=context.root_call_id or call_id,
             )
             # The classifier owns the user-facing wording for the error

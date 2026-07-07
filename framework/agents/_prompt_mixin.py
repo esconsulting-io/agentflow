@@ -12,7 +12,10 @@ from typing import Any
 from config.settings import MAIN_AGENT_NAME
 from framework.agents._models import RuntimeContextInvariants
 from framework.agents.history_rebuilder import wrap_user_content_with_sent_at_anchor
-from framework.context.tool_context import bind_resource_scopes_from_request_context
+from framework.context.tool_context import (
+    bind_client_capabilities_from_request_context,
+    bind_resource_scopes_from_request_context,
+)
 from framework.execution.runtime_context import RuntimeContext
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import (
@@ -348,6 +351,7 @@ class PromptMixin:
         ctx = request_context.copy() if request_context is not None else RuntimeContext()
         if context.parent_call_id:
             ctx.strip_prepared_prompt_state()
+        bind_client_capabilities_from_request_context(ctx)
         bind_resource_scopes_from_request_context(ctx)
         ctx.replace_runtime_prompt_blocks(ctx.runtime_prompt_blocks)
         blocks = dict(ctx.runtime_prompt_blocks)

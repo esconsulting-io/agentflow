@@ -14,6 +14,7 @@ from typing_extensions import NotRequired, TypedDict
 
 from framework import tool
 from framework.cancellation import OperationCancelled
+from framework.context.tool_context import is_interactive_client
 from framework.exceptions import ToolError, ToolExecutionError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventMetadata, EventType
@@ -192,8 +193,6 @@ async def ask_question(
     """
     parsed_questions = _validate_questions(questions)
 
-    manager = get_question_manager()
-
     call_id = kwargs.get("call_id")
     if not isinstance(call_id, str) or not call_id:
         call_id = f"question_{uuid.uuid4().hex[:8]}"
@@ -205,24 +204,40 @@ async def ask_question(
         user_id=kwargs.get("user_id"),
         call_id=call_id,
     )
+    required_content = {
+        "id": request.id,
+        "tool_name": request.tool_name,
+        "questions": [q.model_dump() for q in parsed_questions],
+        "conversation_id": request.conversation_id,
+        "call_id": call_id,
+    }
+
+    question_required_event = Event(
+        type=EventType.QUESTION_REQUIRED,
+        call_id=call_id,
+        parent_call_id=kwargs.get("parent_call_id"),
+        root_call_id=kwargs.get("root_call_id"),
+        content=required_content,
+        metadata=_BASE_METADATA.with_description("Waiting for user response..."),
+    )
+
+    if not is_interactive_client():
+        # Headless callers continue by sending the answer as the next user turn.
+        yield question_required_event
+        yield {
+            "request_id": request.id,
+            "questions": required_content["questions"],
+            "status": "needs_user_response",
+            "timed_out": False,
+            "message": "Answer the question in the next user turn to continue.",
+        }
+        return
+
+    manager = get_question_manager()
 
     response_future = manager.register_request(request)
     try:
-        yield Event(
-            type=EventType.QUESTION_REQUIRED,
-            call_id=call_id,
-            parent_call_id=kwargs.get("parent_call_id"),
-            root_call_id=kwargs.get("root_call_id"),
-            content={
-                "id": request.id,
-                "tool_name": request.tool_name,
-                "questions": [q.model_dump() for q in parsed_questions],
-                "conversation_id": request.conversation_id,
-                "call_id": call_id,
-            },
-            metadata=_BASE_METADATA.with_description("Waiting for user response..."),
-        )
-
+        yield question_required_event
         cancellation_token = kwargs.get("cancellation_token")
         if not isinstance(cancellation_token, asyncio.Event):
             cancellation_token = None

@@ -119,6 +119,17 @@ def test_enrich_error_info_preserves_stable_error_contract() -> None:
     assert result["request_id"] == "req_456"
 
 
+def test_enrich_error_info_preserves_explicit_retryable_flag() -> None:
+    result = enrich_error_info(
+        {"error_type": "APPROVAL_UNAVAILABLE", "error_message": "approval unavailable", "retryable": False},
+        request_id="approval_call",
+    )
+
+    assert result["error_type"] == "APPROVAL_UNAVAILABLE"
+    assert result["retryable"] is False
+    assert result["request_id"] == "approval_call"
+
+
 def test_first_party_http_status_can_override_providerish_message() -> None:
     result = enrich_error_info(
         {"error_type": "HTTPException", "error_message": "Unauthorized provider configuration"},

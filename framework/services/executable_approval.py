@@ -14,7 +14,12 @@ import contextlib
 from typing import Any, cast
 
 from framework.cancellation import OperationCancelled
-from framework.context.tool_context import apply_tool_approval_policy, get_agent_name, get_user_id
+from framework.context.tool_context import (
+    apply_tool_approval_policy,
+    get_agent_name,
+    get_user_id,
+    is_interactive_client,
+)
 from framework.exceptions import ToolExecutionError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig, ApprovalRequest, ApprovalStatus
@@ -23,6 +28,7 @@ from framework.security.redaction import redact_text, redact_value
 from framework.services.approval_manager import get_approval_manager
 
 logger = get_logger()
+APPROVAL_PENDING_HEARTBEAT_SECONDS = 25
 
 
 def _coerce_approval_status(status: Any) -> ApprovalStatus | None:
@@ -120,6 +126,32 @@ def _approval_escalated_event(
     )
 
 
+def _approval_pending_event(
+    *,
+    approval_request: ApprovalRequest,
+    context: ExecutionContext,
+    tool_name: str,
+    timeout: int,
+    display_metadata: dict[str, Any] | None,
+    call_id: str,
+    parent_call_id: str | None,
+    root_call_id: str | None,
+) -> Event:
+    return Event(
+        type=EventType.APPROVAL_PENDING,
+        call_id=call_id,
+        parent_call_id=parent_call_id,
+        root_call_id=root_call_id,
+        content={
+            "id": approval_request.id,
+            "tool_name": tool_name,
+            "timeout": timeout,
+        },
+        metadata=_approval_metadata(display_metadata, description="Approval still pending"),
+        seq=context.next_seq(),
+    )
+
+
 async def handle_executable_approval_workflow(
     *,
     tool_id: str,
@@ -147,6 +179,19 @@ async def handle_executable_approval_workflow(
     event_call_id = call_id or context.call_id
     event_parent_call_id = parent_call_id if parent_call_id is not None else context.parent_call_id
     event_root_call_id = root_call_id if root_call_id is not None else context.root_call_id
+    if not is_interactive_client():
+        raise ToolExecutionError(
+            message=(
+                f"Tool '{tool_name}' requires approval, but this caller cannot answer approval prompts. "
+                "Retry from an interactive client or configure an explicit tool approval policy for this run."
+            ),
+            tool_name=tool_name,
+            inputs=redact_value(arguments),
+            execution_id=event_call_id,
+            is_retryable=False,
+            error_type="APPROVAL_UNAVAILABLE",
+            details={"tool_name": tool_name},
+        )
     mgr = get_approval_manager()
     timeout = int(getattr(effective_config, "timeout_seconds", 300))
     requested_arguments = dict(arguments)
@@ -184,13 +229,16 @@ async def handle_executable_approval_workflow(
 
     escalation_emitted = False
     escalation_task: asyncio.Task[bool] | None = None
+    heartbeat_task: asyncio.Task[None] | None = None
     if effective_config.escalate_on_timeout:
         escalation_task = asyncio.create_task(_wait_for_approval_escalation(mgr, approval_request.id, future))
     try:
         response_task = asyncio.create_task(_await_approval_response(future, context))
+        heartbeat_task = asyncio.create_task(asyncio.sleep(APPROVAL_PENDING_HEARTBEAT_SECONDS))
         wait_tasks: set[asyncio.Task[Any]] = {response_task}
         if escalation_task is not None:
             wait_tasks.add(escalation_task)
+        wait_tasks.add(heartbeat_task)
 
         response = None
         while response is None:
@@ -212,6 +260,21 @@ async def handle_executable_approval_workflow(
                 escalation_task = None
             if response_task in done:
                 response = response_task.result()
+                continue
+            if heartbeat_task in done:
+                wait_tasks.discard(heartbeat_task)
+                yield _approval_pending_event(
+                    approval_request=approval_request,
+                    context=context,
+                    tool_name=tool_name,
+                    timeout=timeout,
+                    display_metadata=display_metadata,
+                    call_id=event_call_id,
+                    parent_call_id=event_parent_call_id,
+                    root_call_id=event_root_call_id,
+                )
+                heartbeat_task = asyncio.create_task(asyncio.sleep(APPROVAL_PENDING_HEARTBEAT_SECONDS))
+                wait_tasks.add(heartbeat_task)
     except (OperationCancelled, asyncio.CancelledError, GeneratorExit):
         with contextlib.suppress(Exception):
             await mgr.cancel_approval(
@@ -225,6 +288,10 @@ async def handle_executable_approval_workflow(
             escalation_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await escalation_task
+        if heartbeat_task is not None:
+            heartbeat_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await heartbeat_task
         cleanup_request = getattr(mgr, "cleanup_request", None)
         if callable(cleanup_request):
             cleanup_request_fn = cast(Callable[[str], Awaitable[Any]], cleanup_request)

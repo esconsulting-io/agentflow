@@ -35,6 +35,7 @@ from config.settings import (
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import (
     ensure_request_cache,
+    resolve_interactive_client,
     set_agent_id,
     set_agent_name,
     set_conversation_id,
@@ -1589,6 +1590,11 @@ async def _prepare_agent_chat_run(
     request_context.skills = list(request.skills) if request.skills is not None else None
     request_context.artifacts = list(request.artifacts) if request.artifacts is not None else None
     request_context.automated = automated_turn
+    request_context.interactive_client = resolve_interactive_client(
+        principal_type=getattr(current_user, "principal_type", "user"),
+        automated=automated_turn,
+        origin_type=conversation_origin_type,
+    )
     request_context.simulate = simulated_workflow_turn
     request_context.origin_type = conversation_origin_type
     if simulated_workflow_turn:

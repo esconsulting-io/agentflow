@@ -9,6 +9,7 @@ import pytest
 
 from framework.context.tool_context import (
     AuthPrincipal,
+    bind_client_capabilities_from_request_context,
     bind_resource_scopes_from_request_context,
     bind_tool_approval_policies_from_request_context,
     build_internal_proxy_principal,
@@ -25,12 +26,14 @@ from framework.context.tool_context import (
     get_skills,
     get_tenant_context,
     get_tool_approval_policy,
+    is_interactive_client,
     set_agent_id,
     set_agent_name,
     set_artifacts,
     set_auth_principal,
     set_bearer_token,
     set_full_context,
+    set_interactive_client,
     set_knowledge_bases,
     set_memory_policy,
     set_personalization,
@@ -290,6 +293,45 @@ def test_tool_approval_policies_bind_from_runtime_context():
     bind_tool_approval_policies_from_request_context(request_context)
 
     assert get_tool_approval_policy("approval_calc") == "never"
+
+
+def test_client_capability_bind_respects_machine_principal():
+    set_full_context(
+        bearer_token=None,
+        tenant_id="tenant-a",
+        user_id="user-a",
+        auth_principal=AuthPrincipal(
+            principal_type="machine",
+            subject="client-a",
+            user_id="user-a",
+            tenant_id="tenant-a",
+        ),
+    )
+
+    bind_client_capabilities_from_request_context(RuntimeContext())
+
+    assert is_interactive_client() is False
+
+
+def test_client_capability_bind_respects_internal_proxy_principal():
+    set_full_context(
+        bearer_token=None,
+        tenant_id="tenant-a",
+        user_id="user-a",
+        auth_principal=build_internal_proxy_principal(tenant_id="tenant-a", user_id="user-a"),
+    )
+
+    bind_client_capabilities_from_request_context(RuntimeContext())
+
+    assert is_interactive_client() is False
+
+
+def test_client_capability_bind_ignores_missing_request_context():
+    set_interactive_client(False)
+
+    bind_client_capabilities_from_request_context(None)
+
+    assert is_interactive_client() is False
 
 
 def test_resource_scopes_bind_from_runtime_context_preserves_empty_allowlists():

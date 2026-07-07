@@ -31,6 +31,7 @@ class RuntimeContext:
     artifacts: list[str] | None = None
     tool_approval_policies: str | dict[str, list[str]] | None = None
     automated: bool = False
+    interactive_client: bool = True
     simulate: bool = False
     origin_type: str | None = None
     sub_agent_model: str | None = None
@@ -67,6 +68,7 @@ class RuntimeContext:
         self.artifacts = _optional_exact_string_list(self.artifacts, "artifacts")
         self.tool_approval_policies = _tool_approval_policies(self.tool_approval_policies)
         self.automated = _bool_or_default(self.automated, "automated", default=False)
+        self.interactive_client = _bool_or_default(self.interactive_client, "interactive_client", default=True)
         self.simulate = _bool_or_default(self.simulate, "simulate", default=False)
         self.origin_type = _optional_string(self.origin_type, "origin_type")
         self.sub_agent_model = _optional_string(self.sub_agent_model, "sub_agent_model")
@@ -157,6 +159,8 @@ class RuntimeContext:
             payload["goal_mode_active"] = True
         if context.automated:
             payload["automated"] = True
+        if not context.interactive_client:
+            payload["interactive_client"] = False
         if context.simulate:
             payload["simulate"] = True
         _set_optional(payload, "origin_type", context.origin_type)

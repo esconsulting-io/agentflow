@@ -27,10 +27,12 @@ from framework.base_client import get_client, set_client_dependencies
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (
     apply_tool_approval_policy,
+    bind_client_capabilities_from_request_context,
     bind_resource_scopes_from_request_context,
     bind_tool_approval_policies_from_request_context,
     get_tenant_id,
     get_user_id,
+    is_interactive_client,
 )
 from framework.database.connection import get_current_tenant
 from framework.exceptions import (
@@ -40,7 +42,6 @@ from framework.exceptions import (
     ToolValidationError,
 )
 from framework.execution.workflow_simulation import (
-    WORKFLOW_CHAT_ORIGIN_TYPE,
     is_simulated_workflow_request_context,
     is_workflow_simulation_safe,
     simulated_workflow_side_effect_error,
@@ -102,44 +103,19 @@ class _Sentinel:
 _UNSET = _Sentinel()
 
 
-def _is_automated_workflow_request_context(request_context: Any) -> bool:
-    return (
-        getattr(request_context, "automated", False) is True
-        and getattr(request_context, "origin_type", None) == WORKFLOW_CHAT_ORIGIN_TYPE
-    )
-
-
-def _automated_workflow_interaction_error(
+def _noninteractive_prompt_tool_error(
     *,
     tool_name: str,
-    needs_approval: bool,
-    show_prompt_to_user: bool,
     call_id: str | None,
 ) -> ToolExecutionError:
-    if needs_approval:
-        message = (
-            f"Tool '{tool_name}' requires approval, but automated workflow runs cannot wait for user approval. "
-            "Configure an explicit workflow tool_approval_policies decision for this node."
-        )
-        error_type = "HEADLESS_APPROVAL_REQUIRED"
-    else:
-        message = (
-            f"Tool '{tool_name}' requires user interaction, "
-            "but automated workflow runs cannot wait for a user response."
-        )
-        error_type = "HEADLESS_USER_INTERACTION_REQUIRED"
-
     return ToolExecutionError(
-        message=message,
+        message=f"Tool '{tool_name}' requires user interaction, but this caller cannot answer in-turn prompts.",
         tool_name=tool_name,
         execution_id=call_id,
         is_retryable=False,
-        error_type=error_type,
+        error_type="HEADLESS_USER_INTERACTION_REQUIRED",
         details={
-            "origin_type": WORKFLOW_CHAT_ORIGIN_TYPE,
-            "automated": True,
-            "requires_approval": needs_approval,
-            "show_prompt_to_user": show_prompt_to_user,
+            "show_prompt_to_user": True,
         },
     )
 
@@ -918,6 +894,7 @@ class Tool(Executable):
         that includes inferred content_type and explicit icon_color.
         """
         request_context = kwargs.get("request_context")
+        bind_client_capabilities_from_request_context(request_context)
         bind_resource_scopes_from_request_context(request_context)
         bind_tool_approval_policies_from_request_context(request_context)
 
@@ -933,11 +910,13 @@ class Tool(Executable):
                 executable_kind="tool",
                 requires_approval=configured_requires_approval,
             )
-        if _is_automated_workflow_request_context(request_context) and (needs_approval or self.show_prompt_to_user):
-            raise _automated_workflow_interaction_error(
+        # Prompt-rendering tools need a live client even when approval is disabled; ask_question returns the question.
+        blocks_noninteractive_prompt = (
+            self.name != "ask_question" and self.show_prompt_to_user and not is_interactive_client()
+        )
+        if blocks_noninteractive_prompt:
+            raise _noninteractive_prompt_tool_error(
                 tool_name=self.name,
-                needs_approval=needs_approval,
-                show_prompt_to_user=self.show_prompt_to_user,
                 call_id=call_id,
             )
 

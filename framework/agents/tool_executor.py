@@ -29,6 +29,7 @@ from framework.batch.job_store import (
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (
     apply_tool_approval_policy,
+    bind_client_capabilities_from_request_context,
     bind_resource_scopes_from_request_context,
     bind_tool_approval_policies_from_request_context,
     ensure_request_cache,
@@ -714,6 +715,7 @@ class ToolExecutor:
                 else None
             ),
         )
+        bind_client_capabilities_from_request_context(request_context)
         bind_resource_scopes_from_request_context(request_context)
         bind_tool_approval_policies_from_request_context(request_context)
 

@@ -53,6 +53,7 @@ current_is_tenant_admin: ContextVar[bool] = ContextVar("current_is_tenant_admin"
 current_request_cache: ContextVar[dict[str, Any] | None] = ContextVar("current_request_cache", default=None)
 current_personalization: ContextVar[dict[str, Any] | None] = ContextVar("current_personalization", default=None)
 current_memory_policy: ContextVar[dict[str, Any] | None] = ContextVar("current_memory_policy", default=None)
+current_interactive_client: ContextVar[bool] = ContextVar("current_interactive_client", default=True)
 _REQUEST_CACHE_UPDATE_LOCK = RLock()
 
 
@@ -124,6 +125,33 @@ def set_auth_principal(principal: AuthPrincipal | None) -> None:
 def get_auth_principal() -> AuthPrincipal | None:
     """Return the rich auth principal for the current execution context."""
     return current_auth_principal.get()
+
+
+def set_interactive_client(interactive_client: bool) -> None:
+    """Set whether the current caller can answer in-turn interaction prompts."""
+    if not isinstance(interactive_client, bool):
+        raise ValueError("interactive_client must be a boolean")
+    current_interactive_client.set(interactive_client)
+
+
+def is_interactive_client() -> bool:
+    """Return whether this turn has a live client capable of user interaction."""
+    return current_interactive_client.get()
+
+
+def resolve_interactive_client(
+    *,
+    principal_type: str | None = None,
+    automated: bool = False,
+    origin_type: str | None = None,
+    requested_interactive: bool | None = None,
+) -> bool:
+    """Resolve whether this run can answer approval/question prompts in-turn."""
+    if principal_type in {"machine", "internal_proxy"} or automated:
+        return False
+    if origin_type in _NON_INTERACTIVE_ORIGIN_TYPES:
+        return False
+    return True if requested_interactive is None else requested_interactive
 
 
 def get_runtime_scoped_context() -> dict[str, Any]:
@@ -272,6 +300,8 @@ REQUEST_CONTEXT_TOOL_APPROVAL_POLICIES_KEY = "tool_approval_policies"
 REQUEST_CONTEXT_KNOWLEDGE_BASES_KEY = "knowledge_bases"
 REQUEST_CONTEXT_SKILLS_KEY = "skills"
 REQUEST_CONTEXT_ARTIFACTS_KEY = "artifacts"
+REQUEST_CONTEXT_INTERACTIVE_CLIENT_KEY = "interactive_client"
+_NON_INTERACTIVE_ORIGIN_TYPES = frozenset({"system_chat"})
 _TOOL_APPROVAL_POLICY_KEYS = frozenset(("always", "never"))
 
 
@@ -409,6 +439,24 @@ def bind_tool_approval_policies_from_request_context(request_context: Any) -> No
     set_tool_approval_policies(request_context.get(REQUEST_CONTEXT_TOOL_APPROVAL_POLICIES_KEY))
 
 
+def bind_client_capabilities_from_request_context(request_context: Any) -> None:
+    """Restore caller capability flags carried by the run context."""
+    if request_context is None:
+        return
+    principal = current_auth_principal.get()
+    interactive_client = _request_context_value(request_context, REQUEST_CONTEXT_INTERACTIVE_CLIENT_KEY)
+    automated = _request_context_value(request_context, "automated") is True
+    origin_type = _request_context_value(request_context, "origin_type")
+    set_interactive_client(
+        resolve_interactive_client(
+            principal_type=getattr(principal, "principal_type", None) if principal is not None else None,
+            automated=automated,
+            origin_type=origin_type,
+            requested_interactive=bool(interactive_client) if interactive_client is not None else None,
+        )
+    )
+
+
 def _request_context_value(request_context: Any, key: str) -> Any:
     if hasattr(request_context, key):
         return getattr(request_context, key)
@@ -523,6 +571,7 @@ def clear_context() -> None:
     current_user_id.set(None)
     current_agent_id.set(None)
     current_is_tenant_admin.set(False)
+    current_interactive_client.set(True)
     _clear_request_scoped_state()
     set_current_tenant(None)
     clear_tenant_service_tier()
@@ -593,4 +642,5 @@ def set_full_context(
     current_user_id.set(validated_user_id)
     current_agent_id.set(validated_agent_id)
     current_is_tenant_admin.set(bool(is_tenant_admin))
+    current_interactive_client.set(True)
     _clear_request_scoped_state()

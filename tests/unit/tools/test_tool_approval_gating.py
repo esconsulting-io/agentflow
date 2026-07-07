@@ -4,6 +4,7 @@ import json
 import pytest
 
 from framework.context.tool_context import clear_context, set_full_context, set_tool_approval_policies
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import (
     ApprovalConfig,
     ApprovalInvalidStatusError,
@@ -188,6 +189,51 @@ async def test_tool_emits_approval_required_and_waits():
     # Ensure there is a final delta/end reflecting execution after approval
     has_delta = any(e.type == EventType.DELTA for e in events)
     assert has_delta, "Tool should execute after approval and emit a result delta"
+
+
+@pytest.mark.asyncio
+async def test_noninteractive_approval_fails_without_pending_wait():
+    t = _approval_calc_tool()
+
+    events = [
+        event
+        async for event in t.run(
+            input=json.dumps({"a": 2, "b": 3}),
+            stream=True,
+            verbose=False,
+            request_context=RuntimeContext(interactive_client=False),
+        )
+    ]
+
+    assert not any(event.type == EventType.APPROVAL_REQUIRED for event in events)
+    error_event = next(event for event in events if event.type == EventType.ERROR)
+    error_info = error_event.content.get("error_info") if isinstance(error_event.content, dict) else None
+    assert isinstance(error_info, dict)
+    assert error_info["error_type"] == "APPROVAL_UNAVAILABLE"
+    assert not getattr(get_approval_manager(), "response_futures", {})
+
+
+@pytest.mark.asyncio
+async def test_interactive_approval_emits_pending_heartbeat(monkeypatch):
+    from framework.services import executable_approval
+
+    monkeypatch.setattr(executable_approval, "APPROVAL_PENDING_HEARTBEAT_SECONDS", 0.01)
+    t = _approval_calc_tool()
+    agen = t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)
+
+    approval_event = None
+    pending_event = None
+    async for event in agen:
+        if event.type == EventType.APPROVAL_REQUIRED:
+            approval_event = event
+        if event.type == EventType.APPROVAL_PENDING:
+            pending_event = event
+            break
+
+    assert approval_event is not None
+    assert pending_event is not None
+    assert pending_event.content["id"] == approval_event.content["id"]
+    await agen.aclose()
 
 
 @pytest.mark.asyncio

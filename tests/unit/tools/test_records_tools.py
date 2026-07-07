@@ -9,7 +9,7 @@ from graphql.language import FieldNode, OperationDefinitionNode
 import pytest
 
 from framework.context.tool_context import clear_context, ensure_request_cache
-from framework.exceptions import ToolError, ToolExecutionError
+from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import EventType
 from tools import _record_metadata
@@ -354,15 +354,19 @@ def test_only_records_crm_write_tools_require_approval():
 
 @pytest.mark.asyncio
 async def test_headless_create_record_requires_explicit_approval_policy():
-    with pytest.raises(ToolExecutionError) as exc_info:
-        async for _event in create_record._tool.run(
+    events = [
+        event
+        async for event in create_record._tool.run(
             input=json.dumps({"object_type": "accounts", "fields": {"accountName": "Acme"}}),
             call_id="crm-create-record",
             request_context=RuntimeContext(automated=True, origin_type="workflow_chat"),
-        ):
-            pass
+        )
+    ]
 
-    assert exc_info.value.error_type == "HEADLESS_APPROVAL_REQUIRED"
+    error_event = next(event for event in events if event.type == EventType.ERROR)
+    error_info = error_event.content.get("error_info") if isinstance(error_event.content, dict) else None
+    assert isinstance(error_info, dict)
+    assert error_info["error_type"] == "APPROVAL_UNAVAILABLE"
 
 
 @pytest.mark.asyncio
