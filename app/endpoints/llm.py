@@ -303,12 +303,6 @@ class LLMChatRequest(BaseModel):
         return validate_verbosity(value) if value is not None else None
 
 
-class LLMChatResponse(BaseModel):
-    content: str | None
-    model: str
-    usage: dict[str, Any] | None = None
-
-
 class AutocompleteRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -593,12 +587,6 @@ class LLMRecommendRequest(BaseModel):
     temperature: float | None = None
     max_tokens: int | None = None
     agent_id: str | None = None
-
-
-class LLMRecommendResponse(BaseModel):
-    index: int
-    reason: str | None = None
-    model: str
 
 
 @router.post("/recommend")

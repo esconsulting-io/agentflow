@@ -6,11 +6,11 @@ from typing import Any
 
 from fastapi import APIRouter, HTTPException, Request
 
-from app.slack_http_dispatcher import get_slack_http_dispatcher
 from config.settings import settings
 from framework.database.connection import validate_tenant_name
 from framework.logging.enhanced_logger import get_logger
 from framework.services.slack_integration_service import get_slack_integration_service
+from framework.slack.http_dispatcher import get_slack_http_dispatcher
 from framework.slack.http_events import (
     SlackHttpRequestError,
     parse_slack_interactivity_body,

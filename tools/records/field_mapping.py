@@ -108,14 +108,6 @@ def _validate_rep_ids(
     return normalized
 
 
-def _validate_email(value: str, *, field_name: str, tool_name: str) -> str:
-    email = _require_unpadded_string(value, field_name=field_name, tool_name=tool_name)
-    local, separator, domain = email.partition("@")
-    if not local or separator != "@" or "." not in domain or domain.startswith(".") or domain.endswith("."):
-        raise ToolError(f"{field_name} must be a valid email address", tool_name=tool_name)
-    return email
-
-
 def _validate_optional_field_kind(
     field_kind: str | None,
     *,

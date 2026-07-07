@@ -1641,14 +1641,6 @@ class ToolPersistenceRequest(BaseModel):
     module_name: str | None = None  # optional preferred filename (without .py)
 
 
-class KnowledgeBaseSearchRequest(BaseModel):
-    """Request model for KB search."""
-
-    query: str
-    limit: int = 10
-    threshold: float = 0.0
-
-
 class AgentConfigResponse(BaseModel):
     """Response model for agent configuration."""
 

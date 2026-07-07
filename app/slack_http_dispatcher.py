@@ -1,16 +1,9 @@
-"""Compatibility import for Slack HTTP callback dispatching."""
+"""Slack HTTP callback app-layer turn handler registration."""
 
 from collections.abc import Callable
 from typing import Any
 
-from framework.slack.http_dispatcher import (
-    HANDLER_SLACK_EVENT_CALLBACK,
-    HANDLER_SLACK_INTERACTIVITY,
-    SlackHttpDispatcher,
-    configured_slack_event_tenants,
-    get_slack_http_dispatcher,
-    register_slack_turn_handler_factory,
-)
+from framework.slack.http_dispatcher import register_slack_turn_handler_factory
 
 
 def _build_app_slack_turn_handler(*, tenant_id: str, slack_client_factory: Callable[[str], Any]) -> Any:
@@ -25,14 +18,3 @@ def _build_app_slack_turn_handler(*, tenant_id: str, slack_client_factory: Calla
 
 def register_app_slack_turn_handler_factory() -> None:
     register_slack_turn_handler_factory(_build_app_slack_turn_handler)
-
-
-__all__ = [
-    "HANDLER_SLACK_EVENT_CALLBACK",
-    "HANDLER_SLACK_INTERACTIVITY",
-    "SlackHttpDispatcher",
-    "configured_slack_event_tenants",
-    "get_slack_http_dispatcher",
-    "register_app_slack_turn_handler_factory",
-    "register_slack_turn_handler_factory",
-]

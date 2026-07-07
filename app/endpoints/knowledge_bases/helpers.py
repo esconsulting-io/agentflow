@@ -10,7 +10,6 @@ from app.endpoints.principal_guards import is_tenant_admin_user_principal
 from app.middleware.auth0_middleware import Auth0User
 from framework.knowledge.access_policy import can_read_knowledge_base as _can_read_knowledge_base
 from framework.knowledge.kb_lookup import (
-    list_knowledge_bases,
     load_knowledge_base,
     load_knowledge_base_by_name,
 )
@@ -111,42 +110,6 @@ async def ensure_kb_connected(kb: KnowledgeBase) -> None:
             logger.warning(f"Could not connect KB '{kb.name}': {e}")
 
 
-async def serialize_kb_summary(kb: KnowledgeBase) -> dict:
-    """
-    Produce a standard KB metadata dict with live stats for API list responses.
-
-    Handles initialization, PGVector-aware file counting, and chunk counting.
-    Callers can merge additional fields (e.g. ``agents``) onto the result.
-    """
-    await ensure_kb_connected(kb)
-    stats = await kb.get_stats()
-
-    file_count = 0
-    try:
-        if kb.vector_db_type == "pgvector" and kb._initialized:
-            documents = await kb.vector_db.list_documents()
-            file_count = len(documents)
-        else:
-            file_count = len(kb.source_paths) if kb.source_paths else 0
-    except (RuntimeError, OSError):
-        file_count = len(kb.source_paths) if kb.source_paths else 0
-
-    entry = kb.to_dict()
-    entry.pop("defaults", None)
-    entry.update(
-        {
-            "id": kb.id,
-            "file_count": file_count,
-            "chunk_count": stats["total_chunks"],
-            "created_at": stats["created_at"],
-            "updated_at": stats["updated_at"],
-            "is_public": kb.is_public,
-            "created_by_user_id": kb.created_by_user_id,
-        }
-    )
-    return entry
-
-
 async def get_kb_from_database(kb_id: str) -> KnowledgeBase:
     """Load a knowledge base by id or name. Raises 404 if missing."""
     kb = await load_knowledge_base(kb_id)
@@ -166,17 +129,3 @@ async def get_kb_by_name_from_database(name: str) -> KnowledgeBase | None:
         KnowledgeBase instance or None if not found
     """
     return await load_knowledge_base_by_name(name)
-
-
-async def list_kbs_from_database(
-    limit: int = 100,
-    kb_ids: list[str] | None = None,
-) -> list[KnowledgeBase]:
-    """
-    List knowledge bases from the database, optionally filtered by IDs.
-
-    Args:
-        limit: Maximum number of KBs to return
-        kb_ids: If provided, only load KBs with these IDs or names
-    """
-    return await list_knowledge_bases(limit=limit, kb_ids=kb_ids)
