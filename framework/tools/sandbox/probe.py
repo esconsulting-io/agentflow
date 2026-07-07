@@ -44,8 +44,6 @@ def customer_sandbox_required() -> bool:
     if not customer_toolkits_enabled():
         return False
     raw = os.getenv("CUSTOMER_TOOLKITS_REQUIRE_SANDBOX_RUNNER")
-    if raw is None:
-        raw = os.getenv("CUSTOMER_TOOLKITS_REQUIRE_WASM")
     if raw is not None:
         return raw.strip().lower() in _TRUTHY_ENV_VALUES
     environment = os.getenv("ENVIRONMENT", "").strip().lower()
@@ -73,20 +71,9 @@ def probe_sandbox_runner() -> SandboxProbeResult:
     return SandboxProbeResult(ready=True, mode="deno", execution_time=result.execution_time)
 
 
-# Backward-compatible alias while callers migrate.
-def customer_toolkits_require_wasm() -> bool:
-    return customer_sandbox_required()
-
-
-def probe_wasm_sandbox() -> SandboxProbeResult:
-    return probe_sandbox_runner()
-
-
 __all__ = [
     "SandboxProbeResult",
     "customer_sandbox_required",
     "customer_toolkits_enabled",
-    "customer_toolkits_require_wasm",
     "probe_sandbox_runner",
-    "probe_wasm_sandbox",
 ]

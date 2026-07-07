@@ -23,9 +23,7 @@ from framework.tools.sandbox.probe import (
     SandboxProbeResult,
     customer_sandbox_required,
     customer_toolkits_enabled,
-    customer_toolkits_require_wasm,
     probe_sandbox_runner,
-    probe_wasm_sandbox,
 )
 
 try:
@@ -311,7 +309,5 @@ __all__ = [
     "SecureExecutor",
     "customer_sandbox_required",
     "customer_toolkits_enabled",
-    "customer_toolkits_require_wasm",
     "probe_sandbox_runner",
-    "probe_wasm_sandbox",
 ]
