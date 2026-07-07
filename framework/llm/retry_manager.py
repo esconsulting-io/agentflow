@@ -29,6 +29,15 @@ from typing import Any, TypeVar
 
 import httpx
 
+# LiteLLM is a required project dependency; fail fast if its typed exception
+# surface is unavailable instead of silently weakening retry classification.
+from litellm.exceptions import (
+    APIConnectionError as LiteLLMAPIConnectionError,
+    RateLimitError as LiteLLMRateLimitError,
+    ServiceUnavailableError as LiteLLMServiceUnavailableError,
+    Timeout as LiteLLMTimeout,
+)
+
 # Generic network and timeout exceptions (LiteLLM handles LLM-specific errors internally)
 from tenacity import (
     retry as tenacity_retry,
@@ -145,24 +154,6 @@ class RetryManager:
                 retry_config["retry"] = _retry_if_retryable_exception_type(tuple(retry_on_exceptions))
             else:
                 # Default transient errors: network/timeout + LLM rate-limits
-                # Import litellm error types lazily to avoid hard dep at module level
-                _llm_retry_errors: tuple[type, ...] = ()
-                try:
-                    from litellm.exceptions import (
-                        APIConnectionError as LiteLLMAPIConnectionError,
-                        RateLimitError as LiteLLMRateLimitError,
-                        ServiceUnavailableError as LiteLLMServiceUnavailableError,
-                        Timeout as LiteLLMTimeout,
-                    )
-
-                    _llm_retry_errors = (
-                        LiteLLMRateLimitError,
-                        LiteLLMServiceUnavailableError,
-                        LiteLLMAPIConnectionError,
-                        LiteLLMTimeout,
-                    )
-                except ImportError:
-                    pass
                 default_retry_exceptions = (
                     httpx.TimeoutException,
                     httpx.NetworkError,
@@ -170,7 +161,10 @@ class RetryManager:
                     asyncio.TimeoutError,
                     ConnectionError,
                     IOError,
-                    *_llm_retry_errors,
+                    LiteLLMRateLimitError,
+                    LiteLLMServiceUnavailableError,
+                    LiteLLMAPIConnectionError,
+                    LiteLLMTimeout,
                 )
                 retry_config["retry"] = _retry_if_retryable_exception_type(default_retry_exceptions)
                 retry_config["retry_on_exceptions"] = default_retry_exceptions

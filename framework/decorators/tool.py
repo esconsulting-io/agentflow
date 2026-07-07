@@ -37,14 +37,10 @@ from typing import (
     Any,
     Generic,
     Optional,
+    ParamSpec,
     TypeVar,
     overload,
 )
-
-try:
-    from typing import ParamSpec
-except ImportError:
-    from typing_extensions import ParamSpec
 
 import docstring_parser
 

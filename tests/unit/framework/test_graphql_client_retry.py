@@ -576,6 +576,28 @@ async def test_prefer_internal_auth_requires_tenant_user_context(monkeypatch: py
     assert requests == []
 
 
+@pytest.mark.asyncio
+async def test_context_lookup_errors_fall_back_to_profile_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, str] = {}
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        captured["authorization"] = request.headers["Authorization"]
+        return httpx.Response(200, request=request, json={"data": {"ok": True}})
+
+    monkeypatch.setattr("framework.services.graphql_client.get_tenant_id", lambda: (_ for _ in ()).throw(LookupError))
+    monkeypatch.setattr("framework.services.graphql_client.get_user_id", lambda: "unused-user")
+    monkeypatch.setattr("framework.services.graphql_client.get_bearer_token", lambda: "unused-context-token")
+
+    client = _new_client(handler)
+    try:
+        result = await client.execute("Op", "query { ok }", idempotent=True)
+    finally:
+        await client._http_client.aclose()
+
+    assert result == {"ok": True}
+    assert captured["authorization"] == "Bearer test-token"
+
+
 @pytest.fixture
 def _isolated_graphql_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Isolate profile loading from ``.env`` and ambient GRAPHQL_* env vars."""

@@ -10,6 +10,7 @@ import builtins
 import contextlib
 from dataclasses import dataclass
 from datetime import datetime, timedelta
+from functools import lru_cache
 import json
 import math
 import os
@@ -25,35 +26,6 @@ from framework.tools.sandbox.probe import (
     customer_toolkits_enabled,
     probe_sandbox_runner,
 )
-
-try:
-    from RestrictedPython import compile_restricted
-    from RestrictedPython.Eval import default_guarded_getitem
-    from RestrictedPython.Guards import (
-        guarded_iter_unpack_sequence,
-        guarded_unpack_sequence,
-        safe_builtins,
-        safer_getattr,
-    )
-    from RestrictedPython.PrintCollector import PrintCollector
-except ImportError:  # pragma: no cover
-    compile_restricted = None  # type: ignore[assignment]
-    default_guarded_getitem = None  # type: ignore[assignment]
-    guarded_iter_unpack_sequence = None  # type: ignore[assignment]
-    guarded_unpack_sequence = None  # type: ignore[assignment]
-    safe_builtins = None  # type: ignore[assignment]
-    safer_getattr = None  # type: ignore[assignment]
-    PrintCollector = None  # type: ignore[assignment]
-
-try:
-    import numpy as np  # type: ignore[import-not-found]
-except ImportError:  # pragma: no cover
-    np = None  # type: ignore[assignment]
-
-try:
-    import pandas as pd  # type: ignore[import-not-found]
-except ImportError:  # pragma: no cover
-    pd = None  # type: ignore[assignment]
 
 logger = get_logger()
 
@@ -85,6 +57,36 @@ def _restricted_import(name: str, _globals=None, _locals=None, _fromlist=(), lev
     return _ALLOWED_IMPORTS[root_name]
 
 
+def _restricted_python_symbols() -> dict[str, Any]:
+    from RestrictedPython import compile_restricted
+    from RestrictedPython.Eval import default_guarded_getitem
+    from RestrictedPython.Guards import (
+        guarded_iter_unpack_sequence,
+        guarded_unpack_sequence,
+        safe_builtins,
+        safer_getattr,
+    )
+    from RestrictedPython.PrintCollector import PrintCollector
+
+    return {
+        "compile_restricted": compile_restricted,
+        "default_guarded_getitem": default_guarded_getitem,
+        "guarded_iter_unpack_sequence": guarded_iter_unpack_sequence,
+        "guarded_unpack_sequence": guarded_unpack_sequence,
+        "safe_builtins": safe_builtins,
+        "safer_getattr": safer_getattr,
+        "PrintCollector": PrintCollector,
+    }
+
+
+@lru_cache(maxsize=1)
+def _analysis_modules() -> tuple[Any, Any]:
+    import numpy as np
+    import pandas as pd
+
+    return np, pd
+
+
 @dataclass
 class SecureExecutionResult:
     success: bool
@@ -109,8 +111,6 @@ class SecureExecutor:
         self.mode = mode
 
     def execute_securely(self, code: str, function_name: str, args: tuple, kwargs: dict) -> SecureExecutionResult:
-        if not self._has_restricted_python():
-            return SecureExecutionResult(success=False, error="RestrictedPython is not installed")
         if not _restricted_python_fallback_allowed():
             return SecureExecutionResult(
                 success=False,
@@ -136,9 +136,6 @@ class SecureExecutor:
             emit_result_print=False,
         )
         return self._execute_with_restricted_python(execution_code, start_time)
-
-    def _has_restricted_python(self) -> bool:
-        return compile_restricted is not None
 
     @staticmethod
     def _code_defines_async_function(code: str) -> bool:
@@ -174,16 +171,8 @@ class SecureExecutor:
         return execution_code
 
     def _execute_with_restricted_python(self, code: str, start_time: float) -> SecureExecutionResult:
-        if compile_restricted is None:
-            return SecureExecutionResult(success=False, error="RestrictedPython is not installed")
-
-        assert safe_builtins is not None
-        assert PrintCollector is not None
-        assert safer_getattr is not None
-        assert default_guarded_getitem is not None
-        assert guarded_unpack_sequence is not None
-        assert guarded_iter_unpack_sequence is not None
-
+        restricted_python = _restricted_python_symbols()
+        compile_restricted = restricted_python["compile_restricted"]
         compiled_code = compile_restricted(code, "<string>", "exec")
         if compiled_code is None:
             return SecureExecutionResult(
@@ -192,7 +181,7 @@ class SecureExecutor:
                 execution_time=time.monotonic() - start_time,
             )
 
-        restricted_globals = self._build_restricted_globals()
+        restricted_globals = self._build_restricted_globals(restricted_python)
         try:
             exec(compiled_code, restricted_globals)  # noqa: S102
             print_collectors = restricted_globals.pop("_print_collectors")
@@ -230,13 +219,11 @@ class SecureExecutor:
                 execution_time=time.monotonic() - start_time,
             )
 
-    def _build_restricted_globals(self) -> dict[str, Any]:
-        assert safe_builtins is not None
-        assert PrintCollector is not None
-        assert safer_getattr is not None
-        assert default_guarded_getitem is not None
-        assert guarded_unpack_sequence is not None
-        assert guarded_iter_unpack_sequence is not None
+    def _build_restricted_globals(self, restricted_python: dict[str, Any] | None = None) -> dict[str, Any]:
+        restricted_python = restricted_python or _restricted_python_symbols()
+        safe_builtins = restricted_python["safe_builtins"]
+        print_collector_cls = restricted_python["PrintCollector"]
+        np, pd = _analysis_modules()
 
         safe_builtins_with_import = safe_builtins.copy()
         safe_builtins_with_import["__import__"] = _restricted_import
@@ -270,7 +257,6 @@ class SecureExecutor:
         safe_builtins_with_import["_apply_"] = lambda f, *args, **kwargs: f(*args, **kwargs)
 
         print_collectors: list[Any] = []
-        print_collector_cls = PrintCollector
 
         def _make_print_collector(_getattr_=None):
             collector = print_collector_cls(_getattr_)
@@ -281,11 +267,11 @@ class SecureExecutor:
             "__builtins__": safe_builtins_with_import,
             "__name__": "__main__",
             "_print_": _make_print_collector,
-            "_getattr_": safer_getattr,
-            "_getitem_": default_guarded_getitem,
+            "_getattr_": restricted_python["safer_getattr"],
+            "_getitem_": restricted_python["default_guarded_getitem"],
             "_getiter_": iter,
-            "_unpack_sequence_": guarded_unpack_sequence,
-            "_iter_unpack_sequence_": guarded_iter_unpack_sequence,
+            "_unpack_sequence_": restricted_python["guarded_unpack_sequence"],
+            "_iter_unpack_sequence_": restricted_python["guarded_iter_unpack_sequence"],
             "_write_": lambda x: x,
             "json": json,
             "math": math,
@@ -294,12 +280,10 @@ class SecureExecutor:
             "timedelta": timedelta,
             "_print_collectors": print_collectors,
         }
-        if np is not None:
-            restricted_globals["numpy"] = np
-            restricted_globals["np"] = np
-        if pd is not None:
-            restricted_globals["pandas"] = pd
-            restricted_globals["pd"] = pd
+        restricted_globals["numpy"] = np
+        restricted_globals["np"] = np
+        restricted_globals["pandas"] = pd
+        restricted_globals["pd"] = pd
         return restricted_globals
 
 

@@ -9,6 +9,8 @@ from functools import lru_cache
 from pathlib import Path
 from urllib.parse import urlparse
 
+from PIL import Image
+
 from framework.logging.enhanced_logger import get_logger
 from framework.vision.types import (
     AUTO_HIGH_DETAIL_FILE_SIZE_THRESHOLD,
@@ -64,11 +66,6 @@ def get_image_size(file_path: str) -> tuple[int, int]:
     Returns:
         Tuple of (width, height). Returns (1024, 1024) as fallback.
     """
-    try:
-        from PIL import Image
-    except ImportError:
-        logger.debug("PIL not available for image dimension detection")
-        return (1024, 1024)
     try:
         with Image.open(file_path) as img:
             return img.size

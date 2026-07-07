@@ -122,17 +122,6 @@ class PDFParser:
                 "structured": {"page_count": page_count},
                 "summary": f"PDF with {page_count} page{'s' if page_count != 1 else ''}",
             }
-        except ImportError:
-            filename = Path(file_path).name
-            message = (
-                f"PDF file '{filename}' detected, but PyMuPDF is not installed. "
-                "Sync dependencies with `uv sync --locked`."
-            )
-            return {
-                "text": message,
-                "structured": {"filename": filename},
-                "summary": f"PDF file: {filename} (parsing unavailable)",
-            }
         except (OSError, ValueError) as e:
             logger.error(f"Error parsing PDF file {file_path}: {e}")
             return {

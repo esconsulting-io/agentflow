@@ -4,18 +4,6 @@ AgentFlow Framework
 This module provides the core framework for building AI agents, tools, and workflows.
 """
 
-# Fix bs4.__spec__ issue before any imports that might trigger transformers.
-try:
-    import importlib.util
-
-    import bs4
-
-    if not hasattr(bs4, "__spec__") or bs4.__spec__ is None:
-        bs4.__spec__ = importlib.util.find_spec("bs4")
-except (ImportError, AttributeError):
-    pass
-
-
 __all__ = [
     "Agent",
     "SubAgent",

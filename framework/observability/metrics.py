@@ -14,7 +14,7 @@ class MetricsClient:
     """Singleton wrapper around DogStatsD.
 
     All public methods are no-ops when DD_TRACE_ENABLED is not ``"true"``
-    or when the ``datadog`` package is not installed.
+    or when DogStatsD cannot be imported.
     """
 
     @classmethod

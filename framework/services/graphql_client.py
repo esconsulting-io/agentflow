@@ -21,6 +21,7 @@ from tenacity import (
 )
 
 from framework.base_client import BaseClientSingleton, client
+from framework.context.tool_context import get_bearer_token, get_tenant_id, get_user_id
 from framework.exceptions import ToolError
 from framework.security.redaction import redact_text, redact_value
 
@@ -237,20 +238,11 @@ class GraphQLClient:
             else None
         )
 
-        tenant_id: str | None = None
-        user_id: str | None = None
-        context_bearer: str | None = None
         try:
-            from framework.context.tool_context import (
-                get_bearer_token,
-                get_tenant_id,
-                get_user_id,
-            )
-
             tenant_id = get_tenant_id()
             user_id = get_user_id()
             context_bearer = get_bearer_token()
-        except (ImportError, RuntimeError, LookupError):
+        except (RuntimeError, LookupError):
             tenant_id = None
             user_id = None
             context_bearer = None

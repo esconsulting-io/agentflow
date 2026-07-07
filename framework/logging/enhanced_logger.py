@@ -64,6 +64,25 @@ message_id_var: ContextVar[str | None] = ContextVar("message_id", default=None)
 call_id_var: ContextVar[str | None] = ContextVar("call_id", default=None)
 
 
+def _ddtrace_correlation_fields() -> dict[str, str]:
+    try:
+        import ddtrace
+        from ddtrace.trace import tracer
+    except ImportError:
+        return {}
+
+    span = tracer.current_span()
+    if not span:
+        return {}
+    return {
+        "dd.trace_id": str(span.trace_id),
+        "dd.span_id": str(span.span_id),
+        "dd.service": ddtrace.config.service or "agentflow",
+        "dd.env": ddtrace.config.env or "",
+        "dd.version": ddtrace.config.version or "",
+    }
+
+
 def _redact_for_logging(value: Any, *, _depth: int = 0) -> Any:
     """Best-effort recursive redaction for values emitted to logs."""
     if isinstance(value, (bytes, bytearray)):
@@ -145,19 +164,7 @@ class EnhancedJSONFormatter(logging.Formatter):
             log_data["request_id"] = rid
 
         # DataDog log-trace correlation fields
-        try:
-            import ddtrace
-            from ddtrace.trace import tracer
-
-            span = tracer.current_span()
-            if span:
-                log_data["dd.trace_id"] = str(span.trace_id)
-                log_data["dd.span_id"] = str(span.span_id)
-                log_data["dd.service"] = ddtrace.config.service or "agentflow"
-                log_data["dd.env"] = ddtrace.config.env or ""
-                log_data["dd.version"] = ddtrace.config.version or ""
-        except ImportError:
-            pass
+        log_data.update(_ddtrace_correlation_fields())
 
         if record.exc_info:
             log_data["exception"] = _redact_for_logging(self.formatException(record.exc_info))

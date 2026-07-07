@@ -144,3 +144,16 @@ def test_async_detection_uses_ast_not_substring():
 
     assert SecureExecutor._code_defines_async_function(sync_with_mention) is False
     assert SecureExecutor._code_defines_async_function(real_async) is True
+
+
+def test_analysis_modules_are_loaded_once_when_building_restricted_globals():
+    secure_executor_module._analysis_modules.cache_clear()
+
+    SecureExecutor(mode="restricted")
+    assert secure_executor_module._analysis_modules.cache_info().misses == 0
+
+    SecureExecutor(mode="restricted")._build_restricted_globals()
+    assert secure_executor_module._analysis_modules.cache_info().misses == 1
+
+    SecureExecutor(mode="restricted")._build_restricted_globals()
+    assert secure_executor_module._analysis_modules.cache_info().misses == 1
