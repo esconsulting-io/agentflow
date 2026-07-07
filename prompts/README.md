@@ -102,64 +102,6 @@ Pick a number inside the band that matches the block's purpose. Adjacent
 numbers (e.g. `26-`, `27-`) are fine; the only constraint is uniqueness within
 a subtree.
 
-## Pipeline helper for fetch+render blocks
-
-Most dynamic blocks share the same shape: fetch one or more values in
-parallel, skip the block when there's nothing to say, render a small
-template, and degrade gracefully when a dependency fails. The
-`framework.prompts.data` package collapses that pattern into a single
-declarative call.
-
-When to use it:
-
-- **Use `pipeline()`** when the block fetches data (GraphQL, computation,
-  multiple sources) and renders a body.
-- **Stay with plain `@prompt_block`** for context plucks, constant strings,
-  or anything that doesn't need parallel fetch + degrade-on-failure.
-
-Four building blocks:
-
-- `pipeline(sources, *, skip_when, render, on_failure, wrap, block_name)` —
-  runs sources via `asyncio.gather`, applies `skip_when`, renders the body
-  with Jinja2 (string template) or a callable, auto-wraps with the block's
-  XML tag, and raises `SkipPromptBlockCache` on partial failure.
-- `gql(query, *, operation_name, variables, path, tool_name)` — GraphQL
-  Source with dotted-path extraction. Missing paths raise `KeyError` (no
-  silent defaults).
-- `compute(fn)` — wraps a sync or async zero-arg callable as a Source.
-- `Source` — type alias for `Awaitable[Any]`. Anything awaitable is a Source.
-
-Example, from `prompts/dynamic/tasks_overview/PROMPT.py`. The hand-rolled
-form of the same block needs a per-source helper, an `asyncio.gather`
-call, two `BaseException` checks, two `logger.warning` calls, and manual
-`lines.append` + `SkipPromptBlockCache` plumbing. Routed through the
-pipeline:
-
-```python
-return await pipeline(
-    sources={
-        "outstanding": gql(_TASKS_COUNT_QUERY, operation_name="TasksQuery",
-                           variables=..., path="tasks.pagination.total"),
-        "overdue":     gql(_TASKS_COUNT_QUERY, operation_name="TasksQuery",
-                           variables=..., path="tasks.pagination.total"),
-    },
-    skip_when=lambda d: not d.outstanding,
-    render="""\
-  outstanding: {{ outstanding }}
-{%- if overdue %}
-  overdue: {{ overdue }}
-{%- endif %}""",
-)
-```
-
-`on_failure` defaults to `"degrade"` (recommended): replace failed values
-with `None`, render, raise `SkipPromptBlockCache` so the body is used this
-turn but not cached. Override to `"raise"` when you want the block to fail
-loud, or `"skip"` when partial data should omit the block entirely.
-
-See `prompts/dynamic/_template_pipeline/PROMPT.py` for a copy-ready
-exemplar.
-
 ## Empty state
 
 A dynamic builder that has nothing to say for the current request raises

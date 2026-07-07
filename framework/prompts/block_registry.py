@@ -347,9 +347,8 @@ def _resolve_registration_placement(
 def prompt_block_name_context(name: str):
     """Bind the current prompt block name for the duration of a call.
 
-    Used by discovery (folder name) and by the registry's builder runner so
-    helpers like ``framework.prompts.data.pipeline`` can auto-detect the block
-    name without every callsite passing it again.
+    Used by discovery (folder name) and by the registry's builder runner to
+    keep the active block name available while rendering.
     """
     token = _current_prompt_block_name.set(_validate_prompt_block_tag_name(name))
     try:
