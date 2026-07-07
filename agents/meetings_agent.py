@@ -52,7 +52,10 @@ MEETINGS_ROLE = (
 @sub_agent(
     agent_id="038f1be6-fe25-4fc2-af2b-6c9666705ec1",
     parents=[MAIN_AGENT_NAME],
-    description="Handles meeting search, availability, transcripts, and calendar operations.",
+    description=(
+        "Delegate meeting and calendar work that needs multiple lookups, availability reasoning, transcript review, "
+        "or schedule synthesis. Use direct meeting tools only for a single bounded lookup you can answer immediately."
+    ),
     role=MEETINGS_ROLE,
     enable_reflection=False,
     icon="google_calendar",

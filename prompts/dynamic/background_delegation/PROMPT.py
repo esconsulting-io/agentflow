@@ -15,7 +15,8 @@ from framework.prompts.block_registry import PromptBlockEmpty, PromptContext, pr
 from framework.services.graphql_client import get_internal_api_token
 
 _GUIDANCE = (
-    "Sub-agent calls are blocking by default: you wait for the result inside your current turn. "
+    "Sub-agent calls are blocking by default: you wait for the result inside your current turn, "
+    "but a scoped sub-agent is still the right choice when its description fits multi-step or fan-out work. "
     "Dispatch a sub-agent in the background (non-blocking) only for long-running, independent work "
     "the user should not wait on; keep short or dependent work blocking. "
     "You are notified automatically when a background sub-agent finishes — do not repeatedly check "

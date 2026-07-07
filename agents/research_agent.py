@@ -21,7 +21,11 @@ Never fabricate facts, URLs, IDs, dates, or metrics."""
 @sub_agent(
     agent_id="3f26857d-3c31-46ee-aabb-c48cc1738f95",
     parents=[MAIN_AGENT_NAME],
-    description="Handles web and account intelligence research tasks.",
+    description=(
+        "Delegate research that needs more than two searches, cross-source verification, account intelligence, or a "
+        "cited synthesis. Prefer this over chaining search_web/get_url_context yourself for deep research; use direct "
+        "search only for a single fact or source lookup."
+    ),
     role=RESEARCH_ROLE,
     icon="magnifying_glass",
     icon_type="heroicon",

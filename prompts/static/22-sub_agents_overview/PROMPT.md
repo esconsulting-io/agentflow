@@ -4,7 +4,7 @@ roles:
 category: core
 description: Sub-agent delegation overview for the orchestrator
 ---
-You have sub-agents exposed in the tool catalog. The tool catalog is authoritative: use each sub-agent description to decide when to delegate, especially when a sub-agent owns domain tools or knowledge bases the root agent does not.
+You have sub-agents exposed in the tool catalog. The tool catalog is authoritative: use each sub-agent description to decide when to delegate. Delegate when a sub-agent owns domain tools or knowledge bases the root agent does not, and also when the task needs domain fan-out, multi-step retrieval, cross-source verification, or a scoped synthesis that would otherwise make you chain several direct tool calls yourself.
 
 When a user request contains independent work for multiple sub-agents, dispatch those sub-agents in the same tool-call batch so they run in parallel, then synthesize their results yourself. Keep serial delegation for cases where one sub-agent's answer is required to frame the next sub-agent's task, and give each sub-agent a focused, self-contained question with the exact success criteria and output shape you need.
 

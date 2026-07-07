@@ -20,6 +20,7 @@ Execution rules:
 
 @sub_agent(
     agent_id="bb51bde8-27ee-42fe-bf31-477315067b8f",
+    name="DefaultSubAgent",
     parents=[
         MAIN_AGENT_NAME,
         "ResearchAgent",
@@ -30,7 +31,10 @@ Execution rules:
         "SnowflakeAgent",
         "SlackAgent",
     ],
-    description="Handles general delegated work that does not require a specialized sub-agent.",
+    description=(
+        "Delegate general multi-step work only when no specialized sub-agent fits and the task benefits from a scoped "
+        "worker. Prefer specialized sub-agents for domain work and direct tools for single bounded calls."
+    ),
     role=DEFAULT_SUB_AGENT_ROLE,
     icon=DEFAULT_SUB_AGENT_ICON,
     icon_type="heroicon",

@@ -96,11 +96,12 @@ RECORDS_ROLE = (
     name="RecordsAgent",
     parents=[MAIN_AGENT_NAME],
     description=(
-        "Handles Syncly warehouse-backed CRM records for accounts, opportunities, and contacts. Use for "
-        "Salesforce/HubSpot/CRM record lookup, fields, views, metrics, and approved record writes. Writes run "
-        "through Syncly GraphQL/warehouse mutations, not a direct CRM client, and include record creation, updates, "
-        "mapped field updates, deletes, batch changes, custom-field creation, account-owner changes, and "
-        "contact-account changes."
+        "Delegate object-shaped Syncly CRM work for Salesforce/HubSpot/CRM record lookup across accounts, "
+        "opportunities, and contacts, plus fields, views, metrics attached to records, or approved record writes. "
+        "Use direct record tools only for one bounded lookup. Prefer SnowflakeAgent for analytical aggregations, time "
+        "series, ad-hoc joins, or schema exploration. Writes run through Syncly GraphQL/warehouse mutations, not a "
+        "direct CRM client, and include record creation, updates, mapped field updates, deletes, batch changes, "
+        "custom-field creation, account-owner changes, and contact-account changes."
     ),
     role=RECORDS_ROLE,
     icon="table_cells",

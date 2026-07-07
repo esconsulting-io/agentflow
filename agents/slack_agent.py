@@ -20,7 +20,10 @@ SLACK_ROLE = (
     agent_id="67029aec-da5c-4895-8855-0bb6a725c503",
     name="SlackAgent",
     parents=[MAIN_AGENT_NAME],
-    description="Handles Slack thread interpretation, response drafting, and follow-up extraction.",
+    description=(
+        "Delegate Slack work that needs thread interpretation, participant/context lookup, response drafting, or "
+        "follow-up extraction across messages. Use direct Slack tools only for one bounded lookup or send action."
+    ),
     role=SLACK_ROLE,
     llm_config=DEFAULT_AGENT_LLM_CONFIG,
     enable_reflection=False,

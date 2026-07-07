@@ -169,6 +169,40 @@ def test_sub_agent_overview_targets_root_role() -> None:
     assert reg is not None
     assert reg.agents == []
     assert reg.roles == [ExecutionType.AGENT.value]
+    assert reg.content is not None
+    assert "domain fan-out" in reg.content
+    assert "cross-source verification" in reg.content
+
+
+def test_core_sub_agent_descriptions_expose_delegation_triggers() -> None:
+    configs = {
+        name: implementation._agent_config  # noqa: SLF001
+        for name, implementation in AgentFactory.list_implementations().items()
+        if name
+        in {
+            "DefaultSubAgent",
+            "EmailsAgent",
+            "MeetingsAgent",
+            "RecordsAgent",
+            "ResearchAgent",
+            "SlackAgent",
+            "SnowflakeAgent",
+            "TasksAgent",
+        }
+    }
+
+    assert "more than two searches" in configs["ResearchAgent"].description
+    assert (
+        "Use direct meeting tools only for a single bounded lookup you can answer immediately"
+        in configs["MeetingsAgent"].description
+    )
+    assert "Use direct email tools only for one bounded lookup" in configs["EmailsAgent"].description
+    assert "Use direct task tools only for one bounded lookup" in configs["TasksAgent"].description
+    assert "Use direct Slack tools only for one bounded lookup" in configs["SlackAgent"].description
+    assert "Use direct record tools only for one bounded lookup" in configs["RecordsAgent"].description
+    assert "Prefer SnowflakeAgent for analytical aggregations" in configs["RecordsAgent"].description
+    assert "Delegate analytical warehouse questions" in configs["SnowflakeAgent"].description
+    assert "Prefer specialized sub-agents for domain work" in configs["DefaultSubAgent"].description
 
 
 def test_throwaway_registered_sub_agent_gets_context_and_parent_message_tool() -> None:

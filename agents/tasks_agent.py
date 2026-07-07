@@ -39,7 +39,10 @@ TASKS_ROLE = (
 @sub_agent(
     agent_id="962341f9-0471-476f-84dd-3e3bd3c32cb0",
     parents=[MAIN_AGENT_NAME],
-    description="Handles task listing, assignment, completion updates, and due-date tracking.",
+    description=(
+        "Delegate task work that needs list pagination, task resolution before updates, assignment/due-date changes, "
+        "or summarizing several task records. Use direct task tools only for one bounded lookup or simple mutation."
+    ),
     role=TASKS_ROLE,
     enable_reflection=False,
     icon="clipboard-document-check",
