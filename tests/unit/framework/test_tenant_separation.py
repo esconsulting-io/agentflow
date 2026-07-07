@@ -717,8 +717,107 @@ class TestTenantToolState:
                 tool_registry._decorator_declared_targets.clear()
                 tool_registry._decorator_declared_targets.update(original_targets)
 
-        prune_statements = [sql for sql in db.session.executions if "UPDATE agent_tools" in sql]
+        prune_statements = [
+            sql for sql in db.session.executions if "UPDATE agent_tools" in sql and "SET is_active = false" in sql
+        ]
         assert prune_statements == []
+
+    @pytest.mark.asyncio
+    async def test_decorator_sync_reactivates_sync_disabled_global_tool_rows(self, tool_state):
+        """Unscoped tools recover rows disabled by earlier code-sync pruning."""
+        from framework.registry import tool_registry
+
+        class _Result:
+            def __init__(self, rows=None, rowcount=0):
+                self._rows = rows or []
+                self.rowcount = rowcount
+
+            def fetchall(self):
+                return self._rows
+
+        class _Session:
+            def __init__(self):
+                self.executions: list[tuple[str, dict | None]] = []
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def execute(self, statement, params=None):
+                sql = str(statement)
+                self.executions.append((sql, params))
+                if (
+                    "UPDATE agent_tools" in sql
+                    and "SET is_active = true" in sql
+                    and "COALESCE(config, '{}'::jsonb)->>'disabled_reason'" in sql
+                ):
+                    return _Result(rowcount=1)
+                if "SELECT name FROM tools" in sql and "AND name = ANY(:active_names)" in sql:
+                    return _Result(rows=[SimpleNamespace(name="global_tool"), SimpleNamespace(name="scoped_tool")])
+                if "SELECT id, name FROM agents" in sql:
+                    return _Result(rows=[SimpleNamespace(id="agent-main", name="MainAgent")])
+                if "SELECT at.tool_name" in sql:
+                    return _Result(rows=[])
+                if "SELECT name FROM tools" in sql and "NOT (name = ANY(:active_names))" in sql:
+                    return _Result(rows=[])
+                return _Result(rowcount=0)
+
+            async def commit(self):
+                return None
+
+        class _Db:
+            def __init__(self):
+                self.session = _Session()
+
+            def async_session_factory(self):
+                return self.session
+
+        global_tool = _make_mock_tool("global_tool")
+        scoped_tool = _make_mock_tool("scoped_tool")
+        for tool in (global_tool, scoped_tool):
+            tool.auth = None
+            tool.supports_async = False
+            tool.approval_config = None
+        db = _Db()
+
+        with tool_registry._lock:
+            original_tools = dict(tool_registry._tools_by_name)
+            original_targets = {
+                name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()
+            }
+            tool_registry._tools_by_name.clear()
+            tool_registry._tools_by_name.update({"global_tool": global_tool, "scoped_tool": scoped_tool})
+            tool_registry._decorator_declared_targets.clear()
+            tool_registry._decorator_declared_targets["scoped_tool"] = {"MainAgent"}
+
+        try:
+            synced = await tool_state.sync_decorator_targets_to_db(db)
+        finally:
+            with tool_registry._lock:
+                tool_registry._tools_by_name.clear()
+                tool_registry._tools_by_name.update(original_tools)
+                tool_registry._decorator_declared_targets.clear()
+                tool_registry._decorator_declared_targets.update(original_targets)
+
+        reactivation_statements = [
+            (sql, params)
+            for sql, params in db.session.executions
+            if (
+                "UPDATE agent_tools" in sql
+                and "SET is_active = true" in sql
+                and "COALESCE(config, '{}'::jsonb)->>'disabled_reason'" in sql
+            )
+        ]
+        assert synced == 1
+        assert len(reactivation_statements) == 1
+        sql, params = reactivation_statements[0]
+        assert "SET is_active = true" in sql
+        assert "SELECT id FROM agents WHERE is_active = true" in sql
+        assert "COALESCE(config, '{}'::jsonb)->>'disabled_reason'" in sql
+        assert "IN ('moved_from_decorator_target', 'removed_from_code')" in sql
+        assert params == {"tool_names": ["global_tool"]}
 
 
 class TestGlobalToolRegistryTenantState:

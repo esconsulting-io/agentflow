@@ -1635,7 +1635,7 @@ async def manage_recording_bot(
 
 @depends_on_client("graphql")
 @tool(
-    agent="MeetingsAgent",
+    agent=["MainAgent", "MeetingsAgent"],
     name="meeting_purposes",
     label="List Meeting Purposes",
     description=(

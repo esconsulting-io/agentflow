@@ -446,6 +446,37 @@ class TenantToolState:
                         )
                         assignments_synced += result.rowcount or 0
 
+                global_assignments_reactivated = 0
+                global_tool_names = sorted(
+                    tool_name
+                    for tool_name in active_system_tool_names
+                    if not all_targets.get(tool_name) and not all_role_targets.get(tool_name)
+                )
+                # Only restore rows the sync job disabled for truly unscoped system tools.
+                # Manual/admin disables use other reason codes and stay inactive.
+                if global_tool_names:
+                    result = await session.execute(
+                        text("""
+                            UPDATE agent_tools
+                            SET is_active = true,
+                                updated_at = CURRENT_TIMESTAMP,
+                                config = COALESCE(config, '{}'::jsonb) - 'disabled_reason'
+                            WHERE is_active = false
+                              AND tool_name = ANY(:tool_names)
+                              AND tool_name IN (
+                                SELECT name FROM tools
+                                WHERE is_system_tool = true AND is_active = true
+                              )
+                              AND agent_id IN (
+                                SELECT id FROM agents WHERE is_active = true
+                              )
+                              AND COALESCE(config, '{}'::jsonb)->>'disabled_reason'
+                                  IN ('moved_from_decorator_target', 'removed_from_code')
+                        """),
+                        {"tool_names": global_tool_names},
+                    )
+                    global_assignments_reactivated = result.rowcount or 0
+
                 # --- Prune stale agent assignments for tools that moved between agents ---
                 # If a tool's decorator targets changed, deactivate DB rows for agents
                 # that are no longer declared targets.
@@ -554,13 +585,22 @@ class TenantToolState:
                 await session.commit()
 
             await self._load_tool_assignments_from_db(db)
-            sync_count = tools_synced + assignments_synced + tools_pruned + assignments_pruned + reassignments_pruned
+            sync_count = (
+                tools_synced
+                + assignments_synced
+                + global_assignments_reactivated
+                + tools_pruned
+                + assignments_pruned
+                + reassignments_pruned
+            )
 
             parts = []
             if tools_synced:
                 parts.append(f"{tools_synced} tool definitions")
             if assignments_synced:
                 parts.append(f"{assignments_synced} agent assignments")
+            if global_assignments_reactivated:
+                parts.append(f"{global_assignments_reactivated} global assignments reactivated")
             if tools_pruned:
                 parts.append(f"{tools_pruned} stale tools deactivated")
             if assignments_pruned:
