@@ -112,6 +112,7 @@ class TestSubAgentCapabilityParameters:
         assert "reasoning_effort" in sub.args_schema.model_fields
         assert "model" not in sub.input_schema_openai["properties"]
         assert "reasoning_effort" not in sub.input_schema_openai["properties"]
+        assert sub.input_schema_openai["properties"]["temperature"]["description"] == "Temperature override."
         assert sub.input_schema_openai["properties"]["voice"]["anyOf"][0]["enum"] == [
             "default",
             "professional",
@@ -122,6 +123,7 @@ class TestSubAgentCapabilityParameters:
             "nerdy",
             "cynical",
         ]
+        assert sub.input_schema_openai["properties"]["voice"]["description"] == "Voice override."
         assert sub.input_schema_openai["properties"]["style"]["anyOf"][0]["enum"] == [
             "default",
             "balanced",
@@ -129,7 +131,12 @@ class TestSubAgentCapabilityParameters:
             "narrative",
             "step-by-step",
         ]
+        assert sub.input_schema_openai["properties"]["style"]["description"] == "Structure override."
         assert sub.input_schema_openai["properties"]["verbosity"]["anyOf"][0]["enum"] == ["low", "medium", "high"]
+        assert sub.input_schema_openai["properties"]["verbosity"]["description"] == "Detail level override."
+        assert sub.input_schema_openai["properties"]["blocking"]["description"] == (
+            "Wait for the result; false runs in background."
+        )
 
     @pytest.mark.asyncio
     async def test_sub_agent_default_schema_rejects_payload_kwargs(self):

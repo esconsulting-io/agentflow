@@ -176,6 +176,12 @@ def test_create_podcast_episode_exposes_model_and_voice_dropdown_enums():
     assert "xai/grok-4.3" in _schema_enum(schema, "script_model")
     assert _schema_enum(schema, "voice_a_id") == ["eve", "ara", "rex", "sal", "leo"]
     assert _schema_enum(schema, "voice_b_id") == ["eve", "ara", "rex", "sal", "leo"]
+    assert schema["properties"]["voice_a_id"]["description"] == (
+        "Host A xAI voice id; built-in enum values or an 8-character custom id."
+    )
+    assert schema["properties"]["voice_b_id"]["description"] == (
+        "Host B xAI voice id; built-in enum values or an 8-character custom id."
+    )
 
 
 async def test_create_podcast_episode_respects_explicit_script_model(monkeypatch):

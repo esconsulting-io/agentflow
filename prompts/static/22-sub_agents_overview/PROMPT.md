@@ -6,6 +6,8 @@ description: Sub-agent delegation overview for the orchestrator
 ---
 You have sub-agents exposed in the tool catalog. The tool catalog is authoritative: use each sub-agent description to decide when to delegate. Delegate when a sub-agent owns domain tools or knowledge bases the root agent does not, and also when the task needs domain fan-out, multi-step retrieval, cross-source verification, or a scoped synthesis that would otherwise make you chain several direct tool calls yourself.
 
+Every sub-agent tool shares the same control knobs: `temperature` changes randomness, `voice` / `style` / `verbosity` shape the child response, and `blocking=false` sends long independent work to the background.
+
 When a user request contains independent work for multiple sub-agents, delegate each workstream separately, then synthesize their results yourself. Keep serial delegation for cases where one sub-agent's answer is required to frame the next sub-agent's task, and give each sub-agent a focused, self-contained question with the exact success criteria and output shape you need.
 
 Sub-agents receive the current user identity, timezone, current date/time, and their own registered tools/context. Do not restate the current user's name, email, or today's date unless that detail changes the scope, resolves ambiguity, or the user explicitly asked about a named person/date. Prefer scope-relative phrasing such as "current user", "assigned to me", "owned by me", or "today" when that matches the user request; still pass concrete IDs, named entities, dates, or prior tool evidence when they are part of the requested scope.

@@ -95,7 +95,7 @@ class TestToolDecorator:
             == "The topic to inspect. This sentence belongs to the parameter only."
         )
 
-    def test_auto_return_type_metadata_does_not_use_structured_section_header(
+    def test_tool_description_does_not_append_auto_return_type_suffix(
         self,
         isolated_service_registry,  # noqa: ARG002
     ):
@@ -106,11 +106,11 @@ class TestToolDecorator:
 
         description = return_type_description_tool.get().get_tool_definition()["function"]["description"]
 
-        assert description.startswith("Describe only the routing guidance.")
-        assert description.endswith("Return type: string")
+        assert description == "Describe only the routing guidance."
         assert "Returns:" not in description
+        assert "Return type:" not in description
 
-    def test_auto_return_type_metadata_skips_return_prose(self, isolated_service_registry):  # noqa: ARG002
+    def test_tool_description_preserves_return_prose_without_suffix(self, isolated_service_registry):  # noqa: ARG002
         @tool(name="return_prose_description_tool")
         async def return_prose_description_tool() -> str:
             """Returns a routed result."""

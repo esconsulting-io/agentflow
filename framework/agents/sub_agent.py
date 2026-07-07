@@ -68,7 +68,7 @@ def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
             str | None,
             Field(
                 default=None,
-                description="Override the default LLM model for this sub-agent call.",
+                description="Model override.",
             ),
         ),
         "temperature": (
@@ -77,46 +77,42 @@ def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
                 default=None,
                 ge=0.0,
                 le=2.0,
-                description="Override the default temperature for this sub-agent call (value between 0.0 and 2.0).",
+                description="Temperature override.",
             ),
         ),
         "reasoning_effort": (
             str | None,
             Field(
                 default=None,
-                description="Override reasoning effort for models that support it.",
+                description="Reasoning effort override.",
             ),
         ),
         "voice": (
             _VOICE_OPTION_TYPE | None,
             Field(
                 default=None,
-                description=f"Override this sub-agent's response voice. Options: {', '.join(VOICE_OPTIONS)}.",
+                description="Voice override.",
             ),
         ),
         "style": (
             _STYLE_OPTION_TYPE | None,
             Field(
                 default=None,
-                description=f"Override this sub-agent's response structure. Options: {', '.join(STYLE_OPTIONS)}.",
+                description="Structure override.",
             ),
         ),
         "verbosity": (
             _VERBOSITY_OPTION_TYPE | None,
             Field(
                 default=None,
-                description=(
-                    f"Override this sub-agent's response length/detail. Options: {', '.join(VERBOSITY_OPTIONS)}."
-                ),
+                description="Detail level override.",
             ),
         ),
         "blocking": (
             bool,
             Field(
                 default=True,
-                description=(
-                    "Whether to wait for the sub-agent result in the current turn. Set false to run in background."
-                ),
+                description="Wait for the result; false runs in background.",
             ),
         ),
     }

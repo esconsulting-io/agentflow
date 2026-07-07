@@ -644,10 +644,8 @@ async def create_podcast_episode(
         style_instruction: Optional tone or format direction.
         script_model: Optional supported model id for script writing. Defaults
             to xai/grok-4.3 and may be remapped by tenant policy only when omitted.
-        voice_a_id: Optional xAI voice id for host A. Built-ins: eve, ara, rex, sal, leo.
-            Valid 8-character custom voice ids are also accepted.
-        voice_b_id: Optional xAI voice id for host B. Built-ins: eve, ara, rex, sal, leo.
-            Valid 8-character custom voice ids are also accepted.
+        voice_a_id: Host A xAI voice id; built-in enum values or an 8-character custom id.
+        voice_b_id: Host B xAI voice id; built-in enum values or an 8-character custom id.
         language: BCP-47 language code for xAI TTS.
     """
     if not isinstance(brief, str) or not brief.strip():
