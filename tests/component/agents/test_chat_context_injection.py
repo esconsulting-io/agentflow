@@ -277,7 +277,7 @@ async def test_text_only_attachments_injected(monkeypatch):
     _stub_attachment_authz_seam(monkeypatch)
 
     # Minimal stubs
-    async def _fake_collect(gen, *, collection_error_policy="raise"):
+    async def _fake_collect(gen, *, collection_error_policy="raise", **_kwargs):
         assert collection_error_policy == "raise"
         async for _ in gen:
             pass
@@ -348,7 +348,7 @@ async def test_text_only_docx_attachments_injected(monkeypatch):
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
     _stub_attachment_authz_seam(monkeypatch)
 
-    async def _fake_collect(gen, *, collection_error_policy="raise"):
+    async def _fake_collect(gen, *, collection_error_policy="raise", **_kwargs):
         assert collection_error_policy == "raise"
         async for _ in gen:
             pass
@@ -411,7 +411,7 @@ async def test_processing_placeholder_injection(monkeypatch):
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
     _stub_attachment_authz_seam(monkeypatch)
 
-    async def _fake_collect(gen, *, collection_error_policy="raise"):
+    async def _fake_collect(gen, *, collection_error_policy="raise", **_kwargs):
         assert collection_error_policy == "raise"
         async for _ in gen:
             pass
@@ -475,7 +475,7 @@ async def test_kb_only_context_injected(monkeypatch):
     fake_agent = FakeAgent()
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
 
-    async def _fake_collect(gen, *, collection_error_policy="raise"):
+    async def _fake_collect(gen, *, collection_error_policy="raise", **_kwargs):
         assert collection_error_policy == "raise"
         async for _ in gen:
             pass
@@ -554,7 +554,7 @@ async def test_combined_files_and_kb_injected(monkeypatch):
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
     _stub_attachment_authz_seam(monkeypatch)
 
-    async def _fake_collect(gen, *, collection_error_policy="raise"):
+    async def _fake_collect(gen, *, collection_error_policy="raise", **_kwargs):
         assert collection_error_policy == "raise"
         async for _ in gen:
             pass
@@ -645,7 +645,7 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
     _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent)
     _stub_attachment_authz_seam(monkeypatch)
 
-    async def _fake_collect(gen, *, collection_error_policy="raise"):
+    async def _fake_collect(gen, *, collection_error_policy="raise", **_kwargs):
         assert collection_error_policy == "raise"
         async for _ in gen:
             pass

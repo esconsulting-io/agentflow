@@ -5,8 +5,9 @@ import json
 
 import pytest
 
+from framework.agents.trace_phases import TracePhase
 from framework.context.tool_context import clear_context, set_full_context
-from framework.models.executable import Event
+from framework.models.executable import Event, ExecutionContext
 from framework.utils import sse as sse_utils
 
 pytestmark = [pytest.mark.unit]
@@ -383,6 +384,51 @@ async def test_create_sse_response_emits_id_for_event_seq(monkeypatch):
 
     assert chunks[0] == "retry: 5000\n\n"
     assert chunks[1].startswith("id: 42\ndata: ")
+
+
+@pytest.mark.asyncio
+async def test_create_sse_response_hides_trace_phase_events_by_default(monkeypatch):
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+    phase = TracePhase.start(context, "build_model_request", "Build model request")
+
+    async def event_generator():
+        yield phase.start_event()
+        yield Event.delta(call_id="call_1", root_call_id="call_1", content="visible", seq=context.next_seq())
+        yield phase.end_event(context)
+
+    assert await sse_utils.try_acquire_sse_slot() is True
+    response = sse_utils.create_sse_response(event_generator())
+
+    chunks = [chunk async for chunk in response.body_iterator]
+
+    data_chunks = [chunk for chunk in chunks if chunk.startswith("id:")]
+    assert len(data_chunks) == 1
+    assert '"content":"visible"' in data_chunks[0]
+    assert "trace_phase" not in "".join(chunks)
+
+
+@pytest.mark.asyncio
+async def test_create_sse_response_includes_trace_phase_events_when_requested(monkeypatch):
+    semaphore = asyncio.Semaphore(1)
+    monkeypatch.setattr(sse_utils, "_sse_semaphore", semaphore)
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+    phase = TracePhase.start(context, "build_model_request", "Build model request")
+
+    async def event_generator():
+        yield phase.start_event()
+        yield Event.delta(call_id="call_1", root_call_id="call_1", content="visible", seq=context.next_seq())
+        yield phase.end_event(context)
+
+    assert await sse_utils.try_acquire_sse_slot() is True
+    response = sse_utils.create_sse_response(event_generator(), include_trace_phases=True)
+
+    chunks = [chunk async for chunk in response.body_iterator]
+
+    data_chunks = [chunk for chunk in chunks if chunk.startswith("id:")]
+    assert len(data_chunks) == 3
+    assert '"trace_phase":true' in "".join(chunks)
 
 
 @pytest.mark.asyncio

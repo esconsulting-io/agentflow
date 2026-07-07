@@ -726,6 +726,39 @@ async def test_non_stream_collection_includes_public_ui_metadata():
 
 
 @pytest.mark.asyncio
+async def test_non_stream_collection_hides_trace_phase_events_by_default():
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+    phase = TracePhase.start(context, "build_model_request", "Build model request")
+
+    async def _events():
+        yield phase.start_event()
+        yield Event.delta(call_id="call_1", root_call_id="call_1", content="visible", seq=context.next_seq())
+        yield phase.end_event(context)
+
+    events = await collect_events_to_json(_events(), collection_error_policy="raise")
+
+    assert [event["content"] for event in events] == ["visible"]
+    assert all((event.get("metadata") or {}).get("trace_phase") is not True for event in events)
+
+
+@pytest.mark.asyncio
+async def test_non_stream_collection_includes_trace_phase_events_when_requested():
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", conversation_id="conv_1")
+    phase = TracePhase.start(context, "build_model_request", "Build model request")
+
+    async def _events():
+        yield phase.start_event()
+        yield Event.delta(call_id="call_1", root_call_id="call_1", content="visible", seq=context.next_seq())
+        yield phase.end_event(context)
+
+    events = await collect_events_to_json(_events(), collection_error_policy="raise", include_trace_phases=True)
+
+    trace_events = [event for event in events if (event.get("metadata") or {}).get("trace_phase") is True]
+    assert len(trace_events) == 2
+    assert [event["content"] for event in events if event.get("type") == "delta"] == ["visible"]
+
+
+@pytest.mark.asyncio
 async def test_non_stream_aggregation_excludes_reasoning_case_insensitively():
     class _MixedCaseReasoningTool(Executable):
         _role = ExecutionType.TOOL

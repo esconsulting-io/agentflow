@@ -1166,6 +1166,7 @@ async def _execute_non_stream_run(
     persist_error_on_failure: bool,
     cancelled_message: str,
     build_response: Callable[[list[Any], str, dict[str, Any] | None], Awaitable[dict[str, Any]]],
+    include_trace_phases: bool = False,
     active_goal_id: str | None = None,
     active_goal_version: int | None = None,
     goal_checkpoint_target: _GoalCheckpointTarget | None = None,
@@ -1197,7 +1198,11 @@ async def _execute_non_stream_run(
         # stale-run recovery would fail it mid-flight.
         async with agent_chat_runtime.conversation_run_freshness(run_id):
             # Production non-stream responses fail closed; capture mode is only for explicit diagnostics.
-            events = await collect_events_to_json(event_generator, collection_error_policy="raise")
+            events = await collect_events_to_json(
+                event_generator,
+                collection_error_policy="raise",
+                include_trace_phases=include_trace_phases,
+            )
         final_status, error_info = await _finish_conversation_run_from_events(
             events=events,
             conversation_id=conversation_id,
@@ -1294,6 +1299,7 @@ async def _execute_prepared_run(
     cancelled_message: str,
     build_non_stream_response: Callable[[list[Any], str, dict[str, Any] | None], Awaitable[dict[str, Any]]],
     detached_description: str,
+    include_trace_phases: bool = False,
     active_goal_id: str | None = None,
     active_goal_version: int | None = None,
     goal_checkpoint_target: _GoalCheckpointTarget | None = None,
@@ -1324,6 +1330,7 @@ async def _execute_prepared_run(
             conversation_id=conversation_id,
             root_call_id=lifecycle.runtime_call_id,
             event_generator=event_generator,
+            include_trace_phases=include_trace_phases,
             run_detached=lambda relay: _consume_detached_chat_stream(
                 event_generator=event_generator,
                 relay=relay,
@@ -1365,6 +1372,7 @@ async def _execute_prepared_run(
             persist_error_on_failure=persist_error_on_failure,
             cancelled_message=cancelled_message,
             build_response=build_non_stream_response,
+            include_trace_phases=include_trace_phases,
         ),
         name=f"non_stream_{surface}_{lifecycle.runtime_call_id}",
     )
@@ -2018,6 +2026,7 @@ async def _chat_with_agent_impl(
                 ),
                 run_detached=_run_stream_after_accepted,
                 description=f"detached chat execution {conversation_id}",
+                include_trace_phases=request.debug,
             )
             lifecycle.hand_off()
             return response
@@ -2198,6 +2207,7 @@ async def _chat_with_agent_impl(
             cancelled_message="Agent chat request was cancelled.",
             build_non_stream_response=_build_chat_response,
             detached_description=f"detached chat execution {conversation_id}",
+            include_trace_phases=request.debug,
             active_goal_id=prepared_run.active_goal_id,
             active_goal_version=prepared_run.active_goal_version,
             goal_checkpoint_target=goal_checkpoint_target,

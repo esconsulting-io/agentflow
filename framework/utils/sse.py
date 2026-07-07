@@ -123,6 +123,12 @@ def event_to_public_dict(event: "Event") -> dict[str, Any]:
     return event_data
 
 
+def is_trace_phase_public_event(event: "Event") -> bool:
+    """Return true for hidden internal trace-phase events."""
+    additional_data = getattr(getattr(event, "metadata", None), "additional_data", None)
+    return isinstance(additional_data, dict) and additional_data.get("trace_phase") is True
+
+
 def _primary_custom_metric_metadata(custom_metrics: Any) -> dict[str, Any]:
     if not isinstance(custom_metrics, dict):
         return {}
@@ -662,6 +668,7 @@ def create_sse_response(
     cancel_on_disconnect: bool = True,
     heartbeat_interval: float = DEFAULT_SSE_HEARTBEAT_INTERVAL,
     release_sse_slot_on_close: bool = True,
+    include_trace_phases: bool = False,
 ) -> StreamingResponse:
     """
     Create a Server-Sent Events (SSE) response from an event generator.
@@ -683,6 +690,8 @@ def create_sse_response(
             SSE capacity slot when this response closes. Set false only when the
             caller wraps ``event_generator`` and releases the slot in that
             generator's close path.
+        include_trace_phases: When true, include internal trace-phase diagnostic
+            events in the public SSE stream.
 
     Returns:
         StreamingResponse configured for SSE
@@ -820,6 +829,10 @@ def create_sse_response(
 
                     if event.seq is None:
                         raise ValueError(f"Event missing seq (call_id={event.call_id}, type={event.type.value})")
+
+                    if not include_trace_phases and is_trace_phase_public_event(event):
+                        _record_emitted_seq(event.seq)
+                        continue
 
                     event_data = event_to_public_dict(event)
                     _record_emitted_seq(event.seq)

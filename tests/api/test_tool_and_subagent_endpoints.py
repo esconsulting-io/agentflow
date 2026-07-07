@@ -353,6 +353,7 @@ async def test_subagent_run_aggregated_events(test_registry, monkeypatch):
             "message_id": "m1",
             "stream": False,
             "verbose": True,
+            "debug": True,
         }
         resp = await ac.post(
             f"/api/v1/agent/{agent_id}/subagents/Mini/run",

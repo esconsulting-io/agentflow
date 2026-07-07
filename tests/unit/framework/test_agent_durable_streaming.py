@@ -303,7 +303,7 @@ async def test_sse_tool_call_deltas_emit_preparing_progress_before_stream_comple
         for event in events:
             yield event
 
-    public_events = await collect_events_to_json(_event_stream())
+    public_events = await collect_events_to_json(_event_stream(), include_trace_phases=True)
     progress_events = [
         event
         for event in public_events

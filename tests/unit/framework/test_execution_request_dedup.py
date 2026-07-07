@@ -324,7 +324,7 @@ def _patch_common_chat_dependencies(
             raise attachment_error
         return []
 
-    async def _fake_collect(gen, *, collection_error_policy="raise"):
+    async def _fake_collect(gen, *, collection_error_policy="raise", **_kwargs):
         assert collection_error_policy == "raise"
         async for _ in gen:
             pass
@@ -984,7 +984,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         observed["knowledge_bases"] = get_knowledge_bases()
         return {}, []
 
-    async def _fake_collect(_event_generator, *, collection_error_policy="raise"):  # noqa: ANN001
+    async def _fake_collect(_event_generator, *, collection_error_policy="raise", **_kwargs):  # noqa: ANN001
         assert collection_error_policy == "raise"
         return []
 
@@ -1229,7 +1229,7 @@ async def test_chat_overlaps_artifact_prime_with_user_message_persistence(monkey
 def _root_error_event_collect(fake_agent: _FakeAgent, *, error_type: str, error_message: str):
     """Build a collect stub that emits a root-level error event for the run."""
 
-    async def _collect(gen, *, collection_error_policy="raise"):
+    async def _collect(gen, *, collection_error_policy="raise", **_kwargs):
         assert collection_error_policy == "raise"
         async for _ in gen:
             pass
@@ -1338,7 +1338,7 @@ async def test_chat_non_stream_client_disconnect_lets_run_complete(monkeypatch):
     collect_started = asyncio.Event()
     release_collect = asyncio.Event()
 
-    async def _gated_collect(gen, *, collection_error_policy="raise"):
+    async def _gated_collect(gen, *, collection_error_policy="raise", **_kwargs):
         assert collection_error_policy == "raise"
         async for _ in gen:
             pass
@@ -1392,7 +1392,7 @@ async def test_chat_non_stream_orphaned_failure_finalizes_run(monkeypatch):
     collect_started = asyncio.Event()
     release_collect = asyncio.Event()
 
-    async def _gated_failing_collect(gen, *, collection_error_policy="raise"):
+    async def _gated_failing_collect(gen, *, collection_error_policy="raise", **_kwargs):
         assert collection_error_policy == "raise"
         async for _ in gen:
             pass
@@ -2146,7 +2146,7 @@ async def test_workflow_chat_non_stream_titles_at_kickoff_not_completion(monkeyp
     collect_started = asyncio.Event()
     release_collect = asyncio.Event()
 
-    async def _gated_collect(gen, *, collection_error_policy="raise"):
+    async def _gated_collect(gen, *, collection_error_policy="raise", **_kwargs):
         assert collection_error_policy == "raise"
         async for _ in gen:
             pass
@@ -4147,7 +4147,7 @@ async def test_direct_subagent_non_stream_survives_client_disconnect(monkeypatch
     collect_started = asyncio.Event()
     release_collect = asyncio.Event()
 
-    async def _gated_collect(gen, *, collection_error_policy="raise"):
+    async def _gated_collect(gen, *, collection_error_policy="raise", **_kwargs):
         assert collection_error_policy == "raise"
         async for _ in gen:
             pass

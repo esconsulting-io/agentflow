@@ -445,6 +445,7 @@ async def _start_detached_sse_response(
     description: str,
     accepted_event: dict[str, Any] | None = None,
     event_generator: Any | None = None,
+    include_trace_phases: bool = False,
 ) -> Any:
     """Publish the accepted event and fire ``run_detached`` on a fresh relay.
 
@@ -463,7 +464,11 @@ async def _start_detached_sse_response(
         relay = _DetachedSseRelay(root_call_id=root_call_id, conversation_id=conversation_id)
         if accepted_event is not None:
             await relay.publish(accepted_event)
-        response = create_sse_response(relay.stream(), cancel_on_disconnect=False)
+        response = create_sse_response(
+            relay.stream(),
+            cancel_on_disconnect=False,
+            include_trace_phases=include_trace_phases,
+        )
         fire_and_forget(run_detached(relay), description=description)
         return response
     except Exception:

@@ -500,6 +500,7 @@ async def run_tool_directly(
                 cancelled_message="Direct tool request was cancelled.",
                 build_non_stream_response=_build_direct_tool_response,
                 detached_description=f"detached direct tool execution {conversation_id}",
+                include_trace_phases=request.debug,
             )
         finally:
             await lifecycle.release_lock_if_unhanded()
@@ -763,6 +764,7 @@ async def run_sub_agent_directly(
             cancelled_message="Direct sub-agent request was cancelled.",
             build_non_stream_response=_build_direct_sub_agent_response,
             detached_description=f"detached direct sub-agent execution {conversation_id}",
+            include_trace_phases=request.debug,
             active_goal_id=prepared_run.active_goal_id,
             active_goal_version=prepared_run.active_goal_version,
         )

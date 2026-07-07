@@ -1082,6 +1082,7 @@ class BaseAgentRequest(BaseModel):
     # Execution control
     stream: bool = True
     verbose: bool = False
+    debug: StrictBool = False
     mcp_use_user_credential: StrictBool = False
 
     # Conversation-specific capability overrides. These default from user
@@ -1300,6 +1301,7 @@ class ToolCallRequest(BaseModel):
     automated: bool | None = None
     tool_approval_policies: ToolApprovalPoliciesRequest | None = None
     stream: bool = True
+    debug: StrictBool = False
     mcp_use_user_credential: StrictBool = False
 
     @field_validator("conversation_id", "message_id", "idempotency_key")
