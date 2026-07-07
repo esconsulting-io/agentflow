@@ -29,11 +29,13 @@ from framework.agents.tool_executor import (
     _read_max_concurrent_tools_from_env,
     _record_background_task,
     _record_context_error,
+    _remember_failed_tool_call,
     _response_part_type_for_dispatch_role,
     _should_persist_interaction_event,
     _tool_result_retrieval_source_or_none,
     _ToolCallBatch,
 )
+from framework.exceptions import ToolExecutionError
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import (
     USER_INTERACTION_WAIT_START_EVENTS,
@@ -318,6 +320,26 @@ def test_record_context_error_resets_non_list_existing_value():
     errors = ctx.get_custom_metrics()["persistence_errors"]
     assert isinstance(errors, list)
     assert len(errors) == 1
+
+
+def test_remember_failed_tool_call_skips_persistence_errors():
+    failed_results: dict[tuple[str, str], dict[str, Any]] = {}
+
+    _remember_failed_tool_call(
+        failed_results,
+        tool_call_id="call_1",
+        tool_name="search",
+        tool_call_signature=("search", "json:{}"),
+        tool_result_data={
+            "success": False,
+            "result": {
+                "error_type": "ToolPersistenceError",
+                "error_message": "result was not persisted",
+            },
+        },
+    )
+
+    assert failed_results == {}
 
 
 @pytest.mark.asyncio
@@ -1347,6 +1369,189 @@ class _RaisingTool:
 
     def run(self, **_kwargs):
         raise RuntimeError("boom happened")
+
+
+class _CountingRaisingTool(_RaisingTool):
+    def __init__(self, *, name: str) -> None:
+        super().__init__(name=name)
+        self.run_count = 0
+
+    def run(self, **kwargs):
+        self.run_count += 1
+        return super().run(**kwargs)
+
+
+class _RetryableRaisingTool(_CountingRaisingTool):
+    def run(self, **_kwargs):
+        self.run_count += 1
+        raise ToolExecutionError(
+            message="approval timed out",
+            tool_name=self.name,
+            is_retryable=True,
+            error_type="APPROVAL_TIMEOUT",
+            inputs={"a": 1, "b": 2},
+        )
+
+
+class _CountingResultTool(_TerminalResultTool):
+    def __init__(self, *, name: str, result: Any) -> None:
+        super().__init__(name=name, result=result)
+        self.run_count = 0
+
+    def run(self, **kwargs):
+        self.run_count += 1
+        return super().run(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_repeated_identical_failed_tool_call_is_short_circuited():
+    tool = _CountingRaisingTool(name="repeat_failure")
+    executor = ToolExecutor(
+        tool_manager=_SingleToolManager(tool),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+    first_call = _tool_call("repeat_failure", call_id="call_1", arguments='{"b":2,"a":1}')
+    repeated_call = _tool_call("repeat_failure", call_id="call_2", arguments='{"a":1,"b":2}')
+
+    first_events = [event async for event in executor.execute(tool_calls=[first_call], context=ctx)]
+    repeated_events = [event async for event in executor.execute(tool_calls=[repeated_call], context=ctx)]
+
+    assert tool.run_count == 1
+    assert [event.content["error_type"] for event in first_events if event.type == EventType.ERROR] == ["RuntimeError"]
+    assert [event.content["error_type"] for event in repeated_events if event.type == EventType.ERROR] == [
+        "RepeatedFailedToolCall"
+    ]
+    tool_messages = [message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 2
+    assert "already failed during this run" in tool_messages[1]["content"]
+
+
+@pytest.mark.asyncio
+async def test_repeated_identical_failed_tool_call_persists_synthetic_result(monkeypatch):
+    enqueue_outbox_mock = AsyncMock(return_value="outbox_1")
+    start_execution_part_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", enqueue_outbox_mock)
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        start_execution_part_mock,
+    )
+
+    tool = _CountingRaisingTool(name="repeat_failure_persisted")
+    executor = ToolExecutor(
+        tool_manager=_SingleToolManager(tool),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(
+        call_id="agent_call",
+        root_call_id="agent_call",
+        conversation_id="conv_repeat_failure_persisted",
+        verbose=True,
+    )
+
+    async for _event in executor.execute(
+        tool_calls=[
+            _tool_call("repeat_failure_persisted", call_id="call_1", arguments='{"a":1,"b":2}'),
+        ],
+        context=ctx,
+    ):
+        pass
+    async for _event in executor.execute(
+        tool_calls=[
+            _tool_call("repeat_failure_persisted", call_id="call_2", arguments='{"a":1,"b":2}'),
+        ],
+        context=ctx,
+    ):
+        pass
+
+    assert tool.run_count == 1
+    assert start_execution_part_mock.await_count == 2
+    assert enqueue_outbox_mock.await_count == 2
+    repeated_payload = enqueue_outbox_mock.await_args_list[1].args[1]
+    assert repeated_payload["part_id"] == "call_2"
+    assert repeated_payload["status"] == "failed"
+    assert repeated_payload["output_data"]["error_type"] == "RepeatedFailedToolCall"
+
+
+@pytest.mark.asyncio
+async def test_repeated_identical_retryable_failure_is_short_circuited():
+    tool = _RetryableRaisingTool(name="repeat_retryable_failure")
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(tool),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+
+    first_events = [
+        event
+        async for event in executor.execute(
+            tool_calls=[_tool_call("repeat_retryable_failure", call_id="call_1", arguments='{"a":1,"b":2}')],
+            context=ctx,
+        )
+    ]
+    assert executor.captured_batch is not None
+    first_result = executor.captured_batch.tool_results["call_1"]["result"]
+    repeated_events = [
+        event
+        async for event in executor.execute(
+            tool_calls=[_tool_call("repeat_retryable_failure", call_id="call_2", arguments='{"a":1,"b":2}')],
+            context=ctx,
+        )
+    ]
+
+    assert tool.run_count == 1
+    first_error = [event.content for event in first_events if event.type == EventType.ERROR][0]
+    assert first_error["error_type"] == "APPROVAL_TIMEOUT"
+    repeated_error = [event.content for event in repeated_events if event.type == EventType.ERROR][0]
+    assert repeated_error["error_type"] == "RepeatedFailedToolCall"
+    assert executor.captured_batch is not None
+    repeated_result = executor.captured_batch.tool_results["call_2"]["result"]
+    assert first_result["retryable"] is True
+    assert repeated_result["retryable"] is False
+
+
+@pytest.mark.asyncio
+async def test_repeated_unknown_tool_call_is_not_short_circuited():
+    executor = _make_executor()
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+    tool_call = _tool_call("unknown_tool", call_id="call_1")
+    repeated_tool_call = _tool_call("unknown_tool", call_id="call_2")
+
+    first_events = [event async for event in executor.execute(tool_calls=[tool_call], context=ctx)]
+    repeated_events = [event async for event in executor.execute(tool_calls=[repeated_tool_call], context=ctx)]
+
+    assert [event.content["error_type"] for event in first_events if event.type == EventType.ERROR] == ["ValueError"]
+    assert [event.content["error_type"] for event in repeated_events if event.type == EventType.ERROR] == ["ValueError"]
+
+
+@pytest.mark.asyncio
+async def test_repeated_identical_successful_tool_call_is_allowed():
+    tool = _CountingResultTool(name="repeat_success", result={"ok": True})
+    executor = ToolExecutor(
+        tool_manager=_SingleToolManager(tool),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(call_id="agent_call", root_call_id="agent_call", verbose=True)
+
+    async for _event in executor.execute(
+        tool_calls=[_tool_call("repeat_success", call_id="call_1", arguments='{"b":2,"a":1}')],
+        context=ctx,
+    ):
+        pass
+    async for _event in executor.execute(
+        tool_calls=[_tool_call("repeat_success", call_id="call_2", arguments='{"a":1,"b":2}')],
+        context=ctx,
+    ):
+        pass
+
+    assert tool.run_count == 2
+    tool_messages = [message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL]
+    assert len(tool_messages) == 2
+    assert all("RepeatedFailedToolCall" not in message["content"] for message in tool_messages)
 
 
 class _TerminalNoneErrorTool(_TerminalResultTool):

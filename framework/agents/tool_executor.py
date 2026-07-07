@@ -100,6 +100,7 @@ if TYPE_CHECKING:
 logger = get_logger()
 
 MAX_SUB_AGENT_DEPTH = 4
+MAX_FAILED_TOOL_CALL_RESULTS = 1000
 
 
 class SubAgentSetupPersistenceError(RuntimeError):
@@ -456,6 +457,88 @@ def _terminal_error_result(content: Any, tool_name: str | None) -> Any:
     return content if content is not None else _fallback_tool_result(tool_name, cancelled=False)
 
 
+def _canonical_tool_call_arguments(raw_args: Any) -> str:
+    if isinstance(raw_args, str):
+        try:
+            return f"json:{json.dumps(json.loads(raw_args), sort_keys=True, separators=(',', ':'), ensure_ascii=False)}"
+        except json.JSONDecodeError:
+            return f"raw-str:{raw_args}"
+    try:
+        canonical_json = json.dumps(raw_args, sort_keys=True, separators=(",", ":"), ensure_ascii=False)
+        return f"{type(raw_args).__name__}:{canonical_json}"
+    except TypeError:
+        return f"{type(raw_args).__name__}:{repr(raw_args)}"
+
+
+def _repeated_failed_tool_call_result(tool_name: str, prior_result: dict[str, Any]) -> dict[str, Any]:
+    previous_error = prior_result.get("error_message")
+    if not isinstance(previous_error, str) or not previous_error:
+        previous_error = "the previous attempt failed"
+    error_type = prior_result.get("error_type")
+    if not isinstance(error_type, str) or not error_type:
+        error_type = "ToolExecutionError"
+    return {
+        "error_message": (
+            f"This exact call to '{tool_name}' already failed during this run with: {previous_error}. "
+            "Use different arguments, choose another tool, or stop and explain the failure."
+        ),
+        "error_type": "RepeatedFailedToolCall",
+        "previous_error_type": error_type,
+        "previous_error_message": previous_error,
+        "retryable": False,
+    }
+
+
+async def _record_repeated_failed_tool_call(
+    *,
+    batch: "_ToolCallBatch",
+    tool_call_id: str,
+    tool_name: str,
+    prior_result: dict[str, Any],
+) -> None:
+    context = batch.context
+    repeated_result = _repeated_failed_tool_call_result(tool_name, prior_result)
+    batch.tool_results[tool_call_id] = {
+        "tool_name": tool_name,
+        "result": repeated_result,
+        "success": False,
+        "retrieval_source": _response_part_type_for_dispatch(False),
+    }
+    await batch.event_queue.put(
+        Event.error(
+            call_id=tool_call_id,
+            error_message=repeated_result["error_message"],
+            error_type=repeated_result["error_type"],
+            parent_call_id=context.call_id,
+            root_call_id=context.root_call_id,
+            metadata=context.metadata,
+            seq=context.next_seq(),
+        )
+    )
+
+
+def _remember_failed_tool_call(
+    failed_results: dict[tuple[str, str], dict[str, Any]],
+    *,
+    tool_call_id: str | None,
+    tool_name: str | None,
+    tool_call_signature: tuple[str, str] | None,
+    tool_result_data: dict[str, Any],
+) -> None:
+    result = tool_result_data.get("result")
+    if (
+        tool_call_id
+        and not tool_result_data.get("success")
+        and tool_name
+        and tool_call_signature is not None
+        and isinstance(result, dict)
+        and result.get("error_type") not in {"RepeatedFailedToolCall", "ToolPersistenceError"}
+    ):
+        if len(failed_results) >= MAX_FAILED_TOOL_CALL_RESULTS and tool_call_signature not in failed_results:
+            failed_results.pop(next(iter(failed_results)))
+        failed_results.setdefault(tool_call_signature, result)
+
+
 def _record_context_error(context: ExecutionContext, op: str, exc: BaseException) -> None:
     errors = context.get_custom_metrics().get("persistence_errors", [])
     if not isinstance(errors, list):
@@ -654,6 +737,26 @@ class ToolExecutor:
         self.agent_id = agent_id
         self.agent_state_scope_key = agent_state_scope_key
         self.allowed_tool_names = allowed_tool_names
+        # Agent._prepare_run creates one ToolExecutor for one _do() run. Keep
+        # failed-call memory across execute() calls in that run so the model's
+        # next loop iteration cannot pay for the same failed call again.
+        self._failed_tool_call_results: dict[tuple[str, str], dict[str, Any]] = {}
+
+    def _resolve_tool_call_for_execution(
+        self,
+        *,
+        tool_name: str,
+        raw_args: Any,
+    ) -> tuple[Any, tuple[str, str] | None, dict[str, Any] | None]:
+        if self.allowed_tool_names is not None and tool_name not in self.allowed_tool_names:
+            raise ValueError(f"Tool '{tool_name}' is not available in this execution scope")
+
+        tool_obj = self.tool_manager.get_tool(tool_name)
+        if tool_obj is None:
+            raise ValueError(f"Unknown tool or sub-agent: {tool_name}")
+
+        tool_call_signature = (tool_name, _canonical_tool_call_arguments(raw_args))
+        return tool_obj, tool_call_signature, self._failed_tool_call_results.get(tool_call_signature)
 
     async def execute(
         self,
@@ -1704,6 +1807,7 @@ class ToolExecutor:
         effective_approval = None
         tool_result_ready_time: float | None = None
         result_cache_duration_ms: int | None = None
+        tool_call_signature: tuple[str, str] | None = None
 
         async def _emit_terminal_error_once(event: Event) -> None:
             # A single call_id must yield at most one terminal ERROR. Both the
@@ -1785,12 +1889,10 @@ class ToolExecutor:
             if tool_name is None or tool_call_id is None:
                 raise ValueError("Malformed tool call (missing id or function.name)")
             tool_name = self.tool_manager.resolve_tool_name(tool_name)
-            if self.allowed_tool_names is not None and tool_name not in self.allowed_tool_names:
-                raise ValueError(f"Tool '{tool_name}' is not available in this execution scope")
-
-            # Resolve the registry entry inside the guarded block so lookup or
-            # observability failures still record a tool result and queue sentinel.
-            tool_obj = self.tool_manager.get_tool(tool_name)
+            tool_obj, tool_call_signature, prior_result = self._resolve_tool_call_for_execution(
+                tool_name=tool_name,
+                raw_args=raw_args,
+            )
             is_sub_agent = tool_obj is not None and tool_obj.role == ExecutionType.SUB_AGENT
             _llmobs_span_kind = "agent" if is_sub_agent else "tool"
             _llmobs_exec_role = "sub_agent" if is_sub_agent else "tool"
@@ -1949,6 +2051,15 @@ class ToolExecutor:
                 except Exception as e:  # noqa: BLE001 — persistence projection must not suppress execution
                     _record_context_error(context, "ExecutionService.start_execution_part", e)
                     _start_part_coro = None
+
+            if prior_result is not None:
+                await _record_repeated_failed_tool_call(
+                    batch=batch,
+                    tool_call_id=tool_call_id,
+                    tool_name=tool_name,
+                    prior_result=prior_result,
+                )
+                return
 
             # Check for cancellation before executing the tool
             if context.cancellation_token and context.cancellation_token.is_set():
@@ -2415,6 +2526,14 @@ class ToolExecutor:
                     # result that cannot be replayed.
                     _record_context_error(context, "ExecutionService.complete_execution_part", e)
                     if tool_call_id:
+                        original_tool_result_data = batch.tool_results.get(tool_call_id, {})
+                        _remember_failed_tool_call(
+                            self._failed_tool_call_results,
+                            tool_call_id=tool_call_id,
+                            tool_name=tool_name,
+                            tool_call_signature=tool_call_signature,
+                            tool_result_data=original_tool_result_data,
+                        )
                         persistence_error = {
                             "error_message": (
                                 "Tool result persistence failed; the tool output was not made available "
@@ -2442,3 +2561,13 @@ class ToolExecutor:
                                 seq=context.next_seq(),
                             )
                         )
+
+            final_tool_result_data = batch.tool_results.get(tool_call_id, {}) if tool_call_id else {}
+            if tool_call_signature is not None:
+                _remember_failed_tool_call(
+                    self._failed_tool_call_results,
+                    tool_call_id=tool_call_id,
+                    tool_name=tool_name,
+                    tool_call_signature=tool_call_signature,
+                    tool_result_data=final_tool_result_data,
+                )
