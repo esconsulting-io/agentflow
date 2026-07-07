@@ -1,7 +1,7 @@
 # pyright: reportCallIssue=false, reportArgumentType=false
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import datetime
 from inspect import isawaitable
 from types import SimpleNamespace
@@ -781,6 +781,7 @@ class _ConversationPartsMixin:
         offset: int = 0,
         min_seq: int | None = None,
         part_type: str | None = None,
+        part_types: Collection[str] | None = None,
         root_call_id: str | None = None,
         include_replaced: bool = False,
     ) -> list[ConversationPartData]:
@@ -798,6 +799,7 @@ class _ConversationPartsMixin:
                 and the "parts newer than what's cached" semantics the
                 history rebuilder and memory-checkpoint callers expect).
             part_type: If provided, only return parts with this exact type.
+            part_types: If provided, only return parts whose type is in this set.
             root_call_id: If provided, only return parts for this root call.
             include_replaced: If true, bypass the active-view filter and
                 return rows whose turn has been superseded. Cancellation
@@ -820,6 +822,8 @@ class _ConversationPartsMixin:
                     stmt = stmt.where(ConversationPart.seq > min_seq)
                 if part_type is not None:
                     stmt = stmt.where(ConversationPart.part_type == part_type)
+                if part_types is not None:
+                    stmt = stmt.where(ConversationPart.part_type.in_(part_types))
                 if root_call_id is not None:
                     stmt = stmt.where(ConversationPart.root_call_id == root_call_id)
                 if parent_call_id != "__unset__":

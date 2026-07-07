@@ -545,6 +545,7 @@ class _InMemoryPartStore:
         offset=0,
         min_seq=None,
         part_type=None,
+        part_types=None,
         root_call_id=None,
         include_replaced=False,
     ):
@@ -555,6 +556,8 @@ class _InMemoryPartStore:
             rows = [p for p in rows if p.seq > min_seq]
         if part_type is not None:
             rows = [p for p in rows if p.part_type == part_type]
+        if part_types is not None:
+            rows = [p for p in rows if p.part_type in part_types]
         return sorted(rows, key=lambda p: p.seq)
 
     async def get_agent(self, _agent_id):

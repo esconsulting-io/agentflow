@@ -26,12 +26,14 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_database, set_current_tenant
+from framework.observability.request_debug import request_debug_capture
 from framework.services.llm_request_snapshot_service import (
     _canonical_bytes,
     _compress_b64,
     _sha256,
     _system_prefix_messages,
     get_request_snapshot,
+    get_request_snapshots,
     record_llm_request_snapshot,
 )
 from framework.services.outbox_handlers import (
@@ -55,6 +57,21 @@ def _tenant_context():
         yield
     finally:
         set_current_tenant(None)
+
+
+@pytest.fixture(autouse=True)
+def _debug_capture_enabled():
+    """These tests exercise the write path, so opt into debug capture.
+
+    The recorder gates on the request-scoped ``request_debug_capture`` flag (set
+    by the chat/direct-run handlers). Off-handler callers such as these tests
+    must opt in explicitly or the recorder no-ops.
+    """
+    token = request_debug_capture.set(True)
+    try:
+        yield
+    finally:
+        request_debug_capture.reset(token)
 
 
 @pytest.fixture(autouse=True)
@@ -483,6 +500,34 @@ class TestGetRequestSnapshotReadPath:
             await session.commit()
 
         assert await get_request_snapshot("call_missing_blob") is None
+
+    @pytest.mark.asyncio
+    async def test_batch_load_returns_snapshot_per_present_call(self):
+        # The batch loader resolves several calls in one pass and, like the
+        # single-call form, omits calls that have no stored snapshot.
+        for call_id, usage_key, prompt in (
+            ("call_batch_a", "usage_batch_a", "Prompt A."),
+            ("call_batch_b", "usage_batch_b", "Prompt B."),
+        ):
+            await record_llm_request_snapshot(
+                tenant_id=os.getenv("TENANT", "syncly"),
+                context=SimpleNamespace(call_id=call_id),
+                usage_event_key=usage_key,
+                messages=[{"role": "system", "content": prompt}],
+                tools=None,
+                params={"model": "openai/gpt-5.4"},
+            )
+        await _drain_until_clear()
+
+        snapshots = await get_request_snapshots(["call_batch_a", "call_batch_b", "call_batch_missing"])
+
+        assert set(snapshots) == {"call_batch_a", "call_batch_b"}
+        assert snapshots["call_batch_a"].system == [{"role": "system", "content": "Prompt A."}]
+        assert snapshots["call_batch_b"].system == [{"role": "system", "content": "Prompt B."}]
+
+    @pytest.mark.asyncio
+    async def test_batch_load_empty_input_returns_empty(self):
+        assert await get_request_snapshots([]) == {}
 
 
 class TestSnapshotReaper:

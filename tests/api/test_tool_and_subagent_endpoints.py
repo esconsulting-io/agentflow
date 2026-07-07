@@ -24,11 +24,6 @@ from framework.agents.tool_executor import ToolExecutor
 from framework.execution import request_preparation as request_preparation_module
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
-from framework.services.agent_lab_conversations import (
-    AGENT_LAB_CHILD_RECORD_TYPE,
-    AGENT_LAB_METADATA_KEY,
-    AGENT_LAB_RECORD_TYPE_KEY,
-)
 from framework.utils import request_dedup as request_dedup_module
 
 # Mark all tests in this module as API tests
@@ -1545,8 +1540,14 @@ async def test_subagent_run_direct_skips_main_reasoning_default_and_forwards_ove
 
 
 @pytest.mark.asyncio
-async def test_subagent_run_direct_persists_trace_phases_for_agent_lab(test_registry, monkeypatch):
-    master = Agent(name="MainAgent", description="direct sub-agent Agent Lab lane trace persistence")
+@pytest.mark.parametrize(
+    ("request_debug", "expected_persist"),
+    [(False, False), (True, True)],
+)
+async def test_subagent_run_direct_persists_trace_phases_only_when_debug(
+    test_registry, monkeypatch, request_debug, expected_persist
+):
+    master = Agent(name="MainAgent", description="direct sub-agent trace persistence")
     sub = OverrideCapturingSubAgent()
     master.register_sub_agent(sub)
 
@@ -1562,13 +1563,7 @@ async def test_subagent_run_direct_persists_trace_phases_for_agent_lab(test_regi
         return _conversation_stub(
             conversation_id,
             agent_id="OverrideMini",
-            origin_type="agent_lab",
-            metadata={
-                AGENT_LAB_METADATA_KEY: {
-                    AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_CHILD_RECORD_TYPE,
-                    "session_id": "conv_lab",
-                }
-            },
+            origin_type="direct_sub_agent_chat",
         )
 
     async def _mock_require_conversation_access(_conversation_id: str, _user_id: str, **_kwargs):
@@ -1599,15 +1594,15 @@ async def test_subagent_run_direct_persists_trace_phases_for_agent_lab(test_regi
                 "message": "hi",
                 "conversation_id": "conv_lane_direct",
                 "message_id": "m_lane_direct",
-                "origin_type": "agent_lab",
                 "stream": False,
                 "verbose": False,
+                "debug": request_debug,
             },
             headers={"Authorization": "Bearer test-token"},
         )
 
     assert resp.status_code == 200
-    assert OverrideCapturingSubAgent.captured_persist_trace_phases is True
+    assert OverrideCapturingSubAgent.captured_persist_trace_phases is expected_persist
     assert "persist_trace_phases" not in OverrideCapturingSubAgent.captured_kwargs
 
 
@@ -1712,7 +1707,13 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry, monk
 
 
 @pytest.mark.asyncio
-async def test_tool_run_direct_persists_trace_phases_for_agent_lab(test_registry, monkeypatch):
+@pytest.mark.parametrize(
+    ("request_debug", "expected_persist"),
+    [(False, False), (True, True)],
+)
+async def test_tool_run_direct_persists_trace_phases_only_when_debug(
+    test_registry, monkeypatch, request_debug, expected_persist
+):
     from framework.tools.tool import Tool
 
     captured_run_kwargs: dict[str, Any] = {}
@@ -1720,7 +1721,7 @@ async def test_tool_run_direct_persists_trace_phases_for_agent_lab(test_registry
     def simple_tool() -> dict:
         return {"ok": True}
 
-    master = Agent(name="MainAgent", description="direct tool Agent Lab lane trace persistence")
+    master = Agent(name="MainAgent", description="direct tool trace persistence")
     master._db_agent_id = "db-agent-tool-lane"
     tool = Tool(name="lane_tool", description="d", func=simple_tool)
     master.register_tool(tool)
@@ -1730,13 +1731,7 @@ async def test_tool_run_direct_persists_trace_phases_for_agent_lab(test_registry
         return _conversation_stub(
             conversation_id,
             agent_id="db-agent-tool-lane",
-            origin_type="agent_lab",
-            metadata={
-                AGENT_LAB_METADATA_KEY: {
-                    AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_CHILD_RECORD_TYPE,
-                    "session_id": "conv_lab",
-                }
-            },
+            origin_type="direct_tool_chat",
         )
 
     async def _capturing_run(**kwargs):
@@ -1760,12 +1755,13 @@ async def test_tool_run_direct_persists_trace_phases_for_agent_lab(test_registry
                 "conversation_id": "conv_lane_tool",
                 "message_id": "m_lane_tool",
                 "stream": False,
+                "debug": request_debug,
             },
             headers={"Authorization": "Bearer test-token"},
         )
 
     assert resp.status_code == 200
-    assert captured_run_kwargs["persist_trace_phases"] is True
+    assert captured_run_kwargs["persist_trace_phases"] is expected_persist
 
 
 @pytest.mark.asyncio

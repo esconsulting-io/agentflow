@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable, Mapping
+from dataclasses import asdict
 from datetime import datetime, timedelta, timezone
 import hashlib
 import json
@@ -115,6 +116,7 @@ from framework.services.access_control_service import require_conversation_acces
 from framework.services.agent_lab_conversations import contains_agent_lab_metadata, is_agent_lab_child_conversation
 from framework.services.conversation_service import ConversationService
 from framework.services.conversation_stream_signatures import pending_execution_signature
+from framework.services.conversation_trace_service import get_conversation_trace
 from framework.services.execution_contract import PENDING_EXECUTION_STATUSES, is_execution_request_part_type
 from framework.services.goal_service import (
     ActiveGoalConflictError,
@@ -127,6 +129,7 @@ from framework.services.goal_start_follow_up import (
     create_and_enqueue_goal_start_follow_up,
     record_goal_start_follow_up_failure,
 )
+from framework.services.llm_request_snapshot_service import get_request_snapshot
 from framework.services.timeline_service import TimelineBuilder
 from framework.tools.result_cache import get_result_cache
 from framework.utils.async_tasks import fire_and_forget
@@ -732,6 +735,35 @@ class ConversationLlmFormatResponse(BaseModel):
     message_count: int
     final_state: ConversationLlmFinalStateResponse
     raw_parts: list[ConversationLlmRawPartResponse]
+
+
+class ConversationRequestSnapshotResponse(BaseModel):
+    """Debug response for the stored provider request input for one LLM call."""
+
+    conversation_id: str
+    call_id: str
+    source: Literal["llm_request_snapshots"]
+    snapshot: dict[str, Any]
+
+
+class ConversationTraceCallResponse(BaseModel):
+    """Joined debug view for one provider call in a conversation."""
+
+    call_id: str | None = None
+    usage_event_key: str | None = None
+    request_snapshot: dict[str, Any] | None = None
+    usage: dict[str, Any] | None = None
+    phase_timings: list[dict[str, Any]] = Field(default_factory=list)
+    child_parts: list[dict[str, Any]] = Field(default_factory=list)
+
+
+class ConversationTraceResponse(BaseModel):
+    """Joined request, usage, phase, and part trace for a conversation."""
+
+    conversation_id: str
+    source: Literal["llm_usage_events+llm_request_snapshots+conversation_parts"]
+    call_count: int
+    calls: list[ConversationTraceCallResponse]
 
 
 class _ConversationContextUsageResponseModel(BaseModel):
@@ -3025,6 +3057,50 @@ async def get_conversation_llm_format(
         ),
         raw_parts=[ConversationLlmRawPartResponse(**part) for part in raw_parts],
     )
+
+
+@router.get(
+    "/{conversation_id}/calls/{call_id}/request-snapshot",
+    response_model=ConversationRequestSnapshotResponse,
+)
+async def get_conversation_call_request_snapshot(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    call_id: str = Path(..., description="The provider call ID"),
+    current_user: Auth0User = Depends(get_current_principal),
+) -> ConversationRequestSnapshotResponse:
+    """Return the stored provider request snapshot for one call."""
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
+    await _require_conversation_debug_access(current_user)
+
+    snapshot = await get_request_snapshot(call_id)
+    if snapshot is None or snapshot.conversation_id != conversation_id:
+        raise HTTPException(status_code=404, detail=f"Request snapshot for call {call_id} not found")
+    payload = asdict(snapshot)
+    payload["created_at"] = _to_iso(payload["created_at"])
+    return ConversationRequestSnapshotResponse(
+        conversation_id=conversation_id,
+        call_id=call_id,
+        source="llm_request_snapshots",
+        snapshot=payload,
+    )
+
+
+@router.get("/{conversation_id}/trace", response_model=ConversationTraceResponse)
+async def get_conversation_trace_view(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_current_principal),
+) -> ConversationTraceResponse:
+    """Return joined request snapshots, usage, phase timings, and parts."""
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+    )
+    await _require_conversation_debug_access(current_user)
+
+    return ConversationTraceResponse(**await get_conversation_trace(conversation_id))
 
 
 @router.get("/{conversation_id}/context-usage/{call_id}", response_model=ConversationContextUsageDetailResponse)

@@ -1082,6 +1082,10 @@ class BaseAgentRequest(BaseModel):
     # Execution control
     stream: bool = True
     verbose: bool = False
+    # Opt into detailed debug capture for this turn: phase-trace rows and durable
+    # LLM request snapshots (as-sent system prompt + tool schema + params). Off by
+    # default so normal traffic persists no debug telemetry; the trace-view
+    # endpoints only have data for debug (or Agent Lab) turns.
     debug: StrictBool = False
     mcp_use_user_credential: StrictBool = False
 
@@ -1301,6 +1305,9 @@ class ToolCallRequest(BaseModel):
     automated: bool | None = None
     tool_approval_policies: ToolApprovalPoliciesRequest | None = None
     stream: bool = True
+    # Opt into detailed debug capture for this turn: phase-trace rows and durable
+    # LLM request snapshots. Off by default so normal direct-tool traffic
+    # persists no debug telemetry.
     debug: StrictBool = False
     mcp_use_user_credential: StrictBool = False
 

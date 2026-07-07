@@ -3,7 +3,7 @@ Conversation service for managing conversations, messages, and chat history.
 """
 
 import asyncio
-from collections.abc import Mapping, Sequence
+from collections.abc import Collection, Mapping, Sequence
 from datetime import datetime
 import hashlib
 import json
@@ -1426,6 +1426,7 @@ class ConversationService:
         offset: int = 0,
         min_seq: int | None = None,
         part_type: str | None = None,
+        part_types: Collection[str] | None = None,
         root_call_id: str | None = None,
         include_replaced: bool = False,
     ) -> list[ConversationPartData]:
@@ -1434,7 +1435,8 @@ class ConversationService:
         Canonical replay readers should rely on the unbounded default. Callers that
         want pagination must pass an explicit `limit` and `offset`.
         If min_seq is provided, only parts with seq > min_seq are returned.
-        If part_type or root_call_id are provided, only matching rows are returned.
+        If part_type (exact) or part_types (any-of set) or root_call_id are
+        provided, only matching rows are returned.
         If ``include_replaced`` is true, the active-view filter is bypassed —
         cancellation needs to see replaced rows whose underlying execution may
         still be running.
@@ -1447,6 +1449,7 @@ class ConversationService:
             offset=offset,
             min_seq=min_seq,
             part_type=part_type,
+            part_types=part_types,
             root_call_id=root_call_id,
             include_replaced=include_replaced,
         )

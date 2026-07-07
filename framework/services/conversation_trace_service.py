@@ -1,0 +1,191 @@
+"""Joined debug trace view for one conversation.
+
+This read path stitches together the existing durable stores:
+``llm_usage_events``, request snapshots, hydrated ``conversation_parts``, and
+trace-phase rows. It deliberately does not introduce another persistence layer.
+"""
+
+from __future__ import annotations
+
+from dataclasses import asdict
+from datetime import datetime
+from decimal import Decimal
+from typing import Any
+
+import sqlalchemy as sa
+
+from framework.database.base import (
+    AGENT_REASONING_PART_TYPE,
+    AGENT_TEXT_PART_TYPE,
+    TRACE_PHASE_PART_TYPES,
+    ConversationPartData,
+)
+from framework.database.connection import get_database
+from framework.services.conversation_service import ConversationService
+from framework.services.llm_request_snapshot_service import get_request_snapshots
+
+# The trace view renders, per LLM call, its phase timings and the execution
+# parts it produced (tool + sub-agent request/response and agent text/reasoning).
+# Loading only these types keeps a long conversation's user turns, system events,
+# and other timeline rows out of the query instead of pulling the whole history
+# just to bucket a handful of rows.
+_TRACE_CHILD_PART_TYPES = frozenset(
+    {
+        AGENT_TEXT_PART_TYPE,
+        AGENT_REASONING_PART_TYPE,
+        "tool_request",
+        "tool_response",
+        "sub_agent_request",
+        "sub_agent_response",
+    }
+)
+_TRACE_VIEW_PART_TYPES = frozenset(TRACE_PHASE_PART_TYPES | _TRACE_CHILD_PART_TYPES)
+
+_USAGE_COLUMNS = (
+    "id",
+    "created_at",
+    "usage_event_key",
+    "tenant_name",
+    "user_id",
+    "principal_type",
+    "agent_id",
+    "agent_name",
+    "conversation_id",
+    "call_id",
+    "provider",
+    "model_name",
+    "input_tokens",
+    "output_tokens",
+    "cached_tokens",
+    "cache_write_tokens",
+    "reasoning_tokens",
+    "input_cost_usd",
+    "output_cost_usd",
+    "cached_cost_usd",
+    "cache_write_cost_usd",
+    "total_cost_usd",
+    "pricing_version",
+    "pricing_basis",
+    "duration_ms",
+    "success",
+    "error_type",
+    "metadata",
+)
+
+
+def _json_value(value: Any) -> Any:
+    if isinstance(value, datetime):
+        return value.isoformat()
+    if isinstance(value, Decimal):
+        return float(value)
+    if isinstance(value, dict):
+        return {key: _json_value(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_json_value(item) for item in value]
+    return value
+
+
+def _part_payload(part: ConversationPartData) -> dict[str, Any]:
+    return {
+        "id": part.id,
+        "part_type": part.part_type,
+        "seq": part.seq,
+        "content": part.content,
+        "input_data": part.input_data,
+        "output_data": part.output_data,
+        "error_info": part.error_info,
+        "call_id": part.call_id,
+        "parent_call_id": part.parent_call_id,
+        "root_call_id": part.root_call_id,
+        "tool_name": part.tool_name,
+        "status": part.status,
+        "started_at": _json_value(part.started_at),
+        "completed_at": _json_value(part.completed_at),
+        "duration_ms": part.duration_ms,
+        "display_metadata": part.display_metadata,
+        "extra_metadata": part.extra_metadata,
+    }
+
+
+def _phase_owner_call_id(part: ConversationPartData, call_ids: set[str]) -> str | None:
+    for candidate in (part.parent_call_id, part.root_call_id):
+        if candidate in call_ids:
+            return candidate
+    return None
+
+
+def _child_owner_call_id(part: ConversationPartData, call_ids: set[str]) -> str | None:
+    for candidate in (part.root_call_id, part.parent_call_id, part.call_id):
+        if candidate in call_ids:
+            return candidate
+    return None
+
+
+async def _load_usage_events(conversation_id: str) -> list[dict[str, Any]]:
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        rows = (
+            (
+                await session.execute(
+                    sa.text(
+                        f"""
+                        SELECT {", ".join(_USAGE_COLUMNS)}
+                        FROM llm_usage_events
+                        WHERE conversation_id = :conversation_id
+                        ORDER BY created_at ASC, id ASC
+                        """
+                    ),
+                    {"conversation_id": conversation_id},
+                )
+            )
+            .mappings()
+            .all()
+        )
+    return [{key: _json_value(row[key]) for key in _USAGE_COLUMNS} for row in rows]
+
+
+async def get_conversation_trace(conversation_id: str) -> dict[str, Any]:
+    """Return usage calls joined to request snapshots, phases, and parts."""
+    usage_events = await _load_usage_events(conversation_id)
+    parts = await ConversationService.get_conversation_parts(conversation_id, part_types=_TRACE_VIEW_PART_TYPES)
+    call_ids = {event["call_id"] for event in usage_events if isinstance(event.get("call_id"), str)}
+
+    phases_by_call_id: dict[str, list[dict[str, Any]]] = {call_id: [] for call_id in call_ids}
+    child_parts_by_call_id: dict[str, list[dict[str, Any]]] = {call_id: [] for call_id in call_ids}
+    for part in parts:
+        if part.part_type in TRACE_PHASE_PART_TYPES:
+            owner_call_id = _phase_owner_call_id(part, call_ids)
+            if owner_call_id is not None:
+                phases_by_call_id[owner_call_id].append(_part_payload(part))
+            continue
+
+        owner_call_id = _child_owner_call_id(part, call_ids)
+        if owner_call_id is not None:
+            child_parts_by_call_id[owner_call_id].append(_part_payload(part))
+
+    snapshots_by_call_id = await get_request_snapshots(call_ids)
+
+    calls: list[dict[str, Any]] = []
+    for usage_event in usage_events:
+        call_id = usage_event.get("call_id")
+        snapshot = snapshots_by_call_id.get(call_id) if isinstance(call_id, str) else None
+        snapshot_payload = None
+        if snapshot is not None and snapshot.conversation_id == conversation_id:
+            snapshot_payload = _json_value(asdict(snapshot))
+        calls.append(
+            {
+                "call_id": call_id,
+                "usage_event_key": usage_event["usage_event_key"],
+                "request_snapshot": snapshot_payload,
+                "usage": usage_event,
+                "phase_timings": phases_by_call_id.get(call_id, []),
+                "child_parts": child_parts_by_call_id.get(call_id, []),
+            }
+        )
+
+    return {
+        "conversation_id": conversation_id,
+        "source": "llm_usage_events+llm_request_snapshots+conversation_parts",
+        "call_count": len(calls),
+        "calls": calls,
+    }

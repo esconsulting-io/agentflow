@@ -293,7 +293,7 @@ async def test_agent_lab_trace_phase_reaper_deletes_old_phase_rows_and_orphan_bl
     assert result == {"deleted_parts": 2, "deleted_orphan_payloads": 1, "deleted_blobs": 3}
     assert len(fake_session.statements) == 3
     assert "DELETE FROM conversation_parts" in fake_session.statements[0][0]
-    assert "origin_type = 'agent_lab'" in fake_session.statements[0][0]
+    assert "origin_type = 'agent_lab'" not in fake_session.statements[0][0]
     assert "phase_request" in fake_session.statements[0][0]
     assert "phase_response" in fake_session.statements[0][0]
     assert fake_session.statements[0][1] == {"days": 14}

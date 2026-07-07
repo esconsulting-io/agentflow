@@ -59,6 +59,7 @@ from framework.context.tool_context import (
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
+from framework.observability.request_debug import request_debug_capture
 from framework.observability.tracing import tag_span
 from framework.security.redaction import redact_text
 from framework.services import agent_chat_runtime
@@ -410,9 +411,12 @@ async def run_tool_directly(
                 )
             ).conversation
             conversation_id = conversation.id
-            # Agent Lab direct-run lanes keep phase rows for waterfall debugging;
-            # ordinary direct runs leave them transient.
-            persist_trace_phases = is_agent_lab_child_conversation(conversation)
+            # Opt-in debug capture only: Agent Lab child lanes keep phase rows
+            # for waterfall debugging, and any request may opt in via debug. The
+            # same flag gates LLM request snapshots via the request-scoped
+            # contextvar the run task inherits.
+            persist_trace_phases = is_agent_lab_child_conversation(conversation) or request.debug
+            request_debug_capture.set(persist_trace_phases)
             lifecycle.runtime_call_id = build_call_id("tool")
             await _ensure_runtime_call_id_available(lifecycle.runtime_call_id)
 
@@ -613,7 +617,10 @@ async def run_sub_agent_directly(
         is_new_conversation = resolve_result.was_created
         conversation = resolve_result.conversation
         conversation_id = conversation.id
-        persist_trace_phases = is_agent_lab_child_conversation(conversation)
+        # Opt-in debug capture only (Agent Lab child lane or request.debug); the
+        # flag also gates LLM request snapshots via the inherited contextvar.
+        persist_trace_phases = is_agent_lab_child_conversation(conversation) or request.debug
+        request_debug_capture.set(persist_trace_phases)
         tag_span("conversation_id", conversation_id)
 
         # Serialize turns on an existing conversation. This endpoint persists

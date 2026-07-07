@@ -24,6 +24,7 @@ rather than truncated.
 from __future__ import annotations
 
 import base64
+from collections.abc import Collection
 from dataclasses import dataclass
 from datetime import datetime, timezone
 import gzip
@@ -38,6 +39,7 @@ from config.settings import LLM_REQUEST_SNAPSHOT_ENABLED, LLM_REQUEST_SNAPSHOT_S
 from framework.database.connection import get_database, tenant_context
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
+from framework.observability.request_debug import request_debug_capture
 from framework.security.redaction import redact_value
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_REQUEST_SNAPSHOT
 from framework.services.outbox_service import enqueue_outbox
@@ -117,6 +119,12 @@ async def record_llm_request_snapshot(
     """
     if not LLM_REQUEST_SNAPSHOT_ENABLED:
         return False
+    # Capture only when the originating request opted into debug (or is an Agent
+    # Lab child lane); the handler sets this request-scoped flag and it is
+    # inherited by the detached run + sub-agent tasks. Off-turn/background calls
+    # run without it set and default False, so they snapshot nothing.
+    if not request_debug_capture.get():
+        return False
     if not tenant_id:
         return False
     if not usage_event_key:
@@ -171,6 +179,8 @@ class RequestSnapshot:
     conversation_id: str | None
     created_at: datetime
     params: dict[str, Any]
+    system_hash: str
+    tools_hash: str | None
     system: list[dict[str, Any]]
     tools: Any | None
     messages_hash: str
@@ -179,23 +189,117 @@ class RequestSnapshot:
     messages_hash_matches: bool
 
 
-async def _load_blobs(session: Any, blob_hashes: dict[str, Any]) -> dict[str, bytes]:
-    requested = {label: bytes(blob_hash) for label, blob_hash in blob_hashes.items() if blob_hash is not None}
-    if not requested:
+async def _load_blobs_by_hashes(session: Any, hashes: set[bytes]) -> dict[bytes, bytes]:
+    """Load and decompress content-addressed blobs for a set of hashes in one query.
+
+    Blobs are content-addressed, so the shared system prefix and tool schema
+    across a conversation's many calls collapse to a handful of distinct hashes;
+    a single ``hash = ANY(...)`` fetch covers them all. A hash absent from the
+    result is simply omitted from the returned map — the caller decides whether
+    a given snapshot is unusable because one of its blobs is gone.
+    """
+    if not hashes:
         return {}
-    where_sql = " OR ".join(f"hash = :{label}" for label in requested)
     result = await session.execute(
-        sa.text(f"SELECT hash, content FROM llm_request_blobs WHERE {where_sql}"),
-        requested,
+        sa.text("SELECT hash, content FROM llm_request_blobs WHERE hash = ANY(:hashes)"),
+        {"hashes": [bytes(blob_hash) for blob_hash in hashes]},
     )
-    rows = {bytes(row["hash"]): gzip.decompress(bytes(row["content"])) for row in result.mappings().all()}
-    blobs: dict[str, bytes] = {}
-    for label, blob_hash in requested.items():
-        content = rows.get(blob_hash)
-        if content is None:
-            raise LookupError(f"llm_request_blobs row missing for hash {blob_hash.hex()}")
-        blobs[label] = content
-    return blobs
+    return {bytes(row["hash"]): gzip.decompress(bytes(row["content"])) for row in result.mappings().all()}
+
+
+async def get_request_snapshots(call_ids: Collection[str]) -> dict[str, RequestSnapshot]:
+    """Batch form of ``get_request_snapshot``: the most-recent snapshot per call_id.
+
+    Loads every requested call's latest snapshot row, deduplicates and fetches
+    their content-addressed blobs, and rebuilds each distinct conversation's
+    history once — a bounded number of queries regardless of how many calls a
+    conversation holds, instead of the per-call round-trips a loop over
+    ``get_request_snapshot`` would issue. Per-call semantics match
+    ``get_request_snapshot``: calls with no stored snapshot (or with a missing
+    blob) are absent from the returned map, and a hash mismatch surfaces as
+    ``messages_hash_matches=False`` (drift). Read-only; runs under the caller's
+    tenant context.
+    """
+    unique_call_ids = {call_id for call_id in call_ids if call_id}
+    if not unique_call_ids:
+        return {}
+
+    from framework.agents.history_rebuilder import rebuild
+    from framework.agents.message_seq import strip_seq_keys
+
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        rows = (
+            (
+                await session.execute(
+                    sa.text(
+                        """
+                    SELECT DISTINCT ON (s.call_id)
+                           s.usage_event_key, s.call_id, s.system_hash, s.tools_hash,
+                           s.messages_hash, s.params, s.created_at, u.conversation_id
+                    FROM llm_request_snapshots s
+                    LEFT JOIN llm_usage_events u ON u.usage_event_key = s.usage_event_key
+                    WHERE s.call_id = ANY(:call_ids)
+                    ORDER BY s.call_id, s.created_at DESC
+                    """
+                    ),
+                    {"call_ids": list(unique_call_ids)},
+                )
+            )
+            .mappings()
+            .all()
+        )
+        if not rows:
+            return {}
+
+        wanted_hashes: set[bytes] = set()
+        for row in rows:
+            wanted_hashes.add(bytes(row["system_hash"]))
+            if row["tools_hash"] is not None:
+                wanted_hashes.add(bytes(row["tools_hash"]))
+        blobs = await _load_blobs_by_hashes(session, wanted_hashes)
+
+    histories: dict[str, list[dict[str, Any]]] = {}
+    snapshots: dict[str, RequestSnapshot] = {}
+    for row in rows:
+        system_hash = bytes(row["system_hash"])
+        tools_hash = bytes(row["tools_hash"]) if row["tools_hash"] is not None else None
+        system_blob = blobs.get(system_hash)
+        tools_blob = blobs.get(tools_hash) if tools_hash is not None else None
+        if system_blob is None or (tools_hash is not None and tools_blob is None):
+            logger.warning(
+                f"LLM request snapshot blob missing for call_id={row['call_id']}",
+                event="llm_request_snapshot.blob_missing",
+                data={"call_id": row["call_id"], "usage_event_key": row["usage_event_key"]},
+            )
+            continue
+        system = json.loads(system_blob)
+        tools = json.loads(tools_blob) if tools_blob is not None else None
+
+        conversation_id = row["conversation_id"]
+        if conversation_id and conversation_id not in histories:
+            histories[conversation_id] = strip_seq_keys(await rebuild(conversation_id))
+        history = histories.get(conversation_id, []) if conversation_id else []
+        reconstructed: list[dict[str, Any]] = [*system, *history]
+        reconstructed_hash = _sha256(_canonical_bytes(reconstructed))
+        stored_messages_hash = bytes(row["messages_hash"])
+
+        snapshots[row["call_id"]] = RequestSnapshot(
+            usage_event_key=row["usage_event_key"],
+            call_id=row["call_id"],
+            conversation_id=conversation_id,
+            created_at=row["created_at"],
+            params=row["params"],
+            system_hash=system_hash.hex(),
+            tools_hash=tools_hash.hex() if tools_hash is not None else None,
+            system=system,
+            tools=tools,
+            messages_hash=stored_messages_hash.hex(),
+            reconstructed_messages=reconstructed,
+            reconstructed_messages_hash=reconstructed_hash.hex(),
+            messages_hash_matches=reconstructed_hash == stored_messages_hash,
+        )
+    return snapshots
 
 
 async def get_request_snapshot(call_id: str) -> RequestSnapshot | None:
@@ -213,73 +317,12 @@ async def get_request_snapshot(call_id: str) -> RequestSnapshot | None:
     """
     if not call_id:
         raise ValueError("get_request_snapshot requires a non-empty call_id")
-
-    from framework.agents.history_rebuilder import rebuild
-    from framework.agents.message_seq import strip_seq_keys
-
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        row = (
-            (
-                await session.execute(
-                    sa.text(
-                        """
-                    SELECT s.usage_event_key, s.call_id, s.system_hash, s.tools_hash,
-                           s.messages_hash, s.params, s.created_at, u.conversation_id
-                    FROM llm_request_snapshots s
-                    LEFT JOIN llm_usage_events u ON u.usage_event_key = s.usage_event_key
-                    WHERE s.call_id = :call_id
-                    ORDER BY s.created_at DESC
-                    LIMIT 1
-                    """
-                    ),
-                    {"call_id": call_id},
-                )
-            )
-            .mappings()
-            .first()
-        )
-        if row is None:
-            return None
-        try:
-            blobs = await _load_blobs(session, {"system": row["system_hash"], "tools": row["tools_hash"]})
-            system = json.loads(blobs["system"])
-            tools = json.loads(blobs["tools"]) if row["tools_hash"] is not None else None
-        except LookupError as exc:
-            logger.warning(
-                f"LLM request snapshot blob missing for call_id={call_id}: {exc}",
-                event="llm_request_snapshot.blob_missing",
-                data={
-                    "call_id": call_id,
-                    "usage_event_key": row["usage_event_key"],
-                    "error": str(exc),
-                },
-            )
-            return None
-
-    conversation_id = row["conversation_id"]
-    history = strip_seq_keys(await rebuild(conversation_id)) if conversation_id else []
-    reconstructed: list[dict[str, Any]] = [*system, *history]
-    reconstructed_hash = _sha256(_canonical_bytes(reconstructed))
-    stored_messages_hash = bytes(row["messages_hash"])
-
-    return RequestSnapshot(
-        usage_event_key=row["usage_event_key"],
-        call_id=row["call_id"],
-        conversation_id=conversation_id,
-        created_at=row["created_at"],
-        params=row["params"],
-        system=system,
-        tools=tools,
-        messages_hash=stored_messages_hash.hex(),
-        reconstructed_messages=reconstructed,
-        reconstructed_messages_hash=reconstructed_hash.hex(),
-        messages_hash_matches=reconstructed_hash == stored_messages_hash,
-    )
+    return (await get_request_snapshots((call_id,))).get(call_id)
 
 
 __all__ = [
     "RequestSnapshot",
     "get_request_snapshot",
+    "get_request_snapshots",
     "record_llm_request_snapshot",
 ]

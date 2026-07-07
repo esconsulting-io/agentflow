@@ -111,6 +111,7 @@ from framework.llm.model_registry import normalize_supported_model_id
 from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.models.enums import ExecutionType
+from framework.observability.request_debug import request_debug_capture
 from framework.observability.tracing import tag_span
 from framework.prompts.db_blocks import (
     load_db_prompt_blocks,
@@ -1763,7 +1764,13 @@ async def _chat_with_agent_impl(
         is_new_conversation = resolve_result.was_created
         conversation = resolve_result.conversation
         conversation_id = conversation.id
-        persist_trace_phases = is_agent_lab_child_conversation(conversation)
+        # Detailed debug capture (phase-trace rows + durable LLM request
+        # snapshots) is opt-in: only for Agent Lab child lanes or when the
+        # request explicitly asks for it. The same effective flag propagates to
+        # the snapshot recorder at the LLM choke point via the request-scoped
+        # contextvar, which the detached run + sub-agent tasks inherit.
+        persist_trace_phases = is_agent_lab_child_conversation(conversation) or request.debug
+        request_debug_capture.set(persist_trace_phases)
         tag_span("conversation_id", conversation_id)
         # A just-created conversation cannot already hold this turn's part, so
         # skip the two guaranteed-miss dedup queries (get_conversation_part +

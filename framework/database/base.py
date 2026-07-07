@@ -7,7 +7,7 @@ to add backend abstractions without a second concrete implementation.
 """
 
 from abc import ABC, abstractmethod
-from collections.abc import Awaitable, Callable, Sequence
+from collections.abc import Awaitable, Callable, Collection, Sequence
 from datetime import datetime
 import os
 from typing import TYPE_CHECKING, Annotated, Any, Literal, TypeAlias, TypedDict
@@ -1238,6 +1238,7 @@ class DatabaseInterface(ABC):
         offset: int = 0,
         min_seq: int | None = None,
         part_type: str | None = None,
+        part_types: Collection[str] | None = None,
         root_call_id: str | None = None,
         include_replaced: bool = False,
     ) -> list[ConversationPartData]:
@@ -1246,7 +1247,8 @@ class DatabaseInterface(ABC):
         If parent_call_id is "__unset__", no parent_call_id filter is applied.
         If parent_call_id is None, only root parts (parent_call_id IS NULL) are returned.
         If min_seq is provided, only parts with seq > min_seq are returned.
-        If part_type or root_call_id are provided, only matching rows are returned.
+        If part_type (exact), part_types (any-of set), or root_call_id are provided,
+        only matching rows are returned.
         If ``include_replaced`` is true, the active-view filter is bypassed —
         used by cancellation paths that must see replaced-but-still-running
         rows (runtime execution state, not UI visibility).

@@ -59,6 +59,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
             offset: int = 0,
             min_seq: int | None = None,  # noqa: ARG002
             part_type: str | None = None,
+            part_types=None,
             root_call_id: str | None = None,
             include_replaced: bool = False,
         ):
@@ -67,6 +68,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
             captured["limit"] = limit
             captured["offset"] = offset
             captured["part_type"] = part_type
+            captured["part_types"] = part_types
             captured["root_call_id"] = root_call_id
             captured["include_replaced"] = include_replaced
             return []
@@ -85,6 +87,7 @@ async def test_conversation_service_parts_default_to_unbounded_history(monkeypat
         "limit": None,
         "offset": 0,
         "part_type": None,
+        "part_types": None,
         "root_call_id": None,
         "include_replaced": False,
     }

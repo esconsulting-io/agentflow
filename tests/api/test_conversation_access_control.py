@@ -64,6 +64,26 @@ def _assert_conversation_not_found(response_json: dict):
             ),
         ),
         (
+            "GET",
+            "/api/v1/conversations/conv-123/calls/call-123/request-snapshot",
+            None,
+            lambda monkeypatch: monkeypatch.setattr(
+                conversations_endpoints,
+                "get_request_snapshot",
+                _unexpected_async_call,
+            ),
+        ),
+        (
+            "GET",
+            "/api/v1/conversations/conv-123/trace",
+            None,
+            lambda monkeypatch: monkeypatch.setattr(
+                conversations_endpoints,
+                "get_conversation_trace",
+                _unexpected_async_call,
+            ),
+        ),
+        (
             "DELETE",
             "/api/v1/conversations/conv-123",
             None,

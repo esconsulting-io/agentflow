@@ -306,8 +306,8 @@ LLM_REQUEST_SNAPSHOT_SAMPLE_RATE = _unit_fraction_env("LLM_REQUEST_SNAPSHOT_SAMP
 # this, then sweeps any blob no longer referenced by a surviving snapshot.
 LLM_REQUEST_SNAPSHOT_RETENTION_DAYS = _positive_int_env("LLM_REQUEST_SNAPSHOT_RETENTION_DAYS", "30")
 
-# ============ AGENT LAB TRACE PHASES ============
-# Agent Lab waterfall/debug rows are profiling data, not conversation history.
+# ============ TRACE PHASES ============
+# Waterfall/debug rows are profiling data, not conversation history.
 # Datadog carries long-tail operational observability; this sidecar keeps
 # short-term UI debugging data on its own retention clock.
 AGENT_LAB_TRACE_PHASE_RETENTION_DAYS = _positive_int_env("AGENT_LAB_TRACE_PHASE_RETENTION_DAYS", "21")

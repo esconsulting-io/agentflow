@@ -323,10 +323,16 @@ async def handle_llm_request_snapshot_reaper(tenant_id: str, config: dict[str, A
 
 
 async def handle_agent_lab_trace_phase_reaper(tenant_id: str, config: dict[str, Any]) -> dict[str, Any]:
-    """Delete retained Agent Lab phase rows, then sweep orphan payload blobs.
+    """Delete retained trace phase rows, then sweep orphan payload blobs.
 
-    The origin predicate keeps the cleanup scoped to Agent Lab conversations;
-    the part-type predicate keeps it away from visible timeline rows.
+    The part-type predicate keeps pruning away from visible timeline rows. No
+    conversation-scoping predicate is needed: ``phase_request`` / ``phase_response``
+    rows are persisted only when ``persist_trace_phases`` is set — that is, for
+    Agent Lab child lanes or turns whose request opted into ``debug`` (see the
+    chat / direct-run handlers). Retention is those rows' single lifecycle clock,
+    so unfiltered pruning by ``started_at`` only ever touches debug/Agent-Lab
+    phase rows. Re-scoping to ``origin_type = 'agent_lab'`` would instead strand
+    debug-request phase rows forever.
     """
     retention_days = _resolve_agent_lab_trace_phase_retention_days(config)
     logger.info(f"Running agent_lab_trace_phase_reaper for tenant {tenant_id} (retention {retention_days}d)")
@@ -336,10 +342,7 @@ async def handle_agent_lab_trace_phase_reaper(tenant_id: str, config: dict[str, 
             parts_result = await session.execute(
                 text(
                     "DELETE FROM conversation_parts cp "
-                    "USING conversations c "
-                    "WHERE cp.conversation_id = c.id "
-                    "AND c.origin_type = 'agent_lab' "
-                    "AND cp.part_type IN ('phase_request', 'phase_response') "
+                    "WHERE cp.part_type IN ('phase_request', 'phase_response') "
                     "AND cp.started_at < now() - (:days * interval '1 day')"
                 ),
                 {"days": retention_days},
