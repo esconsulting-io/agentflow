@@ -1544,6 +1544,30 @@ async def test_create_record_coerces_fields_and_calls_generic_mutation():
 
 
 @pytest.mark.asyncio
+async def test_delete_record_result_omits_record_payload():
+    mock_execute = AsyncMock(
+        return_value={
+            "deleteRecord": {
+                "record": {"id": "acct-1", "accountName": "Acme"},
+                "objectType": "accounts",
+                "recordId": "acct-1",
+                "outbox": {"ids": ["outbox-1"], "status": "pending", "targetSourceSystems": ["salesforce"]},
+            }
+        }
+    )
+
+    with patch_graphql(mock_execute):
+        result = await delete_record(object_type="accounts", record_id="acct-1")
+
+    assert result == {
+        "success": True,
+        "object_type": "accounts",
+        "record_id": "acct-1",
+        "writeback": {"ids": ["outbox-1"], "status": "pending", "target_crms": ["salesforce"]},
+    }
+
+
+@pytest.mark.asyncio
 async def test_update_record_rejects_unknown_and_bad_fields_before_graphql_mutation():
     mock_execute = AsyncMock(
         return_value={

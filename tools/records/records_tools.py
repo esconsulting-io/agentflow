@@ -154,6 +154,28 @@ def _require_response_string(payload: dict[str, Any], key: str, *, tool_name: st
     return value
 
 
+def _record_write_result(
+    response: dict[str, Any],
+    op_key: str,
+    *,
+    tool_name: str,
+    include_record: bool = True,
+) -> dict[str, Any]:
+    payload = _require_record_write_payload(
+        extract_graphql_payload(response, op_key, tool_name=tool_name),
+        tool_name=tool_name,
+    )
+    result = {
+        "success": True,
+        "object_type": _require_response_string(payload, "objectType", tool_name=tool_name),
+        "record_id": _require_response_string(payload, "recordId", tool_name=tool_name),
+        "writeback": writeback_from_outbox(payload.get("outbox"), tool_name=tool_name),
+    }
+    if include_record:
+        result["record"] = payload.get("record")
+    return result
+
+
 def _require_batch_items_count(items: list[Any], *, field_name: str, tool_name: str) -> None:
     if not isinstance(items, list) or len(items) == 0:
         raise ToolError(
@@ -1106,17 +1128,7 @@ async def create_record(object_type: RecordObjectType, fields: RecordFields) -> 
         {"input": {"objectType": normalized_object_type, "fields": coerced}},
         tool_name=tool_name,
     )
-    payload = _require_record_write_payload(
-        extract_graphql_payload(response, "createRecord", tool_name=tool_name),
-        tool_name=tool_name,
-    )
-    return {
-        "success": True,
-        "object_type": _require_response_string(payload, "objectType", tool_name=tool_name),
-        "record": payload.get("record"),
-        "record_id": _require_response_string(payload, "recordId", tool_name=tool_name),
-        "writeback": writeback_from_outbox(payload.get("outbox"), tool_name=tool_name),
-    }
+    return _record_write_result(response, "createRecord", tool_name=tool_name)
 
 
 @depends_on_client("graphql")
@@ -1155,17 +1167,7 @@ async def update_record(object_type: RecordObjectType, record_id: str, fields: R
         {"input": {"objectType": normalized_object_type, "recordId": normalized_record_id, "fields": coerced}},
         tool_name=tool_name,
     )
-    payload = _require_record_write_payload(
-        extract_graphql_payload(response, "updateRecord", tool_name=tool_name),
-        tool_name=tool_name,
-    )
-    return {
-        "success": True,
-        "object_type": _require_response_string(payload, "objectType", tool_name=tool_name),
-        "record": payload.get("record"),
-        "record_id": _require_response_string(payload, "recordId", tool_name=tool_name),
-        "writeback": writeback_from_outbox(payload.get("outbox"), tool_name=tool_name),
-    }
+    return _record_write_result(response, "updateRecord", tool_name=tool_name)
 
 
 @depends_on_client("graphql")
@@ -1203,16 +1205,7 @@ async def delete_record(object_type: RecordObjectType, record_id: str) -> dict[s
         {"input": {"objectType": normalized_object_type, "recordId": normalized_record_id}},
         tool_name=tool_name,
     )
-    payload = _require_record_write_payload(
-        extract_graphql_payload(response, "deleteRecord", tool_name=tool_name),
-        tool_name=tool_name,
-    )
-    return {
-        "success": True,
-        "object_type": _require_response_string(payload, "objectType", tool_name=tool_name),
-        "record_id": _require_response_string(payload, "recordId", tool_name=tool_name),
-        "writeback": writeback_from_outbox(payload.get("outbox"), tool_name=tool_name),
-    }
+    return _record_write_result(response, "deleteRecord", tool_name=tool_name, include_record=False)
 
 
 @depends_on_client("graphql")
