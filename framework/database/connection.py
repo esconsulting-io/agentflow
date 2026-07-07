@@ -19,7 +19,7 @@ from sqlalchemy.engine.url import URL, make_url
 from sqlalchemy.exc import ArgumentError, SQLAlchemyError
 
 from config.settings import local_development_features_enabled
-from framework.database.base import DatabaseConfig, DatabaseInterface, db_pgbouncer_mode_enabled, parse_env_bool
+from framework.database.base import DatabaseConfig, db_pgbouncer_mode_enabled, parse_env_bool
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.logging.enhanced_logger import get_logger
 
@@ -32,11 +32,11 @@ logger = get_logger()
 # (and cache) a tenant-scoped database instance whose DATABASE_URL points at
 # that tenant's database.
 _current_tenant: ContextVar[str | None] = ContextVar("agentflow_current_tenant", default=None)
-_tenant_database_instances: dict[str, DatabaseInterface] = {}
+_tenant_database_instances: dict[str, PostgreSQLDatabase] = {}
 _tenant_database_instances_guard = asyncio.Lock()
 _tenant_init_locks: dict[str, asyncio.Lock] = {}
 _tenant_init_locks_guard = asyncio.Lock()
-_healthcheck_database_instance: DatabaseInterface | None = None
+_healthcheck_database_instance: PostgreSQLDatabase | None = None
 _healthcheck_database_lock = asyncio.Lock()
 MAX_TENANT_DATABASE_INSTANCES = int(os.getenv("MAX_TENANT_DATABASE_INSTANCES", "200"))
 # Errors that mean "the database is unreachable right now" — safe to report as
@@ -222,7 +222,7 @@ def parse_database_url(database_url: str) -> DatabaseConfig:
     )
 
 
-def create_database_instance(config: DatabaseConfig) -> DatabaseInterface:
+def create_database_instance(config: DatabaseConfig) -> PostgreSQLDatabase:
     """Create the configured PostgreSQL database instance."""
     if config.database_type != "postgresql":
         raise ValueError(f"Unsupported database type: {config.database_type}")
@@ -239,7 +239,7 @@ def _parse_healthcheck_database_config() -> DatabaseConfig:
     )
 
 
-async def _healthcheck_database() -> DatabaseInterface:
+async def _healthcheck_database() -> PostgreSQLDatabase:
     """Return the singleton unscoped readiness database instance."""
     global _healthcheck_database_instance
     async with _healthcheck_database_lock:
@@ -250,7 +250,7 @@ async def _healthcheck_database() -> DatabaseInterface:
         return _healthcheck_database_instance
 
 
-async def get_database() -> DatabaseInterface:
+async def get_database() -> PostgreSQLDatabase:
     """
     Get a database instance, creating it if necessary.
 
@@ -399,7 +399,7 @@ def _expected_alembic_heads() -> frozenset[str]:
     return _EXPECTED_ALEMBIC_HEADS
 
 
-async def _readiness_database() -> DatabaseInterface:
+async def _readiness_database() -> PostgreSQLDatabase:
     try:
         return await get_database()
     except RuntimeError as exc:

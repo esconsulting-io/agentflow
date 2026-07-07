@@ -44,7 +44,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import LLM_BUDGET_PER_USER
-from framework.database.base import DatabaseInterface
+from framework.database import DatabaseInterface
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.services.tenant_config_service import get_effective_monthly_budget

@@ -1,6 +1,6 @@
 # pyright: reportCallIssue=false, reportArgumentType=false
 """
-PostgreSQL implementation of the database interface.
+PostgreSQL database implementation.
 
 This module provides the concrete implementation for PostgreSQL database operations.
 
@@ -60,7 +60,6 @@ from framework.database.base import (
     ConversationMarkerData,
     ConversationRunData,
     DatabaseConfig,
-    DatabaseInterface,
     ExecutionMetricData,
     MemoryData,
     MemoryMutationData,
@@ -140,12 +139,11 @@ class PostgreSQLDatabase(
     _ConversationSearchMixin,
     _GrantsMixin,
     _WikiMixin,
-    DatabaseInterface,
 ):
-    """PostgreSQL implementation of the database interface."""
+    """PostgreSQL database implementation."""
 
     def __init__(self, config: DatabaseConfig):
-        super().__init__(config)
+        self.config = config
         self.engine: AsyncEngine | None = None
         self._async_session_factory: sessionmaker | None = None
 

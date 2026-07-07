@@ -21,7 +21,7 @@ from app.endpoints.usage import (
     get_usage_metrics,
 )
 from app.middleware.auth0_middleware import Auth0User
-from framework.database.base import DatabaseInterface
+from framework.database import DatabaseInterface
 from framework.database.migration_models import ConversationPart
 
 

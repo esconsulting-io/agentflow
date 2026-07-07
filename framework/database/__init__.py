@@ -16,7 +16,6 @@ from framework.database.base import (
     ConversationPartData,
     ConversationRunData,
     DatabaseConfig,
-    DatabaseInterface,
     ExecutionMetricData,
     PromptBlockData,
 )
@@ -29,6 +28,8 @@ from framework.database.connection import (
 )
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.database.tenant_provisioning import TenantProvisioner, provision_tenant_handler
+
+DatabaseInterface = PostgreSQLDatabase
 
 __all__ = [
     # Base classes
