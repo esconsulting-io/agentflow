@@ -606,13 +606,13 @@ async def test_bootstrap_tenant_records_prompt_default_sync_errors_as_warnings()
         patch("framework.bootstrap.tenant_bootstrap._sync_counts", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", _boom),
         patch("framework.bootstrap.tenant_bootstrap._seed_scheduled_jobs", _ok_int),
-        # bootstrap_tenant now calls register_seed_kbs(get_current_tenant() or "")
-        # before sync_system_kbs; without a tenant context that raises, so stub
-        # the seed-registration to a no-op for this isolated unit test.
+        # bootstrap_tenant resolves tenant-scoped KB specs before catalog sync.
+        # Stub the seed-template path to keep this isolated unit test focused on
+        # prompt-default error handling.
         patch("framework.bootstrap.seed_kbs.load_seed_kb_kwargs", new=AsyncMock(return_value=[])),
         patch("framework.bootstrap.seed_kbs.apply_seed_kbs", new=lambda _: None),
         patch(
-            "framework.knowledge.system_kbs.sync_system_kbs",
+            "framework.knowledge.system_kbs.sync_system_kb_catalog",
             new=AsyncMock(return_value={"kbs_upserted": 2}),
         ),
     ):
@@ -656,7 +656,7 @@ async def test_bootstrap_tenant_raises_on_agent_upsert_errors():
         patch("framework.bootstrap.seed_kbs.load_seed_kb_kwargs", new=AsyncMock(return_value=[])),
         patch("framework.bootstrap.seed_kbs.apply_seed_kbs", new=lambda _: None),
         patch(
-            "framework.knowledge.system_kbs.sync_system_kbs",
+            "framework.knowledge.system_kbs.sync_system_kb_catalog",
             new=AsyncMock(return_value={"kbs_upserted": 2}),
         ),
         pytest.raises(TenantBootstrapError) as excinfo,
@@ -697,7 +697,7 @@ async def test_bootstrap_tenant_treats_scheduled_job_seed_runtime_error_as_hard_
         patch("framework.bootstrap.seed_kbs.load_seed_kb_kwargs", new=AsyncMock(return_value=[])),
         patch("framework.bootstrap.seed_kbs.apply_seed_kbs", new=lambda _: None),
         patch(
-            "framework.knowledge.system_kbs.sync_system_kbs",
+            "framework.knowledge.system_kbs.sync_system_kb_catalog",
             new=AsyncMock(return_value={"kbs_upserted": 2}),
         ),
         pytest.raises(TenantBootstrapError) as excinfo,
@@ -739,7 +739,7 @@ async def test_bootstrap_tenant_treats_scheduled_job_seed_infra_error_as_warning
         patch("framework.bootstrap.seed_kbs.load_seed_kb_kwargs", new=AsyncMock(return_value=[])),
         patch("framework.bootstrap.seed_kbs.apply_seed_kbs", new=lambda _: None),
         patch(
-            "framework.knowledge.system_kbs.sync_system_kbs",
+            "framework.knowledge.system_kbs.sync_system_kb_catalog",
             new=AsyncMock(return_value={"kbs_upserted": 2}),
         ),
     ):
@@ -783,7 +783,7 @@ async def test_bootstrap_tenant_syncs_tools_before_counts():
         patch("framework.bootstrap.seed_kbs.load_seed_kb_kwargs", new=AsyncMock(return_value=[])),
         patch("framework.bootstrap.seed_kbs.apply_seed_kbs", new=lambda _: None),
         patch(
-            "framework.knowledge.system_kbs.sync_system_kbs",
+            "framework.knowledge.system_kbs.sync_system_kb_catalog",
             new=AsyncMock(return_value={"kbs_upserted": 1}),
         ),
     ):

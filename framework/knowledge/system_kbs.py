@@ -4,8 +4,10 @@ System knowledge base registry.
 ``system_kb()`` registration calls populate ``SYSTEM_KB_SPECS`` at import time.
 Prefer ``knowledge_bases/<name>/KB.yaml`` for code-managed seeds; the direct
 function remains the lower-level API used by the template loader.
-``sync_system_kbs(db)`` upserts those specs into ``knowledge_bases`` and
+``sync_system_kb_catalog(db)`` upserts those specs into ``knowledge_bases`` and
 ``agent_knowledge_bases`` — called by ``bootstrap_tenant`` on startup and first tenant access.
+Source indexing is intentionally separate: call ``reindex_system_kb_sources()``
+from an explicit operational job when crawling, embedding, or vector writes are allowed.
 
 Usage:
     from framework.knowledge.system_kbs import system_kb
@@ -75,8 +77,8 @@ class SystemKBSpec:
 SYSTEM_KB_SPECS: dict[str, SystemKBSpec] = {}
 
 
-def _best_effort_auto_ingest_exception_types() -> tuple[type[BaseException], ...]:
-    """Errors that should not block tenant bootstrap during optional KB ingestion."""
+def _best_effort_reindex_exception_types() -> tuple[type[BaseException], ...]:
+    """Errors that should be reported per-KB during explicit reindex jobs."""
     from framework.llm.litellm_errors import litellm_exception_types
 
     return (RuntimeError, OSError, ValueError, *litellm_exception_types())
@@ -104,8 +106,8 @@ def system_kb(
         agents: Exact agent names to assign this KB to via ``agent_knowledge_bases``.
         is_public: Whether unauthenticated access is allowed.
         source_path: Path to source file (relative to project root) for
-            auto-ingestion on first boot. If set and the KB has zero
-            documents after creation, the file is automatically indexed.
+            explicit reindexing. Deploy/catalog sync records this source but
+            never indexes it.
         tags: Categorization tags (merged into config).
         icon: Icon identifier for UI display.
         icon_color: Icon color for UI display.
@@ -179,15 +181,16 @@ def _validate_system_kb_tags(tags: list[str] | None) -> list[str]:
 # ---------------------------------------------------------------------------
 
 
-async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> dict[str, int]:
+async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = None) -> dict[str, int]:
     """Sync system KB specs into ``knowledge_bases`` and ``agent_knowledge_bases``.
 
     Idempotent upsert — always converges DB to match code specs.
 
     ``specs`` defaults to a snapshot of the global ``SYSTEM_KB_SPECS``. Callers
     that share the global registry across concurrent tenants should pass their
-    own snapshot (taken under a lock) so slow work here — auto-ingestion reads
-    source files and runs embeddings — runs without holding the lock.
+    own snapshot (taken under a lock). This catalog operation is deploy-safe:
+    it performs database metadata/assignment writes only and never constructs a
+    KnowledgeBase, crawler, embedder, or vector index.
     """
     from sqlalchemy import text
 
@@ -385,7 +388,47 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
     else:
         logger.info(f"System KBs: {spec_count} verified")
 
+    return {
+        "kbs_upserted": kbs_upserted,
+        "kbs_deactivated": kbs_deactivated,
+        "kb_assignments_created": assignments_created,
+        "kb_assignments_pruned": assignments_pruned,
+    }
+
+
+async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> dict[str, int]:
+    """Compatibility wrapper for deploy-safe system KB catalog convergence."""
+    return await sync_system_kb_catalog(db, specs=specs)
+
+
+async def reindex_system_kb_sources(
+    db: Any,
+    specs: list[SystemKBSpec] | None = None,
+    *,
+    force_rebuild: bool = False,
+) -> dict[str, int]:
+    """Index source-backed system KBs.
+
+    This is the explicit effectful operation for source reads, website crawling,
+    cache-fingerprint rebuilds, embeddings, and vector writes. Deploy migration
+    and bootstrap paths must use ``sync_system_kb_catalog`` instead.
+    """
+    from sqlalchemy import text
+
+    if specs is None:
+        specs = list(SYSTEM_KB_SPECS.values())
+
+    await sync_system_kb_catalog(db, specs=specs)
+
     specs_with_sources = [s for s in specs if s.source_path]
+    stats = {
+        "source_kbs_total": len(specs_with_sources),
+        "source_kbs_indexed": 0,
+        "source_kbs_skipped": 0,
+        "source_kbs_missing": 0,
+        "source_kbs_failed": 0,
+    }
+
     if specs_with_sources:
         from pathlib import Path
 
@@ -405,7 +448,6 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
             )
             doc_counts = {row[0]: row[1] for row in result.all()}
 
-        docs_ingested = 0
         for spec in specs_with_sources:
             if not spec.source_path:
                 continue
@@ -415,50 +457,57 @@ async def sync_system_kbs(db: Any, specs: list[SystemKBSpec] | None = None) -> d
 
                 kb = await KnowledgeBase.load_from_database(spec.id)
                 if not kb:
+                    stats["source_kbs_missing"] += 1
+                    logger.warning(f"System KB '{spec.name}' is missing from the catalog; run catalog sync first")
                     continue
                 if doc_counts.get(spec.id, 0) > 0:
                     await kb.initialize(load_source=False)
-                    if await kb._is_cache_valid():
+                    if not force_rebuild and await kb._is_cache_valid():
+                        stats["source_kbs_skipped"] += 1
                         continue
                 if spec.config.get("source_type") == "website":
                     # source_paths/source_config were rehydrated by
                     # load_from_database() from the upserted row config above.
-                    await kb.initialize()
+                    if not kb._initialized:
+                        await kb.initialize(load_source=False)
+                    await kb.build_or_load(force_rebuild=force_rebuild)
                     indexed_documents = await kb.vector_db.list_documents()
                     if indexed_documents:
-                        docs_ingested += 1
+                        stats["source_kbs_indexed"] += 1
                         logger.info(
-                            f"Auto-ingested website '{spec.source_path}' into '{spec.name}' "
+                            f"Reindexed website '{spec.source_path}' into '{spec.name}' "
                             f"({len(indexed_documents)} documents)"
                         )
                     else:
                         logger.warning(
-                            f"Auto-ingestion of website '{spec.source_path}' for '{spec.name}' produced no documents"
+                            f"Reindexing website '{spec.source_path}' for '{spec.name}' produced no documents"
                         )
                     continue
 
                 source_file = project_root / spec.source_path
                 if not source_file.exists():
-                    logger.debug(f"System KB source not found: {source_file}")
+                    stats["source_kbs_missing"] += 1
+                    logger.warning(f"System KB source not found: {source_file}")
                     continue
 
                 if not kb._initialized:
-                    await kb.initialize()
+                    await kb.initialize(load_source=False)
                 result = await kb.add_content(path=str(source_file), force_reprocess=True)
                 if result.get("status") in ("added", "updated"):
-                    docs_ingested += 1
+                    stats["source_kbs_indexed"] += 1
                     logger.info(
-                        f"Auto-ingested '{spec.source_path}' into '{spec.name}' ({result.get('chunk_count', 0)} chunks)"
+                        f"Reindexed '{spec.source_path}' into '{spec.name}' ({result.get('chunk_count', 0)} chunks)"
                     )
-            except _best_effort_auto_ingest_exception_types() as e:
-                logger.warning(f"Failed to auto-ingest '{spec.source_path}' for '{spec.name}': {e}")
+                elif result.get("status") == "skipped":
+                    stats["source_kbs_skipped"] += 1
+                else:
+                    stats["source_kbs_failed"] += 1
+                    logger.warning(f"Reindexing '{spec.source_path}' for '{spec.name}' did not complete: {result}")
+            except _best_effort_reindex_exception_types() as e:
+                stats["source_kbs_failed"] += 1
+                logger.warning(f"Failed to reindex '{spec.source_path}' for '{spec.name}': {e}")
 
-        if docs_ingested:
-            logger.info(f"System KB auto-ingestion: {docs_ingested} documents indexed")
+        if stats["source_kbs_indexed"]:
+            logger.info(f"System KB reindexing: {stats['source_kbs_indexed']} source KBs indexed")
 
-    return {
-        "kbs_upserted": kbs_upserted,
-        "kbs_deactivated": kbs_deactivated,
-        "kb_assignments_created": assignments_created,
-        "kb_assignments_pruned": assignments_pruned,
-    }
+    return stats

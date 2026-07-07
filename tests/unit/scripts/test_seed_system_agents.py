@@ -3,9 +3,11 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 import pytest
+from sqlalchemy.exc import SQLAlchemyError
 
+from framework.bootstrap.tenant_bootstrap import BootstrapResult, TenantBootstrapError
 from framework.database.connection import get_current_tenant, set_current_tenant
-from scripts import seed_system_agents
+from scripts import seed_system_agents, sync_system_catalog
 
 
 def test_resolve_tenant_name_prefers_tenant_env(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -48,3 +50,29 @@ async def test_bootstrap_system_data_binds_tenant_context(monkeypatch: pytest.Mo
         "received_expected_db": "yes",
     }
     assert get_current_tenant() is None
+
+
+@pytest.mark.asyncio
+async def test_sync_system_catalog_main_handles_tenant_bootstrap_error(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost/syncly")
+    monkeypatch.setattr(sync_system_catalog, "register_runtime_catalog_modules", lambda: None)
+
+    async def sync_system_catalog_failure(_database_url: str):
+        raise TenantBootstrapError(BootstrapResult(errors=["agent upsert failed"]))
+
+    monkeypatch.setattr(sync_system_catalog, "_sync_system_catalog", sync_system_catalog_failure)
+
+    assert await sync_system_catalog.main() == 1
+
+
+@pytest.mark.asyncio
+async def test_sync_system_catalog_main_handles_database_errors(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("DATABASE_URL", "postgresql://user:pass@localhost/syncly")
+    monkeypatch.setattr(sync_system_catalog, "register_runtime_catalog_modules", lambda: None)
+
+    async def sync_system_catalog_failure(_database_url: str):
+        raise SQLAlchemyError("db failed")
+
+    monkeypatch.setattr(sync_system_catalog, "_sync_system_catalog", sync_system_catalog_failure)
+
+    assert await sync_system_catalog.main() == 1

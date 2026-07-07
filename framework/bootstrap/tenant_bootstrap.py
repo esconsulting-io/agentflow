@@ -15,7 +15,7 @@ from __future__ import annotations
 import asyncio
 from dataclasses import dataclass, field
 import json
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from asyncpg.exceptions import DataError as AsyncPGDataError
 from sqlalchemy import text
@@ -30,10 +30,13 @@ from framework.models.enums import ExecutionType
 
 logger = get_logger()
 
+if TYPE_CHECKING:
+    from framework.knowledge.system_kbs import SystemKBSpec
+
 # SYSTEM_KB_SPECS is a module-level global that we clear + re-populate per
 # tenant. If two tenant bootstraps interleave, one tenant's clear() can wipe
-# the other's just-registered specs before ``sync_system_kbs`` finishes
-# iterating. Serialize the clear → register → sync block behind a lock.
+# the other's just-registered specs before the caller snapshots them. Serialize
+# the clear → register → snapshot block behind a lock.
 _SYSTEM_KB_SYNC_LOCK = asyncio.Lock()
 
 
@@ -624,6 +627,29 @@ async def _retire_removed_system_skills(db: Any, *, active_skill_ids: list[str])
         return retired_count
 
 
+async def load_tenant_system_kb_specs(tenant_name: str) -> list[SystemKBSpec]:
+    """Load a tenant-scoped snapshot of system KB specs.
+
+    Dynamic KB templates may depend on tenant DB state, but the global registry
+    they populate is process-wide. Keep DB reads outside the lock and hold the
+    lock only around the in-memory apply/snapshot step.
+    """
+    from inspect import iscoroutinefunction
+
+    from framework.bootstrap.seed_kbs import apply_seed_kbs, load_seed_kb_kwargs
+    from framework.knowledge.system_kbs import SYSTEM_KB_SPECS
+
+    seed_kwargs = await load_seed_kb_kwargs(tenant_name)
+    if iscoroutinefunction(apply_seed_kbs):
+        raise RuntimeError("apply_seed_kbs must remain synchronous and in-memory; load tenant DB state before the lock")
+
+    async with _SYSTEM_KB_SYNC_LOCK:
+        # apply_seed_kbs is synchronous and in-memory; load_seed_kb_kwargs above
+        # resolves tenant DB reads before the process-wide registry lock is held.
+        apply_seed_kbs(seed_kwargs)
+        return list(SYSTEM_KB_SPECS.values())
+
+
 async def bootstrap_tenant(db: Any) -> BootstrapResult:
     """Ensure a tenant DB contains current system agents, tools, KBs, and relationships.
 
@@ -659,28 +685,11 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         logger.warning(f"Tenant bootstrap: tool sync failed: {e}")
 
     try:
-        from framework.bootstrap.seed_kbs import apply_seed_kbs, load_seed_kb_kwargs
         from framework.database.connection import get_current_tenant
-        from framework.knowledge.system_kbs import SYSTEM_KB_SPECS, sync_system_kbs
+        from framework.knowledge.system_kbs import sync_system_kb_catalog
 
-        # Resolve any dynamic-template DB reads BEFORE taking the lock so
-        # the lock only covers the in-memory register → snapshot sequence.
-        # Otherwise concurrent bootstraps would serialize on a tenant_config
-        # SELECT — which doesn't need to be in the critical section.
-        seed_kwargs = await load_seed_kb_kwargs(get_current_tenant() or "")
-
-        # Hold the lock only for the register → snapshot sequence
-        # (fast, in-memory). Release it before sync_system_kbs, which can run
-        # slow auto-ingestion (file read + chunk + embed) for KBs with a
-        # ``source_path`` — that shouldn't block other tenants' bootstraps.
-        async with _SYSTEM_KB_SYNC_LOCK:
-            # apply_seed_kbs internally removes the PREVIOUS tenant's
-            # seeded entries (scoped to names this module owns) so framework-
-            # level system_kb() calls registered at module import time are
-            # preserved across tenant bootstraps.
-            apply_seed_kbs(seed_kwargs)
-            tenant_specs = list(SYSTEM_KB_SPECS.values())
-        kb_stats = await sync_system_kbs(db, specs=tenant_specs)
+        tenant_specs = await load_tenant_system_kb_specs(get_current_tenant() or "")
+        kb_stats = await sync_system_kb_catalog(db, specs=tenant_specs)
         result.kbs_synced = kb_stats.get("kbs_upserted", 0)
     except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as e:
         result.errors.append(f"KB sync failed: {e}")

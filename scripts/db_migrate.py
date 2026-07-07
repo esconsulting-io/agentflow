@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
 """
-Database migration script for AgentFlow deployments.
+Deploy-safe database migration script for AgentFlow deployments.
 
 This script runs Alembic migrations during deployment to ensure the database
-schema is up to date, then syncs code-defined agents/tools for that tenant.
+schema is up to date, then syncs deterministic code-defined catalog data for
+that tenant. Source-backed system KB indexing is deliberately excluded from this
+path; run scripts/reindex_system_kbs.py as a separate operational job.
 """
 
 import asyncio
@@ -87,7 +89,7 @@ def run_migrations():
 
 
 def run_code_sync() -> bool:
-    """Sync code-defined agents/tools after migrations."""
+    """Sync code-defined catalog data after migrations without external KB effects."""
     try:
         # Allow deployments to opt out.
         if os.getenv("SKIP_SEEDING") == "true" or os.getenv("SKIP_CODE_SYNC") == "true":
@@ -110,18 +112,18 @@ def run_code_sync() -> bool:
         if tenant_name:
             seed_env["TENANT"] = tenant_name
 
-        logger.info(f"Syncing code-defined agents/tools (tenant: {tenant_name})...")
+        logger.info(f"Syncing deploy-safe system catalog (tenant: {tenant_name})...")
         subprocess.check_call(
-            [sys.executable, "scripts/seed_system_agents.py"],
+            [sys.executable, "scripts/sync_system_catalog.py"],
             cwd=str(project_root),
             env=seed_env,
         )
 
-        logger.info("✅ Code sync completed successfully")
+        logger.info("✅ Deploy-safe system catalog sync completed successfully")
         return True
 
     except Exception as e:
-        logger.error(f"❌ Post-migration code sync failed: {e}", exc_info=True)
+        logger.error(f"❌ Post-migration catalog sync failed: {e}", exc_info=True)
         return False
 
 

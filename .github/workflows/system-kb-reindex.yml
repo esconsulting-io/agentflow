@@ -1,0 +1,143 @@
+name: System KB Reindex
+
+on:
+  workflow_dispatch:
+    inputs:
+      environment:
+        description: "Target environment"
+        required: true
+        type: choice
+        options:
+          - dev
+          - prod
+        default: dev
+      tenants:
+        description: "Optional comma/space-separated tenant list; letters normalize lowercase. Defaults to configured tenants/discovery."
+        required: false
+        type: string
+      force_rebuild:
+        description: "Bypass cache validation and rebuild source-backed indexes."
+        required: false
+        type: boolean
+        default: false
+      continue_on_error:
+        description: "Continue with later tenants after failures; workflow still fails if any tenant fails."
+        required: false
+        type: boolean
+        default: false
+  schedule:
+    - cron: "0 6 * * 0"
+
+permissions:
+  contents: read
+  id-token: write
+
+concurrency:
+  group: system-kb-reindex-${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}
+  cancel-in-progress: false
+
+jobs:
+  reindex:
+    name: Reindex system KB sources
+    runs-on: ubuntu-latest
+    environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}
+    timeout-minutes: 120
+    env:
+      DATABASE_URL: ${{ secrets.DATABASE_URL }}
+      AURORA_ENDPOINT: ${{ vars.AURORA_ENDPOINT }}
+      AURORA_USERNAME: ${{ vars.AURORA_USERNAME }}
+      AURORA_PASSWORD: ${{ secrets.AURORA_PASSWORD }}
+      AURORA_PORT: ${{ vars.AURORA_PORT }}
+      CONFIGURED_REINDEX_TENANTS: ${{ vars.SYSTEM_KB_REINDEX_TENANTS }}
+      REINDEX_TENANTS_INPUT: ${{ github.event_name == 'workflow_dispatch' && inputs.tenants || '' }}
+      REINDEX_FORCE_REBUILD: ${{ github.event_name == 'workflow_dispatch' && inputs.force_rebuild || false }}
+      REINDEX_CONTINUE_ON_ERROR: ${{ github.event_name == 'workflow_dispatch' && inputs.continue_on_error || false }}
+      AWS_REGION: ${{ vars.AWS_REGION }}
+      AWS_DEFAULT_REGION: ${{ vars.AWS_REGION }}
+      AWS_ROLE_TO_ASSUME: ${{ secrets.AWS_ROLE_TO_ASSUME }}
+      OPENAI_API_KEY: ${{ secrets.OPENAI_API_KEY }}
+      COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Configure AWS credentials
+        if: env.AWS_ROLE_TO_ASSUME != ''
+        uses: aws-actions/configure-aws-credentials@v6
+        with:
+          aws-region: ${{ env.AWS_REGION }}
+          role-to-assume: ${{ env.AWS_ROLE_TO_ASSUME }}
+          role-session-name: agentflow-system-kb-reindex-${{ github.run_id }}
+
+      - name: Sync project environment
+        run: uv sync --locked
+
+      - name: Validate database configuration
+        run: |
+          set -euo pipefail
+          has_database_url=false
+          has_aurora_connection=false
+
+          if [ -n "${DATABASE_URL:-}" ]; then
+            has_database_url=true
+          fi
+
+          if [ -n "${AURORA_ENDPOINT:-}" ] && [ -n "${AURORA_USERNAME:-}" ] && [ -n "${AURORA_PASSWORD:-}" ]; then
+            has_aurora_connection=true
+          fi
+
+          if [ "$has_database_url" != "true" ] && [ "$has_aurora_connection" != "true" ]; then
+            echo "::error::Set DATABASE_URL or AURORA_ENDPOINT/AURORA_USERNAME/AURORA_PASSWORD for system KB reindexing."
+            exit 1
+          fi
+
+      - name: Validate tenant input
+        run: |
+          set -euo pipefail
+          tenant_list_pattern='^[A-Za-z0-9_-]+([, ]+[A-Za-z0-9_-]+)*$'
+
+          if [ -n "${CONFIGURED_REINDEX_TENANTS:-}" ]; then
+            if [[ ! "${CONFIGURED_REINDEX_TENANTS}" =~ $tenant_list_pattern ]]; then
+              echo "::error::SYSTEM_KB_REINDEX_TENANTS must contain tenant names separated by commas or spaces."
+              exit 1
+            fi
+            normalized_tenants="$(printf '%s' "${CONFIGURED_REINDEX_TENANTS}" | tr '[:upper:]' '[:lower:]')"
+            printf 'TENANT_NAMES=%s\n' "${normalized_tenants}" >> "$GITHUB_ENV"
+          fi
+
+          if [ -n "${REINDEX_TENANTS_INPUT:-}" ]; then
+            if [[ ! "${REINDEX_TENANTS_INPUT}" =~ $tenant_list_pattern ]]; then
+              echo "::error::Tenant input must contain tenant names separated by commas or spaces."
+              exit 1
+            fi
+            normalized_tenants="$(printf '%s' "${REINDEX_TENANTS_INPUT}" | tr '[:upper:]' '[:lower:]')"
+            printf 'TENANT_NAMES=%s\n' "${normalized_tenants}" >> "$GITHUB_ENV"
+          fi
+
+      - name: Reindex system KB sources
+        run: |
+          set -euo pipefail
+          cmd=(uv run python scripts/reindex_system_kbs.py)
+
+          if [ "${REINDEX_FORCE_REBUILD:-false}" = "true" ]; then
+            cmd+=(--force-rebuild)
+          fi
+          if [ "${REINDEX_CONTINUE_ON_ERROR:-false}" = "true" ]; then
+            cmd+=(--continue-on-error)
+          fi
+
+          "${cmd[@]}"

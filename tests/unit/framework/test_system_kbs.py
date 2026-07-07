@@ -4,18 +4,28 @@ from typing import Any
 
 import pytest
 
-from framework.knowledge.system_kbs import SYSTEM_KB_SPECS, SystemKBSpec, sync_system_kbs, system_kb
+from framework.knowledge.system_kbs import (
+    SYSTEM_KB_SPECS,
+    SystemKBSpec,
+    reindex_system_kb_sources,
+    sync_system_kbs,
+    system_kb,
+)
 
 
 class _Result:
-    def __init__(self, *, rowcount: int = 0) -> None:
+    def __init__(self, *, rowcount: int = 0, rows: list[Any] | None = None) -> None:
         self.rowcount = rowcount
+        self._rows = rows or []
 
     def fetchall(self) -> list[Any]:
-        return []
+        return self._rows
 
     def fetchone(self) -> Any | None:
         return None
+
+    def all(self) -> list[Any]:
+        return self._rows
 
 
 class _Session:
@@ -130,3 +140,85 @@ async def test_sync_system_kbs_deactivates_removed_managed_kbs():
     assert stale_kb_statements
     assert "managed_by" in stale_kb_statements[0]
     assert stats["kbs_deactivated"] == 1
+
+
+@pytest.mark.asyncio
+async def test_sync_system_kbs_with_sources_stays_catalog_only(monkeypatch: pytest.MonkeyPatch):
+    db = _DB()
+    spec = SystemKBSpec(
+        id="22222222-2222-2222-2222-222222222222",
+        name="Source Playbook",
+        description="Source-backed playbook",
+        agents=("MainAgent",),
+        is_public=True,
+        source_path="knowledge_bases/source_playbook.md",
+        config={"source_type": "file"},
+    )
+
+    async def fail_load_from_database(_kb_id: str):
+        raise AssertionError("catalog sync must not load KnowledgeBase or initialize embedders")
+
+    from framework.knowledge.knowledge_base import KnowledgeBase
+
+    monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(fail_load_from_database))
+
+    stats = await sync_system_kbs(db, specs=[spec])
+
+    assert stats["kbs_upserted"] == 1
+    assert not any("kb_documents" in statement for statement, _params in db.session.executed)
+
+
+@pytest.mark.asyncio
+async def test_reindex_system_kb_sources_is_explicit_effectful_path(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+):
+    db = _DB()
+    source = tmp_path / "source.md"
+    source.write_text("source content", encoding="utf-8")
+    spec = SystemKBSpec(
+        id="22222222-2222-2222-2222-222222222222",
+        name="Source Playbook",
+        description="Source-backed playbook",
+        agents=("MainAgent",),
+        is_public=True,
+        source_path=str(source),
+        config={"source_type": "file"},
+    )
+    calls: list[str] = []
+
+    async def sync_catalog(_db: Any, *, specs: list[SystemKBSpec] | None = None) -> dict[str, int]:
+        calls.append(f"catalog:{len(specs or [])}")
+        return {"kbs_upserted": len(specs or []), "kbs_deactivated": 0}
+
+    class _FakeKB:
+        _initialized = False
+
+        async def initialize(self, *, load_source: bool = True) -> None:
+            calls.append(f"initialize:{load_source}")
+            self._initialized = True
+
+        async def add_content(self, *, path: str, force_reprocess: bool) -> dict[str, Any]:
+            calls.append(f"add_content:{path}:{force_reprocess}")
+            return {"status": "added", "chunk_count": 2}
+
+    async def load_from_database(kb_id: str):
+        calls.append(f"load:{kb_id}")
+        return _FakeKB()
+
+    from framework.knowledge.knowledge_base import KnowledgeBase
+    import framework.knowledge.system_kbs as system_kbs_module
+
+    monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(load_from_database))
+    monkeypatch.setattr(system_kbs_module, "sync_system_kb_catalog", sync_catalog)
+
+    stats = await reindex_system_kb_sources(db, specs=[spec])
+
+    assert stats["source_kbs_total"] == 1
+    assert stats["source_kbs_indexed"] == 1
+    assert calls == [
+        "catalog:1",
+        "load:22222222-2222-2222-2222-222222222222",
+        "initialize:False",
+        f"add_content:{source}:True",
+    ]
