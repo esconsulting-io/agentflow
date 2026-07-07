@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
+from framework.exceptions import ToolError
 from framework.goals.models import GoalRunData, GoalSnapshot
 from tools.goals import lifecycle
 from tools.goals.lifecycle import start_goal
@@ -59,3 +60,44 @@ async def test_start_goal_tool_uses_current_turn_as_first_response(monkeypatch: 
         "objective": "Prepare the launch update",
         "criteria_count": 0,
     }
+
+
+async def test_start_goal_tool_records_operating_boundaries(monkeypatch: pytest.MonkeyPatch) -> None:
+    create_goal = AsyncMock(return_value=_snapshot())
+    monkeypatch.setattr(lifecycle, "get_tenant_id", lambda: "syncly")
+    monkeypatch.setattr(lifecycle.GoalService, "create_goal", create_goal)
+
+    await start_goal(
+        objective="Coordinate the renewal follow-up",
+        criteria=["Send a reviewed customer reply"],
+        operating_boundaries="Draft customer-facing messages for review before sending.",
+        conversation_id="conv_1",
+        user_id="auth0|user_1",
+        call_id="call_1",
+    )
+
+    payload = create_goal.await_args.args[0]
+    assert payload.metadata == {
+        "created_by": "agent_tool",
+        "tool_call_id": "call_1",
+        "operating_boundaries": "Draft customer-facing messages for review before sending.",
+    }
+
+
+async def test_start_goal_tool_rejects_noncanonical_operating_boundaries(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    create_goal = AsyncMock(return_value=_snapshot())
+    monkeypatch.setattr(lifecycle, "get_tenant_id", lambda: "syncly")
+    monkeypatch.setattr(lifecycle.GoalService, "create_goal", create_goal)
+
+    with pytest.raises(ToolError, match="operating_boundaries must be a non-empty exact string"):
+        await start_goal(
+            objective="Coordinate the renewal follow-up",
+            operating_boundaries=" Draft customer-facing messages for review.",
+            conversation_id="conv_1",
+            user_id="auth0|user_1",
+            call_id="call_1",
+        )
+
+    create_goal.assert_not_awaited()

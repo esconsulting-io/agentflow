@@ -136,6 +136,68 @@ async def test_trigger_agent_follow_up_persists_hidden_seed_and_runs_agent():
     assert run_kwargs["conversation_history"] == [{"role": "assistant", "content": "Pick one.", SEQ_KEY: 7}]
     assert "conversation_history_seq_map" not in run_kwargs
     assert run_kwargs["history_preloaded"] is True
+    assert run_kwargs["user_id"] == "auth0|user_123"
+
+
+@pytest.mark.asyncio
+async def test_trigger_agent_follow_up_uses_explicit_user_id_for_worker_runs():
+    question_event = Event(
+        type=EventType.QUESTION_REQUIRED,
+        call_id="ask_question_call",
+        root_call_id="followup_call",
+        content={"id": "question_1", "tool_name": "ask_question"},
+    )
+    fake_agent = _FakeAgent(events=[question_event])
+
+    with (
+        patch(
+            "framework.services.root_agent_follow_up_service.ConversationService.get_conversation",
+            new=AsyncMock(return_value=SimpleNamespace(agent_id="agent_123")),
+        ),
+        patch(
+            "framework.agents.agent.Agent._rebuild_llm_history_from_parts",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch(
+            "framework.services.root_agent_follow_up_service.ConversationService.reserve_conversation_part_seq_block",
+            new=AsyncMock(return_value=10),
+        ),
+        patch(
+            "framework.services.root_agent_follow_up_service.ConversationService.add_user_message_part",
+            new=AsyncMock(return_value=SimpleNamespace(id="msg_seed")),
+        ),
+        patch(
+            "framework.agents.agent_factory.AgentFactory.create_from_db",
+            new=AsyncMock(return_value=fake_agent),
+        ),
+        patch(
+            "framework.services.root_agent_follow_up_service.get_tenant_context",
+            return_value=("tenant-a", None),
+        ),
+        patch(
+            "framework.services.root_agent_follow_up_service.record_conversation_run_event_markers",
+            new=AsyncMock(),
+        ) as record_markers,
+        patch("framework.services.root_agent_follow_up_service.build_call_id", return_value="followup_call"),
+    ):
+        await trigger_agent_follow_up(
+            conversation_id="conv_123",
+            prompt="Continue the goal",
+            seed_part_id="msg_seed",
+            trigger_type="goal_progress",
+            trigger_display="Continuing goal",
+            call_id_prefix="goal_progress",
+            conversation_run_id="run_123",
+            run_user_id="auth0|goal_owner",
+        )
+
+    assert fake_agent.run_calls[0]["user_id"] == "auth0|goal_owner"
+    record_markers.assert_awaited_once_with(
+        event=question_event,
+        conversation_id="conv_123",
+        user_id="auth0|goal_owner",
+        run_id="run_123",
+    )
 
 
 @pytest.mark.asyncio

@@ -9,7 +9,6 @@ import json
 import time
 from typing import Any
 
-from config.settings import MAIN_AGENT_NAME
 from framework.agents._models import RuntimeContextInvariants
 from framework.agents.history_rebuilder import wrap_user_content_with_sent_at_anchor
 from framework.context.tool_context import (
@@ -46,7 +45,6 @@ from framework.prompts.db_blocks import (
     registered_prompt_block_overrides,
 )
 from framework.prompts.errors import PromptBlockContractError
-from framework.prompts.runtime_block_names import ACTIVE_GOAL_RUNTIME_BLOCK_NAME
 from framework.prompts.runtime_blocks import (
     PERSISTED_RUNTIME_USER_CONTEXT_BLOCK_KEYS,
     RUNTIME_USER_CONTEXT_BLOCK_KEYS,
@@ -648,10 +646,7 @@ class PromptMixin:
     ) -> list[str]:
         context_blocks: list[str] = []
         if request_context is not None:
-            agent_name = getattr(self, "name", MAIN_AGENT_NAME)
             for key in keys:
-                if key == ACTIVE_GOAL_RUNTIME_BLOCK_NAME and agent_name != MAIN_AGENT_NAME:
-                    continue
                 block = request_context.runtime_prompt_blocks.get(key)
                 if not isinstance(block, str):
                     continue

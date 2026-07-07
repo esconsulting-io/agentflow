@@ -15,6 +15,7 @@ from framework.database.base import ArtifactData, DatabaseConfig
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.services import artifact_service as artifact_service_module
 from framework.services.artifact_service import (
+    APPROVAL_ARTIFACT_TYPE,
     ArtifactContentPermissionError,
     ArtifactService,
     ArtifactStatePermissionError,
@@ -31,6 +32,21 @@ def _artifact(state: dict[str, Any], artifact_type: str = "draft_email") -> Arti
         artifact_type=artifact_type,
         content={},
         state=state,
+        created_by_part_id="part_1",
+        updated_by_part_id=None,
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _approval_artifact(artifact_id: str, content: dict[str, Any]) -> ArtifactData:
+    now = datetime.now(timezone.utc)
+    return ArtifactData(
+        id=artifact_id,
+        conversation_id="conv_1",
+        artifact_type=APPROVAL_ARTIFACT_TYPE,
+        content=content,
+        state={"status": "pending"},
         created_by_part_id="part_1",
         updated_by_part_id=None,
         created_at=now,
@@ -136,6 +152,37 @@ def _patch_artifact_service_database(monkeypatch: pytest.MonkeyPatch, db: _FakeA
     monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
     monkeypatch.setattr(artifact_service_module, "_build_artifact_summary_events", AsyncMock(return_value=[]))
     monkeypatch.setattr(ArtifactService, "_sync_review_marker", staticmethod(_sync_review_marker))
+
+
+async def test_list_approval_requests_skips_malformed_approval_artifacts(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    valid = _approval_artifact(
+        "approval_valid",
+        {
+            "tool_id": "gmail.send",
+            "tool_name": "send_email",
+            "arguments": {"to": "justin@example.com"},
+            "timestamp": "2026-07-04T00:00:00+00:00",
+        },
+    )
+    malformed = _approval_artifact(
+        "approval_malformed",
+        {
+            "tool_name": "send_email",
+            "arguments": {},
+        },
+    )
+    get_artifacts = AsyncMock(return_value=[malformed, valid])
+    monkeypatch.setattr(ArtifactService, "get_artifacts_by_type", get_artifacts)
+
+    requests = await ArtifactService.list_approval_requests(conversation_id="conv_1")
+
+    assert [request.id for request in requests] == ["approval_valid"]
+    assert requests[0].tool_id == "gmail.send"
+    get_artifacts.assert_awaited_once_with(APPROVAL_ARTIFACT_TYPE, conversation_id="conv_1")
+    with pytest.raises(KeyError):
+        ArtifactService.approval_request_from_artifact(malformed)
 
 
 async def test_artifact_service_state_update_passes_only_delta(monkeypatch: pytest.MonkeyPatch) -> None:

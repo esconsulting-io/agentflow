@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
-from datetime import datetime, timezone
+from datetime import datetime
 from typing import cast
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -28,14 +28,17 @@ from framework.goals.models import (
     GoalCreate,
     GoalCriterionDraft,
     GoalCriterionStatus,
+    GoalDetailsUpdate,
     GoalEventData,
     GoalEventType,
     GoalEvidence,
     GoalEvidenceSourceType,
     GoalRunStatus,
     GoalSnapshot,
+    StrictBool,
+    StrictPositiveInt,
 )
-from framework.utils.datetime_utils import utc_now_naive
+from framework.utils.datetime_utils import seconds_between, utc_now_naive
 
 _MISSING = object()
 _VALIDATION_CONVERSATION_ID = "conversation_validation"
@@ -63,13 +66,25 @@ class GoalStartRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     objective: str = Field(min_length=1, max_length=OBJECTIVE_MAX_CHARS)
+    deadline_at: datetime | None = None
+    operating_boundaries: str | None = Field(default=None, min_length=1, max_length=SUMMARY_MAX_CHARS)
     criteria: list[GoalStartCriterionRequest] = Field(default_factory=list, max_length=50)
+
+    @field_validator("operating_boundaries")
+    @classmethod
+    def _validate_operating_boundaries(cls, value: str | None) -> str | None:
+        if value is None:
+            return None
+        if value != value.strip():
+            raise ValueError("operating_boundaries cannot include leading or trailing whitespace")
+        return value
 
     @model_validator(mode="after")
     def _validate_goal_create_contract(self) -> GoalStartRequest:
         GoalCreate(
             conversation_id=_VALIDATION_CONVERSATION_ID,
             objective=self.objective,
+            deadline_at=self.deadline_at,
             criteria=[criterion.to_goal_criterion_draft() for criterion in self.criteria],
         )
         return self
@@ -81,12 +96,16 @@ class GoalStartRequest(BaseModel):
         created_by_user_id: str,
         metadata: dict[str, object] | None = None,
     ) -> GoalCreate:
+        goal_metadata: dict[str, object] = {} if metadata is None else dict(metadata)
+        if self.operating_boundaries is not None:
+            goal_metadata["operating_boundaries"] = self.operating_boundaries
         return GoalCreate(
             conversation_id=conversation_id,
             objective=self.objective,
             created_by_user_id=created_by_user_id,
+            deadline_at=self.deadline_at,
             criteria=[criterion.to_goal_criterion_draft() for criterion in self.criteria],
-            metadata=metadata or {},
+            metadata=goal_metadata,
         )
 
 
@@ -105,6 +124,60 @@ class GoalActionRequest(BaseModel):
         if value != value.strip():
             raise ValueError("status_message cannot include leading or trailing whitespace")
         return value
+
+
+class GoalUpdateRequest(BaseModel):
+    """Request body for editing a goal's definition."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    expected_version: StrictPositiveInt
+    summary: str = Field(min_length=1, max_length=SUMMARY_MAX_CHARS)
+    objective: str | None = Field(default=None, min_length=1, max_length=OBJECTIVE_MAX_CHARS)
+    deadline_at: datetime | None = None
+    clear_deadline: StrictBool = False
+    operating_boundaries: str | None = Field(default=None, min_length=1, max_length=SUMMARY_MAX_CHARS)
+
+    @field_validator("summary", "objective", "operating_boundaries")
+    @classmethod
+    def _validate_exact_strings(cls, value: str | None, info) -> str | None:
+        if value is None:
+            return None
+        if value != value.strip():
+            raise ValueError(f"{info.field_name} cannot include leading or trailing whitespace")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_goal_details_update_contract(self) -> GoalUpdateRequest:
+        if self.deadline_at is not None and self.clear_deadline:
+            raise ValueError("deadline_at and clear_deadline cannot both be set")
+        GoalDetailsUpdate(
+            expected_version=self.expected_version,
+            actor_type="user",
+            summary=self.summary,
+            objective=self.objective,
+            deadline_at=self.deadline_at,
+            clear_deadline=self.clear_deadline,
+            metadata=self._metadata(),
+        )
+        return self
+
+    def to_goal_details_update(self, *, actor_id: str) -> GoalDetailsUpdate:
+        return GoalDetailsUpdate(
+            expected_version=self.expected_version,
+            actor_type="user",
+            actor_id=actor_id,
+            summary=self.summary,
+            objective=self.objective,
+            deadline_at=self.deadline_at,
+            clear_deadline=self.clear_deadline,
+            metadata=self._metadata(),
+        )
+
+    def _metadata(self) -> dict[str, object]:
+        if self.operating_boundaries is None:
+            return {}
+        return {"operating_boundaries": self.operating_boundaries}
 
 
 class GoalContinuationCallbackRequest(BaseModel):
@@ -160,12 +233,15 @@ class GoalOverviewGoalResponse(BaseModel):
     created_by_user_id: str | None = None
     current_summary: str | None = None
     current_status_message: str | None = None
+    deadline_at: str | None = None
     created_at: str
     updated_at: str
     completed_at: str | None = None
     cancelled_at: str | None = None
     archived_at: str | None = None
     elapsed_seconds: int
+    seconds_until_deadline: int | None = None
+    is_overdue: bool = False
     is_active: bool
     is_paused: bool
     is_archived: bool
@@ -283,6 +359,8 @@ def _evidence_response(evidence: GoalEvidence) -> GoalOverviewEvidenceResponse:
 
 def _goal_response(snapshot: GoalSnapshot) -> GoalOverviewGoalResponse:
     goal = snapshot.goal
+    closed_at = goal.archived_at or goal.completed_at or goal.cancelled_at
+    seconds_until_deadline = seconds_between(utc_now_naive(), goal.deadline_at) if goal.deadline_at else None
     return GoalOverviewGoalResponse(
         id=goal.id,
         conversation_id=goal.conversation_id,
@@ -292,15 +370,15 @@ def _goal_response(snapshot: GoalSnapshot) -> GoalOverviewGoalResponse:
         created_by_user_id=goal.created_by_user_id,
         current_summary=goal.current_summary,
         current_status_message=goal.current_status_message,
+        deadline_at=_to_iso(goal.deadline_at),
         created_at=_to_iso(goal.created_at) or "",
         updated_at=_to_iso(goal.updated_at) or "",
         completed_at=_to_iso(goal.completed_at),
         cancelled_at=_to_iso(goal.cancelled_at),
         archived_at=_to_iso(goal.archived_at),
-        elapsed_seconds=_elapsed_seconds(
-            start=goal.created_at,
-            end=goal.archived_at or goal.completed_at or goal.cancelled_at,
-        ),
+        elapsed_seconds=_elapsed_seconds(start=goal.created_at, end=closed_at),
+        seconds_until_deadline=seconds_until_deadline,
+        is_overdue=closed_at is None and seconds_until_deadline is not None and seconds_until_deadline < 0,
         is_active=goal.status in GOAL_ACTIVE_STATUSES and goal.archived_at is None,
         is_paused=goal.status == "paused" and goal.archived_at is None,
         is_archived=goal.archived_at is not None,
@@ -308,12 +386,7 @@ def _goal_response(snapshot: GoalSnapshot) -> GoalOverviewGoalResponse:
 
 
 def _elapsed_seconds(*, start: datetime, end: datetime | None) -> int:
-    effective_end = end or utc_now_naive()
-    if effective_end.tzinfo is None and start.tzinfo is not None:
-        effective_end = effective_end.replace(tzinfo=timezone.utc).astimezone(start.tzinfo)
-    elif effective_end.tzinfo is not None and start.tzinfo is None:
-        effective_end = effective_end.astimezone(timezone.utc).replace(tzinfo=None)
-    return max(0, int((effective_end - start).total_seconds()))
+    return max(0, seconds_between(start, end))
 
 
 def _criterion_responses(snapshot: GoalSnapshot) -> list[GoalOverviewCriterionResponse]:

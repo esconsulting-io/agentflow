@@ -54,7 +54,7 @@ async def test_batch_worker_polls_pending_jobs_with_tenant_scope():
         ) as recover_async_mock,
         patch(
             "framework.workers.batch_worker.reconcile_stale_goal_continuations",
-            new=AsyncMock(return_value=GoalContinuationReconciliationResult(scanned=0, closed=0, checkpointed=0)),
+            new=AsyncMock(return_value=GoalContinuationReconciliationResult(scanned=0, closed=0, reassessed=0)),
         ) as reconcile_mock,
         patch(
             "framework.workers.batch_worker.get_submitted_provider_jobs",
@@ -75,6 +75,57 @@ async def test_batch_worker_polls_pending_jobs_with_tenant_scope():
 
 
 @pytest.mark.asyncio
+async def test_batch_worker_dispatches_pending_jobs_before_goal_reconciliation():
+    worker = BatchJobWorker(tenant="tenant_a")
+    call_order: list[str] = []
+
+    async def _process_job(_job):
+        call_order.append("process_job")
+
+    async def _reconcile():
+        call_order.append("reconcile")
+        return GoalContinuationReconciliationResult(scanned=0, closed=0, reassessed=0)
+
+    with (
+        patch("framework.workers.batch_worker.recover_stale_batch_jobs", new=AsyncMock(return_value=0)),
+        patch("framework.workers.batch_worker.recover_stale_async_jobs", new=AsyncMock(return_value=0)),
+        patch(
+            "framework.workers.batch_worker.reconcile_stale_goal_continuations",
+            new=AsyncMock(side_effect=_reconcile),
+        ),
+        patch("framework.workers.batch_worker.get_submitted_provider_jobs", new=AsyncMock(return_value=[])),
+        patch("framework.workers.batch_worker.get_pending_jobs", new=AsyncMock(return_value=[{"id": "job_1"}])),
+        patch.object(worker, "_process_job", new=AsyncMock(side_effect=_process_job)),
+    ):
+        await worker.poll()
+
+    assert call_order == ["process_job", "reconcile"]
+
+
+@pytest.mark.asyncio
+async def test_batch_worker_respects_goal_reconciliation_interval_without_pending_jobs():
+    worker = BatchJobWorker(tenant="tenant_a")
+    worker._goal_reconcile_interval_seconds = 60
+
+    with (
+        patch("framework.workers.batch_worker.recover_stale_batch_jobs", new=AsyncMock(return_value=0)),
+        patch("framework.workers.batch_worker.recover_stale_async_jobs", new=AsyncMock(return_value=0)),
+        patch(
+            "framework.workers.batch_worker.reconcile_stale_goal_continuations",
+            new=AsyncMock(return_value=GoalContinuationReconciliationResult(scanned=0, closed=0, reassessed=0)),
+        ) as reconcile_mock,
+        patch("framework.workers.batch_worker.get_submitted_provider_jobs", new=AsyncMock(return_value=[])),
+        patch("framework.workers.batch_worker.get_pending_jobs", new=AsyncMock(return_value=[])),
+        patch("framework.workers.batch_worker.time.monotonic", side_effect=[100.0, 100.0, 110.0]),
+    ):
+        await worker.poll()
+        await worker.poll()
+
+    reconcile_mock.assert_awaited_once_with()
+    assert worker._next_goal_reconcile_at == 160.0
+
+
+@pytest.mark.asyncio
 async def test_batch_worker_continues_after_provider_poll_failure():
     worker = BatchJobWorker(tenant="tenant_a")
     submitted_jobs = [{"id": "submitted_1"}, {"id": "submitted_2"}]
@@ -90,7 +141,7 @@ async def test_batch_worker_continues_after_provider_poll_failure():
         ),
         patch(
             "framework.workers.batch_worker.reconcile_stale_goal_continuations",
-            new=AsyncMock(return_value=GoalContinuationReconciliationResult(scanned=0, closed=0, checkpointed=0)),
+            new=AsyncMock(return_value=GoalContinuationReconciliationResult(scanned=0, closed=0, reassessed=0)),
         ),
         patch(
             "framework.workers.batch_worker.get_submitted_provider_jobs",

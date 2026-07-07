@@ -245,15 +245,21 @@ def test_goal_wait_until_schema_uses_parameter_descriptions():
 
     properties = wait_until.get().input_schema_openai["properties"]
 
-    assert properties["purpose"]["description"] == "User-visible reason the active goal is pausing."
+    assert (
+        properties["purpose"]["description"]
+        == "User-visible reason the active goal is pausing, without workflow/node implementation details."
+    )
     assert (
         properties["duration_value"]["description"]
         == "Required only for timer waits. Positive duration value paired with duration_unit."
     )
     assert (
-        properties["timeout_value"]["description"]
-        == "Optional only for property_change waits. Positive timeout value paired with timeout_unit."
+        properties["event_id"]["description"]
+        == "Exact catalog event_id copied from list_goal_wait_events, such as calendar.event_updated or "
+        "slack.message_posted. Use this single field for event waits; do not split it into source/event_type."
     )
+    assert "timeout_value" not in properties
+    assert "property_filter" not in properties
     assert _placeholder_schema_paths(properties, "wait_until.properties") == []
 
 

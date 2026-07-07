@@ -16,7 +16,7 @@ from framework.services.outbox_handlers import (
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
 
-def _snapshot(status: str = "in_progress") -> GoalSnapshot:
+def _snapshot(status: str = "in_progress", *, extra_metadata: dict | None = None) -> GoalSnapshot:
     now = datetime(2026, 6, 22, 12, 0, 0)
     return GoalSnapshot(
         goal=GoalRunData(
@@ -25,7 +25,11 @@ def _snapshot(status: str = "in_progress") -> GoalSnapshot:
             objective="Book a meeting with Sam",
             status=status,
             version=3,
-            extra_metadata={"waiting_on_artifact": {"artifact_id": "art_1", "goal_version": 3}},
+            extra_metadata=(
+                {"waiting_on_artifact": {"artifact_id": "art_1", "goal_version": 3}}
+                if extra_metadata is None
+                else extra_metadata
+            ),
             created_by_user_id="auth0|user_1",
             created_at=now,
             updated_at=now,
@@ -68,6 +72,44 @@ async def test_artifact_action_resumes_waiting_goal_progress(monkeypatch: pytest
         "reason_key": "artifact_action:ctx_action_art_1_sent",
         "allow_waiting_start": True,
     }
+
+
+async def test_artifact_action_does_not_wake_waiting_goal_without_artifact_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_goal_progress = AsyncMock()
+    monkeypatch.setattr(
+        follow_up.GoalService,
+        "get_active_goal",
+        AsyncMock(return_value=_snapshot("waiting", extra_metadata={})),
+    )
+    monkeypatch.setattr(follow_up, "run_goal_progress_follow_up", run_goal_progress)
+
+    await follow_up.trigger_goal_progress_after_artifact_action(
+        conversation_id="conv_1",
+        action_part_id="ctx_action_art_1_sent",
+    )
+
+    run_goal_progress.assert_not_awaited()
+
+
+async def test_artifact_action_does_not_wake_in_progress_goal_without_artifact_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    run_goal_progress = AsyncMock()
+    monkeypatch.setattr(
+        follow_up.GoalService,
+        "get_active_goal",
+        AsyncMock(return_value=_snapshot("in_progress", extra_metadata={})),
+    )
+    monkeypatch.setattr(follow_up, "run_goal_progress_follow_up", run_goal_progress)
+
+    await follow_up.trigger_goal_progress_after_artifact_action(
+        conversation_id="conv_1",
+        action_part_id="ctx_action_art_1_sent",
+    )
+
+    run_goal_progress.assert_not_awaited()
 
 
 async def test_artifact_action_does_not_wake_terminal_goal(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -16,6 +16,41 @@ def _load_repair_migration_module() -> Any:
     return importlib.reload(importlib.import_module("migrations.versions.0105_repair_goal_foundation_schema"))
 
 
+def _load_details_event_migration_module() -> Any:
+    return importlib.reload(importlib.import_module("migrations.versions.0121_goal_details_updated_event"))
+
+
+def _load_deadline_journal_migration_module() -> Any:
+    return importlib.reload(importlib.import_module("migrations.versions.0120_goal_deadline_and_journal_events"))
+
+
+def _assert_downgrade_refuses_event_type(module: Any, *, event_type: str, error: str) -> None:
+    calls: list[tuple[str, Any]] = []
+
+    class _FakeBind:
+        def scalar(self, statement: Any) -> int:
+            calls.append(("scalar", str(statement)))
+            return 1
+
+    class _FakeOp:
+        def get_bind(self) -> _FakeBind:
+            return _FakeBind()
+
+        def drop_constraint(self, name: str, table_name: str, **kwargs: Any) -> None:
+            calls.append(("drop_constraint", (name, table_name, kwargs)))
+
+    module.op = _FakeOp()  # type: ignore[attr-defined]
+    try:
+        with pytest.raises(RuntimeError, match=error):
+            module.downgrade()
+    finally:
+        module.op = importlib.import_module("alembic").op  # type: ignore[attr-defined]
+
+    assert calls == [
+        ("scalar", f"SELECT COUNT(*) FROM goal_events WHERE event_type = '{event_type}'"),
+    ]
+
+
 def test_goals_migration_revision_chain() -> None:
     module = _load_migration_module()
 
@@ -201,3 +236,15 @@ def test_goal_repair_migration_updates_pre_release_goal_schema() -> None:
     assert "needs_user" not in created_constraints["check_goal_runs_status"][2]
     assert "continuation_requested" in created_constraints["check_goal_events_event_type"][2]
     assert "needs_user" not in created_constraints["check_goal_events_status_values"][2]
+
+
+def test_goal_details_event_downgrade_refuses_semantic_data_loss() -> None:
+    module = _load_details_event_migration_module()
+
+    _assert_downgrade_refuses_event_type(module, event_type="details_updated", error="details_updated rows")
+
+
+def test_goal_journal_event_downgrade_refuses_semantic_data_loss() -> None:
+    module = _load_deadline_journal_migration_module()
+
+    _assert_downgrade_refuses_event_type(module, event_type="journal_updated", error="journal_updated rows")

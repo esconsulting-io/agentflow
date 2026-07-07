@@ -1,14 +1,11 @@
 from __future__ import annotations
 
 from collections.abc import Iterator
-import importlib
 from typing import Any
 
 from framework.registry import tool_registry
 from tools.internal import background_sub_agents, model_council, model_election, podcast_episode
 from tools.tasks import tasks_tools
-
-sleep_module = importlib.import_module("tools.scheduling.sleep")
 
 
 def _single_value_enum_paths(node: Any, path: str = "$") -> Iterator[str]:
@@ -61,12 +58,5 @@ def test_model_council_and_election_descriptions_cross_reference_each_other():
     assert "Use model_council instead when the desired output is a synthesized judgment." in election_description
 
 
-def test_sleep_tool_is_registered_with_input_schema():
-    sleep_tool = tool_registry.get_tool("sleep")
-
-    assert sleep_tool is sleep_module.sleep.get()
-    assert sleep_tool.name == "sleep"
-    assert sleep_tool.input_schema_openai["type"] == "object"
-    assert sleep_tool.input_schema_openai["required"] == ["seconds"]
-    assert sleep_tool.input_schema_openai["properties"]["seconds"]["type"] == "integer"
-    assert sleep_tool.input_schema_openai["properties"]["note"]["type"] == "string"
+def test_sleep_tool_is_not_registered():
+    assert tool_registry.get_tool("sleep") is None

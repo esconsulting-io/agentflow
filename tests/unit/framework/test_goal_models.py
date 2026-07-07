@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime
+from datetime import datetime, timedelta
 
 from pydantic import ValidationError
 import pytest
@@ -15,6 +15,7 @@ from framework.goals.models import (
     GoalCreate,
     GoalCriterionData,
     GoalCriterionUpdate,
+    GoalDetailsUpdate,
     GoalEventData,
     GoalEvidence,
     GoalRunData,
@@ -50,6 +51,32 @@ def _evidence(summary: str = "Verified in the conversation") -> GoalEvidence:
 def test_goal_create_rejects_noncanonical_objective() -> None:
     with pytest.raises(ValidationError, match="objective cannot include leading or trailing whitespace"):
         GoalCreate(conversation_id="conv_1", objective=" ship the thing ")
+
+
+def test_goal_details_update_requires_meaningful_definition_change() -> None:
+    with pytest.raises(ValidationError, match="must include objective"):
+        GoalDetailsUpdate(expected_version=1, actor_type="agent", summary="No change.")
+
+
+def test_goal_details_update_rejects_ambiguous_deadline_update() -> None:
+    with pytest.raises(ValidationError, match="cannot both be set"):
+        GoalDetailsUpdate(
+            expected_version=1,
+            actor_type="agent",
+            summary="Move the deadline.",
+            deadline_at=datetime.now() + timedelta(days=7),
+            clear_deadline=True,
+        )
+
+
+def test_goal_details_update_rejects_noncanonical_objective() -> None:
+    with pytest.raises(ValidationError, match="objective cannot include leading or trailing whitespace"):
+        GoalDetailsUpdate(
+            expected_version=1,
+            actor_type="agent",
+            summary="Update the objective.",
+            objective=" Ship the thing",
+        )
 
 
 def test_goal_checkpoint_requires_actionable_update() -> None:

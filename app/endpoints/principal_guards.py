@@ -89,6 +89,8 @@ def require_scoped_machine_principal(
     detail: str,
 ) -> None:
     """Require a machine token carrying the endpoint-specific scope."""
+    if is_dev_bypass_principal(current_principal):
+        return
     require_machine_principal(current_principal, detail=detail)
     if not _machine_has_scope(current_principal, required_scope):
         raise HTTPException(

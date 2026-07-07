@@ -78,7 +78,7 @@ def test_session_context_block_excludes_page_runtime_block():
     assert "dashboard" not in result
 
 
-def test_active_goal_runtime_block_is_main_agent_only():
+def test_active_goal_runtime_block_is_available_to_delegated_agents():
     request_context = RuntimeContext(
         runtime_prompt_blocks={
             ACTIVE_GOAL_RUNTIME_BLOCK_NAME: "<active_goal_context>{}</active_goal_context>",
@@ -89,7 +89,9 @@ def test_active_goal_runtime_block_is_main_agent_only():
     main_agent_host = _MixinHost()
     main_agent_host.name = MAIN_AGENT_NAME
 
-    assert sub_agent_host._build_runtime_user_context_blocks(request_context) == []
+    assert sub_agent_host._build_runtime_user_context_blocks(request_context) == [
+        "<active_goal_context>{}</active_goal_context>"
+    ]
     assert main_agent_host._build_runtime_user_context_blocks(request_context) == [
         "<active_goal_context>{}</active_goal_context>"
     ]
@@ -827,7 +829,7 @@ def test_inject_runtime_context_puts_active_goal_on_main_agent_user_turn():
     assert "goal_1" in suffix_content
 
 
-def test_sub_agent_inject_runtime_context_keeps_only_replay_safe_context_on_user_turn():
+def test_sub_agent_inject_runtime_context_keeps_replay_safe_user_turn_and_active_goal_suffix():
     host = _MixinHost()
     host.name = "ResearchAgent"
     host.role = ExecutionType.SUB_AGENT
@@ -850,11 +852,14 @@ def test_sub_agent_inject_runtime_context_keeps_only_replay_safe_context_on_user
     )
 
     assert updated[0]["content"] == "stable system prefix"
-    assert len(updated) == 2
+    assert len(updated) == 3
     user_content = updated[1]["content"]
     assert "<page_context>dashboard</page_context>" in user_content
     assert "<user_memory>" not in user_content
     assert "<active_goal_context>" not in user_content
+    suffix_content = updated[-1]["content"]
+    assert "<active_goal_context>" in suffix_content
+    assert "goal_1" in suffix_content
 
 
 def test_inject_runtime_context_prepends_user_prompt_blocks_and_appends_context():

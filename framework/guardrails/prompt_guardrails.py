@@ -310,13 +310,15 @@ async def _evaluate_structured_guardrails(
         "prompt_guardrail_verdict",
         properties={
             "state": {"type": "integer", "enum": list(GUARDRAIL_STATES)},
-            "label": {"type": "string"},
-            "evidence": {"type": ["string", "null"]},
+            "label": {"type": "string", "description": "Empty string when state is 0."},
+            "evidence": {"type": ["string", "null"], "description": "Null or empty string when state is 0."},
             "triggered_guardrail_ids": {
                 "type": "array",
                 "items": {"type": "string", "enum": list(active_ids)},
+                "description": "Empty array when state is 0.",
             },
         },
+        required=["state", "label", "evidence", "triggered_guardrail_ids"],
     )
     active_guardrails = "\n\n".join(
         f'<guardrail id="{guardrail_id}">\n{settings["policy"]}\n</guardrail>'
@@ -331,7 +333,8 @@ async def _evaluate_structured_guardrails(
                 "structured JSON requested by the response format. Use state=1 only when a guardrail policy is "
                 "triggered with high confidence. Use state=-1 for caution-worthy cases that should not be blocked. "
                 "Use state=0 when all policies are clear. Keep label and evidence concise. Do not repeat raw secrets "
-                "or sensitive identifiers in evidence; use categories or redacted snippets instead.\n\n"
+                "or sensitive identifiers in evidence; use categories or redacted snippets instead. When state is 0, "
+                'label must be "", evidence must be null or "", and triggered_guardrail_ids must be [].\n\n'
                 f"{active_guardrails}"
             ),
         },

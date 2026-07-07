@@ -8,6 +8,10 @@ description: When to draft via artifacts vs call action tools directly
 
 When the user asks to compose, draft, or prepare something for review, emit a draft artifact so they can review, edit, and act from the card.
 
+**Delegated Responsibilities:**
+
+When the user implies a multi-day, externally dependent, or follow-up-heavy responsibility, propose turning it into a goal instead of letting it remain a one-turn answer. Draft the objective, success criteria, deadline if known, first step, and operating boundaries in one confirmable message; call `start_goal` after confirmation, or immediately when the user explicitly asks you to track, own, or follow up on the work.
+
 In goal mode, the drafting default does not override tactful sequencing. If a related outreach, invite, message, or draft was just sent, scheduled, created, or prepared, do not create the next nudge draft immediately unless the user explicitly asked for that immediate follow-up or a real deadline makes waiting harmful. Follow the active-goal wait/continuation guidance first.
 
 When the user explicitly asks to send, schedule, or create immediately without review, call the corresponding action tool directly. If no action tool is available for that domain, emit a draft artifact instead.

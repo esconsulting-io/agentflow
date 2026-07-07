@@ -3,6 +3,7 @@ from __future__ import annotations
 from datetime import datetime, timedelta
 import json
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -12,10 +13,12 @@ from framework.goals.conversation_markers import (
     goal_user_attention_marker_kind,
 )
 from framework.goals.models import (
+    GOAL_JOURNAL_MAX_CHARS,
     GoalCheckpoint,
     GoalContinuationCreate,
     GoalContinuationData,
     GoalContinuationRequest,
+    GoalDetailsUpdate,
     GoalEventData,
     GoalEvidence,
     GoalRunData,
@@ -164,6 +167,224 @@ async def test_get_latest_conversation_goal_reads_latest_goal_without_open_statu
     assert "archived_at IS NULL" in session.sql
     assert "ORDER BY updated_at DESC, created_at DESC" in session.sql
     assert session.params == {"conversation_id": "conv_1"}
+
+
+async def test_update_goal_journal_rejects_oversize_journal_before_db(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _get_database() -> object:
+        raise AssertionError("journal validation should run before database access")
+
+    monkeypatch.setattr(goal_service_module, "get_database", _get_database)
+
+    with pytest.raises(GoalServiceError, match=f"journal cannot exceed {GOAL_JOURNAL_MAX_CHARS} characters"):
+        await GoalService.update_goal_journal(
+            "goal_1",
+            expected_version=1,
+            triggered_by_id="call_1",
+            summary="Updated working memory",
+            journal="x" * (GOAL_JOURNAL_MAX_CHARS + 1),
+        )
+
+
+async def test_update_goal_journal_does_not_overwrite_current_summary(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _JournalSession(_Session):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls: list[tuple[str, dict[str, Any]]] = []
+
+        async def execute(self, statement: Any, params: dict[str, Any]) -> _UpdateGoalResult:
+            self.calls.append((str(statement), dict(params)))
+            return _UpdateGoalResult(
+                {
+                    **_goal(version=4).model_dump(),
+                    "current_summary": "Existing progress summary",
+                    "extra_metadata": {"goal_journal": "Remember the user's preference."},
+                    "updated_at": _now(),
+                }
+            )
+
+    session = _JournalSession()
+    snapshot = _snapshot("in_progress").model_copy(
+        update={"goal": _goal(version=4).model_copy(update={"current_summary": "Existing progress summary"})}
+    )
+
+    async def _get_database() -> _Db:
+        return _Db(session)
+
+    async def _fetch_goal_for_update(_session: _Session, goal_id: str) -> GoalRunData:
+        assert _session is session
+        assert goal_id == "goal_1"
+        return _goal(version=3).model_copy(update={"current_summary": "Existing progress summary"})
+
+    async def _append_event(*_args: object, **_kwargs: object) -> int:
+        return 42
+
+    async def _project_conversation_goal_snapshot(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    async def _advance_open_continuations_to_version(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    async def _project_goal_attention_marker(*_args: object, **kwargs: Any) -> None:
+        assert kwargs["resolve_when_absent"] is False
+
+    async def _fetch_snapshot(_session: _Session, goal_id: str) -> GoalSnapshot:
+        assert _session is session
+        assert goal_id == "goal_1"
+        return snapshot
+
+    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
+    monkeypatch.setattr(goal_service_module, "get_database", _get_database)
+    monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", AsyncMock())
+    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
+    monkeypatch.setattr(
+        GoalService,
+        "_project_conversation_goal_snapshot",
+        staticmethod(_project_conversation_goal_snapshot),
+    )
+    monkeypatch.setattr(
+        GoalService,
+        "_advance_open_continuations_to_version",
+        staticmethod(_advance_open_continuations_to_version),
+    )
+    monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
+    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
+
+    result = await GoalService.update_goal_journal(
+        "goal_1",
+        expected_version=3,
+        triggered_by_id="call_1",
+        summary="Updated working memory",
+        journal="Remember the user's preference.",
+    )
+
+    assert result.goal.current_summary == "Existing progress summary"
+    sql, params = session.calls[0]
+    assert "current_summary" not in sql
+    assert "current_summary" not in params
+    assert session.committed is True
+
+
+async def test_update_goal_details_updates_definition_and_records_event(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    deadline = datetime.now() + timedelta(days=3)
+
+    class _DetailsSession(_Session):
+        def __init__(self) -> None:
+            super().__init__()
+            self.calls: list[tuple[str, dict[str, Any]]] = []
+
+        async def execute(self, statement: Any, params: dict[str, Any]) -> _UpdateGoalResult:
+            self.calls.append((str(statement), dict(params)))
+            return _UpdateGoalResult(
+                {
+                    **_goal(version=4).model_dump(),
+                    "objective": "Finish the rollout and send the customer summary",
+                    "current_summary": "Scope and deadline updated.",
+                    "deadline_at": deadline,
+                    "extra_metadata": {"operating_boundaries": "Draft external messages before sending."},
+                    "updated_at": _now(),
+                }
+            )
+
+    session = _DetailsSession()
+    snapshot = _snapshot("in_progress").model_copy(
+        update={
+            "goal": _goal(version=4).model_copy(
+                update={
+                    "objective": "Finish the rollout and send the customer summary",
+                    "current_summary": "Scope and deadline updated.",
+                    "deadline_at": deadline,
+                    "extra_metadata": {"operating_boundaries": "Draft external messages before sending."},
+                }
+            )
+        }
+    )
+    calls: list[tuple[str, dict[str, Any]]] = []
+
+    async def _get_database() -> _Db:
+        return _Db(session)
+
+    async def _fetch_goal_for_update(_session: _Session, goal_id: str) -> GoalRunData:
+        assert _session is session
+        assert goal_id == "goal_1"
+        return _goal(version=3)
+
+    async def _append_event(_session: _Session, **kwargs: Any) -> int:
+        calls.append(("append_event", kwargs))
+        return 43
+
+    async def _project_conversation_goal_snapshot(_session: _Session, **kwargs: Any) -> None:
+        calls.append(("project_conversation_goal_snapshot", kwargs))
+
+    async def _advance_open_continuations_to_version(_session: _Session, **kwargs: Any) -> None:
+        calls.append(("advance_open_continuations_to_version", kwargs))
+
+    async def _project_goal_attention_marker(_session: _Session, **kwargs: Any) -> None:
+        calls.append(("project_goal_attention_marker", kwargs))
+
+    async def _fetch_snapshot(_session: _Session, goal_id: str) -> GoalSnapshot:
+        assert _session is session
+        assert goal_id == "goal_1"
+        return snapshot
+
+    monkeypatch.setattr(goal_service_module, "utc_now_naive", _now)
+    monkeypatch.setattr(goal_service_module, "get_database", _get_database)
+    monkeypatch.setattr(goal_service_module, "notify_conversation_stream_changed", AsyncMock())
+    monkeypatch.setattr(GoalService, "_fetch_goal_for_update", staticmethod(_fetch_goal_for_update))
+    monkeypatch.setattr(GoalService, "_has_event_idempotency_key", AsyncMock(return_value=False))
+    monkeypatch.setattr(GoalService, "_append_event", staticmethod(_append_event))
+    monkeypatch.setattr(
+        GoalService,
+        "_project_conversation_goal_snapshot",
+        staticmethod(_project_conversation_goal_snapshot),
+    )
+    monkeypatch.setattr(
+        GoalService,
+        "_advance_open_continuations_to_version",
+        staticmethod(_advance_open_continuations_to_version),
+    )
+    monkeypatch.setattr(GoalService, "_project_goal_attention_marker", staticmethod(_project_goal_attention_marker))
+    monkeypatch.setattr(GoalService, "_fetch_snapshot", staticmethod(_fetch_snapshot))
+
+    result = await GoalService.update_goal_details(
+        "goal_1",
+        GoalDetailsUpdate(
+            expected_version=3,
+            actor_type="agent",
+            actor_id="tool_call_1",
+            summary="Scope and deadline updated.",
+            objective="Finish the rollout and send the customer summary",
+            deadline_at=deadline,
+            metadata={"operating_boundaries": "Draft external messages before sending."},
+            idempotency_key="goal_update:goal_1:tool_call_1",
+        ),
+    )
+
+    assert result is snapshot
+    sql, params = session.calls[0]
+    assert "objective = :objective" in sql
+    assert params["objective"] == "Finish the rollout and send the customer summary"
+    assert params["deadline_at"] == deadline
+    assert json.loads(params["extra_metadata"]) == {"operating_boundaries": "Draft external messages before sending."}
+    assert session.committed is True
+    assert calls[0][0] == "append_event"
+    assert calls[0][1]["event_type"] == "details_updated"
+    assert calls[0][1]["payload"] == {
+        "summary": "Scope and deadline updated.",
+        "updates": {
+            "deadline_at": deadline.isoformat(),
+            "metadata": {"operating_boundaries": "Draft external messages before sending."},
+            "objective": "Finish the rollout and send the customer summary",
+        },
+    }
+    assert calls[2][0] == "advance_open_continuations_to_version"
+    assert calls[3][1]["resolve_when_absent"] is False
 
 
 async def test_try_mark_goal_reminder_injected_updates_cadence_metadata(
@@ -2194,6 +2415,22 @@ async def test_list_recent_events_reads_latest_events(monkeypatch: pytest.Monkey
     assert session.params == {"goal_id": "goal_1", "limit": 20}
 
 
+async def test_list_events_after_version_reads_versioned_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    session = _ListEventsSession()
+
+    async def _get_database() -> _Db:
+        return _Db(session)
+
+    monkeypatch.setattr(goal_service_module, "get_database", _get_database)
+
+    assert await GoalService.list_events_after_version("goal_1", after_version=12) == []
+    assert session.sql is not None
+    assert "to_version > :after_version" in session.sql
+    assert "ORDER BY sequence ASC" in session.sql
+    assert "LIMIT" not in session.sql
+    assert session.params == {"goal_id": "goal_1", "after_version": 12}
+
+
 class _ScalarResult:
     def __init__(self, value: object | None) -> None:
         self._value = value
@@ -2612,6 +2849,25 @@ async def test_project_goal_attention_marker_resolves_marker_for_non_attention_s
         "goal_id": "goal_1",
         "updated_at": _now(),
     }
+
+
+async def test_project_goal_attention_marker_can_preserve_absent_projection() -> None:
+    session = _MarkerProjectionSession()
+    goal = _goal(version=4).model_copy(
+        update={
+            "status": "waiting",
+            "current_status_message": "Waiting on webhook reply",
+        }
+    )
+
+    await GoalService._project_goal_attention_marker(
+        session,
+        goal=goal,
+        now=_now(),
+        resolve_when_absent=False,
+    )
+
+    assert session.executes == []
 
 
 def test_goal_attention_marker_projection_ignores_background_progress_states() -> None:

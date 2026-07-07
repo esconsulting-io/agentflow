@@ -12,6 +12,7 @@ from types import SimpleNamespace
 import pytest
 
 from config.settings import REFLECTION_TRIVIAL_DRAFT_MAX_CHARS
+from framework.agents import agent as agent_module
 from framework.agents._models import (
     ChatTurnResult,
     LLMCallOverrides,
@@ -92,6 +93,38 @@ def _scripted_reflect(outcomes: list[tuple[bool, str]]):
         yield Event.end(call_id=call_id, result={"adequate": adequate, "critique": critique}, seq=1)
 
     return _reflect
+
+
+@pytest.mark.asyncio
+async def test_reflection_tool_resolves_internal_tool_without_registering_it(monkeypatch):
+    agent = Agent(name="ReflectAgent", enable_reflection=False)
+    captured: dict[str, object] = {}
+
+    class _ReflectionTool:
+        name = "reflection"
+
+        async def run(self, **kwargs):  # noqa: ANN001
+            captured.update(kwargs)
+            yield Event.end(
+                call_id=kwargs["call_id"],
+                result={"adequate": True, "critique": ""},
+                seq=1,
+            )
+
+    monkeypatch.setattr(agent_module.tool_registry, "get_capability_tools", lambda: {"reflection": _ReflectionTool()})
+
+    events = [
+        event
+        async for event in agent._run_reflection_tool(
+            {"response": "ok", "original_query": "question"},
+            call_id="reflection_1",
+        )
+    ]
+
+    assert events[-1].type == EventType.END
+    assert events[-1].content["result"] == {"adequate": True, "critique": ""}
+    assert captured["call_id"] == "reflection_1"
+    assert agent.tool_manager.get_tool("reflection") is None
 
 
 @pytest.mark.asyncio
@@ -228,6 +261,38 @@ async def test_substantive_first_turn_still_reflects(monkeypatch, captured_persi
 
     assert reflected["n"] == 1, "a substantive answer must still be judged"
     assert captured_persist == [("final", _SUBSTANTIVE, True)]
+
+
+@pytest.mark.asyncio
+async def test_missing_reflection_tool_approves_draft_as_unverified(monkeypatch, captured_persist):
+    agent = Agent(name="ReflectAgent", enable_reflection=True, max_turns=3)
+    context = _context()
+    run_state = _run_state(max_turns=3, max_reflection_attempts=3)
+
+    async def _missing_reflect(self, *args, **kwargs):  # noqa: ANN001, ARG001
+        raise ValueError("Reflection tool not found")
+        yield None
+
+    async def _noop_dispatch(self, **_kwargs):  # noqa: ANN001
+        if False:
+            yield None
+
+    monkeypatch.setattr(Agent, "_process_chat_turn", _content_turn(_SUBSTANTIVE))
+    monkeypatch.setattr(Agent, "reflect", _missing_reflect)
+    monkeypatch.setattr(Agent, "_dispatch_tool_calls", _noop_dispatch)
+
+    events = [event async for event in agent._run_turn_loop(context=context, run_state=run_state)]
+
+    assert [
+        e
+        for e in events
+        if e.type == EventType.REFINEMENT
+        and isinstance(e.content, dict)
+        and e.content.get("reflection_adequate") is False
+    ] == []
+    assert captured_persist == [("final", _SUBSTANTIVE, True)]
+    assert run_state.reflection_history[0]["verdict_missing"] is True
+    assert run_state.turn_state.completed is True
 
 
 def test_trivial_threshold_boundary_is_inclusive():

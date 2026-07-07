@@ -13,9 +13,12 @@ from typing import Annotated, Any, Literal, TypeAlias, get_args
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
+from framework.utils.datetime_utils import utc_now_naive
+
 JsonObject: TypeAlias = Annotated[dict[str, Any], Field(strict=True)]
 StrictPositiveInt: TypeAlias = Annotated[int, Field(strict=True, ge=1)]
 StrictNonNegativeInt: TypeAlias = Annotated[int, Field(strict=True, ge=0)]
+StrictBool: TypeAlias = Annotated[bool, Field(strict=True)]
 
 GoalRunStatus: TypeAlias = Literal["in_progress", "waiting", "blocked", "paused", "completed", "cancelled"]
 GoalCriterionStatus: TypeAlias = Literal["pending", "in_progress", "satisfied", "failed", "skipped"]
@@ -29,6 +32,8 @@ GoalEventType: TypeAlias = Literal[
     "reopened",
     "archived",
     "criteria_updated",
+    "details_updated",
+    "journal_updated",
     "continuation_started",
     "continuation_closed",
     "continuation_requested",
@@ -78,6 +83,7 @@ OBJECTIVE_MAX_CHARS = 4000
 CRITERION_TITLE_MAX_CHARS = 500
 SUMMARY_MAX_CHARS = 4000
 SHORT_TEXT_MAX_CHARS = 500
+GOAL_JOURNAL_MAX_CHARS = 8000
 
 
 class GoalContractError(ValueError):
@@ -114,6 +120,16 @@ def _validate_optional_canonical_string(
     if value is None:
         return None
     return _validate_canonical_string(value, field_name, max_chars=max_chars)
+
+
+def _validate_future_utc_naive(value: datetime | None, field_name: str) -> datetime | None:
+    if value is None:
+        return None
+    if value.tzinfo is not None:
+        raise ValueError(f"{field_name} must be UTC-naive without timezone info")
+    if value <= utc_now_naive():
+        raise ValueError(f"{field_name} must be in the future")
+    return value
 
 
 def _json_object(value: Mapping[str, Any], field_name: str) -> dict[str, Any]:
@@ -211,6 +227,7 @@ class GoalCreate(_StrictGoalModel):
     conversation_id: str = Field(min_length=1, max_length=255)
     objective: str = Field(min_length=1, max_length=OBJECTIVE_MAX_CHARS)
     created_by_user_id: str | None = Field(default=None, max_length=255)
+    deadline_at: datetime | None = None
     criteria: list[GoalCriterionDraft] = Field(default_factory=list, max_length=50)
     metadata: JsonObject = Field(default_factory=dict)
 
@@ -228,6 +245,58 @@ class GoalCreate(_StrictGoalModel):
     @classmethod
     def _validate_created_by_user_id(cls, value: str | None) -> str | None:
         return _validate_optional_canonical_string(value, "created_by_user_id", max_chars=255)
+
+    @field_validator("deadline_at")
+    @classmethod
+    def _validate_deadline_at(cls, value: datetime | None) -> datetime | None:
+        return _validate_future_utc_naive(value, "deadline_at")
+
+
+class GoalDetailsUpdate(_StrictGoalModel):
+    """Update the goal definition without changing lifecycle status."""
+
+    expected_version: StrictPositiveInt
+    actor_type: GoalActorType
+    actor_id: str | None = Field(default=None, max_length=255)
+    summary: str = Field(min_length=1, max_length=SUMMARY_MAX_CHARS)
+    objective: str | None = Field(default=None, min_length=1, max_length=OBJECTIVE_MAX_CHARS)
+    deadline_at: datetime | None = None
+    clear_deadline: StrictBool = False
+    metadata: JsonObject = Field(default_factory=dict)
+    idempotency_key: str | None = Field(default=None, max_length=255)
+
+    @field_validator("actor_id")
+    @classmethod
+    def _validate_actor_id(cls, value: str | None) -> str | None:
+        return _validate_optional_canonical_string(value, "actor_id", max_chars=255)
+
+    @field_validator("summary")
+    @classmethod
+    def _validate_summary(cls, value: str) -> str:
+        return _validate_canonical_string(value, "summary", max_chars=SUMMARY_MAX_CHARS)
+
+    @field_validator("objective")
+    @classmethod
+    def _validate_objective(cls, value: str | None) -> str | None:
+        return _validate_optional_canonical_string(value, "objective", max_chars=OBJECTIVE_MAX_CHARS)
+
+    @field_validator("deadline_at")
+    @classmethod
+    def _validate_deadline_at(cls, value: datetime | None) -> datetime | None:
+        return _validate_future_utc_naive(value, "deadline_at")
+
+    @field_validator("idempotency_key")
+    @classmethod
+    def _validate_idempotency_key(cls, value: str | None) -> str | None:
+        return _validate_optional_canonical_string(value, "idempotency_key", max_chars=255)
+
+    @model_validator(mode="after")
+    def _validate_meaningful_update(self) -> GoalDetailsUpdate:
+        if self.deadline_at is not None and self.clear_deadline:
+            raise ValueError("deadline_at and clear_deadline cannot both be set")
+        if self.objective is None and self.deadline_at is None and not self.clear_deadline and not self.metadata:
+            raise ValueError("goal details update must include objective, deadline_at, clear_deadline, or metadata")
+        return self
 
 
 class GoalCheckpoint(_StrictGoalModel):
@@ -365,6 +434,7 @@ class GoalRunData(_StrictGoalModel):
     created_by_user_id: str | None = None
     current_summary: str | None = None
     current_status_message: str | None = None
+    deadline_at: datetime | None = None
     extra_metadata: JsonObject = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime

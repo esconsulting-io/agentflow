@@ -2,11 +2,13 @@
 
 from __future__ import annotations
 
+from datetime import datetime
 from typing import Any
 
 from framework.database.base import ConversationMarkerData
 from framework.execution.runtime_context import RuntimeContext
-from framework.goals.models import GoalContinuationData, GoalEvidence, GoalSnapshot
+from framework.goals.metadata import GOAL_JOURNAL_METADATA_KEY
+from framework.goals.models import GoalContinuationData, GoalCriterionData, GoalEvidence, GoalSnapshot
 from framework.goals.prompt_json import json_for_goal_prompt
 from framework.prompts.block_registry import wrap_prompt_block
 from framework.prompts.runtime_block_names import (
@@ -14,8 +16,10 @@ from framework.prompts.runtime_block_names import (
     ACTIVE_GOAL_RUNTIME_BLOCK_NAME,
     GOAL_MODE_PROMPT_BLOCK_NAME,
 )
+from framework.utils.datetime_utils import seconds_between, utc_now_naive
 
 _CRITERIA_OPEN_STATUSES = frozenset({"pending", "in_progress"})
+_MAX_PROMPT_EVIDENCE_PER_CRITERION = 5
 
 
 def build_goal_prompt_snapshot(
@@ -25,6 +29,7 @@ def build_goal_prompt_snapshot(
     continuations: list[GoalContinuationData] | None = None,
 ) -> dict[str, Any]:
     """Build the JSON-serializable active-goal snapshot shown to the root agent."""
+    now = utc_now_naive()
     return {
         "goal": {
             "id": snapshot.goal.id,
@@ -34,26 +39,22 @@ def build_goal_prompt_snapshot(
             "objective": snapshot.goal.objective,
             "current_summary": snapshot.goal.current_summary,
             "current_status_message": snapshot.goal.current_status_message,
+            "operating_boundaries": _metadata_string(snapshot.goal.extra_metadata, "operating_boundaries"),
+            "deadline_at": _to_iso(snapshot.goal.deadline_at),
+            "created_at": _to_iso(snapshot.goal.created_at),
+            "updated_at": _to_iso(snapshot.goal.updated_at),
         },
+        "timing": _timing_prompt_payload(snapshot, continuations or [], now=now),
+        "journal": _journal_prompt_payload(snapshot),
         "progress": _progress_prompt_payload(snapshot),
         "criteria": [
-            {
-                "id": criterion.id,
-                "title": criterion.title,
-                "status": criterion.status,
-                "ordinal": criterion.ordinal,
-                "note": criterion.note,
-                "evidence": [_evidence_prompt_payload(evidence) for evidence in criterion.evidence],
-            }
+            _criterion_prompt_payload(criterion)
             for criterion in sorted(snapshot.criteria, key=lambda item: (item.ordinal, item.id))
         ],
         "attention": _attention_prompt_payload(attention_marker),
         "waiting_on_artifact": _waiting_on_artifact_prompt_payload(snapshot),
         "active_continuations": [
-            {
-                "status": continuation.status,
-                "summary": continuation.summary,
-            }
+            _continuation_prompt_payload(continuation, now=now)
             for continuation in (continuations or [])
             if continuation.status == "active"
         ],
@@ -100,49 +101,35 @@ def goal_action_instruction_lines() -> list[str]:
     """Return reusable goal-mode action rules for every hidden and visible goal turn."""
     return [
         "Use the goal state to choose the next bounded step when the latest user turn is about the goal.",
-        "When the goal involves real-world timing, external people, customer impact, user review, or ambiguous "
-        "sequencing, load the goal-management skill before choosing the next step.",
         "If the user asks about something unrelated, answer that request without changing the goal.",
-        "Blocked goals are still active; if the latest user turn or available tools resolve the blocker, take the "
-        "recovery step instead of treating blocked as terminal.",
-        "If attention is present, the goal needs that user reply, approval, or review before it can proceed.",
-        "If active_continuations is non-empty, a continuation already owns that wait. Do not request a duplicate "
-        "continuation for the same wait.",
-        "State concrete progress, blockers, needed user input, or external waiting clearly in your response.",
-        "When you need explicit user input, approval, or review, use the existing structured question or approval "
-        "tools when they are available so the conversation can show the right attention state.",
-        "When a specific artifact is the next user-owned decision for the goal, call wait_for_artifact_response "
-        "with that artifact id, or with artifact_type when the artifact was just created and no id is visible yet. "
-        "Do not rely on prose alone to pause the goal on an artifact.",
-        "If the user must approve, authorize, review, validate, choose, or provide missing details before the goal "
-        "can proceed, ask for that next action clearly and do not claim the goal is complete.",
-        "Goal progress is projected after the turn; do not invent hidden criteria or mark completion without "
+        "Load the goal-management skill when the goal involves real-world timing, external people, customer impact, "
+        "user review, or ambiguous sequencing.",
+        "Use professional judgment: make low-risk reversible progress when the next step is clear, and seek user "
+        "input for irreversible, externally visible, financial, security, legal, customer-impacting, or socially "
+        "sensitive actions.",
+        "You own intentional durable state: use update_goal for objective/deadline/boundary changes, "
+        "update_goal_journal for compact working memory, update_goal_criteria for success-criteria changes, "
+        "checkpoint_goal for progress/evidence/user-attention/block/cancel states, and complete_goal only with "
         "completion-grade evidence.",
-        "Treat durable artifact action events as factual progress. If an artifact action sends, schedules, creates, "
-        "launches, submits, or otherwise changes real-world state, use that event as the latest state before choosing "
-        "the next step.",
-        "After an outbound real-world action, if success depends on another person, system, or time window, the next "
-        "step is usually a durable workflow-backed wait rather than an immediate nudge, repeated "
-        "action, or question asking the user what to do next.",
-        "Treat draft artifacts for emails, messages, invites, tasks, and similar outbound nudges as outbound touches "
-        "for sequencing. Do not create, draft, schedule, or send a second related outbound touch immediately unless "
-        "the user explicitly requested that immediate follow-up, the previous action failed, or a concrete deadline "
-        "makes waiting harmful.",
-        "When tactful timing is the blocker, wait before the next outreach: use delay for a fixed pause, wait_until "
-        "for one timer/date/property/event condition, or wait_for_any for a race before deciding whether any "
-        "follow-up is still needed.",
-        "After scheduling a wait primitive, stop. Do not also draft, schedule, or send the follow-up that the wait "
-        "is meant to decide.",
-        "For explicit wait-related objectives or criteria, including waiting after a delay, after a reply, or after "
-        "an external condition, do not provide the wait-dependent final result until a durable workflow-backed wait "
-        "has actually completed.",
-        "When the goal needs to pause or wait for the world, use the goal runtime primitives: delay for a fixed "
-        "pause, wait_until for one timer/date/property/event condition, or wait_for_any for a race. Do not use wait "
-        "primitives to mark the goal complete.",
-        "Do not tell the user you are watching, monitoring, waiting for a reply, or will continue later unless "
-        "delay, wait_until, or wait_for_any has succeeded, or active_continuations already shows that wait. If no "
-        "automated workflow-backed wait option exists, say what cannot be automated and ask the user for the next "
-        "manual step without also providing the final wait-dependent result.",
+        "After material progress, evidence, user-attention requests, blocker discovery, criteria changes, journal "
+        "changes, or completion, persist the right goal state before ending; prose alone is not durable state.",
+        "If attention is present, the goal needs that user reply, approval, or review before it can proceed.",
+        "Blocked goals are still active; if new input or evidence resolves the blocker, take the recovery step.",
+        "Use durable wait primitives for outside-world timing, replies, webhooks, field/status/object changes, or "
+        "artifact review; call list_goal_wait_events before event waits and copy catalog event_id/filter fields "
+        "exactly; "
+        "use wait_for_any with an external branch plus a scheduled branch for races; deadline_at is only a true goal "
+        "due date, not a short timer. Do not claim monitoring or future continuation unless the wait tool succeeded "
+        "or active_continuations already shows that wait.",
+        "Active continuations already own their waits; do not schedule a duplicate wait for the same outside "
+        "condition.",
+        "If new user input or external evidence makes an active wait moot, use cancel_wait before checkpointing the "
+        "now-current state.",
+        "After scheduling a wait, stop and do not also perform the wait-dependent follow-up or final result.",
+        "When a check-in, timeout, or stale-wait reassessment fires, re-arm the wait if waiting is still appropriate; "
+        "otherwise checkpoint the next user-owned, blocked, cancelled, complete, or immediately actionable state.",
+        "Treat durable artifact action events as factual progress, and do not mark completion without evidence that "
+        "the objective and criteria are done.",
     ]
 
 
@@ -182,6 +169,9 @@ def build_goal_reminder_prompt(
             )
         )
     lines.append("Focus on the next bounded step and keep the user oriented on progress or blockers.")
+    lines.append(
+        "Persist material progress, evidence, status, criteria, or journal changes with goal tools before ending."
+    )
     return wrap_prompt_block(ACTIVE_GOAL_REMINDER_BLOCK_NAME, "\n".join(lines))
 
 
@@ -249,6 +239,27 @@ def _attention_prompt_payload(marker: ConversationMarkerData | None) -> dict[str
     }
 
 
+def _criterion_prompt_payload(criterion: GoalCriterionData) -> dict[str, Any]:
+    rendered_evidence = criterion.evidence[-_MAX_PROMPT_EVIDENCE_PER_CRITERION:]
+    payload = {
+        "id": criterion.id,
+        "title": criterion.title,
+        "status": criterion.status,
+        "ordinal": criterion.ordinal,
+        "note": criterion.note,
+        "evidence": [_evidence_prompt_payload(evidence) for evidence in rendered_evidence],
+    }
+    omitted_count = len(criterion.evidence) - len(rendered_evidence)
+    if omitted_count > 0:
+        payload["evidence_omitted_count"] = omitted_count
+    return payload
+
+
+def _metadata_string(metadata: dict[str, Any], key: str) -> str | None:
+    value = metadata.get(key)
+    return value if isinstance(value, str) and value else None
+
+
 def _waiting_on_artifact_prompt_payload(snapshot: GoalSnapshot) -> dict[str, str] | None:
     if snapshot.goal.status != "waiting":
         return None
@@ -274,12 +285,71 @@ def _waiting_on_artifact_prompt_payload(snapshot: GoalSnapshot) -> dict[str, str
     }
 
 
+def _journal_prompt_payload(snapshot: GoalSnapshot) -> str | None:
+    value = snapshot.goal.extra_metadata.get(GOAL_JOURNAL_METADATA_KEY)
+    return value if isinstance(value, str) and value else None
+
+
 def _evidence_prompt_payload(evidence: GoalEvidence) -> dict[str, str]:
     return {
         "source_type": evidence.source_type,
         "source_id": evidence.source_id,
         "summary": evidence.summary,
     }
+
+
+def _timing_prompt_payload(
+    snapshot: GoalSnapshot,
+    continuations: list[GoalContinuationData],
+    *,
+    now: datetime,
+) -> dict[str, Any]:
+    deadline_seconds = seconds_between(now, snapshot.goal.deadline_at) if snapshot.goal.deadline_at else None
+    return {
+        "current_datetime": _to_iso(now),
+        "elapsed_seconds": _elapsed_seconds(snapshot.goal.created_at, now),
+        "seconds_since_last_goal_update": _elapsed_seconds(snapshot.goal.updated_at, now),
+        "deadline_at": _to_iso(snapshot.goal.deadline_at),
+        "seconds_until_deadline": deadline_seconds,
+        "deadline_status": _deadline_status(deadline_seconds),
+        "active_wait_count": sum(1 for continuation in continuations if continuation.status == "active"),
+    }
+
+
+def _continuation_prompt_payload(continuation: GoalContinuationData, *, now: datetime) -> dict[str, Any]:
+    return {
+        "status": continuation.status,
+        "summary": continuation.summary,
+        "wait_kind": continuation.wait_kind,
+        "expected_fire_at": _to_iso(continuation.expected_fire_at),
+        "health_check_at": _to_iso(continuation.health_check_at),
+        "created_at": _to_iso(continuation.created_at),
+        "updated_at": _to_iso(continuation.updated_at),
+        "elapsed_seconds": _elapsed_seconds(continuation.created_at, now),
+        "seconds_since_last_activity": _elapsed_seconds(continuation.updated_at, now),
+        "seconds_until_expected_fire": (
+            seconds_between(now, continuation.expected_fire_at) if continuation.expected_fire_at else None
+        ),
+        "seconds_until_health_check": (
+            seconds_between(now, continuation.health_check_at) if continuation.health_check_at else None
+        ),
+    }
+
+
+def _deadline_status(seconds_until_deadline: int | None) -> str:
+    if seconds_until_deadline is None:
+        return "none"
+    return "overdue" if seconds_until_deadline < 0 else "upcoming"
+
+
+def _to_iso(value: datetime | None) -> str | None:
+    if value is None:
+        return None
+    return value.isoformat()
+
+
+def _elapsed_seconds(start: datetime, end: datetime) -> int:
+    return max(0, seconds_between(start, end))
 
 
 def _progress_prompt_payload(snapshot: GoalSnapshot) -> dict[str, Any]:

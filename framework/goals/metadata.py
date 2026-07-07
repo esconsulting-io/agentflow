@@ -13,6 +13,7 @@ GOAL_METADATA_LAST_ID_KEY = "last_goal_id"
 GOAL_METADATA_LAST_STATUS_KEY = "last_goal_status"
 GOAL_METADATA_LAST_VERSION_KEY = "last_goal_snapshot_version"
 GOAL_METADATA_LAST_EVENT_SEQUENCE_KEY = "last_goal_event_sequence"
+GOAL_JOURNAL_METADATA_KEY = "goal_journal"
 
 GOAL_METADATA_RESERVED_KEYS = frozenset(
     {

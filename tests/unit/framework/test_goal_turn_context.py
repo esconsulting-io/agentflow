@@ -133,8 +133,36 @@ def test_prompt_snapshot_matches_goal_and_sorts_criteria() -> None:
     }
     assert payload["attention"] == {"kind": "needs_reply", "severity": "info"}
     assert payload["waiting_on_artifact"] is None
-    assert payload["active_continuations"] == [{"status": "active", "summary": "Waiting for Contact A to reply"}]
+    assert payload["timing"]["current_datetime"] is not None
+    assert payload["timing"]["elapsed_seconds"] >= 0
+    assert payload["timing"]["active_wait_count"] == 1
+    assert payload["journal"] is None
+    active_wait = payload["active_continuations"][0]
+    assert active_wait["status"] == "active"
+    assert active_wait["summary"] == "Waiting for Contact A to reply"
+    assert active_wait["created_at"] == _now().isoformat()
+    assert "workflow_id" not in active_wait
+    assert "workflow_run_id" not in active_wait
     assert "metadata" not in payload["criteria"][0]["evidence"][0]
+
+
+def test_prompt_snapshot_includes_boundaries_and_caps_criterion_evidence() -> None:
+    evidence = [
+        GoalEvidence(
+            source_type="tool_result",
+            source_id=f"mail_{index}",
+            summary=f"Provider accepted outbound message {index}.",
+        )
+        for index in range(7)
+    ]
+    snapshot = _snapshot(extra_metadata={"operating_boundaries": "Draft external messages for review."})
+    criterion = snapshot.criteria[1].model_copy(update={"evidence": evidence})
+    payload = build_goal_prompt_snapshot(snapshot.model_copy(update={"criteria": [snapshot.criteria[0], criterion]}))
+
+    assert payload["goal"]["operating_boundaries"] == "Draft external messages for review."
+    rendered_evidence = payload["criteria"][0]["evidence"]
+    assert [item["source_id"] for item in rendered_evidence] == ["mail_2", "mail_3", "mail_4", "mail_5", "mail_6"]
+    assert payload["criteria"][0]["evidence_omitted_count"] == 2
 
 
 def test_prompt_snapshot_includes_current_artifact_wait_only() -> None:
@@ -197,19 +225,16 @@ def test_goal_mode_prompt_contains_stable_goal_instructions() -> None:
 
     assert prompt.startswith(f"<{GOAL_MODE_PROMPT_BLOCK_NAME}>")
     assert "This conversation has an active user goal." in prompt
-    assert "wait_for_artifact_response" in prompt
-    assert "ask for that next action clearly and do not claim the goal is complete" in prompt
-    assert "load the goal-management skill" in prompt
-    assert "Blocked goals are still active" in prompt
-    assert "For explicit wait-related objectives or criteria" in prompt
-    assert "after a delay, after a reply, or after an external condition" in prompt
-    assert "durable workflow-backed wait" in prompt
-    assert "without also providing the final wait-dependent result" in prompt
-    assert "second related outbound touch immediately" in prompt
-    assert "delay for a fixed pause" in prompt
-    assert "wait_until for one timer/date/property/event condition" in prompt
-    assert "wait_for_any for a race" in prompt
-    assert "delay, wait_until, or wait_for_any has succeeded" in prompt
+    assert "Load the goal-management skill" in prompt
+    assert "checkpoint_goal for progress/evidence/user-attention/block/cancel states" in prompt
+    assert "complete_goal only with completion-grade evidence" in prompt
+    assert "Use durable wait primitives for outside-world timing" in prompt
+    assert "call list_goal_wait_events before event waits" in prompt
+    assert "copy catalog event_id/filter fields exactly" in prompt
+    assert "wait_for_any with an external branch plus a scheduled branch for races" in prompt
+    assert "deadline_at is only a true goal due date" in prompt
+    assert "After scheduling a wait, stop" in prompt
+    assert "active_continuations already shows that wait" in prompt
     assert "list_goal_continuation_options" not in prompt
     assert "request_goal_continuation" not in prompt
     assert "continuation_key" not in prompt
@@ -218,25 +243,29 @@ def test_goal_mode_prompt_contains_stable_goal_instructions() -> None:
 
 def test_goal_action_instruction_lines_include_durable_wait_contract() -> None:
     lines = goal_action_instruction_lines()
+    prompt = "\n".join(lines)
 
-    assert any("For explicit wait-related objectives or criteria" in line for line in lines)
-    assert any("load the goal-management skill" in line for line in lines)
-    assert any("wait_for_artifact_response" in line for line in lines)
-    assert any("Blocked goals are still active" in line for line in lines)
-    assert any("delay, wait_until, or wait_for_any has succeeded" in line for line in lines)
-    assert any("durable artifact action events as factual progress" in line for line in lines)
-    assert any("After an outbound real-world action" in line for line in lines)
-    assert any("Do not create, draft, schedule, or send a second related outbound touch" in line for line in lines)
-    assert any("delay for a fixed pause" in line for line in lines)
-    assert any("wait_until for one timer/date/property/event condition" in line for line in lines)
-    assert any("wait_for_any for a race" in line for line in lines)
-    assert any("Do not also draft, schedule, or send the follow-up" in line for line in lines)
-    assert any("If no automated workflow-backed wait option exists" in line for line in lines)
+    assert len(lines) <= 14
+    for required_term in (
+        "goal-management",
+        "update_goal",
+        "checkpoint_goal",
+        "complete_goal",
+        "cancel_wait",
+        "list_goal_wait_events",
+        "deadline_at",
+        "active_continuations",
+        "durable wait",
+        "duplicate wait",
+        "Blocked goals",
+        "artifact",
+    ):
+        assert required_term in prompt
     assert all("list_goal_continuation_options" not in line for line in lines)
     assert all("request_goal_continuation" not in line for line in lines)
     assert all("continuation_key" not in line for line in lines)
     assert all("sleep" not in line for line in lines)
-    assert "loop for a bounded recurring recheck" not in "\n".join(lines)
+    assert "loop for a bounded recurring recheck" not in prompt
 
 
 def test_goal_reminder_prompt_summarizes_progress_without_repeating_json() -> None:

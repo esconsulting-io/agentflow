@@ -22,6 +22,7 @@ from framework.goals.conversation_markers import (
     goal_user_attention_marker_kind,
 )
 from framework.goals.metadata import (
+    GOAL_JOURNAL_METADATA_KEY,
     GOAL_METADATA_ACTIVE_EVENT_SEQUENCE_KEY,
     GOAL_METADATA_ACTIVE_ID_KEY,
     GOAL_METADATA_ACTIVE_STATUS_KEY,
@@ -35,6 +36,7 @@ from framework.goals.models import (
     GOAL_ACTIVE_CONTINUATION_STATUS_VALUES,
     GOAL_ACTIVE_STATUS_VALUES,
     GOAL_ACTIVE_STATUSES,
+    GOAL_JOURNAL_MAX_CHARS,
     GOAL_OPEN_STATUS_VALUES,
     GOAL_TERMINAL_STATUSES,
     GoalCheckpoint,
@@ -46,6 +48,7 @@ from framework.goals.models import (
     GoalCriterionData,
     GoalCriterionDraft,
     GoalCriterionUpdate,
+    GoalDetailsUpdate,
     GoalEventData,
     GoalEventType,
     GoalEvidence,
@@ -283,6 +286,7 @@ class GoalService:
                             status,
                             version,
                             current_status_message,
+                            deadline_at,
                             extra_metadata,
                             created_at,
                             updated_at
@@ -295,6 +299,7 @@ class GoalService:
                             'in_progress',
                             1,
                             NULL,
+                            :deadline_at,
                             CAST(:extra_metadata AS jsonb),
                             :created_at,
                             :updated_at
@@ -306,6 +311,7 @@ class GoalService:
                         "conversation_id": payload.conversation_id,
                         "created_by_user_id": payload.created_by_user_id,
                         "objective": payload.objective,
+                        "deadline_at": payload.deadline_at,
                         "extra_metadata": _json_dumps(payload.metadata),
                         "created_at": now,
                         "updated_at": now,
@@ -592,7 +598,11 @@ class GoalService:
                     event_sequence=event_sequence,
                     now=now,
                 )
-                await GoalService._project_goal_attention_marker(session, goal=updated_goal, now=now)
+                await GoalService._project_goal_attention_marker(
+                    session,
+                    goal=updated_goal,
+                    now=now,
+                )
                 snapshot = await GoalService._fetch_snapshot(session, goal.id)
                 await session.commit()
                 _log_goal_state_change(
@@ -739,7 +749,12 @@ class GoalService:
                     to_version=next_version,
                     now=now,
                 )
-                await GoalService._project_goal_attention_marker(session, goal=updated_goal, now=now)
+                await GoalService._project_goal_attention_marker(
+                    session,
+                    goal=updated_goal,
+                    now=now,
+                    resolve_when_absent=False,
+                )
                 snapshot = await GoalService._fetch_snapshot(session, goal_id)
                 await session.commit()
                 _log_goal_state_change(
@@ -762,6 +777,252 @@ class GoalService:
             raise
         except SQLAlchemyError as exc:
             logger.error(f"Failed to update criteria for goal {goal_id}: {exc}", exc_info=True)
+            raise
+
+    @staticmethod
+    async def update_goal_details(goal_id: str, payload: GoalDetailsUpdate) -> GoalSnapshot:
+        """Update objective, deadline, or definition metadata without changing lifecycle status."""
+        now = utc_now_naive()
+        db = await get_database()
+        try:
+            async with db.async_session_factory() as session:
+                goal = await GoalService._fetch_goal_for_update(session, goal_id)
+                if goal.archived_at is not None:
+                    raise GoalServiceError("Archived goals cannot be updated")
+                if goal.status not in GOAL_OPEN_STATUS_VALUES:
+                    raise GoalServiceError(f"Cannot update details while goal {goal.id} is {goal.status}")
+                if payload.idempotency_key is not None and await GoalService._has_event_idempotency_key(
+                    session,
+                    goal_id=goal_id,
+                    idempotency_key=payload.idempotency_key,
+                ):
+                    snapshot = await GoalService._fetch_snapshot(session, goal_id)
+                    await session.commit()
+                    return snapshot
+                if goal.version != payload.expected_version:
+                    raise GoalVersionConflictError(goal_id, payload.expected_version, goal.version)
+
+                next_version = goal.version + 1
+                next_objective = payload.objective or goal.objective
+                next_deadline_at = goal.deadline_at
+                if payload.clear_deadline:
+                    next_deadline_at = None
+                elif payload.deadline_at is not None:
+                    next_deadline_at = payload.deadline_at
+                next_metadata = merge_json_objects(goal.extra_metadata, payload.metadata)
+                result = await session.execute(
+                    sa.text(
+                        """
+                        UPDATE goal_runs
+                        SET objective = :objective,
+                            deadline_at = :deadline_at,
+                            version = :version,
+                            current_summary = :current_summary,
+                            extra_metadata = CAST(:extra_metadata AS jsonb),
+                            updated_at = :updated_at
+                        WHERE id = :goal_id
+                        RETURNING *
+                        """
+                    ),
+                    {
+                        "goal_id": goal_id,
+                        "objective": next_objective,
+                        "deadline_at": next_deadline_at,
+                        "version": next_version,
+                        "current_summary": payload.summary,
+                        "extra_metadata": _json_dumps(next_metadata),
+                        "updated_at": now,
+                    },
+                )
+                updated_goal = GoalService._goal_from_row(result.mappings().one())
+
+                updates: dict[str, Any] = {}
+                if payload.objective is not None:
+                    updates["objective"] = payload.objective
+                if payload.clear_deadline or payload.deadline_at is not None:
+                    updates["deadline_at"] = next_deadline_at.isoformat() if next_deadline_at is not None else None
+                if payload.metadata:
+                    updates["metadata"] = payload.metadata
+
+                event_sequence = await GoalService._append_event(
+                    session,
+                    event_type="details_updated",
+                    goal_id=goal_id,
+                    conversation_id=goal.conversation_id,
+                    actor_type=payload.actor_type,
+                    actor_id=payload.actor_id,
+                    from_status=goal.status,
+                    to_status=goal.status,
+                    from_version=goal.version,
+                    to_version=next_version,
+                    source_event_id=None,
+                    idempotency_key=payload.idempotency_key,
+                    payload={"summary": payload.summary, "updates": updates},
+                    evidence=[],
+                    now=now,
+                )
+                await GoalService._project_conversation_goal_snapshot(
+                    session,
+                    conversation_id=goal.conversation_id,
+                    goal_id=goal_id,
+                    status=updated_goal.status,
+                    version=updated_goal.version,
+                    event_sequence=event_sequence,
+                    now=now,
+                )
+                if updated_goal.status in GOAL_ACTIVE_STATUSES:
+                    await GoalService._advance_open_continuations_to_version(
+                        session,
+                        goal_id=goal_id,
+                        from_version=goal.version,
+                        to_version=next_version,
+                        now=now,
+                    )
+                await GoalService._project_goal_attention_marker(
+                    session,
+                    goal=updated_goal,
+                    now=now,
+                    resolve_when_absent=False,
+                )
+                snapshot = await GoalService._fetch_snapshot(session, goal_id)
+                await session.commit()
+                _log_goal_state_change(
+                    "Updated goal details",
+                    event="goal_details_updated",
+                    goal_id=goal_id,
+                    conversation_id=goal.conversation_id,
+                    status=snapshot.goal.status,
+                    version=snapshot.goal.version,
+                    event_sequence=event_sequence,
+                    data={
+                        "actor_type": payload.actor_type,
+                        "actor_id": payload.actor_id,
+                        "updated_fields": sorted(updates.keys()),
+                    },
+                )
+                await notify_conversation_stream_changed(goal.conversation_id)
+                return snapshot
+        except (GoalNotFoundError, GoalServiceError, GoalVersionConflictError):
+            raise
+        except SQLAlchemyError as exc:
+            logger.error(f"Failed to update details for goal {goal_id}: {exc}", exc_info=True)
+            raise
+
+    @staticmethod
+    async def update_goal_journal(
+        goal_id: str,
+        *,
+        expected_version: int,
+        triggered_by_id: str | None,
+        summary: str,
+        journal: str,
+        idempotency_key: str | None = None,
+    ) -> GoalSnapshot:
+        """Replace the compact working journal the agent should use on future goal turns."""
+        if not isinstance(journal, str) or not journal or journal != journal.strip():
+            raise GoalServiceError("journal must be a non-empty exact string")
+        if len(journal) > GOAL_JOURNAL_MAX_CHARS:
+            raise GoalServiceError(f"journal cannot exceed {GOAL_JOURNAL_MAX_CHARS} characters")
+        if not isinstance(summary, str) or not summary or summary != summary.strip():
+            raise GoalServiceError("summary must be a non-empty exact string")
+        now = utc_now_naive()
+        db = await get_database()
+        try:
+            async with db.async_session_factory() as session:
+                goal = await GoalService._fetch_goal_for_update(session, goal_id)
+                if goal.archived_at is not None:
+                    raise GoalServiceError("Archived goals cannot update journal")
+                if goal.status not in GOAL_ACTIVE_STATUSES:
+                    raise GoalServiceError(f"Cannot update journal while goal {goal.id} is {goal.status}")
+                if idempotency_key is not None and await GoalService._has_event_idempotency_key(
+                    session,
+                    goal_id=goal_id,
+                    idempotency_key=idempotency_key,
+                ):
+                    snapshot = await GoalService._fetch_snapshot(session, goal_id)
+                    await session.commit()
+                    return snapshot
+                if goal.version != expected_version:
+                    raise GoalVersionConflictError(goal_id, expected_version, goal.version)
+
+                next_version = goal.version + 1
+                metadata = merge_json_objects(goal.extra_metadata, {GOAL_JOURNAL_METADATA_KEY: journal})
+                result = await session.execute(
+                    sa.text(
+                        """
+                        UPDATE goal_runs
+                        SET version = :version,
+                            extra_metadata = CAST(:extra_metadata AS jsonb),
+                            updated_at = :updated_at
+                        WHERE id = :goal_id
+                        RETURNING *
+                        """
+                    ),
+                    {
+                        "goal_id": goal_id,
+                        "version": next_version,
+                        "extra_metadata": _json_dumps(metadata),
+                        "updated_at": now,
+                    },
+                )
+                updated_goal = GoalService._goal_from_row(result.mappings().one())
+                event_sequence = await GoalService._append_event(
+                    session,
+                    event_type="journal_updated",
+                    goal_id=goal_id,
+                    conversation_id=goal.conversation_id,
+                    actor_type="agent",
+                    actor_id=triggered_by_id,
+                    from_status=goal.status,
+                    to_status=goal.status,
+                    from_version=goal.version,
+                    to_version=next_version,
+                    source_event_id=None,
+                    idempotency_key=idempotency_key,
+                    payload={"summary": summary, "journal_length": len(journal)},
+                    evidence=[],
+                    now=now,
+                )
+                await GoalService._project_conversation_goal_snapshot(
+                    session,
+                    conversation_id=goal.conversation_id,
+                    goal_id=goal_id,
+                    status=updated_goal.status,
+                    version=updated_goal.version,
+                    event_sequence=event_sequence,
+                    now=now,
+                )
+                await GoalService._advance_open_continuations_to_version(
+                    session,
+                    goal_id=goal_id,
+                    from_version=goal.version,
+                    to_version=next_version,
+                    now=now,
+                )
+                await GoalService._project_goal_attention_marker(
+                    session,
+                    goal=updated_goal,
+                    now=now,
+                    resolve_when_absent=False,
+                )
+                snapshot = await GoalService._fetch_snapshot(session, goal_id)
+                await session.commit()
+                _log_goal_state_change(
+                    "Updated goal journal",
+                    event="goal_journal_updated",
+                    goal_id=goal_id,
+                    conversation_id=goal.conversation_id,
+                    status=snapshot.goal.status,
+                    version=snapshot.goal.version,
+                    event_sequence=event_sequence,
+                    data={"triggered_by_id": triggered_by_id, "journal_length": len(journal)},
+                )
+                await notify_conversation_stream_changed(goal.conversation_id)
+                return snapshot
+        except (GoalNotFoundError, GoalServiceError, GoalVersionConflictError):
+            raise
+        except SQLAlchemyError as exc:
+            logger.error(f"Failed to update journal for goal {goal_id}: {exc}", exc_info=True)
             raise
 
     @staticmethod
@@ -1805,6 +2066,27 @@ class GoalService:
             return list(reversed(events))
 
     @staticmethod
+    async def list_events_after_version(goal_id: str, *, after_version: int) -> list[GoalEventData]:
+        if after_version < 0:
+            raise ValueError("after_version must be non-negative")
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            result = await session.execute(
+                sa.text(
+                    """
+                    SELECT *
+                    FROM goal_events
+                    WHERE goal_id = :goal_id
+                      AND to_version IS NOT NULL
+                      AND to_version > :after_version
+                    ORDER BY sequence ASC
+                    """
+                ),
+                {"goal_id": goal_id, "after_version": after_version},
+            )
+            return [GoalService._event_from_row(row) for row in result.mappings().all()]
+
+    @staticmethod
     async def has_event_idempotency_key(goal_id: str, idempotency_key: str) -> bool:
         db = await get_database()
         async with db.async_session_factory() as session:
@@ -2626,10 +2908,13 @@ class GoalService:
         goal: GoalRunData,
         marker_kind: ConversationMarkerKind | None = None,
         now: Any,
+        resolve_when_absent: bool = True,
     ) -> None:
         marker_id = goal_attention_marker_id(goal.id)
         projection = goal_attention_marker_projection(goal, marker_kind=marker_kind)
         if projection is None:
+            if not resolve_when_absent:
+                return
             await session.execute(
                 sa.text(
                     """
@@ -2747,6 +3032,7 @@ class GoalService:
             created_by_user_id=row.get("created_by_user_id"),
             current_summary=row.get("current_summary"),
             current_status_message=row.get("current_status_message"),
+            deadline_at=row.get("deadline_at"),
             extra_metadata=_json_object_from_db(row.get("extra_metadata"), "goal_runs.extra_metadata"),
             created_at=row["created_at"],
             updated_at=row["updated_at"],

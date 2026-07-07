@@ -546,6 +546,36 @@ async def test_response_without_data_envelope_raises_malformed(_patch_sleep: lis
     assert _patch_sleep == []  # not a retryable case
 
 
+@pytest.mark.asyncio
+async def test_prefer_internal_auth_requires_tenant_user_context(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Internal proxy auth must fail closed instead of falling back to a profile bearer token."""
+    requests: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        return httpx.Response(200, request=request, json={"data": {"ok": True}})
+
+    monkeypatch.setattr("framework.context.tool_context.get_tenant_id", lambda: None)
+    monkeypatch.setattr("framework.context.tool_context.get_user_id", lambda: None)
+    monkeypatch.setattr("framework.context.tool_context.get_bearer_token", lambda: "stale-context-token")
+
+    client = _new_client(handler)
+    try:
+        with pytest.raises(ToolError) as excinfo:
+            await client.execute(
+                "InternalOp",
+                "mutation InternalOp { internalOp { ok } }",
+                idempotent=False,
+                prefer_internal_auth=True,
+            )
+    finally:
+        await client._http_client.aclose()
+
+    assert excinfo.value.error_type == "GRAPHQL_AUTH_ERROR"
+    assert "tenant and user context" in excinfo.value.message
+    assert requests == []
+
+
 @pytest.fixture
 def _isolated_graphql_env(monkeypatch: pytest.MonkeyPatch) -> None:
     """Isolate profile loading from ``.env`` and ambient GRAPHQL_* env vars."""

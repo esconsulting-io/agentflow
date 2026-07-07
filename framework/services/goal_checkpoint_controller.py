@@ -50,6 +50,9 @@ _MESSAGE_MAX_CHARS = 6000
 _MAX_TURN_MESSAGES = 20
 _SOURCE_EVENT_HASH_PREFIX = "sha256:"
 _GOAL_CONTROLLER_CHECKPOINT_OUTCOME_VALUES = ("continue", "ask_user", "block", "complete", "cancel")
+_VERSION_BUMP_EVENTS_ALLOWED_FOR_CONTROLLER_RECHECK = frozenset(
+    {"criteria_updated", "details_updated", "journal_updated"}
+)
 
 GoalControllerOutcome = Literal["none", "continue", "ask_user", "block", "complete", "cancel"]
 GoalCheckpointRunOutcome = Literal[
@@ -338,9 +341,18 @@ async def checkpoint_active_goal_after_completed_run_result(
     if snapshot.goal.conversation_id != conversation_id:
         safe_increment("goal_controller.skipped", tags=["reason:conversation_mismatch"])
         return GoalCheckpointRunResult("conversation_mismatch", snapshot)
-    if snapshot.goal.status not in GOAL_ACTIVE_STATUSES or snapshot.goal.version != expected_goal_version:
+    if snapshot.goal.status not in GOAL_ACTIVE_STATUSES:
         safe_increment("goal_controller.skipped", tags=["reason:stale_goal_context"])
         return GoalCheckpointRunResult("stale", snapshot)
+    recent_events: list[GoalEventData] | None = None
+    if snapshot.goal.version != expected_goal_version:
+        version_bump_events = await GoalService.list_events_after_version(
+            goal_id,
+            after_version=expected_goal_version,
+        )
+        if _should_skip_stale_goal_context(snapshot, expected_goal_version, version_bump_events):
+            safe_increment("goal_controller.skipped", tags=["reason:stale_goal_context"])
+            return GoalCheckpointRunResult("stale", snapshot)
 
     parts = await ConversationService.get_conversation_parts(
         conversation_id,
@@ -351,7 +363,8 @@ async def checkpoint_active_goal_after_completed_run_result(
     visible_turn = _visible_turn_messages(parts)
     if not visible_turn or not any(message.role == "assistant" for message in visible_turn):
         return GoalCheckpointRunResult("no_visible_turn", snapshot)
-    recent_events = await GoalService.list_recent_events(goal_id, limit=20)
+    if recent_events is None:
+        recent_events = await GoalService.list_recent_events(goal_id, limit=20)
     evidence_sources = [
         *_turn_evidence_sources(parts, visible_turn),
         *_workflow_event_sources(recent_events),
@@ -368,7 +381,10 @@ async def checkpoint_active_goal_after_completed_run_result(
     )
     if checkpoint is None:
         return GoalCheckpointRunResult("noop", snapshot)
-    return GoalCheckpointRunResult("checkpointed", await GoalService.record_checkpoint(snapshot.goal.id, checkpoint))
+    return GoalCheckpointRunResult(
+        "checkpointed",
+        await GoalService.record_checkpoint(snapshot.goal.id, checkpoint),
+    )
 
 
 async def evaluate_goal_checkpoint(
@@ -394,6 +410,25 @@ async def evaluate_goal_checkpoint(
         context=LLMUsageContext(conversation_id=snapshot.goal.conversation_id),
     )
     return GoalControllerDecision.model_validate_json(_extract_response_text(response))
+
+
+def _should_skip_stale_goal_context(
+    snapshot: GoalSnapshot,
+    expected_goal_version: int,
+    recent_events: Sequence[GoalEventData],
+) -> bool:
+    if snapshot.goal.version == expected_goal_version:
+        return False
+    if snapshot.goal.version < expected_goal_version:
+        return True
+    versioned_events = [
+        event for event in recent_events if event.to_version is not None and event.to_version > expected_goal_version
+    ]
+    if not versioned_events:
+        return True
+    return any(
+        event.event_type not in _VERSION_BUMP_EVENTS_ALLOWED_FOR_CONTROLLER_RECHECK for event in versioned_events
+    )
 
 
 def _visible_turn_messages(parts: Sequence[ConversationPartData]) -> list[GoalControllerTurnMessage]:
@@ -646,43 +681,39 @@ def _truncate(value: str, max_chars: int) -> str:
 
 
 _SYSTEM_PROMPT = """\
-You are AgentFlow's goal progress controller. Decide whether the latest visible
-conversation turn materially changed the active goal state.
+You are AgentFlow's goal verifier and checkpoint coach. Decide whether the
+latest visible conversation turn deserves a controller-authored checkpoint for
+the active goal.
 
-Return JSON only. Use should_checkpoint=false and outcome="none" when the turn
-does not materially change progress, criteria, evidence, completion, cancellation,
-blocked state, or user attention state.
+Return JSON only. Set should_checkpoint=false with outcome="none" when the turn
+does not materially change progress, evidence, risk, user attention, or the next
+durable lifecycle state.
 
 Rules:
 - Cite only ids from evidence_sources. Match each cited source_type and source_id exactly.
 - Use conversation_part evidence for user/assistant messages, tool_result evidence for tool outputs,
   and workflow_event evidence for tool-owned continuation callbacks.
-- Do not invent facts, external events, tool results, or hidden state.
-- Use "continue" when the assistant made progress and can keep going.
-- Use "ask_user" when the assistant asked the user for required input.
-- If the active goal was waiting for user input and the latest user message answers that request, do not no-op.
-  Decide the new state from the assistant reply: complete when the goal is done, ask_user if another user action is
-  required, continue if the agent should keep working, or block if progress is impossible.
-- If the assistant asks for approval, authorization, review, validation, missing details, or a choice before the goal
-  can proceed, use "ask_user" even when some or all draft/output criteria are satisfied. User ownership takes
-  precedence over marking the goal merely in_progress.
-- Do not infer external waiting from assistant prose. External wait state is created only by successful goal
-  continuation tool output or workflow_event callback evidence.
+- Do not invent facts, external events, tool results, hidden state, or completed work.
+- The main agent owns intentional state updates; your job is to verify the visible turn and record a corrective
+  checkpoint when it did not already persist material progress or drifted from the goal.
+- Use outcome to record the durable lifecycle state: continue, ask_user, block, complete, or cancel.
+- If the assistant made ordinary progress and can keep going, use outcome="continue".
+- If the assistant appears to need approval, authorization, review, validation, missing details, or a choice, use
+  outcome="ask_user" and explain the needed user-owned action in status_message.
+- If the assistant is drifting from the goal or stated plan, use status_message to coach it back to the next
+  bounded step.
+- Do not infer external waiting from assistant prose. External wait state is real only with successful goal wait
+  tool_result or workflow_event evidence.
 - If the objective or criteria require a delay, scheduled follow-up, external event, reply, webhook, workflow, or
-  waiting for the real world, require tool_result or workflow_event evidence that a goal wait tool succeeded before
-  treating that wait as real progress.
+  waiting for the real world, require tool_result or workflow_event evidence before treating that wait as real progress.
 - If the assistant claims it is watching, monitoring, waiting for a reply, will continue later, or has waited, require
   continuation evidence before treating that claim as real progress.
-- Without continuation evidence, do not mark wait-related criteria satisfied and do not complete wait-related goals.
-  Use "block" when the goal cannot proceed without an external wait action; otherwise use "continue" or "ask_user".
-- Use "block" when the goal cannot proceed.
-- Use "complete" only when the visible turn proves the goal is done and every
-  criterion is now satisfied or skipped.
+- Without continuation evidence, do not summarize wait-related criteria as satisfied and do not recommend completion
+  for wait-related goals.
+- Use "complete" only when the visible turn proves the goal is done and every criterion is now satisfied or skipped.
 - Use "cancel" only when the user or assistant clearly cancelled the goal.
-- Mark criteria satisfied or failed only with direct evidence from the visible turn.
-- summary should say what changed. Use "" when nothing changed.
-- status_message should be user-visible current state and next owner. It is required for ask_user, block,
-  and cancel; otherwise use "".
+- summary should say what changed in the progress overview. Use "" when nothing changed.
+- status_message should be user-visible current state, drift correction, or next owner; otherwise use "".
 - Do not include internal ids, adapter names, callback jargon, or raw tool details in summary or status_message.
 - attention_marker_kind must be "none" unless outcome is ask_user.
 - For ask_user, set attention_marker_kind to "needs_approval" when the user must approve or authorize,

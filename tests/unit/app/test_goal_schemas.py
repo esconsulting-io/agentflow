@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, timezone
 
 from pydantic import ValidationError
 import pytest
@@ -9,6 +9,7 @@ from app.schemas.goals import (
     GoalActionRequest,
     GoalContinuationCallbackRequest,
     GoalStartRequest,
+    GoalUpdateRequest,
     goal_overview_response,
 )
 from framework.goals.models import GoalContinuationData, GoalEventData, GoalRunData, GoalSnapshot
@@ -73,6 +74,19 @@ def test_goal_overview_timeline_allows_non_checkpoint_events_without_checkpoint_
     assert timeline_item.outcome is None
     assert timeline_item.summary is None
     assert timeline_item.status_message is None
+
+
+def test_goal_start_request_rejects_past_deadline() -> None:
+    with pytest.raises(ValidationError, match="deadline_at must be in the future"):
+        GoalStartRequest(objective="Follow up after the meeting", deadline_at=datetime(2020, 1, 1, 12, 0, 0))
+
+
+def test_goal_start_request_rejects_aware_deadline() -> None:
+    with pytest.raises(ValidationError, match="deadline_at must be UTC-naive"):
+        GoalStartRequest(
+            objective="Follow up after the meeting",
+            deadline_at=datetime.now(timezone.utc) + timedelta(days=1),
+        )
 
 
 def test_goal_overview_timeline_rejects_invalid_checkpoint_payload_enum() -> None:
@@ -187,6 +201,7 @@ def test_goal_overview_marks_archived_goal_and_elapsed_seconds() -> None:
 def test_goal_start_request_builds_domain_create_payload() -> None:
     request = GoalStartRequest(
         objective="Book a meeting with Contact A at Account 1",
+        operating_boundaries="Draft external messages for review before sending.",
         criteria=[{"title": "Confirm Contact A's availability"}],
     )
 
@@ -196,12 +211,60 @@ def test_goal_start_request_builds_domain_create_payload() -> None:
     assert payload.created_by_user_id == "auth0|user_test"
     assert payload.objective == "Book a meeting with Contact A at Account 1"
     assert payload.criteria[0].title == "Confirm Contact A's availability"
-    assert payload.metadata == {}
+    assert payload.metadata == {"operating_boundaries": "Draft external messages for review before sending."}
 
 
 def test_goal_start_request_rejects_noncanonical_objective() -> None:
     with pytest.raises(ValidationError, match="objective cannot include leading or trailing whitespace"):
         GoalStartRequest(objective=" Book the meeting")
+
+
+def test_goal_start_request_rejects_noncanonical_operating_boundaries() -> None:
+    with pytest.raises(ValidationError, match="operating_boundaries cannot include leading or trailing whitespace"):
+        GoalStartRequest(objective="Book the meeting", operating_boundaries=" Draft only")
+
+
+def test_goal_update_request_builds_domain_payload() -> None:
+    request = GoalUpdateRequest(
+        expected_version=3,
+        summary="The deadline moved.",
+        deadline_at=datetime.now() + timedelta(days=2),
+        operating_boundaries="Draft external messages for review before sending.",
+    )
+
+    payload = request.to_goal_details_update(actor_id="auth0|user_test")
+
+    assert payload.expected_version == 3
+    assert payload.actor_type == "user"
+    assert payload.actor_id == "auth0|user_test"
+    assert payload.summary == "The deadline moved."
+    assert payload.deadline_at == request.deadline_at
+    assert payload.metadata == {"operating_boundaries": "Draft external messages for review before sending."}
+
+
+def test_goal_update_request_rejects_empty_update() -> None:
+    with pytest.raises(ValidationError, match="must include objective"):
+        GoalUpdateRequest(expected_version=3, summary="No change.")
+
+
+def test_goal_update_request_rejects_clear_deadline_with_deadline_at() -> None:
+    with pytest.raises(ValidationError, match="deadline_at and clear_deadline cannot both be set"):
+        GoalUpdateRequest(
+            expected_version=3,
+            summary="Clear the deadline.",
+            deadline_at=datetime.now() + timedelta(days=2),
+            clear_deadline=True,
+        )
+
+
+def test_goal_update_request_rejects_noncanonical_summary() -> None:
+    with pytest.raises(ValidationError, match="summary cannot include leading or trailing whitespace"):
+        GoalUpdateRequest(expected_version=3, summary=" No change.", objective="Book the meeting")
+
+
+def test_goal_update_request_rejects_coerced_version() -> None:
+    with pytest.raises(ValidationError, match="expected_version"):
+        GoalUpdateRequest(expected_version="3", summary="Update the goal.", objective="Book the meeting")
 
 
 def test_goal_start_request_rejects_client_controlled_creator() -> None:

@@ -104,6 +104,7 @@ def test_completion_follow_up_seed_keeps_its_event_chip():
                 "ui_hidden": True,
                 "trigger_type": "background_follow_up",
                 "trigger_display": "Background task completed",
+                "trigger_link": {"url": "https://example.com/source", "label": "Open source"},
             },
         ),
         _part(
@@ -121,3 +122,8 @@ def test_completion_follow_up_seed_keeps_its_event_chip():
     event_rows = [m for m in messages if m.get("role") == "event"]
     assert len(event_rows) == 1
     assert event_rows[0]["content"] == "Background task completed"
+    assert event_rows[0]["metadata"] == {
+        "ui_hidden": True,
+        "trigger_type": "background_follow_up",
+        "trigger_link": {"url": "https://example.com/source", "label": "Open source"},
+    }

@@ -80,8 +80,6 @@ async def test_request_goal_workflow_primitive_via_api_builds_graphql_payload(
                 "reason": "entry_success",
                 "instanceUuid": "inst_1",
                 "journeyUuid": "journey_1",
-                "objectType": "meetings",
-                "objectId": "meeting_1",
             }
         }
 
@@ -92,8 +90,6 @@ async def test_request_goal_workflow_primitive_via_api_builds_graphql_payload(
         primitive="wait_until",
         config=_event_wait_config(),
         user_id="auth0|user_1",
-        object_type="meetings",
-        object_id="meeting_1",
     )
 
     assert result["instanceUuid"] == "inst_1"
@@ -106,8 +102,6 @@ async def test_request_goal_workflow_primitive_via_api_builds_graphql_payload(
         "idempotencyKey": "goal_runtime:wait_until:abc",
         "userId": "auth0|user_1",
         "summary": "Waiting for Justin to accept the meeting",
-        "objectType": "meetings",
-        "objectId": "meeting_1",
         "config": _event_wait_config(),
         "metadata": {
             "conversationId": "conv_1",
@@ -149,8 +143,6 @@ async def test_request_goal_workflow_primitive_creates_records_link_and_wait_che
         primitive="wait_until",
         config=_event_wait_config(),
         user_id="auth0|user_1",
-        object_type="meetings",
-        object_id="meeting_1",
     )
 
     create_continuation.assert_awaited_once_with(payload)
@@ -159,8 +151,6 @@ async def test_request_goal_workflow_primitive_creates_records_link_and_wait_che
         primitive="wait_until",
         config=_event_wait_config(),
         user_id="auth0|user_1",
-        object_type="meetings",
-        object_id="meeting_1",
     )
     record_link.assert_awaited_once_with("gcont_1", workflow_id="journey_1", workflow_run_id="inst_1")
     record_checkpoint.assert_awaited_once()
@@ -221,7 +211,7 @@ async def test_request_goal_workflow_primitive_reuses_existing_workflow_run(
     close_continuation.assert_not_awaited()
 
 
-async def test_request_goal_workflow_primitive_keeps_continuation_when_api_start_is_ambiguous(
+async def test_request_goal_workflow_primitive_closes_continuation_when_api_start_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     continuation = _continuation()
@@ -244,7 +234,7 @@ async def test_request_goal_workflow_primitive_keeps_continuation_when_api_start
             user_id="auth0|user_1",
         )
 
-    close_continuation.assert_not_awaited()
+    close_continuation.assert_awaited_once_with("gcont_1", status="failed")
 
 
 async def test_request_goal_workflow_primitive_closes_continuation_when_api_rejects_entry(
@@ -324,7 +314,7 @@ async def test_request_goal_workflow_primitive_cancels_captured_run_when_link_fa
 
     cancel_workflow.assert_awaited_once_with(
         workflow_run_id="inst_1",
-        reason="AgentFlow could not persist the goal continuation workflow link.",
+        reason="AgentFlow goal workflow primitive setup failed before a wait checkpoint was recorded.",
     )
     close_continuation.assert_awaited_once_with("gcont_1", status="failed")
 
@@ -334,7 +324,7 @@ async def test_request_goal_workflow_primitive_requires_idempotency_key() -> Non
         GoalContinuationCreate(goal_id="goal_1", summary="Waiting for Justin to accept the meeting")
 
 
-async def test_request_goal_workflow_primitive_keeps_continuation_when_checkpoint_fails_after_workflow_start(
+async def test_request_goal_workflow_primitive_closes_continuation_when_checkpoint_fails_after_workflow_start(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     continuation = _continuation()
@@ -381,5 +371,8 @@ async def test_request_goal_workflow_primitive_keeps_continuation_when_checkpoin
             user_id="auth0|user_1",
         )
 
-    close_continuation.assert_not_awaited()
-    cancel_workflow.assert_not_awaited()
+    cancel_workflow.assert_awaited_once_with(
+        workflow_run_id="inst_1",
+        reason="AgentFlow goal workflow primitive setup failed before a wait checkpoint was recorded.",
+    )
+    close_continuation.assert_awaited_once_with("gcont_1", status="failed")

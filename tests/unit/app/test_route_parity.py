@@ -63,9 +63,9 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # admin control-plane routes and runtime auth exchange endpoint; goal runtime
 # hardening adds continuation request and batch-control metadata endpoints.
 # Mention manifests add the agent-scoped mention manifest route surface.
-# This PR removes two legacy capability endpoints from the previous 381-route
-# surface: POST /capability/plan and POST /capability/retrieve.
-EXPECTED_NON_DOC_ROUTE_COUNT = 380
+# This PR removes two legacy capability endpoints and adds the conversation goal
+# details update route.
+EXPECTED_NON_DOC_ROUTE_COUNT = 381
 
 # The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
 _DOC_ROUTE_COUNT = 4

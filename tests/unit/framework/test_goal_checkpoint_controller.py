@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from framework.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
+from framework.goals.models import GoalCheckpoint, GoalCriterionData, GoalEventData, GoalRunData, GoalSnapshot
 from framework.services import goal_checkpoint_controller
 from framework.services.goal_checkpoint_controller import (
     GoalCheckpointRunResult,
@@ -50,6 +50,37 @@ def _snapshot() -> GoalSnapshot:
                 updated_at=_now(),
             )
         ],
+    )
+
+
+def _event(event_type: str, *, from_version: int = 2, to_version: int = 3) -> GoalEventData:
+    return GoalEventData(
+        id=f"gevt_{event_type}",
+        goal_id="goal_1",
+        conversation_id="conv_1",
+        sequence=3,
+        event_type=event_type,
+        actor_type="agent",
+        actor_id="call_1",
+        from_status="in_progress",
+        to_status="in_progress",
+        from_version=from_version,
+        to_version=to_version,
+        payload={"summary": event_type},
+        created_at=_now(),
+    )
+
+
+def test_stale_goal_context_allows_details_update_version_bump() -> None:
+    snapshot = _snapshot().model_copy(update={"goal": _snapshot().goal.model_copy(update={"version": 3})})
+
+    assert (
+        goal_checkpoint_controller._should_skip_stale_goal_context(
+            snapshot,
+            expected_goal_version=2,
+            recent_events=[_event("details_updated")],
+        )
+        is False
     )
 
 
@@ -99,10 +130,10 @@ def test_decision_response_format_disallows_criterion_updates_without_criteria()
 def test_controller_prompt_prioritizes_user_attention_and_durable_wait_evidence() -> None:
     prompt = goal_checkpoint_controller._SYSTEM_PROMPT
 
-    assert "do not no-op" in prompt
-    assert "User ownership takes" in prompt
+    assert "goal verifier and checkpoint coach" in prompt
+    assert "main agent owns intentional state updates" in prompt
     assert "require tool_result or workflow_event evidence" in prompt
-    assert "do not complete wait-related goals" in prompt
+    assert "do not recommend completion" in prompt
 
 
 async def test_checkpoint_after_run_best_effort_skips_without_goal_context() -> None:
@@ -115,7 +146,7 @@ async def test_checkpoint_after_run_best_effort_skips_without_goal_context() -> 
     assert result is None
 
 
-async def test_checkpoint_after_completed_run_records_evidence_backed_completion(
+async def test_checkpoint_after_completed_run_records_evidence_backed_checkpoint(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     snapshot = _snapshot()
@@ -138,9 +169,9 @@ async def test_checkpoint_after_completed_run_records_evidence_backed_completion
             _part("part_agent", "agent_text", "2+2 is 4."),
         ]
 
-    async def _record_checkpoint(goal_id: str, payload: Any) -> GoalSnapshot:
+    async def _record_checkpoint(goal_id: str, checkpoint: GoalCheckpoint) -> GoalSnapshot:
         recorded["goal_id"] = goal_id
-        recorded["payload"] = payload
+        recorded["checkpoint"] = checkpoint
         return snapshot
 
     async def _has_event_idempotency_key(goal_id: str, idempotency_key: str) -> bool:
@@ -217,19 +248,21 @@ async def test_checkpoint_after_completed_run_records_evidence_backed_completion
 
     assert result is snapshot
     assert recorded["goal_id"] == "goal_1"
-    payload = recorded["payload"]
-    assert payload.expected_version == 2
-    assert payload.outcome == "complete"
-    assert payload.actor_type == "system"
-    assert payload.actor_id == "goal_controller"
-    assert payload.source_event_id == "conversation_run:root_1"
-    assert payload.idempotency_key.startswith("goal_checkpoint:")
-    assert payload.metadata == {"controller": "goal_checkpoint_controller", "root_call_id": "root_1"}
-    assert payload.attention_marker_kind is None
-    assert payload.criterion_updates[0].criterion_id == "gcrit_1"
-    assert payload.criterion_updates[0].status == "satisfied"
-    assert payload.criterion_updates[0].evidence[0].source_type == "tool_result"
-    assert payload.criterion_updates[0].evidence[0].source_id == "part_tool"
+    checkpoint = recorded["checkpoint"]
+    assert checkpoint.expected_version == 2
+    assert checkpoint.actor_type == "system"
+    assert checkpoint.actor_id == "goal_controller"
+    assert checkpoint.outcome == "complete"
+    assert checkpoint.summary == "Answered the user's question."
+    assert checkpoint.status_message is None
+    assert checkpoint.idempotency_key.startswith("goal_checkpoint:")
+    assert checkpoint.metadata["controller"] == "goal_checkpoint_controller"
+    assert checkpoint.metadata["root_call_id"] == "root_1"
+    criterion_update = checkpoint.criterion_updates[0]
+    assert criterion_update.criterion_id == "gcrit_1"
+    assert criterion_update.status == "satisfied"
+    assert criterion_update.evidence[0].source_type == "tool_result"
+    assert criterion_update.evidence[0].source_id == "part_tool"
 
 
 def test_decision_to_checkpoint_preserves_ask_user_attention_marker_kind() -> None:
@@ -478,6 +511,9 @@ async def test_checkpoint_after_completed_run_skips_stale_goal_context(
     async def _get_parts(*_args: object, **_kwargs: object) -> list[Any]:
         raise AssertionError("stale goal context should skip transcript loading")
 
+    async def _list_events_after_version(*_args: object, **_kwargs: object) -> list[GoalEventData]:
+        return [_event("checkpointed")]
+
     async def _evaluator(*_args: object, **_kwargs: object) -> GoalControllerDecision:
         raise AssertionError("stale goal context should skip evaluation")
 
@@ -487,6 +523,11 @@ async def test_checkpoint_after_completed_run_skips_stale_goal_context(
         staticmethod(_has_event_idempotency_key),
     )
     monkeypatch.setattr(goal_checkpoint_controller.GoalService, "get_goal", staticmethod(_get_goal))
+    monkeypatch.setattr(
+        goal_checkpoint_controller.GoalService,
+        "list_events_after_version",
+        staticmethod(_list_events_after_version),
+    )
     monkeypatch.setattr(
         goal_checkpoint_controller.ConversationService,
         "get_conversation_parts",
@@ -502,6 +543,91 @@ async def test_checkpoint_after_completed_run_skips_stale_goal_context(
     )
 
     assert result is None
+
+
+async def test_checkpoint_after_completed_run_rechecks_after_journal_only_version_bump(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    snapshot = _snapshot().model_copy(update={"goal": _snapshot().goal.model_copy(update={"version": 3})})
+    recorded: dict[str, GoalCheckpoint] = {}
+
+    async def _has_event_idempotency_key(_goal_id: str, _idempotency_key: str) -> bool:
+        return False
+
+    async def _get_goal(goal_id: str) -> GoalSnapshot:
+        assert goal_id == "goal_1"
+        return snapshot
+
+    async def _list_events_after_version(*_args: object, **_kwargs: object) -> list[GoalEventData]:
+        return [_event("journal_updated")]
+
+    async def _list_recent_events(*_args: object, **_kwargs: object) -> list[GoalEventData]:
+        return []
+
+    async def _get_parts(*_args: object, **_kwargs: object) -> list[Any]:
+        return [
+            _part("part_user", "user", "Can you do it?"),
+            _part("part_agent", "agent_text", "I need your approval before sending this."),
+        ]
+
+    async def _evaluator(
+        seen_snapshot: GoalSnapshot,
+        _visible_turn: Any,
+        _evidence_sources: list[GoalControllerEvidenceSource],
+    ) -> GoalControllerDecision:
+        assert seen_snapshot.goal.version == 3
+        return GoalControllerDecision(
+            should_checkpoint=True,
+            outcome="ask_user",
+            summary="Prepared the next step and needs approval.",
+            status_message="Waiting for user approval before sending.",
+            attention_marker_kind="needs_approval",
+            criterion_updates=[],
+            evidence=[],
+        )
+
+    async def _record_checkpoint(_goal_id: str, checkpoint: GoalCheckpoint) -> GoalSnapshot:
+        recorded["checkpoint"] = checkpoint
+        return snapshot
+
+    monkeypatch.setattr(
+        goal_checkpoint_controller.GoalService,
+        "has_event_idempotency_key",
+        staticmethod(_has_event_idempotency_key),
+    )
+    monkeypatch.setattr(goal_checkpoint_controller.GoalService, "get_goal", staticmethod(_get_goal))
+    monkeypatch.setattr(
+        goal_checkpoint_controller.GoalService,
+        "list_events_after_version",
+        staticmethod(_list_events_after_version),
+    )
+    monkeypatch.setattr(
+        goal_checkpoint_controller.GoalService,
+        "list_recent_events",
+        staticmethod(_list_recent_events),
+    )
+    monkeypatch.setattr(
+        goal_checkpoint_controller.ConversationService,
+        "get_conversation_parts",
+        staticmethod(_get_parts),
+    )
+    monkeypatch.setattr(
+        goal_checkpoint_controller.GoalService,
+        "record_checkpoint",
+        staticmethod(_record_checkpoint),
+    )
+
+    result = await checkpoint_active_goal_after_completed_run(
+        conversation_id="conv_1",
+        root_call_id="root_1",
+        goal_id="goal_1",
+        expected_goal_version=2,
+        evaluator_func=_evaluator,
+    )
+
+    assert result is snapshot
+    assert recorded["checkpoint"].expected_version == 3
+    assert recorded["checkpoint"].outcome == "ask_user"
 
 
 async def test_checkpoint_after_completed_run_skips_paused_goal_context(

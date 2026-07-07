@@ -238,6 +238,33 @@ def test_parse_verdict_rejects_malformed_or_inconsistent_payloads(payload: str) 
         prompt_guardrails._parse_verdict(payload, (PII_GUARDRAIL_ID,))
 
 
+@pytest.mark.asyncio
+async def test_structured_guardrail_prompt_defines_clear_verdict_contract(monkeypatch) -> None:
+    call_guardrail_model = AsyncMock(return_value='{"state":0,"label":"","evidence":null,"triggered_guardrail_ids":[]}')
+    monkeypatch.setattr(prompt_guardrails, "_call_guardrail_model", call_guardrail_model)
+    settings = {
+        PII_GUARDRAIL_ID: GuardrailRuntimeSettings(
+            policy="policy",
+            replacement_message="blocked",
+            model="openai/gpt-5.4-mini",
+        )
+    }
+
+    await prompt_guardrails._evaluate_structured_guardrails(
+        user_text="hello",
+        guardrail_settings=settings,
+        model="openai/gpt-5.4-mini",
+        tenant="syncly",
+        conversation_id="conv_1",
+        root_call_id="call_1",
+    )
+
+    system_message = call_guardrail_model.await_args.kwargs["messages"][0]["content"]
+    assert 'When state is 0, label must be ""' in system_message
+    assert "evidence must be null or" in system_message
+    assert "triggered_guardrail_ids must be []" in system_message
+
+
 def test_extract_json_object_handles_fenced_json() -> None:
     from framework.guardrails.parsing import extract_json_object
 
@@ -339,7 +366,7 @@ async def test_structured_guardrail_schema_requires_nullable_evidence(monkeypatc
 
     schema = captured_response_format["json_schema"]["schema"]
     assert schema["required"] == ["state", "label", "evidence", "triggered_guardrail_ids"]
-    assert schema["properties"]["evidence"] == {"type": ["string", "null"]}
+    assert schema["properties"]["evidence"]["type"] == ["string", "null"]
     assert verdict.state == GUARDRAIL_CLEAR_STATE
     assert verdict.evidence is None
 

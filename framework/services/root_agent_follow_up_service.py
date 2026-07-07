@@ -105,6 +105,7 @@ async def trigger_agent_follow_up(
     run_on_incomplete_duplicate_seed: bool = False,
     run_kwargs: dict[str, Any] | None = None,
     conversation_run_id: str | None = None,
+    run_user_id: str | None = None,
 ) -> AgentFollowUpResult:
     """Persist a hidden user seed and run the conversation's root agent.
 
@@ -120,7 +121,8 @@ async def trigger_agent_follow_up(
     if not conversation or not conversation.agent_id:
         raise ValueError(f"Conversation '{conversation_id}' is missing an agent_id required for follow-up.")
 
-    tenant_id, user_id = get_tenant_context()
+    tenant_id, context_user_id = get_tenant_context()
+    effective_user_id = _optional_exact_user_id(run_user_id) or context_user_id
 
     # Serialize the whole seed-and-run critical section per conversation so two
     # near-simultaneous follow-ups (or a follow-up racing another follow-up) do
@@ -206,7 +208,11 @@ async def trigger_agent_follow_up(
 
         agent = await AgentFactory.create_from_db(conversation.agent_id)
         run_options = dict(run_kwargs or {})
+        if "user_id" in run_options:
+            raise ValueError("run_kwargs cannot include user_id; pass run_user_id instead.")
         run_options["history_preloaded"] = True
+        if effective_user_id is not None:
+            run_options["user_id"] = effective_user_id
         event_stream = agent.run(
             input=prompt,
             stream=False,
@@ -228,7 +234,7 @@ async def trigger_agent_follow_up(
             await record_conversation_run_event_markers(
                 event=event,
                 conversation_id=conversation_id,
-                user_id=user_id,
+                user_id=effective_user_id,
                 run_id=conversation_run_id,
             )
             if is_root_error_event(event, run_call_id):
@@ -237,6 +243,14 @@ async def trigger_agent_follow_up(
                 run_error = end_error
 
     return AgentFollowUpResult(seed_part_id=seed_part_id, skipped=False, error=run_error, root_call_id=run_call_id)
+
+
+def _optional_exact_user_id(value: str | None) -> str | None:
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value or value.strip() != value:
+        raise ValueError("user_id must be a non-empty exact string")
+    return value
 
 
 __all__ = ["AgentFollowUpResult", "remove_seed_part_from_history", "trigger_agent_follow_up"]

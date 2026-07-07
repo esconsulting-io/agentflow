@@ -239,26 +239,6 @@ class BatchJobWorker(PollingWorker):
                     "Recovered stale async batch jobs",
                     extra={"tenant": self.tenant, "recovered_jobs": recovered_jobs},
                 )
-            if time.monotonic() >= self._next_goal_reconcile_at:
-                self._next_goal_reconcile_at = time.monotonic() + self._goal_reconcile_interval_seconds
-                try:
-                    reconciled = await reconcile_stale_goal_continuations()
-                    if reconciled.closed:
-                        logger.warning(
-                            "Reconciled stale goal continuations",
-                            extra={
-                                "tenant": self.tenant,
-                                "scanned": reconciled.scanned,
-                                "closed": reconciled.closed,
-                                "checkpointed": reconciled.checkpointed,
-                            },
-                        )
-                except Exception as exc:  # noqa: BLE001 - reconciliation must not stop batch dispatch.
-                    logger.error(
-                        "Stale goal continuation reconciliation failed",
-                        exc_info=True,
-                        extra={"tenant": self.tenant, "error": str(exc)},
-                    )
 
             submitted_jobs = await get_submitted_provider_jobs(tenant_id=self.tenant, include_request_payload=False)
             for job in submitted_jobs:
@@ -278,14 +258,34 @@ class BatchJobWorker(PollingWorker):
             # Get pending jobs for this tenant
             pending_jobs = await get_pending_jobs(tenant_id=self.tenant, include_request_payload=False)
 
-            if not pending_jobs:
+            if pending_jobs:
+                logger.info(f"Found {len(pending_jobs)} pending batch job(s) for tenant '{self.tenant}'")
+                for job in pending_jobs:
+                    await self._process_job(job)
+            else:
                 logger.debug(f"No pending batch jobs for tenant '{self.tenant}'")
-                return
 
-            logger.info(f"Found {len(pending_jobs)} pending batch job(s) for tenant '{self.tenant}'")
-
-            for job in pending_jobs:
-                await self._process_job(job)
+            if time.monotonic() >= self._next_goal_reconcile_at:
+                self._next_goal_reconcile_at = time.monotonic() + self._goal_reconcile_interval_seconds
+                try:
+                    reconciled = await reconcile_stale_goal_continuations()
+                    if reconciled.closed or reconciled.reassessed:
+                        logger.warning(
+                            "Reconciled stale goal continuations",
+                            extra={
+                                "tenant": self.tenant,
+                                "scanned": reconciled.scanned,
+                                "closed": reconciled.closed,
+                                "reassessed": reconciled.reassessed,
+                                "orphaned_waits": reconciled.orphaned_waits,
+                            },
+                        )
+                except Exception as exc:  # noqa: BLE001 - reconciliation must not stop batch dispatch.
+                    logger.error(
+                        "Stale goal continuation reconciliation failed",
+                        exc_info=True,
+                        extra={"tenant": self.tenant, "error": str(exc)},
+                    )
 
         except Exception as e:
             logger.error(f"Error polling for batch jobs: {e}", exc_info=True)

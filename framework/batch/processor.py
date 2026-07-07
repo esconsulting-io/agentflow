@@ -86,6 +86,7 @@ from framework.security.redaction import redact_text, redact_value
 from framework.services.conversation_service import ConversationService
 from framework.services.executable_approval import handle_executable_approval_workflow
 from framework.services.execution_service import ExecutionService
+from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.graphql_client import get_internal_api_token
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
@@ -1470,6 +1471,35 @@ async def process_goal_continuation_follow_up_job(
                 "goal_status": result["goal_status"],
             },
         )
+    except GoalBackgroundRunInFlightError as exc:
+        from config.settings import GOAL_CONTINUATION_JOB_MAX_ATTEMPTS
+
+        if await retry_processing_job(job_id, str(exc), max_attempts=GOAL_CONTINUATION_JOB_MAX_ATTEMPTS):
+            logger.info(
+                "Goal continuation follow-up deferred because another run is in flight",
+                event="goal_continuation_follow_up_deferred",
+                data={
+                    "job_id": job_id,
+                    "continuation_id": continuation_id,
+                    "idempotency_key": idempotency_key,
+                    "active_run_id": exc.active_run_id,
+                    "active_root_call_id": exc.active_root_call_id,
+                },
+            )
+            return
+        with contextlib.suppress(Exception):
+            await save_results(
+                job_id,
+                _single_result(
+                    False,
+                    {
+                        "error_message": str(exc),
+                        "error_type": type(exc).__name__,
+                        "continuation_id": continuation_id,
+                    },
+                ),
+            )
+        await mark_failed(job_id, str(exc))
     except Exception as exc:  # noqa: BLE001 - worker must persist terminal state for durable callback processing.
         logger.error(
             "Goal continuation follow-up job failed",

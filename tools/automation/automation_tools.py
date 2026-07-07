@@ -15,6 +15,8 @@ from framework.agent_request_options import (
 )
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
+from framework.execution.runtime_context import RuntimeContext
+from framework.goals.models import GOAL_ACTIVE_STATUSES
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.automation_api_client import (
@@ -37,6 +39,7 @@ from framework.services.automation_artifacts import (
     mark_automation_artifact_creation_started,
     update_automation_artifact,
 )
+from framework.services.goal_service import GoalService
 from tools.automation.event_guidance import EVENT_TRIGGER_GUIDANCE
 
 logger = get_logger()
@@ -64,6 +67,9 @@ TRIGGER_KIND_REQUIREMENTS = (
     "or run_immediately."
 )
 CREATE_AUTOMATION_CLAIM_TIMEOUT = timedelta(minutes=10)
+GOAL_WAIT_AUTOMATION_MESSAGE = (
+    "create_automation is not the goal wait engine. For active goals, use delay, wait_until, or wait_for_any."
+)
 
 
 def _any_provided(*values: Any) -> bool:
@@ -78,6 +84,14 @@ def _require_runtime_id(value: Any, field_name: str, tool_name: str) -> str:
     if not isinstance(value, str) or not value or value.strip() != value:
         raise _tool_error(tool_name, f"{field_name} is required")
     return value
+
+
+async def _reject_active_goal_wait_fallback(conversation_id: str, request_context: Any, *, tool_name: str) -> None:
+    if isinstance(request_context, RuntimeContext) and request_context.goal_mode_active:
+        raise _tool_error(tool_name, GOAL_WAIT_AUTOMATION_MESSAGE)
+    active_goal = await GoalService.get_active_goal(conversation_id)
+    if active_goal is not None and active_goal.goal.status in GOAL_ACTIVE_STATUSES:
+        raise _tool_error(tool_name, GOAL_WAIT_AUTOMATION_MESSAGE)
 
 
 def _exact_string(value: Any, field_name: str, tool_name: str) -> str:
@@ -450,6 +464,7 @@ async def _persist_claimed_artifact_or_delete_automation(
         "this chat, or target='none' for a standalone workflow that runs independently. "
         f"{TRIGGER_KIND_REQUIREMENTS} "
         f"{EVENT_TRIGGER_GUIDANCE} "
+        "Do not use this to manage goal waits; goal waits use delay, wait_until, or wait_for_any. "
         "The tool creates a first-class automation artifact for review."
     ),
     tags=["automation", "workflow", "scheduling"],
@@ -539,6 +554,7 @@ async def create_automation(
     tool_name = "create_automation"
     conversation_id = _require_runtime_id(kwargs.get("conversation_id"), "conversation_id", tool_name)
     call_id = _require_runtime_id(kwargs.get("call_id"), "call_id", tool_name)
+    await _reject_active_goal_wait_fallback(conversation_id, kwargs.get("request_context"), tool_name=tool_name)
     artifact_id = automation_artifact_id_for_call(conversation_id, call_id)
     existing_artifact = await get_automation_artifact(artifact_id)
     if existing_artifact is not None:

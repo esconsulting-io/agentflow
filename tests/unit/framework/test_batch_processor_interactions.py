@@ -1,17 +1,86 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from pydantic import BaseModel
 import pytest
 
 from framework.batch import processor
 from framework.context.tool_context import clear_context, set_full_context
+from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import Event, EventType
 from framework.services.approval_manager import get_approval_manager
+from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
+from framework.services.goal_service import GoalContinuationRequestRecord
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+
+def _goal_snapshot() -> GoalSnapshot:
+    now = datetime(2026, 7, 3, 12, 0, 0)
+    return GoalSnapshot(
+        goal=GoalRunData(
+            id="goal_1",
+            conversation_id="conv_1",
+            objective="Book the meeting",
+            status="waiting",
+            version=2,
+            created_at=now,
+            updated_at=now,
+        )
+    )
+
+
+def _continuation_record() -> GoalContinuationRequestRecord:
+    return GoalContinuationRequestRecord(
+        snapshot=_goal_snapshot(),
+        continuation_id="gcont_1",
+        idempotency_key="reply_1",
+        event_type="continuation_requested",
+        continuation_status="active",
+    )
+
+
+async def test_goal_continuation_job_requeues_when_conversation_run_is_in_flight(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import goal_continuation_runner
+    from framework.services.goal_service import GoalService
+
+    active_run = SimpleNamespace(id="run_active", root_call_id="root_active")
+    defer_error = GoalBackgroundRunInFlightError(conversation_id="conv_1", active_run=active_run)
+    retry_processing_job = AsyncMock(return_value=True)
+    save_results = AsyncMock()
+    mark_failed = AsyncMock()
+    mark_completed = AsyncMock()
+
+    async def _heartbeat_processing_lease(**kwargs):
+        await kwargs["stop_event"].wait()
+
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor, "retry_processing_job", retry_processing_job)
+    monkeypatch.setattr(processor, "save_results", save_results)
+    monkeypatch.setattr(processor, "mark_failed", mark_failed)
+    monkeypatch.setattr(processor, "mark_completed", mark_completed)
+    monkeypatch.setattr(processor, "_heartbeat_processing_lease", _heartbeat_processing_lease)
+    monkeypatch.setattr(GoalService, "get_continuation_request_record", AsyncMock(return_value=_continuation_record()))
+    monkeypatch.setattr(goal_continuation_runner, "run_goal_continuation_follow_up", AsyncMock(side_effect=defer_error))
+
+    await processor.process_goal_continuation_follow_up_job(
+        job_id="job_1",
+        continuation_id="gcont_1",
+        idempotency_key="reply_1",
+        user_id="auth0|user_1",
+    )
+
+    retry_processing_job.assert_awaited_once()
+    save_results.assert_not_awaited()
+    mark_failed.assert_not_awaited()
+    mark_completed.assert_not_awaited()
 
 
 async def test_background_sub_agent_interaction_projects_marker_without_duplicate_part(monkeypatch: pytest.MonkeyPatch):

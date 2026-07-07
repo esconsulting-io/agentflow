@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from datetime import datetime
 import json
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import pytest
@@ -25,7 +24,6 @@ from framework.services.goal_continuation_runner import goal_continuation_follow
 from framework.services.goal_follow_up_context import GoalFollowUpContext
 from framework.services.goal_service import GoalContinuationRequestRecord, GoalService
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult
-from framework.workers.batch_worker import BatchJobWorker
 
 pytestmark = [pytest.mark.component, pytest.mark.fast]
 
@@ -176,22 +174,15 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     mark_failed = AsyncMock(return_value=True)
     create_run = AsyncMock(return_value="run_1")
     finish_run = AsyncMock()
-    load_parent_agent = AsyncMock()
     processor_logger = Mock()
 
-    monkeypatch.setattr(processor_module, "get_status", AsyncMock(return_value={"status": "queued"}))
-    monkeypatch.setattr(
-        processor_module.ConversationService,
-        "get_conversation",
-        AsyncMock(return_value=SimpleNamespace(agent_id="agent_db_1")),
-    )
     monkeypatch.setattr(processor_module, "mark_processing", mark_processing)
     monkeypatch.setattr(processor_module, "save_results", save_results)
     monkeypatch.setattr(processor_module, "mark_completed", mark_completed)
     monkeypatch.setattr(processor_module, "mark_failed", mark_failed)
-    monkeypatch.setattr(processor_module, "_load_async_job_parent_agent", load_parent_agent)
     monkeypatch.setattr(processor_module, "logger", processor_logger)
     monkeypatch.setattr(GoalService, "get_continuation_request_record", get_record)
+    monkeypatch.setattr(goal_continuation_runner, "ensure_goal_background_run_slot", AsyncMock(return_value=None))
     monkeypatch.setattr(
         goal_continuation_runner,
         "load_goal_follow_up_context",
@@ -203,21 +194,17 @@ async def test_external_world_event_returns_waiting_ack_then_worker_completes_go
     monkeypatch.setattr(goal_continuation_runner, "checkpoint_active_goal_after_completed_run_result", checkpoint_goal)
     monkeypatch.setattr(goal_continuation_runner.GoalService, "complete_continuation", complete_continuation)
 
-    worker = BatchJobWorker(tenant="tenant_a")
-    await worker._process_job(
-        {
-            "id": expected_job_id,
-            "created_by_user_id": "user_goal_owner",
-            "metadata": metadata,
-        }
+    await processor_module.process_goal_continuation_follow_up_job(
+        job_id=expected_job_id,
+        continuation_id=record.continuation_id,
+        idempotency_key=record.idempotency_key,
+        user_id="user_goal_owner",
     )
-    await worker._async_job_tasks[expected_job_id]
 
     get_record.assert_awaited_once_with(
         record.continuation_id,
         idempotency_key=record.idempotency_key,
     )
-    load_parent_agent.assert_not_awaited()
     create_run.assert_awaited_once()
     trigger_follow_up.assert_awaited_once()
     follow_up_kwargs = trigger_follow_up.await_args.kwargs

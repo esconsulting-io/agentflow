@@ -40,6 +40,7 @@ from framework.services.agent_lab_conversations import (
     AGENT_LAB_RECORD_TYPE_KEY,
     AGENT_LAB_SESSION_RECORD_TYPE,
 )
+from framework.services.goal_service import GoalServiceError, GoalVersionConflictError
 
 pytestmark = [
     pytest.mark.core,
@@ -3838,6 +3839,111 @@ def test_pause_conversation_goal_returns_panel_ready_response():
     events_mock.assert_awaited_once_with("goal_1", limit=20)
 
 
+def test_update_conversation_goal_returns_panel_ready_response():
+    app = _build_test_app(_test_syncly_user)
+    client = TestClient(app)
+    snapshot = _make_goal_snapshot(conversation_id="conv_goal")
+    updated_snapshot = snapshot.model_copy(
+        update={
+            "goal": snapshot.goal.model_copy(
+                update={"objective": "Book a meeting with Contact A and send the prep note"}
+            )
+        }
+    )
+    event = _make_goal_event(conversation_id="conv_goal").model_copy(
+        update={"event_type": "details_updated", "payload": {"summary": "The user expanded the scope."}}
+    )
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)) as access_mock,
+        patch.object(
+            conversations.GoalService,
+            "get_latest_conversation_goal",
+            new=AsyncMock(return_value=snapshot),
+        ) as get_goal_mock,
+        patch.object(
+            conversations.GoalService,
+            "update_goal_details",
+            new=AsyncMock(return_value=updated_snapshot),
+        ) as update_mock,
+        patch.object(
+            conversations.GoalService,
+            "list_recent_events",
+            new=AsyncMock(return_value=[event]),
+        ),
+        patch.object(
+            conversations.GoalService,
+            "list_continuations",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch.object(conversations.ConversationService, "get_marker", new=AsyncMock(return_value=None)),
+    ):
+        response = client.patch(
+            "/conversations/conv_goal/goal",
+            json={
+                "expected_version": 3,
+                "summary": "The user expanded the scope.",
+                "objective": "Book a meeting with Contact A and send the prep note",
+            },
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["goal"]["objective"] == "Book a meeting with Contact A and send the prep note"
+    assert body["timeline"][0]["event_type"] == "details_updated"
+    access_mock.assert_awaited_once_with("conv_goal", "auth0|user_test", required_access_level="editor")
+    get_goal_mock.assert_awaited_once_with("conv_goal")
+    update_mock.assert_awaited_once()
+    payload = update_mock.await_args.args[1]
+    assert payload.expected_version == 3
+    assert payload.actor_type == "user"
+    assert payload.actor_id == "auth0|user_test"
+    assert payload.summary == "The user expanded the scope."
+    assert payload.objective == "Book a meeting with Contact A and send the prep note"
+
+
+@pytest.mark.parametrize(
+    ("error", "expected_status", "expected_detail"),
+    [
+        (GoalVersionConflictError("goal_1", 2, 3), 409, "version conflict"),
+        (
+            GoalServiceError("Cannot update details while goal goal_1 is completed"),
+            400,
+            "Cannot update details while goal goal_1 is completed",
+        ),
+    ],
+)
+def test_update_conversation_goal_maps_service_errors(error, expected_status, expected_detail):
+    app = _build_test_app(_test_syncly_user)
+    client = TestClient(app)
+    snapshot = _make_goal_snapshot(conversation_id="conv_goal")
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.GoalService,
+            "get_latest_conversation_goal",
+            new=AsyncMock(return_value=snapshot),
+        ),
+        patch.object(
+            conversations.GoalService,
+            "update_goal_details",
+            new=AsyncMock(side_effect=error),
+        ),
+    ):
+        response = client.patch(
+            "/conversations/conv_goal/goal",
+            json={
+                "expected_version": 3,
+                "summary": "The user expanded the scope.",
+                "objective": "Book a meeting with Contact A and send the prep note",
+            },
+        )
+
+    assert response.status_code == expected_status
+    assert expected_detail in response.json()["detail"]
+
+
 def test_get_conversation_goal_overview_returns_panel_ready_latest_goal():
     app = _build_test_app(_test_syncly_user)
     client = TestClient(app)
@@ -3897,11 +4003,14 @@ def test_get_conversation_goal_overview_returns_panel_ready_latest_goal():
         "created_by_user_id": "auth0|user_test",
         "current_summary": "Drafted the invite and need a confirmation before sending.",
         "current_status_message": "Approve the calendar invite before I send it.",
+        "deadline_at": None,
         "created_at": "2026-06-18T12:00:00+00:00",
         "updated_at": "2026-06-18T12:00:00+00:00",
         "completed_at": None,
         "cancelled_at": None,
         "archived_at": None,
+        "seconds_until_deadline": None,
+        "is_overdue": False,
         "is_active": True,
         "is_paused": False,
         "is_archived": False,

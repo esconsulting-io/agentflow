@@ -267,7 +267,20 @@ class GraphQLClient:
         )
         use_internal_proxy = False
 
-        if prefer_internal_auth and has_internal_context:
+        if prefer_internal_auth and not has_internal_context:
+            raise ToolError(
+                message="GraphQL internal proxy auth requires tenant and user context",
+                tool_name="graphql_client",
+                details={
+                    "operation": operation_name,
+                    "profile": profile or "default",
+                    "url": prof.base_url,
+                },
+                is_retryable=False,
+                error_type="GRAPHQL_AUTH_ERROR",
+            )
+
+        if prefer_internal_auth:
             if not internal_api_token:
                 raise ToolError(
                     message="INTERNAL_API_TOKEN is required for GraphQL internal proxy auth",

@@ -50,7 +50,13 @@ from app.endpoints.sse_event_shapes import (
     conversation_stream_event,
 )
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
-from app.schemas.goals import GoalActionRequest, GoalOverviewResponse, GoalStartRequest, goal_overview_response
+from app.schemas.goals import (
+    GoalActionRequest,
+    GoalOverviewResponse,
+    GoalStartRequest,
+    GoalUpdateRequest,
+    goal_overview_response,
+)
 from framework.agents.agent import Agent
 from framework.context_usage import context_usage_detail_from_metrics, public_context_usage_from_metrics
 from framework.database.base import (
@@ -114,6 +120,7 @@ from framework.services.goal_service import (
     GoalNotFoundError,
     GoalService,
     GoalServiceError,
+    GoalVersionConflictError,
 )
 from framework.services.goal_start_follow_up import (
     create_and_enqueue_goal_start_follow_up,
@@ -2262,6 +2269,42 @@ async def get_conversation_goal_overview(
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
     snapshot = await GoalService.get_latest_conversation_goal(conversation_id)
+    return await _goal_overview_for_snapshot(
+        conversation_id=conversation_id,
+        user_id=current_user.auth0_user_id,
+        snapshot=snapshot,
+    )
+
+
+@router.patch("/{conversation_id}/goal", response_model=GoalOverviewResponse)
+async def update_conversation_goal(
+    payload: GoalUpdateRequest,
+    conversation_id: str = Path(..., description="The conversation ID"),
+    current_user: Auth0User = Depends(get_conversation_principal),
+) -> GoalOverviewResponse:
+    """Update objective, deadline, or operating boundaries for the latest visible goal."""
+    _require_goal_feature_tenant(current_user)
+    await require_conversation_access(
+        conversation_id,
+        current_user.auth0_user_id,
+        required_access_level="editor",
+    )
+
+    snapshot = await GoalService.get_latest_conversation_goal(conversation_id)
+    if snapshot is None:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} has no goal")
+    try:
+        snapshot = await GoalService.update_goal_details(
+            snapshot.goal.id,
+            payload.to_goal_details_update(actor_id=current_user.auth0_user_id),
+        )
+    except GoalNotFoundError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except GoalVersionConflictError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except GoalServiceError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+
     return await _goal_overview_for_snapshot(
         conversation_id=conversation_id,
         user_id=current_user.auth0_user_id,

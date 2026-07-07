@@ -33,7 +33,7 @@ async def test_send_email_resolves_reply_headers_from_reply_to_email_id(monkeypa
     async def fake_execute_graphql(operation_name, _query, variables, **_kwargs):
         captured["operation_name"] = operation_name
         captured["variables"] = variables
-        return {"sendEmail": {"success": True, "message_id": "sent-message-id"}}
+        return {"sendEmail": {"success": True, "message_id": "sent-message-id", "thread_id": "thread-1"}}
 
     monkeypatch.setattr(emails_tools, "_fetch_email_detail", fake_fetch_email_detail)
     monkeypatch.setattr(emails_tools, "resolve_file_attachments", fake_resolve_file_attachments)
@@ -49,14 +49,8 @@ async def test_send_email_resolves_reply_headers_from_reply_to_email_id(monkeypa
     assert result == {
         "success": True,
         "message_id": "sent-message-id",
-        "to": "user@example.com",
-        "cc": None,
-        "bcc": None,
-        "subject": "Re: Hi",
         "thread_id": "thread-1",
-        "in_reply_to": "<rfc-message@example.com>",
-        "is_forward": False,
-        "attachment_count": 0,
+        "available_goal_waits": [emails_tools._same_thread_reply_goal_wait("thread-1")],
         "action_handle": {
             "kind": "email_message",
             "origin": "agent",

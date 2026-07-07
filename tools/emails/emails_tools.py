@@ -71,6 +71,36 @@ EmailRecipientString = Annotated[
 EmailBodyChars = Annotated[int, Field(ge=1, le=MAX_EMAIL_BODY_CHARS)]
 
 
+def _same_thread_reply_goal_wait(thread_id: str) -> dict[str, Any]:
+    event_filter = {
+        "filters": [
+            {"field": "direction", "operator": "eq", "value": "INBOUND"},
+            {"field": "threadId", "operator": "eq", "value": thread_id},
+        ]
+    }
+    return {
+        "kind": "same_thread_email_reply",
+        "event_id": "mail.email_received",
+        "event_filter": event_filter,
+        "catalog_lookup": {
+            "tool": "list_goal_wait_events",
+            "event_id": "mail.email_received",
+        },
+        "wait_for_any_branch": {
+            "id": "reply_received",
+            "label": "Inbound reply on this email thread",
+            "wait_type": "event",
+            "event_id": "mail.email_received",
+            "event_filter": event_filter,
+        },
+        "contract": (
+            "Use this branch for same-thread reply waits. Keep direction=INBOUND exactly. Do not add sender, body, "
+            "token, or subject filters unless list_goal_wait_events exposes those exact wait_filter_fields for "
+            "mail.email_received."
+        ),
+    }
+
+
 # ---------------------------------------------------------------------------
 # GraphQL Queries
 # ---------------------------------------------------------------------------
@@ -1158,7 +1188,8 @@ async def manage_email(
         "This tool requires user approval before sending. "
         "Reply-all is caller-composed: pass the desired to/cc recipients; this tool does not infer them. "
         "Attachments must be AgentFlow uploaded/generated file IDs from uploads, search_attachments, or save_as_file. "
-        "Returns {success, message_id, to, cc, bcc, subject, thread_id, in_reply_to, is_forward, attachment_count}."
+        "When the email provider exposes a thread id, returns available_goal_waits with a ready mail.email_received "
+        "threadId branch for goal reply waits. Use that branch; do not approximate reply correlation with subject text."
     ),
     tags=["emails", "send", "reply", "forward", "graphql"],
     group="Emails",
@@ -1294,26 +1325,26 @@ async def send_email(
     message_id = send_result.get("message_id")
     if not isinstance(message_id, str) or not message_id or message_id != message_id.strip():
         raise ToolError("Email provider did not return a valid message_id", tool_name="send_email")
-
+    result_thread_id = _validate_optional_id(
+        send_result.get("thread_id"),
+        field_name="sendEmail.thread_id",
+        tool_name="send_email",
+    )
     result: dict[str, Any] = {
         "success": True,
         "message_id": message_id,
-        "to": to,
-        "cc": cc,
-        "bcc": bcc,
-        "subject": subject or "",
-        "thread_id": thread_id,
-        "in_reply_to": in_reply_to,
-        "is_forward": is_forward,
-        "attachment_count": len(cleaned_attachments),
-        "action_handle": {
-            "kind": "email_message",
-            "origin": "agent",
-            "message_id": message_id,
-        },
     }
-    if thread_id:
-        result["action_handle"]["thread_id"] = thread_id
+    if result_thread_id:
+        result["thread_id"] = result_thread_id
+        result["available_goal_waits"] = [_same_thread_reply_goal_wait(result_thread_id)]
+    action_handle: dict[str, Any] = {
+        "kind": "email_message",
+        "origin": "agent",
+        "message_id": message_id,
+    }
+    if result_thread_id:
+        action_handle["thread_id"] = result_thread_id
+    result["action_handle"] = action_handle
     return result
 
 

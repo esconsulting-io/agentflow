@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any, Literal
 
@@ -29,8 +30,6 @@ mutation RequestAgentflowGoalWorkflowPrimitive($input: RequestAgentflowGoalWorkf
     reason
     instanceUuid
     journeyUuid
-    objectType
-    objectId
   }
 }
 """
@@ -51,22 +50,11 @@ async def request_goal_workflow_primitive(
     primitive: GoalWorkflowPrimitiveType,
     config: dict[str, Any],
     user_id: str,
-    object_type: str | None = None,
-    object_id: str | None = None,
 ) -> GoalWorkflowPrimitiveResult:
     """Create an active goal continuation and run its workflow primitive."""
     primitive_value = _primitive(primitive)
     config_payload = _json_object(config, "config")
     user_id_value = _canonical_string(user_id, "user_id")
-    object_type_value = _optional_canonical_string(object_type, "object_type")
-    object_id_value = _optional_canonical_string(object_id, "object_id")
-    if object_id_value is not None and object_type_value is None:
-        raise ToolError(
-            "object_type is required when object_id is provided",
-            tool_name=_TOOL_NAME,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
     continuation = await GoalService.create_continuation(payload)
     workflow_entry: dict[str, Any] | None = None
     updated_continuation = continuation
@@ -78,8 +66,6 @@ async def request_goal_workflow_primitive(
                 primitive=primitive_value,
                 config=config_payload,
                 user_id=user_id_value,
-                object_type=object_type_value,
-                object_id=object_id_value,
             )
             workflow_run_id = _required_entry_workflow_run_id(workflow_entry)
             captured_workflow_run_id = workflow_run_id
@@ -113,19 +99,11 @@ async def request_goal_workflow_primitive(
         )
         if snapshot.goal.status != "waiting":
             raise GoalServiceError("Goal workflow primitive checkpoint did not mark the goal as waiting")
-    except Exception as exc:
-        if _should_close_continuation_after_request_error(exc):
-            await GoalService.close_continuation(updated_continuation.id, status="failed")
-        elif captured_workflow_run_id is not None and updated_continuation.workflow_run_id is None:
-            try:
-                await cancel_goal_workflow_instance(
-                    workflow_run_id=captured_workflow_run_id,
-                    reason="AgentFlow could not persist the goal continuation workflow link.",
-                )
-            except Exception:  # noqa: BLE001 - preserve the original workflow-entry failure when cleanup fails.
-                pass
-            else:
-                await GoalService.close_continuation(updated_continuation.id, status="failed")
+    except Exception:
+        await _close_failed_primitive_request(
+            updated_continuation,
+            captured_workflow_run_id=captured_workflow_run_id,
+        )
         raise
 
     if workflow_entry is None:
@@ -148,8 +126,6 @@ async def request_goal_workflow_primitive_via_api(
     primitive: GoalWorkflowPrimitiveType,
     config: dict[str, Any],
     user_id: str,
-    object_type: str | None = None,
-    object_id: str | None = None,
 ) -> dict[str, Any]:
     """Ask the Workflow API to compile/start a primitive for the goal continuation."""
     input_payload: dict[str, Any] = {
@@ -164,17 +140,6 @@ async def request_goal_workflow_primitive_via_api(
         "config": _json_object(config, "config"),
         "metadata": _continuation_metadata(continuation, primitive=primitive),
     }
-    if object_type is not None:
-        input_payload["objectType"] = _canonical_string(object_type, "object_type")
-    if object_id is not None:
-        if object_type is None:
-            raise ToolError(
-                "object_type is required when object_id is provided",
-                tool_name=_TOOL_NAME,
-                is_retryable=False,
-                error_type="VALIDATION_ERROR",
-            )
-        input_payload["objectId"] = _canonical_string(object_id, "object_id")
 
     result = await execute_graphql(
         "RequestAgentflowGoalWorkflowPrimitive",
@@ -244,8 +209,20 @@ def _required_entry_workflow_id(payload: dict[str, Any]) -> str:
     return _canonical_string(payload.get("journeyUuid"), "requestAgentflowGoalWorkflowPrimitive.journeyUuid")
 
 
-def _should_close_continuation_after_request_error(exc: Exception) -> bool:
-    return isinstance(exc, ToolError) and exc.error_type == "GOAL_WORKFLOW_PRIMITIVE_ENTRY_FAILED"
+async def _close_failed_primitive_request(
+    continuation: GoalContinuationData,
+    *,
+    captured_workflow_run_id: str | None,
+) -> None:
+    workflow_run_id = continuation.workflow_run_id or captured_workflow_run_id
+    if workflow_run_id is not None:
+        with suppress(Exception):
+            await cancel_goal_workflow_instance(
+                workflow_run_id=workflow_run_id,
+                reason="AgentFlow goal workflow primitive setup failed before a wait checkpoint was recorded.",
+            )
+    with suppress(Exception):
+        await GoalService.close_continuation(continuation.id, status="failed")
 
 
 def _primitive(value: Any) -> GoalWorkflowPrimitiveType:
@@ -286,9 +263,3 @@ def _canonical_string(value: Any, field_name: str, max_chars: int = 255) -> str:
             error_type="VALIDATION_ERROR",
         )
     return value
-
-
-def _optional_canonical_string(value: Any, field_name: str, max_chars: int = 255) -> str | None:
-    if value is None:
-        return None
-    return _canonical_string(value, field_name, max_chars=max_chars)

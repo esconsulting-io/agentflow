@@ -33,6 +33,7 @@ from framework.goals.models import (
     GOAL_ACTIVE_CONTINUATION_STATUS_VALUES,
     GOAL_ACTOR_TYPE_VALUES,
     GOAL_CONTINUATION_STATUS_VALUES,
+    GOAL_CONTINUATION_WAIT_KIND_VALUES,
     GOAL_CRITERION_STATUS_VALUES,
     GOAL_EVENT_TYPE_VALUES,
     GOAL_OPEN_STATUS_VALUES,
@@ -231,6 +232,7 @@ class GoalRun(Base):
     version = Column(BigInteger, nullable=False, server_default="1")
     current_summary = Column(Text, nullable=True)
     current_status_message = Column(Text, nullable=True)
+    deadline_at = Column(DateTime, nullable=True)
     extra_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
@@ -253,6 +255,14 @@ class GoalRun(Base):
         CheckConstraint("jsonb_typeof(extra_metadata) = 'object'", name="check_goal_runs_metadata_object"),
         Index("idx_goal_runs_conversation", "conversation_id"),
         Index("idx_goal_runs_status", "status"),
+        Index(
+            "idx_goal_runs_active_deadline",
+            "deadline_at",
+            postgresql_where=sa.text(
+                f"deadline_at IS NOT NULL AND archived_at IS NULL "
+                f"AND status IN ({_sql_string_values(GOAL_OPEN_STATUS_VALUES)})"
+            ),
+        ),
         Index(
             "uq_goal_runs_one_open_per_conversation",
             "conversation_id",
@@ -373,6 +383,9 @@ class GoalContinuation(Base):
     summary = Column(Text, nullable=False)
     workflow_id = Column(String(255), nullable=True)
     workflow_run_id = Column(String(255), nullable=True)
+    wait_kind = Column(String(32), nullable=True)
+    expected_fire_at = Column(DateTime, nullable=True)
+    health_check_at = Column(DateTime, nullable=True)
     expected_event = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
     idempotency_key = Column(String(255), nullable=True)
     extra_metadata = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
@@ -392,15 +405,18 @@ class GoalContinuation(Base):
             name="check_goal_continuations_status",
         ),
         CheckConstraint("btrim(summary) <> ''", name="check_goal_continuations_summary_nonempty"),
+        CheckConstraint(
+            f"wait_kind IS NULL OR wait_kind IN ({_sql_string_values(GOAL_CONTINUATION_WAIT_KIND_VALUES)})",
+            name="check_goal_continuations_wait_kind",
+        ),
         CheckConstraint("jsonb_typeof(expected_event) = 'object'", name="check_goal_continuations_event_object"),
         CheckConstraint("jsonb_typeof(extra_metadata) = 'object'", name="check_goal_continuations_metadata_object"),
         Index("idx_goal_continuations_goal", "goal_id"),
         Index("idx_goal_continuations_conversation_status", "conversation_id", "status", "updated_at"),
         Index(
-            "uq_goal_continuations_one_active_per_goal_version",
-            "goal_id",
-            "goal_version",
-            unique=True,
+            "idx_goal_continuations_active_health",
+            "health_check_at",
+            "created_at",
             postgresql_where=sa.text(f"status IN ({_sql_string_values(GOAL_ACTIVE_CONTINUATION_STATUS_VALUES)})"),
         ),
         Index(

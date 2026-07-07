@@ -896,7 +896,29 @@ class ArtifactService:
             APPROVAL_ARTIFACT_TYPE,
             conversation_id=conversation_id,
         )
-        return [ArtifactService.approval_request_from_artifact(artifact) for artifact in artifacts]
+        requests: list[ApprovalRequest] = []
+        malformed: list[dict[str, str]] = []
+        for artifact in artifacts:
+            try:
+                requests.append(ArtifactService.approval_request_from_artifact(artifact))
+            except (KeyError, TypeError, ValueError) as exc:
+                malformed.append(
+                    {
+                        "artifact_id": artifact.id,
+                        "conversation_id": artifact.conversation_id,
+                        "reason": type(exc).__name__,
+                    }
+                )
+        if malformed:
+            logger.warning(
+                "Skipped malformed approval artifacts",
+                event="approval_artifact_malformed",
+                data={
+                    "count": len(malformed),
+                    "artifacts": malformed[:10],
+                },
+            )
+        return requests
 
     @staticmethod
     async def update_approval_artifact_state(

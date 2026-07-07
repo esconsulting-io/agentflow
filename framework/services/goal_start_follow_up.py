@@ -108,6 +108,7 @@ async def run_goal_start_follow_up(
             run_on_duplicate_seed=True,
             run_kwargs={"request_context": context.request_context},
             conversation_run_id=conversation_run_id,
+            run_user_id=context.snapshot.goal.created_by_user_id,
         )
     except Exception as exc:  # noqa: BLE001 - goal startup failures should become visible goal state
         error = _error_payload_from_exception(exc)

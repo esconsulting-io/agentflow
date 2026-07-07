@@ -201,28 +201,30 @@ async def test_request_goal_continuation_requires_machine_scope(monkeypatch: pyt
     record_continuation_request.assert_not_awaited()
 
 
-async def test_request_goal_continuation_rejects_dev_bypass_principal(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_request_goal_continuation_allows_local_dev_bypass_principal(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr("app.endpoints.principal_guards.settings.DEV_AUTH_BYPASS", True)
-    record_continuation_request = AsyncMock()
+    record_continuation_request = AsyncMock(return_value=_callback_record())
     monkeypatch.setattr(
         goal_continuations.GoalService,
         "record_continuation_request_and_enqueue_follow_up",
         record_continuation_request,
     )
+    monkeypatch.setattr(goal_continuations.GoalService, "list_recent_events", AsyncMock(return_value=[]))
+    monkeypatch.setattr(goal_continuations.GoalService, "list_continuations", AsyncMock(return_value=[]))
+    monkeypatch.setattr(goal_continuations.ConversationService, "get_marker", AsyncMock(return_value=None))
 
-    with pytest.raises(HTTPException) as exc_info:
-        await goal_continuations.request_goal_continuation(
-            GoalContinuationCallbackRequest(idempotency_key="reply_1"),
-            continuation_id="gcont_1",
-            current_principal=Auth0User(
-                auth0_user_id="dev|local-dev-user",
-                tenant_name="tenant_a",
-                principal_type="user",
-            ),
-        )
+    response = await goal_continuations.request_goal_continuation(
+        GoalContinuationCallbackRequest(idempotency_key="reply_1"),
+        continuation_id="gcont_1",
+        current_principal=Auth0User(
+            auth0_user_id="dev|local-dev-user",
+            tenant_name="tenant_a",
+            principal_type="user",
+        ),
+    )
 
-    assert exc_info.value.status_code == 403
-    record_continuation_request.assert_not_awaited()
+    assert response.goal.id == "goal_1"
+    record_continuation_request.assert_awaited_once()
 
 
 async def test_request_goal_continuation_returns_404_for_missing_continuation(

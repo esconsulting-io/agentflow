@@ -90,6 +90,7 @@ async def run_goal_progress_follow_up(
                 run_on_duplicate_seed=True,
                 run_kwargs={"request_context": context.request_context},
                 conversation_run_id=conversation_run_id,
+                run_user_id=current.goal.created_by_user_id,
             )
         except Exception as exc:  # noqa: BLE001 - goal progress failures should become visible goal state
             error = _error_payload_from_exception(exc)
@@ -133,6 +134,10 @@ async def run_goal_progress_follow_up(
         )
         checkpoint = checkpoint_result.snapshot
         if checkpoint is None or not checkpoint_result.checkpointed:
+            changed = await _fresh_snapshot_if_goal_changed(current)
+            if changed is not None:
+                current = changed
+                continue
             return await _record_progress_failure(
                 current,
                 {
@@ -156,6 +161,15 @@ async def run_goal_progress_follow_up(
             metadata={"max_steps": max_steps},
         )
     return current
+
+
+async def _fresh_snapshot_if_goal_changed(snapshot: GoalSnapshot) -> GoalSnapshot | None:
+    latest = await GoalService.get_goal(snapshot.goal.id)
+    if latest is None:
+        return None
+    if latest.goal.version == snapshot.goal.version:
+        return None
+    return latest
 
 
 async def _create_progress_run(
@@ -216,6 +230,10 @@ def goal_progress_follow_up_prompt(snapshot: GoalSnapshot) -> str:
             "durable workflow-backed wait or delay when tactful timing, another person's response, or an external "
             "system state is the real blocker. Do not wait for another user message unless you need information, "
             "approval, review, or an external event.",
+            "If this run started from a check-in, timeout, or stale external wait and waiting is still the right "
+            "professional move, re-arm the durable wait with delay, wait_until, or wait_for_any. If waiting is no "
+            "longer right, checkpoint the user-owned, blocked, complete, cancelled, or immediately actionable state "
+            "before ending.",
             "",
             f"Objective: {snapshot.goal.objective}",
             "",

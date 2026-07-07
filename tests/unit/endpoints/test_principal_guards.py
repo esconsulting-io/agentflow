@@ -14,10 +14,12 @@ from unittest.mock import AsyncMock, patch
 from fastapi import HTTPException
 import pytest
 
+from app.endpoints import principal_guards
 from app.endpoints.principal_guards import (
     is_tenant_admin_principal,
     is_tenant_admin_user_principal,
     principal_has_scope,
+    require_machine_principal,
     require_scoped_machine_principal,
     require_tenant_admin_principal,
 )
@@ -301,6 +303,29 @@ def test_require_scoped_machine_principal_rejects_user_principal():
         require_scoped_machine_principal(
             _principal(scopes=["agentflow:llm-key:resolve"]),
             required_scope="agentflow:llm-key:resolve",
+            detail="Machine required.",
+        )
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Machine required."
+
+
+def test_require_scoped_machine_principal_allows_local_dev_bypass(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(principal_guards.settings, "DEV_AUTH_BYPASS", True)
+
+    require_scoped_machine_principal(
+        _principal(auth0_user_id="dev|local-dev-user", scopes=[]),
+        required_scope="agentflow:goals:continuations:request",
+        detail="Machine required.",
+    )
+
+
+def test_require_machine_principal_still_rejects_local_dev_bypass(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(principal_guards.settings, "DEV_AUTH_BYPASS", True)
+
+    with pytest.raises(HTTPException) as exc_info:
+        require_machine_principal(
+            _principal(auth0_user_id="dev|local-dev-user", scopes=[]),
             detail="Machine required.",
         )
 

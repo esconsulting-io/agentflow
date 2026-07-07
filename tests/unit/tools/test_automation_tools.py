@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -31,6 +32,11 @@ from tools.automation.automation_tools import (
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
+
+
+@pytest.fixture(autouse=True)
+def _no_active_goal(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(automation_tools.GoalService, "get_active_goal", AsyncMock(return_value=None))
 
 
 def _validate_create_shape_with_defaults(**overrides):
@@ -208,6 +214,27 @@ def test_existing_create_result_allows_stale_creation_claim_retry():
     )
 
     assert _existing_create_result(existing, "create_automation") is None
+
+
+@pytest.mark.asyncio
+async def test_create_automation_rejects_active_goal_wait_fallback(monkeypatch):
+    get_active_goal = AsyncMock(return_value=SimpleNamespace(goal=SimpleNamespace(status="in_progress")))
+    get_artifact = AsyncMock()
+    monkeypatch.setattr(automation_tools.GoalService, "get_active_goal", get_active_goal)
+    monkeypatch.setattr(automation_tools, "get_automation_artifact", get_artifact)
+
+    with pytest.raises(ToolError, match="not the goal wait engine"):
+        await create_automation(
+            name="Reply watcher",
+            trigger_kind="EVENT",
+            instructions="Watch for a reply.",
+            event_config={"source": "mail", "eventType": "email_received"},
+            conversation_id="conv_123",
+            call_id="call_create_1",
+        )
+
+    get_active_goal.assert_awaited_once_with("conv_123")
+    get_artifact.assert_not_awaited()
 
 
 def test_build_recurring_trigger_rejects_mixed_shape():

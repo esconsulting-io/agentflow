@@ -30,6 +30,19 @@ def utc_now_aware() -> datetime:
     return datetime.now(timezone.utc)
 
 
+def as_utc_naive(value: datetime) -> datetime:
+    """Return ``value`` normalized for TIMESTAMP WITHOUT TIME ZONE UTC columns."""
+    if value.tzinfo is None or value.utcoffset() is None:
+        return value
+    return value.astimezone(timezone.utc).replace(tzinfo=None)
+
+
+def seconds_between(start: datetime, end: datetime | None = None) -> int:
+    """Return whole seconds between two datetimes after UTC-naive normalization."""
+    effective_end = utc_now_naive() if end is None else end
+    return int((as_utc_naive(effective_end) - as_utc_naive(start)).total_seconds())
+
+
 def iso_or_none(value: datetime | date | None, *, assume_utc: bool = False) -> str | None:
     """Return an ISO-8601 string for date-like values, or ``None``."""
     if value is None:

@@ -1,9 +1,3 @@
-"""
-Scheduling tools package.
+"""Scheduling package for durable wakeup infrastructure."""
 
-Contains agent self-scheduling primitives such as sleep/wake.
-"""
-
-from tools.scheduling.sleep import sleep
-
-__all__ = ["sleep"]
+__all__: list[str] = []

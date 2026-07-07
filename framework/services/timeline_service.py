@@ -801,6 +801,13 @@ class TimelineBuilder:
                 return {"_hide_user": True}
             trigger_type = str(user_extra.get("trigger_type") or "background_follow_up")
             trigger_display = str(user_extra.get("trigger_display") or "System event")
+            metadata: dict[str, Any] = {
+                "ui_hidden": True,
+                "trigger_type": trigger_type,
+            }
+            trigger_link = self._trigger_link_metadata(user_extra)
+            if trigger_link is not None:
+                metadata["trigger_link"] = trigger_link
             return {
                 "type": "event",
                 "id": user_part.id,
@@ -808,7 +815,7 @@ class TimelineBuilder:
                 "content": trigger_display,
                 "timestamp": ts_ms,
                 "seq": user_part.seq,
-                "metadata": {"ui_hidden": True, "trigger_type": trigger_type},
+                "metadata": metadata,
             }
 
         msg: dict[str, Any] = {
@@ -1357,6 +1364,9 @@ class TimelineBuilder:
         """
         trigger_type = str(extra.get("trigger_type", SYSTEM_EVENT_PART_TYPE))
         metadata: dict[str, Any] = {"trigger_type": trigger_type}
+        trigger_link = TimelineBuilder._trigger_link_metadata(extra)
+        if trigger_link is not None:
+            metadata["trigger_link"] = trigger_link
         if trigger_type != "history_compaction":
             return metadata
         trigger_display = extra.get("trigger_display")
@@ -1390,3 +1400,17 @@ class TimelineBuilder:
         if isinstance(summary_text, str) and summary_text.strip():
             metadata["summary_text"] = summary_text.strip()
         return metadata
+
+    @staticmethod
+    def _trigger_link_metadata(extra: dict[str, Any]) -> dict[str, str] | None:
+        trigger_link = extra.get("trigger_link")
+        if not isinstance(trigger_link, dict):
+            return None
+        url = trigger_link.get("url")
+        if not isinstance(url, str) or not url:
+            return None
+        label = trigger_link.get("label")
+        return {
+            "url": url,
+            "label": label if isinstance(label, str) and label else "Open source",
+        }

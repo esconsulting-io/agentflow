@@ -32,7 +32,7 @@ Use external waits when progress depends on something outside the current turn:
 - a webhook or workflow event arrives;
 - a scheduled check should run later.
 
-Use `delay`, `wait_until`, or `wait_for_any` for durable external waits, including workflow-backed time, object-property, event, and race waits. The wait purpose should say what to re-check before deciding the next action.
+Use `delay`, `wait_until`, or `wait_for_any` for durable external waits, including workflow-backed time, catalogued event, and race waits. The wait purpose should say what to re-check before deciding the next action. For record/status/field changes, query `list_goal_wait_events` for the owned `event_id` and filter fields instead of inventing property-change waits or guessed filters.
 
 ## Action Evidence
 

@@ -42,6 +42,36 @@ def _selection_fields(query: str, field_name: str) -> tuple[str, ...]:
     raise AssertionError(f"{field_name} not found in GraphQL document")
 
 
+def _reply_wait(thread_id: str) -> dict:
+    event_filter = {
+        "filters": [
+            {"field": "direction", "operator": "eq", "value": "INBOUND"},
+            {"field": "threadId", "operator": "eq", "value": thread_id},
+        ]
+    }
+    return {
+        "kind": "same_thread_email_reply",
+        "event_id": "mail.email_received",
+        "event_filter": event_filter,
+        "catalog_lookup": {
+            "tool": "list_goal_wait_events",
+            "event_id": "mail.email_received",
+        },
+        "wait_for_any_branch": {
+            "id": "reply_received",
+            "label": "Inbound reply on this email thread",
+            "wait_type": "event",
+            "event_id": "mail.email_received",
+            "event_filter": event_filter,
+        },
+        "contract": (
+            "Use this branch for same-thread reply waits. Keep direction=INBOUND exactly. Do not add sender, body, "
+            "token, or subject filters unless list_goal_wait_events exposes those exact wait_filter_fields for "
+            "mail.email_received."
+        ),
+    }
+
+
 def test_email_tool_schemas_advertise_bounds_and_patterns():
     search_tool = emails_tools.emails.get()
     search_schema = _schema_for(emails_tools.emails)
@@ -94,7 +124,12 @@ def test_send_email_is_available_to_main_and_emails_agents():
 
 
 def test_send_email_mutation_matches_api_response_contract():
-    assert _selection_fields(emails_tools.SEND_EMAIL_MUTATION, "sendEmail") == ("success", "message_id", "message")
+    assert _selection_fields(emails_tools.SEND_EMAIL_MUTATION, "sendEmail") == (
+        "success",
+        "message_id",
+        "thread_id",
+        "message",
+    )
 
 
 def test_email_results_use_email_id_as_the_single_email_identifier():
@@ -461,7 +496,7 @@ async def test_send_email_validates_recipients_and_attachment_ids(monkeypatch):
         captured["operation_name"] = operation_name
         captured["variables"] = variables
         captured["kwargs"] = kwargs
-        return {"sendEmail": {"success": True, "message_id": "msg-1"}}
+        return {"sendEmail": {"success": True, "message_id": "msg-1", "thread_id": "thread-1"}}
 
     monkeypatch.setattr(emails_tools, "resolve_file_attachments", fake_resolve_file_attachments)
     monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
@@ -478,23 +513,17 @@ async def test_send_email_validates_recipients_and_attachment_ids(monkeypatch):
     assert result == {
         "success": True,
         "message_id": "msg-1",
-        "to": "USER@Example.com, second@example.com, third@example.com",
-        "cc": "A@Example.com, team@example.com",
-        "bcc": "audit@example.com, legal@example.com",
-        "subject": " Hi ",
-        "thread_id": None,
-        "in_reply_to": None,
-        "is_forward": False,
-        "attachment_count": 0,
+        "thread_id": "thread-1",
+        "available_goal_waits": [_reply_wait("thread-1")],
         "action_handle": {
             "kind": "email_message",
             "origin": "agent",
             "message_id": "msg-1",
+            "thread_id": "thread-1",
         },
     }
     assert "provider_message_id" not in result
     assert "provider" not in result["action_handle"]
-    assert "thread_id" not in result["action_handle"]
     assert captured["file_ids"] == ["file-1"]
     assert captured["attachment_tool_name"] == "send_email"
     assert captured["operation_name"] == "SendEmail"
@@ -504,6 +533,40 @@ async def test_send_email_validates_recipients_and_attachment_ids(monkeypatch):
     assert captured["variables"]["input"]["body"] == " Body "
     assert captured["variables"]["input"]["cc"] == "A@Example.com, team@example.com"
     assert captured["variables"]["input"]["bcc"] == "audit@example.com, legal@example.com"
+
+
+@pytest.mark.asyncio
+async def test_send_email_does_not_guess_thread_id_when_api_omits_it(monkeypatch):
+    async def fake_resolve_file_attachments(file_ids, *, tool_name):
+        assert file_ids == []
+        assert tool_name == "send_email"
+        return []
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        assert operation_name == "SendEmail"
+        assert variables["input"]["threadId"] == "thread-input"
+        return {"sendEmail": {"success": True, "message_id": "msg-1"}}
+
+    monkeypatch.setattr(emails_tools, "resolve_file_attachments", fake_resolve_file_attachments)
+    monkeypatch.setattr(emails_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await emails_tools.send_email(
+        to="user@example.com",
+        subject="Re: Hi",
+        body="Body",
+        in_reply_to="provider-message-id",
+        thread_id="thread-input",
+    )
+
+    assert result == {
+        "success": True,
+        "message_id": "msg-1",
+        "action_handle": {
+            "kind": "email_message",
+            "origin": "agent",
+            "message_id": "msg-1",
+        },
+    }
 
 
 @pytest.mark.asyncio
@@ -532,7 +595,7 @@ async def test_send_email_resolves_reply_headers_from_reply_to_email_id(monkeypa
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
         captured["operation_name"] = operation_name
         captured["variables"] = variables
-        return {"sendEmail": {"success": True, "message_id": "sent-message-id"}}
+        return {"sendEmail": {"success": True, "message_id": "sent-message-id", "thread_id": "thread-1"}}
 
     monkeypatch.setattr(emails_tools, "_fetch_email_detail", fake_fetch_email_detail)
     monkeypatch.setattr(emails_tools, "resolve_file_attachments", fake_resolve_file_attachments)
@@ -548,14 +611,8 @@ async def test_send_email_resolves_reply_headers_from_reply_to_email_id(monkeypa
     assert result == {
         "success": True,
         "message_id": "sent-message-id",
-        "to": "user@example.com",
-        "cc": None,
-        "bcc": None,
-        "subject": "Re: Hi",
         "thread_id": "thread-1",
-        "in_reply_to": "<rfc-message@example.com>",
-        "is_forward": False,
-        "attachment_count": 0,
+        "available_goal_waits": [_reply_wait("thread-1")],
         "action_handle": {
             "kind": "email_message",
             "origin": "agent",
@@ -592,7 +649,7 @@ async def test_send_email_resolves_microsoft_reply_to_email_id_with_provider_id(
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
         captured["operation_name"] = operation_name
         captured["variables"] = variables
-        return {"sendEmail": {"success": True, "message_id": "sent-message-id"}}
+        return {"sendEmail": {"success": True, "message_id": "sent-message-id", "thread_id": "thread-1"}}
 
     monkeypatch.setattr(emails_tools, "_fetch_email_detail", fake_fetch_email_detail)
     monkeypatch.setattr(emails_tools, "resolve_file_attachments", fake_resolve_file_attachments)
@@ -608,14 +665,8 @@ async def test_send_email_resolves_microsoft_reply_to_email_id_with_provider_id(
     assert result == {
         "success": True,
         "message_id": "sent-message-id",
-        "to": "user@example.com",
-        "cc": None,
-        "bcc": None,
-        "subject": "Re: Hi",
         "thread_id": "thread-1",
-        "in_reply_to": "provider-message-id",
-        "is_forward": False,
-        "attachment_count": 0,
+        "available_goal_waits": [_reply_wait("thread-1")],
         "action_handle": {
             "kind": "email_message",
             "origin": "agent",

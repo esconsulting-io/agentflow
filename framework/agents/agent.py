@@ -3930,32 +3930,37 @@ class Agent(PromptMixin, Executable):
         reflection_call_id = build_call_id("reflection")
         reflection_result = None
         judge_failed = False
-        async for event in self.reflect(
-            turn_result.content,
-            run_state.original_user_content,
-            context.conversation_history,
-            call_id=reflection_call_id,
-            verbose=context.verbose,
-            parent_call_id=context.call_id,
-            root_call_id=context.root_call_id,
-            conversation_id=context.conversation_id,
-            message_id=context.message_id,
-        ):
-            if event.type == EventType.ERROR and event.call_id == reflection_call_id:
-                # A judge LLM failure (timeout/5xx) surfaces as a terminal ERROR
-                # on the reflection call instead of an END result. The draft is
-                # approved-as-unverified below, so suppress this event rather than
-                # leaking an infra error to the client for an answer we keep.
-                judge_failed = True
-                continue
-            yield event, None
-            if (
-                event.type == EventType.END
-                and event.call_id == reflection_call_id
-                and event.content
-                and isinstance(event.content.get("result"), dict)
+        try:
+            async for event in self.reflect(
+                turn_result.content,
+                run_state.original_user_content,
+                context.conversation_history,
+                call_id=reflection_call_id,
+                verbose=context.verbose,
+                parent_call_id=context.call_id,
+                root_call_id=context.root_call_id,
+                conversation_id=context.conversation_id,
+                message_id=context.message_id,
             ):
-                reflection_result = event.content["result"]
+                if event.type == EventType.ERROR and event.call_id == reflection_call_id:
+                    # A judge LLM failure (timeout/5xx) surfaces as a terminal ERROR
+                    # on the reflection call instead of an END result. The draft is
+                    # approved-as-unverified below, so suppress this event rather than
+                    # leaking an infra error to the client for an answer we keep.
+                    judge_failed = True
+                    continue
+                yield event, None
+                if (
+                    event.type == EventType.END
+                    and event.call_id == reflection_call_id
+                    and event.content
+                    and isinstance(event.content.get("result"), dict)
+                ):
+                    reflection_result = event.content["result"]
+        except ValueError as exc:
+            if str(exc) != "Reflection tool not found":
+                raise
+            judge_failed = True
 
         verdict_missing = judge_failed or not isinstance(reflection_result, dict)
         if not verdict_missing and reflection_result.get("verdict_missing"):
@@ -4796,6 +4801,12 @@ class Agent(PromptMixin, Executable):
     ) -> AsyncIterator[Event]:
         """Execute the reflection capability tool with standard argument threading."""
         tool = self.tool_manager.get_tool(REFLECTION_TOOL_NAME)
+        if tool is None:
+            capability_tools = tool_registry.get_capability_tools()
+            if REFLECTION_TOOL_NAME not in capability_tools:
+                import_internal_capability_modules()
+                capability_tools = tool_registry.get_capability_tools()
+            tool = capability_tools.get(REFLECTION_TOOL_NAME)
         if tool is None:
             raise ValueError("Reflection tool not found")
 
