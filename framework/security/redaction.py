@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import dataclasses
 import re
+from types import SimpleNamespace
 from typing import Any
 
 # Structured keys use exact/suffix matching so ``openai_api_key`` and
@@ -181,6 +182,15 @@ def redact_value(
                 dumped = model_dump()
             return redact_value(
                 dumped,
+                max_depth=max_depth,
+                max_items=max_items,
+                max_string=max_string,
+                _depth=_depth + 1,
+                _seen=_seen,
+            )
+        if isinstance(value, SimpleNamespace):
+            return redact_value(
+                vars(value),
                 max_depth=max_depth,
                 max_items=max_items,
                 max_string=max_string,

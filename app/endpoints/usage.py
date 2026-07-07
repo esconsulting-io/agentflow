@@ -195,6 +195,8 @@ class UsageTotals(BaseModel):
     output_tokens: int = 0
     cached_tokens: int = 0
     cache_write_tokens: int = 0
+    uncached_input_tokens: int = 0
+    cache_hit_rate: float | None = None
     reasoning_tokens: int = 0
     total_tokens: int = 0
     requests: int = 0
@@ -224,6 +226,10 @@ class UsageByModel(BaseModel):
     cost_usd: float = 0.0
     input_tokens: int = 0
     output_tokens: int = 0
+    cached_tokens: int = 0
+    cache_write_tokens: int = 0
+    uncached_input_tokens: int = 0
+    cache_hit_rate: float | None = None
     requests: int = 0
 
 
@@ -276,6 +282,10 @@ class UsageMetricsTotals(BaseModel):
     success_rate: float | None = None
     input_tokens: int = 0
     output_tokens: int = 0
+    cached_tokens: int = 0
+    cache_write_tokens: int = 0
+    uncached_input_tokens: int = 0
+    cache_hit_rate: float | None = None
     total_tokens: int = 0
     embedding_requests: int = 0
     embedding_cost_usd: float = 0.0
@@ -351,6 +361,10 @@ class UsageMetricsByModel(BaseModel):
     success_rate: float | None = None
     input_tokens: int = 0
     output_tokens: int = 0
+    cached_tokens: int = 0
+    cache_write_tokens: int = 0
+    uncached_input_tokens: int = 0
+    cache_hit_rate: float | None = None
     total_tokens: int = 0
     avg_duration_ms: float | None = None
     p5_duration_ms: float | None = None
@@ -664,6 +678,67 @@ def _safe_percent(numerator: int | float, denominator: int | float) -> float | N
     return float(numerator) / float(denominator) * 100.0
 
 
+def _safe_ratio(numerator: int | float, denominator: int | float) -> float | None:
+    if denominator <= 0:
+        return None
+    return float(numerator) / float(denominator)
+
+
+def _uncached_input_tokens(input_tokens: int, cached_tokens: int, cache_write_tokens: int) -> int:
+    cache_accounted_tokens = cached_tokens + cache_write_tokens
+    if cache_accounted_tokens > input_tokens:
+        # Keep the dashboard contract non-negative while preserving the raw
+        # counters and emitting a data-quality signal for provider/reporting
+        # inconsistencies.
+        logger.warning(
+            "Usage cache token counters exceed input tokens; clamping uncached input tokens to zero",
+            event="usage.cache_tokens_exceed_input",
+            data={
+                "input_tokens": input_tokens,
+                "cached_tokens": cached_tokens,
+                "cache_write_tokens": cache_write_tokens,
+            },
+        )
+        return 0
+    return input_tokens - cache_accounted_tokens
+
+
+def _cache_usage_fields(
+    input_tokens: int,
+    cached_tokens: int,
+    cache_write_tokens: int,
+) -> dict[str, int | float | None]:
+    return {
+        "cached_tokens": cached_tokens,
+        "cache_write_tokens": cache_write_tokens,
+        "uncached_input_tokens": _uncached_input_tokens(input_tokens, cached_tokens, cache_write_tokens),
+        "cache_hit_rate": _safe_ratio(cached_tokens, input_tokens),
+    }
+
+
+def _required_int_row_value(row: Any, key: str) -> int:
+    # Callers pass aggregate aliases that must be selected with
+    # COALESCE(..., 0); missing/null values indicate a query contract bug.
+    try:
+        value = row[key]
+    except (KeyError, TypeError) as exc:
+        raise RuntimeError(f"Usage query row is missing required aggregate column {key!r}") from exc
+    if value is None:
+        raise RuntimeError(f"Usage query row has null required aggregate column {key!r}")
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise RuntimeError(f"Usage query row has non-numeric aggregate column {key!r}: {value!r}") from exc
+
+
+def _cache_usage_row_fields(row: Any) -> dict[str, int | float | None]:
+    return _cache_usage_fields(
+        _required_int_row_value(row, "input_tokens"),
+        _required_int_row_value(row, "cached_tokens"),
+        _required_int_row_value(row, "cache_write_tokens"),
+    )
+
+
 def _optional_float(value: Any) -> float | None:
     if value is None:
         return None
@@ -870,6 +945,8 @@ async def get_usage_user_breakdown(
             COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
+            COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+            COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
             COUNT(*) AS requests
         FROM usage_rows
         WHERE user_id = :user_id
@@ -888,8 +965,7 @@ async def get_usage_user_breakdown(
         cost_usd=float(totals_row["cost_usd"]),
         input_tokens=int(totals_row["input_tokens"]),
         output_tokens=int(totals_row["output_tokens"]),
-        cached_tokens=int(totals_row["cached_tokens"]),
-        cache_write_tokens=int(totals_row["cache_write_tokens"]),
+        **_cache_usage_row_fields(totals_row),
         reasoning_tokens=int(totals_row["reasoning_tokens"]),
         total_tokens=int(totals_row["input_tokens"]) + int(totals_row["output_tokens"]),
         requests=int(totals_row["requests"]),
@@ -904,6 +980,7 @@ async def get_usage_user_breakdown(
             cost_usd=float(row["cost_usd"]),
             input_tokens=int(row["input_tokens"]),
             output_tokens=int(row["output_tokens"]),
+            **_cache_usage_row_fields(row),
             requests=int(row["requests"]),
         )
         for row in by_model_rows
@@ -1071,6 +1148,8 @@ async def get_usage_summary(
             COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
+            COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+            COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
             COUNT(*) AS requests
         FROM usage_rows
         WHERE NOT is_embedding
@@ -1087,6 +1166,8 @@ async def get_usage_summary(
             COALESCE(SUM(total_cost_usd), 0) AS cost_usd,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
+            COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+            COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
             COUNT(*) AS requests
         FROM usage_rows
         GROUP BY provider, model_name
@@ -1161,8 +1242,7 @@ async def get_usage_summary(
         cost_usd=float(totals_row["cost_usd"]),
         input_tokens=int(totals_row["input_tokens"]),
         output_tokens=int(totals_row["output_tokens"]),
-        cached_tokens=int(totals_row["cached_tokens"]),
-        cache_write_tokens=int(totals_row["cache_write_tokens"]),
+        **_cache_usage_row_fields(totals_row),
         reasoning_tokens=int(totals_row["reasoning_tokens"]),
         # cached/cache_write are subsets of input_tokens; reasoning is a
         # subset of output_tokens. Match the litellm_service convention
@@ -1196,6 +1276,7 @@ async def get_usage_summary(
             cost_usd=float(row["cost_usd"]),
             input_tokens=int(row["input_tokens"]),
             output_tokens=int(row["output_tokens"]),
+            **_cache_usage_row_fields(row),
             requests=int(row["requests"]),
         )
         for row in by_day_model_rows
@@ -1208,6 +1289,7 @@ async def get_usage_summary(
             cost_usd=float(row["cost_usd"]),
             input_tokens=int(row["input_tokens"]),
             output_tokens=int(row["output_tokens"]),
+            **_cache_usage_row_fields(row),
             requests=int(row["requests"]),
         )
         for row in by_model_rows
@@ -1354,6 +1436,8 @@ async def get_usage_metrics(
             COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
+            COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+            COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
             COUNT(*) FILTER (WHERE is_embedding) AS embedding_requests,
             COALESCE(SUM(total_cost_usd) FILTER (WHERE is_embedding), 0) AS embedding_cost_usd,
             AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_request_duration_ms,
@@ -1673,6 +1757,8 @@ async def get_usage_metrics(
             COALESCE(SUM(CASE WHEN success = FALSE THEN 1 ELSE 0 END), 0) AS failed_requests,
             COALESCE(SUM(input_tokens), 0) AS input_tokens,
             COALESCE(SUM(output_tokens), 0) AS output_tokens,
+            COALESCE(SUM(cached_tokens), 0) AS cached_tokens,
+            COALESCE(SUM(cache_write_tokens), 0) AS cache_write_tokens,
             -- Keep these aliases in sync with UsageMetricsByModel construction below.
             AVG(duration_ms) FILTER (WHERE duration_ms IS NOT NULL) AS avg_duration_ms,
             percentile_cont(0.05) WITHIN GROUP (ORDER BY duration_ms)
@@ -2011,6 +2097,8 @@ async def get_usage_metrics(
     failed_requests = int(usage_totals_row["failed_requests"])
     input_tokens = int(usage_totals_row["input_tokens"])
     output_tokens = int(usage_totals_row["output_tokens"])
+    cached_tokens = int(usage_totals_row["cached_tokens"])
+    cache_write_tokens = int(usage_totals_row["cache_write_tokens"])
     total_tokens = input_tokens + output_tokens
     embedding_requests = int(usage_totals_row["embedding_requests"])
     embedding_cost_usd = float(usage_totals_row["embedding_cost_usd"])
@@ -2030,6 +2118,7 @@ async def get_usage_metrics(
         success_rate=_safe_percent(requests - failed_requests, requests),
         input_tokens=input_tokens,
         output_tokens=output_tokens,
+        **_cache_usage_fields(input_tokens, cached_tokens, cache_write_tokens),
         total_tokens=total_tokens,
         embedding_requests=embedding_requests,
         embedding_cost_usd=embedding_cost_usd,
@@ -2141,6 +2230,7 @@ async def get_usage_metrics(
             success_rate=_safe_percent(int(row["requests"]) - int(row["failed_requests"]), int(row["requests"])),
             input_tokens=int(row["input_tokens"]),
             output_tokens=int(row["output_tokens"]),
+            **_cache_usage_row_fields(row),
             total_tokens=int(row["input_tokens"]) + int(row["output_tokens"]),
             avg_duration_ms=_optional_float(row["avg_duration_ms"]),
             p5_duration_ms=_optional_float(row["p5_duration_ms"]),

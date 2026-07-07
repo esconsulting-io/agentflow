@@ -136,7 +136,7 @@ from framework.observability.llmobs import (
 )
 from framework.observability.tracing import start_span
 from framework.observability.usage_context import request_principal_type, request_user_id
-from framework.security.redaction import redact_text
+from framework.security.redaction import redact_text, redact_value
 from framework.services.bedrock_llm import BEDROCK_PROVIDER_ID
 from framework.services.llm_request_snapshot_service import record_llm_request_snapshot
 from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
@@ -667,6 +667,23 @@ class _StreamAccountingResult:
     total_cost: float | None
     input_cost: float | None
     output_cost: float | None
+
+
+def _json_safe_provider_usage(value: Any) -> Any | None:
+    """Return a JSON-safe copy of a provider usage payload for diagnostics."""
+    if value is None:
+        return None
+
+    redacted = redact_value(value, max_depth=8, max_items=50, max_string=2000)
+    try:
+        return json.loads(json.dumps(redacted, default=str))
+    except (TypeError, ValueError):
+        return None
+
+
+def _provider_usage_metadata(value: Any) -> dict[str, Any]:
+    usage = _json_safe_provider_usage(value)
+    return {"provider_usage": usage} if usage is not None else {}
 
 
 class _ThinkingTagSplitter:
@@ -4043,6 +4060,13 @@ class LiteLLMService:
                         usage=last_chunk_usage,
                     )
 
+            metadata_usage = response_metadata.get("_usage")
+            provider_usage = (
+                metadata_usage.get("provider_usage")
+                if isinstance(metadata_usage, dict) and metadata_usage.get("provider_usage") is not None
+                else last_chunk_usage
+            )
+
             usage_recorded = await _record_llm_usage_event(
                 tenant_id=tenant_id,
                 context=context,
@@ -4068,6 +4092,7 @@ class LiteLLMService:
                     "stream": True,
                     "reasoning_effort": reasoning_effort,
                     "model_use_case": model_use_case,
+                    **_provider_usage_metadata(provider_usage),
                 },
             )
 
@@ -5450,6 +5475,7 @@ class LiteLLMService:
                             "stream": False,
                             "reasoning_effort": litellm_params.get("reasoning_effort"),
                             "model_use_case": model_use_case,
+                            **_provider_usage_metadata(usage),
                         },
                     )
 
@@ -6095,6 +6121,7 @@ class LiteLLMService:
         # _extract_cache_tokens for the normalised reader.
         usage = usage_field(response, "usage")
         if usage:
+            provider_usage = _json_safe_provider_usage(usage)
             cache_read, cache_create = _extract_cache_tokens(usage)
             input_tokens = usage_int(usage, "input_tokens", "prompt_tokens")
             output_tokens = usage_int(usage, "output_tokens", "completion_tokens")
@@ -6106,6 +6133,8 @@ class LiteLLMService:
                 "reasoning_tokens": _extract_reasoning_tokens(usage),
                 "service_tier": service_tier,
             }
+            if provider_usage is not None:
+                response_metadata["_usage"]["provider_usage"] = provider_usage  # type: ignore[index]
 
     async def _adapt_responses_stream(
         self,
@@ -6995,6 +7024,7 @@ class LiteLLMService:
                             "stream": False,
                             "reasoning_effort": sent_reasoning_effort,
                             "model_use_case": model_use_case,
+                            **_provider_usage_metadata(usage),
                         },
                     )
 

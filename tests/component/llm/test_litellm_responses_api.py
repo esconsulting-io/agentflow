@@ -2341,7 +2341,11 @@ class TestCreateResponse:
         fake_result = SimpleNamespace(
             id="resp_xai",
             output=[],
-            usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+            usage=SimpleNamespace(
+                input_tokens=10,
+                output_tokens=5,
+                input_tokens_details=SimpleNamespace(cached_tokens=6),
+            ),
             service_tier="default",
         )
         fake_breakdown = {
@@ -2403,6 +2407,11 @@ class TestCreateResponse:
         assert pricing_basis["actual_service_tier"] == "default"
         assert pricing_basis["provider_reported_service_tier"] == "default"
         assert pricing_basis["service_tier_source"] == "provider"
+        usage_payload = usage_event.await_args.kwargs
+        assert usage_payload["cached_tokens"] == 6
+        assert "provider_usage" in usage_payload["metadata"]
+        provider_usage = usage_payload["metadata"]["provider_usage"]
+        assert provider_usage["input_tokens_details"]["cached_tokens"] == 6
 
     @pytest.mark.asyncio
     async def test_non_stream_responses_pricing_drift_bills_requested_model_floor(self):

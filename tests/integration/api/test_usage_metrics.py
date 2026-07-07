@@ -187,6 +187,8 @@ async def _insert_event(
     model_name: str = "claude-opus-4-7",
     input_tokens: int = 100,
     output_tokens: int = 200,
+    cached_tokens: int = 0,
+    cache_write_tokens: int = 0,
     total_cost_usd: float = 0.0,
     duration_ms: int | None = 1000,
     success: bool = True,
@@ -200,12 +202,14 @@ async def _insert_event(
         INSERT INTO llm_usage_events (
             created_at, tenant_name, user_id, principal_type,
             agent_id, agent_name, conversation_id, provider, model_name,
-            input_tokens, output_tokens, input_cost_usd, output_cost_usd, total_cost_usd,
+            input_tokens, output_tokens, cached_tokens, cache_write_tokens,
+            input_cost_usd, output_cost_usd, total_cost_usd,
             pricing_version, duration_ms, success, metadata
         ) VALUES (
             COALESCE(:created_at, NOW()), :tenant_name, :user_id, :principal_type,
             :agent_id, :agent_name, :conversation_id, :provider, :model_name,
-            :input_tokens, :output_tokens, 0, 0, :total_cost_usd,
+            :input_tokens, :output_tokens, :cached_tokens, :cache_write_tokens,
+            0, 0, :total_cost_usd,
             '2026-04-23', :duration_ms, :success, CAST(:metadata AS JSONB)
         )
         """
@@ -225,6 +229,8 @@ async def _insert_event(
                 "model_name": model_name,
                 "input_tokens": input_tokens,
                 "output_tokens": output_tokens,
+                "cached_tokens": cached_tokens,
+                "cache_write_tokens": cache_write_tokens,
                 "total_cost_usd": total_cost_usd,
                 "duration_ms": duration_ms,
                 "success": success,
@@ -362,6 +368,13 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
     sub_agent_id = "usage_metrics_agent_sub"
     alice_conv_id = "usage_metrics_conv_alice"
     bob_conv_id = "usage_metrics_conv_bob"
+    main_model_first_input_tokens = 100
+    main_model_second_input_tokens = 50
+    failed_model_input_tokens = 20
+    cached_input_tokens = 25
+    cache_write_tokens = 5
+    total_input_tokens = main_model_first_input_tokens + main_model_second_input_tokens + failed_model_input_tokens
+    main_model_input_tokens = main_model_first_input_tokens + main_model_second_input_tokens
 
     await _insert_agent(agent_id=main_agent_id, agent_name="Usage Metrics MainAgent")
     await _insert_agent(agent_id=sub_agent_id, agent_name="Usage Metrics SubAgent")
@@ -383,8 +396,10 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
         agent_id=main_agent_id,
         agent_name="Usage Metrics MainAgent",
         model_name="claude-opus-4-7",
-        input_tokens=100,
+        input_tokens=main_model_first_input_tokens,
         output_tokens=40,
+        cached_tokens=cached_input_tokens,
+        cache_write_tokens=cache_write_tokens,
         duration_ms=1000,
         created_at=now,
     )
@@ -394,7 +409,7 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
         agent_id=main_agent_id,
         agent_name="Legacy MainAgent",
         model_name="claude-opus-4-7",
-        input_tokens=50,
+        input_tokens=main_model_second_input_tokens,
         output_tokens=30,
         duration_ms=3000,
         created_at=now,
@@ -404,7 +419,7 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
         agent_id=sub_agent_id,
         agent_name="Usage Metrics SubAgent",
         model_name="claude-sonnet-4-5",
-        input_tokens=20,
+        input_tokens=failed_model_input_tokens,
         output_tokens=10,
         duration_ms=5000,
         success=False,
@@ -594,8 +609,12 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
     assert totals["requests"] == 3
     assert totals["failed_requests"] == 1
     assert totals["success_rate"] == pytest.approx(66.666666)
-    assert totals["input_tokens"] == 170
+    assert totals["input_tokens"] == total_input_tokens
     assert totals["output_tokens"] == 80
+    assert totals["cached_tokens"] == cached_input_tokens
+    assert totals["cache_write_tokens"] == cache_write_tokens
+    assert totals["uncached_input_tokens"] == total_input_tokens - cached_input_tokens - cache_write_tokens
+    assert totals["cache_hit_rate"] == pytest.approx(cached_input_tokens / total_input_tokens)
     assert totals["total_tokens"] == 250
     assert totals["active_users"] == 2
     assert totals["conversations"] == 2
@@ -641,6 +660,12 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
     by_model = {row["model"]: row for row in body["by_model"]}
     assert by_model["claude-opus-4-7"]["requests"] == 2
     assert by_model["claude-opus-4-7"]["failed_requests"] == 0
+    assert by_model["claude-opus-4-7"]["cached_tokens"] == cached_input_tokens
+    assert by_model["claude-opus-4-7"]["cache_write_tokens"] == cache_write_tokens
+    assert by_model["claude-opus-4-7"]["uncached_input_tokens"] == (
+        main_model_input_tokens - cached_input_tokens - cache_write_tokens
+    )
+    assert by_model["claude-opus-4-7"]["cache_hit_rate"] == pytest.approx(cached_input_tokens / main_model_input_tokens)
     assert by_model["claude-opus-4-7"]["total_tokens"] == 220
     assert by_model["claude-opus-4-7"]["p5_duration_ms"] == pytest.approx(1100.0)
     assert by_model["claude-opus-4-7"]["p50_duration_ms"] == pytest.approx(2000.0)

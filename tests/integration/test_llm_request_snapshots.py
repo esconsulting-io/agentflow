@@ -156,6 +156,30 @@ class TestRecordLlmRequestSnapshotHandler:
         assert await _count_blobs() == 1
 
     @pytest.mark.asyncio
+    async def test_stable_prefix_and_tools_hashes_match_across_consecutive_requests(self):
+        system = {"role": "system", "content": "Stable system prefix."}
+        tools = [{"type": "function", "function": {"name": "weather", "parameters": {"type": "object"}}}]
+        first_messages = [system, {"role": "user", "content": "Average the weather."}]
+        second_messages = [
+            system,
+            {"role": "user", "content": "Average the weather."},
+            {"role": "assistant", "content": "I will check."},
+            {"role": "tool", "tool_call_id": "call_weather", "content": '{"temp":72}'},
+        ]
+
+        await _record_llm_request_snapshot(
+            _payload(messages=first_messages, tools=tools, usage_event_key="usage_first", call_id="call_first")
+        )
+        await _record_llm_request_snapshot(
+            _payload(messages=second_messages, tools=tools, usage_event_key="usage_second", call_id="call_second")
+        )
+
+        first, second = await _fetch_snapshots()
+        assert first["system_hash"] == second["system_hash"]
+        assert first["tools_hash"] == second["tools_hash"]
+        assert first["messages_hash"] != second["messages_hash"]
+
+    @pytest.mark.asyncio
     async def test_duplicate_usage_event_key_is_idempotent(self):
         messages = [{"role": "system", "content": "Be helpful."}, {"role": "user", "content": "Hi"}]
         payload = _payload(messages=messages, usage_event_key="usage_dupe")
