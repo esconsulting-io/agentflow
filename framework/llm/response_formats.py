@@ -6,13 +6,20 @@ from typing import Any
 def strict_json_schema(
     name: str,
     properties: dict[str, Any],
-    required: list[str],
+    required: list[str] | None = None,
 ) -> dict[str, Any]:
     """Build a strict json_schema response_format dict.
 
     Produces the boilerplate wrapper that every structured-output call needs:
     ``{"type": "json_schema", "json_schema": {"name": ..., "strict": True, "schema": ...}}``.
     """
+    if not properties:
+        raise ValueError("strict_json_schema requires at least one property")
+    schema_required = list(properties)
+    if required is not None and (len(required) != len(schema_required) or set(required) != set(schema_required)):
+        raise ValueError(
+            "strict_json_schema requires every property to be required; use nullable property types for optional values"
+        )
     return {
         "type": "json_schema",
         "json_schema": {
@@ -21,7 +28,7 @@ def strict_json_schema(
             "schema": {
                 "type": "object",
                 "properties": properties,
-                "required": required,
+                "required": schema_required,
                 "additionalProperties": False,
             },
         },

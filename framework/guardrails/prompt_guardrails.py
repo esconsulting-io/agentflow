@@ -38,6 +38,7 @@ from framework.guardrails.parsing import build_policy_native_messages, extract_j
 from framework.guardrails.types import GuardrailRuntimeSettings
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
+from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
@@ -50,6 +51,8 @@ from framework.utils.datetime_utils import utc_now_naive
 logger = get_logger()
 
 _BLOCK_SETTLE_TIMEOUT_SECONDS = 3.0
+_FAILED_OPEN_CIRCUIT_THRESHOLD = 5
+_failed_open_counts_by_tenant: dict[str, int] = {}
 if DEFAULT_GUARDRAIL_MAX_TOKENS is None:
     raise RuntimeError("DEFAULT_GUARDRAIL_MAX_TOKENS must be configured")
 _STRUCTURED_GUARDRAIL_MAX_TOKENS = DEFAULT_GUARDRAIL_MAX_TOKENS
@@ -131,6 +134,7 @@ async def _run_prompt_guardrails(job: PromptGuardrailJob) -> None:
         except Exception as exc:  # noqa: BLE001 - background guardrail failure must fail open
             latency_ms = int((time.perf_counter() - started) * 1000)
             safe_error_message = redact_text(str(exc), max_chars=512)
+            consecutive_failures = _record_failed_open(job.tenant, type(exc).__name__)
             await _merge_prompt_guardrail_metadata(
                 job.run_id,
                 _metadata_payload(
@@ -150,10 +154,12 @@ async def _run_prompt_guardrails(job: PromptGuardrailJob) -> None:
                     "root_call_id": job.root_call_id,
                     "guardrail_ids": list(active_guardrail_ids),
                     "error_type": type(exc).__name__,
+                    "consecutive_failures": consecutive_failures,
                 },
             )
             return
 
+        _reset_failed_open_count(job.tenant)
         latency_ms = int((time.perf_counter() - started) * 1000)
         status = _status_for_state(verdict.state)
         await _merge_prompt_guardrail_metadata(
@@ -268,6 +274,28 @@ def _clear_verdict() -> PromptGuardrailVerdict:
     return PromptGuardrailVerdict(state=GUARDRAIL_CLEAR_STATE, label="", evidence=None, triggered_guardrail_ids=())
 
 
+def _record_failed_open(tenant: str, error_type: str) -> int:
+    count = _failed_open_counts_by_tenant.get(tenant, 0) + 1
+    _failed_open_counts_by_tenant[tenant] = count
+    safe_increment("prompt_guardrails.failed_open", tags=[f"error_type:{error_type}"])
+    if count == _FAILED_OPEN_CIRCUIT_THRESHOLD:
+        safe_increment("prompt_guardrails.failed_open_circuit", tags=[f"error_type:{error_type}"])
+        logger.error(
+            f"Prompt guardrails are repeatedly failing open for tenant={tenant} consecutive_failures={count}",
+            event="prompt_guardrails.failed_open_circuit",
+            data={
+                "tenant": tenant,
+                "consecutive_failures": count,
+                "error_type": error_type,
+            },
+        )
+    return count
+
+
+def _reset_failed_open_count(tenant: str) -> None:
+    _failed_open_counts_by_tenant.pop(tenant, None)
+
+
 async def _evaluate_structured_guardrails(
     *,
     user_text: str,
@@ -283,13 +311,12 @@ async def _evaluate_structured_guardrails(
         properties={
             "state": {"type": "integer", "enum": list(GUARDRAIL_STATES)},
             "label": {"type": "string"},
-            "evidence": {"type": "string"},
+            "evidence": {"type": ["string", "null"]},
             "triggered_guardrail_ids": {
                 "type": "array",
                 "items": {"type": "string", "enum": list(active_ids)},
             },
         },
-        required=["state", "label", "triggered_guardrail_ids"],
     )
     active_guardrails = "\n\n".join(
         f'<guardrail id="{guardrail_id}">\n{settings["policy"]}\n</guardrail>'

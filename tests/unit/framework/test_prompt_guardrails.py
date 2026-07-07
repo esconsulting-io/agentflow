@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -19,6 +19,13 @@ from framework.guardrails.types import GuardrailRuntimeSettings
 pytestmark = pytest.mark.unit
 
 REPLACEMENT_MESSAGE = "Custom blocked message."
+
+
+@pytest.fixture(autouse=True)
+def _reset_failed_open_counts():
+    prompt_guardrails._failed_open_counts_by_tenant.clear()
+    yield
+    prompt_guardrails._failed_open_counts_by_tenant.clear()
 
 
 def _user_part(part_id: str, seq: int, *, hidden: bool = False) -> ConversationPartData:
@@ -267,6 +274,7 @@ async def test_guardrail_ids_include_roost_and_adherence_only_for_first_visible_
 
 @pytest.mark.asyncio
 async def test_run_prompt_guardrails_records_caution_without_blocking(monkeypatch) -> None:
+    prompt_guardrails._failed_open_counts_by_tenant["syncly"] = 4
     merge_metadata = AsyncMock()
     apply_block = AsyncMock()
     monkeypatch.setattr(
@@ -300,6 +308,59 @@ async def test_run_prompt_guardrails_records_caution_without_blocking(monkeypatc
 
     apply_block.assert_not_awaited()
     assert merge_metadata.await_args_list[0].args[1]["status"] == "caution"
+    assert "syncly" not in prompt_guardrails._failed_open_counts_by_tenant
+
+
+@pytest.mark.asyncio
+async def test_structured_guardrail_schema_requires_nullable_evidence(monkeypatch) -> None:
+    captured_response_format = None
+
+    async def call_guardrail_model(**kwargs):
+        nonlocal captured_response_format
+        captured_response_format = kwargs["response_format"]
+        return '{"state":0,"label":"","evidence":null,"triggered_guardrail_ids":[]}'
+
+    monkeypatch.setattr(prompt_guardrails, "_call_guardrail_model", call_guardrail_model)
+
+    verdict = await prompt_guardrails._evaluate_structured_guardrails(
+        user_text="hello",
+        guardrail_settings={
+            PII_GUARDRAIL_ID: GuardrailRuntimeSettings(
+                policy="policy",
+                replacement_message="blocked",
+                model="openai/gpt-5.4-mini",
+            )
+        },
+        model="openai/gpt-5.4-mini",
+        tenant="syncly",
+        conversation_id="conv_1",
+        root_call_id="call_1",
+    )
+
+    schema = captured_response_format["json_schema"]["schema"]
+    assert schema["required"] == ["state", "label", "evidence", "triggered_guardrail_ids"]
+    assert schema["properties"]["evidence"] == {"type": ["string", "null"]}
+    assert verdict.state == GUARDRAIL_CLEAR_STATE
+    assert verdict.evidence is None
+
+
+def test_failed_open_circuit_escalates_after_consecutive_failures(monkeypatch) -> None:
+    metrics = []
+    logger_error = Mock()
+
+    def safe_increment(metric, tags=None):
+        metrics.append((metric, tags))
+
+    monkeypatch.setattr(prompt_guardrails, "safe_increment", safe_increment)
+    monkeypatch.setattr(prompt_guardrails.logger, "error", logger_error)
+
+    for _ in range(prompt_guardrails._FAILED_OPEN_CIRCUIT_THRESHOLD + 1):
+        count = prompt_guardrails._record_failed_open("syncly", "BadRequestError")
+
+    assert count == prompt_guardrails._FAILED_OPEN_CIRCUIT_THRESHOLD + 1
+    assert ("prompt_guardrails.failed_open_circuit", ["error_type:BadRequestError"]) in metrics
+    logger_error.assert_called_once()
+    assert logger_error.call_args.kwargs["event"] == "prompt_guardrails.failed_open_circuit"
 
 
 class _AsyncContext:
