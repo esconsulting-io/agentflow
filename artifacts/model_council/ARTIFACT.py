@@ -14,6 +14,13 @@ from framework.artifacts import artifact
     description="A multi-LLM deliberation produced by the Model Council tool. Written imperatively by the tool; the model never authors its XML.",
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
+    """
+    **Model Council:** Produced only by the `model_council` tool. Call that tool when the user wants a multi-model
+    deliberation, debate, or second-opinion panel.
+
+    Do not emit `<model_council>`, `<model_council ref="...">`, or hand-written council JSON. The tool creates and
+    updates the artifact while it casts members, streams turns, and writes the synthesis.
+    """
     # Tool-driven artifact (content arrives via ArtifactService.update_artifact_content
     # imperatively); the LLM never emits a matching XML tag.
     cast = content.get("cast") or []

@@ -17,6 +17,11 @@ from framework.tools.result_summarizers import register_cached_tool
     agent=["MainAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
+    """
+    **Contact Activity Timeline:** `<contact_activity_timeline ref="CACHE_ID" />` - emit after
+    `get_contact_activity_timeline` returns a cache_id. Use only for the cached contact timeline payload; do not
+    hand-author timeline JSON or use this for non-contact activity.
+    """
     return {"title": "Contact activity timeline", **summarize_activity_timeline(result)}
 
 

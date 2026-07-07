@@ -769,13 +769,23 @@ class TestArtifactDefaults:
         assert defaults["records_table"].default_agents == ["MainAgent", "RecordsAgent"]
         assert defaults["warehouse_query_result"].default_agents == ["MainAgent", "SnowflakeAgent"]
 
-    def test_draft_artifacts_have_teaching_body(self):
-        for name, spec in _by_name().items():
-            if name.startswith("draft_") and spec.default_agents and name != "draft_plan":
-                assert spec.body, f"{name} targets agents but has empty teaching body"
+    def test_active_framework_artifacts_have_teaching_body(self):
+        missing = sorted(name for name, spec in _by_name().items() if spec.default_agents and not spec.body.strip())
 
-    def test_report_has_teaching_body(self):
-        assert _by_name()["report"].body
+        assert missing == []
+
+    def test_tool_owned_artifact_specs_reject_direct_xml_authoring(self):
+        defaults = _by_name()
+        expectations = {
+            "draft_plan": "planning capability",
+            "model_council": "model_council",
+            "model_election": "model_election",
+        }
+
+        for name, owner in expectations.items():
+            body = defaults[name].body.lower()
+            assert owner in body
+            assert "do not emit" in body
 
     def test_magazine_declares_progress_updates(self):
         magazine = _by_name()["magazine"]

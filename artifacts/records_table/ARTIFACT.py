@@ -16,6 +16,11 @@ from framework.tools.result_summarizers import infer_record_object_type, summari
     agent=["MainAgent", "RecordsAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
+    """
+    **Records Table:** `<records_table ref="CACHE_ID" />` - emit after a Records tool returns a cache_id for CRM rows.
+    Use for clickable, editable CRM record-list UX. Do not use this for arbitrary SQL, aggregate rows, or hand-authored
+    table JSON.
+    """
     summary = summarize_record_list(result, "records")
     if "counts_by_object" in result:
         summary["counts_by_type"] = result["counts_by_object"]

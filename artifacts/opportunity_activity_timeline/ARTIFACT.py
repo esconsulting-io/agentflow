@@ -17,6 +17,11 @@ from framework.tools.result_summarizers import register_cached_tool
     agent=["MainAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
+    """
+    **Opportunity Activity Timeline:** `<opportunity_activity_timeline ref="CACHE_ID" />` - emit after
+    `get_opportunity_activity_timeline` returns a cache_id. Use only for the cached opportunity timeline payload; do
+    not hand-author timeline JSON or use this for unrelated activity.
+    """
     return {"title": "Opportunity activity timeline", **summarize_activity_timeline(result)}
 
 

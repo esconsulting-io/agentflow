@@ -18,6 +18,11 @@ from framework.tools.result_summarizers import register_cached_tool
     agent=["MainAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
+    """
+    **Account Recommendations:** `<account_recommendations ref="CACHE_ID" />` - emit after
+    `generate_account_recommendations` returns a cache_id. Use only for persisted recommended account actions; do not
+    hand-author recommendation JSON.
+    """
     recs = result.get("recommendations", [])
     total = len(recs)
     # An empty list is a successful "nothing to recommend" outcome (the account

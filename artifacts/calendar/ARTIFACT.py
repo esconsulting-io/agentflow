@@ -16,7 +16,16 @@ from framework.artifacts import artifact
     agent=["MainAgent", "MeetingsAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
-    # Cache-ref / tool-result driven — no LLM-emitted teaching prompt.
+    """
+    **Calendar:** Use for multi-day schedules, availability views, and meeting overviews after calling calendar or
+    availability tools.
+
+    When a tool result includes a cache_id, emit the ref-backed calendar tag from the core UI instructions, for example
+    `<calendar start_date="YYYY-MM-DD" end_date="YYYY-MM-DD" view="week" ref="CACHE_ID" />`. Without a cache_id,
+    use the strict JSON calendar body described in the core instructions. Do not invent additional fields.
+    """
+    # Cache-ref / tool-result driven. The core UI prompt also carries the
+    # inline calendar examples because this tag predates load_artifact_spec.
     meetings = content.get("meetings") or content.get("items") or []
     meeting_count = len(meetings) if isinstance(meetings, list) else 0
     start = content.get("start_date")

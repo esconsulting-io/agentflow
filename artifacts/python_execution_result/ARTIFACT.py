@@ -55,6 +55,12 @@ def _artifact_count(result: dict[str, Any]) -> int:
     agent=[],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
+    """
+    **Python Result:** Dormant preview contract for future sandboxed Python execution results.
+
+    This artifact is not assigned to agents and has no producing tool yet. Do not emit `<python_execution_result>` or
+    reference it from assistant text until a safe runner owns creation.
+    """
     status = result.get("status") if isinstance(result.get("status"), str) else "unknown"
     stdout = result.get("stdout", result.get("output", ""))
     stderr = result.get("stderr", "")

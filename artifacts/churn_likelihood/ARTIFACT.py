@@ -16,6 +16,10 @@ from framework.tools.result_summarizers import register_cached_tool
     agent=["MainAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
+    """
+    **Churn Likelihood:** `<churn_likelihood ref="CACHE_ID" />` - emit after `get_churn_likelihood` returns a
+    cache_id. Use only for the cached churn-risk payload; do not hand-author churn scores or factor JSON.
+    """
     churn_score = result.get("churn_score")
     risk_band = result.get("risk_band")
     subtitle_parts = []

@@ -56,6 +56,10 @@ def _summarize_sources(raw_sources: Any) -> list[dict[str, Any]]:
     agent=["MainAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
+    """
+    **Company News:** `<company_news ref="CACHE_ID" />` - emit after the `company_news` tool returns a cache_id.
+    Use only for the cached company-news digest payload; do not hand-author source lists or news JSON.
+    """
     summary_text = result.get("summary", "")
     raw_company = result.get("company_name")
     company = raw_company.strip() if isinstance(raw_company, str) and raw_company.strip() else None

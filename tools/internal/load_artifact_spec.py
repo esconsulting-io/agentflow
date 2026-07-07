@@ -97,9 +97,8 @@ async def load_artifact_spec(artifact_type: ArtifactType) -> str:
         )
 
     if not spec.body.strip():
-        # Some types ship no on-demand teaching body: tool-driven / backend-owned
-        # types the model never authors (e.g. model_council), plus types whose tag
-        # contract is already in the model's core instructions (e.g. calendar).
+        # Legacy or customer-created catalog rows may still have no on-demand
+        # teaching body. Built-in active artifacts should ship explicit bodies.
         return (
             f"Artifact type '{artifact_type}' ({spec.label}) has no separately-loadable spec — it is either "
             "produced by a tool/backend or its tag contract is already covered by your core instructions. "

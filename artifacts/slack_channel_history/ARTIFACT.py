@@ -15,6 +15,11 @@ from framework.artifacts import artifact
     agent=["MainAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
+    """
+    **Slack Channel History:** `<slack_channel_history ref="CACHE_ID" />` - emit after fetching Slack channel history
+    when the tool result includes a cache_id. If the tool returns the raw payload without a cache_id, wrap that JSON in
+    `<slack_channel_history>{...}</slack_channel_history>`. Do not hand-author message history.
+    """
     items = result.get("messages", [])
     total = len(items)
     return {

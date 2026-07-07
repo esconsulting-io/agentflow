@@ -90,18 +90,18 @@ async def test_respects_empty_run_scope():
     assert "not found in this agent's catalog" in str(exc_info.value)
 
 
-async def test_empty_body_returns_neutral_message():
+async def test_empty_custom_body_returns_neutral_message():
     async def _list_artifacts(*, db, agent_id, scope=None):
-        return [_artifact(name="model_council", body="", label="Model Council")]
+        return [_artifact(name="custom_blank", body="", label="Custom Blank")]
 
     with (
         patch.object(load_artifact_spec_module, "list_artifacts", side_effect=_list_artifacts),
         patch.object(load_artifact_spec_module, "get_database", new=AsyncMock(return_value=object())),
     ):
-        result = await load_artifact_spec_module.load_artifact_spec("model_council")
+        result = await load_artifact_spec_module.load_artifact_spec("custom_blank")
 
     assert "no separately-loadable spec" in result
-    assert "Model Council" in result
+    assert "Custom Blank" in result
 
 
 async def test_refuses_when_no_agent_in_context():

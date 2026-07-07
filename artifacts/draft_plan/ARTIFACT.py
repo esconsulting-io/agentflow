@@ -14,6 +14,12 @@ from framework.artifacts import artifact
     progress_update_interval_bytes=24,
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
+    """
+    **Plan:** Do not emit `<draft_plan>` directly. This artifact is produced only by the planning capability's private
+    stream after the agent decides to create a user-reviewable plan.
+
+    Use the planning capability path for plans; do not hand-author plan XML, JSON, or cache refs in assistant text.
+    """
     # The planning capability privately streams strict JSON through the shared
     # artifact middleware. The main agent is not taught to author this tag.
     steps = content.get("steps", [])

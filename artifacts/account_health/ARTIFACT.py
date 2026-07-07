@@ -16,6 +16,10 @@ from framework.tools.result_summarizers import register_cached_tool
     agent=["MainAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
+    """
+    **Account Health:** `<account_health ref="CACHE_ID" />` - emit after `get_account_health` returns a cache_id.
+    Use only for the cached account-health payload; do not hand-author scores, signals, or risk-factor JSON.
+    """
     risk_level = result.get("risk_level")
     health_score = result.get("health_score")
     signals = result.get("signals", [])

@@ -1,7 +1,8 @@
 """Artifact for `execute_sql` tool results.
 
-Tool-result driven (no LLM-emitted XML). The cache summarizer doubles as the
-artifact preview generator; the same dict drives the chip + canvas render.
+Tool-result driven: the agent emits only a cache ref tag, never hand-authored
+result XML. The cache summarizer doubles as the artifact preview generator; the
+same dict drives the chip + canvas render.
 
 Row-count-aware behaviour:
     - total <= 10 rows  → preview includes every row, agent reasons inline
@@ -84,6 +85,10 @@ class WarehouseQueryResultContent(BaseModel):
     agent=["MainAgent", "SnowflakeAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
+    """
+    **Query Result:** `<warehouse_query_result ref="CACHE_ID" />` - emit after a warehouse SQL tool returns a cache_id.
+    Use only for cached warehouse query rows. Do not hand-author rows, columns, SQL metadata, or result XML.
+    """
     records = result.get("records") or []
     columns = result.get("columns") or []
     fields = result.get("fields") or [col["name"] for col in columns] or (list(records[0].keys()) if records else [])

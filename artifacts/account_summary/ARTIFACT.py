@@ -22,6 +22,10 @@ from framework.tools.result_summarizers import register_cached_tool
     agent=["MainAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
+    """
+    **Account Summary:** `<account_summary ref="CACHE_ID" />` - emit after the `account_summary` tool returns a
+    cache_id. Use only for the cached account briefing payload; do not hand-author account-summary JSON.
+    """
     summary_text = result.get("summary", "")
     raw_name = result.get("account_name")
     account_name = raw_name.strip() if isinstance(raw_name, str) and raw_name.strip() else None
