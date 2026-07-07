@@ -36,8 +36,8 @@ from framework.tools.streaming import AwaitableToolStream
 from framework.utils.graphql_helper import execute_graphql
 from framework.utils.serialization import safe_json_loads
 from tools.internal.field_writer import read_account_field, write_account_field
+from tools.research.account_research._cache import read_cached_account_payload
 from tools.research.account_research._contracts import RECOMMENDATION_TYPES, AccountId, require_account_id
-from tools.research.account_research.sources._utils import is_cache_fresh
 
 logger = get_logger()
 
@@ -539,42 +539,22 @@ async def _read_cached_recommendations(account_id: str) -> dict[str, Any] | None
     valid cache hit — it records "nothing to recommend" so a thin account is not
     re-run on every open within the TTL.
     """
-    try:
-        cached = await read_account_field(account_id, _RECOMMENDATIONS_FIELD, tool_name=_TOOL_NAME)
-    except _FIELD_IO_ERRORS as e:
-        logger.warning(f"Failed to read cached recommendations for {account_id}: {e}")
+    cached_result = await read_cached_account_payload(
+        account_id,
+        field=_RECOMMENDATIONS_FIELD,
+        max_age_days=RECOMMENDATIONS_CACHE_MAX_AGE_DAYS,
+        tool_name=_TOOL_NAME,
+        parse_payload=lambda cached: safe_json_loads(cached, fallback=None),
+        has_required_payload=_has_required_cached_recommendations_payload,
+        read_field=read_account_field,
+    )
+    if cached_result is None:
         return None
-    if not cached:
-        return None
-    parsed = safe_json_loads(cached, fallback=None)
-    if not isinstance(parsed, dict):
-        return None
+    parsed, generated_at = cached_result
 
     recommendations = parsed.get("recommendations")
-    # Shape guard only — trust the persisted payload, mirroring the sibling cache
-    # readers (account_summary / company_news) and the fresh path, which returns
-    # _flatten_persisted output without re-validating. Re-validating here against
-    # the stricter _validate_recommendation contract would diverge from the fresh
-    # path and could reject a Core-API-echoed item on every read, busting the
-    # gate into perpetual regeneration.
-    if not isinstance(recommendations, list) or not all(isinstance(item, dict) for item in recommendations):
-        return None
-    try:
-        cached_account_id = require_account_id(parsed.get("account_id"), tool_name=_TOOL_NAME)
-    except ToolError:
-        return None
+    cached_account_id = require_account_id(parsed.get("account_id"), tool_name=_TOOL_NAME)
     account_name = parsed.get("account_name")
-    if not isinstance(account_name, str) or not account_name.strip():
-        return None
-
-    try:
-        generated_at = await read_account_field(account_id, _RECOMMENDATIONS_GENERATED_AT_FIELD, tool_name=_TOOL_NAME)
-    except _FIELD_IO_ERRORS as e:
-        logger.warning(f"Failed to read cached recommendations timestamp for {account_id}: {e}")
-        return None
-    generated_at = generated_at or parsed.get("generated_at")
-    if not is_cache_fresh(generated_at, max_age_days=RECOMMENDATIONS_CACHE_MAX_AGE_DAYS):
-        return None
 
     return {
         "account_id": cached_account_id,
@@ -583,3 +563,21 @@ async def _read_cached_recommendations(account_id: str) -> dict[str, Any] | None
         "generated_at": generated_at or "",
         "cached": True,
     }
+
+
+def _has_required_cached_recommendations_payload(parsed: dict[str, Any]) -> bool:
+    recommendations = parsed.get("recommendations")
+    # Shape guard only — trust the persisted payload, mirroring the sibling cache
+    # readers (account_summary / company_news) and the fresh path, which returns
+    # _flatten_persisted output without re-validating. Re-validating here against
+    # the stricter _validate_recommendation contract would diverge from the fresh
+    # path and could reject a Core-API-echoed item on every read, busting the
+    # gate into perpetual regeneration.
+    if not isinstance(recommendations, list) or not all(isinstance(item, dict) for item in recommendations):
+        return False
+    try:
+        require_account_id(parsed.get("account_id"), tool_name=_TOOL_NAME)
+    except ToolError:
+        return False
+    account_name = parsed.get("account_name")
+    return isinstance(account_name, str) and bool(account_name.strip())

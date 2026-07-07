@@ -31,9 +31,9 @@ from framework.tools.streaming import AwaitableToolStream
 from framework.utils.graphql_helper import execute_graphql
 from tools.internal.field_writer import read_account_field, write_account_field
 from tools.records.queries import GET_ACCOUNT_QUERY as SYNCLY_ACCOUNT
+from tools.research.account_research._cache import read_cached_account_payload
 from tools.research.account_research.sources._utils import (
     domain_from_url,
-    is_cache_fresh,
     preview_text,
 )
 from tools.research.account_research.sources.news_api import get_company_news_newsapi
@@ -322,37 +322,20 @@ async def _read_cached_company_news(
     company_name: str,
     domain: str | None,
 ) -> dict[str, Any] | None:
-    try:
-        cached = await read_account_field(account_id, "company_news", tool_name="company_news")
-    except _FIELD_IO_ERRORS as e:
-        logger.warning(f"Failed to read cached company news for {account_id}: {e}")
+    cached_result = await read_cached_account_payload(
+        account_id,
+        field="company_news",
+        max_age_days=COMPANY_NEWS_CACHE_MAX_AGE_DAYS,
+        tool_name="company_news",
+        parse_payload=_parse_cached_company_news_payload,
+        has_required_payload=_has_required_cached_company_news_payload,
+        read_field=read_account_field,
+    )
+    if cached_result is None:
         return None
-    if not cached:
-        return None
-
-    try:
-        parsed = json.loads(cached)
-    except (json.JSONDecodeError, TypeError):
-        return None
-    if not isinstance(parsed, dict):
-        return None
+    parsed, generated_at = cached_result
 
     summary = parsed.get("summary")
-    if not isinstance(summary, str) or not summary.strip():
-        return None
-
-    try:
-        generated_at = await read_account_field(
-            account_id,
-            "company_news_generated_at",
-            tool_name="company_news",
-        )
-    except _FIELD_IO_ERRORS as e:
-        logger.warning(f"Failed to read cached company news timestamp for {account_id}: {e}")
-        return None
-    generated_at = generated_at or parsed.get("generated_at")
-    if not is_cache_fresh(generated_at, max_age_days=COMPANY_NEWS_CACHE_MAX_AGE_DAYS):
-        return None
 
     return {
         "account_id": parsed.get("account_id") or account_id,
@@ -369,6 +352,18 @@ async def _read_cached_company_news(
         "cached_at": generated_at or "",
         "cached": True,
     }
+
+
+def _parse_cached_company_news_payload(cached: str) -> Any:
+    try:
+        return json.loads(cached)
+    except (json.JSONDecodeError, TypeError):
+        return None
+
+
+def _has_required_cached_company_news_payload(parsed: dict[str, Any]) -> bool:
+    summary = parsed.get("summary")
+    return isinstance(summary, str) and bool(summary.strip())
 
 
 async def _fetch_company_news_sources(

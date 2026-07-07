@@ -30,8 +30,8 @@ from framework.tools.streaming import AwaitableToolStream
 from framework.utils.graphql_helper import execute_graphql
 from framework.utils.serialization import safe_json_loads
 from tools.internal.field_writer import read_account_field, write_account_field
+from tools.research.account_research._cache import read_cached_account_payload
 from tools.research.account_research._contracts import AccountId, require_account_id
-from tools.research.account_research.sources._utils import is_cache_fresh
 
 _ACCOUNT_SUMMARY_SCHEMA = strict_json_schema(
     "account_summary",
@@ -245,42 +245,24 @@ async def _account_summary_stream(
 
 
 async def _read_cached_account_summary(account_id: str) -> dict[str, Any] | None:
-    try:
-        cached = await read_account_field(account_id, "account_summary", tool_name="account_summary")
-    except _FIELD_IO_ERRORS as e:
-        logger.warning(f"Failed to read cached account summary for {account_id}: {e}")
+    cached_result = await read_cached_account_payload(
+        account_id,
+        field="account_summary",
+        max_age_days=ACCOUNT_SUMMARY_CACHE_MAX_AGE_DAYS,
+        tool_name="account_summary",
+        parse_payload=lambda cached: safe_json_loads(cached, fallback=None),
+        has_required_payload=_has_required_cached_summary_payload,
+        read_field=read_account_field,
+    )
+    if cached_result is None:
         return None
-    if not cached:
-        return None
-    parsed = safe_json_loads(cached, fallback=None)
-    if not isinstance(parsed, dict):
-        return None
+    parsed, generated_at = cached_result
 
     summary = parsed.get("summary")
-    if not isinstance(summary, str) or not summary.strip():
-        return None
     cached_account_id = parsed.get("account_id")
     account_name = parsed.get("account_name")
-    try:
-        cached_account_id = require_account_id(cached_account_id, tool_name="account_summary")
-    except ToolError:
-        return None
-    if not isinstance(account_name, str) or not account_name.strip():
-        return None
+    cached_account_id = require_account_id(cached_account_id, tool_name="account_summary")
     account_name = account_name.strip()
-
-    try:
-        generated_at = await read_account_field(
-            account_id,
-            "account_summary_generated_at",
-            tool_name="account_summary",
-        )
-    except _FIELD_IO_ERRORS as e:
-        logger.warning(f"Failed to read cached account summary timestamp for {account_id}: {e}")
-        return None
-    generated_at = generated_at or parsed.get("generated_at")
-    if not is_cache_fresh(generated_at, max_age_days=ACCOUNT_SUMMARY_CACHE_MAX_AGE_DAYS):
-        return None
 
     return {
         "account_id": cached_account_id,
@@ -290,3 +272,15 @@ async def _read_cached_account_summary(account_id: str) -> dict[str, Any] | None
         "cached_at": generated_at or "",
         "cached": True,
     }
+
+
+def _has_required_cached_summary_payload(parsed: dict[str, Any]) -> bool:
+    summary = parsed.get("summary")
+    if not isinstance(summary, str) or not summary.strip():
+        return False
+    try:
+        require_account_id(parsed.get("account_id"), tool_name="account_summary")
+    except ToolError:
+        return False
+    account_name = parsed.get("account_name")
+    return isinstance(account_name, str) and bool(account_name.strip())
