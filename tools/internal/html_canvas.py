@@ -194,7 +194,6 @@ async def _llm_json(
         stream=False,
         reasoning_effort=kwargs.get("reasoning_effort"),
         tenant_id=get_tenant_id(),
-        model_use_case="tool",
         request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
     )
     content = completion.choices[0].message.content if completion and completion.choices else ""

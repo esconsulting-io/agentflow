@@ -121,7 +121,6 @@ async def _call_json_llm(prompt: str, schema: dict, *, max_tokens: int) -> dict 
             max_tokens=max_tokens,
             response_format=schema,
             tenant_id=get_tenant_id(),
-            model_use_case="tool",
         )
     raw_content = response.choices[0].message.content
     if not raw_content:

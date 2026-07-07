@@ -1759,7 +1759,6 @@ async def _extract_profile_with_llm(
             _BRAND_SUGGESTION_REQUIRED,
         ),
         tenant_id=get_tenant_id(),
-        model_use_case="brand_autofill",
         context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
     )
 

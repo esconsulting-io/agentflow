@@ -467,7 +467,6 @@ async def _cascade_structured_call(
                 response_format=response_format,
                 max_tokens=max_tokens,
                 tenant_id=tenant_id,
-                model_use_case="tool",
                 request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
             )
             content = response.choices[0].message.content or ""
@@ -1352,7 +1351,6 @@ async def _stream_synthesis(
                 stream=True,
                 max_tokens=1200,
                 tenant_id=tenant_id,
-                model_use_case="tool",
                 request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
             )
             async for chunk in stream:
@@ -1538,7 +1536,6 @@ async def _stream_rapporteur_synthesis(
                 response_format=RAPPORTEUR_RESPONSE_FORMAT,
                 max_tokens=2400,
                 tenant_id=tenant_id,
-                model_use_case="tool",
                 request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
             )
             async for chunk in stream:

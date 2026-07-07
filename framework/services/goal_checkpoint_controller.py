@@ -406,7 +406,6 @@ async def evaluate_goal_checkpoint(
         response_format=_decision_response_format(criteria_ids),
         tenant_id=get_tenant_id(),
         service_tier=get_background_service_tier(),
-        model_use_case="goal_checkpoint",
         context=LLMUsageContext(conversation_id=snapshot.goal.conversation_id),
     )
     return GoalControllerDecision.model_validate_json(_extract_response_text(response))

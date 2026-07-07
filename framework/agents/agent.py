@@ -1263,6 +1263,7 @@ class Agent(PromptMixin, Executable):
             # background/capability calls use get_background_service_tier() instead.
             from framework.llm.service_tier import get_chat_service_tier
 
+            execution_role = "sub_agent" if self.role == ExecutionType.SUB_AGENT or context.depth > 0 else "agent"
             create_response_kwargs = {
                 # ``_seq`` is internal bookkeeping for memory compaction; strip it
                 # so it never reaches the provider request.
@@ -1296,7 +1297,7 @@ class Agent(PromptMixin, Executable):
                 "response_metadata": response_metadata,
                 "tenant_id": get_tenant_id(),
                 "service_tier": get_chat_service_tier(),
-                "model_use_case": "sub_agent" if self.role == ExecutionType.SUB_AGENT or context.depth > 0 else "agent",
+                "execution_role": execution_role,
                 "allow_model_policy_fallback": params.model is None,
                 "_resolved_model": resolved_tenant_model,
             }

@@ -19,7 +19,6 @@ def _record_batch_result_count_mismatch(
     expected: int,
     actual: int,
     model: str,
-    model_use_case: str,
 ) -> None:
     logger.error(
         "LLM batch returned mismatched provider result count",
@@ -28,7 +27,6 @@ def _record_batch_result_count_mismatch(
             "expected": expected,
             "actual": actual,
             "model": model,
-            "model_use_case": model_use_case,
         },
     )
     with contextlib.suppress(Exception):
@@ -38,7 +36,6 @@ def _record_batch_result_count_mismatch(
             "llm_batch_result_count_mismatch",
             tags=[
                 f"model:{model}",
-                f"model_use_case:{model_use_case}",
             ],
         )
 
@@ -69,7 +66,6 @@ class BatchLLMService:
         response_format: dict | None = None,
         max_concurrent: int = 10,
         tenant_id: str | None = None,
-        model_use_case: str = "batch",
         cancellation_token: asyncio.Event | None = None,
         usage_event_keys: list[str | None] | None = None,
     ) -> list[dict]:
@@ -132,7 +128,6 @@ class BatchLLMService:
                 response_format=response_format,
                 max_tokens=max_tokens,
                 tenant_id=tenant_id,
-                model_use_case=model_use_case,
                 cancellation_token=cancellation_token,
                 usage_event_keys=message_usage_event_keys,
             )
@@ -141,7 +136,6 @@ class BatchLLMService:
                 expected=len(message_index_map),
                 actual=len(llm_results),
                 model=model,
-                model_use_case=model_use_case,
             )
             raise RuntimeError(
                 f"LLM batch returned {len(llm_results)} result(s) for {len(message_index_map)} submitted item(s)"

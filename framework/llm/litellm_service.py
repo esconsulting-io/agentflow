@@ -3151,10 +3151,10 @@ def _resolve_request_timeout(default_timeout: int | float, request_timeout: int 
     return resolved
 
 
-def _effective_reasoning_effort(reasoning_effort: str | None, model_use_case: str | None) -> str | None:
+def _effective_reasoning_effort(reasoning_effort: str | None, execution_role: str | None) -> str | None:
     if reasoning_effort is not None:
         return reasoning_effort
-    if model_use_case == "sub_agent":
+    if execution_role == "sub_agent":
         return None
     return DEFAULT_CHAT_REASONING_EFFORT
 
@@ -3162,11 +3162,11 @@ def _effective_reasoning_effort(reasoning_effort: str | None, model_use_case: st
 def _resolve_responses_reasoning_effort(
     *,
     reasoning_effort: str | None,
-    model_use_case: str | None,
+    execution_role: str | None,
     max_tokens: int | None,
     target_model: str,
 ) -> tuple[str | None, str | None]:
-    effective_effort = _effective_reasoning_effort(reasoning_effort, model_use_case)
+    effective_effort = _effective_reasoning_effort(reasoning_effort, execution_role)
     if effective_effort is None:
         return None, None
 
@@ -3976,7 +3976,6 @@ class LiteLLMService:
         provider_reported_service_tier: str | None,
         llmobs_operation: str,
         tenant_id: str | None,
-        model_use_case: str,
         completed: bool,
         stream_error_type: str | None,
         stream_start: float,
@@ -4091,7 +4090,6 @@ class LiteLLMService:
                     "operation": llmobs_operation,
                     "stream": True,
                     "reasoning_effort": reasoning_effort,
-                    "model_use_case": model_use_case,
                     **_provider_usage_metadata(provider_usage),
                 },
             )
@@ -4279,7 +4277,6 @@ class LiteLLMService:
         service_tier: str | None = None,
         expected_tool_names: set[str] | None = None,
         responses_event_heartbeat: _ResponsesEventHeartbeat | None = None,
-        model_use_case: str = "chat",
         usage_event_key: str | None = None,
     ):
         """Wrap streaming response to calculate metrics after completion.
@@ -4649,7 +4646,6 @@ class LiteLLMService:
                 provider_reported_service_tier=provider_reported_service_tier,
                 llmobs_operation=llmobs_operation,
                 tenant_id=tenant_id,
-                model_use_case=model_use_case,
                 completed=completed,
                 stream_error_type=stream_error_type,
                 stream_start=stream_start,
@@ -4723,7 +4719,7 @@ class LiteLLMService:
         reasoning_effort: str | None = None,
         tenant_id: str | None = None,
         service_tier: str | None = None,
-        model_use_case: str = "chat",
+        execution_role: str | None = None,
         allow_model_policy_fallback: bool = True,
         require_vision_model: bool = False,
         request_timeout: int | float | None = None,
@@ -4816,7 +4812,6 @@ class LiteLLMService:
             effective_model=target_model,
             model_provider=get_model_provider(target_model),
             service_tier=effective_service_tier,
-            model_use_case=model_use_case,
             stream=stream,
         )
 
@@ -4931,7 +4926,6 @@ class LiteLLMService:
             model=target_model,
             tenant_id=tenant_id,
             agent_name=get_agent_name(),
-            model_use_case=model_use_case,
         )
         if prompt_cache_key is not None:
             litellm_params["prompt_cache_key"] = prompt_cache_key
@@ -4964,7 +4958,7 @@ class LiteLLMService:
             _omit_sampling_params("model_disallows_sampling_params")
 
         # Add reasoning parameters with model-specific mapping
-        effective_reasoning_effort = _effective_reasoning_effort(reasoning_effort, model_use_case)
+        effective_reasoning_effort = _effective_reasoning_effort(reasoning_effort, execution_role)
 
         if effective_reasoning_effort is not None:
             # Map reasoning effort based on model capabilities via model registry
@@ -5113,7 +5107,6 @@ class LiteLLMService:
                     "reasoning_effort": sent_reasoning_effort,
                     "tool_choice": litellm_params.get("tool_choice"),
                     "service_tier": effective_service_tier,
-                    "model_use_case": model_use_case,
                     "response_format": litellm_params.get("response_format"),
                 },
             ),
@@ -5256,7 +5249,6 @@ class LiteLLMService:
                                 tenant_id=tenant_id,
                                 service_tier=effective_service_tier,
                                 expected_tool_names=expected_tool_names,
-                                model_use_case=model_use_case,
                                 usage_event_key=usage_event_key,
                             )
 
@@ -5303,7 +5295,6 @@ class LiteLLMService:
                         "operation": "chat_completion",
                         "stream": True,
                         "reasoning_effort": litellm_params.get("reasoning_effort"),
-                        "model_use_case": model_use_case,
                     },
                 )
                 logger.error(
@@ -5474,7 +5465,6 @@ class LiteLLMService:
                             "operation": "chat_completion",
                             "stream": False,
                             "reasoning_effort": litellm_params.get("reasoning_effort"),
-                            "model_use_case": model_use_case,
                             **_provider_usage_metadata(usage),
                         },
                     )
@@ -5607,7 +5597,6 @@ class LiteLLMService:
                             "operation": "chat_completion",
                             "stream": False,
                             "reasoning_effort": litellm_params.get("reasoning_effort"),
-                            "model_use_case": model_use_case,
                         },
                     )
                     logger.error(
@@ -6450,7 +6439,7 @@ class LiteLLMService:
         response_metadata: ResponseMetadata | None = None,
         service_tier: str | None = None,
         store: bool | None = None,
-        model_use_case: str = "chat",
+        execution_role: str | None = None,
         allow_model_policy_fallback: bool = True,
         require_vision_model: bool = False,
         request_timeout: int | float | None = None,
@@ -6536,7 +6525,6 @@ class LiteLLMService:
             effective_model=target_model,
             model_provider=get_model_provider(target_model),
             service_tier=effective_service_tier,
-            model_use_case=model_use_case,
             stream=stream,
         )
 
@@ -6569,7 +6557,7 @@ class LiteLLMService:
                 reasoning_effort=reasoning_effort,
                 tenant_id=tenant_id,
                 service_tier=service_tier,
-                model_use_case=model_use_case,
+                execution_role=execution_role,
                 allow_model_policy_fallback=False,
                 require_vision_model=False,
                 request_timeout=effective_request_timeout,
@@ -6742,7 +6730,6 @@ class LiteLLMService:
                 model=target_model,
                 tenant_id=tenant_id,
                 agent_name=get_agent_name(),
-                model_use_case=model_use_case,
             )
             if prompt_cache_key is not None:
                 params["prompt_cache_key"] = prompt_cache_key
@@ -6755,7 +6742,7 @@ class LiteLLMService:
             # text/tool call. Higher explicit caller reasoning still wins.
             mapped_reasoning_effort, reasoning_disabled_reason = _resolve_responses_reasoning_effort(
                 reasoning_effort=reasoning_effort,
-                model_use_case=model_use_case,
+                execution_role=execution_role,
                 max_tokens=max_tokens,
                 target_model=target_model,
             )
@@ -6830,7 +6817,6 @@ class LiteLLMService:
                     "reasoning_effort": sent_reasoning_effort,
                     "tool_choice": params.get("tool_choice"),
                     "service_tier": effective_service_tier,
-                    "model_use_case": model_use_case,
                     "response_format": response_format,
                     "uses_previous_response_id": bool(previous_response_id),
                 },
@@ -7023,7 +7009,6 @@ class LiteLLMService:
                             "operation": "responses_api",
                             "stream": False,
                             "reasoning_effort": sent_reasoning_effort,
-                            "model_use_case": model_use_case,
                             **_provider_usage_metadata(usage),
                         },
                     )
@@ -7131,7 +7116,6 @@ class LiteLLMService:
                                 "stream": False,
                                 "reasoning_effort": sent_reasoning_effort,
                                 "invalid_previous_response_id": True,
-                                "model_use_case": model_use_case,
                             },
                         )
                         raise InvalidPreviousResponseIdError(
@@ -7155,7 +7139,6 @@ class LiteLLMService:
                             "operation": "responses_api",
                             "stream": False,
                             "reasoning_effort": sent_reasoning_effort,
-                            "model_use_case": model_use_case,
                         },
                     )
                     redacted_error = _redact_provider_diagnostic(e)
@@ -7266,7 +7249,6 @@ class LiteLLMService:
                             tenant_id=tenant_id,
                             service_tier=effective_service_tier,
                             responses_event_heartbeat=responses_event_heartbeat,
-                            model_use_case=model_use_case,
                             usage_event_key=usage_event_key,
                         )
 
@@ -7316,7 +7298,6 @@ class LiteLLMService:
                         "stream": True,
                         "reasoning_effort": sent_reasoning_effort,
                         "invalid_previous_response_id": True,
-                        "model_use_case": model_use_case,
                     },
                 )
                 logger.warning(
@@ -7343,7 +7324,6 @@ class LiteLLMService:
                     "operation": "responses_api",
                     "stream": True,
                     "reasoning_effort": sent_reasoning_effort,
-                    "model_use_case": model_use_case,
                 },
             )
             logger.error(f"Responses API request failed for '{target_model}': {_redact_provider_diagnostic(e)}")
@@ -7368,7 +7348,6 @@ class LiteLLMService:
         seed: int | None = None,
         reasoning_effort: str | None = None,
         tenant_id: str | None = None,
-        model_use_case: str = "batch",
         cancellation_token: asyncio.Event | None = None,
         usage_event_keys: list[str | None] | None = None,
     ) -> list[dict[str, Any]]:
@@ -7422,7 +7401,6 @@ class LiteLLMService:
                         seed=seed,
                         reasoning_effort=reasoning_effort,
                         tenant_id=tenant_id,
-                        model_use_case=model_use_case,
                         usage_event_key=usage_event_key,
                     )
 

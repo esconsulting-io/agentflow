@@ -108,7 +108,6 @@ async def convert_text_to_structured_data(
         response_format={"type": "json_object"},
         stream=False,
         tenant_id=get_tenant_id(),
-        model_use_case="tool",
     )
 
     # Extract the content from the completion

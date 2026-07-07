@@ -414,7 +414,6 @@ async def _call_guardrail_model(
         "stream": False,
         "max_tokens": max_tokens,
         "tenant_id": tenant,
-        "model_use_case": "guardrail",
         "allow_model_policy_fallback": False,
         "request_timeout": DEFAULT_GUARDRAIL_REQUEST_TIMEOUT,
         "context": LLMUsageContext(

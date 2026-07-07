@@ -545,7 +545,6 @@ async def get_sub_agent_progress(
             temperature=_PROGRESS_TEMPERATURE,
             stream=False,
             tenant_id=get_tenant_id(),
-            model_use_case="status",
         )
         summary = ""
         if completion and completion.choices:

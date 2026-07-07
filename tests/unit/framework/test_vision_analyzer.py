@@ -34,5 +34,5 @@ async def test_analyze_image_from_bytes_uses_tool_model(monkeypatch: pytest.Monk
     assert result == "A receipt for office supplies."
     assert len(calls) == 1
     assert calls[0]["model"] == DEFAULT_TOOL_LLM_MODEL
-    assert calls[0]["model_use_case"] == "vision"
+    assert "model_" + "use_case" not in calls[0]
     assert calls[0]["require_vision_model"] is True

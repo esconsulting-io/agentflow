@@ -515,7 +515,6 @@ async def _run_sleep_time_creation(
             max_tokens=3000,
             response_format=schema,
             tenant_id=get_tenant_id(),
-            model_use_case="tool",
             context=LLMUsageContext(agent_id=active_agent_id),
         )
 

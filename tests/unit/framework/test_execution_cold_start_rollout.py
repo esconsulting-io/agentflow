@@ -37,7 +37,6 @@ class _FakeLLMService:
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
         reasoning_effort=None,  # noqa: ARG002
-        model_use_case=None,  # noqa: ARG002
         context=None,
     ):
         self.prompts.append(messages[0]["content"])
@@ -606,14 +605,14 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
     async def _fake_load_prompt_configs(_user_id):  # noqa: ARG001
         return {}
 
+    async def _fake_load_db_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
+        return []
+
     async def _fake_build_blocks(_agent_name, block_type="dynamic", **_kwargs):  # noqa: ARG001
         return []
 
     async def _fake_build_registered_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
         return {}, []
-
-    async def _fake_load_db_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
-        return []
 
     async def _fake_gather_authorized_attachment_contents(_attachment_ids, _current_user, **_kwargs):  # noqa: ARG001
         return []
@@ -776,6 +775,9 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
 
     async def _fake_load_prompt_configs(_user_id):  # noqa: ARG001
         return {}
+
+    async def _fake_load_db_prompt_blocks(_agent_name, **_kwargs):  # noqa: ARG001
+        return []
 
     async def _fake_build_blocks(_agent_name, block_type="dynamic", **_kwargs):  # noqa: ARG001
         return []

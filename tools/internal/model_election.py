@@ -340,7 +340,6 @@ async def _cast_vote_with_model(
         response_format=build_vote_response_format(ballot_type, options),
         max_tokens=300,
         tenant_id=tenant_id,
-        model_use_case="tool",
         request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
     )
     content = response.choices[0].message.content or ""

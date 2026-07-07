@@ -221,7 +221,6 @@ async def reflection(
         response_format=params.response_format,
         stream=False,
         tenant_id=get_tenant_id(),
-        model_use_case="reflection",
         require_vision_model=send_media,
         request_timeout=REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS,
     )

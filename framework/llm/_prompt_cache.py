@@ -208,15 +208,13 @@ def _openai_prompt_cache_key(
     model: str,
     tenant_id: str | None,
     agent_name: str | None,
-    model_use_case: str | None,
 ) -> str | None:
     if extract_provider(model) != "openai":
         return None
     tenant_key = hashlib.blake2s(tenant_id.encode("utf-8"), digest_size=5).hexdigest() if tenant_id else "no-tenant"
     model_part = _prompt_cache_key_part(model.rsplit("/", 1)[-1], fallback="model", max_len=18)
     agent_part = _prompt_cache_key_part(agent_name, fallback="agent", max_len=14)
-    use_case_part = _prompt_cache_key_part(model_use_case, fallback="chat", max_len=12)
-    return f"af:{tenant_key}:{model_part}:{agent_part}:{use_case_part}"
+    return f"af:{tenant_key}:{model_part}:{agent_part}"
 
 
 def _is_message_user_role(msg: dict[str, Any]) -> bool:

@@ -185,7 +185,6 @@ async def _account_summary_stream(
             response_format=_ACCOUNT_SUMMARY_SCHEMA,
             stream=False,
             tenant_id=get_tenant_id(),
-            model_use_case="tool",
         )
         content = response.choices[0].message.content or "" if response and response.choices else ""
         parsed = safe_json_loads(content, fallback=None)

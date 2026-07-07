@@ -99,7 +99,6 @@ class VisionAnalyzer:
                 temperature=0.1,
                 stream=False,
                 tenant_id=get_tenant_id(),
-                model_use_case="vision",
                 require_vision_model=True,
                 context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
             )
@@ -150,7 +149,6 @@ class VisionAnalyzer:
             temperature=0.1,
             stream=False,
             tenant_id=get_tenant_id(),
-            model_use_case="vision",
             require_vision_model=True,
             context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
         )

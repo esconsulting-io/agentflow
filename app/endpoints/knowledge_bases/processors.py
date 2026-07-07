@@ -555,7 +555,6 @@ async def generate_kb_description_if_missing(
             temperature=DEFAULT_ENRICHMENT_LLM_TEMPERATURE,
             stream=False,
             tenant_id=tenant_id,
-            model_use_case="enrichment",
             context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
         )
 

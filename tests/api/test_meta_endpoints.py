@@ -20,7 +20,7 @@ from app.middleware.auth0_middleware import Auth0User, get_current_user
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.database.connection import set_current_tenant
-from framework.services.tenant_llm_service import TenantModelPolicy
+from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
 
 pytestmark = [pytest.mark.api]
 
@@ -44,6 +44,19 @@ class _StubTenantLLMService:
 
     async def get_model_policy(self, tenant_id: str) -> TenantModelPolicy:  # noqa: ARG002
         return self.policy
+
+    async def resolve_model(
+        self,
+        tenant_id: str | None,  # noqa: ARG002
+        model: str,
+        *,
+        allow_fallback: bool = True,  # noqa: ARG002
+        require_vision: bool = False,  # noqa: ARG002
+    ) -> ResolvedTenantModel:
+        if self.policy.uses_byo and model not in self.policy.allowed_models:
+            fallback = sorted(self.policy.allowed_models)[0]
+            return ResolvedTenantModel(model=fallback, policy=self.policy, was_remapped=True)
+        return ResolvedTenantModel(model=model, policy=self.policy)
 
 
 class _AgentLike:

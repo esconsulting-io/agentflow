@@ -298,7 +298,6 @@ async def _generate_recommendations(*, account_id: str, user_prompt: str) -> lis
             response_format=_RECOMMENDATIONS_SCHEMA,
             stream=False,
             tenant_id=get_tenant_id(),
-            model_use_case="tool",
         )
         content = response.choices[0].message.content or "" if response and response.choices else ""
     except Exception as e:

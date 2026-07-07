@@ -224,10 +224,8 @@ async def test_anthropic_warm_uses_max_tokens_zero_without_stream_or_forced_choi
     assert kw["stream"] is False
     # "auto" is not a forced choice; max_tokens=0 forbids forced tool_choice / thinking / streaming.
     assert kw["tool_choice"] == "auto"
-    assert kw.get("reasoning_effort") is None
-    # "sub_agent" use case suppresses the default chat reasoning effort (extended
-    # thinking), which is incompatible with max_tokens=0.
-    assert kw["model_use_case"] == "sub_agent"
+    assert kw["reasoning_effort"] == "none"
+    assert "model_" + "use_case" not in kw
 
 
 @pytest.mark.asyncio
@@ -248,24 +246,17 @@ async def test_openai_warm_uses_minimal_budget_and_matching_prompt_cache_key(
     assert kw["max_tokens"] == execution._OPENAI_PREWARM_MAX_OUTPUT_TOKENS
     assert kw["stream"] is False
     assert kw["tool_choice"] == "auto"
-    # Primary-chat model_use_case → the warm's prompt_cache_key matches the real
-    # turn's (same tenant/model/agent/use_case), so OpenAI routes them together.
-    assert kw["model_use_case"] == "agent"
-    warm_key = _openai_prompt_cache_key(
-        model=kw["model"], tenant_id=kw["tenant_id"], agent_name=agent.name, model_use_case=kw["model_use_case"]
-    )
-    real_chat_key = _openai_prompt_cache_key(
-        model="openai/gpt-5.1", tenant_id="tenant-x", agent_name=agent.name, model_use_case="agent"
-    )
+    assert "model_" + "use_case" not in kw
+    warm_key = _openai_prompt_cache_key(model=kw["model"], tenant_id=kw["tenant_id"], agent_name=agent.name)
+    real_chat_key = _openai_prompt_cache_key(model="openai/gpt-5.1", tenant_id="tenant-x", agent_name=agent.name)
     assert warm_key is not None
     assert warm_key == real_chat_key
 
 
 @pytest.mark.asyncio
-async def test_sub_agent_anthropic_warm_uses_sub_agent_use_case(
+async def test_sub_agent_anthropic_warm_uses_explicit_no_reasoning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A SUB_AGENT pre-warm threads ``model_use_case="sub_agent"`` on the Anthropic path."""
     set_tenant_context("tenant-x", "user-1")
     agent = _FakeAgent("anthropic/claude-opus-4-8", role=ExecutionType.SUB_AGENT)
     _patch_prewarm_dependencies(monkeypatch, agent)
@@ -274,19 +265,14 @@ async def test_sub_agent_anthropic_warm_uses_sub_agent_use_case(
     await _drain_background_warm()
 
     assert len(agent.llm_service.chat_kwargs) == 1
-    assert agent.llm_service.chat_kwargs[0]["model_use_case"] == "sub_agent"
+    assert agent.llm_service.chat_kwargs[0]["reasoning_effort"] == "none"
+    assert "model_" + "use_case" not in agent.llm_service.chat_kwargs[0]
 
 
 @pytest.mark.asyncio
 async def test_sub_agent_openai_warm_matches_real_sub_agent_cache_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    """A SUB_AGENT OpenAI pre-warm routes ``prompt_cache_key`` to the sub-agent tier.
-
-    ``model_use_case`` feeds ``prompt_cache_key``, so a SUB_AGENT warm must use
-    ``"sub_agent"`` to land in the same cache a real sub-agent turn reads — not
-    the primary ``"agent"`` tier.
-    """
     set_tenant_context("tenant-x", "user-1")
     agent = _FakeAgent("openai/gpt-5.1", role=ExecutionType.SUB_AGENT)
     _patch_prewarm_dependencies(monkeypatch, agent)
@@ -296,13 +282,9 @@ async def test_sub_agent_openai_warm_matches_real_sub_agent_cache_key(
 
     assert len(agent.llm_service.response_kwargs) == 1
     kw = agent.llm_service.response_kwargs[0]
-    assert kw["model_use_case"] == "sub_agent"
-    warm_key = _openai_prompt_cache_key(
-        model=kw["model"], tenant_id=kw["tenant_id"], agent_name=agent.name, model_use_case=kw["model_use_case"]
-    )
-    real_sub_agent_key = _openai_prompt_cache_key(
-        model="openai/gpt-5.1", tenant_id="tenant-x", agent_name=agent.name, model_use_case="sub_agent"
-    )
+    assert "model_" + "use_case" not in kw
+    warm_key = _openai_prompt_cache_key(model=kw["model"], tenant_id=kw["tenant_id"], agent_name=agent.name)
+    real_sub_agent_key = _openai_prompt_cache_key(model="openai/gpt-5.1", tenant_id="tenant-x", agent_name=agent.name)
     assert warm_key is not None
     assert warm_key == real_sub_agent_key
 

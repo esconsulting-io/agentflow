@@ -125,7 +125,8 @@ async def list_agents() -> list[dict]:
 )
 async def list_available_models(current_user: Auth0User = Depends(get_current_user)) -> list[dict]:
     available_models: list[dict] = []
-    tenant_policy = await get_tenant_llm_service().get_model_policy(current_user.tenant_name)
+    tenant_service = get_tenant_llm_service()
+    tenant_policy = await tenant_service.get_model_policy(current_user.tenant_name)
     policy = merge_runtime_effective_model_policy(tenant_policy, current_user)
     model_ids = set(get_supported_model_ids_for_display())
     if policy.uses_byo:

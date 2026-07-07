@@ -273,7 +273,6 @@ async def planning(
         stream=True,
         reasoning_effort=kwargs.get("reasoning_effort"),
         tenant_id=get_tenant_id(),
-        model_use_case="planning",
     )
 
     streamed_artifact = stream_json_artifact_from_chat_completion(

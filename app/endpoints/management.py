@@ -1822,7 +1822,6 @@ async def generate_tool_code(
             temperature=temperature,
             stream=False,
             tenant_id=current_user.tenant_name,
-            model_use_case="code_generation",
             allow_model_policy_fallback=request.model is None,
             context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
         )

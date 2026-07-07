@@ -259,7 +259,6 @@ async def test_wrap_stream_with_metrics_records_trace_diagnostics():
             tenant_id="tenant-a",
             service_tier="default",
             llmobs_operation="responses_api",
-            model_use_case="agent",
         )
         chunks = [chunk async for chunk in wrapped]
 

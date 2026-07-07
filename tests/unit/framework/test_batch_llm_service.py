@@ -107,7 +107,6 @@ async def test_process_batch_fails_on_provider_result_count_mismatch(monkeypatch
             items=["a", "b"],
             build_messages=build_messages,
             model="openai/gpt-5.4",
-            model_use_case="summarize",
         )
 
     assert mismatches == [
@@ -115,6 +114,5 @@ async def test_process_batch_fails_on_provider_result_count_mismatch(monkeypatch
             "expected": 2,
             "actual": 1,
             "model": "openai/gpt-5.4",
-            "model_use_case": "summarize",
         }
     ]

@@ -810,7 +810,6 @@ async def test_stream_usage_diagnostic_includes_prompt_cache_tokens():
             provider_reported_service_tier=None,
             llmobs_operation="responses_api",
             tenant_id="tenant-a",
-            model_use_case="primary",
             completed=True,
             stream_error_type=None,
             stream_start=time.perf_counter(),

@@ -110,20 +110,18 @@ def test_openai_prompt_cache_key_is_bounded_and_hashed():
         model="openai/gpt-5.4",
         tenant_id="tenant-with-a-long-identifier",
         agent_name="Main Agent",
-        model_use_case="agent",
     )
 
     assert key is not None
     assert len(key) <= 64
     assert key.startswith("af:")
     assert "tenant-with-a-long-identifier" not in key
-    assert key.endswith(":main-agent:agent")
+    assert key.endswith(":main-agent")
     assert (
         _openai_prompt_cache_key(
             model="gpt-5.4",
             tenant_id="tenant-with-a-long-identifier",
             agent_name="Main Agent",
-            model_use_case="agent",
         )
         is not None
     )
@@ -135,7 +133,6 @@ def test_openai_prompt_cache_key_omits_non_openai_models():
             model="anthropic/claude-sonnet-4-20250514",
             tenant_id="tenant-a",
             agent_name="MainAgent",
-            model_use_case="agent",
         )
         is None
     )
@@ -263,7 +260,6 @@ async def test_create_response_forwards_openai_prompt_cache_key():
                 stream=True,
                 context=context,
                 tenant_id="tenant-a",
-                model_use_case="agent",
             )
     finally:
         clear_context()
@@ -272,8 +268,33 @@ async def test_create_response_forwards_openai_prompt_cache_key():
         model="openai/gpt-5.4",
         tenant_id="tenant-a",
         agent_name="MainAgent",
-        model_use_case="agent",
     )
+
+
+@pytest.mark.asyncio
+async def test_create_response_sub_agent_role_omits_default_reasoning():
+    svc = _make_service()
+
+    captured_params: dict = {}
+    context = ExecutionContext(call_id="c1", conversation_id="conv-1")
+
+    with _patched_response_call(captured_params):
+        await svc.create_response(
+            messages=[{"role": "system", "content": "sys"}, {"role": "user", "content": "summarize"}],
+            model="openai/gpt-5.4",
+            temperature=1.0,
+            stream=True,
+            context=context,
+            execution_role="sub_agent",
+        )
+
+    assert captured_params.get("prompt_cache_key") == _openai_prompt_cache_key(
+        model="openai/gpt-5.4",
+        tenant_id=None,
+        agent_name=None,
+    )
+    assert "reasoning" not in captured_params
+    assert "reasoning_effort" not in captured_params
 
 
 @pytest.mark.asyncio
@@ -396,7 +417,6 @@ async def test_create_chat_completion_forwards_openai_prompt_cache_key():
                 temperature=0.7,
                 stream=False,
                 tenant_id="tenant-a",
-                model_use_case="agent",
             )
     finally:
         clear_context()
@@ -405,7 +425,6 @@ async def test_create_chat_completion_forwards_openai_prompt_cache_key():
         model="openai/gpt-5.4",
         tenant_id="tenant-a",
         agent_name="MainAgent",
-        model_use_case="agent",
     )
 
 

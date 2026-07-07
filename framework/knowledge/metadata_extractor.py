@@ -183,7 +183,6 @@ class MetadataExtractor:
                 stream=False,
                 response_format=_METADATA_ENRICHMENT_SCHEMA,
                 tenant_id=get_tenant_id(),
-                model_use_case="enrichment",
                 context=LLMUsageContext(agent_name=SYSTEM_USAGE_AGENT_NAME),
             )
 

@@ -1107,7 +1107,7 @@ async def test_sub_agent_no_reasoning_effort_does_not_default_to_low(service):
             model="anthropic/claude-sonnet-4-5-20250929",
             temperature=0.3,
             stream=False,
-            model_use_case="sub_agent",
+            execution_role="sub_agent",
         )
 
     call_kwargs = mock_litellm.acompletion.call_args.kwargs

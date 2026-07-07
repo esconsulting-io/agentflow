@@ -109,7 +109,6 @@ async def execute_operation(
     # callers can override.
     template = LABELING_TEMPLATES.get(config.template_name) if config.template_name else None
     resolved_response_format = config.response_format or (template.get("response_format") if template else None)
-    model_use_case = (config.operation or "batch").strip().lower() or "batch"
 
     results = await batch_service.process_batch(
         items=config.items,
@@ -120,7 +119,6 @@ async def execute_operation(
         response_format=resolved_response_format,
         max_concurrent=max_concurrent,
         tenant_id=tenant_id,
-        model_use_case=model_use_case,
         cancellation_token=cancellation_token,
         usage_event_keys=usage_event_keys,
     )

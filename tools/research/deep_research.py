@@ -112,7 +112,6 @@ async def _llm_structured_json(
     prompt: str,
     config: dict[str, Any],
     response_format: dict[str, Any],
-    model_use_case: str = "research_planning",
 ) -> dict[str, Any]:
     """Call the LLM with a strict json_schema response_format and return the parsed payload.
 
@@ -126,7 +125,6 @@ async def _llm_structured_json(
         stream=False,
         response_format=response_format,
         tenant_id=get_tenant_id(),
-        model_use_case=model_use_case,
     )
     content = response.choices[0].message.content
     if not content:
@@ -1062,7 +1060,6 @@ current research quality (0.0-1.0)."""
         prompt,
         DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG,
         _GAP_ANALYSIS_SCHEMA,
-        model_use_case="research_reflection",
     )
     result["quality_score"] = _require_score(result.get("quality_score"), field_name="quality_score")
     return result
@@ -1106,7 +1103,6 @@ Set is_complete=true iff quality_score >= the threshold AND coverage_score is hi
         prompt,
         DEFAULT_RESEARCH_REFLECTION_LLM_CONFIG,
         _QUALITY_ASSESSMENT_SCHEMA,
-        model_use_case="research_reflection",
     )
     for score_field in ("quality_score", "coverage_score", "depth_score", "reliability_score"):
         result[score_field] = _require_score(result.get(score_field), field_name=score_field)
@@ -1164,7 +1160,6 @@ Write in a professional, analytical tone suitable for business/research use."""
         temperature=temperature,
         stream=True,
         tenant_id=get_tenant_id(),
-        model_use_case="research_synthesis",
     ):
         if chunk and hasattr(chunk, "choices") and chunk.choices:
             delta = getattr(chunk.choices[0], "delta", None)

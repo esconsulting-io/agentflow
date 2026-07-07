@@ -119,7 +119,7 @@ async def test_generates_strict_schema_and_persists(monkeypatch):
     assert llm_kwargs["response_format"] == generator._RECOMMENDATIONS_SCHEMA
     assert llm_kwargs["response_format"]["json_schema"]["schema"]["required"] == ["recommendations"]
     assert llm_kwargs["tenant_id"] == _TENANT_ID
-    assert llm_kwargs["model_use_case"] == "tool"
+    assert "model_" + "use_case" not in llm_kwargs
 
     # The mutation was called with the right input shape, mapping the LLM output.
     prompt_call = next(c for c in captured["graphql"] if c["operation_name"] == "AccountSummaryPrompt")

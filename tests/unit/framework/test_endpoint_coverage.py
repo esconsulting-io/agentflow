@@ -312,6 +312,26 @@ class TestRemovedFieldsRejected:
                 include_model=True,
             )
 
+    def test_chat_request_user_model_default_applies_when_no_explicit_model(self):
+        request = BaseAgentRequest(
+            message="Test message",
+            conversation_id="conv-123",
+            message_id="msg-456",
+        )
+
+        _apply_user_setting_defaults(
+            request,
+            {
+                "model": {"selectedModel": "openai/gpt-5.4"},
+                "general": {"reasoningEffort": "high", "reasoningSummary": "detailed"},
+            },
+            include_model=True,
+        )
+
+        assert request.model == "openai/gpt-5.4"
+        assert request.reasoning_effort == "high"
+        assert request.reasoning_summary == "detailed"
+
     def test_chat_preparation_timing_emits_bounded_histogram(self, monkeypatch):
         histogram_calls: list[tuple[str, float, list[str] | None]] = []
 
@@ -744,6 +764,23 @@ class TestModelOverrideValidation:
                 conversation_id="conv-123",
                 message_id="msg-456",
                 model="null",
+            )
+
+    def test_legacy_model_routing_fields_rejected(self):
+        with pytest.raises(ValidationError, match="model_.*preset"):
+            BaseAgentRequest(
+                message="Test",
+                conversation_id="conv-123",
+                message_id="msg-456",
+                **{"model_" + "preset": "transcript_summary"},
+            )
+
+        with pytest.raises(ValidationError, match="model_.*use_case"):
+            BaseAgentRequest(
+                message="Test",
+                conversation_id="conv-123",
+                message_id="msg-456",
+                **{"model_" + "use_case": "transcript_summary"},
             )
 
     def test_tool_generation_model_is_supported_model(self):

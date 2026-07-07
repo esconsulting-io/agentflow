@@ -149,7 +149,6 @@ async def generate_slack_follow_up_prompts(
             response_format={"type": "json_object"},
             max_tokens=_FOLLOW_UP_MAX_TOKENS,
             tenant_id=tenant_id,
-            model_use_case="raw_llm",
             context=LLMUsageContext(agent_id=agent_id, conversation_id=conversation_id),
         )
         raw_content = _extract_chat_completion_content(response)

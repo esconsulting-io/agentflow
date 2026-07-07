@@ -2723,6 +2723,7 @@ class TestCreateResponse:
                 model="openai/gpt-5.4",
                 temperature=0.7,
                 stream=True,
+                execution_role="sub_agent",
             )
 
             with pytest.raises(RateLimitError):
@@ -2822,6 +2823,7 @@ class TestCreateResponse:
                 model="openai/gpt-5.4",
                 temperature=0.7,
                 stream=True,
+                execution_role="sub_agent",
             )
             async for _ in stream:
                 pass
@@ -3022,7 +3024,7 @@ class TestCreateResponse:
                 model="openai/gpt-5.4",
                 temperature=0.7,
                 stream=True,
-                model_use_case="sub_agent",
+                execution_role="sub_agent",
             )
             async for _ in stream:
                 pass

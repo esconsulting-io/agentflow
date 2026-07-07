@@ -96,7 +96,54 @@ async def test_sub_agent_llm_config_max_tokens_reaches_request():
     await _run_chat(sub_agent)
 
     assert service.create_response_calls[0]["max_tokens"] == 4096
-    assert service.create_response_calls[0]["model_use_case"] == "sub_agent"
+    assert service.create_response_calls[0]["execution_role"] == "sub_agent"
+    assert "model_" + "use_case" not in service.create_response_calls[0]
+
+
+@pytest.mark.asyncio
+async def test_per_call_model_and_generation_config_reaches_request():
+    service = _RecordingLLMService(responses=["ok"])
+    agent = Agent(
+        name="SummaryAgent",
+        llm_service=service,
+        llm_config={"model": "openai/gpt-5.4", "temperature": 0.2},
+    )
+
+    await _run_chat(
+        agent,
+        model="openai/gpt-5.4-mini",
+        temperature=0.0,
+        max_tokens=1024,
+        reasoning_effort=None,
+        reasoning_summary=None,
+    )
+
+    call = service.create_response_calls[0]
+    assert call["model"] == "openai/gpt-5.4-mini"
+    assert call["temperature"] == 0.0
+    assert call["max_tokens"] == 1024
+    assert call["reasoning_effort"] is None
+    assert call["reasoning_summary"] is None
+    assert call["execution_role"] == "agent"
+    assert "model_" + "use_case" not in call
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_per_call_model_keeps_sub_agent_execution_role():
+    service = _RecordingLLMService(responses=["ok"])
+    sub_agent = SubAgent(
+        name="SummarySubAgent",
+        llm_service=service,
+        llm_config={"model": "openai/gpt-5.4", "temperature": 0.2},
+    )
+
+    await _run_chat(sub_agent, model="openai/gpt-5.4-mini")
+
+    call = service.create_response_calls[0]
+    assert call["model"] == "openai/gpt-5.4-mini"
+    assert call["execution_role"] == "sub_agent"
+    assert call["reasoning_effort"] is None
+    assert "model_" + "use_case" not in call
 
 
 @pytest.mark.asyncio

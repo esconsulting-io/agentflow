@@ -383,7 +383,6 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                 seed=request.seed,
                 reasoning_effort=reasoning_effort,
                 tenant_id=tenant_id,
-                model_use_case="raw_llm",
                 allow_model_policy_fallback=False,
                 context=usage_context,
             )
@@ -478,7 +477,6 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
                 seed=request.seed,
                 reasoning_effort=reasoning_effort,
                 tenant_id=tenant_id,
-                model_use_case="raw_llm",
                 allow_model_policy_fallback=False,
                 context=usage_context,
             )
@@ -676,7 +674,6 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
             max_tokens=max_tokens,
             response_format=recommend_schema,
             tenant_id=current_user.tenant_name,
-            model_use_case="recommendation",
             allow_model_policy_fallback=False,
             context=_utility_usage_context(agent_id),
         )
@@ -778,7 +775,6 @@ Rules:
             stream=False,
             max_tokens=max_tokens,
             tenant_id=current_user.tenant_name,
-            model_use_case="autocomplete",
             allow_model_policy_fallback=False,
             context=_utility_usage_context(agent_id),
         )

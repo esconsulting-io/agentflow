@@ -460,7 +460,6 @@ async def _generate_script(
             stream=False,
             reasoning_effort=reasoning_effort,
             tenant_id=get_tenant_id(),
-            model_use_case="tool",
             allow_model_policy_fallback=False,
             request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
         )

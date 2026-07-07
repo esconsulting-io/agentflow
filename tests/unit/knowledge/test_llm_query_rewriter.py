@@ -44,4 +44,4 @@ async def test_rewrite_uses_query_processor_model() -> None:
     assert call["temperature"] == 0.0
     assert call["max_tokens"] == 120
     assert call["stream"] is False
-    assert call["model_use_case"] == "query_rewrite"
+    assert "model_" + "use_case" not in call

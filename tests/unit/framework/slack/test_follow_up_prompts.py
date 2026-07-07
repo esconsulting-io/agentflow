@@ -182,7 +182,7 @@ async def test_generate_slack_follow_up_prompts_calls_llm_like_spa(monkeypatch) 
     assert call["max_tokens"] == 300
     assert call["temperature"] == 0.3
     assert call["tenant_id"] == "tenant-a"
-    assert call["model_use_case"] == "raw_llm"
+    assert "model_" + "use_case" not in call
     assert isinstance(call["context"], LLMUsageContext)
     assert call["context"].agent_id == "agent-db-main"
     assert call["context"].conversation_id == "conv-slack"

@@ -116,7 +116,6 @@ class ContxtProcessor:
                 temperature=self.config.temperature,
                 stream=False,
                 tenant_id=get_tenant_id(),
-                model_use_case="enrichment",
             )
             if hasattr(summary_resp, "choices") and summary_resp.choices:
                 summary = summary_resp.choices[0].message.content.strip()
@@ -191,7 +190,6 @@ document for search retrieval. Be specific and concise."""
             temperature=self.config.temperature,
             stream=False,
             tenant_id=get_tenant_id(),
-            model_use_case="enrichment",
         )
 
         if hasattr(response, "choices") and response.choices:

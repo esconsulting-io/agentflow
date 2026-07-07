@@ -168,7 +168,6 @@ class ConversationTitleService:
                 reasoning_effort="low",
                 tenant_id=get_tenant_id(),
                 service_tier=get_background_service_tier(),
-                model_use_case="title",
                 # The conversation owns by-agent rollup; the synthetic call id
                 # gives title generation a request-snapshot join key. It must be
                 # unique per title-generation EVENT, not per conversation:

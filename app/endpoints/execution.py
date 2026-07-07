@@ -110,7 +110,6 @@ from framework.guardrails.prompt_guardrails import schedule_prompt_guardrails
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation
-from framework.models.enums import ExecutionType
 from framework.observability.request_debug import request_debug_capture
 from framework.observability.tracing import tag_span
 from framework.prompts.db_blocks import (
@@ -336,7 +335,6 @@ def _build_runtime_kwargs(
             kwargs["reasoning_summary"] = request.reasoning_summary
         if request.tool_choice is not None:
             kwargs["tool_choice"] = request.tool_choice
-
     for field in ("voice", "style", "verbosity"):
         value = getattr(request, field, None)
         if value is not None:
@@ -1564,17 +1562,14 @@ async def prewarm_agent_cache(
     # irrelevant to the warmed prefix. Any non-whitespace placeholder works.
     warm_messages = [*system_messages, {"role": "user", "content": "."}]
     temperature = agent.config.llm_config["temperature"]
-    real_use_case = "sub_agent" if agent.role == ExecutionType.SUB_AGENT else "agent"
 
     if provider == "anthropic":
         # max_tokens=0 prefills and writes the system+tools cache, returning
-        # empty content. Anthropic's cache is content-addressed (no
-        # prompt_cache_key), so model_use_case does not affect which prefix is
-        # cached — use "sub_agent" so the default chat reasoning effort (which
-        # maps to extended thinking, and is incompatible with max_tokens=0) is
-        # not applied. Toggling thinking does not invalidate the tools+system
-        # cache tier, so the real turn's adaptive thinking still reads this
-        # warmed prefix.
+        # empty content. Anthropic's cache is content-addressed; pass an explicit
+        # no-reasoning override so default chat thinking is not applied to the
+        # cache-write request.
+        # Toggling thinking does not invalidate the tools+system cache tier, so
+        # the real turn's adaptive thinking still reads this warmed prefix.
         warm_coro = agent.llm_service.create_chat_completion(
             messages=warm_messages,
             model=target_model,
@@ -1583,16 +1578,15 @@ async def prewarm_agent_cache(
             tools=tools,
             tool_choice="auto",
             max_tokens=0,
+            reasoning_effort="none",
             tenant_id=tenant_id,
-            model_use_case="sub_agent",
             _resolved_model=resolved,
         )
     elif provider == "openai":
         # OpenAI goes through the Responses API on the real chat path, so the
         # warm must too — the Responses-API prefix differs from the
-        # chat-completions one and writes a separate cache. Match the real turn's
-        # model_use_case so ``prompt_cache_key`` (tenant/model/agent/use_case)
-        # routes both requests to the same cache.
+        # chat-completions one and writes a separate cache. The prompt cache key
+        # is scoped by tenant/model/agent, matching the real turn's prefix.
         warm_coro = agent.llm_service.create_response(
             messages=warm_messages,
             model=target_model,
@@ -1602,7 +1596,6 @@ async def prewarm_agent_cache(
             tool_choice="auto",
             max_tokens=_OPENAI_PREWARM_MAX_OUTPUT_TOKENS,
             tenant_id=tenant_id,
-            model_use_case=real_use_case,
         )
     else:
         # Fail loud — no silent fallback. A provider we haven't validated a warm

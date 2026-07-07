@@ -30,8 +30,7 @@ class _FakeLLMService:
         temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
-        reasoning_effort=None,
-        model_use_case=None,  # noqa: ARG002
+        reasoning_effort=None,  # noqa: ARG002
         context=None,  # noqa: ARG002
     ):
         prompt = messages[0]["content"]
@@ -52,8 +51,7 @@ class _FailingLLMService:
         temperature,  # noqa: ARG002
         stream,  # noqa: ARG002
         max_tokens,  # noqa: ARG002
-        reasoning_effort=None,  # noqa: ARG002
-        model_use_case=None,  # noqa: ARG002
+        reasoning_effort=None,  # noqa: ARG002  # noqa: ARG002
         context=None,  # noqa: ARG002
     ):
         raise RuntimeError("simulated llm failure")
