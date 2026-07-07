@@ -536,6 +536,33 @@ async def test_gemini_results_normalize_usage_metadata() -> None:
     ]
 
 
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ('```json\n{"answer": "yes"}\n```', {"answer": "yes"}),
+        ('```json\n{"answer": "yes"}\n```\nextra prose', {"answer": "yes"}),
+        ('{"answer": "yes"}', {"answer": "yes"}),
+    ],
+)
+async def test_provider_batch_result_content_parses_supported_json_fence_shapes(
+    content: str,
+    expected: dict[str, str],
+) -> None:
+    assert provider_batches._parse_result_content(content, {"type": "json_object"}) == expected
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        'prefix ```json\n{"answer": "yes"}\n``` suffix',
+        "not json at all",
+    ],
+)
+async def test_provider_batch_result_content_rejects_unsupported_json_fence_shapes(content: str) -> None:
+    with pytest.raises(ProviderBatchError, match="Provider batch returned invalid JSON"):
+        provider_batches._parse_result_content(content, {"type": "json_object"})
+
+
 async def test_gemini_text_extraction_handles_missing_candidate_content() -> None:
     assert provider_batches._extract_gemini_text({"candidates": [{}]}) == ""
     assert provider_batches._extract_gemini_text({"candidates": [{"content": None}]}) == ""

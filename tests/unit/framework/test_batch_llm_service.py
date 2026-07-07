@@ -116,3 +116,53 @@ async def test_process_batch_fails_on_provider_result_count_mismatch(monkeypatch
             "model": "openai/gpt-5.4",
         }
     ]
+
+
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ('```json\n{"answer": "yes"}\n```', {"answer": "yes"}),
+        ('```json\n{"answer": "yes"}\n```\nextra prose', {"answer": "yes"}),
+        ('{"answer": "yes"}', {"answer": "yes"}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_process_batch_response_format_parses_supported_json_fence_shapes(
+    content: str,
+    expected: dict[str, str],
+) -> None:
+    llm_service = _RecordingLLMService(responses=[{"success": True, "content": content}])
+    service = BatchLLMService(llm_service)
+
+    results = await service.process_batch(
+        items=["a"],
+        build_messages=lambda item: [{"role": "user", "content": item}],
+        model="openai/gpt-5.4",
+        response_format={"type": "json_object"},
+    )
+
+    assert results == [{"success": True, "result": expected, "error": None}]
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        'prefix ```json\n{"answer": "yes"}\n``` suffix',
+        "not json at all",
+    ],
+)
+@pytest.mark.asyncio
+async def test_process_batch_response_format_rejects_unsupported_json_fence_shapes(content: str) -> None:
+    llm_service = _RecordingLLMService(responses=[{"success": True, "content": content}])
+    service = BatchLLMService(llm_service)
+
+    results = await service.process_batch(
+        items=["a"],
+        build_messages=lambda item: [{"role": "user", "content": item}],
+        model="openai/gpt-5.4",
+        response_format={"type": "json_object"},
+    )
+
+    assert results[0]["success"] is False
+    assert results[0]["result"] is None
+    assert str(results[0]["error"]).startswith("Invalid JSON response:")

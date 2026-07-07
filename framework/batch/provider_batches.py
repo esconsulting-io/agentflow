@@ -18,6 +18,7 @@ from framework.llm.utils import extract_provider
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.labeling_templates import LABELING_TEMPLATES
 from framework.services.tenant_llm_service import resolve_tenant_api_key, resolve_tenant_model
+from framework.utils.serialization import cleanup_json_response
 
 logger = get_logger()
 
@@ -942,7 +943,7 @@ def _normalize_gemini_usage(response: dict[str, Any]) -> dict[str, int] | None:
 def _parse_result_content(content: str, response_format: dict[str, Any] | None) -> Any:
     if not response_format:
         return content
-    stripped = content.strip()
+    stripped = cleanup_json_response(content)
     if stripped.startswith("```json"):
         start = stripped.find("{")
         end = stripped.rfind("}") + 1

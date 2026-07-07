@@ -273,6 +273,22 @@ def test_extract_json_object_handles_fenced_json() -> None:
     assert payload == {"state": 0, "label": ""}
 
 
+@pytest.mark.parametrize(
+    ("content", "expected"),
+    [
+        ('```json\n{"state":0,"label":""}\n```', {"state": 0, "label": ""}),
+        ('```json\n{"state":0,"label":""}\n``` suffix', {"state": 0, "label": ""}),
+        ('prefix ```json\n{"state":0,"label":""}\n``` suffix', {"state": 0, "label": ""}),
+        ('{"state":0,"label":""}', {"state": 0, "label": ""}),
+        ("not json at all", None),
+    ],
+)
+def test_extract_json_object_pins_json_fence_edges(content: str, expected: dict[str, object] | None) -> None:
+    from framework.guardrails.parsing import extract_json_object
+
+    assert extract_json_object(content) == expected
+
+
 def test_merge_verdicts_prefers_block_over_caution() -> None:
     merged = prompt_guardrails._merge_verdicts(
         [

@@ -10,6 +10,7 @@ from typing import Any
 
 from framework.cancellation import OperationCancelled
 from framework.logging.enhanced_logger import get_logger
+from framework.utils.serialization import cleanup_json_response
 
 logger = get_logger()
 
@@ -164,8 +165,7 @@ class BatchLLMService:
             if response_format and content:
                 try:
                     if isinstance(content, str):
-                        # Clean up potential markdown formatting
-                        content = content.strip()
+                        content = cleanup_json_response(content)
                         if content.startswith("```json"):
                             start = content.find("{")
                             end = content.rfind("}") + 1
