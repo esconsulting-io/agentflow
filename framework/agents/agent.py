@@ -85,6 +85,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import USER_TURN_STARTED_AT_KEY, ExecutionType, MessageRole
 from framework.models.executable import (
+    RESULT_SEGMENT_BOUNDARY_KEY,
     Event,
     EventMetadata,
     EventType,
@@ -2447,6 +2448,10 @@ class Agent(PromptMixin, Executable):
             ended_at=content_completed_at,
             start_seq=content_segment_start_seq,
             result={"characters": len(content_buffer)},
+            # Mark this turn's text terminus so ``Executable.run`` closes the
+            # current result-text segment and joins the next turn's answer with a
+            # blank line instead of fusing it into this turn's trailing narration.
+            end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: True},
         ):
             await _persist_trace_phase_completion_safe(context, phase_event)
             yield phase_event, None

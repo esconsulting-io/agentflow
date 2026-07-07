@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Iterator
 from contextlib import contextmanager
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from datetime import datetime, timezone
 from typing import Any, TypeGuard
 
@@ -252,6 +252,7 @@ def completed_phase_events(
     ended_at: datetime | None,
     start_seq: int | None,
     result: dict[str, Any] | None = None,
+    end_additional_data: dict[str, Any] | None = None,
 ) -> list[Event]:
     if started_at is None or ended_at is None or not _is_int_not_bool(start_seq):
         return []
@@ -269,10 +270,16 @@ def completed_phase_events(
         start_seq=phase_start_seq,
         input_data={},
     )
-    return [
-        phase.start_event(),
-        phase.end_event(context, result=result, ended_at=ended_at),
-    ]
+    end_event = phase.end_event(context, result=result, ended_at=ended_at)
+    if end_additional_data:
+        end_event = replace(
+            end_event,
+            metadata=replace(
+                end_event.metadata,
+                additional_data={**end_event.metadata.additional_data, **end_additional_data},
+            ),
+        )
+    return [phase.start_event(), end_event]
 
 
 @dataclass

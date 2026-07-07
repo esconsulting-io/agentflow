@@ -76,6 +76,16 @@ class EventType(str, Enum):
     REFINEMENT = "refinement"
 
 
+# Metadata marker an executable emits to close the current result-text segment.
+# ``run()`` aggregates this-call text deltas into the final result; an agent turn
+# loop streams one answer per turn, so without a boundary the last narration of an
+# early turn fuses mid-sentence into the final answer of a later turn. The agent
+# stamps this on its per-turn ``text_output`` phase-end event (the real, universal
+# turn-text terminus for reasoning and non-reasoning turns alike) so distinct
+# turns' text is joined with a blank line instead of concatenated raw.
+RESULT_SEGMENT_BOUNDARY_KEY = "result_segment_boundary"
+
+
 USER_INTERACTION_EVENT_TYPES: frozenset[EventType] = frozenset(
     {
         EventType.APPROVAL_REQUIRED,
@@ -729,7 +739,10 @@ class Executable(ABC):
             raise
 
         try:
-            full_result = []
+            full_result: list[Any] = []
+            full_result_segments: list[list[str]] = []
+            current_result_segment: list[str] | None = None
+            saw_non_string_result_delta = False
             full_reasoning_result = []
 
             # ``aclosing`` closes ``_do`` deterministically on every exit path
@@ -820,12 +833,37 @@ class Executable(ABC):
                         if is_reasoning_delta:
                             if not is_tool_called_sub_agent:
                                 full_reasoning_result.append(event.content)
-                        elif is_live_stream_delta:
-                            continue
-                        else:
+                        elif not is_live_stream_delta:
                             full_result.append(event.content)
+                            if isinstance(event.content, str):
+                                if current_result_segment is None:
+                                    current_result_segment = []
+                                    full_result_segments.append(current_result_segment)
+                                current_result_segment.append(event.content)
+                            else:
+                                saw_non_string_result_delta = True
+                    # Close the open text segment at the emitter's real per-turn
+                    # boundary. The agent turn loop stamps ``RESULT_SEGMENT_BOUNDARY_KEY``
+                    # on its ``text_output`` phase-end event once per text-producing
+                    # turn, so the next turn's answer starts a fresh segment joined by
+                    # a blank line rather than fusing into the prior one. That phase-end
+                    # event carries a nested ``call_id`` (hence not gated on
+                    # ``is_this_call``) but its ``parent_call_id`` is this executable's
+                    # own ``call_id`` (``completed_phase_events`` sets it to
+                    # ``context.call_id``). Gate on that so a DESCENDANT sub-agent's own
+                    # boundary — which streams up through this loop carrying the
+                    # descendant's ``parent_call_id`` — cannot split this executable's
+                    # segment at the wrong point.
+                    elif (
+                        event.parent_call_id == call_id
+                        and event_additional_data.get(RESULT_SEGMENT_BOUNDARY_KEY) is True
+                    ):
+                        current_result_segment = None
 
-            if full_result:
+            if full_result_segments and not saw_non_string_result_delta:
+                segment_results = [self._aggregate_deltas(segment) for segment in full_result_segments]
+                final_result = segment_results[0] if len(segment_results) == 1 else "\n\n".join(segment_results)
+            elif full_result:
                 final_result = self._aggregate_deltas(full_result)
             final_reasoning_result = self._aggregate_deltas(full_reasoning_result) if full_reasoning_result else None
 
@@ -1315,4 +1353,5 @@ __all__ = [
     "ExecutionMetrics",
     "Event",
     "Executable",
+    "RESULT_SEGMENT_BOUNDARY_KEY",
 ]
