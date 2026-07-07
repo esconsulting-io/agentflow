@@ -23,6 +23,7 @@ from framework.agents.tool_executor import (
     _background_display_config,
     _build_non_blocking_result,
     _emit_non_blocking_start,
+    _exception_message,
     _get_call_display_metadata,
     _is_well_formed_tool_call,
     _normalize_background_status,
@@ -144,6 +145,18 @@ def test_background_display_config_ignores_missing_empty_and_non_string_fields()
     )
 
     assert config == {}
+
+
+def test_exception_message_uses_framework_error_message_without_wrapper_prefix():
+    error = ToolExecutionError(
+        message="Approval request timed out for tool 'calculator'",
+        tool_name="calculator",
+        error_type="APPROVAL_TIMEOUT",
+        is_retryable=False,
+    )
+
+    assert _exception_message(error) == "Approval request timed out for tool 'calculator'"
+    assert str(error).startswith("ToolExecutionError(Tool: calculator):")
 
 
 # ---------------------------------------------------------------------------

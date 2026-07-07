@@ -2,6 +2,7 @@ import json
 
 import pytest
 
+from framework.models.core_models import ErrorInfo, ToolResponse
 from framework.tools import result_serialization
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
@@ -205,6 +206,26 @@ def test_tool_history_serialization_compacts_explicit_framework_error_payload():
     }
 
     assert json.loads(tool_result_to_json_string(payload, tool_name="error_fixture", error_result=True)) == payload
+
+
+def test_tool_response_error_serialization_preserves_retryable_hint():
+    response = ToolResponse(
+        name="calculator",
+        call_id="tool_call_1",
+        error=ErrorInfo(
+            error_message="Approval request timed out for tool 'calculator'",
+            error_type="APPROVAL_TIMEOUT",
+            retryable=False,
+        ),
+    )
+
+    decoded = json.loads(tool_result_to_json_string(response, tool_name="calculator", error_result=True))
+
+    assert decoded == {
+        "error_message": "Approval request timed out for tool 'calculator'",
+        "error_type": "APPROVAL_TIMEOUT",
+        "retryable": False,
+    }
 
 
 def test_tool_history_serialization_preserves_unicode_without_escape_bloat(monkeypatch):

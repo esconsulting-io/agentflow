@@ -956,12 +956,20 @@ class Executable(ABC):
                     error_info = None
             safe_error_type = redact_text(terminal_error_type, max_chars=256)
             safe_error_message = redact_text(terminal_error_message)
+            base_error_info = (
+                error_info
+                if isinstance(error_info, dict)
+                else {"error_type": safe_error_type, "error_message": safe_error_message}
+            )
+            explicit_retryable = getattr(e, "is_retryable", None)
+            if explicit_retryable is None and isinstance(base_error_info.get("retryable"), bool):
+                explicit_retryable = base_error_info["retryable"]
             error_classification = classify_agent_chat_error(
                 error_type=safe_error_type,
                 error_message=safe_error_message,
                 exc=e,
-                retryable=(error_info.get("retryable") if isinstance(error_info, dict) else None),
                 request_id=context.root_call_id or call_id,
+                retryable=explicit_retryable,
             )
             # The classifier owns the user-facing wording for the error
             # categories it can phrase actionably (e.g. context-window
@@ -971,16 +979,11 @@ class Executable(ABC):
             classifier_user_message = error_classification.pop("user_message", None)
             if isinstance(classifier_user_message, str) and classifier_user_message:
                 safe_error_message = classifier_user_message
-            base_error_info = (
-                error_info
-                if isinstance(error_info, dict)
-                else {"error_type": safe_error_type, "error_message": safe_error_message}
-            )
             # ``safe_error_message`` is the message surfaced at the event's top
             # level; keep ``error_info.error_message`` equal to it so a friendly
             # classifier phrasing (e.g. context-window guidance) does not leave a
             # raw provider string buried in the FrameworkError-derived info dict.
-            classified_error_info = {**base_error_info, "error_message": safe_error_message, **error_classification}
+            classified_error_info = {**base_error_info, **error_classification, "error_message": safe_error_message}
 
             # Persist error as agent text part for root-level agent executions only.
             # This ensures errors are visible on page refresh.

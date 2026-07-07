@@ -10,6 +10,7 @@ import pytest
 
 from framework.agents.agent import _trace_diagnostic_phase_events
 from framework.agents.trace_phases import TracePhase, completed_phase_events
+from framework.exceptions import ToolExecutionError
 from framework.models import executable as executable_module
 from framework.models.enums import ExecutionType
 from framework.models.executable import (
@@ -254,6 +255,37 @@ class _SingleTurnTextSubAgent(Executable):
             end_additional_data={RESULT_SEGMENT_BOUNDARY_KEY: True},
         ):
             yield event
+
+
+class _NonRetryableFailingTool(Executable):
+    _role = ExecutionType.TOOL
+
+    async def _do(self, _input: str, context: ExecutionContext, **_kwargs) -> AsyncIterator[Event]:
+        raise ToolExecutionError(
+            message="Approval request timed out for tool 'calculator'",
+            tool_name="calculator",
+            execution_id=context.call_id,
+            is_retryable=False,
+            error_type="APPROVAL_TIMEOUT",
+        )
+        yield  # pragma: no cover
+
+
+@pytest.mark.asyncio
+async def test_executable_error_info_preserves_explicit_non_retryable_tool_error():
+    events = [
+        event
+        async for event in _NonRetryableFailingTool(name="calculator").run(
+            input="{}",
+            call_id="tool_call_approval_timeout",
+        )
+    ]
+
+    error_event = next(event for event in events if event.type == EventType.ERROR)
+
+    assert error_event.content["retryable"] is False
+    assert error_event.content["error_info"]["retryable"] is False
+    assert error_event.content["error_info"]["error_category"] == "tool_approval"
 
 
 @pytest.mark.asyncio

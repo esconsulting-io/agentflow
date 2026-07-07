@@ -39,6 +39,16 @@ _CONTEXT_WINDOW_USER_MESSAGE = (
     "The conversation is too large for the model's context window. "
     "Try a smaller query, add a row limit, or use a model with a larger context window."
 )
+_APPROVAL_USER_MESSAGES = {
+    "APPROVAL_TIMEOUT": "The tool approval request timed out. Ask the approver to respond, then try again.",
+    "APPROVAL_CANCELLED": (
+        "The tool approval request was cancelled. Confirm whether the action should proceed before trying again."
+    ),
+    "APPROVAL_ORPHANED": (
+        "The tool approval request lost its approver context. Start a fresh request before trying again."
+    ),
+    "APPROVAL_DENIED": "The tool approval request was denied. Do not retry unless the approval decision changes.",
+}
 
 _PROVIDER_RATE_LIMIT_TYPES = {
     "RateLimitError",
@@ -183,6 +193,8 @@ def _category_from_error(
         return "request_too_large"
     if error_type in {"OperationCancelled", "CancelledError"}:
         return "request_cancelled"
+    if error_type in {"APPROVAL_TIMEOUT", "APPROVAL_CANCELLED", "APPROVAL_ORPHANED", "APPROVAL_DENIED"}:
+        return "tool_approval"
 
     if error_type in _PROVIDER_RATE_LIMIT_TYPES:
         return "provider_rate_limit"
@@ -246,6 +258,8 @@ def classify_agent_chat_error(
     }
     if effective_error_type in _CONTEXT_WINDOW_ERROR_TYPES:
         result["user_message"] = _CONTEXT_WINDOW_USER_MESSAGE
+    elif effective_error_type in _APPROVAL_USER_MESSAGES:
+        result["user_message"] = _APPROVAL_USER_MESSAGES[effective_error_type]
     if clean_provider:
         result["provider"] = clean_provider
     if clean_model:
@@ -301,7 +315,7 @@ def enrich_error_info(
     # carry the user-facing classification. Rewriting it to match the friendly
     # message would lose that diagnostic and break re-classification.
     user_message = classification.pop("user_message", None)
-    merged = {**dict(error_info), **classification_from_error_info(error_info), **classification}
+    merged = {**dict(error_info), **classification}
     if isinstance(user_message, str) and user_message:
         merged["error_message"] = user_message
     return merged

@@ -65,6 +65,17 @@ def test_classifies_agentflow_budget_rate_limit_model_policy_and_history_budget(
     assert classify_agent_chat_error(error_type="HistoryBudgetExceeded")["error_category"] == "request_too_large"
 
 
+def test_approval_terminal_errors_are_non_retryable_tool_approval_errors() -> None:
+    result = classify_agent_chat_error(error_type="APPROVAL_TIMEOUT")
+
+    assert result["error_source"] == "tool"
+    assert result["error_category"] == "tool_approval"
+    assert result["retryable"] is False
+    assert result["user_message"] == (
+        "The tool approval request timed out. Ask the approver to respond, then try again."
+    )
+
+
 def test_classifies_auth_access_and_unknown_errors() -> None:
     assert classify_agent_chat_error(status_code=401)["error_category"] == "session_expired"
     assert classify_agent_chat_error(status_code=403)["error_category"] == "access_denied"
@@ -128,6 +139,22 @@ def test_enrich_error_info_preserves_explicit_retryable_flag() -> None:
     assert result["error_type"] == "APPROVAL_UNAVAILABLE"
     assert result["retryable"] is False
     assert result["request_id"] == "approval_call"
+
+
+def test_enrich_error_info_preserves_explicit_non_retryable_payload() -> None:
+    result = enrich_error_info(
+        {
+            "error_type": "ToolExecutionError",
+            "error_message": "Approval request timed out for tool 'calculator'",
+            "retryable": False,
+            "error_category": "internal_error",
+            "error_source": "agentflow",
+        }
+    )
+
+    assert result["error_category"] == "tool_failure"
+    assert result["error_source"] == "tool"
+    assert result["retryable"] is False
 
 
 def test_first_party_http_status_can_override_providerish_message() -> None:

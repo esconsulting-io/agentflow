@@ -249,6 +249,8 @@ def tool_result_to_json_string(
                     "error_message": _truncate_head_tail(str(result.error.error_message)),
                     "error_type": result.error.error_type or "ToolError",
                 }
+                if result.error.retryable is not None:
+                    error_info["retryable"] = result.error.retryable
             else:
                 content_to_serialize = result.result
         elif isinstance(result, Exception):

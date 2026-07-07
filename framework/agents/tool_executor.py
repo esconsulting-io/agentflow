@@ -555,6 +555,11 @@ def _record_context_error(context: ExecutionContext, op: str, exc: BaseException
     context.add_custom_metric("persistence_errors", errors)
 
 
+def _exception_message(exc: BaseException) -> str:
+    explicit_message = getattr(exc, "message", None)
+    return str(explicit_message) if explicit_message else str(exc)
+
+
 def _record_background_task(
     context: ExecutionContext,
     result_payload: dict[str, Any],
@@ -2331,7 +2336,7 @@ class ToolExecutor:
             safe_call_id = tool_call_id or context.call_id
 
             error_result: dict[str, Any] = {
-                "error_message": redact_text(str(e)),
+                "error_message": redact_text(_exception_message(e)),
                 "error_type": redact_text(getattr(e, "error_type", type(e).__name__), max_chars=256),
             }
 
