@@ -31,10 +31,9 @@ TTL_METADATA = 86400  # 24 hours – field lists, views (rarely change)
 
 DEFAULT_TTL_SECONDS = TTL_COMMS
 CACHED_RESULT_DESCRIPTION_HINT = (
-    "Large results return {summary, preview, cache_id}; use get_cached_result(cache_id, offset, limit) "
-    "for the full set."
+    "Large results return {summary, preview, cache_id}; use get_cached_result(cache_id=...) for the full set."
 )
-CACHED_RESULT_USAGE_HINT = "Use get_cached_result(cache_id, offset, limit) with the returned cache_id for the full set."
+CACHED_RESULT_USAGE_HINT = "Use get_cached_result(cache_id=...) with the returned cache_id for the full set."
 GENERIC_SUMMARY_PREVIEW_ITEMS = 3
 GENERIC_SUMMARY_PREVIEW_KEYS = 20
 GENERIC_SUMMARY_PREVIEW_CHARS = 1200

@@ -340,3 +340,15 @@ async def test_get_cached_result_rejects_unknown_tool_call_id(monkeypatch):
 
     with pytest.raises(ToolError, match="call_does_not_exist"):
         await get_cached_result("call_does_not_exist", conversation_id="conv_current")
+
+
+@pytest.mark.asyncio
+async def test_get_cached_result_rejects_offset_limit_kwargs_before_lookup(monkeypatch):
+    class _Cache:
+        async def get(self, *_args, **_kwargs):
+            raise AssertionError("cache lookup should not run for unknown arguments")
+
+    monkeypatch.setattr("tools.internal.cached_result.get_result_cache", lambda: _Cache())
+
+    with pytest.raises(ToolError, match="Unknown parameter.*offset"):
+        await get_cached_result("cr_123456abcdef", conversation_id="conv_current", offset=10, limit=25)

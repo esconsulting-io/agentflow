@@ -165,6 +165,15 @@ def test_cached_result_description_does_not_duplicate_exact_hint() -> None:
     assert description.count(result_summarizers.CACHED_RESULT_DESCRIPTION_HINT) == 1
 
 
+def test_cached_result_hints_match_get_cached_result_signature() -> None:
+    assert "get_cached_result(cache_id=...)" in result_summarizers.CACHED_RESULT_DESCRIPTION_HINT
+    assert "get_cached_result(cache_id=...)" in result_summarizers.CACHED_RESULT_USAGE_HINT
+    assert "offset" not in result_summarizers.CACHED_RESULT_DESCRIPTION_HINT
+    assert "offset" not in result_summarizers.CACHED_RESULT_USAGE_HINT
+    assert "limit" not in result_summarizers.CACHED_RESULT_DESCRIPTION_HINT
+    assert "limit" not in result_summarizers.CACHED_RESULT_USAGE_HINT
+
+
 def test_cached_result_description_preserves_legitimate_large_results_phrase() -> None:
     description = result_summarizers._cached_result_description("Large results return up to 1000 rows.")
 

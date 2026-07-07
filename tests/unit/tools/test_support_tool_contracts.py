@@ -2,7 +2,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from framework.exceptions import ToolError
+from framework.exceptions import ToolError, ToolValidationError
 from tools.internal import cached_result, load_skill, plan_update, planning, reflection
 from tools.research.account_research import (
     _contracts,
@@ -32,8 +32,12 @@ def _schema_branch(schema: dict, field_name: str, schema_type: str) -> dict:
 
 def test_internal_support_tool_schemas_are_bounded_and_explicit() -> None:
     cached_schema = _schema_for(cached_result.get_cached_result)
+    assert set(cached_schema["properties"]) == {"cache_id"}
     assert cached_schema["properties"]["cache_id"]["maxLength"] == cached_result.MAX_CACHE_LOOKUP_ID_CHARS
     assert cached_schema["properties"]["cache_id"]["pattern"] == cached_result.CACHE_LOOKUP_ID_PATTERN
+
+    with pytest.raises(ToolValidationError, match="Unknown parameter 'offset'"):
+        cached_result.get_cached_result.get()._parse_and_validate_input({"cache_id": "cr_123456abcdef", "offset": 10})
 
     skill_schema = _schema_for(load_skill.load_skill)
     assert skill_schema["properties"]["skill_name"]["maxLength"] == load_skill.MAX_SKILL_NAME_CHARS
