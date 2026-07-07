@@ -29,6 +29,20 @@ class _FakeResponse:
         return self._payload
 
 
+class _FakeHTTPStatusResponse:
+    def __init__(self, status_code, payload):  # noqa: ANN001
+        self.status_code = status_code
+        self._payload = payload
+        self.request = httpx.Request("GET", "https://provider.example/test")
+
+    def raise_for_status(self) -> None:
+        response = httpx.Response(self.status_code, json=self._payload, request=self.request)
+        raise httpx.HTTPStatusError("provider error", request=self.request, response=response)
+
+    def json(self):  # noqa: ANN201
+        return self._payload
+
+
 class _FakeAsyncClient:
     def __init__(self, response, *_args, **_kwargs):  # noqa: ANN001
         self._response = response
@@ -143,6 +157,19 @@ def test_source_http_error_formatters_redact_provider_messages() -> None:
     for message in (x_message, theirstack_message, technology_message):
         assert "secret-value" not in message
         assert "[REDACTED]" in message
+
+
+@pytest.mark.asyncio
+async def test_technologychecker_get_data_preserves_http_error_shape() -> None:
+    client = _FakeAsyncClient(_FakeHTTPStatusResponse(429, {"message": "No credits remaining"}))
+
+    data, error = await technology_checker._get_data(client, "/v1/domain/example.com")
+
+    assert data is None
+    assert error == {
+        "status_code": 429,
+        "error": "TechnologyChecker rate limit or credit limit exceeded: No credits remaining",
+    }
 
 
 def test_sec_name_matching_requires_strong_company_match() -> None:

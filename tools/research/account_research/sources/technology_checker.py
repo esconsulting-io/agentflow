@@ -149,42 +149,16 @@ async def _fetch_domain_technologies(
     client: httpx.AsyncClient,
     domain: str,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    try:
-        response = await client.get(f"/v1/domain/{domain}")
-        response.raise_for_status()
-        payload = response.json()
-        return payload.get("data") if isinstance(payload, dict) else None, None
-    except httpx.HTTPStatusError as exc:
-        return None, {
-            "status_code": exc.response.status_code,
-            "error": format_source_http_error(
-                exc,
-                status_messages=_TECHNOLOGYCHECKER_STATUS_MESSAGES,
-                message_keys=("message", "error", "detail"),
-            ),
-        }
+    return await _get_data(client, f"/v1/domain/{domain}")
 
 
 async def _fetch_company_data(
     client: httpx.AsyncClient,
     domain: str,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
-    try:
-        response = await client.get(f"/v1/company/{domain}")
-        response.raise_for_status()
-        payload = response.json()
-        return payload.get("data") if isinstance(payload, dict) else None, None
-    except httpx.HTTPStatusError as exc:
-        # Company data can legitimately miss for smaller/newer companies; keep
-        # stack lookup successful and surface this as a sidecar warning.
-        return None, {
-            "status_code": exc.response.status_code,
-            "error": format_source_http_error(
-                exc,
-                status_messages=_TECHNOLOGYCHECKER_STATUS_MESSAGES,
-                message_keys=("message", "error", "detail"),
-            ),
-        }
+    # Company data can legitimately miss for smaller/newer companies; keep
+    # stack lookup successful and surface this as a sidecar warning.
+    return await _get_data(client, f"/v1/company/{domain}")
 
 
 async def _fetch_live_technologies(
@@ -193,11 +167,21 @@ async def _fetch_live_technologies(
     live_mode: str,
 ) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     mode = live_mode if live_mode in {"fetch", "browser"} else "fetch"
+    return await _get_data(
+        client,
+        "/v1/technology-lookup-live",
+        params={"url": f"https://{domain}", "mode": mode},
+    )
+
+
+async def _get_data(
+    client: httpx.AsyncClient,
+    path: str,
+    *,
+    params: dict[str, str] | None = None,
+) -> tuple[dict[str, Any] | None, dict[str, Any] | None]:
     try:
-        response = await client.get(
-            "/v1/technology-lookup-live",
-            params={"url": f"https://{domain}", "mode": mode},
-        )
+        response = await client.get(path, params=params)
         response.raise_for_status()
         payload = response.json()
         return payload.get("data") if isinstance(payload, dict) else None, None
