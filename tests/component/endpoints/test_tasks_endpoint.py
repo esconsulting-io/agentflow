@@ -155,7 +155,7 @@ def test_delete_task_uses_non_idempotent_graphql_retry_profile(monkeypatch):
     app = _build_test_app()
     app.dependency_overrides[tasks.get_current_user] = _test_user
     client = TestClient(app)
-    graphql_client = _FakeGraphQLClient()
+    graphql_client = _FakeGraphQLClient({"deleteTask": {"task": {"uuid": "task-a"}}})
 
     async def fake_get_graphql_client():
         return graphql_client
@@ -168,6 +168,7 @@ def test_delete_task_uses_non_idempotent_graphql_retry_profile(monkeypatch):
     )
 
     assert response.status_code == 200
+    assert response.json() == {"success": True, "uuid": "task-a"}
     assert graphql_client.calls == [
         {
             "operation_name": "DeleteTask",
@@ -182,7 +183,7 @@ def test_delete_task_uses_non_idempotent_graphql_retry_profile(monkeypatch):
     ]
 
 
-def test_get_task_returns_404_when_graphql_task_field_is_null(monkeypatch):
+def test_get_task_returns_404_when_graphql_task_is_null(monkeypatch):
     app = _build_test_app()
     app.dependency_overrides[tasks.get_current_user] = _test_user
     client = TestClient(app)
