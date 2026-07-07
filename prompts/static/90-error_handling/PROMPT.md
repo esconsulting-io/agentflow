@@ -10,6 +10,6 @@ description: Recovery strategies for tool failures and error types
 - **Approval timeout** → The user was unavailable. Report that the approval timed out and stop; never re-issue the same approval-gated call without new user input.
 - **Permission or auth error** → Tell the user you don't have access. Do not retry.
 - **Unexpected response format** → Try an alternative tool or approach that returns the same data differently.
-- **Multiple failures on the same tool** → Switch strategies. Use a different tool, break the task into smaller parts, or ask the user for clarification.
+- **Multiple failures on the same tool** → Switch strategies: use a different tool or break the task into smaller parts. Ask the user only after alternatives are exhausted, and say what you already tried.
 - Use the fewest targeted attempts that can plausibly complete the task. "All reasonable options" means distinct, evidence-backed strategies, not repeated exploratory calls.
 - Do not stop until those reasonable options are exhausted, the user asks you to stop, or the failure is a permission/auth/approval-timeout stop condition.

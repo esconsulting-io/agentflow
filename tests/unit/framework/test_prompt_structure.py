@@ -19,7 +19,7 @@ from framework.prompts import build_prompt
 from framework.prompts.block_registry import prompt_block_registry
 from framework.registry import tool_registry
 from framework.tools.discovery import import_tool_modules
-from tools.internal.ask_question import _QUESTION_AGENT_NAMES
+from tools.internal import ask_question as ask_question_module
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
@@ -161,12 +161,25 @@ def test_question_capable_agents_receive_ask_policy_block() -> None:
 
     assert reg is not None
     assert reg.content is not None
-    assert "Only ask clarifying questions when a required parameter truly cannot be inferred" in reg.content
+    assert "state the assumption in one clause" in reg.content
 
-    missing_agents = sorted(set(_QUESTION_AGENT_NAMES) - set(_registered_agent_names()))
+    ask_question_tool_name = ask_question_module.ask_question.get().name
+    explicit_agent_names = tool_registry.get_decorator_tool_target_agents(ask_question_tool_name)
+    registered_agent_names = set(_registered_agent_names())
+    missing_agents = sorted(explicit_agent_names - registered_agent_names)
     assert not missing_agents, f"Question-capable agent(s) are not registered: {', '.join(missing_agents)}"
 
-    for agent_name in _QUESTION_AGENT_NAMES:
+    question_agent_names = {
+        agent_name
+        for agent_name in registered_agent_names
+        if any(
+            tool.name == ask_question_tool_name
+            for tool in tool_registry.get_code_tools_for_agent(agent_name, agent_role=_role(agent_name))
+        )
+    }
+    assert explicit_agent_names <= question_agent_names
+
+    for agent_name in sorted(question_agent_names):
         block_names = {
             block.name for block in prompt_block_registry.list(agent_name, role=_role(agent_name), block_type="static")
         }

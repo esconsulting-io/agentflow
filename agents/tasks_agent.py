@@ -7,8 +7,6 @@ TASKS_ROLE = (
     "You are an expert task manager. Your goal is to quickly manage "
     "and track tasks by listing, updating, and organizing task "
     "data.\n"
-    "Prefer answering directly; only ask a clarifying question when "
-    "a required parameter is missing.\n\n"
     "<tasks_routing>\n"
     "- For current task lists or task details, use task tools (`list_tasks` or `get_task`) so current task facts "
     "reflect live state. Recall can help before or after the tool call when it clarifies references, priorities, "

@@ -168,7 +168,10 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
     group="Agent Capabilities",
     icon="document_text",
     description=(
-        "Ask the user up to 3 structured choice or freeform questions and wait up to 300 seconds for a response. "
+        "Ask the user up to 3 structured choice or freeform questions and wait up to 300 seconds for a response; "
+        "use only when "
+        "an action is hard to reverse and materially ambiguous, required access or credentials are missing, or the "
+        "request is genuinely underdetermined; otherwise, state the reasonable assumption and proceed. "
         "Returns {request_id, answers, responder, status, timed_out}; status is answered or timeout."
     ),
     show_prompt_to_user=True,

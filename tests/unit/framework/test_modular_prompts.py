@@ -18,8 +18,25 @@ from framework.prompts.builder import (
 from framework.prompts.configuration import CUSTOM_INSTRUCTIONS_BLOCK_ID
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.models import PromptResult
+from framework.registry import tool_registry
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.smoke, pytest.mark.unit]
+
+ASK_POLICY_HEADING = "Proceed under stated assumptions; ask only when blocked"
+ASK_ASSUMPTION_EXAMPLE = "Assuming you mean the Q3 pipeline"
+ASK_POLICY_REQUIRED_PHRASES = (
+    ASK_POLICY_HEADING,
+    "state the assumption in one clause",
+    "hard to reverse and materially ambiguous",
+    "required access or credentials are missing",
+    "genuinely underdetermined",
+    "Never ask to offload a judgment call you can make",
+)
+ASK_POLICY_TOOL_GUIDANCE_BANNED_PHRASES = (
+    "critical information",
+    "Use `ask_question` sparingly",
+)
+ASK_POLICY_ERROR_HANDLING_BANNED_PHRASES = ("ask the user for clarification",)
 
 
 class TestBuildPrompt:
@@ -72,6 +89,72 @@ class TestBuildPrompt:
         result = build_prompt(agent_name="MainAgent", role=ExecutionType.AGENT)
         assert "action_guidance" in result.blocks_used
         assert "Drafting vs. Sending" in result.prompt
+
+    def test_ask_policy_renders_for_agents_with_ask_question(self):
+        """The shared ask/proceed policy must reach every agent that can pause for user input."""
+        from agents import register_agent_implementations
+        from framework.agents.agent_factory import AgentFactory
+        from framework.agents.sub_agent import SubAgent
+        from tools.internal import ask_question as ask_question_module
+
+        register_agent_implementations()
+        ask_question_tool_name = ask_question_module.ask_question.get().name
+        explicit_agent_names = tool_registry.get_decorator_tool_target_agents(ask_question_tool_name)
+        registered_implementations = AgentFactory.list_implementations()
+        missing_agents = sorted(explicit_agent_names - set(registered_implementations))
+        assert not missing_agents, f"Question-capable agent(s) are not registered: {', '.join(missing_agents)}"
+
+        question_agent_names = {
+            agent_name
+            for agent_name, implementation in registered_implementations.items()
+            if any(
+                tool.name == ask_question_tool_name
+                for tool in tool_registry.get_code_tools_for_agent(
+                    agent_name,
+                    agent_role=ExecutionType.SUB_AGENT if issubclass(implementation, SubAgent) else ExecutionType.AGENT,
+                )
+            )
+        }
+        assert "SnowflakeAgent" in question_agent_names
+        assert explicit_agent_names <= question_agent_names
+
+        for agent_name in sorted(question_agent_names):
+            implementation = registered_implementations[agent_name]
+            role = ExecutionType.SUB_AGENT if issubclass(implementation, SubAgent) else ExecutionType.AGENT
+            result = build_prompt(agent_name=agent_name, role=role)
+
+            assert "instructions" in result.blocks_used
+            assert ASK_POLICY_HEADING in result.prompt
+            assert ASK_ASSUMPTION_EXAMPLE in result.prompt
+
+    def test_ask_policy_has_single_prompt_owner(self):
+        """Nearby prompt blocks may reference the policy, but only instructions states the rule."""
+        from framework.prompts.block_registry import prompt_block_registry
+
+        owners = [
+            reg.name
+            for reg in prompt_block_registry.get_all_blocks()
+            if reg.block_type == "static" and ASK_POLICY_HEADING in (reg.content or "")
+        ]
+        assert owners == ["instructions"]
+
+        instructions = prompt_block_registry.get_block("instructions")
+        assert instructions is not None
+        assert instructions.content is not None
+        for phrase in ASK_POLICY_REQUIRED_PHRASES:
+            assert phrase in instructions.content
+
+        tool_guidance = prompt_block_registry.get_block("tool_guidance")
+        assert tool_guidance is not None
+        assert "ask-vs-proceed policy in your instructions" in tool_guidance.content
+        for phrase in ASK_POLICY_TOOL_GUIDANCE_BANNED_PHRASES:
+            assert phrase not in tool_guidance.content
+
+        error_handling = prompt_block_registry.get_block("error_handling")
+        assert error_handling is not None
+        assert "Ask the user only after alternatives are exhausted" in error_handling.content
+        for phrase in ASK_POLICY_ERROR_HANDLING_BANNED_PHRASES:
+            assert phrase not in error_handling.content
 
     @pytest.mark.asyncio
     async def test_async_build_skips_sync_token_estimation(self):
