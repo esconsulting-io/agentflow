@@ -96,12 +96,9 @@ def extract_param_descriptions(docstring: str) -> dict[str, str]:
         parsed = docstring_parser.parse(docstring)
 
         # Extract parameter descriptions
-        param_descriptions = {}
-        for param in parsed.params:
-            if param.arg_name and param.description:
-                param_descriptions[param.arg_name] = param.description.strip()
-
-        return param_descriptions
+        return {
+            param.arg_name: param.description.strip() for param in parsed.params if param.arg_name and param.description
+        }
 
     except (ValueError, TypeError, RuntimeError) as e:
         logger.debug(f"Failed to parse docstring with docstring_parser: {e}")

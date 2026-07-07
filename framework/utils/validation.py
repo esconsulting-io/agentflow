@@ -124,7 +124,7 @@ def require_iso_datetime_tz(value: Any, *, field_name: str, tool_name: str) -> d
             error_type="VALIDATION_ERROR",
         )
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value)
     except ValueError as exc:
         raise ToolError(
             f"{field_name} must be a valid ISO 8601 datetime",

@@ -7,7 +7,7 @@ Metadata is stored in PostgreSQL database (attachments table).
 
 import asyncio
 import contextlib
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 import hashlib
 import os
 from pathlib import Path
@@ -23,6 +23,7 @@ from framework.llm.litellm_errors import is_litellm_exception
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import FileType
 from framework.services.s3_service import get_s3_service
+from framework.utils.datetime_utils import utc_now_naive
 from framework.vision.image_utils import (
     determine_detail_level,
     encode_image_to_base64,
@@ -785,7 +786,7 @@ async def delete_attachment(file_id: str, tenant: str | None = None) -> bool:
 
         # Delete local file if it exists
         file_path = metadata.get("file_path")
-        if file_path and os.path.exists(file_path):
+        if file_path and Path(file_path).exists():
             try:
                 os.remove(file_path)
                 logger.debug(f"Deleted local file: {file_path}")
@@ -823,8 +824,6 @@ async def cleanup_old_attachments(days: int = 30, tenant: str | None = None) -> 
     Returns:
         Number of attachments deleted
     """
-    from datetime import timedelta
-
     from framework.database.connection import get_database
 
     if not isinstance(days, int) or days <= 0:
@@ -838,7 +837,7 @@ async def cleanup_old_attachments(days: int = 30, tenant: str | None = None) -> 
     async with _optional_tenant_context(normalized_tenant):
         db = await get_database()
         # Use naive datetime for comparison with DB (TIMESTAMP WITHOUT TIME ZONE)
-        cutoff_date = datetime.now(timezone.utc).replace(tzinfo=None) - timedelta(days=days)
+        cutoff_date = utc_now_naive() - timedelta(days=days)
 
         # Get all attachments and filter by date
         # Note: In production, this should be a database query with date filter

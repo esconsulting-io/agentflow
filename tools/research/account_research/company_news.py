@@ -847,14 +847,12 @@ def _source_datetime(value: Any) -> datetime | None:
     candidate = value.strip()
     if not candidate:
         return None
-    if candidate.upper().endswith("Z"):
-        candidate = f"{candidate[:-1]}+00:00"
 
     try:
         parsed = datetime.fromisoformat(candidate)
     except ValueError:
         try:
-            parsed = datetime.strptime(candidate[:10], "%Y-%m-%d")
+            parsed = datetime.fromisoformat(candidate[:10])
         except ValueError:
             return None
     return parsed if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)

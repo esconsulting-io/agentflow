@@ -6,7 +6,6 @@ Provides utilities for image processing, encoding, and analysis for vision model
 
 import base64
 from functools import lru_cache
-import os
 from pathlib import Path
 from urllib.parse import urlparse
 
@@ -48,7 +47,7 @@ def encode_image_to_base64(file_path: str) -> str | None:
         Base64 encoded string or None if error
     """
     try:
-        mtime_ns = os.stat(file_path).st_mtime_ns
+        mtime_ns = Path(file_path).stat().st_mtime_ns
         return _read_and_encode_base64(file_path, mtime_ns)
     except (ConnectionError, TimeoutError, ValueError, OSError) as e:
         logger.error(f"Error encoding image to base64: {e}")
@@ -111,7 +110,7 @@ def determine_detail_level(file_path: str, force_detail: str | None = None) -> s
 
     try:
         width, height = get_image_size(file_path)
-        file_size = os.path.getsize(file_path)
+        file_size = Path(file_path).stat().st_size
     except OSError:
         return "low"
 
@@ -157,11 +156,12 @@ def validate_image_file(file_path: str) -> bool:
     """
     try:
         # Check file exists
-        if not os.path.exists(file_path):
+        path = Path(file_path)
+        if not path.exists():
             return False
 
         # Check file size
-        file_size = os.path.getsize(file_path)
+        file_size = path.stat().st_size
         if file_size > MAX_IMAGE_SIZE:
             logger.warning(f"Image too large for vision API: {file_size:,} bytes")
             return False

@@ -2,6 +2,7 @@
 
 import logging
 import math
+import operator as operator_module
 from typing import Literal
 
 from framework.decorators import tool
@@ -9,6 +10,14 @@ from framework.exceptions import ToolError
 
 # Setup logger for this module
 logger = logging.getLogger(__name__)
+
+_BINARY_OPS = {
+    "+": (operator_module.add, "Calculator: Adding {number1} and {number2} to get {result}"),
+    "-": (operator_module.sub, "Calculator: Subtracting {number2} from {number1} to get {result}"),
+    "*": (operator_module.mul, "Calculator: Multiplying {number1} and {number2} to get {result}"),
+    "/": (operator_module.truediv, "Calculator: Dividing {number1} by {number2} to get {result}"),
+    "^": (operator_module.pow, "Calculator: Raising {number1} to the power of {number2} to get {result}"),
+}
 
 
 @tool(
@@ -54,33 +63,17 @@ async def calculator(
             error_type="VALIDATION_ERROR",
             is_retryable=False,
         )
-    elif operator == "+":
-        number2_value = number2
-        result = number1 + number2_value
-        logger.info(f"Calculator: Adding {number1} and {number2_value} to get {result}")
-    elif operator == "-":
-        number2_value = number2
-        result = number1 - number2_value
-        logger.info(f"Calculator: Subtracting {number2_value} from {number1} to get {result}")
-    elif operator == "*":
-        number2_value = number2
-        result = number1 * number2_value
-        logger.info(f"Calculator: Multiplying {number1} and {number2_value} to get {result}")
-    elif operator == "/":
-        number2_value = number2
-        if number2_value == 0:
+    elif operator in _BINARY_OPS:
+        if operator == "/" and number2 == 0:
             raise ToolError(
                 "Division by zero",
                 tool_name="calculator",
                 error_type="VALIDATION_ERROR",
                 is_retryable=False,
             )
-        result = number1 / number2_value
-        logger.info(f"Calculator: Dividing {number1} by {number2_value} to get {result}")
-    elif operator == "^":
-        number2_value = number2
-        result = number1**number2_value
-        logger.info(f"Calculator: Raising {number1} to the power of {number2_value} to get {result}")
+        operation, log_template = _BINARY_OPS[operator]
+        result = operation(number1, number2)
+        logger.info(log_template.format(number1=number1, number2=number2, result=result))
     else:
         raise ToolError(
             f"Unsupported operator: {operator!r}. Use one of: +, -, *, /, ^, sqrt",

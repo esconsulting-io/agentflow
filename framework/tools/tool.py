@@ -766,14 +766,15 @@ class Tool(Executable):
         if not self.args_schema:
             return {"error": "No schema available"}
 
-        param_info = {}
-        for name, field in self.args_schema.model_fields.items():
-            param_info[name] = {
+        param_info = {
+            name: {
                 "type": (str(field.annotation) if hasattr(field, "annotation") else "unknown"),
                 "required": field.is_required(),
                 "default": field.default if not field.is_required() else None,
                 "description": field.description or "",
             }
+            for name, field in self.args_schema.model_fields.items()
+        }
 
         return {
             "tool_name": self.name,

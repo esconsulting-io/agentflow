@@ -25,6 +25,7 @@ import hashlib
 import inspect
 import json
 import os
+from pathlib import Path
 from typing import Any, Optional, cast
 import uuid
 
@@ -741,7 +742,7 @@ class KnowledgeBase:
 
                     file_hash = None
                     for path in self.source_paths:
-                        if os.path.basename(path) == os.path.basename(source_file) or path == source_file:
+                        if Path(path).name == Path(source_file).name or path == source_file:
                             try:
                                 with open(path, "rb") as f:
                                     file_hash = hashlib.sha256(f.read()).hexdigest()
@@ -1003,7 +1004,7 @@ class KnowledgeBase:
                 "s3_key": s3_key,
             }
         finally:
-            if os.path.exists(local_path):
+            if Path(local_path).exists():
                 os.remove(local_path)
 
     async def refresh_from_s3(self, *, force_reprocess: bool = False) -> dict[str, Any]:

@@ -160,7 +160,7 @@ def _utc_now_iso() -> str:
 
 def _snapshot_age_seconds(fetched_at: str) -> float | None:
     try:
-        fetched = datetime.fromisoformat(fetched_at.replace("Z", "+00:00")).astimezone(timezone.utc)
+        fetched = datetime.fromisoformat(fetched_at).astimezone(timezone.utc)
     except ValueError:
         return None
     return max(0.0, (datetime.now(timezone.utc) - fetched).total_seconds())
@@ -430,7 +430,7 @@ def _catalog_snapshot_from_payload(payload: Any) -> CatalogSnapshot:
     if not isinstance(fetched_at, str) or not fetched_at or fetched_at.strip() != fetched_at:
         raise ModelCatalogSnapshotLoadError("Persisted model catalog fetched_at must be a non-empty string")
     try:
-        datetime.fromisoformat(fetched_at.replace("Z", "+00:00"))
+        datetime.fromisoformat(fetched_at)
     except ValueError as exc:
         raise ModelCatalogSnapshotLoadError("Persisted model catalog fetched_at must be an ISO timestamp") from exc
 
@@ -555,7 +555,7 @@ def _positive_int(value: Any) -> int | None:
 
 
 def _catalog_date(fetched_at: str) -> str:
-    return datetime.fromisoformat(fetched_at.replace("Z", "+00:00")).date().isoformat()
+    return datetime.fromisoformat(fetched_at).date().isoformat()
 
 
 def _date_from_unix_timestamp(value: Any) -> str | None:

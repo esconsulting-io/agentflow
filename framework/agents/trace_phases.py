@@ -157,7 +157,7 @@ def trace_phase_events_from_exception(exc: BaseException) -> list[Event]:
 
 def _parse_event_datetime(value: str) -> datetime | None:
     try:
-        return datetime.fromisoformat(value.replace("Z", "+00:00"))
+        return datetime.fromisoformat(value)
     except ValueError:
         return None
 

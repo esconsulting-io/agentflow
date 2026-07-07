@@ -631,7 +631,7 @@ async def list_directory(
             raise ToolError(tool_name="list_directory", message=f"{directory} is not a directory")
 
         def list_sync():
-            search_pattern = os.path.join(str(dir_path), pattern)
+            search_pattern = str(dir_path / pattern)
             files = list(itertools.islice(glob.iglob(search_pattern), MAX_DIRECTORY_ENTRIES + 1))
 
             if not files:
@@ -644,7 +644,7 @@ async def list_directory(
                     path_obj.resolve().relative_to(workspace_root)
                 except ValueError:
                     continue
-                rel_path = os.path.relpath(file_path, str(dir_path))
+                rel_path = str(Path(file_path).relative_to(dir_path))
 
                 if path_obj.is_dir():
                     if show_details:

@@ -393,7 +393,7 @@ def _parse_sec_filings(data: dict[str, Any], filing_types: list[str], lookback_d
         # Filter by date
         if filing_date_str:
             try:
-                filing_date = datetime.strptime(filing_date_str, "%Y-%m-%d").replace(tzinfo=timezone.utc)
+                filing_date = datetime.fromisoformat(filing_date_str).replace(tzinfo=timezone.utc)
                 if filing_date < cutoff_date:
                     continue
             except ValueError:

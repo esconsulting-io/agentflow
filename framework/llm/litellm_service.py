@@ -1610,14 +1610,14 @@ def _pop_reservation(
     fallback_key_prefix: str | None = None,
 ) -> _BudgetReservation | None:
     reservations = list(var.get())
-    for index in range(len(reservations) - 1, -1, -1):
+    for index in reversed(range(len(reservations))):
         reservation = reservations[index]
         if reservation.key == key:
             reservations.pop(index)
             var.set(tuple(reservations))
             return reservation
     if fallback_key_prefix is not None:
-        for index in range(len(reservations) - 1, -1, -1):
+        for index in reversed(range(len(reservations))):
             reservation = reservations[index]
             if reservation.key.startswith(fallback_key_prefix):
                 reservations.pop(index)

@@ -58,7 +58,7 @@ def principal_has_scope(current_principal: Auth0User, required_scope: str) -> bo
         return True
 
     parts = required_scope.split(":")
-    for index in range(len(parts) - 1, 0, -1):
+    for index in reversed(range(1, len(parts))):
         wildcard_scope = ":".join(parts[:index] + ["*"])
         if wildcard_scope in scopes:
             return True

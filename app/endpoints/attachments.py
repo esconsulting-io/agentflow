@@ -6,8 +6,11 @@ Handles file upload, processing, and management for agent conversations.
 """
 
 import os
+import shutil
+import tempfile
 from typing import Literal, overload
 from urllib.parse import quote
+import uuid
 
 from fastapi import APIRouter, Depends, File, Form, HTTPException, Path, Query, UploadFile
 from fastapi.params import Form as FormParam
@@ -29,6 +32,7 @@ from framework.services.access_control_service import require_conversation_acces
 
 # Module-level singleton to avoid B008 linting error
 _FILE_UPLOAD = File(..., description="File to upload")
+MAX_UPLOAD_SIZE = 5 * 1024 * 1024  # 5MB
 
 logger = get_logger()
 
@@ -181,21 +185,17 @@ async def upload_attachment(
         )
 
     # Validate file size (check content-length if available)
-    MAX_SIZE = 5 * 1024 * 1024  # 5MB
-    if file.size and file.size > MAX_SIZE:
+    if file.size and file.size > MAX_UPLOAD_SIZE:
         raise HTTPException(
             status_code=400,
             detail=f"File too large: {file.size / 1024 / 1024:.1f}MB (max: 5MB)",
         )
 
     # Write to temp file for parsing, then upload to S3
-    import tempfile
-    import uuid
-
     content = await file.read()
 
     # Double-check file size
-    if len(content) > MAX_SIZE:
+    if len(content) > MAX_UPLOAD_SIZE:
         raise HTTPException(
             status_code=400,
             detail=f"File too large: {len(content) / 1024 / 1024:.1f}MB (max: 5MB)",
@@ -240,8 +240,6 @@ async def upload_attachment(
 
     finally:
         # Always clean up temp file/dir
-        import shutil
-
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 
@@ -491,20 +489,16 @@ async def upload_universal_attachment(
         )
 
     # Validate file size (check content-length if available)
-    MAX_SIZE = 5 * 1024 * 1024  # 5MB
-    if file.size and file.size > MAX_SIZE:
+    if file.size and file.size > MAX_UPLOAD_SIZE:
         raise HTTPException(
             status_code=400,
             detail=f"File too large: {file.size / 1024 / 1024:.1f}MB (max: 5MB)",
         )
 
-    import tempfile
-    import uuid
-
     content = await file.read()
 
     # Double-check file size
-    if len(content) > MAX_SIZE:
+    if len(content) > MAX_UPLOAD_SIZE:
         raise HTTPException(
             status_code=400,
             detail=f"File too large: {len(content) / 1024 / 1024:.1f}MB (max: 5MB)",
@@ -550,8 +544,6 @@ async def upload_universal_attachment(
 
     finally:
         # Always clean up temp file/dir
-        import shutil
-
         shutil.rmtree(temp_dir, ignore_errors=True)
 
 

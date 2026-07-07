@@ -228,14 +228,12 @@ def apply_adaptive_chunking_defaults(
 
     # Analyze files if provided
     if file_paths:
-        import os
-
         ext_counts: dict[str, int] = {}
         total_size = 0
 
         for p in file_paths:
             with contextlib.suppress(Exception):
-                total_size += os.path.getsize(p)
+                total_size += Path(p).stat().st_size
 
             try:
                 ext = Path(p).suffix.lower().lstrip(".")

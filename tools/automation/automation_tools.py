@@ -120,7 +120,7 @@ def _exact_iso(value: Any, field_name: str, tool_name: str) -> str:
 
 def _validate_iso_text(text: str, field_name: str, tool_name: str) -> str:
     try:
-        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(text)
     except ValueError as exc:
         raise _tool_error(tool_name, f"{field_name} must be an ISO datetime") from exc
     if parsed.tzinfo is None or parsed.utcoffset() is None:
@@ -177,7 +177,7 @@ def _parse_claimed_at(value: Any) -> datetime | None:
     if not isinstance(value, str) or not value or value.strip() != value:
         return None
     try:
-        parsed = datetime.fromisoformat(value.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(value)
     except ValueError:
         return None
     if parsed.tzinfo is None or parsed.utcoffset() is None:

@@ -704,7 +704,7 @@ class PromptMixin:
         mid-loop.
         """
         latest_user_idx: int | None = None
-        for index in range(len(messages) - 1, -1, -1):
+        for index in reversed(range(len(messages))):
             if normalize_role(messages[index].get("role")) == "user":
                 latest_user_idx = index
                 break

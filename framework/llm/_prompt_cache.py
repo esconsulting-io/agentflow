@@ -453,7 +453,7 @@ def _latest_completed_tool_result_index_after_latest_user(messages: list[dict[st
     prefix.
     """
     latest_user_idx: int | None = None
-    for message_idx in range(len(messages) - 1, -1, -1):
+    for message_idx in reversed(range(len(messages))):
         if _is_message_user_role(messages[message_idx]):
             latest_user_idx = message_idx
             break

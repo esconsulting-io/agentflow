@@ -117,7 +117,7 @@ class PowerPointKnowledgeSource(BaseKnowledgeSource):
                 chunking_metadata = {
                     "source_file": file_path,
                     "source_type": "powerpoint",
-                    "file_name": os.path.basename(file_path),
+                    "file_name": Path(file_path).name,
                     "file_size": file_size,
                     "file_extension": file_ext,
                     **ppt_metadata,  # Include PowerPoint-specific metadata

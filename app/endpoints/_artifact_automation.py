@@ -47,7 +47,7 @@ def _validate_iso_datetime_text(value: str | None, field_name: str) -> str | Non
     if text is None:
         return None
     try:
-        parsed = datetime.fromisoformat(text.replace("Z", "+00:00"))
+        parsed = datetime.fromisoformat(text)
     except ValueError as exc:
         raise ValueError(f"{field_name} must be an ISO datetime") from exc
     if parsed.tzinfo is None or parsed.utcoffset() is None:

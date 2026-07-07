@@ -11,6 +11,7 @@ from datetime import datetime, timezone
 import hashlib
 import mimetypes
 import os
+from pathlib import Path, PurePosixPath
 import threading
 from typing import Any, Literal, overload
 import unicodedata
@@ -261,7 +262,8 @@ class S3Service:
     ) -> str:
         """Upload a file to S3. Returns S3 key."""
         s3_key = self._get_s3_key(file_type, *path_parts)
-        if not os.path.exists(local_file_path):
+        local_path = Path(local_file_path)
+        if not local_path.exists():
             raise FileNotFoundError(f"Local file not found: {local_file_path}")
 
         if content_type is None:
@@ -286,7 +288,7 @@ class S3Service:
                 )
 
         await run_with_timeout(upload_sync, timeout_type="general", wrap_errors=False)
-        logger.info(f"Uploaded to S3: {s3_key} ({os.path.getsize(local_file_path):,} bytes)")
+        logger.info(f"Uploaded to S3: {s3_key} ({local_path.stat().st_size:,} bytes)")
         return s3_key
 
     @overload
@@ -312,9 +314,9 @@ class S3Service:
             import tempfile
 
             temp_dir = tempfile.mkdtemp(prefix="agentflow_s3_")
-            local_file_path = os.path.join(temp_dir, os.path.basename(s3_key))
+            local_file_path = str(Path(temp_dir) / PurePosixPath(s3_key).name)
 
-        os.makedirs(os.path.dirname(local_file_path), exist_ok=True)
+        Path(local_file_path).parent.mkdir(parents=True, exist_ok=True)
 
         def download_sync():
             return self._get_s3_client().download_file(self.bucket_name, s3_key, local_file_path)
