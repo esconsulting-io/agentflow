@@ -92,18 +92,6 @@ async def get_cached_result(
             tool_name="get_cached_result",
         )
 
-    if (
-        not isinstance(cache_id, str)
-        or not cache_id
-        or len(cache_id) > MAX_CACHE_LOOKUP_ID_CHARS
-        or any(char.isspace() for char in cache_id)
-    ):
-        raise ToolError(
-            "cache_id must be a non-empty ID without whitespace "
-            f"and no longer than {MAX_CACHE_LOOKUP_ID_CHARS} characters.",
-            tool_name="get_cached_result",
-        )
-
     conversation_id = kwargs.get("conversation_id")
     if not conversation_id:
         raise ToolError(
