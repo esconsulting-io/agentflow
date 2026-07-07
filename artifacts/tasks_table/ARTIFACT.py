@@ -22,7 +22,7 @@ class TaskUpdatedSummary(TaskActionSummary):
     artifact_type="tasks_table",
     label="Tasks",
     icon="checklist",
-    description="A live, editable view of an existing set of tasks the user can inspect, edit, complete, create, or delete inline. Emit <tasks_table> with task UUIDs (or the ref tag after list_tasks) — not for drafting a single new task (use draft_task); load the spec for the payload contract.",
+    description="A live, editable view of an existing set of tasks the user can inspect, edit, complete, create, or delete inline. Emit <tasks_table> with task UUIDs, or with a ref after an available task-list tool returns a cache_id; not for drafting a single new task (use draft_task); load the spec for the payload contract.",
     default_status="Loaded",
     in_progress_status="Loading",
     supports_streaming=False,
@@ -40,7 +40,7 @@ class TaskUpdatedSummary(TaskActionSummary):
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """**Tasks Table:**
-    `<tasks_table ref="CACHE_ID" />` — emit after `list_tasks` returns a cache_id.
+    `<tasks_table ref="CACHE_ID" />` — emit after an available task-list tool returns a cache_id.
     `<tasks_table title="...">{"taskUuids":["uuid",...]}</tasks_table>` — emit when
     you already have the exact task UUIDs.
     Required for direct payload: taskUuids (array of existing task UUIDs). Optional: title.

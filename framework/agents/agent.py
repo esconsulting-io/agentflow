@@ -66,6 +66,7 @@ from framework.context.tool_context import (
     get_tenant_id,
     set_agent_id,
     set_agent_name,
+    set_available_tool_names,
 )
 from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
 from framework.database.connection import get_database
@@ -2696,6 +2697,9 @@ class Agent(PromptMixin, Executable):
         Pure data prep otherwise — no events emitted.
         """
         trace_recorder = TracePhaseRecorder(context)
+        if request_context is None:
+            request_context = RuntimeContext()
+
         request_context_result: dict[str, Any] = {}
         with trace_recorder.capture(
             "prepare_request_context",
@@ -2704,6 +2708,9 @@ class Agent(PromptMixin, Executable):
         ):
             request_context = await self._prepare_request_context(request_context, context)
             request_context_result["context_blocks_injected"] = request_context.context_blocks_injected
+            cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
+            allowed_tool_names = self._tool_names_from_definitions(cached_tools)
+            set_available_tool_names(allowed_tool_names)
         _record_request_context_custom_metrics(context, request_context)
 
         # Root-only DB rebuild; ToolExecutor supplies sub-agent scoped history.
@@ -2895,18 +2902,6 @@ class Agent(PromptMixin, Executable):
         prompt_result: dict[str, Any] = {}
         with trace_recorder.capture("build_prompt_and_tools", "Build prompt and tools", result=prompt_result):
             # System messages and tools are stable across turns; cache once.
-            selected_tools_result: dict[str, Any] = {
-                "selected_tool_filter_count": len(selected_tools or []),
-            }
-            with trace_recorder.capture(
-                "resolve_selected_tools",
-                "Resolve selected tools",
-                result=selected_tools_result,
-            ):
-                cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
-                allowed_tool_names = self._tool_names_from_definitions(cached_tools)
-                selected_tools_result["tool_count"] = len(cached_tools)
-
             system_messages_result: dict[str, Any] = {}
             with trace_recorder.capture(
                 "build_system_messages",

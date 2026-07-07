@@ -93,11 +93,13 @@ class PromptContext:
     agent_id: str | None = None
     personalization: dict[str, Any] | None = None
     memory_policy: dict[str, Any] | None = None
+    available_tool_names: frozenset[str] | None = None
 
     @classmethod
     def current(cls, *, agent_name: str, role: ExecutionType | str | None = None) -> PromptContext:
         from framework.context.tool_context import (
             get_agent_id,
+            get_available_tool_names,
             get_memory_policy,
             get_personalization,
             get_tenant_id,
@@ -112,7 +114,12 @@ class PromptContext:
             agent_id=get_agent_id(),
             personalization=get_personalization(),
             memory_policy=get_memory_policy(),
+            available_tool_names=get_available_tool_names(),
         )
+
+    def has_tool(self, tool_name: str) -> bool:
+        """Return whether ``tool_name`` is allowed by the resolved request catalog."""
+        return self.available_tool_names is not None and tool_name in self.available_tool_names
 
 
 def default_prompt_block_message(scope: PromptScope) -> PromptMessage:

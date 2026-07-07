@@ -42,7 +42,7 @@ class DraftTaskContent(BaseModel):
     requires_review=True,
     review_resolves_on=["created"],
     in_progress_status="Composing",
-    description="A single task draft the user can review, edit, and save. Emit <draft_task> for a normal trackable task (not for waking the conversation later — use sleep or create_automation); load the spec for the field contract.",
+    description="A single task draft the user can review, edit, and save. Emit <draft_task> for a normal trackable task, not for waking the conversation later or scheduling recurring work; load the spec for the field contract.",
     agent=["MainAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
@@ -52,7 +52,7 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     If `record` is included, `record.id` and canonical `record.type` are required.
     The user can review, edit, and save the task.
     Use this only for a normal task the user or team should track.
-    Do not use `<draft_task>` when the request is for the agent to wake this conversation later, follow up at a specific time, or run on a recurring cadence; use `sleep` for short waits or `create_automation` for future automated work.
+    Do not use `<draft_task>` when the request is for the agent to wake this conversation later, follow up at a specific time, or run on a recurring cadence.
     To revise: add `id="art_xxx"` attribute.
     """
     assignees = content.get("assignees") or []

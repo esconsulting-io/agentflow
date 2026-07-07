@@ -53,6 +53,10 @@ current_is_tenant_admin: ContextVar[bool] = ContextVar("current_is_tenant_admin"
 current_request_cache: ContextVar[dict[str, Any] | None] = ContextVar("current_request_cache", default=None)
 current_personalization: ContextVar[dict[str, Any] | None] = ContextVar("current_personalization", default=None)
 current_memory_policy: ContextVar[dict[str, Any] | None] = ContextVar("current_memory_policy", default=None)
+current_available_tool_names: ContextVar[frozenset[str] | None] = ContextVar(
+    "current_available_tool_names",
+    default=None,
+)
 current_interactive_client: ContextVar[bool] = ContextVar("current_interactive_client", default=True)
 _REQUEST_CACHE_UPDATE_LOCK = RLock()
 
@@ -87,6 +91,12 @@ def _validate_context_string_list(values: Any, field_name: str) -> list[str]:
     for item in values:
         _validate_required_context_value(item, f"{field_name}[]")
     return list(values)
+
+
+def _validate_context_string_set(values: Any, field_name: str) -> frozenset[str]:
+    if not isinstance(values, (frozenset, set, list, tuple)):
+        raise ValueError(f"{field_name} must be a collection of strings")
+    return frozenset(_validate_required_context_value(item, f"{field_name}[]") for item in values)
 
 
 def set_bearer_token(token: str | None) -> None:
@@ -549,6 +559,18 @@ def get_memory_policy() -> dict[str, Any] | None:
     return current_memory_policy.get()
 
 
+def set_available_tool_names(tool_names: set[str] | frozenset[str] | list[str] | tuple[str, ...] | None) -> None:
+    """Set the exact LLM-callable tool names available to this request."""
+    current_available_tool_names.set(
+        None if tool_names is None else _validate_context_string_set(tool_names, "available_tool_names")
+    )
+
+
+def get_available_tool_names() -> frozenset[str] | None:
+    """Return the exact LLM-callable tool names available to this request, if resolved."""
+    return current_available_tool_names.get()
+
+
 def _clear_request_scoped_state() -> None:
     """Reset data that must not leak between request roots."""
     current_agent_name.set(None)
@@ -558,6 +580,7 @@ def _clear_request_scoped_state() -> None:
     current_request_cache.set(None)
     current_personalization.set(None)
     current_memory_policy.set(None)
+    current_available_tool_names.set(None)
 
 
 def clear_context() -> None:

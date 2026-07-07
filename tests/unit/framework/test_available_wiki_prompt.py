@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context, set_agent_name, set_available_tool_names, set_full_context
 from framework.database.base import WikiDirectorySummaryData, WikiPageSummaryData
 from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import PromptBlockEmpty
@@ -33,6 +33,7 @@ def _directory(name: str, page_count: int) -> WikiDirectorySummaryData:
 def _context():
     clear_context()
     set_full_context(bearer_token=None, tenant_id="t1", user_id="u1", agent_id="agent-main")
+    set_available_tool_names(["load_wiki"])
     yield
     clear_context()
 
@@ -47,14 +48,69 @@ async def test_available_wiki_is_default_dynamic_prompt_block() -> None:
     assert "available_wiki" in get_default_dynamic_block_ids("MainAgent", role=ExecutionType.AGENT)
 
 
-async def test_available_wiki_omits_empty_map() -> None:
+async def test_available_wiki_skips_cache_when_load_wiki_unavailable() -> None:
+    set_available_tool_names([])
     with (
+        patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=1)),
+        pytest.raises(available_wiki_prompt.SkipPromptBlockCache),
+    ):
+        await available_wiki_prompt.render()
+
+
+async def test_available_wiki_fallback_context_uses_runtime_agent_name() -> None:
+    set_agent_name("WikiPreviewAgent")
+    captured_agent_name = None
+
+    def _current(*, agent_name: str, role: ExecutionType | str | None = None):
+        nonlocal captured_agent_name
+        captured_agent_name = agent_name
+        return available_wiki_prompt.PromptContext(
+            agent_name=agent_name,
+            role=role,
+            available_tool_names=frozenset({"load_wiki"}),
+        )
+
+    with (
+        patch.object(available_wiki_prompt.PromptContext, "current", side_effect=_current),
         patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=0)),
-        patch.object(available_wiki_prompt, "list_wiki_page_summaries", new=AsyncMock(return_value=[])),
-        patch.object(available_wiki_prompt, "list_wiki_directory_summaries", new=AsyncMock(return_value=[])),
         pytest.raises(PromptBlockEmpty),
     ):
         await available_wiki_prompt.render()
+
+    assert captured_agent_name == "WikiPreviewAgent"
+
+
+async def test_available_wiki_raises_empty_when_no_pages() -> None:
+    with (
+        patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=0)),
+        patch.object(
+            available_wiki_prompt,
+            "list_wiki_page_summaries",
+            new=AsyncMock(side_effect=AssertionError("empty wiki should not list root pages")),
+        ),
+        patch.object(
+            available_wiki_prompt,
+            "list_wiki_directory_summaries",
+            new=AsyncMock(side_effect=AssertionError("empty wiki should not list directories")),
+        ),
+        pytest.raises(PromptBlockEmpty),
+    ):
+        await available_wiki_prompt.render()
+
+
+async def test_available_wiki_renders_map() -> None:
+    with (
+        patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=1)),
+        patch.object(available_wiki_prompt, "list_wiki_page_summaries", new=AsyncMock(return_value=[])),
+        patch.object(available_wiki_prompt, "list_wiki_directory_summaries", new=AsyncMock(return_value=[])),
+    ):
+        rendered = await available_wiki_prompt.render()
+
+    assert "<page_count>1</page_count>" in rendered
+    assert '<top_level_directories limit="40" truncated="false" />' in rendered
+    assert '<root_pages limit="20" truncated="false" />' in rendered
+    assert "organized like a folder tree" in rendered
+    assert "Use attachments, search_attachments, and read_file for raw evidence" in rendered
 
 
 async def test_available_wiki_renders_directories_and_root_pages_only() -> None:

@@ -5,10 +5,10 @@ from __future__ import annotations
 import asyncio
 from html import escape
 
-from framework.context.tool_context import get_user_id
+from framework.context.tool_context import get_agent_name, get_user_id
 from framework.database.base import WikiDirectorySummaryData, WikiPageSummaryData
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
+from framework.prompts.block_registry import PromptBlockEmpty, PromptContext, SkipPromptBlockCache, prompt_block
 from framework.wiki import count_wiki_pages, list_wiki_directory_summaries, list_wiki_page_summaries
 
 MAX_ROOT_PAGES = 20
@@ -33,9 +33,6 @@ def _render_xml(
     root_pages = root_page_paths[:MAX_ROOT_PAGES]
     root_pages_truncated = len(root_page_paths) > MAX_ROOT_PAGES
     directories_truncated = len(directories) > MAX_TOP_LEVEL_DIRECTORIES
-
-    if page_count == 0:
-        raise PromptBlockEmpty()
 
     lines = ["<available_wiki>"]
     lines.append(f"  <page_count>{page_count}</page_count>")
@@ -90,13 +87,18 @@ def _render_xml(
     ttl=300,
     agent_cache_scope="shared",
 )
-async def render() -> str:
+async def render(ctx: PromptContext | None = None) -> str:
+    ctx = ctx or PromptContext.current(agent_name=get_agent_name() or "MainAgent")
     user_id = get_user_id()
     if not user_id:
         raise PromptBlockEmpty()
     try:
-        page_count, summaries, directories = await asyncio.gather(
-            count_wiki_pages(user_id),
+        page_count = await count_wiki_pages(user_id)
+        if page_count <= 0:
+            raise PromptBlockEmpty()
+        if ctx.available_tool_names is not None and not ctx.has_tool("load_wiki"):
+            raise SkipPromptBlockCache("", reason="load_wiki unavailable")
+        summaries, directories = await asyncio.gather(
             list_wiki_page_summaries(user_id, limit=MAX_ROOT_PAGE_QUERY_ROWS),
             list_wiki_directory_summaries(user_id, limit=MAX_TOP_LEVEL_DIRECTORY_QUERY_ROWS),
         )

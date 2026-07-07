@@ -18,7 +18,7 @@ from html import escape
 
 from framework.artifacts import Artifact, list_artifacts
 from framework.context.tool_context import get_artifacts
-from framework.prompts.block_registry import prompt_block
+from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
 from framework.prompts.catalog_block import make_scope_key, render_catalog_block
 
 _CATALOG_INSTRUCTION = (
@@ -31,11 +31,24 @@ _CATALOG_INSTRUCTION = (
     "types, need no spec load — their summary plus your cached-results instructions already cover them; "
     "still call load_artifact_spec if you are genuinely unsure of a tag's schema."
 )
+# These remain normal registered artifacts for tool outputs/spec loading; they
+# are hidden only from the LLM-authored artifact catalog because the model
+# should not emit them directly.
+_HIDDEN_LLM_CATALOG_ARTIFACTS = frozenset(
+    {
+        "model_council",
+        "model_election",
+        "python_execution_result",
+    }
+)
 
 
 def _render_xml(specs: Sequence[Artifact]) -> str:
+    visible_specs = [spec for spec in specs if spec.name not in _HIDDEN_LLM_CATALOG_ARTIFACTS]
+    if not visible_specs:
+        raise PromptBlockEmpty()
     lines = ["<available_artifacts>", f"  <instructions>{escape(_CATALOG_INSTRUCTION)}</instructions>"]
-    for spec in specs:
+    for spec in visible_specs:
         # No type <id>: the model loads specs and emits tags by name, so the
         # per-type UUID would be pure token noise it never references.
         lines.append("  <artifact>")

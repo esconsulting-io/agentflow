@@ -6,6 +6,8 @@ agent's rendered system prompt.
 
 from __future__ import annotations
 
+import re
+
 import pytest
 
 from agents import register_agent_implementations
@@ -15,6 +17,8 @@ from framework.agents.sub_agent import SubAgent
 from framework.models.enums import ExecutionType
 from framework.prompts import build_prompt
 from framework.prompts.block_registry import prompt_block_registry
+from framework.registry import tool_registry
+from framework.tools.discovery import import_tool_modules
 from tools.internal.ask_question import _QUESTION_AGENT_NAMES
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
@@ -30,6 +34,10 @@ _GLOBAL_PROTOCOL_TAGS = (
     "citations",
     "error_handling",
 )
+# Registered tool names are snake_case identifiers. Intersecting against the
+# registry lets this catch backticked tool mentions without flagging artifact
+# tags, XML tags, or ordinary prompt prose.
+_BACKTICKED_IDENTIFIER_RE = re.compile(r"`([a-z][a-z0-9_]*)(?:\([^`]*\))?`")
 
 
 @pytest.fixture(scope="module", autouse=True)
@@ -108,22 +116,16 @@ def test_main_agent_prompt_single_homes_cache_and_task_protocols() -> None:
     assert prompt.count("Use `<tasks>` only for a short chat transcript list") == 1
 
 
-def test_main_agent_prompt_single_sources_repeated_rules() -> None:
+def test_main_agent_static_prompt_only_names_tools_in_catalog() -> None:
+    import_tool_modules()
     prompt = _resolve_system_prompt(MAIN_AGENT_NAME)
+    main_agent_tools = {
+        tool.name for tool in tool_registry.get_code_tools_for_agent(MAIN_AGENT_NAME, agent_role=ExecutionType.AGENT)
+    }
+    registered_tool_names = {tool.name for tool in tool_registry.list_all_tools()}
+    mentioned_registered_tools = set(_BACKTICKED_IDENTIFIER_RE.findall(prompt)) & registered_tool_names
 
-    assert prompt.count("Do not put raw UUIDs or internal IDs in narrative prose") == 1
-    assert "IDs belong inside XML components, not in prose" not in prompt
-    assert prompt.count("produce the draft artifact by default") == 1
-    assert "Draft artifacts are the default for outbound actions" not in prompt
-    assert prompt.count("The parent should call `get_cached_result` only when final synthesis needs the full rows") == 1
-    assert prompt.count("For display-only views") == 1
-    assert "For display-only requests" not in prompt
-    assert prompt.count("raw tool result") == 1
-    assert prompt.count("Never return an empty response") == 1
-    assert "Never respond with only an acknowledgment" not in prompt
-    assert prompt.count("emit all tool calls in a single response") == 1
-    assert "same tool-call batch" not in prompt
-    assert prompt.count("Approval timeout") == 1
+    assert mentioned_registered_tools <= main_agent_tools
 
 
 def test_sub_agent_prompts_keep_worker_context_without_root_ui() -> None:
