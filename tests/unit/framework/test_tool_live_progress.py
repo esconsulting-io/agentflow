@@ -1,6 +1,6 @@
 from collections.abc import AsyncIterator
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 
@@ -16,11 +16,69 @@ from framework.tools.progress import (
     ArtifactResultDelta,
     ToolProgress,
     ToolResultDelta,
+    persist_live_stream_delta,
 )
 from framework.tools.streaming import AwaitableToolStream
 from framework.tools.tool import Tool
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+
+@pytest.mark.parametrize(
+    ("content_type", "expected_label"),
+    [
+        (TOOL_PROGRESS_CONTENT_TYPE, "progress"),
+        (TOOL_RESULT_DELTA_CONTENT_TYPE, "result delta"),
+        (ARTIFACT_PROGRESS_CONTENT_TYPE, "artifact progress"),
+        (ARTIFACT_RESULT_DELTA_CONTENT_TYPE, "artifact result delta"),
+    ],
+)
+async def test_persist_live_stream_delta_pins_update_payload_and_warning_label(
+    content_type: str,
+    expected_label: str,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    payload = {"type": "caller_supplied", "phase": "running", "status": "Working"}
+    update_progress = AsyncMock(return_value=object())
+    warning = Mock()
+    monkeypatch.setattr(ExecutionService, "update_execution_part_progress", update_progress)
+    monkeypatch.setattr("framework.tools.progress.logger.warning", warning)
+
+    updated = await persist_live_stream_delta(
+        payload,
+        content_type=content_type,
+        call_id="tool_call_1",
+        conversation_id="conv_1",
+        tool_name="streaming_tool",
+    )
+
+    assert updated is True
+    assert update_progress.await_args_list[0].args == (
+        "tool_call_1",
+        {"type": content_type, "phase": "running", "status": "Working"},
+    )
+
+    update_progress.reset_mock()
+    update_progress.side_effect = RuntimeError("database unavailable")
+
+    updated = await persist_live_stream_delta(
+        payload,
+        content_type=content_type,
+        call_id="tool_call_1",
+        conversation_id="conv_1",
+        tool_name="streaming_tool",
+    )
+
+    assert updated is False
+    warning.assert_called_once_with(
+        f"Failed to persist live {expected_label} for tool 'streaming_tool'",
+        data={
+            "tool_name": "streaming_tool",
+            "call_id": "tool_call_1",
+            "conversation_id": "conv_1",
+            "error": "database unavailable",
+        },
+    )
 
 
 async def test_tool_progress_async_generator_persists_without_panel(monkeypatch: pytest.MonkeyPatch) -> None:
