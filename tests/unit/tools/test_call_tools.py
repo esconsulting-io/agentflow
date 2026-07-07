@@ -1,3 +1,5 @@
+import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import httpx
@@ -5,6 +7,7 @@ import pytest
 
 from framework.context.tool_context import clear_context, set_tenant_context
 from framework.exceptions import ToolError
+from framework.models.executable import EventMetadata, EventType, ExecutionContext
 from framework.services.execution_service import ExecutionService
 from tools.calls import call_state, call_tools
 from tools.calls.phone import normalize_phone_number
@@ -55,7 +58,11 @@ async def test_poll_call_status_retries_after_transient_http_error(monkeypatch: 
     monkeypatch.setattr(call_tools, "POLL_INTERVAL_SECONDS", 1)
     monkeypatch.setattr(call_tools, "POLL_TIMEOUT_SECONDS", 3)
     monkeypatch.setattr(call_tools.asyncio, "sleep", fake_sleep)
-    monkeypatch.setattr(call_tools.httpx, "AsyncClient", lambda timeout=30.0: fake_client)  # noqa: ARG005
+    monkeypatch.setattr(
+        call_tools,
+        "httpx",
+        SimpleNamespace(AsyncClient=lambda timeout=30.0: fake_client, HTTPError=httpx.HTTPError),  # noqa: ARG005
+    )
 
     result = await call_tools._poll_call_status("call_123")
 
@@ -316,6 +323,23 @@ def test_make_call_declares_framework_async_control() -> None:
 
     assert tool.auth == "service"
     assert tool.supports_async is True
+    assert [phrase.phase for phrase in tool.progress_updates] == [
+        "starting",
+        "dialing",
+        "waiting",
+        "monitoring",
+        "finishing",
+    ]
+    assert [phrase.status for phrase in tool.progress_updates] == [
+        "Starting the call...",
+        "Dialing the contact...",
+        "Waiting for pickup...",
+        "Monitoring the conversation...",
+        "Waiting for the call to finish...",
+    ]
+    assert tool.progress_update_interval_seconds == call_tools._CALL_PROGRESS_UPDATE_INTERVAL_SECONDS
+    assert len(call_tools._CALL_PROGRESS_UPDATES) >= 2
+    assert call_tools._CALL_PROGRESS_FULL_SEQUENCE_MIN_SECONDS == 40.0
     assert "blocking" in schema["properties"]
     assert "blocking" not in tool.args_schema.model_fields
     assert schema["properties"]["phone_number"]["pattern"] == call_tools.E164_PHONE_PATTERN
@@ -331,6 +355,63 @@ def test_make_call_declares_framework_async_control() -> None:
     assert "call_id" not in schema["properties"]
     assert "conversation_id" not in schema["properties"]
     assert "root_call_id" not in schema["properties"]
+
+
+async def test_make_call_framework_progress_sequence_streams_each_phase(monkeypatch: pytest.MonkeyPatch) -> None:
+    tool = call_tools.make_call.get()
+    poll_started = asyncio.Event()
+    release_poll = asyncio.Event()
+
+    async def initiate_call(*_args, **_kwargs) -> dict[str, str]:
+        return {"id": "vapi_progress_123"}
+
+    async def poll_call_status(_call_id: str) -> dict[str, object]:
+        poll_started.set()
+        await release_poll.wait()
+        return {"id": "vapi_progress_123", "status": "ended", "endedReason": "customer-ended-call"}
+
+    monkeypatch.setattr(call_tools, "_initiate_call", initiate_call)
+    monkeypatch.setattr(call_tools, "_poll_call_status", poll_call_status)
+    monkeypatch.setattr(tool, "progress_update_interval_seconds", 0.01)
+    monkeypatch.setattr(tool, "randomize_progress", False)
+    set_tenant_context("tenant-123", "user-123")
+
+    context = ExecutionContext(
+        call_id="tool-call-123",
+        parent_call_id="parent-123",
+        root_call_id="parent-123",
+        stream=True,
+        verbose=True,
+        metadata=EventMetadata(display_name="Make Call"),
+    )
+    events = []
+
+    async def drain() -> None:
+        async for event in tool._do(
+            input='{"phone_number":"+14155551234","objective":"Confirm renewal timing"}',
+            context=context,
+            approval_config_override=None,
+        ):
+            events.append(event)
+
+    try:
+        task = asyncio.create_task(drain())
+        await asyncio.wait_for(poll_started.wait(), timeout=1)
+        await asyncio.sleep(0.08)
+        release_poll.set()
+        await asyncio.wait_for(task, timeout=1)
+    finally:
+        clear_context()
+
+    progress_phases = [
+        event.content["phase"]
+        for event in events
+        if event.type == EventType.DELTA
+        and isinstance(event.content, dict)
+        and event.content.get("type") == "tool_progress"
+    ]
+
+    assert progress_phases[:5] == ["starting", "dialing", "waiting", "monitoring", "finishing"]
 
 
 def test_make_call_schema_rejects_malformed_phone_number() -> None:

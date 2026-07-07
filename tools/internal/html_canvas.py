@@ -8,10 +8,22 @@ from typing import Annotated, Any, Literal, cast
 
 from pydantic import Field
 
+from artifacts.html_canvas.progress import HTML_CANVAS_PROGRESS_UPDATES as _HTML_CANVAS_PROGRESS_UPDATES
+from artifacts.motion_html_canvas.progress import (
+    MOTION_HTML_CANVAS_PROGRESS_UPDATES as _MOTION_HTML_CANVAS_PROGRESS_UPDATES,
+)
 from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_AGENT_MAX_TOKENS, LLM_LONG_TOOL_REQUEST_TIMEOUT
 from framework import tool
+from framework.artifacts import ProgressPhrase
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
-from framework.artifacts.progress import artifact_progress_payload, artifact_progress_state
+from framework.artifacts.progress import (
+    advance_artifact_progress,
+    mark_artifact_cancelled,
+    require_artifact_progress_payload,
+    require_artifact_progress_state,
+    truncate_artifact_text,
+    validate_artifact_text_limit,
+)
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
 from framework.llm.litellm_service import LiteLLMService
@@ -59,76 +71,6 @@ _MOTION_HTML_CANVAS_SCHEMA = strict_json_schema(
     },
     ["title", "html", "source_summary"],
 )
-
-
-def _progress_state(
-    artifact_type: str,
-    index: int,
-    fallback_phase: str,
-    fallback_status: str,
-) -> dict[str, str]:
-    state = artifact_progress_state(artifact_type, index=index)
-    if state:
-        return state
-    return {
-        "progress_phase": fallback_phase,
-        "status_label": fallback_status,
-    }
-
-
-def _progress_payload(
-    artifact_id: str,
-    artifact_type: str,
-    index: int,
-    fallback_phase: str,
-    fallback_status: str,
-    **extra: Any,
-) -> dict[str, Any]:
-    payload = artifact_progress_payload(artifact_id, artifact_type, index=index)
-    if payload:
-        payload.update(extra)
-        return payload
-    return {
-        "type": "artifact_progress",
-        "artifact_id": artifact_id,
-        "artifact_type": artifact_type,
-        "phase": fallback_phase,
-        "status": fallback_status,
-        "status_label": fallback_status,
-        **extra,
-    }
-
-
-async def _advance_progress(
-    artifact_id: str,
-    artifact_type: str,
-    index: int,
-    fallback_phase: str,
-    fallback_status: str,
-    **extra: Any,
-) -> dict[str, Any]:
-    state_update = {
-        "stream_status": "executing",
-        **_progress_state(artifact_type, index, fallback_phase, fallback_status),
-    }
-    await ArtifactService.update_artifact_state(artifact_id, state_update)
-    return _progress_payload(artifact_id, artifact_type, index, fallback_phase, fallback_status, **extra)
-
-
-async def _mark_cancelled(artifact_id: str) -> None:
-    await ArtifactService.update_artifact_state(
-        artifact_id,
-        {"stream_status": "cancelled", "status_label": "Cancelled", "progress_phase": None},
-    )
-
-
-def _truncate(value: str | None, limit: int) -> str:
-    if not isinstance(value, str):
-        return ""
-    text = value.strip()
-    if len(text) <= limit:
-        return text
-    return text[:limit] + "\n\n[truncated]"
 
 
 def _require_brief(brief: str, *, tool_name: str) -> str:
@@ -288,6 +230,8 @@ def _repair_prompt(
     invalid_html: str,
     error: str,
 ) -> str:
+    validate_artifact_text_limit(_HTML_REPAIR_LIMIT, owner_label="html_canvas._HTML_REPAIR_LIMIT")
+    truncated_invalid_html = truncate_artifact_text(invalid_html, _HTML_REPAIR_LIMIT)
     return f"""{original_prompt}
 
 The previous HTML failed validation:
@@ -296,7 +240,7 @@ The previous HTML failed validation:
 Repair the document. Keep the same artifact intent, remove the violation, and return the same strict JSON shape.
 
 Previous invalid HTML:
-{_truncate(invalid_html, _HTML_REPAIR_LIMIT)}
+{truncated_invalid_html}
 """
 
 
@@ -314,7 +258,7 @@ async def _materialize_html(
     kwargs: dict[str, Any],
 ) -> tuple[dict[str, Any], int | None]:
     require_motion = artifact_type == _MOTION_HTML_CANVAS_TYPE
-    cleaned_source = _truncate(source_context, _SOURCE_CONTEXT_LIMIT)
+    cleaned_source = truncate_artifact_text(source_context, _SOURCE_CONTEXT_LIMIT)
     target_aspect_ratio = (
         _require_aspect_ratio(aspect_ratio, tool_name=tool_name) if require_motion else _DEFAULT_ASPECT_RATIO
     )
@@ -389,6 +333,7 @@ async def _create_canvas_artifact(
     html: str | None,
     duration_seconds: int | None,
     aspect_ratio: str | None,
+    progress_updates: tuple[ProgressPhrase, ...],
     kwargs: dict[str, Any],
 ) -> AsyncGenerator[Any, None]:
     conversation_id = kwargs.get("conversation_id")
@@ -415,7 +360,6 @@ async def _create_canvas_artifact(
                 "frame_count": 0,
             }
         )
-
     artifact = await ArtifactService.create_artifact(
         conversation_id=conversation_id,
         artifact_type=artifact_type,
@@ -423,27 +367,38 @@ async def _create_canvas_artifact(
         created_by_part_id=message_id,
         state={
             "stream_status": "in_progress",
-            **_progress_state(artifact_type, 0, "brief", "Starting the canvas..."),
+            **require_artifact_progress_state(
+                artifact_type,
+                index=0,
+                progress_updates=progress_updates,
+                owner_label=tool_name,
+            ),
         },
         validate_content=False,
     )
     artifact_id = artifact.id
 
     try:
-        yield _progress_payload(artifact_id, artifact_type, 0, "brief", "Starting the canvas...")
-        yield await _advance_progress(
+        yield require_artifact_progress_payload(
+            artifact_id,
+            artifact_type,
+            index=0,
+            progress_updates=progress_updates,
+            owner_label=tool_name,
+        )
+        yield await advance_artifact_progress(
             artifact_id,
             artifact_type,
             1,
-            "composition",
-            "Designing the canvas...",
+            progress_updates=progress_updates,
+            owner_label=tool_name,
         )
-        yield await _advance_progress(
+        yield await advance_artifact_progress(
             artifact_id,
             artifact_type,
             2,
-            "visuals" if not is_motion else "motion",
-            "Balancing the visuals..." if not is_motion else "Tuning the motion...",
+            progress_updates=progress_updates,
+            owner_label=tool_name,
         )
         content, frame_count = await _materialize_html(
             artifact_type=artifact_type,
@@ -457,12 +412,12 @@ async def _create_canvas_artifact(
             aspect_ratio=aspect_ratio,
             kwargs=kwargs,
         )
-        yield await _advance_progress(
+        yield await advance_artifact_progress(
             artifact_id,
             artifact_type,
             3,
-            "validation",
-            "Checking the HTML contract...",
+            progress_updates=progress_updates,
+            owner_label=tool_name,
         )
         await ArtifactService.merge_artifact_content(
             artifact_id,
@@ -470,12 +425,12 @@ async def _create_canvas_artifact(
             message_id,
             base_content=initial_content,
         )
-        yield await _advance_progress(
+        yield await advance_artifact_progress(
             artifact_id,
             artifact_type,
             4,
-            "polish",
-            "Preparing the canvas...",
+            progress_updates=progress_updates,
+            owner_label=tool_name,
             **({"frame_count": frame_count} if frame_count is not None else {}),
         )
         await ArtifactService.update_artifact_state(
@@ -483,7 +438,7 @@ async def _create_canvas_artifact(
             {"stream_status": "complete", "status_label": None, "progress_phase": None},
         )
     except (asyncio.CancelledError, GeneratorExit):
-        await _mark_cancelled(artifact_id)
+        await mark_artifact_cancelled(artifact_id)
         raise
     except Exception as exc:
         safe_error = redact_text(str(exc))
@@ -560,6 +515,7 @@ async def create_html_canvas(
         html=html,
         duration_seconds=None,
         aspect_ratio=None,
+        progress_updates=_HTML_CANVAS_PROGRESS_UPDATES,
         kwargs=kwargs,
     ):
         yield item
@@ -620,6 +576,7 @@ async def create_motion_html_canvas(
         html=html,
         duration_seconds=target_duration,
         aspect_ratio=target_aspect_ratio,
+        progress_updates=_MOTION_HTML_CANVAS_PROGRESS_UPDATES,
         kwargs=kwargs,
     ):
         yield item

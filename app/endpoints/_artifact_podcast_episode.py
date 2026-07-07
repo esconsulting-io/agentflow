@@ -6,12 +6,13 @@ import asyncio
 from copy import deepcopy
 from typing import Any
 
-from fastapi import HTTPException
+from fastapi import HTTPException, status
 from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 from app.endpoints._artifact_action_helpers import RequireArtifact
 from app.middleware.auth0_middleware import Auth0User
+from framework.artifacts.progress import ArtifactProgressContractError, require_artifact_progress_state
 from framework.attachments import ingest_bytes
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
@@ -25,6 +26,7 @@ logger = get_logger()
 
 _ARTIFACT_TYPE = "podcast_episode"
 _ACTION_SOURCE = "podcast_audio"
+_PROGRESS_CONTRACT_ERROR_DETAIL = "Podcast episode artifact progress configuration is invalid."
 
 
 class RegeneratePodcastEpisodeAudioRequest(BaseModel):
@@ -124,12 +126,23 @@ def _content_with_updated_voices(
     return updated
 
 
-async def _set_progress(artifact_id: str, *, index: int, phase: str, status: str) -> None:
+async def _set_progress(artifact_id: str, *, index: int) -> None:
+    try:
+        progress_state = require_artifact_progress_state(_ARTIFACT_TYPE, index=index)
+    except ArtifactProgressContractError as exc:
+        logger.error(
+            "Podcast artifact progress configuration is invalid",
+            event="podcast.progress_contract_error",
+            data={"error": str(exc)},
+        )
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR, detail=_PROGRESS_CONTRACT_ERROR_DETAIL
+        ) from exc
     await ArtifactService.update_artifact_state(
         artifact_id,
         {
             "stream_status": "executing",
-            **podcast_tool._progress_state(index, phase, status),
+            **progress_state,
         },
     )
 
@@ -172,14 +185,14 @@ async def regenerate_podcast_episode_audio(
     )
 
     try:
-        await _set_progress(artifact_id, index=1, phase="voiceover", status="Recording the voiceover...")
+        await _set_progress(artifact_id, index=1)
         api_key = await podcast_tool._resolve_xai_api_key(current_user.tenant_name)
         chunks = await podcast_tool._synthesize_segments(content, api_key=api_key, language=language)
 
-        await _set_progress(artifact_id, index=2, phase="stitching", status="Stitching the audio...")
+        await _set_progress(artifact_id, index=2)
         audio_bytes, duration_seconds = await asyncio.to_thread(podcast_tool._stitch_mp3_segments, chunks)
 
-        await _set_progress(artifact_id, index=3, phase="saving", status="Saving the MP3...")
+        await _set_progress(artifact_id, index=3)
         title = str(content.get("title") or "Podcast Episode")
         result = await ingest_bytes(
             content_bytes=audio_bytes,

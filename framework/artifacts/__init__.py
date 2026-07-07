@@ -21,7 +21,9 @@ from framework.artifacts.preview import (
 )
 from framework.artifacts.progress import (
     artifact_progress_payload as artifact_progress_payload,
+    artifact_progress_payload_from_updates as artifact_progress_payload_from_updates,
     artifact_progress_state as artifact_progress_state,
+    artifact_progress_state_from_updates as artifact_progress_state_from_updates,
     artifact_progress_update as artifact_progress_update,
     artifact_result_delta_payload as artifact_result_delta_payload,
     artifact_uses_progress_stream as artifact_uses_progress_stream,

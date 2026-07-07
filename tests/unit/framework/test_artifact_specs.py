@@ -2,11 +2,18 @@
 
 import pytest
 
-from framework.artifacts.defaults import get_artifact_default, load_artifact_defaults
+from framework.artifacts.defaults import ProgressPhrase, get_artifact_default, load_artifact_defaults
 from framework.artifacts.progress import (
+    MIN_TRUNCATED_ARTIFACT_TEXT_LIMIT,
+    ArtifactProgressContractError,
     artifact_progress_payload,
+    artifact_progress_payload_from_updates,
     artifact_progress_state,
+    artifact_progress_state_from_updates,
     artifact_result_delta_payload,
+    require_artifact_progress_payload,
+    require_artifact_progress_state,
+    truncate_artifact_text,
 )
 from framework.artifacts.specs import (
     ArtifactContentValidationError,
@@ -806,22 +813,97 @@ class TestArtifactDefaults:
             "visuals",
         ]
         assert [step.phase for step in motion_canvas.progress_updates[:3]] == [
-            "storyboard",
-            "timing",
+            "brief",
+            "composition",
             "motion",
         ]
         assert artifact_progress_state("html_canvas", index=1) == {
             "progress_phase": "composition",
-            "status_label": "Sketching the canvas layout...",
+            "status_label": "Designing the canvas...",
         }
         assert artifact_progress_payload("artifact_1", "motion_html_canvas", index=2) == {
             "type": "artifact_progress",
             "artifact_id": "artifact_1",
             "artifact_type": "motion_html_canvas",
             "phase": "motion",
-            "status": "Tuning motion and readability...",
-            "status_label": "Tuning motion and readability...",
+            "status": "Tuning the motion...",
+            "status_label": "Tuning the motion...",
         }
+        assert require_artifact_progress_state("html_canvas", index=1) == {
+            "progress_phase": "composition",
+            "status_label": "Designing the canvas...",
+        }
+        assert require_artifact_progress_payload("artifact_1", "motion_html_canvas", index=2) == {
+            "type": "artifact_progress",
+            "artifact_id": "artifact_1",
+            "artifact_type": "motion_html_canvas",
+            "phase": "motion",
+            "status": "Tuning the motion...",
+            "status_label": "Tuning the motion...",
+        }
+        base_payload = artifact_progress_payload("artifact_1", "motion_html_canvas", index=2)
+        enriched_payload = require_artifact_progress_payload("artifact_1", "motion_html_canvas", index=2, frame_count=3)
+        assert base_payload is not None
+        assert "frame_count" not in base_payload
+        assert enriched_payload["frame_count"] == 3
+
+    def test_artifact_progress_contract_is_required_for_producing_tools(self):
+        with pytest.raises(ArtifactProgressContractError, match="must declare stream_progress and progress_updates"):
+            require_artifact_progress_state("draft_email", index=0)
+        with pytest.raises(ArtifactProgressContractError, match="must declare stream_progress and progress_updates"):
+            require_artifact_progress_payload("artifact_1", "draft_email", index=0)
+        with pytest.raises(ArtifactProgressContractError, match="progress index -1 is negative"):
+            require_artifact_progress_state("html_canvas", index=-1)
+        with pytest.raises(ArtifactProgressContractError, match="progress index 99 is outside"):
+            require_artifact_progress_state("html_canvas", index=99)
+
+    def test_artifact_progress_can_use_tool_owned_updates(self):
+        progress_updates = (
+            ProgressPhrase(phase="brief", status="Starting the canvas..."),
+            ProgressPhrase(phase="composition", status="Designing the canvas..."),
+        )
+
+        assert artifact_progress_state_from_updates(progress_updates, index=1, owner_label="create_html_canvas") == {
+            "progress_phase": "composition",
+            "status_label": "Designing the canvas...",
+        }
+        assert artifact_progress_payload_from_updates(
+            "artifact_1",
+            "html_canvas",
+            progress_updates,
+            index=0,
+            owner_label="create_html_canvas",
+        ) == {
+            "type": "artifact_progress",
+            "artifact_id": "artifact_1",
+            "artifact_type": "html_canvas",
+            "phase": "brief",
+            "status": "Starting the canvas...",
+            "status_label": "Starting the canvas...",
+        }
+        with pytest.raises(ArtifactProgressContractError, match="progress index -1 is negative"):
+            artifact_progress_state_from_updates(progress_updates, index=-1, owner_label="create_html_canvas")
+        with pytest.raises(ArtifactProgressContractError, match="progress index 9 is outside"):
+            artifact_progress_state_from_updates(progress_updates, index=9, owner_label="create_html_canvas")
+        with pytest.raises(ArtifactProgressContractError, match="create_html_canvas must declare progress_updates"):
+            artifact_progress_state_from_updates((), index=0, owner_label="create_html_canvas")
+
+    def test_truncate_artifact_text_rejects_non_string_values(self):
+        assert truncate_artifact_text(None, 20) == ""
+        assert truncate_artifact_text(" abc ", 20) == "abc"
+        with pytest.raises(ArtifactProgressContractError, match="string or None"):
+            truncate_artifact_text({"text": "abc"}, 20)  # type: ignore[arg-type]
+
+    def test_truncate_artifact_text_includes_marker_inside_limit(self):
+        truncated = truncate_artifact_text("x" * 30, 20)
+
+        assert len(truncated) == 20
+        assert truncated == "x" * 7 + "\n\n[truncated]"
+        assert truncate_artifact_text("x" * 30, MIN_TRUNCATED_ARTIFACT_TEXT_LIMIT) == "\n\n[truncated]"
+
+    def test_truncate_artifact_text_rejects_limits_too_small_for_marker(self):
+        with pytest.raises(ArtifactProgressContractError, match="limit 12 must fit"):
+            truncate_artifact_text("x" * 30, MIN_TRUNCATED_ARTIFACT_TEXT_LIMIT - 1)
 
     def test_podcast_episode_declares_progress_updates(self):
         podcast = _by_name()["podcast_episode"]

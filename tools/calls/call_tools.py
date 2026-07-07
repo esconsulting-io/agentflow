@@ -8,6 +8,7 @@ from pydantic import Field
 
 from config.settings import MAIN_AGENT_NAME, settings
 from framework import tool
+from framework.artifacts import ProgressPhrase
 from framework.context.tool_context import get_tenant_context
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -26,6 +27,20 @@ MAX_CALL_CONTEXT_CHARS = 4000
 MAX_CALL_FIRST_MESSAGE_CHARS = 500
 _TOOL_NAME = "make_call"
 _PHONE_IN_TEXT_RE = re.compile(r"(?<!\w)\+?[1-9]\d{7,14}(?!\w)")
+# Emitted by the framework Tool wrapper; the call body owns Vapi state, not a
+# duplicate progress-emitter loop. The first phase is emitted immediately, then
+# one phase every interval while the Vapi poll is still active. Calls shorter
+# than the full-sequence window intentionally show only the phases they lived
+# through.
+_CALL_PROGRESS_UPDATES = (
+    ProgressPhrase(phase="starting", status="Starting the call..."),
+    ProgressPhrase(phase="dialing", status="Dialing the contact..."),
+    ProgressPhrase(phase="waiting", status="Waiting for pickup..."),
+    ProgressPhrase(phase="monitoring", status="Monitoring the conversation..."),
+    ProgressPhrase(phase="finishing", status="Waiting for the call to finish..."),
+)
+_CALL_PROGRESS_UPDATE_INTERVAL_SECONDS = 10.0
+_CALL_PROGRESS_FULL_SEQUENCE_MIN_SECONDS = _CALL_PROGRESS_UPDATE_INTERVAL_SECONDS * (len(_CALL_PROGRESS_UPDATES) - 1)
 E164PhoneNumber = Annotated[str, Field(min_length=1, max_length=16, pattern=E164_PHONE_PATTERN)]
 CallObjective = Annotated[str, Field(min_length=1, max_length=MAX_CALL_OBJECTIVE_CHARS)]
 CallContext = Annotated[str, Field(min_length=1, max_length=MAX_CALL_CONTEXT_CHARS)]
@@ -310,6 +325,8 @@ def _extract_result(call_data: dict[str, Any]) -> dict[str, Any]:
     show_in_panel=True,
     auth="service",
     supports_async=True,
+    progress_updates=_CALL_PROGRESS_UPDATES,
+    progress_update_interval_seconds=_CALL_PROGRESS_UPDATE_INTERVAL_SECONDS,
 )
 async def make_call(
     phone_number: E164PhoneNumber,

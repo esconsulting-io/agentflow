@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.artifacts.defaults import get_artifact_default
 from framework.exceptions import ToolError
 from tools.internal import podcast_episode as podcast_module
 
@@ -35,6 +36,13 @@ def _script_content(script_model: str = "xai/grok-4.3") -> dict[str, object]:
 
 async def _collect(generator):
     return [item async for item in generator]
+
+
+def test_podcast_tool_progress_updates_match_artifact_contract():
+    artifact_default = get_artifact_default("podcast_episode")
+
+    assert artifact_default is not None
+    assert artifact_default.progress_updates == podcast_module._PODCAST_EPISODE_PROGRESS_UPDATES
 
 
 async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypatch):
@@ -93,6 +101,13 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
         "saving",
         "ready",
     ]
+    assert [event["status_label"] for event in progress_events] == [
+        "Writing the episode script...",
+        "Recording the voiceover...",
+        "Stitching the audio...",
+        "Saving the MP3...",
+        "Podcast episode ready.",
+    ]
     assert streamed[-1] == {
         "type": "podcast_episode_result",
         "artifact_id": "art_podcast_1",
@@ -110,6 +125,7 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
     create_state = create_artifact.await_args.kwargs["state"]
     assert create_state["stream_status"] == "in_progress"
     assert create_state["progress_phase"] == "script"
+    assert create_state["status_label"] == "Writing the episode script..."
     assert create_artifact.await_args.kwargs["validate_content"] is False
 
     script_content = update_content.await_args_list[-1].args[1]

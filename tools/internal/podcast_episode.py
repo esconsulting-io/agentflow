@@ -16,9 +16,17 @@ import warnings
 import httpx
 from pydantic import Field
 
+from artifacts.podcast_episode.progress import PODCAST_EPISODE_PROGRESS_UPDATES as _PODCAST_EPISODE_PROGRESS_UPDATES
 from config.settings import LLM_LONG_TOOL_REQUEST_TIMEOUT
 from framework import tool
-from framework.artifacts.progress import artifact_progress_payload, artifact_progress_state
+from framework.artifacts.progress import (
+    advance_artifact_progress,
+    mark_artifact_cancelled,
+    require_artifact_progress_payload,
+    require_artifact_progress_state,
+    truncate_artifact_text,
+    validate_artifact_text_limit,
+)
 from framework.attachments import ingest_bytes
 from framework.context.tool_context import get_agent_id, get_tenant_id, get_user_id
 from framework.exceptions import ToolError
@@ -122,68 +130,6 @@ _SCRIPT_SCHEMA = strict_json_schema(
 )
 
 
-def _progress_state(index: int, fallback_phase: str, fallback_status: str) -> dict[str, str]:
-    state = artifact_progress_state(_ARTIFACT_TYPE, index=index)
-    if state:
-        return state
-    return {"progress_phase": fallback_phase, "status_label": fallback_status}
-
-
-def _progress_payload(
-    artifact_id: str,
-    index: int,
-    fallback_phase: str,
-    fallback_status: str,
-    **extra: Any,
-) -> dict[str, Any]:
-    payload = artifact_progress_payload(artifact_id, _ARTIFACT_TYPE, index=index)
-    if payload:
-        payload.update(extra)
-        return payload
-    return {
-        "type": "artifact_progress",
-        "artifact_id": artifact_id,
-        "artifact_type": _ARTIFACT_TYPE,
-        "phase": fallback_phase,
-        "status": fallback_status,
-        "status_label": fallback_status,
-        **extra,
-    }
-
-
-async def _advance_progress(
-    artifact_id: str,
-    index: int,
-    fallback_phase: str,
-    fallback_status: str,
-    **extra: Any,
-) -> dict[str, Any]:
-    await ArtifactService.update_artifact_state(
-        artifact_id,
-        {
-            "stream_status": "executing",
-            **_progress_state(index, fallback_phase, fallback_status),
-        },
-    )
-    return _progress_payload(artifact_id, index, fallback_phase, fallback_status, **extra)
-
-
-async def _mark_cancelled(artifact_id: str) -> None:
-    await ArtifactService.update_artifact_state(
-        artifact_id,
-        {"stream_status": "cancelled", "status_label": "Cancelled", "progress_phase": None},
-    )
-
-
-def _truncate(value: str | None, limit: int) -> str:
-    if not isinstance(value, str):
-        return ""
-    text = value.strip()
-    if len(text) <= limit:
-        return text
-    return text[:limit] + "\n\n[truncated]"
-
-
 def _duration_minutes(value: float | int | None) -> float:
     if isinstance(value, bool) or not isinstance(value, int | float):
         raise ToolError("duration_minutes must be a number between 2 and 10.", tool_name=_TOOL_NAME)
@@ -271,9 +217,17 @@ def _script_prompt(
     style_instruction: str | None,
 ) -> str:
     target_words = int(duration_minutes * 135)
-    safe_brief = _truncate(brief, _BRIEF_CHAR_LIMIT)
-    safe_title = _truncate(title, _TITLE_CHAR_LIMIT)
-    safe_style = _truncate(style_instruction, _STYLE_INSTRUCTION_CHAR_LIMIT)
+    # truncate_artifact_text includes its marker inside each cap, so these
+    # prompt fragments never exceed their declared character limits.
+    validate_artifact_text_limit(_BRIEF_CHAR_LIMIT, owner_label="podcast_episode._BRIEF_CHAR_LIMIT")
+    validate_artifact_text_limit(_TITLE_CHAR_LIMIT, owner_label="podcast_episode._TITLE_CHAR_LIMIT")
+    validate_artifact_text_limit(
+        _STYLE_INSTRUCTION_CHAR_LIMIT,
+        owner_label="podcast_episode._STYLE_INSTRUCTION_CHAR_LIMIT",
+    )
+    safe_brief = truncate_artifact_text(brief, _BRIEF_CHAR_LIMIT)
+    safe_title = truncate_artifact_text(title, _TITLE_CHAR_LIMIT)
+    safe_style = truncate_artifact_text(style_instruction, _STYLE_INSTRUCTION_CHAR_LIMIT)
     title_line = f"\nRequested title: {safe_title}" if safe_title else ""
     style_line = f"\nStyle instruction: {safe_style}" if safe_style else ""
     return f"""Write a concise two-host podcast episode script for a generated Syncly audio artifact.
@@ -437,7 +391,7 @@ async def _generate_script(
     effective_script_model = resolved_model.model
     prompt = _script_prompt(
         brief=brief,
-        source_context=_truncate(source_context, _SOURCE_CONTEXT_LIMIT),
+        source_context=truncate_artifact_text(source_context, _SOURCE_CONTEXT_LIMIT),
         title=title,
         duration_minutes=duration_minutes,
         style_instruction=style_instruction,
@@ -707,14 +661,25 @@ async def create_podcast_episode(
         created_by_part_id=message_id,
         state={
             "stream_status": "in_progress",
-            **_progress_state(0, "script", "Writing the episode script..."),
+            **require_artifact_progress_state(
+                _ARTIFACT_TYPE,
+                index=0,
+                progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
+                owner_label=_TOOL_NAME,
+            ),
         },
         validate_content=False,
     )
     artifact_id = artifact.id
 
     try:
-        yield _progress_payload(artifact_id, 0, "script", "Writing the episode script...")
+        yield require_artifact_progress_payload(
+            artifact_id,
+            _ARTIFACT_TYPE,
+            index=0,
+            progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
+            owner_label=_TOOL_NAME,
+        )
         content = await _generate_script(
             brief=brief,
             source_context=source_context,
@@ -730,20 +695,33 @@ async def create_podcast_episode(
         await ArtifactService.update_artifact_content(artifact_id, content, message_id)
         content_before_audio = dict(content)
 
-        yield await _advance_progress(
+        yield await advance_artifact_progress(
             artifact_id,
+            _ARTIFACT_TYPE,
             1,
-            "voiceover",
-            "Recording the voiceover...",
+            progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
+            owner_label=_TOOL_NAME,
             segment_count=len(content["script"]),
         )
         api_key = await _resolve_xai_api_key(tenant)
         chunks = await _synthesize_segments(content, api_key=api_key, language=language_code)
 
-        yield await _advance_progress(artifact_id, 2, "stitching", "Stitching the audio...")
+        yield await advance_artifact_progress(
+            artifact_id,
+            _ARTIFACT_TYPE,
+            2,
+            progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
+            owner_label=_TOOL_NAME,
+        )
         audio_bytes, duration_seconds = await asyncio.to_thread(_stitch_mp3_segments, chunks)
 
-        yield await _advance_progress(artifact_id, 3, "saving", "Saving the MP3...")
+        yield await advance_artifact_progress(
+            artifact_id,
+            _ARTIFACT_TYPE,
+            3,
+            progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
+            owner_label=_TOOL_NAME,
+        )
         filename = f"{_slugify(content['title'])}.mp3"
         result = await ingest_bytes(
             content_bytes=audio_bytes,
@@ -771,11 +749,12 @@ async def create_podcast_episode(
             message_id,
             base_content=content_before_audio,
         )
-        yield await _advance_progress(
+        yield await advance_artifact_progress(
             artifact_id,
+            _ARTIFACT_TYPE,
             4,
-            "ready",
-            "Podcast episode ready.",
+            progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
+            owner_label=_TOOL_NAME,
             duration_seconds=duration_seconds,
         )
         await ArtifactService.update_artifact_state(
@@ -783,7 +762,7 @@ async def create_podcast_episode(
             {"stream_status": "complete", "status_label": None, "progress_phase": None},
         )
     except (asyncio.CancelledError, GeneratorExit):
-        await _mark_cancelled(artifact_id)
+        await mark_artifact_cancelled(artifact_id)
         raise
     except Exception as exc:
         safe_error = redact_text(str(exc))

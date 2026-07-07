@@ -2,15 +2,8 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
-from framework.artifacts import ProgressPhrase, StateAction, artifact
-
-HTML_CANVAS_PROGRESS_UPDATES = (
-    ProgressPhrase(phase="brief", status="Reading the brief..."),
-    ProgressPhrase(phase="composition", status="Sketching the canvas layout..."),
-    ProgressPhrase(phase="visuals", status="Balancing type, color, and spacing..."),
-    ProgressPhrase(phase="validation", status="Checking the sandbox contract..."),
-    ProgressPhrase(phase="polish", status="Giving the HTML a final polish..."),
-)
+from artifacts.html_canvas.progress import HTML_CANVAS_PROGRESS_UPDATES
+from framework.artifacts import StateAction, artifact
 
 
 class HtmlCanvasContent(BaseModel):

@@ -2,15 +2,8 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
-from framework.artifacts import ProgressPhrase, StateAction, artifact
-
-PODCAST_EPISODE_PROGRESS_UPDATES = (
-    ProgressPhrase(phase="script", status="Writing the episode script..."),
-    ProgressPhrase(phase="voiceover", status="Recording the voiceover..."),
-    ProgressPhrase(phase="stitching", status="Stitching the audio..."),
-    ProgressPhrase(phase="saving", status="Saving the MP3..."),
-    ProgressPhrase(phase="ready", status="Podcast episode ready."),
-)
+from artifacts.podcast_episode.progress import PODCAST_EPISODE_PROGRESS_UPDATES
+from framework.artifacts import StateAction, artifact
 
 
 class PodcastSegment(BaseModel):

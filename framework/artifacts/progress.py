@@ -2,14 +2,37 @@
 
 from __future__ import annotations
 
+from collections.abc import Sequence
 from typing import Any
 
 from framework.artifacts.defaults import ArtifactDefault, ProgressPhrase, get_artifact_default
+from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.tools.progress import ArtifactProgress, ArtifactResultDelta
 from framework.utils.datetime_utils import iso_or_none
 
 logger = get_logger()
+_TRUNCATION_MARKER = "\n\n[truncated]"
+MIN_TRUNCATED_ARTIFACT_TEXT_LIMIT = len(_TRUNCATION_MARKER)
+
+
+class ArtifactProgressContractError(ToolError):
+    """Raised when a tool-owned artifact progress sequence is missing or malformed."""
+
+    def __init__(self, message: str, *, tool_name: str | None = None):
+        super().__init__(
+            message,
+            tool_name=tool_name,
+            is_retryable=False,
+            error_type="ARTIFACT_PROGRESS_CONTRACT_ERROR",
+        )
+
+
+def _missing_artifact_progress_contract(artifact_type: str, *, owner_label: str) -> ArtifactProgressContractError:
+    return ArtifactProgressContractError(
+        f"Artifact type {artifact_type!r} must declare stream_progress and progress_updates.",
+        tool_name=owner_label,
+    )
 
 
 def _resolve_artifact_default(
@@ -84,6 +107,193 @@ def artifact_progress_payload(
         status_label=state["status_label"],
         **extra,
     ).model_dump()
+
+
+def _progress_update_from_sequence(
+    progress_updates: Sequence[ProgressPhrase],
+    *,
+    index: int,
+    owner_label: str,
+) -> ProgressPhrase:
+    if not progress_updates:
+        raise ArtifactProgressContractError(
+            f"{owner_label} must declare progress_updates.",
+            tool_name=owner_label,
+        )
+    if index < 0:
+        raise ArtifactProgressContractError(
+            f"{owner_label} progress index {index} is negative; progress indexes must be zero or greater.",
+            tool_name=owner_label,
+        )
+    if index >= len(progress_updates):
+        raise ArtifactProgressContractError(
+            f"{owner_label} progress index {index} is outside the declared progress_updates range "
+            f"0..{len(progress_updates) - 1}.",
+            tool_name=owner_label,
+        )
+    update = progress_updates[index]
+    if not isinstance(update, ProgressPhrase):
+        raise ArtifactProgressContractError(
+            f"{owner_label} progress_updates entries must be ProgressPhrase instances.",
+            tool_name=owner_label,
+        )
+    return update
+
+
+def artifact_progress_state_from_updates(
+    progress_updates: Sequence[ProgressPhrase],
+    *,
+    index: int = 0,
+    owner_label: str = "Artifact producer",
+) -> dict[str, str]:
+    """Return UI state fields from an explicit tool-owned progress sequence."""
+    update = _progress_update_from_sequence(progress_updates, index=index, owner_label=owner_label)
+    return {
+        "progress_phase": update.phase,
+        "status_label": update.status,
+    }
+
+
+def artifact_progress_payload_from_updates(
+    artifact_id: str,
+    artifact_type: str,
+    progress_updates: Sequence[ProgressPhrase],
+    *,
+    index: int = 0,
+    owner_label: str = "Artifact producer",
+    **extra: Any,
+) -> dict[str, Any]:
+    """Build an ``ArtifactProgress`` payload from an explicit tool-owned progress sequence."""
+    state = artifact_progress_state_from_updates(progress_updates, index=index, owner_label=owner_label)
+    return ArtifactProgress(
+        artifact_id=artifact_id,
+        artifact_type=artifact_type,
+        phase=state["progress_phase"],
+        status=state["status_label"],
+        status_label=state["status_label"],
+        **extra,
+    ).model_dump()
+
+
+def require_artifact_progress_state(
+    artifact_type: str,
+    *,
+    index: int,
+    progress_updates: Sequence[ProgressPhrase] | None = None,
+    owner_label: str = "Artifact producer",
+) -> dict[str, str]:
+    """Return artifact progress state, requiring registered artifact progress metadata."""
+    if progress_updates is not None:
+        return artifact_progress_state_from_updates(progress_updates, index=index, owner_label=owner_label)
+    resolved = _resolve_artifact_default(artifact_type)
+    if not artifact_uses_progress_stream(artifact_default=resolved):
+        raise _missing_artifact_progress_contract(artifact_type, owner_label=owner_label)
+    assert resolved is not None
+    return artifact_progress_state_from_updates(resolved.progress_updates, index=index, owner_label=owner_label)
+
+
+def require_artifact_progress_payload(
+    artifact_id: str,
+    artifact_type: str,
+    *,
+    index: int,
+    progress_updates: Sequence[ProgressPhrase] | None = None,
+    owner_label: str = "Artifact producer",
+    **extra: Any,
+) -> dict[str, Any]:
+    """Build an artifact progress payload, requiring registered artifact progress metadata."""
+    if progress_updates is not None:
+        return artifact_progress_payload_from_updates(
+            artifact_id,
+            artifact_type,
+            progress_updates,
+            index=index,
+            owner_label=owner_label,
+            **extra,
+        )
+    resolved = _resolve_artifact_default(artifact_type)
+    if not artifact_uses_progress_stream(artifact_default=resolved):
+        raise _missing_artifact_progress_contract(artifact_type, owner_label=owner_label)
+    assert resolved is not None
+    return artifact_progress_payload_from_updates(
+        artifact_id,
+        artifact_type,
+        resolved.progress_updates,
+        index=index,
+        owner_label=owner_label,
+        **extra,
+    )
+
+
+async def advance_artifact_progress(
+    artifact_id: str,
+    artifact_type: str,
+    index: int,
+    progress_updates: Sequence[ProgressPhrase] | None = None,
+    owner_label: str = "Artifact producer",
+    **extra: Any,
+) -> dict[str, Any]:
+    """Persist and emit the next artifact progress state."""
+    from framework.services.artifact_service import ArtifactService
+
+    state_update = {
+        "stream_status": "executing",
+        **require_artifact_progress_state(
+            artifact_type,
+            index=index,
+            progress_updates=progress_updates,
+            owner_label=owner_label,
+        ),
+    }
+    await ArtifactService.update_artifact_state(artifact_id, state_update)
+    return require_artifact_progress_payload(
+        artifact_id,
+        artifact_type,
+        index=index,
+        progress_updates=progress_updates,
+        owner_label=owner_label,
+        **extra,
+    )
+
+
+async def mark_artifact_cancelled(artifact_id: str) -> None:
+    """Persist the shared cancelled state for streaming artifact tools."""
+    from framework.services.artifact_service import ArtifactService
+
+    await ArtifactService.update_artifact_state(
+        artifact_id,
+        {"stream_status": "cancelled", "status_label": "Cancelled", "progress_phase": None},
+    )
+
+
+def truncate_artifact_text(value: str | None, limit: int) -> str:
+    """Strip and truncate optional artifact helper text.
+
+    ``None`` means the optional text was omitted. Other non-string values are
+    caller contract bugs and raise instead of silently becoming blank context.
+    This intentionally tightens the old per-tool helpers: canvas and podcast
+    tools pass typed ``str | None`` fields, so repairing malformed values here
+    would hide the upstream contract violation. ``limit`` is the returned
+    string cap, including the truncation marker when one is appended.
+    """
+    validate_artifact_text_limit(limit, owner_label="artifact helper text")
+    if value is None:
+        return ""
+    if not isinstance(value, str):
+        # This helper is intentionally strict: malformed tool-owned text should
+        # be rejected at the contract boundary instead of repaired into silence.
+        raise ArtifactProgressContractError("artifact helper text must be a string or None.")
+    text = value.strip()
+    if len(text) <= limit:
+        return text
+    return text[: limit - MIN_TRUNCATED_ARTIFACT_TEXT_LIMIT] + _TRUNCATION_MARKER
+
+
+def validate_artifact_text_limit(limit: int, *, owner_label: str) -> None:
+    if limit < MIN_TRUNCATED_ARTIFACT_TEXT_LIMIT:
+        raise ArtifactProgressContractError(
+            f"{owner_label} limit {limit} must fit the truncation marker length {MIN_TRUNCATED_ARTIFACT_TEXT_LIMIT}."
+        )
 
 
 def _artifact_string_attr(artifact: Any | None, name: str) -> str | None:

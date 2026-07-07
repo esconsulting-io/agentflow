@@ -9,6 +9,7 @@ import pytest
 
 from app.endpoints import _artifact_podcast_episode as podcast_actions
 from app.middleware.auth0_middleware import Auth0User
+from framework.artifacts.progress import ArtifactProgressContractError
 from framework.database.base import ArtifactData
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
@@ -184,6 +185,24 @@ def test_regenerate_podcast_episode_audio_rejects_unknown_request_fields():
         podcast_actions.RegeneratePodcastEpisodeAudioRequest(voiceAId="eve", voiceCId="rex")
 
     assert "voiceCId" in str(exc_info.value)
+
+
+@pytest.mark.asyncio
+async def test_set_progress_maps_progress_contract_error(monkeypatch: pytest.MonkeyPatch):
+    update_state = AsyncMock()
+
+    def raise_progress_contract_error(*_args, **_kwargs):
+        raise ArtifactProgressContractError("missing podcast progress metadata", tool_name="podcast_episode")
+
+    monkeypatch.setattr(podcast_actions, "require_artifact_progress_state", raise_progress_contract_error)
+    monkeypatch.setattr(podcast_actions.ArtifactService, "update_artifact_state", update_state)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await podcast_actions._set_progress("art_podcast_1", index=1)
+
+    assert exc_info.value.status_code == 500
+    assert exc_info.value.detail == "Podcast episode artifact progress configuration is invalid."
+    update_state.assert_not_awaited()
 
 
 @pytest.mark.asyncio

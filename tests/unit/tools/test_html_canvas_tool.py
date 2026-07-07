@@ -8,15 +8,26 @@ from tools.internal import html_canvas as html_canvas_module
 
 
 @pytest.mark.parametrize(
-    ("artifact_type", "expected_progress_phases", "frame_count"),
+    ("artifact_type", "expected_progress_phases", "expected_status_labels", "frame_count"),
     [
-        ("html_canvas", ["brief", "composition", "visuals"], None),
-        ("motion_html_canvas", ["storyboard", "timing", "motion"], 3),
+        (
+            "html_canvas",
+            ["brief", "composition", "visuals"],
+            ["Starting the canvas...", "Designing the canvas...", "Balancing the visuals..."],
+            None,
+        ),
+        (
+            "motion_html_canvas",
+            ["brief", "composition", "motion"],
+            ["Starting the canvas...", "Designing the canvas...", "Tuning the motion..."],
+            3,
+        ),
     ],
 )
 async def test_canvas_artifact_tool_streams_artifact_progress(
     artifact_type: str,
     expected_progress_phases: list[str],
+    expected_status_labels: list[str],
     frame_count: int | None,
 ) -> None:
     created_artifact = SimpleNamespace(id=f"art_{artifact_type}_1")
@@ -27,6 +38,9 @@ async def test_canvas_artifact_tool_streams_artifact_progress(
     }
     if artifact_type == "motion_html_canvas":
         content.update({"duration_seconds": 9, "aspect_ratio": "16:9", "frame_count": frame_count})
+        progress_updates = html_canvas_module._MOTION_HTML_CANVAS_PROGRESS_UPDATES
+    else:
+        progress_updates = html_canvas_module._HTML_CANVAS_PROGRESS_UPDATES
 
     update_state = AsyncMock(return_value=created_artifact)
 
@@ -61,6 +75,7 @@ async def test_canvas_artifact_tool_streams_artifact_progress(
                 html=None,
                 duration_seconds=9 if artifact_type == "motion_html_canvas" else None,
                 aspect_ratio="16:9" if artifact_type == "motion_html_canvas" else None,
+                progress_updates=progress_updates,
                 kwargs={"conversation_id": "conv_1", "message_id": "msg_1"},
             )
         ]
@@ -70,6 +85,7 @@ async def test_canvas_artifact_tool_streams_artifact_progress(
     assert progress_events[0]["artifact_id"] == created_artifact.id
     assert progress_events[0]["artifact_type"] == artifact_type
     assert [event["phase"] for event in progress_events[:3]] == expected_progress_phases
+    assert [event["status_label"] for event in progress_events[:3]] == expected_status_labels
     if artifact_type == "html_canvas":
         assert "frame_count" not in progress_events[-1]
     else:
@@ -81,6 +97,7 @@ async def test_canvas_artifact_tool_streams_artifact_progress(
     create_state = create_artifact.await_args.kwargs["state"]
     assert create_state["stream_status"] == "in_progress"
     assert create_state["progress_phase"] == expected_progress_phases[0]
+    assert create_state["status_label"] == expected_status_labels[0]
     assert create_artifact.await_args.kwargs["validate_content"] is False
     merge_content.assert_awaited_once_with(
         created_artifact.id,
@@ -260,6 +277,7 @@ async def test_canvas_creation_requires_conversation_context_as_tool_error() -> 
                 html=None,
                 duration_seconds=None,
                 aspect_ratio=None,
+                progress_updates=html_canvas_module._HTML_CANVAS_PROGRESS_UPDATES,
                 kwargs={"conversation_id": "conv_1"},
             )
         ]
@@ -293,6 +311,7 @@ async def test_canvas_generator_close_marks_artifact_cancelled() -> None:
             html=None,
             duration_seconds=None,
             aspect_ratio=None,
+            progress_updates=html_canvas_module._HTML_CANVAS_PROGRESS_UPDATES,
             kwargs={"conversation_id": "conv_1", "message_id": "msg_1"},
         )
         first = await generator.__anext__()
