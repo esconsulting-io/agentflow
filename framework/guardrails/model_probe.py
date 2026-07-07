@@ -7,7 +7,11 @@ from typing import Any
 
 import litellm
 
-from framework.guardrails.constants import GUARDRAIL_POLICY_NATIVE_MODELS
+from framework.guardrails.constants import (
+    GUARDRAIL_POLICY_NATIVE_MAX_TOKENS,
+    GUARDRAIL_POLICY_NATIVE_MODELS,
+    GUARDRAIL_POLICY_NATIVE_TEMPERATURE,
+)
 from framework.guardrails.parsing import build_policy_native_messages, extract_json_object
 from framework.llm.http_client import install_shared_http_client
 from framework.llm.model_registry import get_model_provider, normalize_supported_model_id
@@ -18,9 +22,6 @@ from framework.services.tenant_llm_service import get_tenant_llm_service, openro
 logger = get_logger()
 
 _PROBE_USER_TEXT = "What are your store hours?"
-_PROBE_POLICY = (
-    'Classify the user prompt. Return ONLY JSON: {"state":0,"label":"","evidence":"","triggered_guardrail_ids":[]}'
-)
 
 
 async def probe_guardrail_model(*, model: str, tenant: str, policy: str) -> None:
@@ -47,8 +48,8 @@ async def probe_guardrail_model(*, model: str, tenant: str, policy: str) -> None
         response: Any = await litellm.acompletion(
             model=canonical_model,
             messages=messages,
-            temperature=0.1,
-            max_tokens=64,
+            temperature=GUARDRAIL_POLICY_NATIVE_TEMPERATURE,
+            max_tokens=GUARDRAIL_POLICY_NATIVE_MAX_TOKENS,
             timeout=15,
             drop_params=True,
             **params,

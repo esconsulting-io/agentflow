@@ -9,7 +9,7 @@ from typing import Any
 def build_policy_native_messages(*, policy: str, user_text: str) -> list[dict[str, str]]:
     return [
         {"role": "system", "content": f"{policy}\n\nReasoning: high"},
-        {"role": "user", "content": f'Classify: "{user_text}"'},
+        {"role": "user", "content": user_text},
     ]
 
 
