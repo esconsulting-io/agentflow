@@ -8,6 +8,7 @@ from typing import Annotated
 import uuid
 import warnings
 
+from jsonschema import ValidationError as JsonSchemaValidationError, validate
 from pydantic import Field, create_model as create_pydantic_model
 import pytest
 
@@ -1029,12 +1030,57 @@ def test_ask_question_schema_allows_freeform_questions_without_options():
     from tools.internal import ask_question as ask_question_module
 
     schema = ask_question_module.ask_question.get().input_schema_openai
-    question_schema = schema["properties"]["questions"]["items"]
+    questions_schema = schema["properties"]["questions"]
+    question_schema = questions_schema["items"]
+    option_schema = question_schema["properties"]["options"]
+    option_item_schema = option_schema["items"]
 
     assert schema["required"] == ["questions"]
+    assert questions_schema["minItems"] == 1
+    assert questions_schema["maxItems"] == ask_question_module._MAX_QUESTIONS
     assert question_schema["required"] == ["id", "prompt"]
+    assert question_schema["properties"]["prompt"]["minLength"] == 1
+    assert question_schema["properties"]["prompt"]["maxLength"] == ask_question_module._MAX_PROMPT_CHARS
     assert "options" in question_schema["properties"]
     assert "options" not in question_schema["required"]
+    assert option_schema["maxItems"] == ask_question_module._MAX_OPTIONS_PER_QUESTION
+    assert option_item_schema["properties"]["id"]["maxLength"] == ask_question_module._MAX_OPTION_ID_CHARS
+    assert option_item_schema["properties"]["label"]["maxLength"] == ask_question_module._MAX_OPTION_LABEL_CHARS
+
+
+def test_ask_question_schema_rejects_runtime_limit_violations():
+    from tools.internal import ask_question as ask_question_module
+
+    schema = ask_question_module.ask_question.get().input_schema_openai
+    question = {"id": "q", "prompt": "Pick one", "allow_freeform": True}
+    options = [{"id": f"option-{index}", "label": f"Option {index}"} for index in range(2)]
+
+    with pytest.raises(JsonSchemaValidationError):
+        validate({"questions": []}, schema)
+
+    with pytest.raises(JsonSchemaValidationError):
+        validate({"questions": [question, question, question, question]}, schema)
+
+    with pytest.raises(JsonSchemaValidationError):
+        validate({"questions": [{"id": "q", "prompt": "", "allow_freeform": True}]}, schema)
+
+    with pytest.raises(JsonSchemaValidationError):
+        validate({"questions": [{"id": "q", "prompt": "x" * 501, "allow_freeform": True}]}, schema)
+
+    with pytest.raises(JsonSchemaValidationError):
+        validate({"questions": [{"id": "q", "prompt": "Pick one", "options": options * 5}]}, schema)
+
+    with pytest.raises(JsonSchemaValidationError):
+        validate(
+            {"questions": [{"id": "q", "prompt": "Pick one", "options": [{"id": "x" * 81, "label": "Valid"}]}]},
+            schema,
+        )
+
+    with pytest.raises(JsonSchemaValidationError):
+        validate(
+            {"questions": [{"id": "q", "prompt": "Pick one", "options": [{"id": "valid", "label": "x" * 161}]}]},
+            schema,
+        )
 
 
 def test_ask_question_exposes_nested_parameter_type_hints():

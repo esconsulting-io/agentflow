@@ -1155,6 +1155,7 @@ async def manage_email(
         "Send an email via your connected email provider. Works for new emails, "
         "replies (prefer reply_to_email_id; or pass provider-appropriate in_reply_to + thread_id), "
         "and forwards (pass forwarded_message_id). "
+        "This tool requires user approval before sending. "
         "Reply-all is caller-composed: pass the desired to/cc recipients; this tool does not infer them. "
         "Attachments must be AgentFlow uploaded/generated file IDs from uploads, search_attachments, or save_as_file. "
         "Returns {success, message_id, to, cc, bcc, subject, thread_id, in_reply_to, is_forward, attachment_count}."

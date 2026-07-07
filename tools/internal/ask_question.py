@@ -6,10 +6,10 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncGenerator
-from typing import Any
+from typing import Annotated, Any
 import uuid
 
-from pydantic import ValidationError
+from pydantic import Field, ValidationError
 from typing_extensions import NotRequired, TypedDict
 
 from framework import tool
@@ -76,14 +76,14 @@ async def _wait_for_response_or_cancellation(
 
 
 class QuestionOptionPayload(TypedDict):
-    id: str
-    label: str
+    id: Annotated[str, Field(min_length=1, max_length=_MAX_OPTION_ID_CHARS)]
+    label: Annotated[str, Field(min_length=1, max_length=_MAX_OPTION_LABEL_CHARS)]
 
 
 class QuestionPayload(TypedDict):
     id: str
-    prompt: str
-    options: NotRequired[list[QuestionOptionPayload]]
+    prompt: Annotated[str, Field(min_length=1, max_length=_MAX_PROMPT_CHARS)]
+    options: NotRequired[Annotated[list[QuestionOptionPayload], Field(max_length=_MAX_OPTIONS_PER_QUESTION)]]
     allow_multiple: NotRequired[bool]
     allow_freeform: NotRequired[bool]
 
@@ -107,7 +107,7 @@ def _normalize_question_payload(raw: Any) -> Any:
 
 
 def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionItem]:
-    if not isinstance(raw_questions, list) or not raw_questions:
+    if not isinstance(raw_questions, list):
         raise ToolError(
             tool_name="ask_question",
             message="questions must be a non-empty list",
@@ -167,11 +167,14 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
     tags=["elicitation", "clarification", "questions"],
     group="Agent Capabilities",
     icon="document_text",
-    description=("Ask the user one or more structured choice or freeform questions and wait for a response."),
+    description=(
+        "Ask the user up to 3 structured choice or freeform questions and wait up to 300 seconds for a response. "
+        "Returns {request_id, answers, responder, status, timed_out}; status is answered or timeout."
+    ),
     show_prompt_to_user=True,
 )
 async def ask_question(
-    questions: list[QuestionPayload],
+    questions: Annotated[list[QuestionPayload], Field(min_length=1, max_length=_MAX_QUESTIONS)],
     **kwargs,
 ) -> AsyncGenerator[Any, None]:
     """
