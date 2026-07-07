@@ -15,7 +15,6 @@ from pydantic import Field
 
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
 from tools.research.account_research.sources._utils import (
     domain_from_url,
     format_source_http_error,
@@ -145,11 +144,11 @@ async def search_company_job_postings(
             status_code=exc.response.status_code,
         )
     except httpx.RequestError as exc:
-        error_msg = redact_transport_error(exc, _redact_theirstack_diagnostic)
+        error_msg = redact_transport_error(exc)
         logger.warning(f"TheirStack transport error: {error_msg}")
         return source_failure("TheirStack", error_msg, company_name=company, domain=domain)
     except ValueError as exc:
-        error_msg = redact_transport_error(exc, _redact_theirstack_diagnostic)
+        error_msg = redact_transport_error(exc)
         logger.warning(f"TheirStack decode error: {error_msg}")
         return source_failure("TheirStack", error_msg, company_name=company, domain=domain)
 
@@ -373,7 +372,3 @@ def _require_limit(limit: int) -> int:
 
 def _require_posted_within_days(value: Any) -> int:
     return require_int_range(value, minimum=1, maximum=MAX_POSTED_WITHIN_DAYS, field_name="posted_within_days")
-
-
-def _redact_theirstack_diagnostic(value: str) -> str:
-    return redact_text(value, max_chars=500)

@@ -13,7 +13,7 @@ from app.endpoints.usage import (
     _USAGE_ROWS_CTE,
     _csv_safe_cell,
     _execute_usage_metric_query_batch,
-    _failed_tool_call_case,
+    _failed_execution_call_case,
     _sub_agent_calls_cte,
     _tool_call_rows_cte,
     _usage_rows_by_agent_select,
@@ -79,15 +79,15 @@ class _FakeMetricDb:
         return _FakeMetricSession(self)
 
 
-def test_failed_tool_call_case_uses_status_only() -> None:
-    sql = _failed_tool_call_case()
+def test_failed_execution_call_case_uses_status_only() -> None:
+    sql = _failed_execution_call_case()
 
     assert "COALESCE(status, '') IN ('failed', 'cancelled')" in sql
     assert "error_info" not in sql
 
 
-def test_failed_tool_call_case_applies_table_alias() -> None:
-    sql = _failed_tool_call_case("cp")
+def test_failed_execution_call_case_applies_table_alias() -> None:
+    sql = _failed_execution_call_case("cp")
 
     assert "COALESCE(cp.status, '') IN ('failed', 'cancelled')" in sql
     assert "error_info" not in sql

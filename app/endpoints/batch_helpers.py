@@ -19,14 +19,6 @@ from framework.batch.provider_batches import (
 MAX_RESULTS_LIMIT = 10_000
 
 
-def _tenant_id(user: Auth0User) -> str | None:
-    return user.tenant_name
-
-
-def _user_id(user: Auth0User) -> str | None:
-    return user.auth0_user_id
-
-
 async def submit_async_operation(
     request: CompletionRequest,
     current_user: Auth0User,
@@ -34,8 +26,8 @@ async def submit_async_operation(
     retry_of_job_id: str | None = None,
     retry_item_indexes: list[int] | None = None,
 ) -> OperationJobResponse:
-    tenant = _tenant_id(current_user)
-    user_id = _user_id(current_user)
+    tenant = current_user.tenant_name
+    user_id = current_user.auth0_user_id
     if is_provider_batch_request(request):
         try:
             await validate_provider_batch_request(request, tenant)

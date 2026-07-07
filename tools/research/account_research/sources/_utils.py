@@ -122,7 +122,10 @@ async def resolve_required_source_key(
     return key, None
 
 
-def redact_transport_error(exc: BaseException, redact_text_fn: Callable[[str], str]) -> str:
+def redact_transport_error(
+    exc: BaseException,
+    redact_text_fn: Callable[[str], str] = lambda value: redact_text(str(value), max_chars=500),
+) -> str:
     """Format a non-status httpx/JSON error message without leaking secrets."""
     return redact_text_fn(f"{type(exc).__name__}: {exc}")
 

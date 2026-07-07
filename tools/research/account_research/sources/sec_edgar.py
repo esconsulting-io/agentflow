@@ -215,15 +215,15 @@ async def _fetch_company_filings_sec_impl(
             response.raise_for_status()
             data = response.json()
     except httpx.HTTPStatusError as e:
-        error_msg = _redact_sec_diagnostic(f"HTTP {e.response.status_code}: {e}")
+        error_msg = redact_text(f"HTTP {e.response.status_code}: {e}", max_chars=500)
         logger.warning(f"SEC EDGAR HTTP error: {error_msg}")
         return source_failure("SEC EDGAR", error_msg)
     except httpx.RequestError as e:
-        error_msg = redact_transport_error(e, _redact_sec_diagnostic)
+        error_msg = redact_transport_error(e)
         logger.warning(f"SEC EDGAR transport error: {error_msg}")
         return source_failure("SEC EDGAR", error_msg)
     except ValueError as e:
-        error_msg = redact_transport_error(e, _redact_sec_diagnostic)
+        error_msg = redact_transport_error(e)
         logger.warning(f"SEC EDGAR decode error: {error_msg}")
         return source_failure("SEC EDGAR", error_msg)
 
@@ -269,7 +269,7 @@ async def _search_cik_by_ticker(ticker: str) -> str | None:
         return None
 
     except (httpx.HTTPError, KeyError, ValueError) as e:
-        logger.error(f"Failed to search CIK by ticker: {_redact_sec_diagnostic(e)}")
+        logger.error(f"Failed to search CIK by ticker: {redact_text(str(e), max_chars=500)}")
         return None
 
 
@@ -317,7 +317,7 @@ async def _search_cik_by_name(company_name: str) -> str | _AmbiguousCikMatch | N
         return None
 
     except (httpx.HTTPError, KeyError, ValueError) as e:
-        logger.error(f"Failed to search CIK by name: {_redact_sec_diagnostic(e)}")
+        logger.error(f"Failed to search CIK by name: {redact_text(str(e), max_chars=500)}")
         return None
 
 
@@ -342,10 +342,6 @@ def _is_strong_sec_name_match(company_norm: str, entry_title: str) -> bool:
     if len(company_tokens) < 2:
         return False
     return entry_tokens[: len(company_tokens)] == company_tokens
-
-
-def _redact_sec_diagnostic(value: Any) -> str:
-    return redact_text(str(value), max_chars=500)
 
 
 def _validate_sec_filing_types(filing_types: list[SecFilingType] | None) -> list[str]:

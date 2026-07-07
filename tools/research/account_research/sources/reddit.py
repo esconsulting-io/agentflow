@@ -20,7 +20,6 @@ from pydantic import Field
 
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
 from framework.services.tenant_external_api_key_service import resolve_external_api_key
 from tools.research.account_research.sources._utils import (
     finite_json_number,
@@ -120,11 +119,11 @@ async def search_company_reddit(
         logger.warning(f"Reddit API HTTP error: {error_msg}")
         return source_failure("Reddit", error_msg)
     except httpx.RequestError as e:
-        error_msg = redact_transport_error(e, _redact_reddit_diagnostic)
+        error_msg = redact_transport_error(e)
         logger.warning(f"Reddit transport error: {error_msg}")
         return source_failure("Reddit", error_msg)
     except ValueError as e:
-        error_msg = redact_transport_error(e, _redact_reddit_diagnostic)
+        error_msg = redact_transport_error(e)
         logger.warning(f"Reddit decode error: {error_msg}")
         return source_failure("Reddit", error_msg)
 
@@ -174,10 +173,6 @@ async def search_company_reddit(
         "subreddits_searched": subreddits or ["all"],
         "time_filter": time_filter,
     }
-
-
-def _redact_reddit_diagnostic(value: Any) -> str:
-    return redact_text(str(value), max_chars=500)
 
 
 def _format_created_utc(value: Any) -> str | None:

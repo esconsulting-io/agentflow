@@ -13,7 +13,6 @@ import httpx
 
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
 from tools.research.account_research.sources._utils import (
     format_source_http_error,
     redact_transport_error,
@@ -108,11 +107,11 @@ async def get_company_technology_stack(
             if include_company_data:
                 company_data, company_error = await _fetch_company_data(client, domain)
     except httpx.RequestError as exc:
-        error_msg = redact_transport_error(exc, _redact_technologychecker_diagnostic)
+        error_msg = redact_transport_error(exc)
         logger.warning(f"TechnologyChecker transport error: {error_msg}")
         return source_failure("TechnologyChecker", error_msg, domain=domain)
     except ValueError as exc:
-        error_msg = redact_transport_error(exc, _redact_technologychecker_diagnostic)
+        error_msg = redact_transport_error(exc)
         logger.warning(f"TechnologyChecker decode error: {error_msg}")
         return source_failure("TechnologyChecker", error_msg, domain=domain)
 
@@ -256,7 +255,3 @@ def _credit_estimate(*, include_company_data: bool, used_live_detection: bool) -
     if include_company_data:
         credits += 1
     return credits
-
-
-def _redact_technologychecker_diagnostic(value: str) -> str:
-    return redact_text(value, max_chars=500)

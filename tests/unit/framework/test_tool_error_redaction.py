@@ -82,7 +82,7 @@ def test_redact_value_still_redacts_secret_keys():
         assert value == "[REDACTED]", f"{key!r} should have been redacted, got {value!r}"
 
 
-def test_redact_text_redacts_inline_secret_pairs_in_diagnostics():
+def test_redact_text_masks_inline_secret_pairs():
     """Regression: provider diagnostics flatten secrets into free text as
     ``key=value`` / ``key: value`` pairs or credential-shaped ``Bearer`` tokens.
     ``SENSITIVE_VALUE_PATTERNS`` only matched well-formed token shapes, so

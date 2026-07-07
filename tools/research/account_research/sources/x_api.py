@@ -18,7 +18,6 @@ from pydantic import Field
 
 from framework import tool
 from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
 from tools.research.account_research.sources._utils import (
     duration_seconds,
     format_source_http_error,
@@ -132,11 +131,11 @@ async def search_company_x_mentions(
         logger.warning(f"X API HTTP error: {error_msg}")
         return source_failure("X", error_msg, start_time, status_code=exc.response.status_code)
     except httpx.RequestError as exc:
-        error_msg = redact_transport_error(exc, _redact_x_diagnostic)
+        error_msg = redact_transport_error(exc)
         logger.warning(f"X transport error: {error_msg}")
         return source_failure("X", error_msg, start_time)
     except ValueError as exc:
-        error_msg = redact_transport_error(exc, _redact_x_diagnostic)
+        error_msg = redact_transport_error(exc)
         logger.warning(f"X decode error: {error_msg}")
         return source_failure("X", error_msg, start_time)
 
@@ -278,7 +277,3 @@ def _x_username_from_handle_or_url(username: str | None) -> str | None:
     # X usernames contain up to 15 letters, numbers, and underscores.
     match = re.match(r"^[A-Za-z0-9_]{1,15}$", value)
     return value if match else None
-
-
-def _redact_x_diagnostic(value: str) -> str:
-    return redact_text(value, max_chars=500)

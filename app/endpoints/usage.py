@@ -521,10 +521,6 @@ def _failed_execution_call_case(alias: str = "") -> str:
     return f"CASE WHEN COALESCE({prefix}status, '') IN ('failed', 'cancelled') THEN 1 ELSE 0 END"
 
 
-def _failed_tool_call_case(alias: str = "") -> str:
-    return _failed_execution_call_case(alias)
-
-
 def _part_duration_ms_expr(alias: str = "") -> str:
     prefix = f"{alias}." if alias else ""
     return (
@@ -1533,7 +1529,7 @@ async def get_usage_metrics(
             SELECT
                 COUNT(*) AS sub_agent_calls,
                 COALESCE(
-                    SUM({_failed_tool_call_case("sa")}),
+                    SUM({_failed_execution_call_case("sa")}),
                     0
                 ) AS failed_sub_agent_calls,
                 AVG(sa.duration_ms) FILTER (WHERE sa.duration_ms IS NOT NULL) AS avg_sub_agent_duration_ms,
@@ -1722,7 +1718,7 @@ async def get_usage_metrics(
             to_char(date_trunc('day', sa.started_at), 'YYYY-MM-DD') AS day,
             COUNT(*) AS sub_agent_calls,
             COALESCE(
-                SUM({_failed_tool_call_case("sa")}),
+                SUM({_failed_execution_call_case("sa")}),
                 0
             ) AS failed_sub_agent_calls,
             AVG(sa.duration_ms) FILTER (WHERE sa.duration_ms IS NOT NULL) AS avg_sub_agent_duration_ms,
@@ -1802,7 +1798,7 @@ async def get_usage_metrics(
             COALESCE(NULLIF(sa.tool_name, ''), 'Unknown') AS sub_agent_name,
             COUNT(*) AS calls,
             COALESCE(
-                SUM({_failed_tool_call_case("sa")}),
+                SUM({_failed_execution_call_case("sa")}),
                 0
             ) AS failed_calls,
             AVG(sa.duration_ms) FILTER (WHERE sa.duration_ms IS NOT NULL) AS avg_duration_ms,
@@ -1882,7 +1878,7 @@ async def get_usage_metrics(
             c.owner_user_id AS user_id,
             COUNT(*) AS sub_agent_calls,
             COALESCE(
-                SUM({_failed_tool_call_case("cp")}),
+                SUM({_failed_execution_call_case("cp")}),
                 0
             ) AS failed_sub_agent_calls
         FROM conversation_parts cp
@@ -1955,7 +1951,7 @@ async def get_usage_metrics(
             a.name AS agent_name,
             COUNT(*) AS sub_agent_calls,
             COALESCE(
-                SUM({_failed_tool_call_case("cp")}),
+                SUM({_failed_execution_call_case("cp")}),
                 0
             ) AS failed_sub_agent_calls
         FROM conversation_parts cp
