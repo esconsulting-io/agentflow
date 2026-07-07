@@ -26,6 +26,7 @@ from framework.agents._models import (
 from framework.agents.agent import Agent
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import ExecutionContext
+from framework.services.execution_service import ExecutionService
 from framework.utils.kwargs_utils import build_call_id
 
 pytestmark = pytest.mark.unit
@@ -160,6 +161,34 @@ async def test_final_phase_merges_marker_with_existing_reflection_metadata():
     assert captured_metadata.get("final_response") is True
     # Reflection-summary metadata also lands.
     assert "reflection_history" in captured_metadata or "reflection_attempts" in captured_metadata
+
+
+@pytest.mark.asyncio
+async def test_empty_turn_text_skips_agent_text_persistence(monkeypatch):
+    agent = Agent(name="MarkerAgent")
+    checkpoint = AsyncMock()
+    record = AsyncMock()
+    enqueue = AsyncMock()
+    monkeypatch.setattr(ExecutionService, "checkpoint_assistant_message_state", checkpoint)
+    monkeypatch.setattr(ExecutionService, "record_agent_text_segment", record)
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox", enqueue)
+
+    turn_result = _turn_result(content="")
+    turn_result.durable_text_part_id = "stream_text_10"
+
+    await agent._complete_or_record_turn_text(
+        context=_context(),
+        parent_call_id=None,
+        turn_result=turn_result,
+        phase="final",
+        use_outbox=True,
+        outbox_part_id="outbox_text_10",
+        extra_metadata={"final_response": True},
+    )
+
+    checkpoint.assert_not_called()
+    record.assert_not_called()
+    enqueue.assert_not_called()
 
 
 def test_persist_final_source_only_marks_on_is_final():
