@@ -54,7 +54,7 @@ async def test_llm_chat_streaming_acquires_sse_slot_before_response_creation():
         events.append("acquire")
         return True
 
-    def _create_sse_response(_stream):
+    def _create_sse_response(_stream, **_kwargs):
         events.append("create")
         return SimpleNamespace(headers={})
 
@@ -142,7 +142,7 @@ async def test_llm_chat_streaming_closes_provider_stream_when_sse_closes_before_
     service = SimpleNamespace(create_chat_completion=AsyncMock(return_value=provider_stream))
     captured_stream = None
 
-    def _create_sse_response(stream):
+    def _create_sse_response(stream, **_kwargs):
         nonlocal captured_stream
         captured_stream = stream
         return SimpleNamespace(headers={})

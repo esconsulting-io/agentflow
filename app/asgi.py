@@ -312,15 +312,59 @@ def _attach_cors_headers(request: Request, response: JSONResponse) -> JSONRespon
     return response
 
 
+def _retry_after_seconds(period_resets_at: datetime) -> int:
+    now = datetime.now(timezone.utc)
+    return max(int(math.ceil((period_resets_at - now).total_seconds())), 1)
+
+
+def _structured_error_response(
+    request: Request,
+    *,
+    status_code: int,
+    code: str,
+    category: str,
+    message: str,
+    retryable: bool,
+    retry_after_seconds: int | None = None,
+    extra_fields: dict[str, object] | None = None,
+) -> JSONResponse:
+    extra = {
+        "error": code,
+        "error_source": "agentflow",
+        "error_category": category,
+        "retryable": retryable,
+        "message": message,
+    }
+    if extra_fields:
+        extra.update(extra_fields)
+    headers = {"Retry-After": str(retry_after_seconds)} if retry_after_seconds is not None else None
+    response = JSONResponse(
+        status_code=status_code,
+        content=_api_error_content(
+            request,
+            status_code=status_code,
+            detail=message,
+            code=code,
+            retry_after_seconds=retry_after_seconds,
+            extra=extra,
+        ),
+        headers=headers,
+    )
+    return _attach_cors_headers(request, response)
+
+
 @app.exception_handler(TenantBudgetExceeded)
 async def tenant_budget_exceeded_handler(request: Request, exc: TenantBudgetExceeded):
     """Map per-tenant LLM budget exhaustion to HTTP 429 with the structured
     body the SPA's error toast renders. Field shape is part of the
     contract; ``Retry-After`` is set to seconds until window reset.
     """
-    now = datetime.now(timezone.utc)
-    retry_after_seconds = max(int(math.ceil((exc.period_resets_at - now).total_seconds())), 1)
+    retry_after_seconds = _retry_after_seconds(exc.period_resets_at)
     reset_iso = exc.period_resets_at.isoformat().replace("+00:00", "Z")
+    message = (
+        f"Monthly LLM budget reached. Contact your admin or wait until "
+        f"{exc.period_resets_at.date().isoformat()} for the next reset."
+    )
     logger.warning(
         f"Tenant budget exceeded: tenant={exc.tenant_id} spend=${exc.current_spend:.2f} limit=${exc.limit:.2f}",
         event="tenant_budget.exceeded",
@@ -333,43 +377,31 @@ async def tenant_budget_exceeded_handler(request: Request, exc: TenantBudgetExce
             "path": request.url.path,
         },
     )
-    response = JSONResponse(
+    return _structured_error_response(
+        request,
         status_code=429,
-        content=_api_error_content(
-            request,
-            status_code=429,
-            detail=(
-                f"Monthly LLM budget reached. Contact your admin or wait until "
-                f"{exc.period_resets_at.date().isoformat()} for the next reset."
-            ),
-            code="tenant_budget_exceeded",
-            retry_after_seconds=retry_after_seconds,
-            extra={
-                "error": "tenant_budget_exceeded",
-                "error_source": "agentflow",
-                "error_category": "tenant_budget",
-                "retryable": False,
-                "message": (
-                    f"Monthly LLM budget reached. Contact your admin or wait until "
-                    f"{exc.period_resets_at.date().isoformat()} for the next reset."
-                ),
-                "current_spend_usd": exc.current_spend,
-                "limit_usd": exc.limit,
-                "period": exc.period,
-                "period_resets_at": reset_iso,
-            },
-        ),
-        headers={"Retry-After": str(retry_after_seconds)},
+        code="tenant_budget_exceeded",
+        category="tenant_budget",
+        message=message,
+        retryable=False,
+        retry_after_seconds=retry_after_seconds,
+        extra_fields={
+            "current_spend_usd": exc.current_spend,
+            "limit_usd": exc.limit,
+            "period": exc.period,
+            "period_resets_at": reset_iso,
+        },
     )
-    return _attach_cors_headers(request, response)
 
 
 @app.exception_handler(UserBudgetExceeded)
 async def user_budget_exceeded_handler(request: Request, exc: UserBudgetExceeded):
     """Map per-user LLM budget exhaustion to HTTP 429."""
-    now = datetime.now(timezone.utc)
-    retry_after_seconds = max(int(math.ceil((exc.period_resets_at - now).total_seconds())), 1)
+    retry_after_seconds = _retry_after_seconds(exc.period_resets_at)
     reset_iso = exc.period_resets_at.isoformat().replace("+00:00", "Z")
+    message = (
+        f"Monthly LLM budget reached for this user. Contact your admin or wait until {reset_iso} for the cap to reset."
+    )
     logger.warning(
         f"User budget exceeded: tenant={exc.tenant_id} user={exc.user_id} "
         f"spend=${exc.current_spend:.2f} limit=${exc.limit:.2f}",
@@ -384,42 +416,29 @@ async def user_budget_exceeded_handler(request: Request, exc: UserBudgetExceeded
             "path": request.url.path,
         },
     )
-    response = JSONResponse(
+    return _structured_error_response(
+        request,
         status_code=429,
-        content=_api_error_content(
-            request,
-            status_code=429,
-            detail=(
-                f"Monthly LLM budget reached for this user. Contact your admin or wait until "
-                f"{reset_iso} for the cap to reset."
-            ),
-            code="user_budget_exceeded",
-            retry_after_seconds=retry_after_seconds,
-            extra={
-                "error": "user_budget_exceeded",
-                "error_source": "agentflow",
-                "error_category": "user_budget",
-                "retryable": False,
-                "message": (
-                    f"Monthly LLM budget reached for this user. Contact your admin or wait until "
-                    f"{reset_iso} for the cap to reset."
-                ),
-                "tenant_id": exc.tenant_id,
-                "user_id": exc.user_id,
-                "current_spend_usd": exc.current_spend,
-                "limit_usd": exc.limit,
-                "period": exc.period,
-                "period_resets_at": reset_iso,
-            },
-        ),
-        headers={"Retry-After": str(retry_after_seconds)},
+        code="user_budget_exceeded",
+        category="user_budget",
+        message=message,
+        retryable=False,
+        retry_after_seconds=retry_after_seconds,
+        extra_fields={
+            "tenant_id": exc.tenant_id,
+            "user_id": exc.user_id,
+            "current_spend_usd": exc.current_spend,
+            "limit_usd": exc.limit,
+            "period": exc.period,
+            "period_resets_at": reset_iso,
+        },
     )
-    return _attach_cors_headers(request, response)
 
 
 @app.exception_handler(LLMRateLimitExceeded)
 async def llm_rate_limit_exceeded_handler(request: Request, exc: LLMRateLimitExceeded):
     """Map configured shared tenant/user RPM exhaustion to HTTP 429."""
+    message = f"LLM request rate limit reached. Retry in {exc.retry_after_seconds} seconds."
     logger.warning(
         f"LLM rate limit exceeded: scope={exc.scope} tenant={exc.tenant_id} user={exc.user_id} limit={exc.limit}/min",
         event="llm_rate_limit.exceeded",
@@ -432,57 +451,41 @@ async def llm_rate_limit_exceeded_handler(request: Request, exc: LLMRateLimitExc
             "path": request.url.path,
         },
     )
-    response = JSONResponse(
+    return _structured_error_response(
+        request,
         status_code=429,
-        content=_api_error_content(
-            request,
-            status_code=429,
-            detail=f"LLM request rate limit reached. Retry in {exc.retry_after_seconds} seconds.",
-            code="llm_rate_limit_exceeded",
-            retry_after_seconds=exc.retry_after_seconds,
-            extra={
-                "error": "llm_rate_limit_exceeded",
-                "error_source": "agentflow",
-                "error_category": "agent_rate_limit",
-                "retryable": True,
-                "message": f"LLM request rate limit reached. Retry in {exc.retry_after_seconds} seconds.",
-                "scope": exc.scope,
-                "tenant_id": exc.tenant_id,
-                "user_id": exc.user_id,
-                "limit_per_minute": exc.limit,
-                "retry_after_seconds": exc.retry_after_seconds,
-            },
-        ),
-        headers={"Retry-After": str(exc.retry_after_seconds)},
+        code="llm_rate_limit_exceeded",
+        category="agent_rate_limit",
+        message=message,
+        retryable=True,
+        retry_after_seconds=exc.retry_after_seconds,
+        extra_fields={
+            "scope": exc.scope,
+            "tenant_id": exc.tenant_id,
+            "user_id": exc.user_id,
+            "limit_per_minute": exc.limit,
+            "retry_after_seconds": exc.retry_after_seconds,
+        },
     )
-    return _attach_cors_headers(request, response)
 
 
 @app.exception_handler(TenantModelPolicyError)
 async def tenant_model_policy_error_handler(request: Request, exc: TenantModelPolicyError):
     """Map BYO model policy violations to a structured 403."""
+    message = str(exc)
     logger.warning(
         f"Tenant model policy blocked LLM request at {request.url.path}: {exc}",
         event="tenant_model_policy.blocked",
         data={"path": request.url.path, "error": str(exc)},
     )
-    response = JSONResponse(
+    return _structured_error_response(
+        request,
         status_code=403,
-        content=_api_error_content(
-            request,
-            status_code=403,
-            detail=str(exc),
-            code="tenant_model_policy_violation",
-            extra={
-                "error": "tenant_model_policy_violation",
-                "error_source": "agentflow",
-                "error_category": "model_policy",
-                "retryable": False,
-                "message": str(exc),
-            },
-        ),
+        code="tenant_model_policy_violation",
+        category="model_policy",
+        message=message,
+        retryable=False,
     )
-    return _attach_cors_headers(request, response)
 
 
 @app.exception_handler(McpReauthRequiredError)
@@ -493,30 +496,24 @@ async def mcp_reauth_required_handler(request: Request, exc: McpReauthRequiredEr
     ``error``/``server_id``/``credential_scope`` fields are part of the client
     contract consumed by the SDKs.
     """
+    message = str(exc)
     logger.warning(
         f"MCP OAuth credential requires re-authorization at {request.url.path}: {exc}",
         event="mcp.oauth.reauth_required",
         data={"path": request.url.path, "server_id": str(exc.server_id), "credential_scope": exc.credential_scope},
     )
-    response = JSONResponse(
+    return _structured_error_response(
+        request,
         status_code=409,
-        content=_api_error_content(
-            request,
-            status_code=409,
-            detail=str(exc),
-            code="mcp_reauth_required",
-            extra={
-                "error": "mcp_reauth_required",
-                "error_source": "agentflow",
-                "error_category": "mcp_oauth",
-                "retryable": False,
-                "message": str(exc),
-                "server_id": str(exc.server_id),
-                "credential_scope": exc.credential_scope,
-            },
-        ),
+        code="mcp_reauth_required",
+        category="mcp_oauth",
+        message=message,
+        retryable=False,
+        extra_fields={
+            "server_id": str(exc.server_id),
+            "credential_scope": exc.credential_scope,
+        },
     )
-    return _attach_cors_headers(request, response)
 
 
 @app.exception_handler(Exception)
