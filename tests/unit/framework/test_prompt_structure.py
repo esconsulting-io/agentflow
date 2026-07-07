@@ -108,6 +108,24 @@ def test_main_agent_prompt_single_homes_cache_and_task_protocols() -> None:
     assert prompt.count("Use `<tasks>` only for a short chat transcript list") == 1
 
 
+def test_main_agent_prompt_single_sources_repeated_rules() -> None:
+    prompt = _resolve_system_prompt(MAIN_AGENT_NAME)
+
+    assert prompt.count("Do not put raw UUIDs or internal IDs in narrative prose") == 1
+    assert "IDs belong inside XML components, not in prose" not in prompt
+    assert prompt.count("produce the draft artifact by default") == 1
+    assert "Draft artifacts are the default for outbound actions" not in prompt
+    assert prompt.count("The parent should call `get_cached_result` only when final synthesis needs the full rows") == 1
+    assert prompt.count("For display-only views") == 1
+    assert "For display-only requests" not in prompt
+    assert prompt.count("raw tool result") == 1
+    assert prompt.count("Never return an empty response") == 1
+    assert "Never respond with only an acknowledgment" not in prompt
+    assert prompt.count("emit all tool calls in a single response") == 1
+    assert "same tool-call batch" not in prompt
+    assert prompt.count("Approval timeout") == 1
+
+
 def test_sub_agent_prompts_keep_worker_context_without_root_ui() -> None:
     for agent_name in _sub_agent_names():
         prompt = _resolve_system_prompt(agent_name)

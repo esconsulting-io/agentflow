@@ -429,11 +429,6 @@ def _validate_default_agents(type_name: str, agent: str | list[str] | None) -> l
     else:
         raise TypeError(f"@artifact(artifact_type={type_name!r}) agent must be str | list[str] | None.")
 
-    if default_agents and MAIN_AGENT_NAME not in default_agents:
-        raise ValueError(
-            f"@artifact(artifact_type={type_name!r}) agent must include {MAIN_AGENT_NAME!r}; "
-            "use agent=[] only for artifact types that should not be assigned to default agents."
-        )
     return default_agents
 
 

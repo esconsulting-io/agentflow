@@ -225,19 +225,20 @@ class TestArtifactDecorator:
 
         assert _DEFAULTS["test_agent_opt_out"].default_agents == []
 
-    def test_artifact_rejects_agent_defaults_without_main_agent(self, isolated_registries):
+    def test_artifact_accepts_specialist_only_defaults(self, isolated_registries):
         from framework.artifacts import artifact
+        from framework.artifacts.defaults import _DEFAULTS
 
-        with pytest.raises(ValueError, match="must include 'MainAgent'"):
+        @artifact(
+            description="Test fixture artifact.",
+            artifact_type="test_agent_specific",
+            label="Test",
+            agent=["RecordsAgent"],
+        )
+        def summarize(content):
+            return {}
 
-            @artifact(
-                description="Test fixture artifact.",
-                artifact_type="test_agent_specific",
-                label="Test",
-                agent=["RecordsAgent"],
-            )
-            def summarize(content):
-                return {}
+        assert _DEFAULTS["test_agent_specific"].default_agents == ["RecordsAgent"]
 
     def test_artifact_rejects_malformed_agent_defaults(self, isolated_registries):
         from framework.artifacts import artifact

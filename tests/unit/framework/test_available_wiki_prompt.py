@@ -47,23 +47,14 @@ async def test_available_wiki_is_default_dynamic_prompt_block() -> None:
     assert "available_wiki" in get_default_dynamic_block_ids("MainAgent", role=ExecutionType.AGENT)
 
 
-async def test_available_wiki_renders_empty_map() -> None:
+async def test_available_wiki_omits_empty_map() -> None:
     with (
         patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=0)),
         patch.object(available_wiki_prompt, "list_wiki_page_summaries", new=AsyncMock(return_value=[])),
         patch.object(available_wiki_prompt, "list_wiki_directory_summaries", new=AsyncMock(return_value=[])),
+        pytest.raises(PromptBlockEmpty),
     ):
-        rendered = await available_wiki_prompt.render()
-
-    assert "<page_count>0</page_count>" in rendered
-    assert '<top_level_directories limit="40" truncated="false" />' in rendered
-    assert '<root_pages limit="20" truncated="false" />' in rendered
-    assert 'truncated="false"' in rendered
-    assert "organized like a folder tree" in rendered
-    assert "Use attachments, search_attachments, and read_file for raw evidence" in rendered
-    # The catalog block is a page map + brief guidance only; maintenance rules now
-    # live on the wiki tool descriptions (write_wiki/edit_wiki/delete_wiki).
-    assert "<maintenance_policy>" not in rendered
+        await available_wiki_prompt.render()
 
 
 async def test_available_wiki_renders_directories_and_root_pages_only() -> None:

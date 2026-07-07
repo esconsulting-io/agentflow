@@ -752,8 +752,10 @@ class TestArtifactDefaults:
         for name in EXPECTED_ARTIFACTS:
             assert name in _SUMMARIZERS, f"{name} summarizer not registered"
 
-    def test_all_framework_artifacts_target_main_agent(self):
-        missing = sorted(name for name, spec in _by_name().items() if "MainAgent" not in spec.default_agents)
+    def test_active_framework_artifacts_target_main_agent(self):
+        missing = sorted(
+            name for name, spec in _by_name().items() if spec.default_agents and "MainAgent" not in spec.default_agents
+        )
 
         assert missing == []
 

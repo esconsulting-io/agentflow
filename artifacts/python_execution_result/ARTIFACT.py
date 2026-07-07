@@ -52,6 +52,7 @@ def _artifact_count(result: dict[str, Any]) -> int:
         "Dormant preview contract for future sandboxed Python execution results. "
         "Not assigned to agents or cached tools until a safe runner is available."
     ),
+    agent=[],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:
     status = result.get("status") if isinstance(result.get("status"), str) else "unknown"

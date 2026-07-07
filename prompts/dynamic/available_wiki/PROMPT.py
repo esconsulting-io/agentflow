@@ -34,6 +34,9 @@ def _render_xml(
     root_pages_truncated = len(root_page_paths) > MAX_ROOT_PAGES
     directories_truncated = len(directories) > MAX_TOP_LEVEL_DIRECTORIES
 
+    if page_count == 0:
+        raise PromptBlockEmpty()
+
     lines = ["<available_wiki>"]
     lines.append(f"  <page_count>{page_count}</page_count>")
     lines.append(

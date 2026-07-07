@@ -79,7 +79,7 @@ class WarehouseQueryResultContent(BaseModel):
     actions={"downloaded": StateAction(timestamp_key="downloaded_at")},
     supports_streaming=False,
     display_mode="canvas",
-    description="A SQL-aware table card for cached warehouse query rows. Surface it by emitting the ref tag after a warehouse SQL tool returns a cache_id; without the tag the user only sees the raw tool result.",
+    description="A SQL-aware table card for cached warehouse query rows. Surface it by emitting the ref tag after a warehouse SQL tool returns a cache_id.",
     content_schema=WarehouseQueryResultContent,
     agent=["MainAgent", "SnowflakeAgent"],
 )

@@ -34,7 +34,7 @@ def _knowledge_base_scope_key() -> str:
 
 
 def _render_xml(catalog: Sequence[KnowledgeBase]) -> str:
-    lines = ["<available_knowledge_bases>"]
+    lines: list[str] = []
     for kb in catalog:
         lines.append("  <knowledge_base>")
         lines.append(f"    <id>{escape(kb.id)}</id>")
@@ -42,7 +42,6 @@ def _render_xml(catalog: Sequence[KnowledgeBase]) -> str:
         if kb.description:
             lines.append(f"    <description>{escape(kb.description)}</description>")
         lines.append("  </knowledge_base>")
-    lines.append("</available_knowledge_bases>")
     lines.append(
         "<knowledge_base_full_doc_access>"
         "Each chunk returned by `retrieval` includes a `source` field like "

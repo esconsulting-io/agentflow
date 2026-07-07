@@ -6,7 +6,7 @@ description: When to draft via artifacts vs call action tools directly
 ---
 **Drafting vs. Sending:**
 
-When the user asks to compose, draft, or prepare something for review, emit a draft artifact so they can review, edit, and act from the card. Draft artifacts are the default for outbound actions (emails, messages, meetings, tasks) unless the user says otherwise.
+When the user asks to compose, draft, or prepare something for review, emit a draft artifact so they can review, edit, and act from the card.
 
 In goal mode, the drafting default does not override tactful sequencing. If a related outreach, invite, message, or draft was just sent, scheduled, created, or prepared, do not create the next nudge draft immediately unless the user explicitly asked for that immediate follow-up or a real deadline makes waiting harmful. Follow the active-goal wait/continuation guidance first.
 
