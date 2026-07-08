@@ -10,12 +10,13 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
-from config.settings import MAIN_AGENT_NAME
+from config.settings import AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED, MAIN_AGENT_NAME
 from framework.attachments import resolve_file_attachments
 from framework.base_client import depends_on_client
 from framework.context.tool_context import get_bearer_token, get_tenant_id, get_user_id
 from framework.decorators import tool
 from framework.exceptions import ToolError
+from framework.integrations.shared_actions import execute_shared_integration_action
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.slack_integration_service import SLACK_APP_INTEGRATION_ID
@@ -102,6 +103,18 @@ SlackFileIdList = Annotated[list[SlackFileId], Field(min_length=1, max_length=MA
 
 logger = get_logger()
 
+_SLACK_OPERATION_ACTIONS: dict[str, tuple[str, str]] = {
+    "SlackConversations": ("channels_read", "slack.conversations.list"),
+    "SlackUsers": ("users_read", "slack.users.list"),
+    "SlackChannelHistory": ("message_history", "slack.messages.history"),
+    "SlackThreadReplies": ("message_history", "slack.threads.replies"),
+    "PostNoteToSlack": ("message_send", "syncly.slack.notes.post"),
+    "SendSlackMessage": ("message_send", "slack.messages.send"),
+    "SlackUploadFile": ("files_write", "slack.files.upload"),
+    "SlackAddReaction": ("reactions_write", "slack.reactions.add"),
+    "SlackSearchMessages": ("message_search", "slack.messages.search"),
+}
+
 
 def _slack_dependency(capability: str) -> tuple[dict[str, str], ...]:
     return ({"provider_id": SLACK_APP_INTEGRATION_ID, "capability": capability},)
@@ -127,7 +140,51 @@ async def _execute_slack_graphql(
     tool_name: str,
 ) -> dict[str, Any]:
     _require_slack_auth_context(tool_name=tool_name)
-    return await execute_graphql(operation_name, query, variables, tool_name=tool_name)
+
+    if not AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED:
+        return await execute_graphql(operation_name, query, variables, tool_name=tool_name)
+
+    capability, action = _slack_operation_action(operation_name, tool_name=tool_name)
+    payload = _slack_action_payload(operation_name, variables, tool_name=tool_name)
+    return await execute_shared_integration_action(
+        provider_id="slack",
+        capability=capability,
+        action=action,
+        payload=payload,
+        tool_name=tool_name,
+        graphql_execute=execute_graphql,
+        fallback_execute=lambda: execute_graphql(operation_name, query, variables, tool_name=tool_name),
+    )
+
+
+def _slack_operation_action(operation_name: str, *, tool_name: str) -> tuple[str, str]:
+    action = _SLACK_OPERATION_ACTIONS.get(operation_name)
+    if action is None:
+        raise ToolError(f"Unsupported Slack operation for shared action routing: {operation_name}", tool_name=tool_name)
+    return action
+
+
+def _slack_action_payload(
+    operation_name: str,
+    variables: dict[str, Any] | None,
+    *,
+    tool_name: str,
+) -> dict[str, Any]:
+    if variables is None:
+        return {}
+    if not isinstance(variables, dict):
+        raise ToolError("Slack GraphQL variables must be an object", tool_name=tool_name)
+    if operation_name in {
+        "PostNoteToSlack",
+        "SendSlackMessage",
+        "SlackUploadFile",
+        "SlackAddReaction",
+    }:
+        input_payload = variables.get("input")
+        if not isinstance(input_payload, dict):
+            raise ToolError("Slack mutation variables.input must be an object", tool_name=tool_name)
+        return input_payload
+    return variables
 
 
 # ---------- Tools ----------

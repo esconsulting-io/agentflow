@@ -169,6 +169,71 @@ async def test_list_slack_channels_uses_api_conversation_contract(monkeypatch: p
     ]
 
 
+async def test_list_slack_channels_can_route_through_shared_action(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        captured["operation_name"] = operation_name
+        captured["query"] = query
+        captured["variables"] = variables
+        captured["kwargs"] = kwargs
+        return {
+            "integrationActionExecute": {
+                "providerId": "slack",
+                "action": "slack.conversations.list",
+                "ownerPlatform": "syncly",
+                "ok": True,
+                "data": {
+                    "slackConversations": [
+                        {
+                            "id": "C123",
+                            "name": "general",
+                            "conversation_type": "public_channel",
+                            "is_private": False,
+                            "is_member": True,
+                        }
+                    ]
+                },
+                "error": None,
+                "reasonCode": None,
+            }
+        }
+
+    monkeypatch.setattr(slack_tools, "AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED", True)
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await slack_tools.list_slack_channels(query="general")
+
+    assert captured["operation_name"] == "IntegrationActionExecute"
+    assert "integrationActionExecute" in captured["query"]
+    assert captured["variables"] == {
+        "input": {
+            "providerId": "slack",
+            "capability": "channels_read",
+            "action": "slack.conversations.list",
+            "payload": {"includeDirectMessages": True},
+            "consumer": {"platform": "agentflow", "surface": "tool_runtime"},
+        }
+    }
+    assert captured["kwargs"] == {
+        "tool_name": "list_slack_channels",
+        "timeout": 30.0,
+        "max_attempts": 1,
+    }
+    assert result == [
+        {
+            "id": "C123",
+            "name": "general",
+            "conversation_type": "public_channel",
+            "dm_user_id": None,
+            "is_private": False,
+            "is_member": True,
+        }
+    ]
+
+
 async def test_find_slack_users_uses_api_user_contract(monkeypatch: pytest.MonkeyPatch) -> None:
     captured: dict[str, object] = {}
 
