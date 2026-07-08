@@ -9,9 +9,12 @@ from framework.exceptions import ToolError
 from framework.integrations import availability
 from framework.integrations.availability import (
     IntegrationAvailability,
+    agent_available_for_integrations,
     clear_integration_availability_resolvers,
     filter_required_integration_tools,
     get_integration_availability,
+    get_required_integration_ids_for_agent,
+    get_tool_integration_availability,
     register_integration_availability_resolver,
     resolve_required_integration_api_key,
 )
@@ -20,7 +23,7 @@ from framework.services.tenant_external_api_key_service import (
     IntegrationFieldStatus,
     IntegrationStatus,
 )
-from framework.tools.integration_dependencies import ToolIntegrationDependency
+from framework.tools.integration_dependencies import ToolIntegrationDependency, ToolIntegrationDependencyAvailability
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -227,6 +230,128 @@ async def test_filter_required_integration_tools_honors_custom_native_resolver(
     filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
 
     assert filtered == []
+
+
+async def test_filter_required_integration_tools_honors_declared_capabilities(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+
+    async def fake_slack_dependency_availability(tenant_id: str | None, dependency: ToolIntegrationDependency):
+        assert tenant_id == "tenant-a"
+        configured = dependency.capability != "message_search"
+        return ToolIntegrationDependencyAvailability(
+            provider_id=dependency.provider_id,
+            required=dependency.required,
+            capability=dependency.capability,
+            visibility=dependency.visibility,
+            configured=configured,
+            available=configured,
+            source="shared",
+            missing_fields=(),
+            fields=(),
+            missing_capabilities=() if configured or dependency.capability is None else (dependency.capability,),
+            reason_code=None if configured else "missing_scope",
+        )
+
+    monkeypatch.setattr(
+        "framework.services.slack_integration_service.resolve_slack_dependency_availability",
+        fake_slack_dependency_availability,
+    )
+    tools = [
+        SimpleNamespace(
+            name="send_slack_message",
+            integration_dependencies=(ToolIntegrationDependency(provider_id="slack_agent", capability="message_send"),),
+        ),
+        SimpleNamespace(
+            name="search_slack_messages",
+            integration_dependencies=(
+                ToolIntegrationDependency(provider_id="slack_agent", capability="message_search"),
+            ),
+        ),
+    ]
+
+    filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
+
+    assert [tool.name for tool in filtered] == ["send_slack_message"]
+
+
+async def test_get_tool_integration_availability_returns_per_capability_details(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_slack_dependency_availability(tenant_id: str | None, dependency: ToolIntegrationDependency):
+        assert tenant_id == "tenant-a"
+        configured = dependency.capability == "message_send"
+        return ToolIntegrationDependencyAvailability(
+            provider_id=dependency.provider_id,
+            required=dependency.required,
+            capability=dependency.capability,
+            visibility=dependency.visibility,
+            configured=configured,
+            available=configured,
+            source="shared",
+            missing_fields=(),
+            fields=(),
+            missing_capabilities=() if configured or dependency.capability is None else (dependency.capability,),
+            reason_code=None if configured else "missing_scope",
+            reason=None if configured else f"Slack capability {dependency.capability!r} is unavailable.",
+        )
+
+    monkeypatch.setattr(
+        "framework.services.slack_integration_service.resolve_slack_dependency_availability",
+        fake_slack_dependency_availability,
+    )
+    tool = SimpleNamespace(
+        name="slack_mixed",
+        integration_dependencies=(
+            ToolIntegrationDependency(provider_id="slack_agent", capability="message_send"),
+            ToolIntegrationDependency(provider_id="slack_agent", capability="message_search"),
+            ToolIntegrationDependency(
+                provider_id="slack_agent",
+                capability="admin_runtime",
+                visibility="runtime",
+            ),
+        ),
+    )
+
+    result = await get_tool_integration_availability(tool, tenant_id="tenant-a", include_runtime_only=False)
+
+    assert result.tool_name == "slack_mixed"
+    assert result.available is False
+    assert [dependency.capability for dependency in result.dependencies] == ["message_send", "message_search"]
+    search_dependency = result.dependencies[1]
+    assert search_dependency.available is False
+    assert search_dependency.source == "shared"
+    assert search_dependency.missing_capabilities == ("message_search",)
+    assert search_dependency.reason_code == "missing_scope"
+
+
+async def test_agent_integration_dependencies_hide_unavailable_manifest_bound_agent() -> None:
+    async def slack_unavailable(tenant_id: str | None) -> IntegrationAvailability:
+        assert tenant_id == "tenant-a"
+        return IntegrationAvailability(
+            integration_id="slack_agent",
+            configured=False,
+            source="none",
+            status="unconfigured",
+            reason="Slack is not configured.",
+        )
+
+    register_integration_availability_resolver("slack_agent", slack_unavailable)
+
+    assert get_required_integration_ids_for_agent("SlackAgent", parent_agent_name="MainAgent") == ("slack_agent",)
+    assert (
+        await agent_available_for_integrations("SlackAgent", parent_agent_name="MainAgent", tenant_id="tenant-a")
+        is False
+    )
+
+
+async def test_agent_integration_dependencies_keep_unbound_agent() -> None:
+    assert get_required_integration_ids_for_agent("ResearchAgent", parent_agent_name="MainAgent") == ()
+    assert (
+        await agent_available_for_integrations("ResearchAgent", parent_agent_name="MainAgent", tenant_id="tenant-a")
+        is True
+    )
 
 
 async def test_resolve_required_integration_api_key_raises_tool_error_when_unconfigured(

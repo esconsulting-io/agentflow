@@ -11,8 +11,9 @@ from typing import Any
 
 from sqlalchemy import text
 
+from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
 from framework.agents.agent import Agent
-from framework.database.connection import get_database
+from framework.database.connection import get_current_tenant, get_database
 from framework.models.approval_models import validate_approval_timeout_seconds
 from framework.models.enums import ExecutionType
 from framework.registry import tool_registry
@@ -456,11 +457,22 @@ class AgentFactory:
         try:
             async with db.async_session_factory() as session:
                 result = await session.execute(
-                    text("SELECT child_id FROM agent_subagents WHERE parent_id = :parent_id AND is_active = true"),
+                    text("""
+                        SELECT rel.child_id, child.name AS child_name
+                        FROM agent_subagents rel
+                        LEFT JOIN agents child ON child.id = rel.child_id
+                        WHERE rel.parent_id = :parent_id
+                          AND rel.is_active = true
+                    """),
                     {"parent_id": parent_id},
                 )
-                child_ids = [str(row[0]) for row in result.fetchall()]
+                child_rows = [(str(row[0]), str(row[1] or row[0])) for row in result.fetchall()]
 
+            if not child_rows:
+                return
+
+            available_child_rows = await cls._filter_available_sub_agents(parent_agent, child_rows)
+            child_ids = [child_id for child_id, _child_name in available_child_rows]
             if not child_ids:
                 return
 
@@ -532,6 +544,39 @@ class AgentFactory:
         except Exception as e:
             logger.error(f"Could not load sub-agents for agent {parent_id}: {e}")
             raise
+
+    @classmethod
+    async def _filter_available_sub_agents(
+        cls,
+        parent_agent: Agent,
+        child_rows: list[tuple[str, str]],
+    ) -> list[tuple[str, str]]:
+        if not AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED:
+            return child_rows
+
+        from framework.integrations.availability import agent_available_for_integrations
+
+        tenant_id = get_current_tenant()
+        availability_checks = await asyncio.gather(
+            *(
+                agent_available_for_integrations(
+                    child_name,
+                    parent_agent_name=parent_agent.name,
+                    tenant_id=tenant_id,
+                )
+                for _child_id, child_name in child_rows
+            )
+        )
+        available_rows: list[tuple[str, str]] = []
+        for (child_id, child_name), is_available in zip(child_rows, availability_checks, strict=True):
+            if is_available:
+                available_rows.append((child_id, child_name))
+                continue
+            logger.info(
+                f"Skipping sub-agent '{child_name}' for '{parent_agent.name}' because a required integration "
+                "is not configured"
+            )
+        return available_rows
 
     @classmethod
     def _parent_scoped_sub_agent(cls, parent_agent: Agent, sub_agent: Agent) -> Agent:

@@ -3,11 +3,17 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
 
 from framework.agents.agent_factory import AgentFactory
+from framework.integrations.availability import (
+    IntegrationAvailability,
+    clear_integration_availability_resolvers,
+    register_integration_availability_resolver,
+)
 from framework.models.agent_models import AgentConfig
 
 pytestmark = pytest.mark.unit
@@ -22,9 +28,15 @@ class _Result:
 
 
 class _FakeSession:
-    def __init__(self, relationships: dict[str, list[str]], tool_states: dict[str, dict[str, bool]] | None = None):
+    def __init__(
+        self,
+        relationships: dict[str, list[str]],
+        tool_states: dict[str, dict[str, bool]] | None = None,
+        child_names: dict[str, str] | None = None,
+    ):
         self.relationships = relationships
         self.tool_states = tool_states or {}
+        self.child_names = child_names or {}
         self.params_seen: list[dict[str, Any]] = []
         self.sql_seen: list[str] = []
 
@@ -42,7 +54,12 @@ class _FakeSession:
             ]
             return _Result(rows=rows)
         if "FROM agent_subagents" in sql:
-            return _Result(rows=[(child_id,) for child_id in self.relationships.get(params["parent_id"], [])])
+            return _Result(
+                rows=[
+                    (child_id, self.child_names.get(child_id, child_id))
+                    for child_id in self.relationships.get(params["parent_id"], [])
+                ]
+            )
         return _Result(rows=[])
 
 
@@ -217,6 +234,75 @@ async def test_failed_sub_agent_load_does_not_skip_siblings(monkeypatch):
     assert parent.tool_manager.get_tool_by_id("good_child") is not None
     assert parent.tool_manager.get_tool_by_id("bad_child") is None
     assert "good_child" in parent.list_sub_agent_ids()
+
+
+async def test_manifest_bound_sub_agent_stays_registered_until_integration_gating_enabled(monkeypatch):
+    monkeypatch.setattr(
+        "framework.agents.agent_factory.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED",
+        False,
+    )
+
+    rows = [("slack_child", "SlackAgent")]
+
+    async def unexpected_availability_check(*args, **kwargs):
+        raise AssertionError("integration availability should not be checked before rollout is enabled")
+
+    monkeypatch.setattr(
+        "framework.integrations.availability.agent_available_for_integrations",
+        unexpected_availability_check,
+    )
+
+    result = await AgentFactory._filter_available_sub_agents(SimpleNamespace(name="MainAgent"), rows)
+
+    assert result == rows
+
+
+async def test_unavailable_manifest_bound_sub_agent_is_not_registered(monkeypatch):
+    monkeypatch.setattr(
+        "framework.agents.agent_factory.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED",
+        True,
+    )
+    db = _FakeDB()
+    db.agents["parent"] = AgentConfig(
+        id="parent",
+        name="MainAgent",
+        is_system_agent=False,
+        metadata={},
+    )
+    db.agents["slack_child"] = AgentConfig(
+        id="slack_child",
+        name="SlackAgent",
+        is_system_agent=False,
+        metadata={},
+    )
+    db.session = _FakeSession(
+        relationships={"parent": ["slack_child"], "slack_child": []},
+        child_names={"slack_child": "SlackAgent"},
+    )
+
+    async def _get_database():
+        return db
+
+    async def slack_unavailable(_tenant_id: str | None) -> IntegrationAvailability:
+        return IntegrationAvailability(
+            integration_id="slack_agent",
+            configured=False,
+            source="none",
+            status="unconfigured",
+            reason="Slack is not configured.",
+        )
+
+    clear_integration_availability_resolvers()
+    register_integration_availability_resolver("slack_agent", slack_unavailable)
+    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+
+    try:
+        parent = await AgentFactory.create_from_db("parent")
+    finally:
+        clear_integration_availability_resolvers()
+
+    assert parent.tool_manager.get_tool_by_id("slack_child") is None
+    assert parent.list_sub_agent_ids() == []
 
 
 async def test_name_colliding_sub_agent_is_skipped_not_aborting_parent_build(monkeypatch):

@@ -94,6 +94,8 @@ def test_require_native_manifest_accepts_snowflake_and_rejects_external_key_prov
 
     with pytest.raises(ValueError, match="not a native manifest-backed provider"):
         _require_native_manifest("perplexity")
+    with pytest.raises(ValueError, match="not supported by this provisioning service"):
+        _require_native_manifest("slack_agent")
 
 
 def test_provisioning_state_reports_enabled_when_every_binding_is_enabled() -> None:
@@ -200,7 +202,7 @@ async def test_native_states_for_statuses_fetches_only_native_integrations(
     monkeypatch.setattr(integrations_endpoint_module, "_safe_native_state", safe_native_state)
 
     states = await integrations_endpoint_module._native_states_for_statuses(
-        [_integration_status("perplexity"), _integration_status("snowflake")],
+        [_integration_status("perplexity"), _integration_status("snowflake"), _integration_status("slack_agent")],
         "tenant-a",
     )
 

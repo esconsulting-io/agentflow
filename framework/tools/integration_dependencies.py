@@ -22,8 +22,8 @@ TOOL_INTEGRATION_DEPENDENCY_VISIBILITIES = frozenset(
     }
 )
 
-IntegrationDependencyFieldSource: TypeAlias = Literal["tenant", "platform", "default", "none"]
-IntegrationDependencySource: TypeAlias = Literal["tenant", "platform", "default", "mixed", "none"]
+IntegrationDependencyFieldSource: TypeAlias = Literal["tenant", "platform", "default", "shared", "none"]
+IntegrationDependencySource: TypeAlias = Literal["tenant", "platform", "default", "shared", "mixed", "none"]
 
 
 @dataclass(frozen=True, slots=True)
@@ -111,6 +111,9 @@ class ToolIntegrationDependencyAvailability:
     source: IntegrationDependencySource
     missing_fields: tuple[str, ...]
     fields: tuple[ToolIntegrationDependencyFieldAvailability, ...]
+    missing_capabilities: tuple[str, ...] = ()
+    reason_code: str | None = None
+    reason: str | None = None
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {
@@ -121,10 +124,15 @@ class ToolIntegrationDependencyAvailability:
             "available": self.available,
             "source": self.source,
             "missing_fields": list(self.missing_fields),
+            "missing_capabilities": list(self.missing_capabilities),
             "fields": [field.to_dict() for field in self.fields],
         }
         if self.capability is not None:
             payload["capability"] = self.capability
+        if self.reason_code is not None:
+            payload["reason_code"] = self.reason_code
+        if self.reason is not None:
+            payload["reason"] = self.reason
         return payload
 
 

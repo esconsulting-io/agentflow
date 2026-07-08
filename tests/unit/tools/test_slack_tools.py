@@ -29,6 +29,28 @@ def _schema_branch(schema: dict, field_name: str, schema_type: str) -> dict:
     raise AssertionError(f"No {schema_type} schema branch found for {field_name}: {field}")
 
 
+async def test_slack_tools_declare_slack_integration_dependencies() -> None:
+    expected_capabilities = {
+        "list_slack_channels": "channels_read",
+        "find_slack_users": "users_read",
+        "get_slack_channel_history": "message_history",
+        "get_slack_thread_replies": "message_history",
+        "post_meeting_notes_to_slack": "message_send",
+        "send_slack_message": "message_send",
+        "add_slack_reaction": "reactions_write",
+        "send_slack_dm": "message_send",
+        "search_slack_messages": "message_search",
+    }
+
+    for tool_func_name, capability in expected_capabilities.items():
+        tool_instance = getattr(slack_tools, tool_func_name).get()
+        assert len(tool_instance.integration_dependencies) == 1
+        dependency = tool_instance.integration_dependencies[0]
+        assert dependency.provider_id == slack_tools.SLACK_APP_INTEGRATION_ID
+        assert dependency.capability == capability
+        assert dependency.required is True
+
+
 async def test_slack_tool_schemas_expose_bounds_patterns_and_split_reaction_tool() -> None:
     channels_schema = _schema_for(slack_tools.list_slack_channels)
     assert channels_schema["properties"]["limit"]["maximum"] == slack_tools.MAX_SLACK_CHANNEL_LIMIT

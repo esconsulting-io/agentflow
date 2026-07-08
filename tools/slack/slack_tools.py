@@ -18,6 +18,7 @@ from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.services.slack_integration_service import SLACK_APP_INTEGRATION_ID
 from framework.utils.graphql_helper import execute_graphql
 from tools.slack._queries import (
     POST_NOTE_TO_SLACK_MUTATION,
@@ -102,6 +103,10 @@ SlackFileIdList = Annotated[list[SlackFileId], Field(min_length=1, max_length=MA
 logger = get_logger()
 
 
+def _slack_dependency(capability: str) -> tuple[dict[str, str], ...]:
+    return ({"provider_id": SLACK_APP_INTEGRATION_ID, "capability": capability},)
+
+
 def _slack_api_error(value: Any) -> str:
     return redact_text(str(value or "Unknown error"), max_chars=500)
 
@@ -141,6 +146,7 @@ async def _execute_slack_graphql(
     group="Slack",
     icon="slack",
     source_type="slack",
+    integration_dependencies=_slack_dependency("channels_read"),
 )
 async def list_slack_channels(
     include_direct_messages: bool = False,
@@ -252,6 +258,7 @@ async def list_slack_channels(
     group="Slack",
     icon="slack",
     source_type="slack",
+    integration_dependencies=_slack_dependency("users_read"),
 )
 async def find_slack_users(
     query: SlackQuery,
@@ -318,6 +325,7 @@ async def find_slack_users(
     icon="slack",
     source_type="slack",
     evictable=True,
+    integration_dependencies=_slack_dependency("message_history"),
 )
 async def get_slack_channel_history(
     channel_id: SlackConversationId,
@@ -399,6 +407,7 @@ async def get_slack_channel_history(
     icon="slack",
     source_type="slack",
     evictable=True,
+    integration_dependencies=_slack_dependency("message_history"),
 )
 async def get_slack_thread_replies(
     channel_id: SlackConversationId,
@@ -484,6 +493,7 @@ async def get_slack_thread_replies(
     icon="slack",
     source_type="slack",
     require_approval=True,
+    integration_dependencies=_slack_dependency("message_send"),
 )
 async def post_meeting_notes_to_slack(
     note_uuid: SlackNoteUuid,
@@ -833,6 +843,7 @@ async def _send_slack_message_via_graphql(
     icon="slack",
     source_type="slack",
     require_approval=True,
+    integration_dependencies=_slack_dependency("message_send"),
 )
 async def send_slack_message(
     channel_id: SlackConversationId,
@@ -934,6 +945,7 @@ async def send_slack_message(
     group="Slack",
     icon="slack",
     source_type="slack",
+    integration_dependencies=_slack_dependency("reactions_write"),
 )
 async def add_slack_reaction(
     channel_id: SlackConversationId,
@@ -984,6 +996,7 @@ async def add_slack_reaction(
     icon="slack",
     source_type="slack",
     require_approval=True,
+    integration_dependencies=_slack_dependency("message_send"),
 )
 async def send_slack_dm(
     user_id: SlackUserId,
@@ -1138,6 +1151,7 @@ async def _upload_slack_files(
     icon="slack",
     source_type="slack",
     evictable=True,
+    integration_dependencies=_slack_dependency("message_search"),
 )
 async def search_slack_messages(
     query: SlackQuery,

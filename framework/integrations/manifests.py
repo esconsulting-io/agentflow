@@ -15,12 +15,20 @@ from dataclasses import dataclass
 import re
 from typing import Any, Literal
 
-IntegrationAuthScheme = Literal["api_key", "bearer_token", "oauth_client_credentials", "key_pair"]
-IntegrationCredentialMode = Literal["external_api_key", "managed_key_pair"]
+IntegrationAuthScheme = Literal[
+    "api_key",
+    "bearer_token",
+    "oauth_client_credentials",
+    "oauth_authorization_code",
+    "key_pair",
+]
+IntegrationCredentialMode = Literal["external_api_key", "managed_key_pair", "managed_oauth_installation"]
 IntegrationAgentBindingType = Literal["sub_agent"]
 
-_AUTH_SCHEMES: frozenset[str] = frozenset({"api_key", "bearer_token", "oauth_client_credentials", "key_pair"})
-_CREDENTIAL_MODES: frozenset[str] = frozenset({"external_api_key", "managed_key_pair"})
+_AUTH_SCHEMES: frozenset[str] = frozenset(
+    {"api_key", "bearer_token", "oauth_client_credentials", "oauth_authorization_code", "key_pair"}
+)
+_CREDENTIAL_MODES: frozenset[str] = frozenset({"external_api_key", "managed_key_pair", "managed_oauth_installation"})
 _AGENT_BINDING_TYPES: frozenset[str] = frozenset({"sub_agent"})
 _IDENTIFIER_RE = re.compile(r"^[a-z][a-z0-9_]*$")
 _ENV_VAR_RE = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -518,6 +526,79 @@ INTEGRATION_MANIFESTS: Mapping[str, IntegrationManifest] = {
                 tool_name="execute_sql",
                 agent_name="SnowflakeAgent",
                 capability="read_only_sql_execution",
+            ),
+        ),
+    ),
+    "slack_agent": IntegrationManifest(
+        provider_id="slack_agent",
+        display_name="Slack",
+        category="communications",
+        description="Slack workspace OAuth installation and message tools.",
+        auth_scheme="oauth_authorization_code",
+        credential_mode="managed_oauth_installation",
+        docs_url="https://api.slack.com/authentication/oauth-v2",
+        probe=None,
+        capabilities=(
+            "channels_read",
+            "users_read",
+            "message_history",
+            "message_search",
+            "message_send",
+            "reactions_write",
+        ),
+        fields=(),
+        agent_bindings=(
+            IntegrationAgentBinding(
+                agent_name="SlackAgent",
+                binding_type="sub_agent",
+                parent_agent_name="MainAgent",
+            ),
+        ),
+        tool_bindings=(
+            IntegrationToolBinding(
+                tool_name="list_slack_channels",
+                agent_name="SlackAgent",
+                capability="channels_read",
+            ),
+            IntegrationToolBinding(
+                tool_name="find_slack_users",
+                agent_name="SlackAgent",
+                capability="users_read",
+            ),
+            IntegrationToolBinding(
+                tool_name="get_slack_channel_history",
+                agent_name="SlackAgent",
+                capability="message_history",
+            ),
+            IntegrationToolBinding(
+                tool_name="get_slack_thread_replies",
+                agent_name="SlackAgent",
+                capability="message_history",
+            ),
+            IntegrationToolBinding(
+                tool_name="post_meeting_notes_to_slack",
+                agent_name="MainAgent",
+                capability="message_send",
+            ),
+            IntegrationToolBinding(
+                tool_name="send_slack_message",
+                agent_name="MainAgent",
+                capability="message_send",
+            ),
+            IntegrationToolBinding(
+                tool_name="add_slack_reaction",
+                agent_name="MainAgent",
+                capability="reactions_write",
+            ),
+            IntegrationToolBinding(
+                tool_name="send_slack_dm",
+                agent_name="MainAgent",
+                capability="message_send",
+            ),
+            IntegrationToolBinding(
+                tool_name="search_slack_messages",
+                agent_name="SlackAgent",
+                capability="message_search",
             ),
         ),
     ),

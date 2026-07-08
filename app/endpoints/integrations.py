@@ -18,14 +18,17 @@ from __future__ import annotations
 
 import asyncio
 from datetime import datetime
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Request
+from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import SuccessResponse, get_agent_registry
-from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from app.middleware.auth0_middleware import Auth0User, get_current_principal, security
+from framework.integrations.availability import IntegrationAvailability, get_integration_availability
 from framework.integrations.credential_resolver import get_credential_resolver
 from framework.integrations.manifests import INTEGRATION_SPECS, IntegrationField, IntegrationManifest
 from framework.integrations.native_provisioning import (
@@ -48,7 +51,8 @@ from framework.services.tenant_external_api_key_service import (
 router = APIRouter(prefix="/integrations", tags=["integrations"])
 logger = get_logger()
 
-IntegrationSource = Literal["tenant", "platform", "default", "managed_secret", "none"]
+IntegrationSource = Literal["tenant", "platform", "default", "managed_secret", "shared", "none"]
+_INTEGRATION_SOURCES: frozenset[str] = frozenset({"tenant", "platform", "default", "managed_secret", "shared", "none"})
 
 
 def _field_is_secret(field: IntegrationField) -> bool:
@@ -242,6 +246,22 @@ def _integration_configured(status: IntegrationStatus) -> bool:
     )
 
 
+def _coerce_integration_source(source: str) -> IntegrationSource:
+    if source in _INTEGRATION_SOURCES:
+        return cast(IntegrationSource, source)
+    return "none"
+
+
+def _integration_availability_state(
+    status: str, *, configured: bool
+) -> Literal["available", "not_configured", "error"]:
+    if configured:
+        return "available"
+    if status == INTEGRATION_STATUS_ERROR:
+        return "error"
+    return "not_configured"
+
+
 def _availability_response(
     *,
     configured: bool,
@@ -253,6 +273,15 @@ def _availability_response(
         state="available" if configured else "not_configured",
         source=source,
         message=message,
+    )
+
+
+def _runtime_availability_response(availability: IntegrationAvailability) -> IntegrationAvailabilityResponse:
+    return IntegrationAvailabilityResponse(
+        configured=availability.configured,
+        state=_integration_availability_state(availability.status, configured=availability.configured),
+        source=_coerce_integration_source(availability.source),
+        message=availability.reason,
     )
 
 
@@ -276,6 +305,7 @@ def _integration_response(
     status: IntegrationStatus,
     *,
     native_state: NativeIntegrationState | None = None,
+    runtime_availability: IntegrationAvailability | None = None,
 ) -> IntegrationResponse:
     spec = INTEGRATION_SPECS[status.integration_id]
     field_specs = [
@@ -312,6 +342,11 @@ def _integration_response(
             message=native_state.availability.message,
         )
         provisioning = _native_provisioning_response(native_state)
+        integration_status = INTEGRATION_STATUS_CONFIGURED if configured else INTEGRATION_STATUS_UNCONFIGURED
+    elif runtime_availability is not None:
+        configured = runtime_availability.configured
+        source = _coerce_integration_source(runtime_availability.source)
+        availability = _runtime_availability_response(runtime_availability)
         integration_status = INTEGRATION_STATUS_CONFIGURED if configured else INTEGRATION_STATUS_UNCONFIGURED
     return IntegrationResponse(
         id=status.integration_id,
@@ -375,7 +410,7 @@ async def _native_states_for_statuses(
     native_ids = [
         status.integration_id
         for status in statuses
-        if not INTEGRATION_SPECS[status.integration_id].uses_external_api_keys
+        if _uses_native_provisioning(INTEGRATION_SPECS[status.integration_id])
     ]
     if not native_ids:
         return {}
@@ -398,6 +433,68 @@ async def _safe_native_state(provider_id: str, tenant_id: str) -> NativeIntegrat
             data={"provider_id": provider_id, "error_type": type(exc).__name__},
         )
         return None
+
+
+def _uses_native_provisioning(spec: IntegrationManifest) -> bool:
+    return spec.credential_mode == "managed_key_pair"
+
+
+def _uses_managed_oauth_installation(spec: IntegrationManifest) -> bool:
+    return spec.credential_mode == "managed_oauth_installation"
+
+
+async def _managed_oauth_availabilities_for_statuses(
+    statuses: list[IntegrationStatus],
+    tenant_id: str,
+) -> dict[str, IntegrationAvailability]:
+    integration_ids = [
+        status.integration_id
+        for status in statuses
+        if _uses_managed_oauth_installation(INTEGRATION_SPECS[status.integration_id])
+    ]
+    if not integration_ids:
+        return {}
+    resolved = await asyncio.gather(
+        *(get_integration_availability(integration_id, tenant_id=tenant_id) for integration_id in integration_ids),
+    )
+    return dict(zip(integration_ids, resolved, strict=True))
+
+
+async def _test_managed_oauth_integration(
+    spec: IntegrationManifest,
+    tenant_id: str,
+) -> IntegrationTestResponse:
+    if spec.provider_id != "slack_agent":
+        raise HTTPException(
+            status_code=400,
+            detail=f"Managed OAuth integration {spec.provider_id!r} does not support connection tests.",
+        )
+
+    from framework.services.slack_integration_service import get_slack_integration_service
+
+    availability = await get_integration_availability(spec.provider_id, tenant_id=tenant_id)
+    if not availability.configured:
+        return IntegrationTestResponse(ok=False, error=availability.reason)
+
+    service = get_slack_integration_service()
+    installations = await service.list_installations(tenant_id=tenant_id, include_disabled=False)
+    if not installations:
+        return IntegrationTestResponse(ok=False, error="No enabled Slack workspace installation is available.")
+
+    try:
+        result = await service.test_installation_connection(
+            tenant_id=tenant_id,
+            slack_team_id=str(installations[0].slack_team_id),
+        )
+    except Exception as exc:  # noqa: BLE001 - connection tests return sanitized status instead of raw 500s
+        error = redact_text(str(exc), max_chars=500) or "Slack connection test failed."
+        logger.warning(
+            f"Slack managed OAuth integration test failed for {tenant_id}: {error}",
+            event="integration.test.slack_failed",
+            data={"integration_id": spec.provider_id, "error_type": type(exc).__name__},
+        )
+        return IntegrationTestResponse(ok=False, error=error)
+    return IntegrationTestResponse(ok=result.ok, error=result.error)
 
 
 async def _invalidate_native_integration_caches(operation: str) -> None:
@@ -428,14 +525,22 @@ async def _invalidate_native_integration_caches_best_effort(operation: str) -> N
 @router.get("", response_model=IntegrationListResponse)
 async def list_integrations(
     current_user: Auth0User = Depends(get_current_principal),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> IntegrationListResponse:
     """List every integration with its per-tenant configuration status."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    await set_request_tool_context(current_user=current_user, credentials=credentials)
     statuses = await get_tenant_external_api_key_service().list_integration_status(current_user.tenant_name)
     native_states = await _native_states_for_statuses(statuses, current_user.tenant_name)
+    managed_oauth_availabilities = await _managed_oauth_availabilities_for_statuses(statuses, current_user.tenant_name)
     return IntegrationListResponse(
         integrations=[
-            _integration_response(status, native_state=native_states.get(status.integration_id)) for status in statuses
+            _integration_response(
+                status,
+                native_state=native_states.get(status.integration_id),
+                runtime_availability=managed_oauth_availabilities.get(status.integration_id),
+            )
+            for status in statuses
         ]
     )
 
@@ -444,14 +549,20 @@ async def list_integrations(
 async def get_integration(
     integration_id: str = Path(..., min_length=1, max_length=64),
     current_user: Auth0User = Depends(get_current_principal),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> IntegrationResponse:
     """Return a single integration with its per-tenant configuration status."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
+    await set_request_tool_context(current_user=current_user, credentials=credentials)
     status = await _integration_status_or_404(current_user.tenant_name, integration_id)
     native_state = None
-    if not INTEGRATION_SPECS[integration_id].uses_external_api_keys:
+    runtime_availability = None
+    spec = INTEGRATION_SPECS[integration_id]
+    if _uses_native_provisioning(spec):
         native_state = await _safe_native_state(integration_id, current_user.tenant_name)
-    return _integration_response(status, native_state=native_state)
+    elif _uses_managed_oauth_installation(spec):
+        runtime_availability = await get_integration_availability(integration_id, tenant_id=current_user.tenant_name)
+    return _integration_response(status, native_state=native_state, runtime_availability=runtime_availability)
 
 
 @router.put("/{integration_id}", response_model=IntegrationResponse)
@@ -533,12 +644,14 @@ async def test_integration(
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     spec = _require_known_integration(integration_id)
     tenant_id = current_user.tenant_name
-    if not spec.uses_external_api_keys:
+    if _uses_native_provisioning(spec):
         try:
             result = await get_native_integration_provisioning_service().test_connection(integration_id, tenant_id)
             return IntegrationTestResponse(ok=result.ok, error=result.error)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if _uses_managed_oauth_installation(spec):
+        return await _test_managed_oauth_integration(spec, tenant_id)
 
     ok = True
     error: str | None = None
@@ -627,6 +740,11 @@ async def install_integration(
         raise HTTPException(
             status_code=400,
             detail=f"Integration {integration_id!r} is configured by saving credentials, not catalog install.",
+        )
+    if not _uses_native_provisioning(spec):
+        raise HTTPException(
+            status_code=400,
+            detail=f"Integration {integration_id!r} is managed through its dedicated OAuth endpoints.",
         )
     try:
         result = await get_native_integration_provisioning_service().install(integration_id, current_user.tenant_name)

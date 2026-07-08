@@ -56,6 +56,7 @@ from framework.agents.sub_agent import SubAgent
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.exceptions import ToolError, ToolExecutionError, ToolValidationError
+from framework.integrations.availability import get_tool_integration_availability
 from framework.integrations.tool_dependencies import integration_dependency_payload
 from framework.mcp.service import McpService
 from framework.mentions.catalog import list_mention_types
@@ -585,6 +586,26 @@ def _tool_integration_dependencies_for_response(tool) -> list[dict[str, Any]]:
     return integration_dependency_payload(tool.name)
 
 
+async def _tool_integration_availability_for_response(tool) -> dict[str, Any] | None:
+    """Return catalog-visible integration availability without blocking tool catalog reads on lookup failures."""
+    dependency_payload = _tool_integration_dependencies_for_response(tool)
+    if not dependency_payload:
+        return None
+    try:
+        availability = await get_tool_integration_availability(tool, include_runtime_only=False)
+    except Exception as exc:  # noqa: BLE001 - catalog metadata must remain visible if availability lookup fails.
+        reason = redact_text(str(exc), max_chars=500)
+        logger.warning(
+            f"Could not resolve integration availability for tool '{tool.name}': {reason}",
+            event="tool_catalog.integration_availability_lookup_failed",
+            data={"tool_name": getattr(tool, "name", None), "error_type": type(exc).__name__},
+        )
+        return None
+    if not availability.dependencies:
+        return None
+    return availability.to_dict()
+
+
 async def _build_tool_info(
     tool,
     agent,
@@ -701,6 +722,7 @@ async def _build_tool_info(
         supports_async=getattr(tool, "supports_async", False),
         client_dependencies=list(getattr(tool, "client_dependencies", ()) or []),
         integration_dependencies=_tool_integration_dependencies_for_response(tool),
+        integration_availability=await _tool_integration_availability_for_response(tool),
         has_credentials=getattr(tool, "credentials", None) is not None,
         is_system_tool=is_system_tool,
         origin=origin,

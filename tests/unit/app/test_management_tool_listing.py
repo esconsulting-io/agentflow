@@ -22,7 +22,9 @@ from framework.services.tool_service import (
 from framework.tools import tool as tool_module
 from framework.tools.integration_dependencies import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
+    ToolIntegrationAvailability,
     ToolIntegrationDependency,
+    ToolIntegrationDependencyAvailability,
 )
 
 pytestmark = pytest.mark.unit
@@ -225,6 +227,61 @@ async def test_build_tool_info_includes_catalog_visible_integration_dependencies
             "capability": "web_search",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_build_tool_info_includes_catalog_visible_integration_availability(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime_tool = _runtime_tool(
+        "slack_search",
+        integration_dependencies=(
+            ToolIntegrationDependency(provider_id="slack_agent", capability="message_search"),
+            ToolIntegrationDependency(
+                provider_id="slack_agent",
+                capability="admin_runtime",
+                visibility=TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
+            ),
+        ),
+    )
+
+    async def fake_get_tool_integration_availability(tool, *, tenant_id=None, include_runtime_only=True):
+        assert tool is runtime_tool
+        assert tenant_id is None
+        assert include_runtime_only is False
+        return ToolIntegrationAvailability(
+            tool_name=tool.name,
+            dependencies=(
+                ToolIntegrationDependencyAvailability(
+                    provider_id="slack_agent",
+                    required=True,
+                    capability="message_search",
+                    visibility="catalog",
+                    configured=False,
+                    available=False,
+                    source="shared",
+                    missing_fields=(),
+                    missing_capabilities=("message_search",),
+                    fields=(),
+                    reason_code="missing_scope",
+                    reason="Slack capability 'message_search' is unavailable through syncly: missing_scope.",
+                ),
+            ),
+        )
+
+    monkeypatch.setattr(management, "get_tool_integration_availability", fake_get_tool_integration_availability)
+
+    result = await management._build_tool_info(runtime_tool, SimpleNamespace(name="MainAgent"), agent_id="agent-main")
+
+    assert result.integration_availability is not None
+    assert result.integration_availability.available is False
+    assert result.integration_availability.missing_required_provider_ids == ["slack_agent"]
+    [dependency] = result.integration_availability.dependencies
+    assert dependency.provider_id == "slack_agent"
+    assert dependency.capability == "message_search"
+    assert dependency.source == "shared"
+    assert dependency.missing_capabilities == ["message_search"]
+    assert dependency.reason_code == "missing_scope"
 
 
 @pytest.mark.asyncio

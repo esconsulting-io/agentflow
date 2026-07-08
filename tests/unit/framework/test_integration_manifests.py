@@ -47,6 +47,7 @@ def test_manifest_registry_preserves_existing_api_key_integration_ids() -> None:
         "openweather",
         "youtube",
         "snowflake",
+        "slack_agent",
         "alpaca",
     }
     assert INTEGRATION_SPECS is INTEGRATION_MANIFESTS
@@ -71,6 +72,7 @@ def test_manifest_registry_derives_legacy_external_key_provider_catalog() -> Non
     }
     assert set(EXTERNAL_API_KEY_PROVIDERS) == expected_key_ids
     assert "snowflake" not in EXTERNAL_API_KEY_PROVIDERS
+    assert "slack_agent" not in EXTERNAL_API_KEY_PROVIDERS
     assert external_key_service.EXTERNAL_API_KEY_PROVIDERS is EXTERNAL_API_KEY_PROVIDERS
 
     for manifest in INTEGRATION_MANIFESTS.values():
@@ -141,6 +143,45 @@ def test_snowflake_manifest_is_managed_and_not_external_key_backed() -> None:
         {"tool_name": "describe_table", "agent_name": "SnowflakeAgent", "capability": "schema_inspection"},
         {"tool_name": "validate_sql", "agent_name": "SnowflakeAgent", "capability": "sql_validation"},
         {"tool_name": "execute_sql", "agent_name": "SnowflakeAgent", "capability": "read_only_sql_execution"},
+    ]
+
+
+def test_slack_manifest_is_managed_oauth_and_not_external_key_backed() -> None:
+    manifest = INTEGRATION_MANIFESTS["slack_agent"]
+
+    assert manifest.display_name == "Slack"
+    assert manifest.auth_scheme == "oauth_authorization_code"
+    assert manifest.credential_mode == "managed_oauth_installation"
+    assert manifest.uses_external_api_keys is False
+    assert is_external_api_key_integration("slack_agent") is False
+    assert manifest.fields == ()
+    assert manifest.probe is None
+    assert integration_key_ids_for_provider("slack_agent") == ()
+    assert set(manifest.capabilities) == {
+        "channels_read",
+        "users_read",
+        "message_history",
+        "message_search",
+        "message_send",
+        "reactions_write",
+    }
+    assert manifest.agent_bindings_to_dicts() == [
+        {
+            "agent_name": "SlackAgent",
+            "binding_type": "sub_agent",
+            "parent_agent_name": "MainAgent",
+        }
+    ]
+    assert manifest.tool_bindings_to_dicts() == [
+        {"tool_name": "list_slack_channels", "agent_name": "SlackAgent", "capability": "channels_read"},
+        {"tool_name": "find_slack_users", "agent_name": "SlackAgent", "capability": "users_read"},
+        {"tool_name": "get_slack_channel_history", "agent_name": "SlackAgent", "capability": "message_history"},
+        {"tool_name": "get_slack_thread_replies", "agent_name": "SlackAgent", "capability": "message_history"},
+        {"tool_name": "post_meeting_notes_to_slack", "agent_name": "MainAgent", "capability": "message_send"},
+        {"tool_name": "send_slack_message", "agent_name": "MainAgent", "capability": "message_send"},
+        {"tool_name": "add_slack_reaction", "agent_name": "MainAgent", "capability": "reactions_write"},
+        {"tool_name": "send_slack_dm", "agent_name": "MainAgent", "capability": "message_send"},
+        {"tool_name": "search_slack_messages", "agent_name": "SlackAgent", "capability": "message_search"},
     ]
 
 

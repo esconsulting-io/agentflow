@@ -9,17 +9,22 @@ import pytest
 from sqlalchemy.dialects import postgresql
 
 from framework.database.base import CONVERSATION_ORIGIN_TYPES, SLACK_THREAD_ORIGIN_TYPE
+from framework.integrations.shared_grants import SharedIntegrationCapabilityGrant, SharedIntegrationGrant
 from framework.services.conversation_service import ConversationService
 from framework.services.slack_integration_service import (
+    SlackAppSettings,
     SlackInstallationDisabledError,
     SlackInstallationTokens,
     SlackIntegrationService,
     SlackOAuthRedirectUriError,
     SlackUserEmailMismatchError,
     _resolve_oauth_redirect_uri,
+    resolve_slack_dependency_availability,
+    resolve_slack_integration_availability,
     slack_thread_origin_id,
     slack_user_emails_match,
 )
+from framework.tools.integration_dependencies import ToolIntegrationDependency
 from framework.utils.encryption import get_encryption_service
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -86,6 +91,187 @@ def test_slack_oauth_redirect_uri_validation_accepts_safe_urls() -> None:
 def test_slack_oauth_redirect_uri_validation_rejects_unsafe_urls(redirect_uri: str, message: str) -> None:
     with pytest.raises(SlackOAuthRedirectUriError, match=message):
         _resolve_oauth_redirect_uri(redirect_uri)
+
+
+def _slack_app_settings(
+    *,
+    client_id_configured: bool = True,
+    client_secret_configured: bool = True,
+    signing_secret_configured: bool = True,
+) -> SlackAppSettings:
+    return SlackAppSettings(
+        client_id="123.abc" if client_id_configured else None,
+        client_id_configured=client_id_configured,
+        client_secret_configured=client_secret_configured,
+        signing_secret_configured=signing_secret_configured,
+        app_token_configured=False,
+        client_secret_last_four=None,
+        signing_secret_last_four=None,
+        app_token_last_four=None,
+        last_tested_at=None,
+        last_test_error=None,
+    )
+
+
+async def test_slack_availability_requires_app_credentials(monkeypatch: pytest.MonkeyPatch) -> None:
+    service = AsyncMock()
+    service.get_app_settings = AsyncMock(return_value=_slack_app_settings(client_secret_configured=False))
+    service.list_installations = AsyncMock(return_value=[SimpleNamespace(slack_team_id="T123")])
+    monkeypatch.setattr(
+        "framework.services.slack_integration_service.get_slack_integration_service",
+        lambda: service,
+    )
+
+    availability = await resolve_slack_integration_availability("tenant-a")
+
+    assert availability.configured is False
+    assert availability.integration_id == "slack_agent"
+    assert availability.source == "none"
+    assert availability.status == "unconfigured"
+    assert availability.reason == "Slack app credentials are not configured."
+    service.list_installations.assert_not_awaited()
+
+
+async def test_slack_availability_uses_shared_grant_when_native_app_credentials_are_missing(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = AsyncMock()
+    service.get_app_settings = AsyncMock(return_value=_slack_app_settings(client_secret_configured=False))
+    service.list_installations = AsyncMock(return_value=[])
+    monkeypatch.setattr(
+        "framework.services.slack_integration_service.get_slack_integration_service",
+        lambda: service,
+    )
+
+    async def fake_resolve_shared_integration_grants(*_args, **_kwargs):
+        return (
+            SharedIntegrationGrant(
+                provider_id="slack",
+                scope="user",
+                owner_platform="syncly",
+                available=True,
+                capabilities=(),
+                grant_ref="syncly:integration:123",
+                management_url=None,
+                reason_code=None,
+            ),
+        )
+
+    monkeypatch.setattr(
+        "framework.services.slack_integration_service.resolve_shared_integration_grants",
+        fake_resolve_shared_integration_grants,
+    )
+
+    availability = await resolve_slack_integration_availability("tenant-a")
+
+    assert availability.configured is True
+    assert availability.integration_id == "slack_agent"
+    assert availability.source == "shared"
+    assert availability.status == "configured"
+    assert availability.reason == "Slack is available through syncly."
+    service.list_installations.assert_not_awaited()
+
+
+async def test_slack_dependency_availability_uses_exact_shared_capability(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = AsyncMock()
+    service.get_app_settings = AsyncMock(return_value=_slack_app_settings(client_secret_configured=False))
+    service.list_installations = AsyncMock(return_value=[])
+    monkeypatch.setattr(
+        "framework.services.slack_integration_service.get_slack_integration_service",
+        lambda: service,
+    )
+    captured_capabilities = []
+
+    async def fake_resolve_shared_integration_grants(requirements, **_kwargs):
+        requirement = tuple(requirements)[0]
+        captured_capabilities.append(requirement.capabilities)
+        capability = requirement.capabilities[0]
+        available = capability == "message_send"
+        return (
+            SharedIntegrationGrant(
+                provider_id="slack",
+                scope="user",
+                owner_platform="syncly",
+                available=available,
+                capabilities=(
+                    SharedIntegrationCapabilityGrant(
+                        capability=capability,
+                        available=available,
+                        reason_code=None if available else "missing_scope",
+                    ),
+                ),
+                grant_ref="syncly:integration:123",
+                management_url=None,
+                reason_code=None if available else "missing_scope",
+            ),
+        )
+
+    monkeypatch.setattr(
+        "framework.services.slack_integration_service.resolve_shared_integration_grants",
+        fake_resolve_shared_integration_grants,
+    )
+
+    send_availability = await resolve_slack_dependency_availability(
+        "tenant-a",
+        ToolIntegrationDependency(provider_id="slack_agent", capability="message_send"),
+    )
+    search_availability = await resolve_slack_dependency_availability(
+        "tenant-a",
+        ToolIntegrationDependency(provider_id="slack_agent", capability="message_search"),
+    )
+
+    assert captured_capabilities == [("message_send",), ("message_search",)]
+    assert send_availability.available is True
+    assert send_availability.configured is True
+    assert send_availability.source == "shared"
+    assert send_availability.missing_capabilities == ()
+
+    assert search_availability.available is False
+    assert search_availability.configured is False
+    assert search_availability.source == "shared"
+    assert search_availability.missing_capabilities == ("message_search",)
+    assert search_availability.reason_code == "missing_scope"
+    assert "message_search" in (search_availability.reason or "")
+
+
+async def test_slack_availability_requires_enabled_installation(monkeypatch: pytest.MonkeyPatch) -> None:
+    service = AsyncMock()
+    service.get_app_settings = AsyncMock(return_value=_slack_app_settings())
+    service.list_installations = AsyncMock(return_value=[])
+    monkeypatch.setattr(
+        "framework.services.slack_integration_service.get_slack_integration_service",
+        lambda: service,
+    )
+
+    availability = await resolve_slack_integration_availability("tenant-a")
+
+    assert availability.configured is False
+    assert availability.source == "tenant"
+    assert availability.status == "unconfigured"
+    assert availability.reason == "Slack app credentials are configured, but no Slack workspace is installed."
+    service.list_installations.assert_awaited_once_with(tenant_id="tenant-a", include_disabled=False)
+
+
+async def test_slack_availability_configured_with_app_credentials_and_installation(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service = AsyncMock()
+    service.get_app_settings = AsyncMock(return_value=_slack_app_settings())
+    service.list_installations = AsyncMock(return_value=[SimpleNamespace(slack_team_id="T123")])
+    monkeypatch.setattr(
+        "framework.services.slack_integration_service.get_slack_integration_service",
+        lambda: service,
+    )
+
+    availability = await resolve_slack_integration_availability("tenant-a")
+
+    assert availability.configured is True
+    assert availability.integration_id == "slack_agent"
+    assert availability.source == "tenant"
+    assert availability.status == "configured"
+    assert availability.reason is None
 
 
 class _ScalarResult:

@@ -9,6 +9,7 @@ import pytest
 
 from app.endpoints import integrations
 from app.middleware.auth0_middleware import Auth0User
+from framework.integrations.availability import IntegrationAvailability
 from framework.integrations.credentials import (
     CredentialFallbackPolicy,
     CredentialKind,
@@ -212,6 +213,26 @@ def _stub_native_integration_service(monkeypatch: pytest.MonkeyPatch):
     return service
 
 
+@pytest.fixture(autouse=True)
+def _stub_managed_oauth_availability(monkeypatch: pytest.MonkeyPatch):
+    async def fake_get_integration_availability(
+        integration_id: str,
+        *,
+        tenant_id: str | None = None,
+    ) -> IntegrationAvailability:
+        assert integration_id == "slack_agent"
+        assert tenant_id == "tenant-a"
+        return IntegrationAvailability(
+            integration_id="slack_agent",
+            configured=False,
+            source="none",
+            status=INTEGRATION_STATUS_UNCONFIGURED,
+            reason="Slack app credentials are not configured.",
+        )
+
+    monkeypatch.setattr(integrations, "get_integration_availability", fake_get_integration_availability)
+
+
 # ---------------------------------------------------------------------------
 # Auth
 # ---------------------------------------------------------------------------
@@ -271,9 +292,7 @@ def test_list_integrations_returns_per_tenant_status(monkeypatch):
     assert perplexity["source"] == "tenant"
     assert perplexity["configured"] is True
     assert perplexity["status"] == INTEGRATION_STATUS_CONFIGURED
-    assert perplexity["docs_url"] == "https://docs.perplexity.ai/docs/sonar/quickstart"
-    assert perplexity["required_tools"] == ["search_web", "deep_research"]
-    assert perplexity["optional_tools"] == ["company_news"]
+    assert perplexity["docs_url"] == "https://docs.perplexity.ai/docs/getting-started/overview"
     assert perplexity["field_status"][0] == {
         "id": "api_key",
         "configured": True,
@@ -329,6 +348,31 @@ def test_list_integrations_returns_per_tenant_status(monkeypatch):
         {"tool_name": "describe_table", "agent_name": "SnowflakeAgent", "capability": "schema_inspection"},
         {"tool_name": "validate_sql", "agent_name": "SnowflakeAgent", "capability": "sql_validation"},
         {"tool_name": "execute_sql", "agent_name": "SnowflakeAgent", "capability": "read_only_sql_execution"},
+    ]
+
+    slack = by_id["slack_agent"]
+    assert slack["auth_scheme"] == "oauth_authorization_code"
+    assert slack["credential_mode"] == "managed_oauth_installation"
+    assert slack["fields"] == []
+    assert slack["field_status"] == []
+    assert slack["source"] == "none"
+    assert slack["configured"] is False
+    assert slack["availability"] == {
+        "configured": False,
+        "state": "not_configured",
+        "source": "none",
+        "message": "Slack app credentials are not configured.",
+    }
+    assert slack["provisioning"] is None
+    assert slack["agent_bindings"] == [
+        {
+            "agent_name": "SlackAgent",
+            "binding_type": "sub_agent",
+            "parent_agent_name": "MainAgent",
+        }
+    ]
+    assert {"tool_name": "send_slack_message", "agent_name": "MainAgent", "capability": "message_send"} in slack[
+        "tool_bindings"
     ]
 
     reddit = by_id["reddit"]
@@ -429,9 +473,7 @@ def test_get_integration_returns_single(monkeypatch):
 
     assert response.status_code == 200
     assert response.json()["id"] == "perplexity"
-    assert response.json()["docs_url"] == "https://docs.perplexity.ai/docs/sonar/quickstart"
-    assert response.json()["required_tools"] == ["search_web", "deep_research"]
-    assert response.json()["optional_tools"] == ["company_news"]
+    assert response.json()["docs_url"] == "https://docs.perplexity.ai/docs/getting-started/overview"
     assert [field["id"] for field in response.json()["fields"]] == ["api_key"]
     assert response.json()["credential_mode"] == "external_api_key"
 
@@ -460,6 +502,40 @@ def test_get_snowflake_integration_returns_managed_manifest_metadata(monkeypatch
         "agent_name": "SnowflakeAgent",
         "capability": "schema_discovery",
     }
+
+
+def test_get_slack_integration_returns_managed_oauth_metadata(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    service = AsyncMock()
+    service.list_integration_status = AsyncMock(return_value=_all_statuses())
+    monkeypatch.setattr(integrations, "get_tenant_external_api_key_service", lambda: service)
+
+    response = client.get("/api/v1/integrations/slack_agent")
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["id"] == "slack_agent"
+    assert body["auth_scheme"] == "oauth_authorization_code"
+    assert body["credential_mode"] == "managed_oauth_installation"
+    assert body["fields"] == []
+    assert body["availability"] == {
+        "configured": False,
+        "state": "not_configured",
+        "source": "none",
+        "message": "Slack app credentials are not configured.",
+    }
+    assert body["provisioning"] is None
+    assert body["agent_bindings"] == [
+        {
+            "agent_name": "SlackAgent",
+            "binding_type": "sub_agent",
+            "parent_agent_name": "MainAgent",
+        }
+    ]
 
 
 def test_get_integration_unknown_id_returns_404(monkeypatch):
@@ -1135,6 +1211,55 @@ def test_test_snowflake_reports_missing_managed_secret(monkeypatch, _stub_native
     }
 
 
+def test_test_slack_uses_first_enabled_workspace_installation(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    async def slack_available(
+        integration_id: str,
+        *,
+        tenant_id: str | None = None,
+    ) -> IntegrationAvailability:
+        assert integration_id == "slack_agent"
+        assert tenant_id == "tenant-a"
+        return IntegrationAvailability(
+            integration_id="slack_agent",
+            configured=True,
+            source="tenant",
+            status=INTEGRATION_STATUS_CONFIGURED,
+        )
+
+    slack_service = AsyncMock()
+    slack_service.list_installations = AsyncMock(return_value=[MagicMock(slack_team_id="T123")])
+    slack_service.test_installation_connection = AsyncMock(return_value=MagicMock(ok=True, error=None))
+    monkeypatch.setattr(integrations, "get_integration_availability", slack_available)
+    monkeypatch.setattr(
+        "framework.services.slack_integration_service.get_slack_integration_service",
+        lambda: slack_service,
+    )
+
+    response = client.post("/api/v1/integrations/slack_agent/test")
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": True, "error": None}
+    slack_service.list_installations.assert_awaited_once_with(tenant_id="tenant-a", include_disabled=False)
+    slack_service.test_installation_connection.assert_awaited_once_with(tenant_id="tenant-a", slack_team_id="T123")
+
+
+def test_test_slack_reports_unconfigured_availability(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    response = client.post("/api/v1/integrations/slack_agent/test")
+
+    assert response.status_code == 200
+    assert response.json() == {"ok": False, "error": "Slack app credentials are not configured."}
+
+
 # ---------------------------------------------------------------------------
 # POST install
 # ---------------------------------------------------------------------------
@@ -1257,6 +1382,18 @@ def test_install_external_key_integration_rejects_catalog_install(monkeypatch):
     assert response.json() == {
         "detail": "Integration 'perplexity' is configured by saving credentials, not catalog install."
     }
+
+
+def test_install_slack_rejects_catalog_install(monkeypatch):
+    _allow_user_admin(monkeypatch)
+    app = _build_test_app()
+    app.dependency_overrides[integrations.get_current_principal] = _user_principal
+    client = TestClient(app)
+
+    response = client.post("/api/v1/integrations/slack_agent/install")
+
+    assert response.status_code == 400
+    assert response.json() == {"detail": "Integration 'slack_agent' is managed through its dedicated OAuth endpoints."}
 
 
 def test_install_unknown_integration_returns_404(monkeypatch):

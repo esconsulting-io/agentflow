@@ -442,12 +442,14 @@ def test_key_id_for_field_rejects_unknown_integration_and_field():
 
 
 def test_integration_specs_cover_all_provider_key_ids():
-    # Eleven integrations: singles, grouped reddit/alpaca, and manifest-only snowflake.
-    assert len(INTEGRATION_SPECS) == 11
+    # Twelve integrations: singles, grouped reddit/alpaca, and managed snowflake/slack manifests.
+    assert len(INTEGRATION_SPECS) == 12
     assert "reddit" in INTEGRATION_SPECS
     assert "alpaca" in INTEGRATION_SPECS
     assert "snowflake" in INTEGRATION_SPECS
+    assert "slack_agent" in INTEGRATION_SPECS
     assert INTEGRATION_SPECS["snowflake"].fields == ()
+    assert INTEGRATION_SPECS["slack_agent"].fields == ()
     assert {field.field_id for field in INTEGRATION_SPECS["reddit"].fields} == {
         "client_id",
         "client_secret",

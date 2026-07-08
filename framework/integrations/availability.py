@@ -9,14 +9,21 @@ from typing import Protocol, TypeVar
 from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
 from framework.database.connection import get_current_tenant
 from framework.exceptions import ToolError
-from framework.integrations.tool_dependencies import get_required_integration_ids_for_tool
+from framework.integrations.tool_dependencies import IntegrationDependencyMode, get_tool_integration_dependencies
 from framework.services.tenant_external_api_key_service import (
     INTEGRATION_SPECS,
     IntegrationStatus,
     get_tenant_external_api_key_service,
     resolve_external_api_key,
 )
-from framework.tools.integration_dependencies import normalize_tool_integration_dependencies
+from framework.tools.integration_dependencies import (
+    TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
+    ToolIntegrationAvailability,
+    ToolIntegrationDependency,
+    ToolIntegrationDependencyAvailability,
+    catalog_visible_integration_dependencies,
+    normalize_tool_integration_dependencies,
+)
 
 
 class _NamedTool(Protocol):
@@ -106,6 +113,9 @@ async def get_integration_availability(
         return availability
 
     spec = INTEGRATION_SPECS[integration_id]
+    if spec.credential_mode == "managed_oauth_installation":
+        return await _get_managed_oauth_integration_availability(integration_id, effective_tenant_id)
+
     if not spec.uses_external_api_keys:
         # Native/provider-specific integrations are provisioned through their
         # own rails unless they register a resolver above. Do not hide declared
@@ -133,48 +143,191 @@ async def get_integration_availability(
     raise ValueError(f"Integration {integration_id!r} status could not be resolved.")
 
 
+async def _get_managed_oauth_integration_availability(
+    integration_id: str,
+    tenant_id: str | None,
+) -> IntegrationAvailability:
+    if integration_id == "slack_agent":
+        from framework.services.slack_integration_service import resolve_slack_integration_availability
+
+        return await resolve_slack_integration_availability(tenant_id)
+    raise ValueError(f"Managed OAuth integration {integration_id!r} does not have an availability resolver.")
+
+
 async def filter_required_integration_tools(
     tools: list[_NamedToolT],
     *,
     tenant_id: str | None = None,
 ) -> list[_NamedToolT]:
     """Drop tools whose required integration credentials do not resolve."""
-    required_by_tool = {id(tool): _required_integration_ids_for_tool(tool) for tool in tools}
-    required_ids = sorted(
-        {integration_id for required_ids in required_by_tool.values() for integration_id in required_ids}
+    required_by_tool = {id(tool): _required_integration_dependencies_for_tool(tool) for tool in tools}
+    required_dependencies = tuple(
+        dict.fromkeys(dependency for dependencies in required_by_tool.values() for dependency in dependencies)
     )
-    if not required_ids:
+    if not required_dependencies:
         return tools
 
-    availability_by_id = {
-        integration_id: await get_integration_availability(integration_id, tenant_id=tenant_id)
-        for integration_id in required_ids
+    availability_by_dependency = {
+        dependency: await get_integration_dependency_availability(dependency, tenant_id=tenant_id)
+        for dependency in required_dependencies
     }
     return [
         tool
         for tool in tools
-        if all(availability_by_id[integration_id].configured for integration_id in required_by_tool[id(tool)])
+        if all(availability_by_dependency[dependency].available for dependency in required_by_tool[id(tool)])
     ]
 
 
-def _required_integration_ids_for_tool(tool: _NamedTool) -> tuple[str, ...]:
-    if not AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED:
-        return get_required_integration_ids_for_tool(tool.name)
-
-    declared_dependencies = normalize_tool_integration_dependencies(
-        getattr(tool, "integration_dependencies", ()),
-        owner_label=f"Tool {tool.name!r}",
+async def get_tool_integration_availability(
+    tool: _NamedTool,
+    *,
+    tenant_id: str | None = None,
+    include_runtime_only: bool = True,
+) -> ToolIntegrationAvailability:
+    """Return non-secret availability for one tool's concrete integration dependencies."""
+    dependencies = _integration_dependencies_for_tool(
+        tool,
+        include_runtime_only=include_runtime_only,
+        include_declared_dependencies=True,
     )
-    if declared_dependencies:
-        seen: set[str] = set()
-        required_ids: list[str] = []
-        for dependency in declared_dependencies:
-            if not dependency.required or dependency.provider_id in seen:
+    if not dependencies:
+        return ToolIntegrationAvailability(tool_name=tool.name, dependencies=())
+
+    dependency_availability: list[ToolIntegrationDependencyAvailability] = []
+    for dependency in dependencies:
+        dependency_availability.append(await get_integration_dependency_availability(dependency, tenant_id=tenant_id))
+    return ToolIntegrationAvailability(tool_name=tool.name, dependencies=tuple(dependency_availability))
+
+
+async def get_integration_dependency_availability(
+    dependency: ToolIntegrationDependency,
+    *,
+    tenant_id: str | None = None,
+) -> ToolIntegrationDependencyAvailability:
+    """Return non-secret availability for one concrete tool dependency."""
+    if dependency.provider_id not in INTEGRATION_SPECS:
+        raise ValueError(f"Unknown integration id {dependency.provider_id!r}.")
+
+    effective_tenant_id = tenant_id if tenant_id is not None else get_current_tenant()
+    spec = INTEGRATION_SPECS[dependency.provider_id]
+    if spec.credential_mode == "managed_oauth_installation" and dependency.provider_id == "slack_agent":
+        from framework.services.slack_integration_service import resolve_slack_dependency_availability
+
+        return await resolve_slack_dependency_availability(effective_tenant_id, dependency)
+
+    availability = await get_integration_availability(dependency.provider_id, tenant_id=effective_tenant_id)
+    configured = availability.configured
+    source = (
+        availability.source if availability.source in {"tenant", "platform", "default", "shared", "mixed"} else "none"
+    )
+    missing_capabilities = (
+        (dependency.capability,) if dependency.required and dependency.capability and not configured else ()
+    )
+    return ToolIntegrationDependencyAvailability(
+        provider_id=dependency.provider_id,
+        required=dependency.required,
+        capability=dependency.capability,
+        visibility=dependency.visibility,
+        configured=configured,
+        available=configured or not dependency.required,
+        source=source,
+        missing_fields=(),
+        fields=(),
+        missing_capabilities=missing_capabilities,
+        reason=availability.reason,
+    )
+
+
+def _integration_dependencies_for_tool(
+    tool: _NamedTool,
+    *,
+    include_runtime_only: bool,
+    include_declared_dependencies: bool,
+) -> tuple[ToolIntegrationDependency, ...]:
+    if include_declared_dependencies:
+        declared_dependencies = normalize_tool_integration_dependencies(
+            getattr(tool, "integration_dependencies", ()),
+            owner_label=f"Tool {tool.name!r}",
+        )
+        if declared_dependencies:
+            if include_runtime_only:
+                return declared_dependencies
+            return catalog_visible_integration_dependencies(declared_dependencies)
+
+    dependencies: list[ToolIntegrationDependency] = []
+    seen_provider_ids: set[str] = set()
+    for dependency in get_tool_integration_dependencies(tool.name):
+        if dependency.integration_id in seen_provider_ids:
+            continue
+        if dependency.mode == IntegrationDependencyMode.RUNTIME_ONLY and not include_runtime_only:
+            continue
+        seen_provider_ids.add(dependency.integration_id)
+        dependencies.append(
+            ToolIntegrationDependency(
+                provider_id=dependency.integration_id,
+                required=dependency.mode == IntegrationDependencyMode.REQUIRED,
+                visibility=(
+                    TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME
+                    if dependency.mode == IntegrationDependencyMode.RUNTIME_ONLY
+                    else "catalog"
+                ),
+            )
+        )
+    return tuple(dependencies)
+
+
+def _required_integration_dependencies_for_tool(tool: _NamedTool) -> tuple[ToolIntegrationDependency, ...]:
+    seen: set[str] = set()
+    required_dependencies: list[ToolIntegrationDependency] = []
+    for dependency in _integration_dependencies_for_tool(
+        tool,
+        include_runtime_only=False,
+        include_declared_dependencies=AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED,
+    ):
+        dependency_key = f"{dependency.provider_id}:{dependency.capability or '*'}"
+        if not dependency.required or dependency_key in seen:
+            continue
+        seen.add(dependency_key)
+        required_dependencies.append(dependency)
+    return tuple(required_dependencies)
+
+
+def get_required_integration_ids_for_agent(
+    agent_name: str,
+    *,
+    parent_agent_name: str | None = None,
+) -> tuple[str, ...]:
+    """Return manifest-declared required integrations for an agent surface."""
+    seen: set[str] = set()
+    required_ids: list[str] = []
+    for spec in INTEGRATION_SPECS.values():
+        for binding in spec.agent_bindings:
+            if binding.agent_name != agent_name:
                 continue
-            seen.add(dependency.provider_id)
-            required_ids.append(dependency.provider_id)
-        return tuple(required_ids)
-    return get_required_integration_ids_for_tool(tool.name)
+            if parent_agent_name is not None and binding.parent_agent_name not in (None, parent_agent_name):
+                continue
+            if spec.provider_id in seen:
+                continue
+            seen.add(spec.provider_id)
+            required_ids.append(spec.provider_id)
+    return tuple(required_ids)
+
+
+async def agent_available_for_integrations(
+    agent_name: str,
+    *,
+    parent_agent_name: str | None = None,
+    tenant_id: str | None = None,
+) -> bool:
+    """Return whether an agent's manifest-declared integrations are available."""
+    required_ids = get_required_integration_ids_for_agent(agent_name, parent_agent_name=parent_agent_name)
+    if not required_ids:
+        return True
+    availability_by_id = {
+        integration_id: await get_integration_availability(integration_id, tenant_id=tenant_id)
+        for integration_id in required_ids
+    }
+    return all(availability.configured for availability in availability_by_id.values())
 
 
 async def resolve_required_integration_api_key(
@@ -207,11 +360,15 @@ async def resolve_required_integration_api_key(
 
 
 __all__ = [
+    "agent_available_for_integrations",
     "clear_integration_availability_resolvers",
+    "get_required_integration_ids_for_agent",
     "IntegrationAvailability",
     "IntegrationAvailabilityResolver",
     "filter_required_integration_tools",
     "get_integration_availability",
+    "get_integration_dependency_availability",
+    "get_tool_integration_availability",
     "register_integration_availability_resolver",
     "resolve_required_integration_api_key",
 ]
