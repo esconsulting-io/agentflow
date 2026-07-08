@@ -411,7 +411,7 @@ async def create_sub_agent(
             detail=str(e),
         ) from e
 
-    await _invalidate_agent_caches_after_committed_mutation("sub-agent create", id)
+    await _invalidate_agent_caches_after_committed_mutation("sub-agent create", id, created.id)
     tool_registry.invalidate_tenant_state()
 
     db = await get_database()

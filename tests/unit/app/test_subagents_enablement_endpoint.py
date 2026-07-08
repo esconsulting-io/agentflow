@@ -40,6 +40,45 @@ class _FakeRegistry:
 
 
 @pytest.mark.asyncio
+async def test_create_sub_agent_invalidates_parent_and_created_child_caches(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    invalidated_agent_ids: list[str] = []
+
+    class RecordingRegistry:
+        async def invalidate_cache(self, agent_id: str) -> None:
+            invalidated_agent_ids.append(agent_id)
+
+    async def fake_require_admin(_current_user):
+        return None
+
+    async def fake_create_sub_agent(**_kwargs):
+        return _agent_with_timestamps({"require_approval": False})
+
+    async def fake_get_database():
+        return _FakeDB()
+
+    async def fake_display_name_override(_agent_name: str):
+        return None
+
+    monkeypatch.setattr(subagents, "_require_sub_agent_control_plane_admin", fake_require_admin)
+    monkeypatch.setattr(subagents.SubAgentService, "create_sub_agent", fake_create_sub_agent)
+    monkeypatch.setattr(subagents, "get_database", fake_get_database)
+    monkeypatch.setattr(subagents, "get_agent_registry", lambda: RecordingRegistry())
+    monkeypatch.setattr(subagents.tool_registry, "invalidate_tenant_state", lambda: None)
+    monkeypatch.setattr(subagents, "get_agent_display_name_override", fake_display_name_override)
+
+    result = await subagents.create_sub_agent(
+        subagents.SubAgentCreateRequest(name="Child", description="Child agent"),
+        id="parent",
+        current_user=SimpleNamespace(auth0_user_id="user"),
+    )
+
+    assert result.id == "child"
+    assert invalidated_agent_ids == ["parent", "child"]
+
+
+@pytest.mark.asyncio
 async def test_get_sub_agent_config_denies_disabled_relationship_to_non_admin(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

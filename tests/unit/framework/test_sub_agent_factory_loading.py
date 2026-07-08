@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent_factory import AgentFactory
 from framework.integrations.availability import (
     IntegrationAvailability,
@@ -15,6 +16,7 @@ from framework.integrations.availability import (
     register_integration_availability_resolver,
 )
 from framework.models.agent_models import AgentConfig
+from framework.registry import tool_registry
 
 pytestmark = pytest.mark.unit
 
@@ -122,6 +124,46 @@ async def test_user_created_agent_loads_child_sub_agents_and_reuses_eager_instan
     assert lazy_child is eager_child
     assert lazy_child._db_agent_id == "child"
     assert any("is_active = true" in sql for sql in db.session.sql_seen)
+
+
+async def test_main_agent_registers_ui_created_sub_agent_as_callable_tool(monkeypatch):
+    db = _FakeDB()
+    db.agents["parent"] = AgentConfig(
+        id="parent",
+        name=MAIN_AGENT_NAME,
+        is_system_agent=True,
+        metadata={},
+    )
+    db.agents["child"] = AgentConfig(
+        id="child",
+        name="UI Research Helper",
+        is_system_agent=False,
+        metadata={},
+    )
+
+    async def _get_database():
+        return db
+
+    async def _get_effective_tools_for_agent(*_args, **_kwargs):
+        return []
+
+    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+    monkeypatch.setattr(tool_registry, "get_effective_tools_for_agent", _get_effective_tools_for_agent)
+
+    parent = await AgentFactory.create_from_db("parent")
+
+    assert parent.list_sub_agent_ids() == ["child"]
+    assert parent.list_sub_agents() == ["UI Research Helper"]
+    child_tool = parent.tool_manager.get_tool_by_id("child")
+    assert child_tool is not None
+    assert parent.tool_manager.get_tool("UI Research Helper") is child_tool
+
+    provider_tool_names = {
+        definition["function"]["name"]
+        for definition in parent._resolve_selected_tool_definitions(None)
+        if definition.get("type") == "function"
+    }
+    assert parent.tool_manager._llm_tool_alias_for_tool(child_tool) in provider_tool_names
 
 
 async def test_user_created_sub_agent_metadata_require_approval_sets_dispatch_config(monkeypatch):
