@@ -408,7 +408,7 @@ class PromptBuilder:
         block.block_type = "static"
         return self
 
-    def set_block_contents(self, overrides: dict[str, str | None]) -> "PromptBuilder":
+    def set_block_contents(self, overrides: Mapping[str, str | None]) -> "PromptBuilder":
         for block_id, content in overrides.items():
             self.set_block_content(block_id, content)
         return self

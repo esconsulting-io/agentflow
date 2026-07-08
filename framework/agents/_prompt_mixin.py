@@ -37,6 +37,7 @@ from framework.prompts.agent_blocks import (
     get_agent_blocks_with_overrides,
     get_agent_static_content_overrides,
 )
+from framework.prompts.builder import Prompt
 from framework.prompts.configuration import CUSTOM_INSTRUCTIONS_BLOCK_ID, static_block_ids_with_custom_instructions
 from framework.prompts.db_blocks import (
     PromptBlockRowsLoadError,
@@ -86,6 +87,16 @@ def _has_static_prompt_block_overrides(prompt_block_overrides: dict[str, dict[st
     )
 
 
+def _append_custom_instructions_to_base_prompt(base_prompt: str, custom_instructions: str | None) -> str:
+    if not custom_instructions:
+        return base_prompt
+
+    prompt = Prompt()
+    prompt.add(base_prompt)
+    prompt.add_block(CUSTOM_INSTRUCTIONS_BLOCK_ID, custom_instructions)
+    return prompt.render()
+
+
 class PromptMixin:
     """Mixin providing system prompt construction and injection for Agent."""
 
@@ -93,7 +104,10 @@ class PromptMixin:
     def system_prompt(self) -> str:
         """Get the agent system prompt."""
         if self.config.system_prompt:
-            return self.config.system_prompt
+            return _append_custom_instructions_to_base_prompt(
+                self.config.system_prompt,
+                self.config.custom_instructions,
+            )
 
         result = build_prompt(
             agent_name=self.name,

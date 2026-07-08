@@ -165,3 +165,19 @@ def test_sub_agent_uses_configured_response_defaults_and_call_overrides():
     assert "Style: Step-by-Step - Break work into numbered sequential steps." in overridden
     assert "Verbosity: High - Provide thorough detail, nuance, and examples when helpful." in overridden
     assert "Voice: Friendly - Warm, approachable, and encouraging." not in overridden
+
+
+def test_sub_agent_appends_custom_instructions_to_saved_system_prompt():
+    sub_agent = SubAgent(
+        name="CustomInstructionSubAgent",
+        system_prompt="Base sub-agent prompt",
+        custom_instructions="You must only reply as if you were a pirate from year 3000",
+    )
+
+    content = sub_agent._build_system_messages(request_context=RuntimeContext())[0]["content"]
+
+    assert "Base sub-agent prompt" in content
+    assert (
+        "<custom_instructions>\nYou must only reply as if you were a pirate from year 3000\n</custom_instructions>"
+    ) in content
+    assert content.index("Base sub-agent prompt") < content.index("<custom_instructions>")
