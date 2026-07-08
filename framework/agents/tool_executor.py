@@ -69,8 +69,18 @@ from framework.observability.llmobs import (
     start_llmobs_span,
 )
 from framework.security.redaction import redact_text, redact_value
-from framework.services.executable_approval import handle_executable_approval_workflow
-from framework.services.execution_contract import request_part_type_for_kind, response_part_type_for_kind
+from framework.services.executable_approval import (
+    approval_terminal_event_from_event,
+    handle_executable_approval_workflow,
+)
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
+    TERMINAL_OUTCOME_INCOMPLETE,
+    TERMINAL_OUTCOME_USER_STOPPED,
+    request_part_type_for_kind,
+    response_part_type_for_kind,
+    validate_terminal_outcome,
+)
 from framework.services.execution_service import ExecutionService
 from framework.services.graphql_client import get_internal_api_token
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
@@ -396,6 +406,33 @@ class _ToolCallBatch:
     assistant_tool_turn_index: int = 0
 
 
+@dataclasses.dataclass
+class _RunnerConsumptionResult:
+    final_result: Any = None
+    terminal_part_seq: int | None = None
+    terminal_event_seen: bool = False
+    terminal_end_seen: bool = False
+    terminal_error_seen: bool = False
+    terminal_outcome: str | None = None
+    terminal_error_forwarded: bool = False
+
+
+@dataclasses.dataclass(frozen=True)
+class _PreparedToolCall:
+    tool_name: str
+    tool_call_id: str
+    raw_args: str
+    tool_args: dict[str, Any]
+    tool_obj: Any
+    tool_call_signature: tuple[str, str] | None
+    prior_result: dict[str, Any] | None
+    is_sub_agent: bool
+    sub_agent_control_field_names: frozenset[str]
+    tool_blocking: bool
+    display_metadata: dict[str, Any] | None
+    effective_approval: Any
+
+
 # --- Pure helpers extracted from ToolExecutor.execute() for testability ---
 
 
@@ -436,25 +473,165 @@ def _build_non_blocking_result(*, status: str, job_id: str, tool_call_id: str) -
     }
 
 
-def _fallback_tool_result(tool_name: str | None, *, cancelled: bool) -> dict[str, str]:
-    """Synthetic tool-result body when a tool produced none of its own.
+def _cancelled_tool_result() -> dict[str, Any]:
+    return {
+        "cancelled": True,
+        "status": "cancelled",
+        "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+    }
 
-    ``cancelled`` selects the user-cancellation message; otherwise the result
-    records that the executor stopped waiting before the tool finished.
-    """
-    if cancelled:
-        return {
-            "error_message": "Operation cancelled by user request",
-            "error_type": "OperationCancelled",
-        }
+
+def _incomplete_tool_result(tool_name: str | None) -> dict[str, Any]:
     return {
         "error_message": f"Tool '{tool_name}' did not produce a result before the executor stopped waiting",
         "error_type": "ToolIncomplete",
+        "terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE,
     }
 
 
 def _terminal_error_result(content: Any, tool_name: str | None) -> Any:
-    return content if content is not None else _fallback_tool_result(tool_name, cancelled=False)
+    return content if content is not None else _incomplete_tool_result(tool_name)
+
+
+async def _consume_runner_events(
+    *,
+    runner: Any,
+    context: ExecutionContext,
+    event_queue: "asyncio.Queue[Event | None]",
+    tool_obj: Any,
+    tool_name: str,
+    tool_call_id: str,
+    is_sub_agent: bool,
+    display_metadata: dict[str, Any] | None,
+    emit_synthetic_progress: bool,
+    event_timeout: float | None,
+    persist_foreground_interaction: Callable[[Event, ExecutionContext], None],
+) -> _RunnerConsumptionResult:
+    result = _RunnerConsumptionResult()
+    if emit_synthetic_progress:
+        await event_queue.put(
+            _synthetic_progress_event(
+                context=context,
+                tool_call_id=tool_call_id,
+                tool_name=tool_name,
+                phase="running",
+                status=(
+                    f"Delegating to {(display_metadata or {}).get('display_name') or tool_name}..."
+                    if is_sub_agent
+                    else f"Running {(display_metadata or {}).get('display_name') or tool_name}..."
+                ),
+                display_metadata=display_metadata,
+            )
+        )
+
+    pending_runner_interactions: set[str] = set()
+    runner_iter = runner.__aiter__()
+    try:
+        while True:
+            try:
+                runner_context = _runner_agent_context(tool_obj) if is_sub_agent else contextlib.nullcontext()
+                next_event_timeout = None if pending_runner_interactions else event_timeout
+                with runner_context:
+                    event = await await_with_cancellation(
+                        runner_iter.__anext__(),
+                        cancellation_token=context.cancellation_token,
+                        call_id=tool_call_id,
+                        timeout=next_event_timeout,
+                    )
+            except StopAsyncIteration:
+                break
+            except asyncio.TimeoutError:
+                logger.error(
+                    f"Tool/sub-agent {tool_name} ({tool_call_id}) timed out waiting for next event",
+                    data={
+                        "tool_name": tool_name,
+                        "call_id": tool_call_id,
+                        "timeout_seconds": event_timeout,
+                    },
+                )
+                raise TimeoutError(
+                    f"Tool '{tool_name}' timed out after {event_timeout}s without producing events"
+                ) from None
+
+            # Reassign seq from parent context to ensure global ordering. Tools/sub-agents
+            # create their own ExecutionContext with seq starting at 0, which would cause
+            # their events to appear before the parent's text deltas.
+            event_with_seq = dataclasses.replace(event, seq=context.next_seq())
+            is_user_interaction_event = event_with_seq.type in USER_INTERACTION_EVENT_TYPES
+            if event_with_seq.type in USER_INTERACTION_WAIT_START_EVENTS:
+                interaction_key = _interaction_wait_key(event_with_seq)
+                if interaction_key:
+                    pending_runner_interactions.add(interaction_key)
+            elif event_with_seq.type in USER_INTERACTION_WAIT_TERMINAL_EVENTS:
+                interaction_key = _interaction_wait_key(event_with_seq)
+                if interaction_key:
+                    pending_runner_interactions.discard(interaction_key)
+
+            # When verbose=False, nested user-interaction events (approvals, questions)
+            # must still reach the client. Re-attach to the visible parent container.
+            if is_user_interaction_event and not context.verbose:
+                event_with_seq = dataclasses.replace(
+                    event_with_seq,
+                    call_id=context.call_id,
+                    parent_call_id=context.parent_call_id,
+                    root_call_id=context.root_call_id,
+                )
+
+            if _should_persist_interaction_event(
+                is_user_interaction_event=is_user_interaction_event,
+                is_sub_agent_dispatch=is_sub_agent,
+                event_call_id=event_with_seq.call_id,
+                dispatched_call_id=tool_call_id,
+                context=context,
+            ):
+                persist_foreground_interaction(event_with_seq, context)
+            forwarded_to_client = _should_forward_runner_event(
+                event_with_seq,
+                context_verbose=context.verbose,
+                is_sub_agent=is_sub_agent,
+                is_user_interaction_event=is_user_interaction_event,
+            )
+            if forwarded_to_client:
+                await event_queue.put(event_with_seq)
+
+            # Only the runner's own terminal event defines this tool's result; nested
+            # child terminals flow through but must not overwrite it.
+            if event_with_seq.type == EventType.END and isinstance(event_with_seq.content, dict):
+                is_runner_terminal = False
+                if event_with_seq.call_id == tool_call_id:
+                    result.final_result = event_with_seq.content.get("result")
+                    result.terminal_part_seq = event_with_seq.seq
+                    result.terminal_event_seen = True
+                    result.terminal_end_seen = True
+                    is_runner_terminal = True
+                    raw_terminal_outcome = (
+                        (event_with_seq.metadata.additional_data or {}).get("terminal_outcome")
+                        if event_with_seq.metadata is not None
+                        else None
+                    )
+                    if raw_terminal_outcome is not None:
+                        if not isinstance(raw_terminal_outcome, str):
+                            raise ValueError("terminal_outcome must be a string")
+                        result.terminal_outcome = validate_terminal_outcome(raw_terminal_outcome)
+                child_final_counter = event_with_seq.content.get("final_seq_counter")
+                if type(child_final_counter) is int and child_final_counter > context.seq_counter:
+                    context.seq_counter = child_final_counter
+                if is_runner_terminal:
+                    break
+            elif event_with_seq.type == EventType.ERROR and event_with_seq.call_id == tool_call_id:
+                result.final_result = _terminal_error_result(event_with_seq.content, tool_name)
+                result.terminal_part_seq = event_with_seq.seq
+                result.terminal_event_seen = True
+                result.terminal_error_seen = True
+                result.terminal_error_forwarded = forwarded_to_client
+                break
+    finally:
+        aclose = getattr(runner_iter, "aclose", None)
+        if aclose is not None:
+            with contextlib.suppress(Exception):
+                await aclose()
+
+    return result
 
 
 def _canonical_tool_call_arguments(raw_args: Any) -> str:
@@ -902,18 +1079,32 @@ class ToolExecutor:
 
                 request_cancelled = bool(context.cancellation_token and context.cancellation_token.is_set())
                 tool_name = _tool_call_function_name(call)
-                fallback_result = _fallback_tool_result(tool_name, cancelled=request_cancelled)
+                result = _cancelled_tool_result() if request_cancelled else _incomplete_tool_result(tool_name)
                 batch.tool_results[tool_call_id] = {
                     "tool_name": tool_name,
-                    "result": fallback_result,
-                    "success": False,
+                    "result": result,
+                    "success": request_cancelled,
                     "retrieval_source": _response_part_type_for_dispatch(False),
                 }
+                if request_cancelled:
+                    _enqueue_terminal_event_nowait(
+                        Event.end(
+                            call_id=tool_call_id,
+                            result=result,
+                            parent_call_id=context.call_id,
+                            root_call_id=context.root_call_id,
+                            metadata=(context.metadata or EventMetadata(content_type="json"))
+                            .with_content_type("json")
+                            .with_terminal_outcome(TERMINAL_OUTCOME_USER_STOPPED, execution_status="cancelled"),
+                            seq=context.next_seq(),
+                        )
+                    )
+                    return
                 _enqueue_terminal_event_nowait(
                     Event.error(
                         call_id=tool_call_id,
-                        error_message=fallback_result["error_message"],
-                        error_type=fallback_result["error_type"],
+                        error_message=result["error_message"],
+                        error_type=result["error_type"],
                         parent_call_id=context.call_id,
                         root_call_id=context.root_call_id,
                         metadata=context.metadata,
@@ -1017,7 +1208,7 @@ class ToolExecutor:
                         task.cancel()
                 # Drain the queue *concurrently* with the cancellation gather. A
                 # task blocked on a full ``maxsize=200`` queue ``put`` would lose
-                # its terminal ERROR if we cancelled-and-gathered without a
+                # its terminal event if we cancelled-and-gathered without a
                 # consumer: ``task.cancel()`` interrupts the pending put before the
                 # event lands. Keep consuming so those puts complete (and forward
                 # their events) while the tasks unwind, all under the bounded 5s
@@ -1052,10 +1243,11 @@ class ToolExecutor:
                     if tool_call_id in batch.tool_results:
                         continue
                     tool_name = _tool_call_function_name(tool_call)
+                    result = _cancelled_tool_result() if request_cancelled else _incomplete_tool_result(tool_name)
                     batch.tool_results[tool_call_id] = {
                         "tool_name": tool_name,
-                        "result": _fallback_tool_result(tool_name, cancelled=request_cancelled),
-                        "success": False,
+                        "result": result,
+                        "success": request_cancelled,
                         "retrieval_source": _response_part_type_for_dispatch(False),
                     }
                 while not batch.event_queue.empty():
@@ -1577,16 +1769,19 @@ class ToolExecutor:
 
         async def _persist_interaction() -> None:
             payload = event.content if isinstance(event.content, dict) else {"value": event.content}
-            await ExecutionService.record_interaction_event(
-                conversation_id=conversation_id,
-                call_id=event.call_id,
-                root_call_id=root_call_id,
-                event_type=event.type.value,
-                payload=payload,
-                seq=seq,
-                parent_call_id=event.call_id,
-                part_id=f"fg_interaction_{event.call_id}_{seq}",
-            )
+            kwargs: dict[str, Any] = {
+                "conversation_id": conversation_id,
+                "call_id": event.call_id,
+                "root_call_id": root_call_id,
+                "event_type": event.type.value,
+                "payload": payload,
+                "seq": seq,
+                "parent_call_id": event.call_id,
+                "part_id": f"fg_interaction_{event.call_id}_{seq}",
+            }
+            if event.metadata is not None and event.metadata.additional_data is not None:
+                kwargs["extra_metadata"] = event.metadata.additional_data
+            await ExecutionService.record_interaction_event(**kwargs)
 
         fire_and_forget(
             _persist_interaction(),
@@ -1594,6 +1789,88 @@ class ToolExecutor:
             on_error=lambda exc: _record_context_error(
                 context, "ExecutionService.record_interaction_event (background)", exc
             ),
+        )
+
+    def _prepare_tool_call(self, tool_call: dict[str, Any], batch: _ToolCallBatch) -> _PreparedToolCall:
+        if not _is_well_formed_tool_call(tool_call):
+            raise ValueError("Malformed tool call (missing id or function.name)")
+
+        function = tool_call.get("function") or {}
+        raw_tool_name = function.get("name")
+        raw_tool_call_id = tool_call.get("id")
+        raw_args = function.get("arguments", "")
+        if not isinstance(raw_tool_name, str) or not isinstance(raw_tool_call_id, str):
+            raise ValueError("Malformed tool call (missing id or function.name)")
+        if not isinstance(raw_args, str):
+            raise ValueError("Malformed tool call (function.arguments must be a string)")
+
+        tool_name = self.tool_manager.resolve_tool_name(raw_tool_name)
+        tool_obj, tool_call_signature, prior_result = self._resolve_tool_call_for_execution(
+            tool_name=tool_name,
+            raw_args=raw_args,
+        )
+        is_sub_agent = tool_obj is not None and tool_obj.role == ExecutionType.SUB_AGENT
+        tool_args = parse_tool_input_to_args(
+            tool_name=tool_name,
+            raw_input=raw_args,
+        )
+        sub_agent_control_field_names = (
+            getattr(tool_obj, "control_field_names", frozenset())
+            if is_sub_agent and tool_obj is not None
+            else frozenset()
+        )
+        if is_sub_agent and tool_obj is not None:
+            try:
+                tool_args = validate_pydantic_arguments_preserving_explicit_nulls(tool_obj.args_schema, tool_args)
+            except ValidationError as exc:
+                raise ValueError(f"Invalid sub-agent input for '{tool_name}': {exc}") from exc
+            raw_args = json.dumps(tool_args, ensure_ascii=False)
+
+        tool_blocking = (
+            tool_args.get("blocking", True) if not is_sub_agent or "blocking" in sub_agent_control_field_names else True
+        )
+        if not isinstance(tool_blocking, bool):
+            raise ValueError(f"Invalid 'blocking' value for '{tool_name}': expected boolean.")
+
+        display_metadata = None
+        effective_approval = None
+        if tool_obj is not None:
+            display_metadata = _get_call_display_metadata(tool_obj=tool_obj, tool_args=tool_args)
+            effective_approval = apply_tool_approval_policy(
+                tool_name,
+                _get_effective_approval_config(self.tool_manager, tool_obj, tool_name),
+            )
+            if (
+                is_sub_agent
+                and is_simulated_workflow_request_context(batch.request_context)
+                and not is_workflow_simulation_safe(tool_obj)
+            ):
+                raise simulated_workflow_side_effect_error(
+                    executable_name=tool_name,
+                    call_id=raw_tool_call_id,
+                    executable_kind="sub_agent",
+                    requires_approval=bool(effective_approval and effective_approval.enabled),
+                )
+            if not is_sub_agent:
+                _require_tool_auth_policy(
+                    tool_obj=tool_obj,
+                    tool_name=tool_name,
+                    tool_blocking=tool_blocking,
+                )
+
+        return _PreparedToolCall(
+            tool_name=tool_name,
+            tool_call_id=raw_tool_call_id,
+            raw_args=raw_args,
+            tool_args=tool_args,
+            tool_obj=tool_obj,
+            tool_call_signature=tool_call_signature,
+            prior_result=prior_result,
+            is_sub_agent=is_sub_agent,
+            sub_agent_control_field_names=sub_agent_control_field_names,
+            tool_blocking=tool_blocking,
+            display_metadata=display_metadata,
+            effective_approval=effective_approval,
         )
 
     async def _build_sub_agent_runner(
@@ -1804,12 +2081,17 @@ class ToolExecutor:
         tool_start_time = time.perf_counter()
         tool_llmobs_handle = None
         tool_llmobs_tags: dict[str, str] = {}
-        terminal_error_result: dict[str, Any] | None = None
+        terminal_result: dict[str, Any] | None = None
+        terminal_outcome: str | None = None
         execution_part_started = False
         _start_part_coro = None
         sub_agent_setup_task: asyncio.Task[tuple[bool, list[tuple[str, BaseException]]]] | None = None
         terminal_error_emitted = False
+        terminal_event_seen = False
+        terminal_end_seen = False
+        terminal_error_seen = False
         effective_approval = None
+        runner_consumption_result: _RunnerConsumptionResult | None = None
         tool_result_ready_time: float | None = None
         result_cache_duration_ms: int | None = None
         tool_call_signature: tuple[str, str] | None = None
@@ -1846,9 +2128,9 @@ class ToolExecutor:
                     setup_errors[0][1]
                 )
 
-        async def _handle_sub_agent_approval_if_needed() -> None:
+        async def _handle_sub_agent_approval_if_needed() -> Event | None:
             if not (is_sub_agent and tool_obj is not None and effective_approval and effective_approval.enabled):
-                return
+                return None
             async for approval_event in handle_executable_approval_workflow(
                 tool_id=getattr(tool_obj, "id", tool_name),
                 tool_name=tool_name,
@@ -1870,6 +2152,17 @@ class ToolExecutor:
                 if context.conversation_id:
                     self._persist_foreground_interaction(approval_event, context)
                 await batch.event_queue.put(approval_event)
+                terminal_event = approval_terminal_event_from_event(
+                    approval_event,
+                    call_id=tool_call_id,
+                    parent_call_id=context.call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=context.metadata,
+                    seq=context.next_seq(),
+                )
+                if terminal_event is not None:
+                    return terminal_event
+            return None
 
         async def _await_tool_start() -> None:
             nonlocal execution_part_started, _start_part_coro
@@ -1883,22 +2176,53 @@ class ToolExecutor:
             finally:
                 _start_part_coro = None
 
-        try:
-            # Defense-in-depth: ``execute()`` already filters malformed calls
-            # via the same predicate before dispatch, so this only fires if a
-            # future caller bypasses that filter.
-            if not _is_well_formed_tool_call(tool_call):
-                raise ValueError("Malformed tool call (missing id or function.name)")
-            # ``_is_well_formed_tool_call`` guarantees both are non-empty strings;
-            # narrow for the type checker without a production ``assert``.
-            if tool_name is None or tool_call_id is None:
-                raise ValueError("Malformed tool call (missing id or function.name)")
-            tool_name = self.tool_manager.resolve_tool_name(tool_name)
-            tool_obj, tool_call_signature, prior_result = self._resolve_tool_call_for_execution(
-                tool_name=tool_name,
-                raw_args=raw_args,
+        async def _record_cancelled_tool_result() -> None:
+            nonlocal terminal_outcome, terminal_part_seq, terminal_result
+
+            already_emitted_terminal = terminal_event_seen or (
+                runner_consumption_result is not None and runner_consumption_result.terminal_event_seen
             )
-            is_sub_agent = tool_obj is not None and tool_obj.role == ExecutionType.SUB_AGENT
+            if already_emitted_terminal:
+                return
+            safe_call_id = tool_call_id or context.call_id
+            terminal_outcome = TERMINAL_OUTCOME_USER_STOPPED
+            terminal_result = _cancelled_tool_result()
+            if tool_call_id:
+                batch.tool_results[tool_call_id] = {
+                    "tool_name": tool_name,
+                    "result": terminal_result,
+                    "success": True,
+                    "retrieval_source": _response_part_type_for_dispatch(is_sub_agent),
+                }
+            terminal_part_seq = context.next_seq()
+            await batch.event_queue.put(
+                Event.end(
+                    call_id=safe_call_id,
+                    result=terminal_result,
+                    parent_call_id=context.call_id,
+                    root_call_id=context.root_call_id,
+                    metadata=(context.metadata or EventMetadata(content_type="json"))
+                    .with_content_type("json")
+                    .with_terminal_outcome(TERMINAL_OUTCOME_USER_STOPPED, execution_status="cancelled"),
+                    seq=terminal_part_seq,
+                )
+            )
+
+        try:
+            prepared = self._prepare_tool_call(tool_call, batch)
+            tool_name = prepared.tool_name
+            tool_call_id = prepared.tool_call_id
+            raw_args = prepared.raw_args
+            tool_args = prepared.tool_args
+            tool_obj = prepared.tool_obj
+            tool_call_signature = prepared.tool_call_signature
+            prior_result = prepared.prior_result
+            is_sub_agent = prepared.is_sub_agent
+            sub_agent_control_field_names = prepared.sub_agent_control_field_names
+            tool_blocking = prepared.tool_blocking
+            display_metadata = prepared.display_metadata
+            effective_approval = prepared.effective_approval
+
             _llmobs_span_kind = "agent" if is_sub_agent else "tool"
             _llmobs_exec_role = "sub_agent" if is_sub_agent else "tool"
             tool_llmobs_tags = build_llmobs_context_tags(
@@ -1914,52 +2238,6 @@ class ToolExecutor:
                 session_id=context.conversation_id or context.root_call_id or context.call_id,
                 tags=tool_llmobs_tags,
             )
-
-            tool_args = parse_tool_input_to_args(
-                tool_name=tool_name,
-                raw_input=raw_args,
-            )
-            sub_agent_control_field_names = (
-                getattr(tool_obj, "control_field_names", frozenset())
-                if is_sub_agent and tool_obj is not None
-                else frozenset()
-            )
-            if is_sub_agent and tool_obj is not None:
-                try:
-                    tool_args = validate_pydantic_arguments_preserving_explicit_nulls(tool_obj.args_schema, tool_args)
-                except ValidationError as exc:
-                    raise ValueError(f"Invalid sub-agent input for '{tool_name}': {exc}") from exc
-                raw_args = json.dumps(tool_args, ensure_ascii=False)
-            tool_blocking = (
-                tool_args.get("blocking", True)
-                if not is_sub_agent or "blocking" in sub_agent_control_field_names
-                else True
-            )
-            if not isinstance(tool_blocking, bool):
-                raise ValueError(f"Invalid 'blocking' value for '{tool_name}': expected boolean.")
-            if tool_obj is not None:
-                display_metadata = _get_call_display_metadata(tool_obj=tool_obj, tool_args=tool_args)
-                effective_approval = apply_tool_approval_policy(
-                    tool_name,
-                    _get_effective_approval_config(self.tool_manager, tool_obj, tool_name),
-                )
-                if (
-                    is_sub_agent
-                    and is_simulated_workflow_request_context(batch.request_context)
-                    and not is_workflow_simulation_safe(tool_obj)
-                ):
-                    raise simulated_workflow_side_effect_error(
-                        executable_name=tool_name,
-                        call_id=tool_call_id,
-                        executable_kind="sub_agent",
-                        requires_approval=bool(effective_approval and effective_approval.enabled),
-                    )
-                if not is_sub_agent:
-                    _require_tool_auth_policy(
-                        tool_obj=tool_obj,
-                        tool_name=tool_name,
-                        tool_blocking=tool_blocking,
-                    )
 
             try:
                 annotate_llmobs_span(
@@ -2070,18 +2348,33 @@ class ToolExecutor:
             if context.cancellation_token and context.cancellation_token.is_set():
                 raise OperationCancelled(tool_call_id)
 
+            if tool_blocking:
+                await _await_tool_start()
+
+            sub_agent_approval_terminal_event = None
             if tool_blocking and is_sub_agent:
-                await _handle_sub_agent_approval_if_needed()
+                sub_agent_approval_terminal_event = await _handle_sub_agent_approval_if_needed()
                 if "blocking" in sub_agent_control_field_names:
                     tool_args["blocking"] = tool_blocking
                 raw_args = json.dumps(tool_args, ensure_ascii=False)
+                if sub_agent_approval_terminal_event is not None:
+                    final_result = sub_agent_approval_terminal_event.content.get("result")
+                    terminal_event_seen = True
+                    terminal_end_seen = True
+                    terminal_part_seq = sub_agent_approval_terminal_event.seq
+                    terminal_outcome = (
+                        (sub_agent_approval_terminal_event.metadata.additional_data or {}).get("terminal_outcome")
+                        if sub_agent_approval_terminal_event.metadata is not None
+                        else None
+                    )
+                    await batch.event_queue.put(sub_agent_approval_terminal_event)
 
             # Sub-agents share the tool_manager registry; dispatch through their
             # own runner so lifecycle emission is single-sourced. Each branch
             # yields one ``make_runner`` factory and one background-job
             # ``extra_config`` payload, then a single non-blocking dispatch path
             # and a single in-process runner path consume them below.
-            if is_sub_agent:
+            if is_sub_agent and sub_agent_approval_terminal_event is None:
                 make_runner, dispatch_extra_config, sub_agent_setup_task = await self._build_sub_agent_runner(
                     batch,
                     sub_agent=tool_obj,
@@ -2095,7 +2388,7 @@ class ToolExecutor:
                 )
                 if effective_approval and effective_approval.enabled:
                     dispatch_extra_config["approval_config"] = effective_approval.model_dump(mode="json")
-            elif tool_obj is not None:
+            elif not is_sub_agent and tool_obj is not None:
                 make_runner, dispatch_extra_config = self._build_tool_runner(
                     batch,
                     tool_obj=tool_obj,
@@ -2103,10 +2396,10 @@ class ToolExecutor:
                     tool_call_id=tool_call_id,
                     raw_args=raw_args,
                 )
-            else:
+            elif sub_agent_approval_terminal_event is None:
                 raise ValueError(f"Unknown tool or sub-agent: {tool_name}")
 
-            if not tool_blocking:
+            if sub_agent_approval_terminal_event is None and not tool_blocking:
                 if is_sub_agent:
                     # Sub-agent setup writes must be durable before the
                     # background job is enqueued; tools have no setup task.
@@ -2138,164 +2431,70 @@ class ToolExecutor:
             # Blocking: build the in-process runner. Sub-agent setup writes are
             # awaited first (no-op for tools) so replayed history is durable
             # before it streams.
-            if is_sub_agent:
+            if sub_agent_approval_terminal_event is None and is_sub_agent:
                 await _await_sub_agent_setup(raise_on_error=True)
-            runner = make_runner()
-            terminal_event_seen = False
-            terminal_end_seen = False
-            terminal_error_seen = False
+            runner = None if sub_agent_approval_terminal_event is not None else make_runner()
             if runner is not None:
-                # Consume events from tool/sub-agent execution.
-                # Use a per-event timeout to prevent indefinite hangs
-                # (e.g. sub-agent LLM call that never returns).
                 from config.settings import DEFAULT_TOOL_TIMEOUT
 
-                _runner_iter = runner.__aiter__()
                 _event_timeout = _execution_timeout_seconds(tool_obj, float(DEFAULT_TOOL_TIMEOUT)) + 30
                 emit_synthetic_progress = not context.verbose and not _has_declared_progress(
                     tool_obj,
                     is_sub_agent=is_sub_agent,
                 )
-                if emit_synthetic_progress:
-                    await batch.event_queue.put(
-                        _synthetic_progress_event(
-                            context=context,
-                            tool_call_id=tool_call_id,
-                            tool_name=tool_name,
-                            phase="running",
-                            status=(
-                                f"Delegating to {(display_metadata or {}).get('display_name') or tool_name}..."
-                                if is_sub_agent
-                                else f"Running {(display_metadata or {}).get('display_name') or tool_name}..."
-                            ),
-                            display_metadata=display_metadata,
-                        )
-                    )
-                pending_runner_interactions: set[str] = set()
-                while True:
-                    try:
-                        runner_context = _runner_agent_context(tool_obj) if is_sub_agent else contextlib.nullcontext()
-                        event_timeout = None if pending_runner_interactions else _event_timeout
-                        with runner_context:
-                            event = await await_with_cancellation(
-                                _runner_iter.__anext__(),
-                                cancellation_token=context.cancellation_token,
-                                call_id=tool_call_id or context.call_id,
-                                timeout=event_timeout,
-                            )
-                    except StopAsyncIteration:
-                        break
-                    except asyncio.TimeoutError:
-                        logger.error(
-                            f"Tool/sub-agent {tool_name} ({tool_call_id}) "
-                            f"timed out waiting for next event after {_event_timeout}s",
-                            data={
-                                "tool_name": tool_name,
-                                "call_id": tool_call_id,
-                                "timeout_seconds": _event_timeout,
-                            },
-                        )
-                        raise TimeoutError(
-                            f"Tool '{tool_name}' timed out after {_event_timeout}s without producing events"
-                        ) from None
-                    # Reassign seq from parent context to ensure global ordering.
-                    # Tools/sub-agents create their own ExecutionContext with seq starting at 0,
-                    # which would cause their events to appear before the parent's text deltas.
-                    # By reassigning seq here, all events have monotonically increasing values.
-                    event_with_seq = dataclasses.replace(event, seq=context.next_seq())
-
-                    is_user_interaction_event = event_with_seq.type in USER_INTERACTION_EVENT_TYPES
-                    if event_with_seq.type in USER_INTERACTION_WAIT_START_EVENTS:
-                        interaction_key = _interaction_wait_key(event_with_seq)
-                        if interaction_key:
-                            pending_runner_interactions.add(interaction_key)
-                    elif event_with_seq.type in USER_INTERACTION_WAIT_TERMINAL_EVENTS:
-                        interaction_key = _interaction_wait_key(event_with_seq)
-                        if interaction_key:
-                            pending_runner_interactions.discard(interaction_key)
-
-                    # When verbose=False, nested events are suppressed, but
-                    # user-interaction events (approvals, questions) must
-                    # always reach the client. Re-attach to the parent call_id
-                    # so they render in the visible container.
-                    if is_user_interaction_event and not context.verbose:
-                        event_with_seq = dataclasses.replace(
-                            event_with_seq,
-                            call_id=context.call_id,
-                            parent_call_id=context.parent_call_id,
-                            root_call_id=context.root_call_id,
-                        )
-
-                    # Persist once at the frame that owns the durable UI
-                    # projection: the top visible non-verbose frame, or the
-                    # direct verbose executor for this tool/sub-agent.
-                    if _should_persist_interaction_event(
-                        is_user_interaction_event=is_user_interaction_event,
-                        is_sub_agent_dispatch=is_sub_agent,
-                        event_call_id=event_with_seq.call_id,
-                        dispatched_call_id=tool_call_id,
-                        context=context,
-                    ):
-                        self._persist_foreground_interaction(event_with_seq, context)
-                    forwarded_to_client = _should_forward_runner_event(
-                        event_with_seq,
-                        context_verbose=context.verbose,
-                        is_sub_agent=is_sub_agent,
-                        is_user_interaction_event=is_user_interaction_event,
-                    )
-                    if forwarded_to_client:
-                        await batch.event_queue.put(event_with_seq)
-
-                    # Only the runner's OWN terminal event (call_id matches this
-                    # tool/sub-agent) defines this tool's result; nested child
-                    # ENDs flow through too and must not overwrite it. The child
-                    # seq-counter reconciliation still applies to every nested
-                    # END so the parent advances past all child seqs.
-                    if event_with_seq.type == EventType.END and isinstance(event_with_seq.content, dict):
-                        if event_with_seq.call_id == tool_call_id:
-                            final_result = event_with_seq.content.get("result")
-                            terminal_part_seq = event_with_seq.seq
-                            terminal_event_seen = True
-                            terminal_end_seen = True
-                        child_final_counter = event_with_seq.content.get("final_seq_counter")
-                        if type(child_final_counter) is int and child_final_counter > context.seq_counter:
-                            context.seq_counter = child_final_counter
-                    elif event_with_seq.type == EventType.ERROR and event_with_seq.call_id == tool_call_id:
-                        final_result = _terminal_error_result(event_with_seq.content, tool_name)
-                        terminal_part_seq = event_with_seq.seq
-                        terminal_event_seen = True
-                        terminal_error_seen = True
-                        # A sub-agent-as-tool emits its own terminal ERROR (e.g.
-                        # OperationCancelled) on cancel. When verbose forwards that
-                        # ERROR to the client under this batch's tool_call_id, the
-                        # client already holds the terminal — so the parent's
-                        # ``except`` handlers below must NOT re-emit a second one.
-                        # Mark the dedup state only for the forwarded child terminal
-                        # of THIS call; the non-verbose path forwards nothing and
-                        # still emits via _emit_terminal_error_once.
-                        if forwarded_to_client and tool_call_id and event_with_seq.call_id == tool_call_id:
-                            terminal_error_emitted = True
+                runner_consumption_result = await _consume_runner_events(
+                    runner=runner,
+                    context=context,
+                    event_queue=batch.event_queue,
+                    tool_obj=tool_obj,
+                    tool_name=tool_name,
+                    tool_call_id=tool_call_id,
+                    is_sub_agent=is_sub_agent,
+                    display_metadata=display_metadata,
+                    emit_synthetic_progress=emit_synthetic_progress,
+                    event_timeout=_event_timeout,
+                    persist_foreground_interaction=self._persist_foreground_interaction,
+                )
+                final_result = runner_consumption_result.final_result
+                terminal_part_seq = runner_consumption_result.terminal_part_seq
+                terminal_event_seen = runner_consumption_result.terminal_event_seen
+                terminal_end_seen = runner_consumption_result.terminal_end_seen
+                terminal_error_seen = runner_consumption_result.terminal_error_seen
+                terminal_outcome = runner_consumption_result.terminal_outcome
+                if runner_consumption_result.terminal_error_forwarded:
+                    terminal_error_emitted = True
 
                 # A runner that exhausts without ever emitting its own terminal
                 # END/ERROR left ``final_result`` None — recording SUCCESS with an
                 # empty result would feed the LLM a blank tool output. Treat it as
                 # an incomplete execution instead.
                 if not terminal_event_seen and final_result is None:
-                    final_result = _fallback_tool_result(tool_name, cancelled=False)
+                    final_result = _incomplete_tool_result(tool_name)
+                    terminal_outcome = TERMINAL_OUTCOME_INCOMPLETE
                     terminal_error_seen = True
                 if emit_synthetic_progress:
                     failed = terminal_error_seen
+                    cancelled = isinstance(final_result, dict) and (
+                        final_result.get("cancelled") is True
+                        or final_result.get("terminal_outcome") == TERMINAL_OUTCOME_USER_STOPPED
+                    )
+                    progress_name = (display_metadata or {}).get("display_name") or tool_name
+                    if cancelled:
+                        progress_phase = "cancelled"
+                        progress_status = f"{progress_name} stopped."
+                    elif failed:
+                        progress_phase = "failed"
+                        progress_status = f"{progress_name} failed."
+                    else:
+                        progress_phase = "completed"
+                        progress_status = f"{progress_name} finished."
                     await batch.event_queue.put(
                         _synthetic_progress_event(
                             context=context,
                             tool_call_id=tool_call_id,
                             tool_name=tool_name,
-                            phase="failed" if failed else "completed",
-                            status=(
-                                f"{(display_metadata or {}).get('display_name') or tool_name} failed."
-                                if failed
-                                else f"{(display_metadata or {}).get('display_name') or tool_name} finished."
-                            ),
+                            phase=progress_phase,
+                            status=progress_status,
                             display_metadata=display_metadata,
                         )
                     )
@@ -2331,18 +2530,30 @@ class ToolExecutor:
                 "retrieval_source": _response_part_type_for_dispatch(is_sub_agent),
             }
 
+        except OperationCancelled:
+            await _record_cancelled_tool_result()
+            return
+
         except Exception as e:  # noqa: BLE001 — top-level task handler, must record all errors
             tool_result_ready_time = time.perf_counter()
             safe_call_id = tool_call_id or context.call_id
+            error_terminal_outcome = (
+                TERMINAL_OUTCOME_EXECUTION_TIMEOUT
+                if isinstance(e, (asyncio.TimeoutError, TimeoutError)) or getattr(e, "error_type", None) == "TIMEOUT"
+                else None
+            )
 
             error_result: dict[str, Any] = {
                 "error_message": redact_text(_exception_message(e)),
                 "error_type": redact_text(getattr(e, "error_type", type(e).__name__), max_chars=256),
             }
+            if error_terminal_outcome is not None:
+                error_result["terminal_outcome"] = error_terminal_outcome
 
             if (retryable := getattr(e, "is_retryable", None)) is not None:
                 error_result["retryable"] = retryable
-            terminal_error_result = error_result
+            terminal_result = error_result
+            terminal_outcome = error_terminal_outcome
 
             if tool_call_id:
                 batch.tool_results[tool_call_id] = {
@@ -2371,34 +2582,21 @@ class ToolExecutor:
                 error_type=error_result["error_type"],
                 parent_call_id=context.call_id,
                 root_call_id=context.root_call_id,
-                metadata=context.metadata,
+                metadata=(
+                    (context.metadata or EventMetadata(content_type="json")).with_terminal_outcome(
+                        error_terminal_outcome,
+                        execution_status="failed",
+                    )
+                    if error_terminal_outcome is not None
+                    else context.metadata
+                ),
                 seq=terminal_part_seq,
             )
             await _emit_terminal_error_once(error_event)
 
         except asyncio.CancelledError:
             if context.cancellation_token and context.cancellation_token.is_set():
-                safe_call_id = tool_call_id or context.call_id
-                terminal_error_result = _fallback_tool_result(tool_name, cancelled=True)
-                if tool_call_id:
-                    batch.tool_results[tool_call_id] = {
-                        "tool_name": tool_name,
-                        "result": terminal_error_result,
-                        "success": False,
-                        "retrieval_source": _response_part_type_for_dispatch(is_sub_agent),
-                    }
-                terminal_part_seq = context.next_seq()
-                await _emit_terminal_error_once(
-                    Event.error(
-                        call_id=safe_call_id,
-                        error_message=terminal_error_result["error_message"],
-                        error_type=terminal_error_result["error_type"],
-                        parent_call_id=context.call_id,
-                        root_call_id=context.root_call_id,
-                        metadata=context.metadata,
-                        seq=terminal_part_seq,
-                    )
-                )
+                await _record_cancelled_tool_result()
                 return
             raise
 
@@ -2409,15 +2607,16 @@ class ToolExecutor:
             # the assistant tool_calls message without a matching tool-result
             # and the next LLM request fails with "No tool output found".
             if tool_call_id and tool_call_id not in batch.tool_results:
+                terminal_outcome = TERMINAL_OUTCOME_INCOMPLETE
                 batch.tool_results[tool_call_id] = {
                     "tool_name": tool_name,
-                    "result": _fallback_tool_result(tool_name, cancelled=False),
+                    "result": _incomplete_tool_result(tool_name),
                     "success": False,
                     "retrieval_source": _response_part_type_for_dispatch(is_sub_agent),
                 }
 
             tool_result_data = batch.tool_results.get(tool_call_id, {}) if tool_call_id else {}
-            result = tool_result_data.get("result", terminal_error_result)
+            result = tool_result_data.get("result", terminal_result)
             output_data: dict[str, Any] | None
             if isinstance(result, dict):
                 output_data = result
@@ -2433,8 +2632,10 @@ class ToolExecutor:
                 and result.get("mode") == "non_blocking"
                 and str(result.get("status")) in {"running", "queued", "processing"}
             )
-            is_cancelled_result = (
-                isinstance(result, dict) and str(result.get("error_type") or "") == "OperationCancelled"
+            is_cancelled_result = isinstance(result, dict) and (
+                result.get("cancelled") is True
+                or str(result.get("terminal_outcome") or "") == TERMINAL_OUTCOME_USER_STOPPED
+                or str(result.get("error_type") or "") == "OperationCancelled"
             )
             is_cancelled = is_cancelled_result or (
                 was_request_cancelled and (is_background_pending or not tool_result_data.get("success"))
@@ -2495,6 +2696,10 @@ class ToolExecutor:
                             tool_timing_ms["result_cache"] = result_cache_duration_ms
                             tool_timing_ms["result_cache_written"] = cached_summary is not None
                         cached_meta = {"tool_timing_ms": tool_timing_ms}
+                        if terminal_outcome is not None:
+                            cached_meta["terminal_outcome"] = terminal_outcome
+                        elif is_cancelled:
+                            cached_meta["terminal_outcome"] = TERMINAL_OUTCOME_USER_STOPPED
                         if cached_summary is not None:
                             cached_meta["cached_tool_result"] = cached_summary
                         # Outbox the write so it survives a process kill between

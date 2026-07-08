@@ -1186,9 +1186,9 @@ async def _execute_non_stream_run(
     persists server-side, and a retry with the same ``message_id`` replays
     the terminal payload via the dedup path. Explicit cancellation is
     unaffected: the cancel endpoints flip the run's cooperative cancellation
-    token, which surfaces as a root ``OperationCancelled`` error event and
-    derives a ``cancelled`` run status here. Because the request handler may
-    be gone before the run finishes, this task owns all execution-phase
+    token, which surfaces as a root cancelled terminal outcome and derives a
+    ``cancelled`` run status here. Because the request handler may be gone
+    before the run finishes, this task owns all execution-phase
     cleanup (run finalization, dedup lock release, error persistence); the
     handler's exception clauses skip those steps once execution is handed
     off to this task.
@@ -1258,25 +1258,25 @@ async def _execute_non_stream_run(
             # but leave the finalized run/conversation state untouched.
             raise
         if isinstance(exc, asyncio.CancelledError):
-            status = "cancelled"
-            cleanup_error_info: dict[str, Any] = {
-                "error_type": "CancelledError",
-                "error_message": cancelled_message,
-            }
-        else:
-            status = "failed"
-            cleanup_error_info = _error_info(exc, root_call_id)
+            await agent_chat_runtime.finish_conversation_run_best_effort(
+                run_id=run_id,
+                status="cancelled",
+                error_info=None,
+            )
+            raise
+
+        error_info = _error_info(exc, root_call_id)
         await agent_chat_runtime.finish_conversation_run_best_effort(
             run_id=run_id,
-            status=status,
-            error_info=cleanup_error_info,
+            status="failed",
+            error_info=error_info,
         )
-        if status == "failed" and persist_error_on_failure:
+        if persist_error_on_failure:
             await _persist_error_assistant_message(
                 conversation_id,
-                error_type=cleanup_error_info["error_type"],
-                error_message=cleanup_error_info["error_message"],
-                error_info=cleanup_error_info,
+                error_type=error_info["error_type"],
+                error_message=error_info["error_message"],
+                error_info=error_info,
                 root_call_id=root_call_id,
             )
         raise
@@ -2229,10 +2229,7 @@ async def _chat_with_agent_impl(
         # finalization, so a client disconnect must not mark it cancelled.
         await lifecycle.fail(
             status="cancelled",
-            error_info={
-                "error_type": "CancelledError",
-                "error_message": "Agent chat request was cancelled.",
-            },
+            error_info=None,
         )
         raise
     except HTTPException as http_exc:

@@ -359,3 +359,52 @@ async def test_recover_stale_async_jobs_enqueues_failure_follow_up(
             },
         )
     ]
+
+
+@pytest.mark.asyncio
+async def test_recover_stale_async_jobs_drops_invalid_persisted_terminal_outcome_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    tenant_id = "tenant_a"
+    tool_call_id = "call_abc"
+    job_metadata = {
+        "operation": "tool_async",
+        "tenant_id": tenant_id,
+        "config": {
+            "tool_call_id": tool_call_id,
+            "conversation_id": "conv_target",
+            "tool_name": "my_tool",
+        },
+    }
+    stale_row = _stale_job_row(metadata=job_metadata)
+    results: list[Any] = [
+        _RowsResult([stale_row]),
+        _RowsResult([_item_row("completed", result={"terminal_outcome": "legacy_vendor_value", "answer": "done"})]),
+        _RowcountResult(1),
+        _RowsResult([_request_part_row(call_id=tool_call_id)]),
+        _ScalarResult("outbox_3"),
+    ]
+    session = _ScriptedSession(results)
+    completed_parts: list[dict[str, Any]] = []
+
+    async def _complete_execution_part(**kwargs: Any) -> SimpleNamespace:
+        completed_parts.append(kwargs)
+        return SimpleNamespace(id=f"{kwargs['part_id']}__response")
+
+    monkeypatch.setattr(job_store, "get_database", AsyncMock(return_value=_FakeDatabase(session)))
+    monkeypatch.setattr(job_store.ExecutionService, "complete_execution_part", _complete_execution_part)
+    monkeypatch.setattr(job_store, "notify_conversation_stream_changed", AsyncMock())
+    monkeypatch.setattr(job_store, "schedule_outbox_apply", lambda *_args: None)
+
+    recovered = await job_store.recover_stale_async_jobs(tenant_id=tenant_id, stale_after_seconds=10)
+
+    assert recovered == 1
+    assert completed_parts == [
+        {
+            "part_id": tool_call_id,
+            "output_data": {"terminal_outcome": "legacy_vendor_value", "answer": "done"},
+            "error_info": None,
+            "status": "completed",
+            "session": session,
+        }
+    ]

@@ -27,6 +27,12 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.security.redaction import redact_text, redact_value
 from framework.services.agent_chat_error_classifier import classify_agent_chat_error
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_USER_STOPPED,
+    execution_status_for_terminal_outcome,
+    validate_terminal_outcome,
+    validate_terminal_outcome_status,
+)
 from framework.tools.progress import get_live_stream_content_type, is_live_stream_content_type
 from framework.utils.icon_resolver import get_icon_metadata
 from framework.utils.serialization import safe_json_loads
@@ -65,6 +71,7 @@ class EventType(str, Enum):
     APPROVAL_APPROVED = "approval_approved"
     APPROVAL_DENIED = "approval_denied"
     APPROVAL_TIMEOUT = "approval_timeout"
+    APPROVAL_CANCELLED = "approval_cancelled"
     APPROVAL_ESCALATED = "approval_escalated"
     APPROVAL_PENDING = "approval_pending"
 
@@ -92,6 +99,7 @@ USER_INTERACTION_EVENT_TYPES: frozenset[EventType] = frozenset(
         EventType.APPROVAL_APPROVED,
         EventType.APPROVAL_DENIED,
         EventType.APPROVAL_TIMEOUT,
+        EventType.APPROVAL_CANCELLED,
         EventType.APPROVAL_ESCALATED,
         EventType.APPROVAL_PENDING,
         EventType.QUESTION_REQUIRED,
@@ -112,6 +120,7 @@ USER_INTERACTION_WAIT_TERMINAL_EVENTS: frozenset[EventType] = frozenset(
         EventType.APPROVAL_APPROVED,
         EventType.APPROVAL_DENIED,
         EventType.APPROVAL_TIMEOUT,
+        EventType.APPROVAL_CANCELLED,
         EventType.QUESTION_ANSWERED,
         EventType.QUESTION_TIMEOUT,
     }
@@ -161,6 +170,19 @@ class EventMetadata:
         additional_data = dict(base.additional_data or {})
         additional_data["live_output"] = True
         return replace(base, additional_data=additional_data)
+
+    def with_terminal_outcome(
+        self,
+        outcome: str,
+        *,
+        execution_status: str | None = None,
+    ) -> "EventMetadata":
+        """Return metadata carrying the exact terminal outcome contract."""
+        additional_data = dict(self.additional_data or {})
+        additional_data["terminal_outcome"] = validate_terminal_outcome(outcome)
+        if execution_status is not None:
+            additional_data["execution_status"] = validate_terminal_outcome_status(outcome, execution_status)
+        return replace(self, additional_data=additional_data)
 
 
 @dataclass
@@ -669,6 +691,7 @@ class Executable(ABC):
 
         start_time = time.perf_counter()
         success = True
+        execution_status = "completed"
         final_result = None
         # Initialized alongside ``final_result`` so cleanup and post-cleanup
         # success emission can read it on every path.
@@ -676,6 +699,9 @@ class Executable(ABC):
         terminal_metrics: ExecutionMetrics | None = None
         terminal_error_type: str | None = None
         terminal_error_message: str | None = None
+        terminal_outcome: str | None = None
+        terminal_execution_status: str | None = None
+        error_counted = False
         finalization_started_at: datetime | None = None
         finalization_completed_at: datetime | None = None
         finalization_start_seq: int | None = None
@@ -775,6 +801,22 @@ class Executable(ABC):
                     is_user_interaction_event = event.type in USER_INTERACTION_EVENT_TYPES
                     content_type = getattr(event.metadata, "content_type", None)
                     event_additional_data = getattr(event.metadata, "additional_data", None) or {}
+                    if is_this_call:
+                        raw_terminal_outcome = event_additional_data.get("terminal_outcome")
+                        if raw_terminal_outcome is not None:
+                            if not isinstance(raw_terminal_outcome, str):
+                                raise ValueError("terminal_outcome must be a string")
+                            terminal_outcome = validate_terminal_outcome(raw_terminal_outcome)
+                            raw_execution_status = event_additional_data.get("execution_status")
+                            if raw_execution_status is not None:
+                                if not isinstance(raw_execution_status, str):
+                                    raise ValueError("execution_status must be a string")
+                                terminal_execution_status = validate_terminal_outcome_status(
+                                    terminal_outcome,
+                                    raw_execution_status,
+                                )
+                            else:
+                                terminal_execution_status = execution_status_for_terminal_outcome(terminal_outcome)
                     is_live_stream_delta = is_live_stream_content_type(content_type)
                     is_live_output_event = bool(event_additional_data.get("live_output")) or is_live_stream_delta
                     is_trace_phase_event = event_additional_data.get("trace_phase") is True
@@ -808,8 +850,10 @@ class Executable(ABC):
                         yield event
                     if is_this_call and event.type == EventType.ERROR:
                         success = False
+                        execution_status = "failed"
                         final_result = None
                         self.error_count += 1
+                        error_counted = True
                         content = event.content
                         if isinstance(content, dict):
                             terminal_error_type = str(content.get("error_type") or "ExecutionError")
@@ -866,13 +910,21 @@ class Executable(ABC):
             elif full_result:
                 final_result = self._aggregate_deltas(full_result)
             final_reasoning_result = self._aggregate_deltas(full_reasoning_result) if full_reasoning_result else None
+            if terminal_execution_status is not None:
+                execution_status = terminal_execution_status
+                if terminal_execution_status != "completed":
+                    if terminal_execution_status == "failed" and success and not error_counted:
+                        self.error_count += 1
+                        error_counted = True
+                    success = False
 
-            self.success_count += 1
+            if success:
+                self.success_count += 1
 
         except OperationCancelled:
             success = False
+            execution_status = "cancelled"
             final_result = None
-            self.error_count += 1
             terminal_error_type = "OperationCancelled"
             terminal_error_message = "Operation cancelled by user request"
 
@@ -900,20 +952,28 @@ class Executable(ABC):
                         root_call_id=context.root_call_id,
                         content="",
                         seq=context.next_seq(),
-                        extra_metadata={"cancelled": True},
+                        extra_metadata={
+                            "cancelled": True,
+                            "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+                        },
                         status="cancelled",
                     )
                 except (ValueError, TypeError, RuntimeError):
                     # Never block cancellation event streaming on persistence failures.
                     pass
 
-            yield Event.error(
+            yield Event.end(
                 call_id=call_id,
-                error_message="Operation cancelled by user request",
-                error_type="OperationCancelled",
+                result={
+                    "cancelled": True,
+                    "status": "cancelled",
+                    "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+                },
                 parent_call_id=parent_call_id,
                 root_call_id=context.root_call_id,
-                metadata=context.metadata,
+                metadata=(context.metadata or EventMetadata(content_type="json"))
+                .with_content_type("json")
+                .with_terminal_outcome(TERMINAL_OUTCOME_USER_STOPPED, execution_status="cancelled"),
                 seq=context.next_seq(),
             )
             return
@@ -921,6 +981,7 @@ class Executable(ABC):
         except asyncio.CancelledError:
             # Preserve cooperative cancellation semantics end-to-end.
             success = False
+            execution_status = "cancelled"
             final_result = None
             terminal_error_type = "CancelledError"
             terminal_error_message = "Execution task was cancelled"
@@ -928,6 +989,7 @@ class Executable(ABC):
 
         except GeneratorExit:
             success = False
+            execution_status = "cancelled"
             final_result = None
             terminal_error_type = "GeneratorExit"
             terminal_error_message = "Execution stream was closed before completion"
@@ -935,8 +997,10 @@ class Executable(ABC):
 
         except Exception as e:  # noqa: BLE001 — top-level execution catch-all; CancelledError handled above
             success = False
+            execution_status = "failed"
             final_result = None
             self.error_count += 1
+            error_counted = True
             explicit_error_type = getattr(e, "error_type", None)
             explicit_error_message = getattr(e, "error_message", None)
             terminal_error_type = str(explicit_error_type) if explicit_error_type else type(e).__name__
@@ -1058,13 +1122,17 @@ class Executable(ABC):
             self.total_duration += duration
 
             if llmobs_handle is not None:
-                llmobs_status = (
-                    "success" if success else ("cancelled" if terminal_error_type == "OperationCancelled" else "error")
-                )
+                llmobs_status = "success" if success else ("cancelled" if execution_status == "cancelled" else "error")
                 safe_terminal_error_type = (
-                    redact_text(terminal_error_type, max_chars=256) if terminal_error_type else None
+                    redact_text(terminal_error_type, max_chars=256)
+                    if execution_status == "failed" and terminal_error_type
+                    else None
                 )
-                safe_terminal_error_message = redact_text(terminal_error_message) if terminal_error_message else None
+                safe_terminal_error_message = (
+                    redact_text(terminal_error_message)
+                    if execution_status == "failed" and terminal_error_message
+                    else None
+                )
                 llmobs_output = (
                     sanitize_llmobs_value(final_result)
                     if success
@@ -1094,7 +1162,7 @@ class Executable(ABC):
                     _obs_span.set_metric("duration_ms", duration * 1000)
                 else:
                     _tag_span("duration_ms", duration * 1000)
-                if not success and terminal_error_type:
+                if execution_status == "failed" and terminal_error_type:
                     _tag_span("error.type", redact_text(terminal_error_type, max_chars=256))
                     _tag_span("error.msg", redact_text(terminal_error_message or ""))
                 if not _obs_span_closed:
@@ -1108,15 +1176,16 @@ class Executable(ABC):
                     f"name:{self.name}",
                     f"role:{self.role.value}",
                     f"success:{str(success).lower()}",
+                    f"status:{execution_status}",
                 ]
                 _obs_metrics.histogram("execution.duration_seconds", duration, tags=_obs_tags)
                 _obs_metrics.increment("execution.count", tags=_obs_tags)
-                if not success:
+                if execution_status == "failed":
                     _obs_metrics.increment("execution.errors", tags=_obs_tags)
             except (ValueError, TypeError, RuntimeError):
                 pass
 
-            # Failed/cancelled root agent runs: clear stale response chain and persist metrics.
+            # Failed/cancelled root agent runs: clear stale response chain and persist terminal metrics.
             if not success and self.role == ExecutionType.AGENT and parent_call_id is None and context.conversation_id:
                 context.custom_metrics.pop("last_response_id", None)
                 context.custom_metrics.pop("last_response_provider", None)
@@ -1166,8 +1235,16 @@ class Executable(ABC):
                         metrics=ExecutionMetrics(
                             duration=duration,
                             success=False,
-                            error_type=redact_text(terminal_error_type or "ExecutionError", max_chars=256),
-                            error_message=redact_text(terminal_error_message) if terminal_error_message else None,
+                            error_type=(
+                                redact_text(terminal_error_type or "ExecutionError", max_chars=256)
+                                if execution_status == "failed"
+                                else None
+                            ),
+                            error_message=(
+                                redact_text(terminal_error_message)
+                                if execution_status == "failed" and terminal_error_message
+                                else None
+                            ),
                             total_tokens=llm_metrics.get("total_tokens", 0),
                             input_tokens=llm_metrics.get("input_tokens", 0),
                             output_tokens=llm_metrics.get("output_tokens", 0),
@@ -1206,9 +1283,10 @@ class Executable(ABC):
 
             finalization_completed_at = datetime.now(timezone.utc)
 
-        if success:
+        if success or terminal_outcome is not None:
             if (
-                self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)
+                success
+                and self.role in (ExecutionType.AGENT, ExecutionType.SUB_AGENT)
                 and finalization_started_at is not None
                 and finalization_completed_at is not None
             ):
@@ -1227,13 +1305,22 @@ class Executable(ABC):
                         await persist_trace_phase_completion(context, trace_event)
                     yield trace_event
 
+            end_metadata = context.metadata
+            if terminal_outcome is not None:
+                terminal_end_status = terminal_execution_status or execution_status_for_terminal_outcome(
+                    terminal_outcome
+                )
+                end_metadata = (end_metadata or EventMetadata(content_type="json")).with_terminal_outcome(
+                    terminal_outcome,
+                    execution_status=terminal_end_status,
+                )
             end_event = Event.end(
                 call_id=call_id,
                 result=final_result,
                 metrics=terminal_metrics,
                 parent_call_id=parent_call_id,
                 root_call_id=context.root_call_id,
-                metadata=context.metadata,
+                metadata=end_metadata,
                 seq=context.next_seq(),
             )
             if final_reasoning_result is not None and isinstance(end_event.content, dict):

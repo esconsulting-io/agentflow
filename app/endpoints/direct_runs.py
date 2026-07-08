@@ -65,6 +65,12 @@ from framework.security.redaction import redact_text
 from framework.services import agent_chat_runtime
 from framework.services.agent_lab_conversations import is_agent_lab_child_conversation
 from framework.services.conversation_service import ConversationService
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_USER_STOPPED,
+    execution_status_for_terminal_outcome,
+    validate_terminal_outcome,
+    validate_terminal_outcome_status,
+)
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_service import enqueue_outbox
@@ -132,6 +138,22 @@ def _execution_output_data(result: Any) -> dict[str, Any] | None:
     return {"result": serialized, "type": type(serialized).__name__}
 
 
+def _terminal_outcome_from_event(event: Event) -> tuple[str | None, str | None]:
+    metadata = event.metadata.additional_data if event.metadata else {}
+    raw_outcome = metadata.get("terminal_outcome")
+    if raw_outcome is None:
+        return None, None
+    if not isinstance(raw_outcome, str):
+        raise ValueError("terminal_outcome must be a string")
+    outcome = validate_terminal_outcome(raw_outcome)
+    raw_status = metadata.get("execution_status")
+    if raw_status is None:
+        return outcome, execution_status_for_terminal_outcome(outcome)
+    if not isinstance(raw_status, str):
+        raise ValueError("execution_status must be a string")
+    return outcome, validate_terminal_outcome_status(outcome, raw_status)
+
+
 async def _complete_direct_tool_execution_part(
     *,
     conversation_id: str,
@@ -139,6 +161,7 @@ async def _complete_direct_tool_execution_part(
     result: Any,
     error_info: dict[str, Any] | None,
     status: str,
+    extra_metadata: dict[str, Any] | None = None,
 ) -> None:
     output_data = _execution_output_data(result)
     if status == "cancelled":
@@ -152,15 +175,15 @@ async def _complete_direct_tool_execution_part(
         # reserves the response seq at apply time, so a live event seq that
         # is stale by the time the outbox applies can never collide with the
         # unique conversation-seq index and park the row.
-        await enqueue_outbox(
-            HANDLER_COMPLETE_EXECUTION_PART,
-            {
-                "part_id": call_id,
-                "output_data": output_data,
-                "error_info": error_info if status == "failed" else None,
-                "status": status,
-            },
-        )
+        payload = {
+            "part_id": call_id,
+            "output_data": output_data,
+            "error_info": error_info if status == "failed" else None,
+            "status": status,
+        }
+        if extra_metadata is not None:
+            payload["extra_metadata"] = extra_metadata
+        await enqueue_outbox(HANDLER_COMPLETE_EXECUTION_PART, payload)
     except Exception as exc:  # noqa: BLE001
         raise RuntimeError(
             f"Failed to durably complete direct tool execution conversation_id={conversation_id} call_id={call_id}"
@@ -183,6 +206,7 @@ async def _direct_tool_persisting_stream(
         result: Any,
         error_info: dict[str, Any] | None,
         status: str,
+        extra_metadata: dict[str, Any] | None = None,
     ) -> None:
         nonlocal completion_attempted, completion_recorded
         if completion_recorded or not execution_part_started:
@@ -194,6 +218,7 @@ async def _direct_tool_persisting_stream(
             result=result,
             error_info=error_info,
             status=status,
+            extra_metadata=extra_metadata,
         )
         completion_recorded = True
 
@@ -202,11 +227,19 @@ async def _direct_tool_persisting_stream(
             if isinstance(event, Event) and event.call_id == call_id:
                 if event.type == EventType.END and isinstance(event.content, dict):
                     final_result = event.content.get("result")
-                    error_info = agent_chat_runtime.error_info_from_end_result(final_result)
+                    terminal_outcome, terminal_status = _terminal_outcome_from_event(event)
+                    cancelled_info = agent_chat_runtime.root_end_cancelled_info(event, root_call_id=call_id)
+                    error_info = (
+                        None
+                        if cancelled_info or terminal_status in {"cancelled", "completed"}
+                        else agent_chat_runtime.error_info_from_end_result(final_result)
+                    )
                     await record_completion(
                         result=final_result,
                         error_info=error_info,
-                        status="failed" if error_info else "completed",
+                        status=terminal_status
+                        or ("cancelled" if cancelled_info else ("failed" if error_info else "completed")),
+                        extra_metadata={"terminal_outcome": terminal_outcome} if terminal_outcome else None,
                     )
                 elif event.type == EventType.ERROR:
                     error_info = agent_chat_runtime.error_info_from_event(event)
@@ -226,12 +259,14 @@ async def _direct_tool_persisting_stream(
         if not completion_recorded and not completion_attempted:
             try:
                 await record_completion(
-                    result=None,
-                    error_info={
-                        "error_type": "OperationCancelled",
-                        "error_message": "Direct tool execution was cancelled.",
+                    result={
+                        "cancelled": True,
+                        "status": "cancelled",
+                        "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
                     },
+                    error_info=None,
                     status="cancelled",
+                    extra_metadata={"terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED},
                 )
             except Exception as record_exc:  # noqa: BLE001
                 logger.warning(f"record_completion failed during cancellation: {record_exc}")
@@ -510,10 +545,7 @@ async def run_tool_directly(
             await lifecycle.release_lock_if_unhanded()
 
     except asyncio.CancelledError:
-        await lifecycle.fail(
-            status="cancelled",
-            error_info={"error_type": "CancelledError", "error_message": "Direct tool request was cancelled."},
-        )
+        await lifecycle.fail(status="cancelled", error_info=None)
         raise
     except HTTPException as http_exc:
         http_error_info = _error_info(http_exc, lifecycle.runtime_call_id)
@@ -776,13 +808,7 @@ async def run_sub_agent_directly(
             active_goal_version=prepared_run.active_goal_version,
         )
     except asyncio.CancelledError:
-        await lifecycle.fail(
-            status="cancelled",
-            error_info={
-                "error_type": "CancelledError",
-                "error_message": "Direct sub-agent request was cancelled.",
-            },
-        )
+        await lifecycle.fail(status="cancelled", error_info=None)
         raise
     except HTTPException as http_exc:
         http_error_info = _error_info(http_exc, lifecycle.runtime_call_id)

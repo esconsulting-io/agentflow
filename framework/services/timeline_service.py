@@ -31,6 +31,7 @@ from framework.guardrails.review import (
 )
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
+from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, validate_terminal_outcome
 from framework.tools.progress import get_live_stream_content_type
 
 logger = get_logger()
@@ -105,6 +106,19 @@ def _trace_phase_metadata(extra_metadata: dict[str, Any] | None) -> dict[str, An
     if not isinstance(phase_name, str) or not phase_name:
         return {}
     return {key: extra_metadata[key] for key in _TRACE_PHASE_METADATA_KEYS if key in extra_metadata}
+
+
+def _terminal_outcome_metadata(extra_metadata: dict[str, Any] | None) -> dict[str, Any]:
+    """Return exact terminal outcome metadata from persisted execution state."""
+    if isinstance(extra_metadata, dict) and "terminal_outcome" in extra_metadata:
+        try:
+            return {"terminal_outcome": validate_terminal_outcome(extra_metadata["terminal_outcome"])}
+        except (ValueError, TypeError) as exc:
+            logger.warning(
+                "Ignoring invalid persisted terminal outcome metadata while building timeline",
+                extra={"terminal_outcome": extra_metadata.get("terminal_outcome"), "error": str(exc)},
+            )
+    return {}
 
 
 def _transcript_event_metadata(part: ConversationPartData, *, default_show_in_timeline: bool) -> dict[str, Any]:
@@ -1070,8 +1084,18 @@ class TimelineBuilder:
                 all_agent_parts[-1],
             )
             if is_cancelled_root:
-                terminal_metadata = {"display_name": "Cancelled", "icon": "x_circle", "execution_status": "cancelled"}
-                terminal_content: dict[str, Any] = {"result": full_content, "cancelled": True}
+                terminal_metadata = {
+                    "display_name": "Cancelled",
+                    "icon": "x_circle",
+                    "execution_status": "cancelled",
+                    "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+                }
+                terminal_content: dict[str, Any] = {
+                    "result": full_content,
+                    "cancelled": True,
+                    "status": "cancelled",
+                    "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+                }
             else:
                 terminal_metadata = {"display_name": "Assistant", "icon": "check_circle"}
                 terminal_content = {"result": full_content}
@@ -1190,8 +1214,11 @@ class TimelineBuilder:
             "call_name": call_name,
             "seq": seq,
         }
+        metadata = _terminal_outcome_metadata(extra)
         if show_prompt_to_user:
-            event["metadata"] = {"show_prompt_to_user": True, "display_name": call_name or "Assistant"}
+            metadata = {"show_prompt_to_user": True, "display_name": call_name or "Assistant", **metadata}
+        if metadata:
+            event["metadata"] = metadata
         return event
 
     @staticmethod
@@ -1216,6 +1243,7 @@ class TimelineBuilder:
                 "content_type": dm.get("content_type"),
                 "non_blocking": is_non_blocking,
                 "execution_status": execution_status,
+                **_terminal_outcome_metadata(terminal_part.extra_metadata),
                 **_trace_phase_metadata(terminal_part.extra_metadata),
             },
             "timestamp": terminal_part.completed_at.isoformat(),
@@ -1262,7 +1290,7 @@ class TimelineBuilder:
                 terminal_part.output_data,
                 terminal_part.extra_metadata,
             )
-            or {"cancelled": True},
+            or {"cancelled": True, "status": "cancelled", "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED},
             "display_config": {
                 "icon": dm.get("icon"),
                 "icon_color": dm.get("icon_color"),
@@ -1273,6 +1301,7 @@ class TimelineBuilder:
                 "display_name": "Cancelled",
                 "non_blocking": is_non_blocking,
                 "execution_status": execution_status,
+                **_terminal_outcome_metadata(terminal_part.extra_metadata),
                 **_trace_phase_metadata(terminal_part.extra_metadata),
             },
             "timestamp": (terminal_part.completed_at or terminal_part.started_at).isoformat()

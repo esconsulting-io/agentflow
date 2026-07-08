@@ -24,6 +24,7 @@ from framework.models.enums import ExecutionType, RetryStrategy
 from framework.models.executable import EventType, Executable, ExecutionContext
 from framework.registry import GlobalToolRegistry, tool_registry  # Fix: Import instance, not class
 from framework.services.approval_manager import ApprovalManager
+from framework.services.execution_contract import TERMINAL_OUTCOME_APPROVAL_TIMEOUT
 from framework.tools.integration_dependencies import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
     ToolIntegrationDependency,
@@ -828,17 +829,17 @@ class TestGlobalToolRegistry:
             ),
         )
         context = ExecutionContext(call_id="approval_call", root_call_id="approval_call", user_id="user-approval")
-        event_types: list[EventType] = []
+        events = []
 
-        with pytest.raises(ToolExecutionError, match="timed out"):
-            async for event in instance._handle_approval_workflow({}, context):
-                event_types.append(event.type)
+        async for event in instance._handle_approval_workflow({}, context):
+            events.append(event)
 
-        assert event_types == [
+        assert [event.type for event in events] == [
             EventType.APPROVAL_REQUIRED,
             EventType.APPROVAL_ESCALATED,
             EventType.APPROVAL_TIMEOUT,
         ]
+        assert events[-1].metadata.additional_data["terminal_outcome"] == TERMINAL_OUTCOME_APPROVAL_TIMEOUT
 
     @pytest.mark.asyncio
     async def test_tool_manager_list_agents_returns_empty_when_registry_unavailable(self):

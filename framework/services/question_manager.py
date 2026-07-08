@@ -312,10 +312,13 @@ class QuestionManager:
                     raise ValueError(f"Question '{question_id}' requires a non-empty list of selections")
                 selected: list[str] = []
                 for raw_item in raw_value:
-                    if not isinstance(raw_item, str) or not raw_item.strip():
+                    if not isinstance(raw_item, str):
                         raise ValueError(f"Question '{question_id}' contains an invalid selection value")
+                    if raw_item in option_ids:
+                        selected.append(raw_item)
+                        continue
                     item = raw_item.strip()
-                    if item in option_ids or question.allow_freeform:
+                    if question.allow_freeform and item:
                         selected.append(item)
                         continue
                     raise ValueError(
@@ -325,10 +328,13 @@ class QuestionManager:
                 normalized[question_id] = selected
                 continue
 
-            if not isinstance(raw_value, str) or not raw_value.strip():
+            if not isinstance(raw_value, str):
                 raise ValueError(f"Question '{question_id}' requires a non-empty string answer")
+            if raw_value in option_ids:
+                normalized[question_id] = raw_value
+                continue
             value = raw_value.strip()
-            if value in option_ids or question.allow_freeform:
+            if question.allow_freeform and value:
                 normalized[question_id] = value
                 continue
             raise ValueError(

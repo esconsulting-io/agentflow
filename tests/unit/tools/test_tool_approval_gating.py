@@ -11,8 +11,14 @@ from framework.models.approval_models import (
     ApprovalResponse,
     ApprovalStatus,
 )
-from framework.models.executable import EventType, ExecutionContext
+from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.services.approval_manager import get_approval_manager
+from framework.services.executable_approval import approval_terminal_payload_from_event
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_APPROVAL_DENIED,
+    TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
+    TERMINAL_OUTCOME_USER_STOPPED,
+)
 from framework.tools.tool import Tool
 
 # Mark all tests in this module
@@ -98,6 +104,49 @@ def test_side_effecting_product_tools_require_approval():
     assert approval_required.isdisjoint(approval_not_required)
     assert set(tool_approval_by_name) == approval_required | approval_not_required
     assert {name for name, requires in tool_approval_by_name.items() if requires} == approval_required
+
+
+def test_approval_terminal_payload_uses_terminal_event_type_without_metadata():
+    event = Event(
+        type=EventType.APPROVAL_DENIED,
+        call_id="approval_1",
+        content={"id": "approval_req_1", "tool_name": "send_email", "reason": "Not now"},
+        metadata=None,
+    )
+
+    assert approval_terminal_payload_from_event(event) == {
+        "executed": False,
+        "terminal_outcome": TERMINAL_OUTCOME_APPROVAL_DENIED,
+        "approval_request_id": "approval_req_1",
+        "tool_name": "send_email",
+        "reason": "Not now",
+    }
+
+
+@pytest.mark.asyncio
+async def test_mismatched_approval_terminal_metadata_surfaces_as_tool_error(monkeypatch):
+    """Malformed approval terminal metadata must not fall through to tool execution."""
+    t = _approval_calc_tool()
+
+    async def malformed_approval_workflow(**_kwargs):
+        yield Event(
+            type=EventType.APPROVAL_DENIED,
+            call_id="approval_1",
+            content={"id": "approval_req_1", "tool_name": "approval_calc"},
+            metadata=EventMetadata(content_type="json").with_terminal_outcome(
+                TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
+                execution_status="completed",
+            ),
+        )
+
+    monkeypatch.setattr("framework.tools.tool.handle_executable_approval_workflow", malformed_approval_workflow)
+
+    events = [event async for event in t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)]
+
+    assert not [event for event in events if event.type == EventType.DELTA and event.content == 5]
+    error_events = [event for event in events if event.type == EventType.ERROR]
+    assert len(error_events) == 1
+    assert "does not match approval event type" in error_events[0].content["error_message"]
 
 
 def test_approval_gated_tools_do_not_use_read_like_get_prefix():
@@ -359,7 +408,7 @@ async def test_approval_modified_arguments_ignore_hidden_credentials_only_params
 
 
 @pytest.mark.asyncio
-async def test_tool_emits_denial_reason_and_preserves_error_details():
+async def test_tool_emits_denial_reason_as_terminal_result():
     t = _approval_calc_tool()
     agen = t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)
 
@@ -389,20 +438,21 @@ async def test_tool_emits_denial_reason_and_preserves_error_details():
     denied_events = [e for e in events if e.type == EventType.APPROVAL_DENIED]
     assert len(denied_events) == 1
     assert denied_events[0].content["reason"] == denial_reason
+    assert denied_events[0].metadata.additional_data["terminal_outcome"] == TERMINAL_OUTCOME_APPROVAL_DENIED
 
     error_events = [e for e in events if e.type == EventType.ERROR]
-    assert len(error_events) == 1
-    error_content = error_events[0].content
-    assert isinstance(error_content, dict)
-    error_info = error_content.get("error_info")
-    assert isinstance(error_info, dict)
-    details = error_info.get("details")
-    assert isinstance(details, dict)
-    assert details.get("reason") == denial_reason
+    assert not error_events
+    end_event = [e for e in events if e.type == EventType.END][-1]
+    assert end_event.metadata.additional_data["terminal_outcome"] == TERMINAL_OUTCOME_APPROVAL_DENIED
+    assert end_event.metadata.additional_data["execution_status"] == "completed"
+    result = end_event.content["result"]
+    assert result["executed"] is False
+    assert result["terminal_outcome"] == TERMINAL_OUTCOME_APPROVAL_DENIED
+    assert result["reason"] == denial_reason
 
 
 @pytest.mark.asyncio
-async def test_tool_emits_approval_timeout_before_error():
+async def test_tool_emits_approval_timeout_as_terminal_result():
     t = _approval_calc_tool()
     agen = t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)
 
@@ -430,20 +480,18 @@ async def test_tool_emits_approval_timeout_before_error():
 
     timeout_events = [e for e in events if e.type == EventType.APPROVAL_TIMEOUT]
     assert len(timeout_events) == 1
+    end_event = [e for e in events if e.type == EventType.END][-1]
+    assert end_event.metadata.additional_data["terminal_outcome"] == TERMINAL_OUTCOME_APPROVAL_TIMEOUT
+    assert end_event.metadata.additional_data["execution_status"] == "completed"
     assert timeout_events[0].content["id"] == req_id
+    assert timeout_events[0].metadata.additional_data["terminal_outcome"] == TERMINAL_OUTCOME_APPROVAL_TIMEOUT
 
     error_events = [e for e in events if e.type == EventType.ERROR]
-    assert len(error_events) == 1
-
-    # The result the model reads must classify a timed-out approval as
-    # non-retryable and carry actionable guidance, not a bare flag that pulls
-    # the model into a second 300 s hold on the same approval queue.
-    content = error_events[0].content
-    assert content["error_type"] == "APPROVAL_TIMEOUT"
-    assert content["error_category"] == "tool_approval"
-    assert content["retryable"] is False
-    assert "re-enters the same approval queue" in content["error_message"]
-    assert content["error_info"]["retryable"] is False
+    assert not error_events
+    result = [e for e in events if e.type == EventType.END][-1].content["result"]
+    assert result["executed"] is False
+    assert result["terminal_outcome"] == TERMINAL_OUTCOME_APPROVAL_TIMEOUT
+    assert result["timeout"] == 30
 
 
 @pytest.mark.asyncio
@@ -474,11 +522,15 @@ async def test_cancelled_approval_does_not_execute_tool():
     result_deltas = [e for e in events if e.type == EventType.DELTA and e.content == 5]
     assert not result_deltas, "Cancelled approval must not execute the tool"
 
+    cancelled_events = [e for e in events if e.type == EventType.APPROVAL_CANCELLED]
+    assert len(cancelled_events) == 1
+    assert cancelled_events[0].metadata.additional_data["terminal_outcome"] == TERMINAL_OUTCOME_USER_STOPPED
+
     error_events = [e for e in events if e.type == EventType.ERROR]
-    assert len(error_events) == 1
-    error_info = error_events[0].content.get("error_info")
-    assert isinstance(error_info, dict)
-    assert error_info.get("error_type") == "APPROVAL_CANCELLED"
+    assert not error_events
+    result = [e for e in events if e.type == EventType.END][-1].content["result"]
+    assert result["executed"] is False
+    assert result["terminal_outcome"] == TERMINAL_OUTCOME_USER_STOPPED
 
 
 @pytest.mark.asyncio

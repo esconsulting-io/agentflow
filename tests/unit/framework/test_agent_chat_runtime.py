@@ -8,8 +8,9 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.models.executable import Event, EventType
+from framework.models.executable import Event, EventMetadata, EventType
 from framework.services import agent_chat_runtime
+from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.request_dedup import RequestLockLease
 
@@ -82,6 +83,20 @@ async def test_finish_conversation_run_does_not_create_terminal_marker(monkeypat
 
     update_run.assert_awaited_once_with("run_123", status="failed", error_info={"error_type": "ToolError"})
     create_marker.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_finish_conversation_run_accepts_cancelled_without_error_info(monkeypatch) -> None:
+    update_run = AsyncMock(return_value=None)
+    monkeypatch.setattr(agent_chat_runtime.ConversationService, "update_run", update_run)
+
+    await agent_chat_runtime.finish_conversation_run_best_effort(
+        run_id="run_123",
+        status="cancelled",
+        error_info=None,
+    )
+
+    update_run.assert_awaited_once_with("run_123", status="cancelled", error_info=None)
 
 
 @pytest.mark.asyncio
@@ -451,7 +466,33 @@ def test_derive_run_status_classifies_operation_cancelled() -> None:
     )
 
     assert status == "cancelled"
-    assert error_info["error_type"] == "OperationCancelled"
+    assert error_info is None
+
+
+def test_derive_run_status_classifies_root_cancelled_end_without_error() -> None:
+    status, error_info = agent_chat_runtime.derive_run_status_from_events(
+        [
+            {
+                "type": EventType.END.value,
+                "call_id": "root-call",
+                "root_call_id": "root-call",
+                "content": {
+                    "result": {
+                        "cancelled": True,
+                        "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+                    }
+                },
+                "metadata": {
+                    "execution_status": "cancelled",
+                    "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+                },
+            }
+        ],
+        root_call_id="root-call",
+    )
+
+    assert status == "cancelled"
+    assert error_info is None
 
 
 def test_derive_run_status_treats_root_end_success_false_as_failed() -> None:
@@ -475,6 +516,28 @@ def test_derive_run_status_treats_root_end_success_false_as_failed() -> None:
 
     assert status == "failed"
     assert error_info["error_type"] == "ToolError"
+
+
+def test_derive_run_status_treats_failed_terminal_outcome_as_failed() -> None:
+    status, error_info = agent_chat_runtime.derive_run_status_from_events(
+        [
+            {
+                "type": "end",
+                "call_id": "root_1",
+                "root_call_id": "root_1",
+                "metadata": {
+                    "terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE,
+                    "execution_status": "failed",
+                },
+                "content": {"result": {"terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE}},
+            }
+        ],
+        root_call_id="root_1",
+    )
+
+    assert status == "failed"
+    assert error_info is not None
+    assert error_info["terminal_outcome"] == TERMINAL_OUTCOME_INCOMPLETE
 
 
 def test_derive_run_status_treats_root_max_turns_marker_as_failed_truncated() -> None:
@@ -726,6 +789,85 @@ async def test_consume_agent_chat_stream_finalizes_root_max_turns_as_failed(monk
     assert [event.type for event in sink.events] == [EventType.REFINEMENT]
     assert finalized["status"] == "failed"
     assert finalized["error_info"]["stop_reason"] == "max_turns"
+
+
+@pytest.mark.asyncio
+async def test_consume_agent_chat_stream_finalizes_root_cancelled_without_error_info(monkeypatch) -> None:
+    finalized: dict[str, Any] = {}
+
+    async def finish_run(**kwargs: Any) -> None:
+        finalized.update(kwargs)
+
+    cancelled_end = Event.end(
+        call_id="root",
+        result={"cancelled": True, "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED},
+        root_call_id="root",
+        metadata=EventMetadata(content_type="json").with_terminal_outcome(
+            TERMINAL_OUTCOME_USER_STOPPED,
+            execution_status="cancelled",
+        ),
+    )
+
+    result = await agent_chat_runtime.consume_agent_chat_stream(
+        event_generator=_events(cancelled_end),
+        sink=CollectingSink(),
+        conversation_id="conv_123",
+        user_id="auth0|u",
+        tenant_name="tenant-a",
+        agent_id="agent_123",
+        root_call_id="root",
+        lock_lease=None,
+        conversation_run_id="run_123",
+        finish_run_func=finish_run,
+        schedule_memory_func=lambda *_args, **_kwargs: None,
+        record_markers_func=AsyncMock(return_value=None),
+        checkpoint_active_goal_after_run_func=AsyncMock(return_value=None),
+    )
+
+    assert result.status == "cancelled"
+    assert result.error_info is None
+    assert finalized["status"] == "cancelled"
+    assert finalized["error_info"] is None
+
+
+@pytest.mark.asyncio
+async def test_consume_agent_chat_stream_finalizes_failed_terminal_end(monkeypatch) -> None:
+    finalized: dict[str, Any] = {}
+
+    async def finish_run(**kwargs: Any) -> None:
+        finalized.update(kwargs)
+
+    failed_end = Event.end(
+        call_id="root",
+        result={"terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE},
+        root_call_id="root",
+        metadata=EventMetadata(content_type="json").with_terminal_outcome(
+            TERMINAL_OUTCOME_INCOMPLETE,
+            execution_status="failed",
+        ),
+    )
+
+    result = await agent_chat_runtime.consume_agent_chat_stream(
+        event_generator=_events(failed_end),
+        sink=CollectingSink(),
+        conversation_id="conv_123",
+        user_id="auth0|u",
+        tenant_name="tenant-a",
+        agent_id="agent_123",
+        root_call_id="root",
+        lock_lease=None,
+        conversation_run_id="run_123",
+        finish_run_func=finish_run,
+        schedule_memory_func=lambda *_args, **_kwargs: None,
+        record_markers_func=AsyncMock(return_value=None),
+        checkpoint_active_goal_after_run_func=AsyncMock(return_value=None),
+    )
+
+    assert result.status == "failed"
+    assert result.error_info is not None
+    assert result.error_info["terminal_outcome"] == TERMINAL_OUTCOME_INCOMPLETE
+    assert finalized["status"] == "failed"
+    assert finalized["error_info"]["terminal_outcome"] == TERMINAL_OUTCOME_INCOMPLETE
 
 
 @pytest.mark.asyncio

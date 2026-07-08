@@ -22,6 +22,8 @@ from framework.agents.tool_executor import (
     ToolExecutor,
     _background_display_config,
     _build_non_blocking_result,
+    _cancelled_tool_result,
+    _consume_runner_events,
     _emit_non_blocking_start,
     _exception_message,
     _get_call_display_metadata,
@@ -46,7 +48,11 @@ from framework.models.executable import (
     EventType,
     ExecutionContext,
 )
-from framework.services.execution_contract import response_part_type_for_kind
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_INCOMPLETE,
+    TERMINAL_OUTCOME_USER_STOPPED,
+    response_part_type_for_kind,
+)
 from framework.tools import result_serialization
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 from framework.tools.ui_only_fields import llm_facing_result
@@ -195,6 +201,7 @@ def test_interaction_wait_classification_keeps_escalation_pending():
     assert EventType.APPROVAL_APPROVED in USER_INTERACTION_WAIT_TERMINAL_EVENTS
     assert EventType.APPROVAL_DENIED in USER_INTERACTION_WAIT_TERMINAL_EVENTS
     assert EventType.APPROVAL_TIMEOUT in USER_INTERACTION_WAIT_TERMINAL_EVENTS
+    assert EventType.APPROVAL_CANCELLED in USER_INTERACTION_WAIT_TERMINAL_EVENTS
     assert EventType.APPROVAL_ESCALATED not in USER_INTERACTION_WAIT_TERMINAL_EVENTS
 
 
@@ -218,6 +225,56 @@ def test_build_non_blocking_result_preserves_each_status():
         result = _build_non_blocking_result(status=status, job_id="j", tool_call_id="c")
         assert result["status"] == status
         assert result["mode"] == "non_blocking"
+
+
+def test_cancelled_tool_result_uses_canonical_cancelled_shape():
+    assert _cancelled_tool_result() == {
+        "cancelled": True,
+        "status": "cancelled",
+        "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+    }
+
+
+@pytest.mark.asyncio
+async def test_consume_runner_events_closes_runner_after_terminal_end():
+    class TerminalThenBlockedRunner:
+        def __init__(self) -> None:
+            self.closed = False
+            self.next_calls = 0
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            self.next_calls += 1
+            if self.next_calls == 1:
+                return Event.end(call_id="tool_call_1", result={"ok": True})
+            await asyncio.sleep(3600)
+            raise StopAsyncIteration
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    runner = TerminalThenBlockedRunner()
+    context = ExecutionContext(call_id="agent_root", root_call_id="agent_root", verbose=True)
+
+    result = await _consume_runner_events(
+        runner=runner,
+        context=context,
+        event_queue=asyncio.Queue(),
+        tool_obj=object(),
+        tool_name="test_tool",
+        tool_call_id="tool_call_1",
+        is_sub_agent=False,
+        display_metadata=None,
+        emit_synthetic_progress=False,
+        event_timeout=None,
+        persist_foreground_interaction=lambda _event, _context: None,
+    )
+
+    assert result.final_result == {"ok": True}
+    assert runner.next_calls == 1
+    assert runner.closed is True
 
 
 # ---------------------------------------------------------------------------
@@ -906,7 +963,7 @@ async def test_normal_tool_run_receives_conversation_history():
 
 
 @pytest.mark.asyncio
-async def test_blocking_tool_execution_overlaps_start_part_persistence(monkeypatch):
+async def test_blocking_tool_waits_for_start_part_persistence(monkeypatch):
     start_entered = asyncio.Event()
     tool_started = asyncio.Event()
     allow_start_finish = asyncio.Event()
@@ -915,7 +972,6 @@ async def test_blocking_tool_execution_overlaps_start_part_persistence(monkeypat
 
     async def _start_execution_part(**_kwargs):
         start_entered.set()
-        await tool_started.wait()
         await allow_start_finish.wait()
         start_finished.set()
 
@@ -941,8 +997,7 @@ async def test_blocking_tool_execution_overlaps_start_part_persistence(monkeypat
 
         def run(self, **kwargs):
             async def _events():
-                await start_entered.wait()
-                assert not start_finished.is_set()
+                assert start_finished.is_set()
                 tool_started.set()
                 yield Event.end(call_id=kwargs["call_id"], result="ok")
 
@@ -972,13 +1027,14 @@ async def test_blocking_tool_execution_overlaps_start_part_persistence(monkeypat
 
     drain_task = asyncio.create_task(_drain_execution())
     await asyncio.wait_for(start_entered.wait(), timeout=1)
-    await asyncio.wait_for(tool_started.wait(), timeout=1)
+    assert not tool_started.is_set()
     assert not start_finished.is_set()
 
     allow_start_finish.set()
     events = await asyncio.wait_for(drain_task, timeout=1)
 
     assert [event.type for event in events] == [EventType.END]
+    assert tool_started.is_set()
     assert start_finished.is_set()
     assert completion_persisted.is_set()
 
@@ -1896,6 +1952,7 @@ async def test_terminal_error_with_none_result_records_incomplete_error(monkeypa
     expected_result = {
         "error_message": "Tool 'empty_error' did not produce a result before the executor stopped waiting",
         "error_type": "ToolIncomplete",
+        "terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE,
     }
     tool_messages = [m for m in ctx.conversation_history if m.get("role") == MessageRole.TOOL]
     assert len(tool_messages) == 1

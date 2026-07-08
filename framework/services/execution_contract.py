@@ -5,15 +5,6 @@ AgentFlow persists tool and sub-agent execution lifecycle into
 string contract explicit without introducing a second trajectory/event store.
 """
 
-from framework.database.base import (
-    EXECUTION_REQUEST_PART_TYPES,
-    EXECUTION_REQUEST_TO_RESPONSE_PART_TYPE,
-    EXECUTION_RESPONSE_PART_TYPES,
-    is_execution_request_part_type,
-    is_execution_response_part_type,
-    response_part_type_for_request,
-)
-
 EXECUTION_RESPONSE_PART_ID_SUFFIX = "__response"
 
 EXECUTION_KINDS = frozenset({"tool", "sub_agent"})
@@ -25,12 +16,50 @@ EXECUTION_RESPONSE_PART_TYPE_BY_KIND = {
     "tool": "tool_response",
     "sub_agent": "sub_agent_response",
 }
+EXECUTION_REQUEST_TO_RESPONSE_PART_TYPE = {
+    request_part_type: EXECUTION_RESPONSE_PART_TYPE_BY_KIND[kind]
+    for kind, request_part_type in EXECUTION_REQUEST_PART_TYPE_BY_KIND.items()
+}
+EXECUTION_REQUEST_PART_TYPES = frozenset(EXECUTION_REQUEST_TO_RESPONSE_PART_TYPE)
+EXECUTION_RESPONSE_PART_TYPES = frozenset(EXECUTION_RESPONSE_PART_TYPE_BY_KIND.values())
 EXECUTION_KIND_BY_REQUEST_PART_TYPE = {value: key for key, value in EXECUTION_REQUEST_PART_TYPE_BY_KIND.items()}
 EXECUTION_KIND_BY_RESPONSE_PART_TYPE = {value: key for key, value in EXECUTION_RESPONSE_PART_TYPE_BY_KIND.items()}
 
 PENDING_EXECUTION_STATUSES = frozenset({"queued", "running"})
 TERMINAL_EXECUTION_STATUSES = frozenset({"completed", "failed", "cancelled"})
 EXECUTION_STATUSES = PENDING_EXECUTION_STATUSES | TERMINAL_EXECUTION_STATUSES
+
+TERMINAL_OUTCOME_APPROVAL_DENIED = "approval_denied"
+TERMINAL_OUTCOME_APPROVAL_TIMEOUT = "approval_timeout"
+TERMINAL_OUTCOME_QUESTION_ANSWERED = "question_answered"
+TERMINAL_OUTCOME_QUESTION_TIMEOUT = "question_timeout"
+TERMINAL_OUTCOME_USER_STOPPED = "user_stopped"
+TERMINAL_OUTCOME_EXECUTION_TIMEOUT = "execution_timeout"
+TERMINAL_OUTCOME_INCOMPLETE = "incomplete"
+
+TERMINAL_OUTCOMES = frozenset(
+    {
+        TERMINAL_OUTCOME_APPROVAL_DENIED,
+        TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
+        TERMINAL_OUTCOME_QUESTION_ANSWERED,
+        TERMINAL_OUTCOME_QUESTION_TIMEOUT,
+        TERMINAL_OUTCOME_USER_STOPPED,
+        TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
+        TERMINAL_OUTCOME_INCOMPLETE,
+    }
+)
+
+
+def execution_status_for_terminal_outcome(outcome: str | None) -> str | None:
+    """Return the persisted execution status implied by a terminal outcome."""
+    validated = validate_terminal_outcome(outcome)
+    if validated is None:
+        return None
+    if validated == TERMINAL_OUTCOME_USER_STOPPED:
+        return "cancelled"
+    if validated in {TERMINAL_OUTCOME_EXECUTION_TIMEOUT, TERMINAL_OUTCOME_INCOMPLETE}:
+        return "failed"
+    return "completed"
 
 
 def build_execution_response_part_id(call_id: str) -> str:
@@ -64,6 +93,21 @@ def execution_kind_for_part_type(part_type: str) -> str:
     return kind
 
 
+def is_execution_request_part_type(part_type: str | None) -> bool:
+    return part_type is not None and part_type in EXECUTION_REQUEST_PART_TYPES
+
+
+def is_execution_response_part_type(part_type: str | None) -> bool:
+    return part_type is not None and part_type in EXECUTION_RESPONSE_PART_TYPES
+
+
+def response_part_type_for_request(part_type: str) -> str:
+    response_part_type = EXECUTION_REQUEST_TO_RESPONSE_PART_TYPE.get(part_type)
+    if response_part_type is None:
+        raise ValueError(f"Unsupported execution request part type: {part_type}")
+    return response_part_type
+
+
 def is_pending_status(status: str | None) -> bool:
     return status in PENDING_EXECUTION_STATUSES
 
@@ -79,6 +123,29 @@ def validate_execution_status(status: str | None) -> str | None:
     if status not in EXECUTION_STATUSES:
         raise ValueError(f"Unsupported execution status: {status!r}")
     return status
+
+
+def validate_terminal_outcome(outcome: str | None) -> str | None:
+    """Validate a terminal outcome exactly; callers own choosing the value."""
+    if outcome is None:
+        return None
+    if outcome not in TERMINAL_OUTCOMES:
+        raise ValueError(f"Unsupported terminal outcome: {outcome!r}")
+    return outcome
+
+
+def validate_terminal_outcome_status(outcome: str, status: str | None) -> str:
+    """Validate that a terminal outcome/status pair is internally consistent."""
+    validated_outcome = validate_terminal_outcome(outcome)
+    expected_status = execution_status_for_terminal_outcome(validated_outcome)
+    if expected_status is None:
+        raise ValueError(f"Unsupported terminal outcome: {outcome!r}")
+    validated_status = validate_execution_status(status)
+    if validated_status != expected_status:
+        raise ValueError(
+            f"execution_status {status!r} does not match terminal_outcome {outcome!r}; expected {expected_status!r}"
+        )
+    return expected_status
 
 
 def validate_request_response_pair(request_part_type: str, response_part_type: str) -> None:
@@ -102,8 +169,17 @@ __all__ = [
     "EXECUTION_RESPONSE_PART_TYPE_BY_KIND",
     "EXECUTION_RESPONSE_PART_TYPES",
     "EXECUTION_STATUSES",
+    "execution_status_for_terminal_outcome",
     "PENDING_EXECUTION_STATUSES",
     "TERMINAL_EXECUTION_STATUSES",
+    "TERMINAL_OUTCOME_APPROVAL_DENIED",
+    "TERMINAL_OUTCOME_APPROVAL_TIMEOUT",
+    "TERMINAL_OUTCOME_EXECUTION_TIMEOUT",
+    "TERMINAL_OUTCOME_INCOMPLETE",
+    "TERMINAL_OUTCOME_QUESTION_ANSWERED",
+    "TERMINAL_OUTCOME_QUESTION_TIMEOUT",
+    "TERMINAL_OUTCOME_USER_STOPPED",
+    "TERMINAL_OUTCOMES",
     "build_execution_response_part_id",
     "execution_kind_for_part_type",
     "is_execution_request_part_type",
@@ -114,5 +190,7 @@ __all__ = [
     "response_part_type_for_kind",
     "response_part_type_for_request",
     "validate_execution_status",
+    "validate_terminal_outcome",
+    "validate_terminal_outcome_status",
     "validate_request_response_pair",
 ]

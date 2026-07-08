@@ -1,15 +1,22 @@
 from __future__ import annotations
 
 import asyncio
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.batch import job_store, processor
+from framework.batch.job_store import _recovered_background_result
 from framework.batch.processor import (
+    _consume_background_runner_events,
+    _execute_background_job,
     _is_cancelled_result,
     process_sub_agent_job,
     process_tool_job,
 )
+from framework.models.executable import Event, EventMetadata
+from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
 
 
 class _NeverRunTool:
@@ -37,6 +44,44 @@ class _SchedulerCancelledExecutable:
         if False:
             yield None
         raise asyncio.CancelledError
+
+
+class _SaveResultsScalar:
+    def scalar(self) -> int:
+        return 1
+
+
+class _SaveResultsSession:
+    def __init__(self) -> None:
+        self.calls = []
+        self.committed = False
+        self.rolled_back = False
+
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, *_exc):
+        return None
+
+    async def execute(self, stmt, params):  # noqa: ANN001
+        self.calls.append((str(stmt), params))
+        if "SELECT COUNT(*) AS processed_count" in str(stmt):
+            return _SaveResultsScalar()
+        return SimpleNamespace()
+
+    async def commit(self):
+        self.committed = True
+
+    async def rollback(self):
+        self.rolled_back = True
+
+
+class _SaveResultsDatabase:
+    def __init__(self, session: _SaveResultsSession) -> None:
+        self._session = session
+
+    def async_session_factory(self) -> _SaveResultsSession:
+        return self._session
 
 
 @pytest.mark.asyncio
@@ -67,6 +112,49 @@ async def test_process_tool_job_skips_when_job_not_queued():
     mark_completed.assert_not_awaited()
     mark_failed.assert_not_awaited()
     complete_part.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_execute_background_job_preserves_failed_runner_payload_through_real_save_results(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    failed_payload = {
+        "error_message": "tool exploded",
+        "error_type": "ToolExecutionError",
+        "terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE,
+    }
+    finalized: list[dict] = []
+    session = _SaveResultsSession()
+
+    async def _finalize_background_job(**kwargs):
+        finalized.append(kwargs)
+
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor.ExecutionService, "update_execution_part_status", AsyncMock())
+    monkeypatch.setattr(
+        processor, "_await_background_runner_result", AsyncMock(return_value=(failed_payload, "failed"))
+    )
+    monkeypatch.setattr(processor, "_finalize_background_job", _finalize_background_job)
+    monkeypatch.setattr(processor, "deregister_call", AsyncMock())
+    monkeypatch.setattr(job_store, "get_database", AsyncMock(return_value=_SaveResultsDatabase(session)))
+
+    await _execute_background_job(
+        job_id="job_failed_runner",
+        runner=object(),
+        conversation_id="conv_1",
+        root_call_id="root_1",
+        role="tool",
+        tool_call_id="tool_call_failed",
+        tool_name="test_tool",
+        cancellation_token=asyncio.Event(),
+        timeout_seconds=30,
+    )
+
+    assert session.committed is True
+    assert session.rolled_back is False
+    assert finalized[0]["background_result"] is failed_payload
+    assert finalized[0]["terminal_status"] == "failed"
+    assert finalized[0]["success"] is False
 
 
 @pytest.mark.asyncio
@@ -165,9 +253,56 @@ async def test_process_sub_agent_job_cleans_up_registration_when_model_is_invali
 
 def test_is_cancelled_result_detects_operation_cancelled_payload():
     assert _is_cancelled_result({"error_type": "OperationCancelled"}) is True
+    assert _is_cancelled_result({"cancelled": True}) is True
+    assert _is_cancelled_result({"terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED}) is True
     assert _is_cancelled_result({"error_type": "OtherError"}) is False
     assert _is_cancelled_result({"error_type": None}) is False
     assert _is_cancelled_result("not-a-dict") is False
+
+
+def test_recovered_background_result_keeps_cancelled_payload_canonical():
+    result = {"cancelled": True, "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED}
+
+    recovered = _recovered_background_result("cancelled", [SimpleNamespace(result=result, error=None)], None)
+
+    assert recovered == result
+
+
+def test_recovered_background_result_synthesizes_cancelled_payload_without_item_result():
+    recovered = _recovered_background_result(
+        "cancelled",
+        [SimpleNamespace(result=None, error="Operation cancelled by user request")],
+        "Operation cancelled by user request",
+    )
+
+    assert recovered == {"cancelled": True, "status": "cancelled", "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED}
+
+
+@pytest.mark.asyncio
+async def test_consume_background_runner_events_uses_terminal_metadata_status():
+    async def _runner():
+        yield Event.end(
+            call_id="tool_call_1",
+            root_call_id="root_1",
+            result={"terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE},
+            metadata=EventMetadata(content_type="json").with_terminal_outcome(
+                TERMINAL_OUTCOME_INCOMPLETE,
+                execution_status="failed",
+            ),
+            seq=1,
+        )
+
+    result, status = await _consume_background_runner_events(
+        runner=_runner(),
+        conversation_id=None,
+        root_call_id="root_1",
+        job_id="job_1",
+        role="tool",
+        tool_call_id="tool_call_1",
+    )
+
+    assert result == {"terminal_outcome": TERMINAL_OUTCOME_INCOMPLETE}
+    assert status == "failed"
 
 
 @pytest.mark.asyncio
@@ -208,8 +343,13 @@ async def test_process_tool_job_cancels_running_job_when_token_is_set():
     mark_cancelled.assert_awaited_once_with("tool_job_cancelled", "Operation cancelled by user request")
     mark_completed.assert_not_awaited()
     mark_failed.assert_not_awaited()
-    saved_result = save_results.await_args.args[1][0]["result"]
-    assert saved_result["error_type"] == "OperationCancelled"
+    saved_record = save_results.await_args.args[1][0]
+    assert saved_record["status"] == "cancelled"
+    assert saved_record["result"] == {
+        "cancelled": True,
+        "status": "cancelled",
+        "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+    }
 
 
 @pytest.mark.asyncio
@@ -251,8 +391,13 @@ async def test_process_sub_agent_job_cancels_running_job_when_token_is_set():
     mark_cancelled.assert_awaited_once_with("sub_agent_job_cancelled", "Operation cancelled by user request")
     mark_completed.assert_not_awaited()
     mark_failed.assert_not_awaited()
-    saved_result = save_results.await_args.args[1][0]["result"]
-    assert saved_result["error_type"] == "OperationCancelled"
+    saved_record = save_results.await_args.args[1][0]
+    assert saved_record["status"] == "cancelled"
+    assert saved_record["result"] == {
+        "cancelled": True,
+        "status": "cancelled",
+        "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+    }
 
 
 @pytest.mark.asyncio

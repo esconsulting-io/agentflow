@@ -62,7 +62,10 @@ from framework.models.executable import (
     progress_delta_event,
 )
 from framework.security.redaction import redact_text, redact_value
-from framework.services.executable_approval import handle_executable_approval_workflow
+from framework.services.executable_approval import (
+    approval_terminal_payload_from_event,
+    handle_executable_approval_workflow,
+)
 from framework.tools.auth import ToolAuth, validate_tool_execution_policy
 from framework.tools.clean_validation import (
     create_model_from_openai_schema,
@@ -1834,10 +1837,26 @@ class Tool(Executable):
         # 2. Handle approval if required (per-agent override takes priority)
         approval_override = kwargs.pop("approval_config_override", _UNSET)
         execution_timeout_override = kwargs.pop("execution_timeout_override", _UNSET)
+        approval_terminal_payload = None
+        approval_terminal_metadata = None
         async for event in self._handle_approval_workflow(
             validated_args, context, approval_config_override=approval_override
         ):
             yield event
+            approval_terminal_payload = approval_terminal_payload_from_event(event)
+            if approval_terminal_payload is not None:
+                approval_terminal_metadata = event.metadata
+                break
+        if approval_terminal_payload is not None:
+            yield Event.delta(
+                call_id=context.call_id,
+                content=approval_terminal_payload,
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+                metadata=(approval_terminal_metadata or context.metadata or EventMetadata()).with_content_type("json"),
+                seq=context.next_seq(),
+            )
+            return
 
         # 3. Drive the wrapped function alongside any declared progress rotation.
         # One emitter lifecycle wraps the entire result-consumption path:

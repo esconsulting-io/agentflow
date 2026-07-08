@@ -3,9 +3,21 @@ from types import SimpleNamespace
 import pytest
 
 from framework.services import timeline_service
-from framework.services.timeline_service import build_assistant_metadata
+from framework.services.timeline_service import _terminal_outcome_metadata, build_assistant_metadata
 
 pytestmark = [pytest.mark.unit]
+
+
+def test_terminal_outcome_metadata_drops_invalid_persisted_values(monkeypatch: pytest.MonkeyPatch):
+    warnings = []
+
+    def capture_warning(message: str, **kwargs):
+        warnings.append((message, kwargs))
+
+    monkeypatch.setattr(timeline_service.logger, "warning", capture_warning)
+
+    assert _terminal_outcome_metadata({"terminal_outcome": "legacy_vendor_value"}) == {}
+    assert warnings
 
 
 def test_build_assistant_metadata_includes_provider_tokens_costs_and_context_usage():

@@ -19,6 +19,7 @@ from framework.exceptions import ToolError, ToolExecutionError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.models.question_models import QuestionItem, QuestionRequest, QuestionResponse
+from framework.services.execution_contract import TERMINAL_OUTCOME_QUESTION_ANSWERED, TERMINAL_OUTCOME_QUESTION_TIMEOUT
 from framework.services.question_manager import get_question_manager
 
 logger = get_logger()
@@ -88,24 +89,6 @@ class QuestionPayload(TypedDict):
     allow_freeform: NotRequired[bool]
 
 
-_FREEFORM_PLACEHOLDER_OPTION_IDS = frozenset({"freeform", "free-form", "free_form", "custom", "other", "write-in"})
-
-
-def _normalize_question_payload(raw: Any) -> Any:
-    if not isinstance(raw, dict):
-        return raw
-
-    normalized = dict(raw)
-    options = normalized.get("options")
-    if normalized.get("allow_freeform") is True and isinstance(options, list) and len(options) == 1:
-        option = options[0]
-        if isinstance(option, dict):
-            option_id = option.get("id")
-            if isinstance(option_id, str) and option_id.strip().lower() in _FREEFORM_PLACEHOLDER_OPTION_IDS:
-                normalized["options"] = []
-    return normalized
-
-
 def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionItem]:
     if not isinstance(raw_questions, list):
         raise ToolError(
@@ -124,7 +107,7 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
     parsed: list[QuestionItem] = []
     for i, raw in enumerate(raw_questions):
         try:
-            question = QuestionItem.model_validate(_normalize_question_payload(raw))
+            question = QuestionItem.model_validate(raw)
         except ValidationError as e:
             raise ToolError(
                 tool_name="ask_question",
@@ -271,6 +254,7 @@ async def ask_question(
     resolution_type = EventType.QUESTION_TIMEOUT if response.timed_out else EventType.QUESTION_ANSWERED
     resolution_status = "timeout" if response.timed_out else "answered"
     resolution_description = "Question timed out" if response.timed_out else "Question answered"
+    terminal_outcome = TERMINAL_OUTCOME_QUESTION_TIMEOUT if response.timed_out else TERMINAL_OUTCOME_QUESTION_ANSWERED
 
     yield Event(
         type=resolution_type,
@@ -285,7 +269,10 @@ async def ask_question(
             "status": resolution_status,
             "timed_out": response.timed_out,
         },
-        metadata=_BASE_METADATA.with_description(resolution_description),
+        metadata=_BASE_METADATA.with_description(resolution_description).with_terminal_outcome(
+            terminal_outcome,
+            execution_status="completed",
+        ),
     )
 
     yield {
@@ -294,4 +281,5 @@ async def ask_question(
         "responder": response.responder,
         "status": resolution_status,
         "timed_out": response.timed_out,
+        "terminal_outcome": terminal_outcome,
     }

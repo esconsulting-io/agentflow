@@ -1278,8 +1278,7 @@ async def test_chat_non_stream_payload_reports_failed_run(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_chat_non_stream_payload_reports_cancelled_run(monkeypatch):
-    """Explicit cancellation (cooperative token) surfaces as a root
-    OperationCancelled error event and must report run_status=cancelled."""
+    """Explicit cancellation reports run_status=cancelled without an error payload."""
     from app.endpoints import execution as exec_mod
 
     _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
@@ -1301,8 +1300,9 @@ async def test_chat_non_stream_payload_reports_cancelled_run(monkeypatch):
 
     assert response["success"] is True
     assert response["run_status"] == "cancelled"
-    assert response["error"]["error_type"] == "OperationCancelled"
+    assert response["error"] is None
     assert finish_run_mock.await_args.kwargs["status"] == "cancelled"
+    assert finish_run_mock.await_args.kwargs["error_info"] is None
 
 
 def _patch_disconnect_seams(monkeypatch, exec_mod):
@@ -3559,10 +3559,7 @@ async def test_chat_finalizes_conversation_run_on_cancellation_before_handoff(mo
     finish_run_mock.assert_awaited_once_with(
         run_id="run-chat-cancelled",
         status="cancelled",
-        error_info={
-            "error_type": "CancelledError",
-            "error_message": "Agent chat request was cancelled.",
-        },
+        error_info=None,
     )
 
 

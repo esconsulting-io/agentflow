@@ -18,6 +18,11 @@ from framework.exceptions import MalformedSchemaError, ToolExecutionError, ToolV
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.registry import tool_registry
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_QUESTION_ANSWERED,
+    TERMINAL_OUTCOME_QUESTION_TIMEOUT,
+    TERMINAL_OUTCOME_USER_STOPPED,
+)
 from framework.tools.clean_validation import (
     _inline_local_refs,
     create_model_from_openai_schema,
@@ -729,9 +734,14 @@ async def test_sync_tool_cancellation_does_not_wait_for_blocking_function():
     await asyncio.sleep(0.05)
 
     assert time.monotonic() - began_cancel < 0.5
-    assert any(
-        event.type == EventType.ERROR and event.content["error_type"] == "OperationCancelled" for event in events
+    cancelled_end = next(
+        event
+        for event in events
+        if event.type == EventType.END
+        and isinstance(event.content, dict)
+        and event.content.get("result", {}).get("terminal_outcome") == TERMINAL_OUTCOME_USER_STOPPED
     )
+    assert cancelled_end.metadata.additional_data["execution_status"] == "cancelled"
 
 
 @pytest.mark.asyncio
@@ -1171,6 +1181,9 @@ async def test_ask_question_tool_accepts_freeform_without_options(monkeypatch: p
     assert captured_questions[0].allow_freeform is True
     assert captured_questions[0].options == []
     assert any(e.type == EventType.QUESTION_ANSWERED for e in events)
+    end_event = [e for e in events if e.type == EventType.END][-1]
+    assert end_event.metadata.additional_data["terminal_outcome"] == TERMINAL_OUTCOME_QUESTION_ANSWERED
+    assert end_event.metadata.additional_data["execution_status"] == "completed"
 
 
 @pytest.mark.asyncio
@@ -1222,14 +1235,19 @@ async def test_ask_question_tool_surfaces_timeout_as_timeout(monkeypatch: pytest
     assert len(timeout_events) == 1
     assert timeout_events[0].content["status"] == "timeout"
     assert timeout_events[0].content["timed_out"] is True
+    assert timeout_events[0].metadata.additional_data["terminal_outcome"] == TERMINAL_OUTCOME_QUESTION_TIMEOUT
     assert not any(e.type == EventType.QUESTION_ANSWERED for e in events)
     assert any(
         e.type == EventType.DELTA
         and isinstance(e.content, dict)
         and e.content.get("status") == "timeout"
         and e.content.get("timed_out") is True
+        and e.content.get("terminal_outcome") == TERMINAL_OUTCOME_QUESTION_TIMEOUT
         for e in events
     )
+    end_event = [e for e in events if e.type == EventType.END][-1]
+    assert end_event.metadata.additional_data["terminal_outcome"] == TERMINAL_OUTCOME_QUESTION_TIMEOUT
+    assert end_event.metadata.additional_data["execution_status"] == "completed"
 
 
 @pytest.mark.asyncio
@@ -1283,8 +1301,14 @@ async def test_ask_question_wakes_on_cancellation(monkeypatch: pytest.MonkeyPatc
 
     assert cancelled_requests == [stub_manager.request_id]
     error_events = [e for e in events if e.type == EventType.ERROR]
-    assert len(error_events) == 1
-    assert error_events[0].content["error_type"] == "OperationCancelled"
+    assert not error_events
+    end_events = [e for e in events if e.type == EventType.END]
+    assert len(end_events) == 1
+    result = end_events[0].content["result"]
+    assert result["cancelled"] is True
+    assert result["terminal_outcome"] == TERMINAL_OUTCOME_USER_STOPPED
+    assert end_events[0].metadata.additional_data["execution_status"] == "cancelled"
+    assert end_events[0].metadata.additional_data["terminal_outcome"] == TERMINAL_OUTCOME_USER_STOPPED
 
 
 @pytest.mark.asyncio

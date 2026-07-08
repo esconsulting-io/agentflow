@@ -24,6 +24,7 @@ from framework.agents.history_rebuilder import get_sub_agent_scoped_history_cach
 from framework.batch.background_follow_up import (
     background_follow_up_call_id,
     background_follow_up_seed_part_id,
+    background_result_extra_metadata,
     background_result_output_data,
     build_background_completion_follow_up_payload,
 )
@@ -84,7 +85,17 @@ from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import request_principal_type, request_user_id
 from framework.security.redaction import redact_text, redact_value
 from framework.services.conversation_service import ConversationService
-from framework.services.executable_approval import handle_executable_approval_workflow
+from framework.services.executable_approval import (
+    approval_terminal_event_from_event,
+    handle_executable_approval_workflow,
+)
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
+    TERMINAL_OUTCOME_USER_STOPPED,
+    execution_status_for_terminal_outcome,
+    validate_terminal_outcome,
+    validate_terminal_outcome_status,
+)
 from framework.services.execution_service import ExecutionService
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.graphql_client import get_internal_api_token
@@ -110,6 +121,7 @@ _APPROVAL_INTERACTION_EVENT_TYPES = frozenset(
         EventType.APPROVAL_APPROVED,
         EventType.APPROVAL_DENIED,
         EventType.APPROVAL_TIMEOUT,
+        EventType.APPROVAL_CANCELLED,
         EventType.APPROVAL_ESCALATED,
     }
 )
@@ -1790,11 +1802,40 @@ async def process_artifact_goal_follow_up_job(
 
 
 def _is_cancelled_result(result: Any) -> bool:
-    return isinstance(result, dict) and str(result.get("error_type") or "") == "OperationCancelled"
+    return isinstance(result, dict) and (
+        result.get("cancelled") is True
+        or result.get("terminal_outcome") == TERMINAL_OUTCOME_USER_STOPPED
+        or result.get("error_type") == "OperationCancelled"
+    )
 
 
-def _single_result(success: bool, result: Any) -> list[dict[str, Any]]:
-    return [{"index": 0, "success": success, "result": result, "error": None if success else str(result)}]
+def _single_result(success: bool, result: Any, *, status: str | None = None) -> list[dict[str, Any]]:
+    record = {
+        "index": 0,
+        "success": success,
+        "result": result,
+        "error": None if success or status == "cancelled" else str(result),
+    }
+    if status is not None:
+        record["status"] = status
+    return [record]
+
+
+def _terminal_status_from_event_metadata(event: Event) -> str | None:
+    metadata = event.metadata.additional_data if event.metadata else {}
+    raw_outcome = metadata.get("terminal_outcome")
+    if raw_outcome is None:
+        return None
+    if not isinstance(raw_outcome, str):
+        raise ValueError("terminal_outcome must be a string")
+    outcome = validate_terminal_outcome(raw_outcome)
+    raw_status = metadata.get("execution_status")
+    if raw_status is not None and not isinstance(raw_status, str):
+        raise ValueError("execution_status must be a string")
+    expected_status = execution_status_for_terminal_outcome(outcome)
+    if expected_status is None:
+        return None
+    return validate_terminal_outcome_status(outcome, raw_status if raw_status is not None else expected_status)
 
 
 async def _trigger_agent_background_follow_up(
@@ -1821,7 +1862,7 @@ async def _trigger_agent_background_follow_up(
     wake-ups use a different prompt structure than tool/sub-agent completions).
     """
     if follow_up_prompt is None:
-        status = "completed" if success else ("cancelled" if _is_cancelled_result(result) else "failed")
+        status = "cancelled" if _is_cancelled_result(result) else ("completed" if success else "failed")
         follow_up_prompt = (
             f"A non-blocking {role} call you initiated has finished.\n"
             f"- name: {tool_name}\n"
@@ -2164,7 +2205,7 @@ async def _trigger_sub_agent_scheduled_sleep_follow_up(
             selected_tools=[],
             enable_reflection=False,
         )
-        sub_agent_result, sub_agent_failed = await _consume_background_runner_events(
+        sub_agent_result, sub_agent_status = await _consume_background_runner_events(
             runner=runner,
             conversation_id=conversation_id,
             root_call_id=root_call_id,
@@ -2174,13 +2215,13 @@ async def _trigger_sub_agent_scheduled_sleep_follow_up(
         )
 
         output_data = background_result_output_data(sub_agent_result)
-        if sub_agent_failed:
+        if sub_agent_status != "completed":
             terminal_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
             await ExecutionService.complete_execution_part(
                 part_id=sub_agent_call_id,
                 output_data=output_data,
-                error_info=output_data,
-                status="failed",
+                error_info=None if sub_agent_status == "cancelled" else output_data,
+                status=sub_agent_status,
                 seq=terminal_seq,
             )
             part_completed = True
@@ -2302,6 +2343,7 @@ async def _persist_background_interaction_event(
         parent_call_id=event.call_id,
         background=True,
         part_id=f"bg_interaction_{event.call_id}_{interaction_seq}",
+        extra_metadata=event.metadata.additional_data if event.metadata is not None else None,
     )
     try:
         await _sync_background_interaction_marker(
@@ -2396,9 +2438,9 @@ async def _consume_background_runner_events(
     job_id: str,
     role: str,
     tool_call_id: str,
-) -> tuple[Any, bool]:
+) -> tuple[Any, str]:
     background_result: Any = None
-    failed = False
+    status = "completed"
     async for event in runner:
         if conversation_id and event.type in USER_INTERACTION_EVENT_TYPES:
             try:
@@ -2423,13 +2465,19 @@ async def _consume_background_runner_events(
                     f"Failed to project background {role} interaction event",
                     data={"job_id": job_id, "event_type": event.type.value, "error": str(exc)},
                 )
+        if event.call_id != tool_call_id:
+            continue
         if event.type == EventType.END and isinstance(event.content, dict):
             background_result = event.content.get("result")
-            failed = isinstance(background_result, dict) and background_result.get("success") is False
+            status = _terminal_status_from_event_metadata(event) or (
+                "failed"
+                if isinstance(background_result, dict) and background_result.get("success") is False
+                else "completed"
+            )
         elif event.type == EventType.ERROR:
             background_result = event.content
-            failed = True
-    return background_result, failed
+            status = "failed"
+    return background_result, status
 
 
 def _sub_agent_runner(sub_agent: Any, *, message: str, **kwargs: Any) -> Any:
@@ -2513,6 +2561,16 @@ async def _approved_sub_agent_runner(
         ),
     ):
         yield event
+        terminal_event = approval_terminal_event_from_event(
+            event,
+            call_id=tool_call_id,
+            parent_call_id=parent_call_id,
+            root_call_id=root_call_id,
+            metadata=event.metadata,
+        )
+        if terminal_event is not None:
+            yield terminal_event
+            return
 
     if "blocking" in getattr(sub_agent, "control_field_names", frozenset()):
         tool_args["blocking"] = False
@@ -2531,7 +2589,7 @@ async def _await_background_runner_result(
     tool_call_id: str,
     cancellation_token: asyncio.Event,
     timeout_seconds: float,
-) -> tuple[Any, bool]:
+) -> tuple[Any, str]:
     runner_task = asyncio.create_task(
         _consume_background_runner_events(
             runner=runner,
@@ -2609,17 +2667,26 @@ async def _finalize_background_job(
     role: str,
     success: bool,
     background_result: Any,
+    terminal_status: str | None = None,
 ) -> None:
     output_data = background_result_output_data(background_result)
-    is_cancelled = _is_cancelled_result(background_result)
-    terminal_status = "completed" if success else ("cancelled" if is_cancelled else "failed")
-    terminal_error = (
-        None if success else ("Operation cancelled by user request" if is_cancelled else str(background_result))
+    terminal_status = terminal_status or (
+        "cancelled" if _is_cancelled_result(background_result) else ("completed" if success else "failed")
     )
+    is_cancelled = terminal_status == "cancelled"
+    terminal_error = None if terminal_status != "failed" else str(background_result)
 
     if not conversation_id:
         terminal_applied = False
-        if success:
+        if is_cancelled:
+            try:
+                terminal_applied = await mark_cancelled(job_id, "Operation cancelled by user request")
+            except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError) as exc:
+                logger.error(
+                    f"Failed to mark background {role} job cancelled",
+                    extra={"job_id": job_id, "error": str(exc)},
+                )
+        elif terminal_status == "completed":
             try:
                 terminal_applied = await mark_completed(job_id)
             except (ValueError, TypeError, RuntimeError) as exc:
@@ -2629,10 +2696,7 @@ async def _finalize_background_job(
                 )
         else:
             try:
-                if is_cancelled:
-                    terminal_applied = await mark_cancelled(job_id, "Operation cancelled by user request")
-                else:
-                    terminal_applied = await mark_failed(job_id, str(background_result))
+                terminal_applied = await mark_failed(job_id, str(background_result))
             except (ConnectionError, TimeoutError, ValueError, TypeError, RuntimeError) as exc:
                 logger.error(
                     f"Failed to mark background {role} job failed",
@@ -2706,13 +2770,16 @@ async def _finalize_background_job(
                 if not terminal_applied:
                     await session.rollback()
                 else:
-                    completed_part = await ExecutionService.complete_execution_part(
-                        part_id=tool_call_id,
-                        output_data=output_data,
-                        error_info=None if (success or is_cancelled) else output_data,
-                        status=terminal_status,
-                        session=session,
-                    )
+                    complete_kwargs = {
+                        "part_id": tool_call_id,
+                        "output_data": output_data,
+                        "error_info": output_data if terminal_status == "failed" else None,
+                        "status": terminal_status,
+                        "session": session,
+                    }
+                    if (extra_metadata := background_result_extra_metadata(background_result)) is not None:
+                        complete_kwargs["extra_metadata"] = extra_metadata
+                    completed_part = await ExecutionService.complete_execution_part(**complete_kwargs)
                     if completed_part is None:
                         raise ValueError(f"Background {role} execution part not found: {tool_call_id}")
                     if follow_up_payload is not None:
@@ -2797,6 +2864,7 @@ async def _execute_background_job(
     """
     background_result: Any = None
     success = False
+    background_terminal_status: str | None = None
     scheduler_cancelled = False
     heartbeat_stop = asyncio.Event()
     heartbeat_task: asyncio.Task[None] | None = None
@@ -2828,7 +2896,7 @@ async def _execute_background_job(
         name=f"batch_job_heartbeat_{job_id}",
     )
     try:
-        background_result, background_failed = await _await_background_runner_result(
+        background_result, background_status = await _await_background_runner_result(
             runner=runner,
             conversation_id=conversation_id,
             root_call_id=root_call_id,
@@ -2838,8 +2906,10 @@ async def _execute_background_job(
             cancellation_token=cancellation_token,
             timeout_seconds=timeout_seconds,
         )
-        success = not background_failed
-        if not success:
+        success = background_status == "completed"
+        background_terminal_status = background_status
+        result_status = "cancelled" if background_status == "cancelled" else None
+        if background_status == "failed":
             logger.error(
                 f"Background {role} job failed via event stream",
                 extra={
@@ -2852,21 +2922,28 @@ async def _execute_background_job(
                     "error_type": background_result.get("error_type") if isinstance(background_result, dict) else None,
                 },
             )
-        await save_results(job_id, _single_result(success, background_result))
+        await save_results(
+            job_id,
+            _single_result(success, background_result, status=result_status),
+        )
     except OperationCancelled:
+        background_terminal_status = "cancelled"
         background_result = {
-            "error_message": "Operation cancelled by user request",
-            "error_type": "OperationCancelled",
+            "cancelled": True,
+            "status": "cancelled",
+            "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
         }
         try:
-            await save_results(job_id, _single_result(False, background_result))
+            await save_results(job_id, _single_result(False, background_result, status="cancelled"))
         except (ConnectionError, TimeoutError, ValueError) as e:
             logger.warning(f"Failed to save cancellation result for {role} job {job_id}: {e}")
     except asyncio.TimeoutError:
+        background_terminal_status = "failed"
         background_result = {
             "error_message": f"Background {role} job timed out after {int(timeout_seconds)} seconds",
             "error_type": "TIMEOUT",
             "timeout_seconds": timeout_seconds,
+            "terminal_outcome": TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
         }
         try:
             await save_results(job_id, _single_result(False, background_result))
@@ -2880,6 +2957,7 @@ async def _execute_background_job(
         )
         raise
     except (ToolExecutionError, ValueError, TypeError, RuntimeError) as exc:
+        background_terminal_status = "failed"
         background_result = {
             "error_message": str(exc),
             "error_type": getattr(exc, "error_type", type(exc).__name__),
@@ -2903,6 +2981,7 @@ async def _execute_background_job(
                     role=role,
                     success=success,
                     background_result=background_result,
+                    terminal_status=background_terminal_status,
                 )
         finally:
             await deregister_call(tool_call_id)

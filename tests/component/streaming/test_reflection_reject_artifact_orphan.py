@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 from collections.abc import AsyncIterator
+from contextlib import ExitStack
 from datetime import datetime, timezone
 from types import SimpleNamespace
 from typing import Any
@@ -36,6 +37,7 @@ from framework.agents.agent import Agent
 from framework.models.executable import Event, EventType
 from framework.services import ServiceRegistry
 from framework.services.artifact_review_markers import _UNUSABLE_STREAM_STATUSES
+from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from tests.utils.mock_services import MockLLMService
 
 pytestmark = [
@@ -108,7 +110,9 @@ class _FakeArtifactStore:
         artifact_id: str,
         content: dict,
         updated_by_part_id: str,  # noqa: ARG002
+        expected_version: int | None = None,  # noqa: ARG002
         validate_content: bool = True,  # noqa: ARG002
+        bump_conversation_activity: bool = True,  # noqa: ARG002
     ) -> SimpleNamespace | None:
         row = self.artifacts.get(artifact_id)
         if row is None:
@@ -281,6 +285,22 @@ def _persistence_patches():
             new=AsyncMock(return_value=None),
         ),
         patch(
+            "framework.agents.agent.enqueue_outbox_and_apply",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "framework.agents.agent.ExecutionService.begin_assistant_message_state",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "framework.agents.agent.ExecutionService.checkpoint_assistant_message_state",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
+            "framework.agents.agent.ExecutionService.supersede_assistant_message_state",
+            new=AsyncMock(return_value=None),
+        ),
+        patch(
             "framework.agents.agent.ExecutionService.log_execution_metrics",
             new=AsyncMock(return_value=None),
         ),
@@ -293,8 +313,9 @@ def _persistence_patches():
 
 async def _run(agent: _ReflectionDraftAgent) -> list[Event]:
     events: list[Event] = []
-    p1, p2, p3, p4 = _persistence_patches()
-    with p1, p2, p3, p4:
+    with ExitStack() as stack:
+        for patcher in _persistence_patches():
+            stack.enter_context(patcher)
         async for event in agent.run(
             input="draft an email to my boss",
             stream=True,
@@ -302,6 +323,7 @@ async def _run(agent: _ReflectionDraftAgent) -> list[Event]:
             call_id="root_call",
             conversation_id="conv_reflect_orphan",
             conversation_history=[],
+            history_preloaded=True,
         ):
             events.append(event)
     return events
@@ -443,8 +465,9 @@ async def test_cancel_mid_draft_under_reflection_does_not_introduce_orphan(fake_
     )
 
     events: list[Event] = []
-    p1, p2, p3, p4 = _persistence_patches()
-    with p1, p2, p3, p4:
+    with ExitStack() as stack:
+        for patcher in _persistence_patches():
+            stack.enter_context(patcher)
         async for event in agent.run(
             input="draft an email to my boss",
             stream=True,
@@ -452,18 +475,19 @@ async def test_cancel_mid_draft_under_reflection_does_not_introduce_orphan(fake_
             call_id="root_call",
             conversation_id="conv_reflect_orphan",
             conversation_history=[],
+            history_preloaded=True,
             cancellation_token=cancel_token,
         ):
             events.append(event)
 
     # ``run()`` catches the mid-stream OperationCancelled and surfaces it as
-    # a terminal error event (it does not propagate out of the generator).
+    # a terminal cancelled end event (it does not propagate out of the generator).
     assert any(
-        e.type == EventType.ERROR
+        e.type == EventType.END
         and isinstance(e.content, dict)
-        and e.content.get("error_type") == "OperationCancelled"
+        and e.content.get("result", {}).get("terminal_outcome") == TERMINAL_OUTCOME_USER_STOPPED
         for e in events
-    ), "cancellation must surface as a terminal OperationCancelled error event"
+    ), "cancellation must surface as a terminal cancelled end event"
 
     # Reflection never ran (the draft was cancelled before it completed), so
     # the reject-supersede path was never entered. The stream rescue path

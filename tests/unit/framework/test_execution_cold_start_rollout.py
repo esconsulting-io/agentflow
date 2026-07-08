@@ -1012,6 +1012,119 @@ async def test_direct_tool_persisting_stream_preserves_error_message_success_pay
     ]
 
 
+def test_direct_tool_terminal_outcome_rejects_non_terminal_status():
+    from framework.models.executable import Event, EventMetadata
+    from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
+
+    event = Event.end(
+        call_id="tool_1",
+        root_call_id="tool_1",
+        result={"cancelled": True},
+        metadata=EventMetadata(
+            additional_data={
+                "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+                "execution_status": "running",
+            }
+        ),
+        seq=7,
+    )
+
+    with pytest.raises(ValueError, match="does not match terminal_outcome"):
+        direct_run_mod._terminal_outcome_from_event(event)
+
+
+@pytest.mark.asyncio
+async def test_direct_tool_persisting_stream_completes_failed_row_for_invalid_terminal_metadata(monkeypatch):
+    from framework.models.executable import Event, EventMetadata
+    from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+
+    payloads: list[tuple[str, dict]] = []
+
+    async def _fake_enqueue(handler_name, payload):
+        payloads.append((handler_name, payload))
+        return "outbox_row"
+
+    async def _events():
+        yield Event.end(
+            call_id="tool_1",
+            root_call_id="tool_1",
+            result={"ok": True},
+            metadata=EventMetadata(additional_data={"terminal_outcome": "legacy_vendor_value"}),
+            seq=7,
+        )
+
+    monkeypatch.setattr(direct_run_mod, "enqueue_outbox", _fake_enqueue)
+
+    with pytest.raises(ValueError, match="Unsupported terminal outcome"):
+        async for _event in direct_run_mod._direct_tool_persisting_stream(
+            event_generator=_events(),
+            conversation_id="conv_tool",
+            call_id="tool_1",
+            execution_part_started=True,
+        ):
+            pass
+
+    assert payloads == [
+        (
+            HANDLER_COMPLETE_EXECUTION_PART,
+            {
+                "part_id": "tool_1",
+                "output_data": None,
+                "error_info": {
+                    "error_type": "ValueError",
+                    "error_message": "Unsupported terminal outcome: 'legacy_vendor_value'",
+                },
+                "status": "failed",
+            },
+        )
+    ]
+
+
+@pytest.mark.asyncio
+async def test_direct_tool_persisting_stream_records_cancellation_terminal_metadata(monkeypatch):
+    from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
+    from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+
+    payloads: list[tuple[str, dict]] = []
+
+    async def _fake_enqueue(handler_name, payload):
+        payloads.append((handler_name, payload))
+        return "outbox_row"
+
+    async def _events():
+        if False:
+            yield None
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(direct_run_mod, "enqueue_outbox", _fake_enqueue)
+
+    with pytest.raises(asyncio.CancelledError):
+        async for _event in direct_run_mod._direct_tool_persisting_stream(
+            event_generator=_events(),
+            conversation_id="conv_tool",
+            call_id="tool_1",
+            execution_part_started=True,
+        ):
+            pass
+
+    assert payloads == [
+        (
+            HANDLER_COMPLETE_EXECUTION_PART,
+            {
+                "part_id": "tool_1",
+                "output_data": {
+                    "cancelled": True,
+                    "status": "cancelled",
+                    "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+                },
+                "error_info": None,
+                "status": "cancelled",
+                "extra_metadata": {"terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED},
+            },
+        )
+    ]
+
+
 @pytest.mark.asyncio
 async def test_direct_tool_persisting_stream_does_not_yield_terminal_event_when_completion_is_not_durable(
     monkeypatch,

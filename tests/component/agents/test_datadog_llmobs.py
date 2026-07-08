@@ -16,6 +16,7 @@ from framework.models.executable import (
     ExecutionContext,
 )
 from framework.observability.llmobs import _llmobs_enabled, sanitize_llmobs_value
+from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 
 
@@ -448,13 +449,17 @@ async def test_tool_executor_annotations_cancelled_tools_safely():
     if background_tasks:
         await asyncio.gather(*background_tasks)
 
-    assert any(event.type == EventType.ERROR for event in events)
+    assert any(
+        event.type == EventType.END
+        and isinstance(event.content, dict)
+        and event.content.get("result", {}).get("terminal_outcome") == TERMINAL_OUTCOME_USER_STOPPED
+        for event in events
+    )
     assert llmobs_calls[0][0] == "tool"
     output_call = next(call for call in annotate_calls if "output_data" in call)
     output_data = output_call["output_data"]
     assert output_data["status"] == "cancelled"
-    assert output_data["result"]["error_type"] == "OperationCancelled"
-    assert output_data["result"]["error_message"]
+    assert output_data["result"]["terminal_outcome"] == TERMINAL_OUTCOME_USER_STOPPED
     enqueue_mock.assert_awaited_once()
     payload = _complete_execution_part_payload(enqueue_mock)
     assert payload["status"] == "cancelled"

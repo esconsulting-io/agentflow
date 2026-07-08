@@ -1232,10 +1232,7 @@ async def test_subagent_run_direct_finalizes_conversation_run_on_cancellation(te
     finish_run.assert_awaited_once_with(
         run_id="run-sub-cancel",
         status="cancelled",
-        error_info={
-            "error_type": "CancelledError",
-            "error_message": "Direct sub-agent request was cancelled.",
-        },
+        error_info=None,
     )
     # Existing conversation → the turn-serialization guard acquires the
     # conversation-turn lock (released after run creation) in addition to the

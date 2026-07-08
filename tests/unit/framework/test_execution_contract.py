@@ -7,6 +7,9 @@ from framework.database.base import (
     is_trace_phase_response_part_type,
 )
 from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
+    TERMINAL_OUTCOME_QUESTION_TIMEOUT,
+    TERMINAL_OUTCOME_USER_STOPPED,
     build_execution_response_part_id,
     execution_kind_for_part_type,
     is_pending_status,
@@ -15,6 +18,7 @@ from framework.services.execution_contract import (
     response_part_type_for_kind,
     validate_execution_status,
     validate_request_response_pair,
+    validate_terminal_outcome_status,
 )
 
 pytestmark = pytest.mark.unit
@@ -79,3 +83,32 @@ def test_terminal_statuses(status):
 def test_validate_execution_status_rejects_processing_for_conversation_parts():
     with pytest.raises(ValueError, match="Unsupported execution status"):
         validate_execution_status("processing")
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status"),
+    [
+        (TERMINAL_OUTCOME_QUESTION_TIMEOUT, "completed"),
+        (TERMINAL_OUTCOME_USER_STOPPED, "cancelled"),
+        (TERMINAL_OUTCOME_EXECUTION_TIMEOUT, "failed"),
+    ],
+)
+def test_validate_terminal_outcome_status_accepts_expected_pairs(outcome, status):
+    assert validate_terminal_outcome_status(outcome, status) == status
+
+
+@pytest.mark.parametrize(
+    ("outcome", "status"),
+    [
+        (TERMINAL_OUTCOME_USER_STOPPED, "completed"),
+        (TERMINAL_OUTCOME_EXECUTION_TIMEOUT, "running"),
+    ],
+)
+def test_validate_terminal_outcome_status_rejects_mismatched_pairs(outcome, status):
+    with pytest.raises(ValueError, match="does not match terminal_outcome"):
+        validate_terminal_outcome_status(outcome, status)
+
+
+def test_validate_terminal_outcome_status_rejects_empty_status():
+    with pytest.raises(ValueError, match="Unsupported execution status"):
+        validate_terminal_outcome_status(TERMINAL_OUTCOME_USER_STOPPED, "")

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from framework.services.execution_contract import validate_terminal_outcome
 from framework.utils.validation import require_non_empty_str
 
 
@@ -23,6 +24,20 @@ def background_result_output_data(result: Any) -> dict[str, Any] | None:
     if result is not None:
         return {"result": str(result), "type": "other"}
     return None
+
+
+def background_result_extra_metadata(result: Any) -> dict[str, Any] | None:
+    if not isinstance(result, dict):
+        return None
+    raw_terminal_outcome = result.get("terminal_outcome")
+    if raw_terminal_outcome is None:
+        return None
+    if not isinstance(raw_terminal_outcome, str):
+        raise ValueError("terminal_outcome must be a string")
+    terminal_outcome = validate_terminal_outcome(raw_terminal_outcome)
+    if terminal_outcome is None:
+        return None
+    return {"terminal_outcome": terminal_outcome}
 
 
 def build_background_completion_follow_up_payload(

@@ -54,6 +54,8 @@ from framework.agents.agent import Agent
 from framework.database.base import ConversationPartData
 from framework.models.executable import Event, EventType
 from framework.services import ServiceRegistry
+from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
+from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.services.timeline_service import TimelineBuilder
 from framework.utils.datetime_utils import utc_now_naive
 from tests.utils.mock_services import MockLLMService
@@ -240,12 +242,25 @@ class _ReflectionDraftAgent(Agent):
 
 @pytest.fixture
 def store(monkeypatch) -> _DurableRowStore:
-    """Route the three durable ``ExecutionService`` entry points through one
-    stateful store. Everything else stays stubbed (see ``_persistence_patches``)
-    exactly as the sibling artifact-orphan suite, so the full agent run
-    completes without a real DB.
-    """
+    """Route durable assistant-row writes through one stateful store."""
     s = _DurableRowStore()
+
+    async def _outboxed_begin(handler_name: str, payload: dict[str, Any]) -> str:
+        assert handler_name == HANDLER_RECORD_AGENT_TEXT_SEGMENT
+        await s.begin(
+            conversation_id=payload["conversation_id"],
+            call_id=payload["call_id"],
+            parent_call_id=payload.get("parent_call_id"),
+            root_call_id=payload.get("root_call_id"),
+            seq=payload["seq"],
+            part_id=payload["part_id"],
+            content=payload["content"],
+            extra_metadata=payload.get("extra_metadata"),
+            started_at=payload.get("started_at"),
+        )
+        return "outbox_durable_begin"
+
+    monkeypatch.setattr("framework.agents.agent.enqueue_outbox_and_apply", _outboxed_begin)
     monkeypatch.setattr(
         "framework.agents.agent.ExecutionService.begin_assistant_message_state",
         s.begin,
@@ -303,6 +318,7 @@ async def _run(agent: _ReflectionDraftAgent, **extra: Any) -> list[Event]:
             call_id="root_call",
             conversation_id="conv_durable_reflect",
             conversation_history=[],
+            history_preloaded=True,
             **extra,
         ):
             events.append(event)
@@ -431,6 +447,7 @@ async def test_refinement_event_persist_failure_surfaces_on_final_metadata(store
             call_id="root_call",
             conversation_id="conv_durable_reflect",
             conversation_history=[],
+            history_preloaded=True,
         ):
             events.append(event)
 
@@ -602,11 +619,11 @@ async def test_cancel_mid_draft_under_reflection_never_enters_supersede_seam(sto
     events = await _run(agent, cancellation_token=cancel_token)
 
     assert any(
-        e.type == EventType.ERROR
+        e.type == EventType.END
         and isinstance(e.content, dict)
-        and e.content.get("error_type") == "OperationCancelled"
+        and e.content.get("result", {}).get("terminal_outcome") == TERMINAL_OUTCOME_USER_STOPPED
         for e in events
-    ), "cancellation must surface as a terminal OperationCancelled error event"
+    ), "cancellation must surface as a terminal cancelled end event"
 
     # Reflection never ran: the reject-cleanup seam (and both supersede calls)
     # was never entered, so there is no double-handling with S1's artifact

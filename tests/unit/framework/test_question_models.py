@@ -44,3 +44,22 @@ def test_question_manager_accepts_freeform_answer_without_options():
     answers = QuestionManager._validate_answers(request, {"account": "  Acme Corp  "})
 
     assert answers == {"account": "Acme Corp"}
+
+
+def test_question_manager_requires_exact_option_id_match():
+    request = SimpleNamespace(
+        questions=[
+            QuestionItem(
+                id="choice",
+                prompt="Pick one",
+                options=[
+                    QuestionOption(id="a", label="A"),
+                    QuestionOption(id="b", label="B"),
+                ],
+            )
+        ]
+    )
+
+    assert QuestionManager._validate_answers(request, {"choice": "a"}) == {"choice": "a"}
+    with pytest.raises(ValueError, match="invalid selection"):
+        QuestionManager._validate_answers(request, {"choice": " a "})

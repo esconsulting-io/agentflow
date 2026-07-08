@@ -25,6 +25,13 @@ from framework.observability.llmobs import resolve_ml_app, start_llmobs_span
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.services.conversation_service import ConversationService
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
+    TERMINAL_OUTCOME_INCOMPLETE,
+    TERMINAL_OUTCOME_USER_STOPPED,
+    execution_status_for_terminal_outcome,
+    validate_terminal_outcome_status,
+)
 from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_run_best_effort
 from framework.services.question_manager import get_question_manager
 from framework.utils.request_dedup import RequestLockLease
@@ -48,6 +55,7 @@ _APPROVAL_INTERACTION_EVENT_TYPE_VALUES = frozenset(
         EventType.APPROVAL_APPROVED.value,
         EventType.APPROVAL_DENIED.value,
         EventType.APPROVAL_TIMEOUT.value,
+        EventType.APPROVAL_CANCELLED.value,
         EventType.APPROVAL_ESCALATED.value,
     }
 )
@@ -180,6 +188,24 @@ def event_content(event: Any) -> Any:
     return None
 
 
+def event_metadata(event: Any) -> dict[str, Any]:
+    if isinstance(event, Event):
+        metadata = event.metadata
+        if metadata is None:
+            return {}
+        return {
+            "icon": metadata.icon,
+            "display_name": metadata.display_name,
+            "description": metadata.description,
+            "content_type": metadata.content_type,
+            **(metadata.additional_data or {}),
+        }
+    if isinstance(event, dict):
+        metadata = event.get("metadata")
+        return metadata if isinstance(metadata, dict) else {}
+    return {}
+
+
 def event_call_ids(event: Any) -> tuple[str | None, str | None, str | None]:
     if isinstance(event, Event):
         return event.call_id, event.parent_call_id, event.root_call_id
@@ -260,6 +286,86 @@ def root_end_error_info(event: Any, root_call_id: str | None) -> dict[str, Any] 
     }
 
 
+def _fallback_terminal_error_info(outcome: str, *, call_id: str, root_call_id: str) -> dict[str, Any]:
+    if outcome == TERMINAL_OUTCOME_EXECUTION_TIMEOUT:
+        error_type = "ExecutionTimeout"
+        error_message = "Agent run timed out before completing."
+    elif outcome == TERMINAL_OUTCOME_INCOMPLETE:
+        error_type = "ExecutionIncomplete"
+        error_message = "Agent run stopped before producing a complete result."
+    else:
+        error_type = "ExecutionError"
+        error_message = "Agent run failed."
+    error_info = {
+        "error_type": error_type,
+        "error_message": error_message,
+        "terminal_outcome": outcome,
+        "call_id": call_id,
+        "root_call_id": root_call_id,
+    }
+    return {
+        **error_info,
+        **classification_from_error_info(error_info),
+    }
+
+
+def root_end_terminal_status(event: Any, root_call_id: str | None) -> tuple[str, dict[str, Any] | None] | None:
+    if event_type_value(event) != EventType.END.value:
+        return None
+    call_id, _, event_root_call_id = event_call_ids(event)
+    effective_root_call_id = root_call_id or event_root_call_id
+    if not (call_id and effective_root_call_id and call_id == effective_root_call_id):
+        return None
+    metadata = event_metadata(event)
+    metadata_outcome = metadata.get("terminal_outcome") if isinstance(metadata, dict) else None
+    if metadata_outcome is None:
+        return None
+    if not isinstance(metadata_outcome, str):
+        raise ValueError("terminal_outcome must be a string")
+    raw_status = metadata.get("execution_status")
+    if raw_status is not None and not isinstance(raw_status, str):
+        raise ValueError("execution_status must be a string")
+    derived_status = execution_status_for_terminal_outcome(metadata_outcome)
+    if derived_status is None:
+        return None
+    status = validate_terminal_outcome_status(
+        metadata_outcome,
+        raw_status if raw_status is not None else derived_status,
+    )
+    if status in {"completed", "cancelled"}:
+        return status, None
+    content = event_content(event)
+    result = content.get("result") if isinstance(content, dict) else None
+    error_info = error_info_from_end_result(result)
+    if error_info is None:
+        error_info = _fallback_terminal_error_info(
+            metadata_outcome,
+            call_id=call_id,
+            root_call_id=effective_root_call_id,
+        )
+    else:
+        error_info = {
+            **error_info,
+            "terminal_outcome": metadata_outcome,
+            "call_id": call_id,
+            "root_call_id": effective_root_call_id,
+        }
+    return status, error_info
+
+
+def root_end_cancelled_info(event: Any, root_call_id: str | None) -> dict[str, Any] | None:
+    terminal_status = root_end_terminal_status(event, root_call_id)
+    if terminal_status is None or terminal_status[0] != "cancelled":
+        return None
+    call_id, _, event_root_call_id = event_call_ids(event)
+    effective_root_call_id = root_call_id or event_root_call_id
+    return {
+        "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+        "call_id": call_id,
+        "root_call_id": effective_root_call_id,
+    }
+
+
 def root_max_turns_truncation_info(event: Any, root_call_id: str | None) -> dict[str, Any] | None:
     if event_type_value(event) != EventType.REFINEMENT.value:
         return None
@@ -293,8 +399,10 @@ def derive_run_status_from_events(
         if is_root_error_event(event, root_call_id):
             error_info = error_info_from_event(event)
             if error_info.get("error_type") == "OperationCancelled":
-                return "cancelled", error_info
+                return "cancelled", None
             return "failed", error_info
+        if terminal_status := root_end_terminal_status(event, root_call_id):
+            return terminal_status
         if end_error_info := root_end_error_info(event, root_call_id):
             return "failed", end_error_info
         if truncation_info := root_max_turns_truncation_info(event, root_call_id):
@@ -660,7 +768,13 @@ async def consume_agent_chat_stream(
             )
             if is_root_error_event(event, root_call_id):
                 error_info = error_info_from_event(event)
-                final_status = "cancelled" if error_info.get("error_type") == "OperationCancelled" else "failed"
+                if error_info.get("error_type") == "OperationCancelled":
+                    error_info = None
+                    final_status = "cancelled"
+                else:
+                    final_status = "failed"
+            elif terminal_status := root_end_terminal_status(event, root_call_id):
+                final_status, error_info = terminal_status
             elif end_error_info := root_end_error_info(event, root_call_id):
                 error_info = end_error_info
                 final_status = "failed"
@@ -679,14 +793,7 @@ async def consume_agent_chat_stream(
                     )
     except asyncio.CancelledError:
         final_status = "cancelled"
-        error_info = enrich_error_info(
-            {
-                "error_type": "CancelledError",
-                "error_message": "Detached chat execution was cancelled.",
-                "root_call_id": root_call_id,
-            },
-            request_id=root_call_id,
-        )
+        error_info = None
         raise
     except Exception as e:  # noqa: BLE001
         logger.exception("Detached chat execution failed")

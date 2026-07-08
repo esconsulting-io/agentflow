@@ -26,6 +26,14 @@ from framework.models.approval_models import ApprovalConfig, ApprovalRequest, Ap
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.security.redaction import redact_text, redact_value
 from framework.services.approval_manager import get_approval_manager
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_APPROVAL_DENIED,
+    TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
+    TERMINAL_OUTCOME_USER_STOPPED,
+    execution_status_for_terminal_outcome,
+    validate_terminal_outcome,
+    validate_terminal_outcome_status,
+)
 
 logger = get_logger()
 APPROVAL_PENDING_HEARTBEAT_SECONDS = 25
@@ -38,6 +46,69 @@ def _coerce_approval_status(status: Any) -> ApprovalStatus | None:
         return ApprovalStatus(str(status))
     except (TypeError, ValueError):
         return None
+
+
+def approval_terminal_payload_from_event(event: Event) -> dict[str, Any] | None:
+    """Return the non-executed tool payload for terminal approval outcomes."""
+    expected_outcomes = {
+        EventType.APPROVAL_DENIED: TERMINAL_OUTCOME_APPROVAL_DENIED,
+        EventType.APPROVAL_TIMEOUT: TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
+        EventType.APPROVAL_CANCELLED: TERMINAL_OUTCOME_USER_STOPPED,
+    }
+    expected_outcome = expected_outcomes.get(event.type)
+    if expected_outcome is None:
+        return None
+    content = event.content if isinstance(event.content, dict) else {}
+    event_metadata = event.metadata.additional_data if event.metadata else {}
+    raw_outcome = event_metadata.get("terminal_outcome")
+    if raw_outcome is not None:
+        if not isinstance(raw_outcome, str):
+            raise ValueError("terminal_outcome must be a string")
+        if validate_terminal_outcome(raw_outcome) != expected_outcome:
+            raise ValueError(
+                f"terminal_outcome {raw_outcome!r} does not match approval event type {event.type.value!r}"
+            )
+    raw_status = event_metadata.get("execution_status")
+    if raw_status is not None:
+        if not isinstance(raw_status, str):
+            raise ValueError("execution_status must be a string")
+        validate_terminal_outcome_status(expected_outcome, raw_status)
+    result: dict[str, Any] = {
+        "executed": False,
+        "terminal_outcome": expected_outcome,
+        "approval_request_id": content.get("id"),
+        "tool_name": content.get("tool_name"),
+    }
+    for key in ("approver", "reason", "timeout"):
+        if key in content:
+            result[key] = content[key]
+    return result
+
+
+def approval_terminal_event_from_event(
+    event: Event,
+    *,
+    call_id: str,
+    parent_call_id: str | None,
+    root_call_id: str | None,
+    metadata: EventMetadata | None = None,
+    seq: int | None = None,
+) -> Event | None:
+    """Return the terminal END event for an approval gate that did not execute."""
+    result = approval_terminal_payload_from_event(event)
+    if result is None:
+        return None
+    outcome = str(result["terminal_outcome"])
+    return Event.end(
+        call_id=call_id,
+        result=result,
+        parent_call_id=parent_call_id,
+        root_call_id=root_call_id,
+        metadata=(metadata or event.metadata or EventMetadata(content_type="json"))
+        .with_content_type("json")
+        .with_terminal_outcome(outcome, execution_status=execution_status_for_terminal_outcome(outcome)),
+        seq=seq,
+    )
 
 
 async def _await_approval_response(future: asyncio.Future[Any], context: ExecutionContext) -> Any:
@@ -323,25 +394,13 @@ async def handle_executable_approval_workflow(
                 "approver": approver,
                 "reason": denial_reason,
             },
-            metadata=_approval_metadata(display_metadata, description="Approval denied"),
+            metadata=_approval_metadata(display_metadata, description="Approval denied").with_terminal_outcome(
+                TERMINAL_OUTCOME_APPROVAL_DENIED,
+                execution_status="completed",
+            ),
             seq=context.next_seq(),
         )
-        message = f"Approval denied for tool '{tool_name}' by {approver}"
-        if denial_reason:
-            message = f"{message}: {denial_reason}"
-        raise ToolExecutionError(
-            message=redact_text(message),
-            tool_name=tool_name,
-            inputs=redact_value(arguments),
-            execution_id=event_call_id,
-            is_retryable=False,
-            error_type="APPROVAL_DENIED",
-            details={
-                "approval_request_id": approval_request.id,
-                "approver": approver,
-                "reason": denial_reason,
-            },
-        )
+        return
     if response_status == ApprovalStatus.TIMEOUT:
         if getattr(response, "escalated", False) and not escalation_emitted:
             yield _approval_escalated_event(
@@ -360,29 +419,28 @@ async def handle_executable_approval_workflow(
             parent_call_id=event_parent_call_id,
             root_call_id=event_root_call_id,
             content={"id": approval_request.id, "tool_name": tool_name, "timeout": timeout},
-            metadata=_approval_metadata(display_metadata, description="Approval timed out"),
+            metadata=_approval_metadata(display_metadata, description="Approval timed out").with_terminal_outcome(
+                TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
+                execution_status="completed",
+            ),
             seq=context.next_seq(),
         )
-        raise ToolExecutionError(
-            message=f"Approval request timed out for tool '{tool_name}'",
-            tool_name=tool_name,
-            inputs=redact_value(arguments),
-            execution_id=event_call_id,
-            is_retryable=False,
-            error_type="APPROVAL_TIMEOUT",
-            details={"approval_request_id": approval_request.id, "timeout_seconds": timeout},
-        )
+        return
     if response_status == ApprovalStatus.CANCELLED:
         reason = getattr(response, "reason", None) or "Approval request was cancelled"
-        raise ToolExecutionError(
-            message=redact_text(f"Approval cancelled for tool '{tool_name}': {reason}"),
-            tool_name=tool_name,
-            inputs=redact_value(arguments),
-            execution_id=event_call_id,
-            is_retryable=False,
-            error_type="APPROVAL_CANCELLED",
-            details={"approval_request_id": approval_request.id, "reason": reason},
+        yield Event(
+            type=EventType.APPROVAL_CANCELLED,
+            call_id=event_call_id,
+            parent_call_id=event_parent_call_id,
+            root_call_id=event_root_call_id,
+            content={"id": approval_request.id, "tool_name": tool_name, "reason": reason},
+            metadata=_approval_metadata(display_metadata, description="Approval cancelled").with_terminal_outcome(
+                TERMINAL_OUTCOME_USER_STOPPED,
+                execution_status="cancelled",
+            ),
+            seq=context.next_seq(),
         )
+        return
     if response_status == ApprovalStatus.ORPHANED:
         reason = getattr(response, "reason", None) or "Approval request is orphaned"
         raise ToolExecutionError(

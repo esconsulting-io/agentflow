@@ -14,12 +14,14 @@ from typing import Any
 import sqlalchemy as sa
 
 from framework.batch.background_follow_up import (
+    background_result_extra_metadata,
     background_result_output_data,
     build_background_completion_follow_up_payload,
 )
 from framework.database.base import is_execution_request_part_type
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
+from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
@@ -936,9 +938,27 @@ async def save_results(
         try:
             now = datetime.now(timezone.utc)
             completed_params: list[dict[str, Any]] = []
+            cancelled_params: list[dict[str, Any]] = []
             failed_params: list[dict[str, Any]] = []
             for record in results:
-                if record["success"]:
+                record_status = record.get("status")
+                if record_status is not None and record_status != "cancelled":
+                    raise ValueError(
+                        f"Unsupported batch result status override: {record_status!r}; "
+                        "only 'cancelled' may override the success-derived status"
+                    )
+                if record_status == "cancelled":
+                    result_value = record.get("result")
+                    cancelled_params.append(
+                        {
+                            "job_id": job_id,
+                            "index": record["index"],
+                            "result": json.dumps(result_value) if result_value is not None else None,
+                            "error": record.get("error"),
+                            "now": now,
+                        }
+                    )
+                elif record["success"]:
                     result_value = record.get("result")
                     completed_params.append(
                         {
@@ -972,6 +992,21 @@ async def save_results(
                 )
                 for param_chunk in _chunked(completed_params, JOB_ITEM_WRITE_CHUNK_SIZE):
                     await session.execute(completed_update, param_chunk)
+            if cancelled_params:
+                cancelled_update = sa.text(
+                    """
+                    UPDATE batch_job_items
+                    SET status = 'cancelled',
+                        result = CAST(:result AS jsonb),
+                        error = :error,
+                        processed_at = :now
+                    WHERE job_id = :job_id
+                      AND item_index = :index
+                      AND status IN ('pending', 'processing')
+                    """
+                )
+                for param_chunk in _chunked(cancelled_params, JOB_ITEM_WRITE_CHUNK_SIZE):
+                    await session.execute(cancelled_update, param_chunk)
             if failed_params:
                 failed_update = sa.text(
                     """
@@ -1433,6 +1468,18 @@ def _recovered_background_result(status: str, item_rows: list[Any], error: str |
         if len(results) == 1:
             return results[0]
         return {"results": results}
+    if status == "cancelled":
+        result = next(
+            (
+                _decode_json_column(getattr(item_row, "result", None))
+                for item_row in item_rows
+                if getattr(item_row, "result", None) is not None
+            ),
+            None,
+        )
+        if isinstance(result, dict):
+            return result
+        return {"cancelled": True, "status": "cancelled", "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED}
 
     item_error = next(
         (
@@ -1443,8 +1490,7 @@ def _recovered_background_result(status: str, item_rows: list[Any], error: str |
         None,
     )
     message = item_error or error or "Recovered stale async job with terminal item state"
-    error_type = "OperationCancelled" if status == "cancelled" else "RecoveredStaleAsyncJob"
-    return {"error_message": message, "error_type": error_type}
+    return {"error_message": message, "error_type": "RecoveredStaleAsyncJob"}
 
 
 async def recover_stale_async_jobs(
@@ -1628,13 +1674,24 @@ async def recover_stale_async_jobs(
                         background_result = _recovered_background_result(status, item_records, error)
                         output_data = background_result_output_data(background_result)
                         error_info = None if status in {"completed", "cancelled"} else output_data
-                        completed_part = await ExecutionService.complete_execution_part(
-                            part_id=part_id,
-                            output_data=output_data,
-                            error_info=error_info,
-                            status=status,
-                            session=session,
-                        )
+                        complete_kwargs = {
+                            "part_id": part_id,
+                            "output_data": output_data,
+                            "error_info": error_info,
+                            "status": status,
+                            "session": session,
+                        }
+                        try:
+                            extra_metadata = background_result_extra_metadata(background_result)
+                        except (ValueError, TypeError) as exc:
+                            logger.warning(
+                                "Ignoring invalid persisted terminal outcome metadata during stale async job recovery",
+                                extra={"job_id": job_id, "part_id": part_id, "error": str(exc)},
+                            )
+                            extra_metadata = None
+                        if extra_metadata is not None:
+                            complete_kwargs["extra_metadata"] = extra_metadata
+                        completed_part = await ExecutionService.complete_execution_part(**complete_kwargs)
                         if completed_part is None:
                             raise ValueError(f"Background execution part not found: {part_id}")
                         changed_conversations.add(

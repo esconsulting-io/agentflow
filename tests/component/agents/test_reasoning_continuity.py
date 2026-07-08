@@ -18,6 +18,7 @@ from framework.llm.litellm_service import InvalidPreviousResponseIdError
 from framework.models.enums import MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.services import ServiceRegistry
+from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from tests.utils.mock_services import MockLLMService
 
@@ -779,7 +780,7 @@ class TestResponseIdChaining:
             patch(
                 "framework.services.execution_service.ExecutionService.log_execution_metrics",
                 new=AsyncMock(),
-            ),
+            ) as mock_log_execution_metrics,
         ):
             events = [
                 event
@@ -790,9 +791,14 @@ class TestResponseIdChaining:
                 )
             ]
 
-        assert events[-1].type == EventType.ERROR
-        assert events[-1].content["error_type"] == "OperationCancelled"
+        assert events[-1].type == EventType.END
+        assert events[-1].content["result"]["terminal_outcome"] == TERMINAL_OUTCOME_USER_STOPPED
+        assert events[-1].metadata.additional_data["execution_status"] == "cancelled"
         mock_clear_last_response_id.assert_awaited_once_with("conv_cancelled_chain")
+        logged_metrics = mock_log_execution_metrics.await_args.kwargs["metrics"]
+        assert logged_metrics.success is False
+        assert logged_metrics.error_type is None
+        assert logged_metrics.error_message is None
 
     @pytest.mark.asyncio
     async def test_xai_previous_response_id_passed_to_create_response(self, isolated_registry):

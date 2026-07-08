@@ -72,9 +72,9 @@ async def test_ask_question_allows_freeform_with_options():
     assert [option.id for option in questions[0].options] == ["30m", "60m"]
 
 
-async def test_ask_question_normalizes_single_freeform_placeholder_option():
+async def test_ask_question_preserves_single_freeform_option_as_real_choice():
     questions = ask_question_module._validate_questions(
         [_freeform_question(options=[{"id": "freeform", "label": "Type the account name"}])]
     )
 
-    assert questions[0].options == []
+    assert [option.id for option in questions[0].options] == ["freeform"]
