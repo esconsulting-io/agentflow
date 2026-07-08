@@ -50,6 +50,7 @@ def test_crm_change_schema_rejects_invalid_record_id_contracts():
                 "object_type": "accounts",
                 "record_id": "acct-1",
                 "record_name": "Acme",
+                "changes": [{"field": "accountName", "new_value": "Acme"}],
             }
         )
 
@@ -60,6 +61,44 @@ def test_crm_change_schema_rejects_invalid_record_id_contracts():
                 "object_type": "accounts",
                 "record_id": " acct-1 ",
                 "record_name": "Acme",
+                "changes": [{"field": "accountName", "new_value": "Acme"}],
+            }
+        )
+
+
+def test_crm_change_schema_enforces_operation_changes_contract():
+    for operation in ("create", "update"):
+        payload = {
+            "operation": operation,
+            "object_type": "accounts",
+            "record_name": "Acme",
+        }
+        if operation == "update":
+            payload["record_id"] = "acct-1"
+
+        with pytest.raises(ValidationError, match="changes are required for create and update"):
+            CrmChangeContent.model_validate(payload)
+
+    with pytest.raises(ValidationError, match="changes must be empty for delete"):
+        CrmChangeContent.model_validate(
+            {
+                "operation": "delete",
+                "object_type": "accounts",
+                "record_id": "acct-1",
+                "record_name": "Acme",
+                "changes": [{"field": "accountName", "old_value": "Acme", "new_value": None}],
+            }
+        )
+
+
+def test_crm_change_schema_rejects_padded_field_names():
+    with pytest.raises(ValidationError, match="field cannot contain surrounding whitespace"):
+        CrmChangeContent.model_validate(
+            {
+                "operation": "create",
+                "object_type": "accounts",
+                "record_name": "Acme",
+                "changes": [{"field": " accountName ", "new_value": "Acme"}],
             }
         )
 
@@ -103,7 +142,6 @@ def test_draft_custom_field_schema_and_summary_enforce_options_contract():
   <record_name>Acme</record_name>
   <changes>[{"field":"renewalDate","label":"Renewal Date","old_value":"2026-01-01","new_value":"2027-01-01"}]</changes>
   <target_crms>["salesforce"]</target_crms>
-  <rationale>Renewal changed.</rationale>
 </crm_change>
 """,
             lambda content: (
@@ -121,7 +159,6 @@ def test_draft_custom_field_schema_and_summary_enforce_options_contract():
   <record_name>Ada Lovelace</record_name>
   <changes>[{"field":"firstName","new_value":"Ada"},{"field":"lastName","new_value":"Lovelace"}]</changes>
   <target_crms>["salesforce"]</target_crms>
-  <rationale>User asked to add this contact.</rationale>
 </crm_change>
 """,
             lambda content: len(content["changes"]) == 2 and content["record_id"] is None,
@@ -134,7 +171,6 @@ def test_draft_custom_field_schema_and_summary_enforce_options_contract():
   <object_type>accounts</object_type>
   <record_id>acct-1</record_id>
   <record_name>Acme Test Account</record_name>
-  <rationale>User identified this exact stale test record.</rationale>
 </crm_change>
 """,
             lambda content: content["changes"] == [] and content["record_id"] == "acct-1",
@@ -149,7 +185,6 @@ def test_draft_custom_field_schema_and_summary_enforce_options_contract():
   <field_kind>custom</field_kind>
   <description>Customer migration priority tier.</description>
   <options>["Gold","Silver","Bronze"]</options>
-  <rationale>Needed to segment migration outreach.</rationale>
 </draft_custom_field>
 """,
             lambda content: content["options"] == ["Gold", "Silver", "Bronze"],

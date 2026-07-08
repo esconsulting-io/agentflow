@@ -110,7 +110,6 @@ _TOOL_ERROR_CATEGORY_BY_TYPE = {
     "RATE_LIMITED": "tool_rate_limit",
     "ToolNotFoundError": "tool_unavailable",
     "VALIDATION": "tool_validation",
-    "VALIDATION_ERROR": "tool_validation",
     "INVALID_ARGUMENT": "tool_validation",
 }
 
@@ -227,6 +226,8 @@ def _category_from_error(
         return "request_cancelled"
     if error_type in _APPROVAL_ERROR_TYPES:
         return "tool_approval"
+    if error_type in {"VALIDATION_ERROR", "ToolValidationError"}:
+        return "validation_error"
 
     if error_type in _PROVIDER_RATE_LIMIT_TYPES:
         return "provider_rate_limit"

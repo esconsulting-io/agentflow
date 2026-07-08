@@ -96,6 +96,7 @@ from framework.database.base import (
     conversation_access_satisfies,
 )
 from framework.database.connection import get_database, set_current_tenant
+from framework.exceptions import FrameworkError
 from framework.execution.request_preparation import (
     _extract_personalization,
     _load_prompt_configs,
@@ -116,7 +117,7 @@ from framework.prompts.db_blocks import (
     load_db_prompt_blocks,
     registered_prompt_block_overrides,
 )
-from framework.security.redaction import redact_text
+from framework.security.redaction import redact_text, redact_value
 from framework.services import agent_chat_runtime
 from framework.services.access_control_service import require_conversation_access
 from framework.services.agent_chat_error_classifier import (
@@ -883,6 +884,13 @@ def _error_info(exc: Exception, request_id: str | None) -> dict[str, Any]:
             status_code=413,
             request_id=request_id,
         )
+    if isinstance(exc, FrameworkError):
+        try:
+            error_info = redact_value(exc.to_error_info().model_dump())
+        except (ValueError, TypeError, RuntimeError):
+            error_info = None
+        if isinstance(error_info, dict):
+            return enrich_error_info(error_info, exc=exc, request_id=request_id)
     return enrich_error_info(
         {
             "error_type": redact_text(type(exc).__name__, max_chars=256),

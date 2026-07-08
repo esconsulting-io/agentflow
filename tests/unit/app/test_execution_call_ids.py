@@ -5,6 +5,7 @@ import pytest
 from app.endpoints.direct_runs import _direct_tool_idempotency_key, _direct_tool_runtime_context
 from app.endpoints.execution import _error_info, _http_exception_message
 from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
+from framework.exceptions import ToolError
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -81,3 +82,22 @@ def test_http_exception_message_preserves_explicit_empty_detail():
     assert error_info["error_message"] == ""
     assert error_info["error_category"] == "access_denied"
     assert error_info["request_id"] == "agent_123"
+
+
+def test_execution_error_info_preserves_framework_error_contract():
+    exc = ToolError(
+        "Invalid record fields: `description` is not a field on accounts",
+        tool_name="create_record",
+        is_retryable=False,
+        error_type="VALIDATION_ERROR",
+    )
+
+    error_info = _error_info(exc, request_id="agent_456")
+
+    assert error_info["error_type"] == "VALIDATION_ERROR"
+    assert error_info["error_message"] == "Invalid record fields: `description` is not a field on accounts"
+    assert error_info["tool_name"] == "create_record"
+    assert error_info["retryable"] is False
+    assert error_info["error_source"] == "agentflow"
+    assert error_info["error_category"] == "validation_error"
+    assert error_info["request_id"] == "agent_456"

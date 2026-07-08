@@ -102,14 +102,28 @@ logger = get_logger()
 RecordSearchLimit = Annotated[int, Field(ge=1, le=50)]
 RecordPageLimit = Annotated[int, Field(ge=1, le=100)]
 RecordOffset = Annotated[int, Field(ge=0, le=RECORD_OFFSET_MAX)]
+_RECORD_FIELDS_DESCRIPTION = (
+    "Field name -> new value to persist. Names must be exact built-in or custom field names from the field "
+    "registry. Common built-ins include accountName/website for accounts, firstName/lastName/email for contacts, "
+    "and opportunityName/stageName/amount/closeDate for opportunities. Call get_record_fields before writes when "
+    "adding custom fields or unsure names/options. Do not include non-field prose in fields unless get_record_fields "
+    "returns an exact field for it."
+)
 RecordFields = Annotated[
     dict[str, Any],
-    Field(min_length=1, description="Field name -> new value. Names must exist in the object's field registry."),
+    Field(min_length=1, description=_RECORD_FIELDS_DESCRIPTION),
 ]
 BATCH_MAX_ITEMS = 200  # must match BATCH_WRITE_MAX_ITEMS in api/03
 BatchCreateItems = Annotated[
     list[RecordFields],
-    Field(min_length=1, max_length=BATCH_MAX_ITEMS, description="One field map per record to create."),
+    Field(
+        min_length=1,
+        max_length=BATCH_MAX_ITEMS,
+        description=(
+            "One exact field-name map per record to create; include real name fields such as accountName, "
+            "firstName/lastName, or opportunityName when available."
+        ),
+    ),
 ]
 BatchRecordIds = Annotated[
     list[str],
@@ -137,7 +151,11 @@ class BatchRecordUpdate(BaseModel):
 
 BatchUpdateItems = Annotated[
     list[BatchRecordUpdate],
-    Field(min_length=1, max_length=BATCH_MAX_ITEMS, description="One record update per item."),
+    Field(
+        min_length=1,
+        max_length=BATCH_MAX_ITEMS,
+        description="One record_id plus exact field-name map per record to update.",
+    ),
 ]
 
 
@@ -1101,8 +1119,10 @@ async def update_contact_account(
     description=(
         "Create a canonical Syncly record (accounts, contacts, or opportunities). Writes to Syncly's "
         "warehouse-backed store, makes the record visible across the app immediately, and syncs to connected CRMs "
-        "asynchronously. Returns {success: bool, record: <raw canonical row with camelCase columns>, record_id: str, "
-        "writeback: {status: 'pending'|'skipped', target_crms: [str], ids: [str]}}."
+        "asynchronously. Create fields must be exact field-registry names; only values intended to persist on the "
+        "record belong in fields. Returns {success: bool, "
+        "record: <raw canonical row with camelCase columns>, record_id: str, writeback: "
+        "{status: 'pending'|'skipped', target_crms: [str], ids: [str]}}."
     ),
     tags=["records", "write", "graphql"],
     group="Records",
@@ -1116,8 +1136,11 @@ async def create_record(object_type: RecordObjectType, fields: RecordFields) -> 
 
     Args:
         object_type: Plural canonical object type: accounts, contacts, or opportunities.
-        fields: Field name -> value map. Use get_record_fields to discover valid names,
-            required fields, and picklist options before creating.
+        fields: Field name -> value map for stored CRM fields only. Use known built-in names, or call
+            get_record_fields to discover valid custom names, required fields, and picklist options before creating.
+            Common built-ins include accountName/website for accounts, firstName/lastName/email for contacts, and
+            opportunityName/stageName/amount/closeDate for opportunities. Do not include non-field prose unless
+            get_record_fields returns an exact field for it.
     """
     tool_name = "create_record"
     normalized_object_type = _validate_object_type(object_type, tool_name=tool_name)
@@ -1139,8 +1162,9 @@ async def create_record(object_type: RecordObjectType, fields: RecordFields) -> 
     description=(
         "Update multiple fields on one canonical Syncly account, contact, or opportunity. Writes to Syncly's "
         "warehouse-backed store, makes changes visible across the app immediately, and syncs to connected CRMs "
-        "asynchronously. Returns {success: bool, record: <raw canonical row with camelCase columns>, record_id: str, "
-        "writeback: {status: 'pending'|'skipped', target_crms: [str], ids: [str]}}."
+        "asynchronously. Update fields must be exact field-registry names; only values intended to persist on the "
+        "record belong in fields. Returns {success: bool, record: <raw canonical row with camelCase columns>, "
+        "record_id: str, writeback: {status: 'pending'|'skipped', target_crms: [str], ids: [str]}}."
     ),
     tags=["records", "write", "graphql"],
     group="Records",
@@ -1155,7 +1179,11 @@ async def update_record(object_type: RecordObjectType, record_id: str, fields: R
     Args:
         object_type: Plural canonical object type: accounts, contacts, or opportunities.
         record_id: Record ID from search_records, list_records, or get_record.
-        fields: Field name -> value map. Use get_record_fields to discover valid names and picklist options.
+        fields: Field name -> value map for stored CRM fields only. Use known built-in names, or call
+            get_record_fields to discover valid custom names and picklist options. Common built-ins include
+            accountName/website for accounts, firstName/lastName/email for contacts, and
+            opportunityName/stageName/amount/closeDate for opportunities. Do not include non-field prose unless
+            get_record_fields returns an exact field for it.
     """
     tool_name = "update_record"
     normalized_object_type = _validate_object_type(object_type, tool_name=tool_name)
@@ -1214,9 +1242,10 @@ async def delete_record(object_type: RecordObjectType, record_id: str) -> dict[s
     name="batch_create_records",
     label="Batch Create Records",
     description=(
-        "Create up to 200 records in one approved operation. Local validation is fail-fast before any mutation; "
-        "server-side results are cached. The LLM-visible result is {cache_id, tool_name, summary: {title, subtitle}}. "
-        'Display details by emitting <crm_batch_result ref="CACHE_ID"/> on its own line.'
+        "Create up to 200 records in one approved operation. Each field map uses exact field-registry names; local "
+        "validation is fail-fast before any mutation. Server-side results are cached. The LLM-visible result is "
+        "{cache_id, tool_name, summary: {title, subtitle}}. Display details by emitting "
+        '<crm_batch_result ref="CACHE_ID"/> on its own line.'
     ),
     tags=["records", "write", "graphql", "batch"],
     group="Records",
@@ -1230,7 +1259,8 @@ async def batch_create_records(object_type: RecordObjectType, records: BatchCrea
 
     Args:
         object_type: Plural canonical object type: accounts, contacts, or opportunities.
-        records: One field map per record. Include human-readable names in fields where possible for approval review.
+        records: One exact field-name map per record. Include real name fields such as accountName, firstName/lastName,
+            or opportunityName when available.
     """
     tool_name = "batch_create_records"
     normalized_object_type = _validate_object_type(object_type, tool_name=tool_name)
@@ -1275,9 +1305,10 @@ async def batch_create_records(object_type: RecordObjectType, records: BatchCrea
     name="batch_update_records",
     label="Batch Update Records",
     description=(
-        "Update fields on up to 200 records in one approved operation. Local validation is fail-fast before any "
-        "mutation; server-side results are cached. The LLM-visible result is {cache_id, tool_name, summary: "
-        '{title, subtitle}}. Display details by emitting <crm_batch_result ref="CACHE_ID"/> on its own line.'
+        "Update fields on up to 200 records in one approved operation. Each field map uses exact field-registry "
+        "names; local validation is fail-fast before any mutation. Server-side results are cached. The LLM-visible "
+        "result is {cache_id, tool_name, summary: {title, subtitle}}. Display details by emitting "
+        '<crm_batch_result ref="CACHE_ID"/> on its own line.'
     ),
     tags=["records", "write", "graphql", "batch"],
     group="Records",
@@ -1291,7 +1322,7 @@ async def batch_update_records(object_type: RecordObjectType, updates: BatchUpda
 
     Args:
         object_type: Plural canonical object type: accounts, contacts, or opportunities.
-        updates: One record update per item. Include human-readable names in fields where possible for approval review.
+        updates: One record_id plus exact field-name map per record.
     """
     tool_name = "batch_update_records"
     normalized_object_type = _validate_object_type(object_type, tool_name=tool_name)

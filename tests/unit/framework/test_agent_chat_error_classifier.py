@@ -116,7 +116,7 @@ def test_structured_tool_error_types_drive_tool_categories() -> None:
     validation = classify_agent_chat_error(
         exc=_tool_error("VALIDATION_ERROR", "location must be a string", "get_current_weather")
     )
-    assert validation["error_category"] == "tool_validation"
+    assert validation["error_category"] == "validation_error"
     assert validation["retryable"] is False
 
 
@@ -227,6 +227,15 @@ def test_tool_name_alone_does_not_make_a_first_party_error_a_tool_error() -> Non
 
     assert result["error_category"] == "internal_error"
     assert enriched["error_category"] == "internal_error"
+
+
+def test_validation_errors_are_non_retryable_agentflow_validation_errors() -> None:
+    for error_type in ("VALIDATION_ERROR", "ToolValidationError"):
+        result = classify_agent_chat_error(error_type=error_type)
+
+        assert result["error_source"] == "agentflow"
+        assert result["error_category"] == "validation_error"
+        assert result["retryable"] is False
 
 
 def test_classifies_auth_access_and_unknown_errors() -> None:

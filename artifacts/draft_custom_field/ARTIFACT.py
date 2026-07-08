@@ -15,7 +15,6 @@ class DraftCustomFieldContent(BaseModel):
     field_kind: Literal["custom"] = "custom"
     description: str | None = None
     options: list[str] = Field(default_factory=list)
-    rationale: str | None = None
 
     @field_validator("options", mode="before")
     @classmethod

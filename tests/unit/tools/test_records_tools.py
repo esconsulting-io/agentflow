@@ -206,6 +206,26 @@ def test_records_tool_schema_has_specific_param_descriptions():
                 generic_descriptions.append(f"{tool_func._tool.name}.{param_name}")
 
     assert generic_descriptions == []
+    create_fields_description = create_record._tool.input_schema_openai["properties"]["fields"]["description"]
+    batch_records_description = batch_create_records._tool.input_schema_openai["properties"]["records"]["description"]
+    batch_updates_description = batch_update_records._tool.input_schema_openai["properties"]["updates"]["description"]
+    batch_fields_description = batch_create_records._tool.input_schema_openai["properties"]["records"]["items"][
+        "description"
+    ]
+    for description in (create_fields_description, batch_fields_description):
+        compact_description = " ".join(description.split())
+        assert "Field name ->" in compact_description
+        assert "Do not include non-field prose" in compact_description
+        assert "unless get_record_fields returns an exact field for it." in compact_description
+    assert "stored CRM fields only" in create_fields_description
+    assert "accountName/website for accounts" in create_fields_description
+    assert "accountName/website for accounts" in batch_fields_description
+    for tool_func in (create_record, update_record, batch_create_records, batch_update_records):
+        assert "exact field-registry names" in tool_func._tool.description
+    assert "exact field-name map" in batch_records_description
+    assert "exact field-name map" in batch_updates_description
+    assert "human-readable" not in batch_records_description
+    assert "human-readable" not in batch_updates_description
 
 
 def test_describe_picklist_object_type_schema_uses_record_object_enum():
@@ -1541,6 +1561,41 @@ async def test_create_record_coerces_fields_and_calls_generic_mutation():
             "fields": {"accountName": "Acme", "renewalDate": "2027-09-01"},
         }
     }
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("unknown_field_name", ["description", "source_notes"])
+async def test_create_record_rejects_unknown_account_write_field_before_mutation(unknown_field_name):
+    mock_execute = AsyncMock(
+        return_value={
+            "getFieldMappings": [
+                {"id": "field-account-type", "name": "account_type", "label": "Account Type", "type": "text"},
+                {"id": "field-buyer-account", "name": "buyer_account", "label": "Buyer Account", "type": "boolean"},
+            ],
+            "getSynclyObjectDefinition": [
+                {"name": "accountName", "label": "Account Name", "type": "text"},
+                {"name": "website", "label": "Website", "type": "text"},
+            ],
+        }
+    )
+
+    with (
+        patch_graphql(mock_execute),
+        pytest.raises(ToolError, match=rf"`{unknown_field_name}` is not a field on accounts"),
+    ):
+        await create_record(
+            object_type="accounts",
+            fields={
+                "accountName": "Accountally",
+                "website": "accountally.com",
+                "account_type": "Prospect",
+                unknown_field_name: "AI-enabled bookkeeping firm.",
+                "buyer_account": False,
+            },
+        )
+
+    assert mock_execute.await_count == 1
+    assert mock_execute.await_args.args[0] == "GetRecordFields"
 
 
 @pytest.mark.asyncio

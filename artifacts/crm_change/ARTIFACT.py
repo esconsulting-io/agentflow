@@ -14,6 +14,13 @@ class CrmFieldChange(BaseModel):
     old_value: Any | None = None
     new_value: Any | None = None
 
+    @field_validator("field")
+    @classmethod
+    def validate_field(cls, value: str) -> str:
+        if value.strip() != value:
+            raise ValueError("field cannot contain surrounding whitespace")
+        return value
+
 
 class CrmChangeContent(BaseModel):
     """Reviewed CRM draft lifecycle.
@@ -31,7 +38,6 @@ class CrmChangeContent(BaseModel):
     record_name: str = Field(min_length=1)
     changes: list[CrmFieldChange] = Field(default_factory=list)
     target_crms: list[str] = Field(default_factory=list)
-    rationale: str | None = None
 
     @field_validator("changes", "target_crms", mode="before")
     @classmethod
@@ -53,11 +59,15 @@ class CrmChangeContent(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def validate_record_id_for_operation(self) -> "CrmChangeContent":
+    def validate_operation_contract(self) -> "CrmChangeContent":
         if self.operation == "create" and self.record_id is not None:
             raise ValueError("record_id must be omitted for create")
         if self.operation in {"update", "delete"} and not self.record_id:
             raise ValueError("record_id is required for update and delete")
+        if self.operation in {"create", "update"} and not self.changes:
+            raise ValueError("changes are required for create and update")
+        if self.operation == "delete" and self.changes:
+            raise ValueError("changes must be empty for delete")
         return self
 
 

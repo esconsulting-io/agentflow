@@ -12,7 +12,6 @@ After emitting the artifact, stop and wait for confirmation; the card runs `crea
   <field_kind>custom</field_kind>
   <description>Customer migration priority tier.</description>
   <options>["Gold","Silver","Bronze"]</options>
-  <rationale>Needed to segment migration outreach.</rationale>
 </draft_custom_field>
 ```
 
