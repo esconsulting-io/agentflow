@@ -128,6 +128,27 @@ def _runtime_tool(name: str, **overrides: Any) -> SimpleNamespace:
     return SimpleNamespace(**data)
 
 
+class _NoToolAssignmentSession:
+    async def __aenter__(self):
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        return False
+
+    async def execute(self, *_args, **_kwargs):
+        return SimpleNamespace(fetchall=lambda: [])
+
+
+class _NoToolAssignmentDB:
+    @staticmethod
+    def async_session_factory():
+        return _NoToolAssignmentSession()
+
+
+async def _empty_agent_tool_assignment_db():
+    return _NoToolAssignmentDB()
+
+
 def _user_principal(*, auth0_user_id: str = "auth0|admin-user") -> SimpleNamespace:
     return SimpleNamespace(
         auth0_user_id=auth0_user_id,
@@ -357,6 +378,67 @@ async def test_list_tools_uses_assignment_persisted_rows(monkeypatch: pytest.Mon
     assert result[0].id == "persisted-tool"
     assert result[0].origin == "customer_toolkit"
     assert result[0].toolkit_id == "acme_tools"
+
+
+@pytest.mark.asyncio
+async def test_list_tools_hides_unassigned_runtime_tools_for_user_agents(monkeypatch: pytest.MonkeyPatch) -> None:
+    runtime_tool = _runtime_tool("role_scoped_runtime_tool")
+
+    class FakeToolManager:
+        @staticmethod
+        def list_tools(format: str):
+            assert format == "objects"
+            return [runtime_tool]
+
+    agent = SimpleNamespace(
+        name="UI Helper",
+        config=SimpleNamespace(is_system_agent=False),
+        tool_manager=FakeToolManager(),
+    )
+
+    async def fake_get_agent_by_id(_agent_id: str):
+        return agent
+
+    monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
+    monkeypatch.setattr(management, "get_database", _empty_agent_tool_assignment_db)
+
+    result = await management.list_tools(id="ui-helper", current_user=SimpleNamespace())
+
+    assert result == []
+
+
+@pytest.mark.asyncio
+async def test_list_tools_treats_missing_agent_config_as_system_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+    runtime_tool = _runtime_tool("role_scoped_runtime_tool")
+
+    class FakeToolManager:
+        @staticmethod
+        def list_tools(format: str):
+            assert format == "objects"
+            return [runtime_tool]
+
+    agent = SimpleNamespace(
+        name="MainAgent",
+        config=None,
+        tool_manager=FakeToolManager(),
+    )
+
+    async def fake_get_agent_by_id(_agent_id: str):
+        return agent
+
+    async def fake_build_tool_info(tool, agent_arg, agent_id, **_kwargs):
+        assert tool is runtime_tool
+        assert agent_arg is agent
+        assert agent_id == "MainAgent"
+        return SimpleNamespace(id=tool.id, name=tool.name)
+
+    monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
+    monkeypatch.setattr(management, "get_database", _empty_agent_tool_assignment_db)
+    monkeypatch.setattr(management, "_build_tool_info", fake_build_tool_info)
+
+    result = await management.list_tools(id="MainAgent", current_user=SimpleNamespace())
+
+    assert [tool.name for tool in result] == ["role_scoped_runtime_tool"]
 
 
 @pytest.mark.asyncio

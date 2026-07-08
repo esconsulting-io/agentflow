@@ -22,11 +22,12 @@ def _agent(metadata: dict | None = None) -> AgentConfig:
     return AgentConfig(id="child", name="Child", description="Child agent", metadata=metadata or {})
 
 
-def _agent_with_timestamps(metadata: dict | None = None) -> AgentConfig:
+def _agent_with_timestamps(metadata: dict | None = None, *, label: str | None = None) -> AgentConfig:
     now = datetime(2026, 1, 1, 12, 0, 0)
     return AgentConfig(
         id="child",
         name="Child",
+        label=label,
         description="Child agent",
         metadata=metadata or {},
         created_at=now,
@@ -76,6 +77,54 @@ async def test_create_sub_agent_invalidates_parent_and_created_child_caches(
 
     assert result.id == "child"
     assert invalidated_agent_ids == ["parent", "child"]
+
+
+@pytest.mark.asyncio
+async def test_create_sub_agent_forwards_empty_resource_selections(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured_kwargs: dict[str, object] = {}
+
+    async def fake_require_admin(_current_user):
+        return None
+
+    async def fake_create_sub_agent(**kwargs):
+        captured_kwargs.update(kwargs)
+        return _agent_with_timestamps({"require_approval": False, "label": "Research Helper"}, label="Research Helper")
+
+    async def fake_get_database():
+        return _FakeDB()
+
+    async def fake_display_name_override(_agent_name: str):
+        return None
+
+    monkeypatch.setattr(subagents, "_require_sub_agent_control_plane_admin", fake_require_admin)
+    monkeypatch.setattr(subagents.SubAgentService, "create_sub_agent", fake_create_sub_agent)
+    monkeypatch.setattr(subagents, "get_database", fake_get_database)
+    monkeypatch.setattr(subagents, "get_agent_registry", lambda: _FakeRegistry())
+    monkeypatch.setattr(subagents.tool_registry, "invalidate_tenant_state", lambda: None)
+    monkeypatch.setattr(subagents, "get_agent_display_name_override", fake_display_name_override)
+
+    result = await subagents.create_sub_agent(
+        subagents.SubAgentCreateRequest(
+            name="Child",
+            label="Research Helper",
+            description="Child agent",
+            tool_assignments=[],
+            knowledge_bases=[],
+            skill_ids=[],
+            artifact_ids=[],
+        ),
+        id="parent",
+        current_user=SimpleNamespace(auth0_user_id="user"),
+    )
+
+    assert result.label == "Research Helper"
+    assert captured_kwargs["label"] == "Research Helper"
+    assert captured_kwargs["tool_assignments"] == []
+    assert captured_kwargs["knowledge_bases"] == []
+    assert captured_kwargs["skill_ids"] == []
+    assert captured_kwargs["artifact_ids"] == []
 
 
 @pytest.mark.asyncio
@@ -223,7 +272,13 @@ async def test_update_sub_agent_response_uses_relationship_enabled_state(
     monkeypatch.setattr(subagents, "get_agent_display_name_override", fake_display_name_override)
 
     result = await subagents.update_sub_agent(
-        subagents.SubAgentUpdateRequest(description="Updated", require_approval=True),
+        subagents.SubAgentUpdateRequest(
+            label="",
+            description="Updated",
+            require_approval=True,
+            skill_ids=[],
+            artifact_ids=[],
+        ),
         id="parent",
         subagent_id="child",
         current_user=SimpleNamespace(),
@@ -231,7 +286,10 @@ async def test_update_sub_agent_response_uses_relationship_enabled_state(
 
     assert result.enabled is False
     assert result.require_approval is True
+    assert captured_kwargs["updates"]["label"] == ""
     assert captured_kwargs["updates"]["require_approval"] is True
+    assert captured_kwargs["updates"]["skill_ids"] == []
+    assert captured_kwargs["updates"]["artifact_ids"] == []
 
 
 @pytest.mark.asyncio

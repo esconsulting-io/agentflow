@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 from typing import Any
+import uuid
 
 import pytest
 
@@ -32,6 +33,17 @@ class _Result:
 
     def fetchall(self):
         return self._rows
+
+    def scalars(self):
+        return _ScalarResult(self._rows)
+
+
+class _ScalarResult:
+    def __init__(self, rows: list[tuple[Any, ...]]):
+        self._rows = rows
+
+    def all(self):
+        return [row[0] if isinstance(row, tuple) else row for row in self._rows]
 
 
 @dataclass
@@ -102,11 +114,18 @@ class _FakeSession:
     inserted_edges: list[tuple[str, str]]
     count_refreshes: list[str]
     executed_sql: list[str]
+    agents_db: Any = None
 
     async def execute(self, statement: Any, params: dict[str, Any] | None = None):
         sql = str(statement)
         bound_params = params or getattr(statement.compile(), "params", {})
         self.executed_sql.append(sql)
+        if "FROM skills" in sql:
+            return _Result(rows=[(skill_id,) for skill_id in self._requested_active_catalog_ids(bound_params, "skill")])
+        if "FROM artifacts" in sql:
+            return _Result(
+                rows=[(artifact_id,) for artifact_id in self._requested_active_catalog_ids(bound_params, "artifact")]
+            )
         if "JOIN agents" in sql and "agent_subagents" in sql:
             parent_id = bound_params.get("parent_id") or bound_params.get("parent_id_1")
             active_only = "agent_subagents.is_active IS true" in sql or "agent_subagents.is_active = true" in sql
@@ -161,6 +180,14 @@ class _FakeSession:
     async def commit(self):
         return None
 
+    def _requested_active_catalog_ids(self, params: dict[str, Any], resource: str) -> list[str]:
+        requested: set[str] = set()
+        for value in params.values():
+            if isinstance(value, list | tuple):
+                requested.update(str(item) for item in value)
+        active_ids = self.agents_db.active_skill_ids if resource == "skill" else self.agents_db.active_artifact_ids
+        return sorted(requested & active_ids)
+
 
 class _SessionContext:
     def __init__(self, session: _FakeSession):
@@ -183,11 +210,23 @@ class _FakeDB:
             count_refreshes=[],
             executed_sql=[],
         )
+        self.session.agents_db = self
         self.updates: list[tuple[str, dict[str, Any]]] = []
         self.deleted_agents: list[str] = []
         self.active_tools: dict[str, set[str]] = {}
+        self.active_knowledge_bases: dict[str, set[str]] = {}
+        self.active_skill_ids: set[str] = set()
+        self.active_artifact_ids: set[str] = set()
+        self.active_skills: dict[str, set[str]] = {}
+        self.active_artifacts: dict[str, set[str]] = {}
         self.assigned_tools: list[tuple[str, str]] = []
         self.unassigned_tools: list[tuple[str, str]] = []
+        self.assigned_knowledge_bases: list[tuple[str, str]] = []
+        self.unassigned_knowledge_bases: list[tuple[str, str]] = []
+        self.assigned_skills: list[tuple[str, str]] = []
+        self.unassigned_skills: list[tuple[str, str]] = []
+        self.assigned_artifacts: list[tuple[str, str]] = []
+        self.unassigned_artifacts: list[tuple[str, str]] = []
         self.fail_assign_tool_name: str | None = None
         self.get_agent_calls: list[str] = []
 
@@ -229,6 +268,45 @@ class _FakeDB:
 
     async def get_agent_tool_names(self, agent_id: str):
         return sorted(self.active_tools.get(agent_id, set()))
+
+    async def assign_knowledge_base(self, agent_id: str, knowledge_base_id: str):
+        self.assigned_knowledge_bases.append((agent_id, knowledge_base_id))
+        self.active_knowledge_bases.setdefault(agent_id, set()).add(knowledge_base_id)
+        return True
+
+    async def unassign_knowledge_base(self, agent_id: str, knowledge_base_id: str):
+        self.unassigned_knowledge_bases.append((agent_id, knowledge_base_id))
+        self.active_knowledge_bases.setdefault(agent_id, set()).discard(knowledge_base_id)
+        return True
+
+    async def get_knowledge_bases(self, agent_id: str):
+        return sorted(self.active_knowledge_bases.get(agent_id, set()))
+
+    async def assign_skill(self, agent_id: str, skill_id: str):
+        self.assigned_skills.append((agent_id, skill_id))
+        self.active_skills.setdefault(agent_id, set()).add(skill_id)
+        return True
+
+    async def unassign_skill(self, agent_id: str, skill_id: str):
+        self.unassigned_skills.append((agent_id, skill_id))
+        self.active_skills.setdefault(agent_id, set()).discard(skill_id)
+        return True
+
+    async def get_skills(self, agent_id: str):
+        return sorted(self.active_skills.get(agent_id, set()))
+
+    async def assign_artifact(self, agent_id: str, artifact_id: str):
+        self.assigned_artifacts.append((agent_id, artifact_id))
+        self.active_artifacts.setdefault(agent_id, set()).add(artifact_id)
+        return True
+
+    async def unassign_artifact(self, agent_id: str, artifact_id: str):
+        self.unassigned_artifacts.append((agent_id, artifact_id))
+        self.active_artifacts.setdefault(agent_id, set()).discard(artifact_id)
+        return True
+
+    async def get_artifacts(self, agent_id: str):
+        return sorted(self.active_artifacts.get(agent_id, set()))
 
 
 def _agent(agent_id: str, name: str) -> AgentConfig:
@@ -414,16 +492,62 @@ async def test_update_sub_agent_syncs_tool_assignment_rows(fake_database):
         id="user_child",
         name="UserChild",
         is_system_agent=False,
-        metadata={"tool_assignments": ["kept_tool", "old_tool"]},
+        metadata={"tool_assignments": ["kept_tool", "old_tool"], "label": "Old Label"},
     )
 
-    await SubAgentService.update_sub_agent("user_child", {"tool_assignments": ["kept_tool", "new_tool"]})
+    await SubAgentService.update_sub_agent(
+        "user_child",
+        {"label": "New Label", "tool_assignments": ["kept_tool", "new_tool", "new_tool"]},
+    )
 
     _, updates = fake_database.updates[0]
     assert updates["metadata"]["tool_assignments"] == ["kept_tool", "new_tool"]
+    assert updates["metadata"]["label"] == "New Label"
     assert updates["tool_count"] == 2
     assert fake_database.assigned_tools == [("user_child", "kept_tool"), ("user_child", "new_tool")]
     assert fake_database.unassigned_tools == [("user_child", "old_tool"), ("user_child", "stale_db_tool")]
+
+
+async def test_update_sub_agent_syncs_skill_and_artifact_assignment_rows(fake_database):
+    old_skill_id = str(uuid.uuid4())
+    new_skill_id = str(uuid.uuid4())
+    old_artifact_id = str(uuid.uuid4())
+    new_artifact_id = str(uuid.uuid4())
+    fake_database.active_skill_ids.add(new_skill_id)
+    fake_database.active_artifact_ids.add(new_artifact_id)
+    fake_database.active_tools["user_child"] = {"old_tool"}
+    fake_database.active_skills["user_child"] = {old_skill_id}
+    fake_database.active_artifacts["user_child"] = {old_artifact_id}
+    fake_database.agents["user_child"] = AgentConfig(
+        id="user_child",
+        name="UserChild",
+        is_system_agent=False,
+        metadata={
+            "tool_assignments": ["old_tool"],
+            "skill_ids": [old_skill_id],
+            "artifact_ids": [old_artifact_id],
+        },
+    )
+
+    await SubAgentService.update_sub_agent(
+        "user_child",
+        {
+            "tool_assignments": [],
+            "skill_ids": [new_skill_id],
+            "artifact_ids": [new_artifact_id],
+        },
+    )
+
+    _, updates = fake_database.updates[0]
+    assert updates["metadata"]["tool_assignments"] == []
+    assert updates["metadata"]["skill_ids"] == [new_skill_id]
+    assert updates["metadata"]["artifact_ids"] == [new_artifact_id]
+    assert updates["tool_count"] == 0
+    assert fake_database.unassigned_tools == [("user_child", "old_tool")]
+    assert fake_database.assigned_skills == [("user_child", new_skill_id)]
+    assert fake_database.unassigned_skills == [("user_child", old_skill_id)]
+    assert fake_database.assigned_artifacts == [("user_child", new_artifact_id)]
+    assert fake_database.unassigned_artifacts == [("user_child", old_artifact_id)]
 
 
 async def test_update_sub_agent_persists_dispatch_approval_in_metadata(fake_database):
@@ -431,10 +555,10 @@ async def test_update_sub_agent_persists_dispatch_approval_in_metadata(fake_data
         id="user_child",
         name="UserChild",
         is_system_agent=False,
-        metadata={"tool_assignments": ["kept_tool"], "color": "blue"},
+        metadata={"tool_assignments": ["kept_tool"], "color": "blue", "label": "Old Label"},
     )
 
-    await SubAgentService.update_sub_agent("user_child", {"require_approval": True})
+    await SubAgentService.update_sub_agent("user_child", {"label": "", "require_approval": True})
 
     _, updates = fake_database.updates[0]
     assert updates["metadata"] == {
@@ -475,10 +599,58 @@ async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_data
         user_id="user-1",
         name="New Child",
         description="Created by the UI",
+        label="Research Helper",
         require_approval=True,
         tool_assignments=["kept_tool", "kept_tool", "new_tool"],
     )
 
     assert created.name == "New Child"
+    assert created.label == "Research Helper"
+    assert created.metadata["tool_assignments"] == ["kept_tool", "new_tool"]
+    assert created.metadata["label"] == "Research Helper"
     assert created.metadata["require_approval"] is True
     assert fake_database.assigned_tools == [(created.id, "kept_tool"), (created.id, "new_tool")]
+
+
+@pytest.mark.asyncio
+async def test_create_sub_agent_with_empty_resources_creates_no_assignment_rows(fake_database):
+    created = await SubAgentService.create_sub_agent(
+        parent_agent_id="parent",
+        user_id="user-1",
+        name="Empty Child",
+        description="Created by the UI with default settings",
+        tool_assignments=[],
+        knowledge_bases=[],
+        skill_ids=[],
+        artifact_ids=[],
+    )
+
+    assert created.metadata["tool_assignments"] == []
+    assert created.metadata["skill_ids"] == []
+    assert created.metadata["artifact_ids"] == []
+    assert fake_database.assigned_tools == []
+    assert fake_database.assigned_knowledge_bases == []
+    assert fake_database.assigned_skills == []
+    assert fake_database.assigned_artifacts == []
+
+
+@pytest.mark.asyncio
+async def test_create_sub_agent_assigns_selected_skills_and_artifacts(fake_database):
+    skill_id = str(uuid.uuid4())
+    artifact_id = str(uuid.uuid4())
+    fake_database.active_skill_ids.add(skill_id)
+    fake_database.active_artifact_ids.add(artifact_id)
+
+    created = await SubAgentService.create_sub_agent(
+        parent_agent_id="parent",
+        user_id="user-1",
+        name="Resource Child",
+        description="Created by the UI with selected resources",
+        skill_ids=[skill_id, skill_id],
+        artifact_ids=[artifact_id, artifact_id],
+    )
+
+    assert created.metadata["skill_ids"] == [skill_id]
+    assert created.metadata["artifact_ids"] == [artifact_id]
+    assert fake_database.assigned_skills == [(created.id, skill_id)]
+    assert fake_database.assigned_artifacts == [(created.id, artifact_id)]

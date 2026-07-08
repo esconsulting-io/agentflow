@@ -121,6 +121,7 @@ class SubAgentCreateRequest(BaseModel):
     """Request model for creating a sub-agent."""
 
     name: str = Field(..., min_length=1, max_length=255, description="Sub-agent name")
+    label: str | None = Field(default=None, max_length=255, description="Optional display label")
     description: str = Field(..., min_length=1, description="Sub-agent description")
     system_prompt: str | None = Field(None, description="Custom system prompt")
     llm_config: dict[str, Any] | None = Field(default=None, description="LLM configuration")
@@ -136,6 +137,8 @@ class SubAgentCreateRequest(BaseModel):
     custom_instructions: str | None = Field(None, description="Custom instructions")
     tool_assignments: list[str] | None = Field(default=None, description="List of tool names to assign")
     knowledge_bases: list[str] | None = Field(default=None, description="List of KB IDs for retrieval")
+    skill_ids: list[str] | None = Field(default=None, description="List of skill IDs to assign")
+    artifact_ids: list[str] | None = Field(default=None, description="List of artifact type IDs to assign")
 
     @field_validator("voice")
     @classmethod
@@ -162,6 +165,7 @@ class SubAgentUpdateRequest(BaseModel):
     """Request model for updating a sub-agent."""
 
     name: str | None = None
+    label: str | None = Field(default=None, max_length=255, description="Optional display label")
     description: str | None = None
     system_prompt: str | None = None
     llm_config: dict[str, Any] | None = None
@@ -177,6 +181,8 @@ class SubAgentUpdateRequest(BaseModel):
     custom_instructions: str | None = None
     tool_assignments: list[str] | None = None
     knowledge_bases: list[str] | None = Field(default=None, description="List of KB IDs for retrieval")
+    skill_ids: list[str] | None = Field(default=None, description="List of skill IDs to assign")
+    artifact_ids: list[str] | None = Field(default=None, description="List of artifact type IDs to assign")
 
     @field_validator("voice")
     @classmethod
@@ -209,6 +215,7 @@ class SubAgentResponse(BaseModel):
 
     id: str  # Sub-agent UUID (cleaner API - maps from agent_id in database)
     name: str
+    label: str | None
     display_name: str
     description: str
     icon: str | None
@@ -227,6 +234,8 @@ class SubAgentResponse(BaseModel):
     verbosity: str
     tool_assignments: list[str] | None
     knowledge_bases: list[str]
+    skill_ids: list[str]
+    artifact_ids: list[str]
     created_at: str
     updated_at: str
 
@@ -259,6 +268,7 @@ async def _build_sub_agent_response(
     return SubAgentResponse(
         id=agent.id,
         name=agent.name,
+        label=agent.label,
         display_name=display_name,
         description=agent.description or "",
         icon=icon_metadata.get("icon"),
@@ -277,6 +287,8 @@ async def _build_sub_agent_response(
         verbosity=agent.verbosity,
         tool_assignments=(agent.metadata or {}).get("tool_assignments", []),
         knowledge_bases=kb_ids,
+        skill_ids=(agent.metadata or {}).get("skill_ids", []),
+        artifact_ids=(agent.metadata or {}).get("artifact_ids", []),
         created_at=_agent_timestamp(agent.created_at, "created_at"),
         updated_at=_agent_timestamp(agent.updated_at, "updated_at"),
     )
@@ -388,6 +400,7 @@ async def create_sub_agent(
             user_id=current_user.auth0_user_id,
             name=request.name,
             description=request.description,
+            label=request.label,
             system_prompt=request.system_prompt,
             llm_config=request.llm_config,
             icon=request.icon,
@@ -402,6 +415,8 @@ async def create_sub_agent(
             custom_instructions=request.custom_instructions,
             tool_assignments=request.tool_assignments,
             knowledge_bases=request.knowledge_bases,
+            skill_ids=request.skill_ids,
+            artifact_ids=request.artifact_ids,
         )
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e

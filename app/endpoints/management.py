@@ -1351,10 +1351,17 @@ async def list_tools(
     agent_id = _resolve_agent_db_id(agent, id)
     runtime_tools = list(agent.tool_manager.list_tools(format="objects"))
     assignment_statuses = await _get_agent_tool_assignments(agent_id, agent.name)
+    agent_config = getattr(agent, "config", None)
+    requires_persisted_tool_assignment = (
+        agent_config is not None and getattr(agent_config, "is_system_agent", True) is False
+    )
     visible_runtime_tools = [
         tool
         for tool in runtime_tools
-        if include_disabled or (assignment_statuses.get(tool.name) is None or assignment_statuses[tool.name].enabled)
+        if (
+            (include_disabled or (assignment_statuses.get(tool.name) is None or assignment_statuses[tool.name].enabled))
+            and (not requires_persisted_tool_assignment or tool.name in assignment_statuses)
+        )
     ]
     enabled_names = {tool.name for tool in visible_runtime_tools}
     disabled_assignments = {

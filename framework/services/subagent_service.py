@@ -5,13 +5,14 @@ Sub-agent service for managing dynamic user-created sub-agents.
 from typing import Any
 import uuid
 
+import sqlalchemy as sa
 from sqlalchemy import select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_TOOL_LLM_CONFIG
 from framework.database.agent_mapping import agent_model_to_config
 from framework.database.connection import get_database
-from framework.database.migration_models import Agent as AgentModel, AgentSubagents
+from framework.database.migration_models import Agent as AgentModel, AgentSubagents, ArtifactModel, SkillModel
 from framework.llm.model_registry import normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
@@ -25,6 +26,76 @@ from framework.utils.datetime_utils import utc_now_naive
 logger = get_logger()
 
 
+def _dedupe_preserving_order(values: list[str] | None) -> list[str]:
+    return list(dict.fromkeys(values or []))
+
+
+async def _validate_catalog_resource_ids(db: Any, raw_ids: list[str] | None, model: Any, label: str) -> list[str]:
+    """Validate and dedupe active catalog UUIDs before assignment."""
+    if not raw_ids:
+        return []
+
+    validated_ids: list[str] = []
+    seen: set[str] = set()
+    uuid_ids: list[uuid.UUID] = []
+    for raw_id in raw_ids:
+        try:
+            parsed = uuid.UUID(str(raw_id))
+        except (TypeError, ValueError) as exc:
+            raise ValueError(f"Invalid {label} id: {raw_id}") from exc
+
+        resource_id = str(parsed)
+        if resource_id in seen:
+            continue
+        seen.add(resource_id)
+        validated_ids.append(resource_id)
+        uuid_ids.append(parsed)
+
+    async with db.async_session_factory() as session:
+        rows = await session.execute(
+            sa.select(model.id).where(
+                model.id.in_(uuid_ids),
+                model.is_active.is_(True),
+                model.enabled.is_(True),
+            )
+        )
+        existing = {str(resource_id) for resource_id in rows.scalars().all()}
+
+    missing = [resource_id for resource_id in validated_ids if resource_id not in existing]
+    if missing:
+        raise ValueError(f"{label.capitalize()} ids not found or inactive: {', '.join(missing)}")
+
+    return validated_ids
+
+
+async def validate_skill_ids(db: Any, skill_ids: list[str] | None) -> list[str]:
+    return await _validate_catalog_resource_ids(db, skill_ids, SkillModel, "skill")
+
+
+async def validate_artifact_ids(db: Any, artifact_ids: list[str] | None) -> list[str]:
+    return await _validate_catalog_resource_ids(db, artifact_ids, ArtifactModel, "artifact")
+
+
+async def reconcile_agent_skills(db: Any, agent_id: str, skill_ids: list[str]) -> None:
+    desired = set(skill_ids)
+    current = set(await db.get_skills(agent_id))
+
+    for skill_id in current - desired:
+        await db.unassign_skill(agent_id, skill_id)
+    for skill_id in desired - current:
+        await db.assign_skill(agent_id, skill_id)
+
+
+async def reconcile_agent_artifacts(db: Any, agent_id: str, artifact_ids: list[str]) -> None:
+    desired = set(artifact_ids)
+    current = set(await db.get_artifacts(agent_id))
+
+    for artifact_id in current - desired:
+        await db.unassign_artifact(agent_id, artifact_id)
+    for artifact_id in desired - current:
+        await db.assign_artifact(agent_id, artifact_id)
+
+
 class SubAgentService:
     """Service for managing sub-agents."""
 
@@ -34,6 +105,7 @@ class SubAgentService:
         user_id: str,
         name: str,
         description: str,
+        label: str | None = None,
         system_prompt: str | None = None,
         llm_config: dict[str, Any] | None = None,
         icon: str | None = None,
@@ -48,6 +120,8 @@ class SubAgentService:
         custom_instructions: str | None = None,
         tool_assignments: list[str] | None = None,
         knowledge_bases: list[str] | None = None,
+        skill_ids: list[str] | None = None,
+        artifact_ids: list[str] | None = None,
     ) -> AgentConfig:
         """Create a new user sub-agent (dynamic, stored in tenant's database)."""
         db = await get_database()
@@ -63,16 +137,23 @@ class SubAgentService:
 
         agent_id = str(uuid.uuid4())
         _created_at = utc_now_naive()
+        agent_label = label if label else None
+        selected_tool_names = _dedupe_preserving_order(tool_assignments)
         validated_kb_ids = await validate_knowledge_base_ids(db, knowledge_bases)
+        validated_skill_ids = await validate_skill_ids(db, skill_ids)
+        validated_artifact_ids = await validate_artifact_ids(db, artifact_ids)
 
         metadata = {
-            "tool_assignments": tool_assignments or [],
+            "tool_assignments": selected_tool_names,
+            "skill_ids": validated_skill_ids,
+            "artifact_ids": validated_artifact_ids,
             "require_approval": require_approval,
             "ui_created": True,
             "created_via": "api",
             "parent_agent_id": parent_agent_id,
         }
-        selected_tool_names = tool_assignments or []
+        if agent_label is not None:
+            metadata["label"] = agent_label
         if icon_color is not None:
             metadata["icon_color"] = icon_color
         if animation_type is not None:
@@ -80,13 +161,14 @@ class SubAgentService:
         agent_config = AgentConfig(
             id=agent_id,
             name=normalized_name,
+            label=agent_label,
             description=description,
             icon=icon or "users",
             icon_type=icon_type or "heroicon",
             icon_color=icon_color,
             created_by_user_id=user_id,
             is_system_agent=False,
-            tool_count=len(tool_assignments) if tool_assignments else 0,
+            tool_count=len(selected_tool_names),
             sub_agent_count=0,
             llm_config=normalize_llm_config(llm_config or {}, defaults=DEFAULT_TOOL_LLM_CONFIG),
             system_prompt=system_prompt,
@@ -112,12 +194,14 @@ class SubAgentService:
             await SubAgentService._create_agent_relationship(parent_agent_id, agent_id)
             await SubAgentService.sync_tool_assignment_rows(db, agent_id, selected_tool_names)
 
-            # Assign KBs using the junction table. Sequential (not asyncio.gather)
+            # Apply exact requested resources using junction tables. Sequential
             # so a mid-batch failure stops further writes instead of leaving an
             # arbitrary subset committed with no clear retry boundary.
+            await reconcile_agent_knowledge_bases(db, agent_id, validated_kb_ids)
             if validated_kb_ids:
-                await reconcile_agent_knowledge_bases(db, agent_id, validated_kb_ids)
                 logger.debug(f"Assigned {len(validated_kb_ids)} KB IDs to sub-agent '{name}'")
+            await reconcile_agent_skills(db, agent_id, validated_skill_ids)
+            await reconcile_agent_artifacts(db, agent_id, validated_artifact_ids)
         except Exception:
             try:
                 await db.delete_agent(agent_id)
@@ -153,21 +237,51 @@ class SubAgentService:
         kb_update_requested = "knowledge_bases" in updates
         original_kb_ids: list[str] | None = None
         new_kb_ids: list[str] = []
-
         if kb_update_requested:
             original_kb_ids = await db.get_knowledge_bases(agent_id)
             new_kb_ids = await validate_knowledge_base_ids(db, updates.pop("knowledge_bases") or [])
+
+        if "label" in updates:
+            current_metadata = dict(updates.get("metadata") or original_metadata)
+            label = updates.pop("label")
+            if not isinstance(label, str):
+                raise ValueError("label must be a string")
+            if label:
+                current_metadata["label"] = label
+            else:
+                current_metadata.pop("label", None)
+            updates["metadata"] = current_metadata
+
+        skill_update_requested = "skill_ids" in updates
+        original_skill_ids: list[str] | None = None
+        new_skill_ids: list[str] = []
+        if skill_update_requested:
+            original_skill_ids = await db.get_skills(agent_id)
+            new_skill_ids = await validate_skill_ids(db, updates.pop("skill_ids") or [])
+            current_metadata = dict(updates.get("metadata") or original_metadata)
+            current_metadata["skill_ids"] = new_skill_ids
+            updates["metadata"] = current_metadata
+
+        artifact_update_requested = "artifact_ids" in updates
+        original_artifact_ids: list[str] | None = None
+        new_artifact_ids: list[str] = []
+        if artifact_update_requested:
+            original_artifact_ids = await db.get_artifacts(agent_id)
+            new_artifact_ids = await validate_artifact_ids(db, updates.pop("artifact_ids") or [])
+            current_metadata = dict(updates.get("metadata") or original_metadata)
+            current_metadata["artifact_ids"] = new_artifact_ids
+            updates["metadata"] = current_metadata
 
         tool_assignment_update_requested = "tool_assignments" in updates
         original_tool_assignments: list[str] = []
         new_tool_assignments: list[str] = []
         if "tool_assignments" in updates:
-            current_metadata = dict(original_metadata)
+            current_metadata = dict(updates.get("metadata") or original_metadata)
             original_tool_assignments = list(current_metadata.get("tool_assignments") or [])
-            new_tool_assignments = updates.pop("tool_assignments") or []
+            new_tool_assignments = _dedupe_preserving_order(updates.pop("tool_assignments"))
             current_metadata["tool_assignments"] = new_tool_assignments
             updates["metadata"] = current_metadata
-            updates["tool_count"] = len(current_metadata["tool_assignments"])
+            updates["tool_count"] = len(new_tool_assignments)
 
         if "require_approval" in updates:
             current_metadata = dict(updates.get("metadata") or original_metadata)
@@ -198,6 +312,8 @@ class SubAgentService:
 
         updates["updated_at"] = utc_now_naive()
         kb_reconciled = False
+        skills_reconciled = False
+        artifacts_reconciled = False
         agent_updated = False
         try:
             # Handle knowledge_bases updates via junction table.
@@ -205,6 +321,14 @@ class SubAgentService:
                 await reconcile_agent_knowledge_bases(db, agent_id, new_kb_ids)
                 kb_reconciled = True
                 logger.debug(f"Updated KB ID assignments for sub-agent '{agent_id}': {new_kb_ids}")
+            if skill_update_requested:
+                await reconcile_agent_skills(db, agent_id, new_skill_ids)
+                skills_reconciled = True
+                logger.debug(f"Updated skill ID assignments for sub-agent '{agent_id}': {new_skill_ids}")
+            if artifact_update_requested:
+                await reconcile_agent_artifacts(db, agent_id, new_artifact_ids)
+                artifacts_reconciled = True
+                logger.debug(f"Updated artifact ID assignments for sub-agent '{agent_id}': {new_artifact_ids}")
 
             updated = await db.update_agent(agent_id, updates)
             agent_updated = updated is not None
@@ -222,6 +346,23 @@ class SubAgentService:
                 except Exception as cleanup_error:  # noqa: BLE001 - best-effort compensation
                     logger.error(
                         f"Failed to restore KB IDs for sub-agent '{agent_id}' after update failure: {cleanup_error}",
+                        exc_info=True,
+                    )
+            if skills_reconciled and original_skill_ids is not None:
+                try:
+                    await reconcile_agent_skills(db, agent_id, original_skill_ids)
+                except Exception as cleanup_error:  # noqa: BLE001 - best-effort compensation
+                    logger.error(
+                        f"Failed to restore skill IDs for sub-agent '{agent_id}' after update failure: {cleanup_error}",
+                        exc_info=True,
+                    )
+            if artifacts_reconciled and original_artifact_ids is not None:
+                try:
+                    await reconcile_agent_artifacts(db, agent_id, original_artifact_ids)
+                except Exception as cleanup_error:  # noqa: BLE001 - best-effort compensation
+                    logger.error(
+                        f"Failed to restore artifact IDs for sub-agent '{agent_id}' after update failure: "
+                        f"{cleanup_error}",
                         exc_info=True,
                     )
             if tool_assignment_update_requested and agent_updated:
