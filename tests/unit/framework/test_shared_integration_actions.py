@@ -63,6 +63,49 @@ async def test_execute_shared_integration_action_builds_contract_payload() -> No
     }
 
 
+async def test_execute_shared_integration_action_calls_rest_contract() -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_rest_post_json(**kwargs):
+        captured.update(kwargs)
+        return {
+            "providerId": "slack",
+            "action": "slack.messages.send",
+            "ownerPlatform": "other-platform",
+            "ok": True,
+            "data": {"sendSlackMessage": {"ok": True, "channel": "C123"}},
+            "error": None,
+            "reasonCode": None,
+        }
+
+    result = await execute_shared_integration_action(
+        provider_id="slack",
+        capability="message_send",
+        action="slack.messages.send",
+        payload={"channel": "C123", "text": "hello"},
+        tool_name="send_slack_message",
+        transport="rest",
+        rest_base_url="https://platform.example",
+        rest_post_json=fake_rest_post_json,
+    )
+
+    assert result == {"sendSlackMessage": {"ok": True, "channel": "C123"}}
+    assert captured == {
+        "url": "https://platform.example/api/v1/integrations/actions/execute",
+        "payload": {
+            "providerId": "slack",
+            "capability": "message_send",
+            "action": "slack.messages.send",
+            "payload": {"channel": "C123", "text": "hello"},
+            "consumer": {"platform": "agentflow", "surface": "tool_runtime"},
+            "subject": {"tenantId": "tenant-1", "userId": "user-1"},
+        },
+        "bearer_token": None,
+        "tool_name": "send_slack_message",
+        "timeout": 30.0,
+    }
+
+
 async def test_execute_shared_integration_action_falls_back_when_endpoint_missing() -> None:
     calls: list[str] = []
 
@@ -86,6 +129,38 @@ async def test_execute_shared_integration_action_falls_back_when_endpoint_missin
         payload={"query": "Jane"},
         tool_name="find_slack_users",
         graphql_execute=fake_execute_graphql,
+        fallback_execute=fallback_execute,
+    )
+
+    assert result == {"slackUsers": []}
+    assert calls == ["shared", "fallback"]
+
+
+async def test_execute_shared_integration_action_falls_back_when_rest_endpoint_missing() -> None:
+    calls: list[str] = []
+
+    async def fake_rest_post_json(**_kwargs):
+        calls.append("shared")
+        raise ToolError(
+            "Shared integration REST endpoint unavailable",
+            tool_name="find_slack_users",
+            details={"status_code": 404},
+            error_type="INTEGRATION_REST_ENDPOINT_MISSING",
+        )
+
+    async def fallback_execute():
+        calls.append("fallback")
+        return {"slackUsers": []}
+
+    result = await execute_shared_integration_action(
+        provider_id="slack",
+        capability="users_read",
+        action="slack.users.list",
+        payload={"query": "Jane"},
+        tool_name="find_slack_users",
+        transport="rest",
+        rest_base_url="https://platform.example",
+        rest_post_json=fake_rest_post_json,
         fallback_execute=fallback_execute,
     )
 

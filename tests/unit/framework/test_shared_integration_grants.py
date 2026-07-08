@@ -76,6 +76,64 @@ async def test_resolve_shared_integration_grants_calls_graphql_contract(
     assert grants[0].capabilities[0].capability == "channels_read"
 
 
+async def test_resolve_shared_integration_grants_calls_rest_contract() -> None:
+    captured: dict[str, Any] = {}
+
+    async def fake_rest_post_json(**kwargs):
+        captured.update(kwargs)
+        return {
+            "grants": [
+                {
+                    "providerId": "slack",
+                    "scope": "bot",
+                    "ownerPlatform": "other-platform",
+                    "available": True,
+                    "grantRef": "other-platform:integration:123",
+                    "managementUrl": "https://platform.example/integrations/slack",
+                    "reasonCode": None,
+                    "capabilities": [
+                        {"capability": "channels_read", "available": True, "reasonCode": None},
+                    ],
+                }
+            ]
+        }
+
+    set_full_context(bearer_token="token", tenant_id="tenant-a", user_id="user-1")
+    try:
+        grants = await resolve_shared_integration_grants(
+            (
+                SharedIntegrationGrantRequirement(
+                    provider_id="slack",
+                    capabilities=("channels_read",),
+                ),
+            ),
+            consumer_surface="slack_tool_catalog",
+            transport="rest",
+            rest_base_url="https://platform.example",
+            rest_post_json=fake_rest_post_json,
+        )
+    finally:
+        clear_context()
+
+    assert captured == {
+        "url": "https://platform.example/api/v1/integrations/grants/availability",
+        "payload": {
+            "requirements": [
+                {"providerId": "slack", "capabilities": ["channels_read"]},
+            ],
+            "consumer": {"platform": "agentflow", "surface": "slack_tool_catalog"},
+            "subject": {"tenantId": "tenant-a", "userId": "user-1"},
+        },
+        "bearer_token": "token",
+        "tool_name": "integration_availability",
+        "timeout": 5.0,
+    }
+    assert grants[0].provider_id == "slack"
+    assert grants[0].scope == "bot"
+    assert grants[0].owner_platform == "other-platform"
+    assert grants[0].management_url == "https://platform.example/integrations/slack"
+
+
 async def test_resolve_shared_integration_grants_skips_without_bearer_token(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

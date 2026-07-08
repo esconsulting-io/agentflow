@@ -12,6 +12,14 @@ from typing import Any
 
 from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.exceptions import ToolError
+from framework.integrations.shared_transport import (
+    SHARED_INTEGRATION_REST_ACTION_PATH,
+    RestPostJsonFn,
+    SharedIntegrationTransport,
+    execute_shared_integration_rest_json,
+    resolve_shared_integration_rest_url,
+    validate_shared_integration_transport,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.graphql_helper import execute_graphql
@@ -43,7 +51,10 @@ async def execute_shared_integration_action(
     action: str,
     payload: dict[str, Any],
     tool_name: str,
+    transport: SharedIntegrationTransport = "graphql",
+    rest_base_url: str | None = None,
     graphql_execute: GraphQLExecuteFn = execute_graphql,
+    rest_post_json: RestPostJsonFn | None = None,
     fallback_execute: FallbackExecuteFn | None = None,
 ) -> dict[str, Any]:
     """Execute a shared integration action and return the action data payload."""
@@ -75,37 +86,30 @@ async def execute_shared_integration_action(
         input_payload["subject"] = subject
 
     try:
-        data = await graphql_execute(
-            "IntegrationActionExecute",
-            INTEGRATION_ACTION_EXECUTE_MUTATION,
-            {"input": input_payload},
+        action_payload = await _execute_shared_action_contract(
+            input_payload,
+            transport=transport,
+            rest_base_url=rest_base_url,
+            graphql_execute=graphql_execute,
+            rest_post_json=rest_post_json,
             tool_name=tool_name,
-            timeout=30.0,
-            max_attempts=1,
         )
     except ToolError as exc:
-        if fallback_execute is not None and _is_missing_shared_action_endpoint_error(exc):
+        if fallback_execute is not None and _is_missing_shared_action_endpoint_error(exc, transport=transport):
             logger.warning(
-                "Shared integration action endpoint unavailable; falling back to legacy GraphQL",
+                "Shared integration action endpoint unavailable; falling back to legacy execution",
                 event="integration_actions.shared_endpoint_missing",
                 data={
                     "provider_id": provider_id,
                     "capability": capability,
                     "action": action,
+                    "transport": transport,
                     "error_type": exc.error_type,
                 },
                 tool=tool_name,
             )
             return await fallback_execute()
         raise
-
-    action_payload = data.get("integrationActionExecute")
-    if not isinstance(action_payload, dict):
-        raise ToolError(
-            "Shared integration action response is malformed",
-            tool_name=tool_name,
-            error_type="INTEGRATION_ACTION_MALFORMED_RESPONSE",
-        )
 
     if action_payload.get("ok") is not True:
         reason_code = _optional_text(action_payload.get("reasonCode"))
@@ -134,6 +138,49 @@ async def execute_shared_integration_action(
     return result_data
 
 
+async def _execute_shared_action_contract(
+    input_payload: dict[str, Any],
+    *,
+    transport: SharedIntegrationTransport,
+    rest_base_url: str | None,
+    graphql_execute: GraphQLExecuteFn,
+    rest_post_json: RestPostJsonFn | None,
+    tool_name: str,
+) -> dict[str, Any]:
+    transport = validate_shared_integration_transport(transport)
+    if transport == "graphql":
+        data = await graphql_execute(
+            "IntegrationActionExecute",
+            INTEGRATION_ACTION_EXECUTE_MUTATION,
+            {"input": input_payload},
+            tool_name=tool_name,
+            timeout=30.0,
+            max_attempts=1,
+        )
+        action_payload = data.get("integrationActionExecute")
+    else:
+        rest_url = resolve_shared_integration_rest_url(
+            rest_base_url,
+            SHARED_INTEGRATION_REST_ACTION_PATH,
+            tool_name=tool_name,
+        )
+        action_payload = await execute_shared_integration_rest_json(
+            url=rest_url,
+            payload=input_payload,
+            tool_name=tool_name,
+            timeout=30.0,
+            rest_post_json=rest_post_json,
+        )
+
+    if not isinstance(action_payload, dict):
+        raise ToolError(
+            "Shared integration action response is malformed",
+            tool_name=tool_name,
+            error_type="INTEGRATION_ACTION_MALFORMED_RESPONSE",
+        )
+    return action_payload
+
+
 def _normalize_text(value: str, field_name: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ToolError(f"{field_name} is required for shared integration action")
@@ -146,7 +193,10 @@ def _optional_text(value: Any) -> str | None:
     return None
 
 
-def _is_missing_shared_action_endpoint_error(exc: ToolError) -> bool:
+def _is_missing_shared_action_endpoint_error(exc: ToolError, *, transport: SharedIntegrationTransport) -> bool:
+    if transport == "rest":
+        return exc.error_type == "INTEGRATION_REST_ENDPOINT_MISSING"
+
     searchable_parts = [exc.message, str(exc.details)]
     text = " ".join(part for part in searchable_parts if part).lower()
     if "integrationaction" not in text and "integration action" not in text:

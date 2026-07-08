@@ -13,6 +13,14 @@ from dataclasses import dataclass
 from typing import Any
 
 from framework.context.tool_context import get_bearer_token, get_tenant_id, get_user_id
+from framework.integrations.shared_transport import (
+    SHARED_INTEGRATION_REST_AVAILABILITY_PATH,
+    RestPostJsonFn,
+    SharedIntegrationTransport,
+    execute_shared_integration_rest_json,
+    resolve_shared_integration_rest_url,
+    validate_shared_integration_transport,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.graphql_helper import execute_graphql
@@ -73,6 +81,9 @@ async def resolve_shared_integration_grants(
     user_id: str | None = None,
     consumer_platform: str = "agentflow",
     consumer_surface: str = "tool_catalog",
+    transport: SharedIntegrationTransport = "graphql",
+    rest_base_url: str | None = None,
+    rest_post_json: RestPostJsonFn | None = None,
 ) -> tuple[SharedIntegrationGrant, ...]:
     """Resolve non-secret integration availability from a participating platform."""
     normalized_requirements = tuple(_normalize_requirement(requirement) for requirement in requirements)
@@ -106,13 +117,11 @@ async def resolve_shared_integration_grants(
         input_payload["subject"] = subject
 
     try:
-        data = await execute_graphql(
-            "IntegrationGrantAvailability",
-            INTEGRATION_GRANT_AVAILABILITY_QUERY,
-            {"input": input_payload},
-            tool_name="integration_availability",
-            timeout=5.0,
-            max_attempts=1,
+        data = await _execute_shared_grant_availability(
+            input_payload,
+            transport=transport,
+            rest_base_url=rest_base_url,
+            rest_post_json=rest_post_json,
         )
     except Exception as exc:  # noqa: BLE001 - shared availability is optional and must not break local gates.
         reason = redact_text(str(exc), max_chars=500) or "shared integration grant lookup failed"
@@ -124,6 +133,8 @@ async def resolve_shared_integration_grants(
         return ()
 
     payload = data.get("integrationGrantAvailability")
+    if transport == "rest":
+        payload = data
     if not isinstance(payload, dict):
         return ()
     grants = payload.get("grants")
@@ -131,6 +142,38 @@ async def resolve_shared_integration_grants(
         return ()
 
     return tuple(grant for raw_grant in grants if (grant := _parse_grant(raw_grant)) is not None)
+
+
+async def _execute_shared_grant_availability(
+    input_payload: dict[str, Any],
+    *,
+    transport: SharedIntegrationTransport,
+    rest_base_url: str | None,
+    rest_post_json: RestPostJsonFn | None,
+) -> dict[str, Any]:
+    transport = validate_shared_integration_transport(transport)
+    if transport == "graphql":
+        return await execute_graphql(
+            "IntegrationGrantAvailability",
+            INTEGRATION_GRANT_AVAILABILITY_QUERY,
+            {"input": input_payload},
+            tool_name="integration_availability",
+            timeout=5.0,
+            max_attempts=1,
+        )
+
+    rest_url = resolve_shared_integration_rest_url(
+        rest_base_url,
+        SHARED_INTEGRATION_REST_AVAILABILITY_PATH,
+        tool_name="integration_availability",
+    )
+    return await execute_shared_integration_rest_json(
+        url=rest_url,
+        payload=input_payload,
+        tool_name="integration_availability",
+        timeout=5.0,
+        rest_post_json=rest_post_json,
+    )
 
 
 def _normalize_requirement(requirement: SharedIntegrationGrantRequirement) -> SharedIntegrationGrantRequirement:
