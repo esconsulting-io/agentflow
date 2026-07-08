@@ -8,8 +8,11 @@ import pytest
 from framework.exceptions import ToolError
 from framework.integrations import availability
 from framework.integrations.availability import (
+    IntegrationAvailability,
+    clear_integration_availability_resolvers,
     filter_required_integration_tools,
     get_integration_availability,
+    register_integration_availability_resolver,
     resolve_required_integration_api_key,
 )
 from framework.services.tenant_external_api_key_service import (
@@ -17,8 +20,14 @@ from framework.services.tenant_external_api_key_service import (
     IntegrationFieldStatus,
     IntegrationStatus,
 )
+from framework.tools.integration_dependencies import ToolIntegrationDependency
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+
+@pytest.fixture(autouse=True)
+def _clear_custom_resolvers() -> None:
+    clear_integration_availability_resolvers()
 
 
 def _status_for(
@@ -114,6 +123,110 @@ async def test_filter_required_integration_tools_keeps_required_tools_when_confi
     filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
 
     assert [tool.name for tool in filtered] == ["search_web", "deep_research", "company_news"]
+
+
+async def test_filter_required_integration_tools_ignores_declared_dependencies_until_rollout_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _install_status_service(monkeypatch, [_status_for("perplexity")])
+    tools = [
+        SimpleNamespace(
+            name="declared_search",
+            integration_dependencies=(ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),),
+        ),
+        SimpleNamespace(name="resolve_users"),
+    ]
+
+    filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
+
+    assert [tool.name for tool in filtered] == ["declared_search", "resolve_users"]
+
+
+async def test_filter_required_integration_tools_uses_declared_dependencies_when_rollout_enabled(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+    _install_status_service(monkeypatch, [_status_for("perplexity")])
+    tools = [
+        SimpleNamespace(
+            name="declared_search",
+            integration_dependencies=(ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),),
+        ),
+        SimpleNamespace(name="resolve_users"),
+    ]
+
+    filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
+
+    assert [tool.name for tool in filtered] == ["resolve_users"]
+
+
+async def test_filter_required_integration_tools_keeps_optional_declared_dependencies(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+    _install_status_service(monkeypatch, [_status_for("perplexity")])
+    tools = [
+        SimpleNamespace(
+            name="company_news",
+            integration_dependencies=(
+                ToolIntegrationDependency(provider_id="perplexity", required=False, capability="web_search"),
+            ),
+        )
+    ]
+
+    filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
+
+    assert [tool.name for tool in filtered] == ["company_news"]
+
+
+async def test_filter_required_integration_tools_keeps_native_declared_dependencies_without_resolver(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+    service = _install_status_service(monkeypatch, [])
+    tools = [
+        SimpleNamespace(
+            name="execute_sql",
+            integration_dependencies=(
+                ToolIntegrationDependency(provider_id="snowflake", capability="read_only_sql_execution"),
+            ),
+        )
+    ]
+
+    filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
+
+    assert [tool.name for tool in filtered] == ["execute_sql"]
+    service.list_integration_status.assert_not_awaited()
+
+
+async def test_filter_required_integration_tools_honors_custom_native_resolver(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
+
+    async def snowflake_unavailable(tenant_id: str | None) -> IntegrationAvailability:
+        assert tenant_id == "tenant-a"
+        return IntegrationAvailability(
+            integration_id="snowflake",
+            configured=False,
+            source="none",
+            status="unconfigured",
+            reason="Snowflake is not configured.",
+        )
+
+    register_integration_availability_resolver("snowflake", snowflake_unavailable)
+    tools = [
+        SimpleNamespace(
+            name="execute_sql",
+            integration_dependencies=(
+                ToolIntegrationDependency(provider_id="snowflake", capability="read_only_sql_execution"),
+            ),
+        )
+    ]
+
+    filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
+
+    assert filtered == []
 
 
 async def test_resolve_required_integration_api_key_raises_tool_error_when_unconfigured(
