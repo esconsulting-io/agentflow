@@ -30,6 +30,7 @@ from framework.services.agent_chat_error_classifier import classify_agent_chat_e
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     execution_status_for_terminal_outcome,
+    terminal_outcome_from_metadata,
     validate_terminal_outcome,
     validate_terminal_outcome_status,
 )
@@ -802,21 +803,10 @@ class Executable(ABC):
                     content_type = getattr(event.metadata, "content_type", None)
                     event_additional_data = getattr(event.metadata, "additional_data", None) or {}
                     if is_this_call:
-                        raw_terminal_outcome = event_additional_data.get("terminal_outcome")
-                        if raw_terminal_outcome is not None:
-                            if not isinstance(raw_terminal_outcome, str):
-                                raise ValueError("terminal_outcome must be a string")
-                            terminal_outcome = validate_terminal_outcome(raw_terminal_outcome)
-                            raw_execution_status = event_additional_data.get("execution_status")
-                            if raw_execution_status is not None:
-                                if not isinstance(raw_execution_status, str):
-                                    raise ValueError("execution_status must be a string")
-                                terminal_execution_status = validate_terminal_outcome_status(
-                                    terminal_outcome,
-                                    raw_execution_status,
-                                )
-                            else:
-                                terminal_execution_status = execution_status_for_terminal_outcome(terminal_outcome)
+                        event_outcome, event_execution_status = terminal_outcome_from_metadata(event_additional_data)
+                        if event_outcome is not None:
+                            terminal_outcome = event_outcome
+                            terminal_execution_status = event_execution_status
                     is_live_stream_delta = is_live_stream_content_type(content_type)
                     is_live_output_event = bool(event_additional_data.get("live_output")) or is_live_stream_delta
                     is_trace_phase_event = event_additional_data.get("trace_phase") is True

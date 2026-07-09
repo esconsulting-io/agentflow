@@ -15,7 +15,6 @@ from framework.context.tool_context import get_tenant_id
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     ConversationPartData,
-    is_execution_response_part_type,
     is_user_visible_part,
 )
 from framework.goals.models import (
@@ -39,6 +38,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import LLMUsageContext
 from framework.services.conversation_service import ConversationService
+from framework.services.execution_contract import is_execution_response_part_type
 from framework.services.goal_service import GoalService
 
 logger = get_logger()

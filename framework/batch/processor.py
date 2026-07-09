@@ -92,9 +92,7 @@ from framework.services.executable_approval import (
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_USER_STOPPED,
-    execution_status_for_terminal_outcome,
-    validate_terminal_outcome,
-    validate_terminal_outcome_status,
+    terminal_outcome_from_metadata,
 )
 from framework.services.execution_service import ExecutionService
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
@@ -1821,23 +1819,6 @@ def _single_result(success: bool, result: Any, *, status: str | None = None) -> 
     return [record]
 
 
-def _terminal_status_from_event_metadata(event: Event) -> str | None:
-    metadata = event.metadata.additional_data if event.metadata else {}
-    raw_outcome = metadata.get("terminal_outcome")
-    if raw_outcome is None:
-        return None
-    if not isinstance(raw_outcome, str):
-        raise ValueError("terminal_outcome must be a string")
-    outcome = validate_terminal_outcome(raw_outcome)
-    raw_status = metadata.get("execution_status")
-    if raw_status is not None and not isinstance(raw_status, str):
-        raise ValueError("execution_status must be a string")
-    expected_status = execution_status_for_terminal_outcome(outcome)
-    if expected_status is None:
-        return None
-    return validate_terminal_outcome_status(outcome, raw_status if raw_status is not None else expected_status)
-
-
 async def _trigger_agent_background_follow_up(
     *,
     job_id: str,
@@ -2469,7 +2450,10 @@ async def _consume_background_runner_events(
             continue
         if event.type == EventType.END and isinstance(event.content, dict):
             background_result = event.content.get("result")
-            status = _terminal_status_from_event_metadata(event) or (
+            _, metadata_status = terminal_outcome_from_metadata(
+                event.metadata.additional_data if event.metadata else None
+            )
+            status = metadata_status or (
                 "failed"
                 if isinstance(background_result, dict) and background_result.get("success") is False
                 else "completed"
@@ -2770,16 +2754,14 @@ async def _finalize_background_job(
                 if not terminal_applied:
                     await session.rollback()
                 else:
-                    complete_kwargs = {
-                        "part_id": tool_call_id,
-                        "output_data": output_data,
-                        "error_info": output_data if terminal_status == "failed" else None,
-                        "status": terminal_status,
-                        "session": session,
-                    }
-                    if (extra_metadata := background_result_extra_metadata(background_result)) is not None:
-                        complete_kwargs["extra_metadata"] = extra_metadata
-                    completed_part = await ExecutionService.complete_execution_part(**complete_kwargs)
+                    completed_part = await ExecutionService.complete_execution_part(
+                        part_id=tool_call_id,
+                        output_data=output_data,
+                        error_info=output_data if terminal_status == "failed" else None,
+                        status=terminal_status,
+                        extra_metadata=background_result_extra_metadata(background_result),
+                        session=session,
+                    )
                     if completed_part is None:
                         raise ValueError(f"Background {role} execution part not found: {tool_call_id}")
                     if follow_up_payload is not None:

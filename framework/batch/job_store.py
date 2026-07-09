@@ -18,10 +18,9 @@ from framework.batch.background_follow_up import (
     background_result_output_data,
     build_background_completion_follow_up_payload,
 )
-from framework.database.base import is_execution_request_part_type
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
-from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
+from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, is_execution_request_part_type
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP
 from framework.services.outbox_service import enqueue_outbox_in_session, schedule_outbox_apply
@@ -1674,24 +1673,14 @@ async def recover_stale_async_jobs(
                         background_result = _recovered_background_result(status, item_records, error)
                         output_data = background_result_output_data(background_result)
                         error_info = None if status in {"completed", "cancelled"} else output_data
-                        complete_kwargs = {
-                            "part_id": part_id,
-                            "output_data": output_data,
-                            "error_info": error_info,
-                            "status": status,
-                            "session": session,
-                        }
-                        try:
-                            extra_metadata = background_result_extra_metadata(background_result)
-                        except (ValueError, TypeError) as exc:
-                            logger.warning(
-                                "Ignoring invalid persisted terminal outcome metadata during stale async job recovery",
-                                extra={"job_id": job_id, "part_id": part_id, "error": str(exc)},
-                            )
-                            extra_metadata = None
-                        if extra_metadata is not None:
-                            complete_kwargs["extra_metadata"] = extra_metadata
-                        completed_part = await ExecutionService.complete_execution_part(**complete_kwargs)
+                        completed_part = await ExecutionService.complete_execution_part(
+                            part_id=part_id,
+                            output_data=output_data,
+                            error_info=error_info,
+                            status=status,
+                            extra_metadata=background_result_extra_metadata(background_result),
+                            session=session,
+                        )
                         if completed_part is None:
                             raise ValueError(f"Background execution part not found: {part_id}")
                         changed_conversations.add(

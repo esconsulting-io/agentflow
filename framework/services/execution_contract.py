@@ -5,6 +5,9 @@ AgentFlow persists tool and sub-agent execution lifecycle into
 string contract explicit without introducing a second trajectory/event store.
 """
 
+from collections.abc import Mapping
+from typing import Any
+
 EXECUTION_RESPONSE_PART_ID_SUFFIX = "__response"
 
 EXECUTION_KINDS = frozenset({"tool", "sub_agent"})
@@ -148,6 +151,28 @@ def validate_terminal_outcome_status(outcome: str, status: str | None) -> str:
     return expected_status
 
 
+def terminal_outcome_from_metadata(metadata: Mapping[str, Any] | None) -> tuple[str | None, str | None]:
+    """Return the validated ``(terminal_outcome, execution_status)`` pair carried by event metadata.
+
+    Returns ``(None, None)`` when the metadata carries no terminal outcome.
+    When the outcome is present without an explicit ``execution_status``, the
+    status implied by the outcome is returned. Raises ``ValueError`` on
+    malformed values or outcome/status mismatches.
+    """
+    raw_outcome = metadata.get("terminal_outcome") if metadata else None
+    if raw_outcome is None:
+        return None, None
+    if not isinstance(raw_outcome, str):
+        raise ValueError("terminal_outcome must be a string")
+    validate_terminal_outcome(raw_outcome)
+    raw_status = metadata.get("execution_status") if metadata else None
+    if raw_status is None:
+        return raw_outcome, execution_status_for_terminal_outcome(raw_outcome)
+    if not isinstance(raw_status, str):
+        raise ValueError("execution_status must be a string")
+    return raw_outcome, validate_terminal_outcome_status(raw_outcome, raw_status)
+
+
 def validate_request_response_pair(request_part_type: str, response_part_type: str) -> None:
     """Validate that a request/response part-type pair belongs to the same execution kind."""
     expected_response = response_part_type_for_request(request_part_type)
@@ -189,6 +214,7 @@ __all__ = [
     "request_part_type_for_kind",
     "response_part_type_for_kind",
     "response_part_type_for_request",
+    "terminal_outcome_from_metadata",
     "validate_execution_status",
     "validate_terminal_outcome",
     "validate_terminal_outcome_status",

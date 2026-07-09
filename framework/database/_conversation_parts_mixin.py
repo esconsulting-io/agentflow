@@ -16,14 +16,10 @@ from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_FIELD_SEPARATOR,
     CONVERSATION_STREAMING_TEXT_SIGNATURE_ROW_SEPARATOR,
-    EXECUTION_REQUEST_PART_TYPES,
-    EXECUTION_RESPONSE_PART_TYPES,
     TRACE_PHASE_PART_TYPES,
     AttachmentLinkingError,
     ConversationPartData,
-    is_execution_request_part_type,
     is_user_visible_part,
-    response_part_type_for_request,
 )
 from framework.database.migration_models import (
     ArtifactInstance,
@@ -34,7 +30,14 @@ from framework.database.migration_models import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_stream_signatures import pending_execution_signature
-from framework.services.execution_contract import PENDING_EXECUTION_STATUSES, is_terminal_status
+from framework.services.execution_contract import (
+    EXECUTION_REQUEST_PART_TYPES,
+    EXECUTION_RESPONSE_PART_TYPES,
+    PENDING_EXECUTION_STATUSES,
+    is_execution_request_part_type,
+    is_terminal_status,
+    response_part_type_for_request,
+)
 from framework.services.trace_phase_payloads import (
     TracePhasePayloadWrite,
     decode_trace_phase_payload,

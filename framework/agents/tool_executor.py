@@ -79,7 +79,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     request_part_type_for_kind,
     response_part_type_for_kind,
-    validate_terminal_outcome,
+    terminal_outcome_from_metadata,
 )
 from framework.services.execution_service import ExecutionService
 from framework.services.graphql_client import get_internal_api_token
@@ -604,15 +604,12 @@ async def _consume_runner_events(
                     result.terminal_event_seen = True
                     result.terminal_end_seen = True
                     is_runner_terminal = True
-                    raw_terminal_outcome = (
-                        (event_with_seq.metadata.additional_data or {}).get("terminal_outcome")
-                        if event_with_seq.metadata is not None
-                        else None
+                    # Only the outcome is recorded; downstream derives the status
+                    # from it. The helper still rejects a mismatched
+                    # outcome/status pair before the terminal is trusted.
+                    result.terminal_outcome, _ = terminal_outcome_from_metadata(
+                        event_with_seq.metadata.additional_data if event_with_seq.metadata is not None else None
                     )
-                    if raw_terminal_outcome is not None:
-                        if not isinstance(raw_terminal_outcome, str):
-                            raise ValueError("terminal_outcome must be a string")
-                        result.terminal_outcome = validate_terminal_outcome(raw_terminal_outcome)
                 child_final_counter = event_with_seq.content.get("final_seq_counter")
                 if type(child_final_counter) is int and child_final_counter > context.seq_counter:
                     context.seq_counter = child_final_counter

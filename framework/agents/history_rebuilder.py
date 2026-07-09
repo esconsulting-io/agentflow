@@ -23,9 +23,6 @@ from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     AGENT_TRANSCRIPT_PART_TYPES,
     SYSTEM_EVENT_PART_TYPES,
-    is_execution_request_part_type,
-    is_execution_response_part_type,
-    response_part_type_for_request,
 )
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
@@ -37,6 +34,11 @@ from framework.prompts.context_aggregation import (
 from framework.prompts.system_context import wrap_system_context
 from framework.prompts.utils import xml_attr
 from framework.services.conversation_service import ConversationService
+from framework.services.execution_contract import (
+    is_execution_request_part_type,
+    is_execution_response_part_type,
+    response_part_type_for_request,
+)
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
     tool_result_to_json_string,

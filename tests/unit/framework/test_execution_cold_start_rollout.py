@@ -1012,27 +1012,6 @@ async def test_direct_tool_persisting_stream_preserves_error_message_success_pay
     ]
 
 
-def test_direct_tool_terminal_outcome_rejects_non_terminal_status():
-    from framework.models.executable import Event, EventMetadata
-    from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
-
-    event = Event.end(
-        call_id="tool_1",
-        root_call_id="tool_1",
-        result={"cancelled": True},
-        metadata=EventMetadata(
-            additional_data={
-                "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
-                "execution_status": "running",
-            }
-        ),
-        seq=7,
-    )
-
-    with pytest.raises(ValueError, match="does not match terminal_outcome"):
-        direct_run_mod._terminal_outcome_from_event(event)
-
-
 @pytest.mark.asyncio
 async def test_direct_tool_persisting_stream_completes_failed_row_for_invalid_terminal_metadata(monkeypatch):
     from framework.models.executable import Event, EventMetadata

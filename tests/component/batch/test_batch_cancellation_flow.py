@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.batch import job_store, processor
+from framework.batch.background_follow_up import background_result_extra_metadata
 from framework.batch.job_store import _recovered_background_result
 from framework.batch.processor import (
     _consume_background_runner_events,
@@ -258,6 +259,25 @@ def test_is_cancelled_result_detects_operation_cancelled_payload():
     assert _is_cancelled_result({"error_type": "OtherError"}) is False
     assert _is_cancelled_result({"error_type": None}) is False
     assert _is_cancelled_result("not-a-dict") is False
+
+
+def test_background_result_extra_metadata_lifts_contract_terminal_outcome():
+    assert background_result_extra_metadata({"terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED}) == {
+        "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED
+    }
+
+
+@pytest.mark.parametrize(
+    "result",
+    [
+        {"terminal_outcome": "not_a_contract_value"},
+        {"terminal_outcome": 7},
+        {"ok": True},
+        "not-a-dict",
+    ],
+)
+def test_background_result_extra_metadata_ignores_non_contract_values(result):
+    assert background_result_extra_metadata(result) is None
 
 
 def test_recovered_background_result_keeps_cancelled_payload_canonical():

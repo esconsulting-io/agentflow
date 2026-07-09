@@ -67,9 +67,7 @@ from framework.services.agent_lab_conversations import is_agent_lab_child_conver
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
-    execution_status_for_terminal_outcome,
-    validate_terminal_outcome,
-    validate_terminal_outcome_status,
+    terminal_outcome_from_metadata,
 )
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
@@ -136,22 +134,6 @@ def _execution_output_data(result: Any) -> dict[str, Any] | None:
     if serialized is None:
         return None
     return {"result": serialized, "type": type(serialized).__name__}
-
-
-def _terminal_outcome_from_event(event: Event) -> tuple[str | None, str | None]:
-    metadata = event.metadata.additional_data if event.metadata else {}
-    raw_outcome = metadata.get("terminal_outcome")
-    if raw_outcome is None:
-        return None, None
-    if not isinstance(raw_outcome, str):
-        raise ValueError("terminal_outcome must be a string")
-    outcome = validate_terminal_outcome(raw_outcome)
-    raw_status = metadata.get("execution_status")
-    if raw_status is None:
-        return outcome, execution_status_for_terminal_outcome(outcome)
-    if not isinstance(raw_status, str):
-        raise ValueError("execution_status must be a string")
-    return outcome, validate_terminal_outcome_status(outcome, raw_status)
 
 
 async def _complete_direct_tool_execution_part(
@@ -227,7 +209,9 @@ async def _direct_tool_persisting_stream(
             if isinstance(event, Event) and event.call_id == call_id:
                 if event.type == EventType.END and isinstance(event.content, dict):
                     final_result = event.content.get("result")
-                    terminal_outcome, terminal_status = _terminal_outcome_from_event(event)
+                    terminal_outcome, terminal_status = terminal_outcome_from_metadata(
+                        event.metadata.additional_data if event.metadata else None
+                    )
                     cancelled_info = agent_chat_runtime.root_end_cancelled_info(event, root_call_id=call_id)
                     error_info = (
                         None

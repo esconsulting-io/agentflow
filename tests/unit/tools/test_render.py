@@ -8,11 +8,11 @@ from types import SimpleNamespace
 from framework.agents.message_seq import SEQ_KEY
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
-    EXECUTION_REQUEST_PART_TYPES,
     ConversationData,
     ConversationRecallMatch,
 )
 from framework.prompts.utils import ARTIFACT_PLACEHOLDER
+from framework.services.execution_contract import EXECUTION_REQUEST_PART_TYPES
 from tools.conversations._render import (
     MAX_TOOL_ARGS_CHARS,
     RECALL_RECORDS_PREFACE,

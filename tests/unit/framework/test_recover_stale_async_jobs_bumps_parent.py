@@ -203,6 +203,7 @@ async def test_recover_stale_async_jobs_bumps_parent_when_writing_response_part(
             "output_data": {"answer": "done"},
             "error_info": None,
             "status": "completed",
+            "extra_metadata": None,
             "session": session,
         }
     ]
@@ -336,6 +337,7 @@ async def test_recover_stale_async_jobs_enqueues_failure_follow_up(
                 "error_type": "RecoveredStaleAsyncJob",
             },
             "status": "failed",
+            "extra_metadata": None,
             "session": session,
         }
     ]
@@ -405,6 +407,7 @@ async def test_recover_stale_async_jobs_drops_invalid_persisted_terminal_outcome
             "output_data": {"terminal_outcome": "legacy_vendor_value", "answer": "done"},
             "error_info": None,
             "status": "completed",
+            "extra_metadata": None,
             "session": session,
         }
     ]

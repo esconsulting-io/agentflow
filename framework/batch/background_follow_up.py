@@ -4,8 +4,12 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.services.execution_contract import validate_terminal_outcome
+from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_value
+from framework.services.execution_contract import TERMINAL_OUTCOMES
 from framework.utils.validation import require_non_empty_str
+
+logger = get_logger()
 
 
 def background_follow_up_seed_part_id(job_id: str) -> str:
@@ -27,17 +31,25 @@ def background_result_output_data(result: Any) -> dict[str, Any] | None:
 
 
 def background_result_extra_metadata(result: Any) -> dict[str, Any] | None:
+    """Lift a contract terminal outcome from a background result body into part metadata.
+
+    Result bodies are tool-controlled, so a non-contract ``terminal_outcome``
+    value is ignored rather than raised: the event/part metadata channel is the
+    validated contract surface, and a stray key in a tool's own payload must
+    not strand job finalization or stale-job recovery.
+    """
     if not isinstance(result, dict):
         return None
     raw_terminal_outcome = result.get("terminal_outcome")
     if raw_terminal_outcome is None:
         return None
-    if not isinstance(raw_terminal_outcome, str):
-        raise ValueError("terminal_outcome must be a string")
-    terminal_outcome = validate_terminal_outcome(raw_terminal_outcome)
-    if terminal_outcome is None:
+    if not isinstance(raw_terminal_outcome, str) or raw_terminal_outcome not in TERMINAL_OUTCOMES:
+        logger.warning(
+            "Ignoring non-contract terminal_outcome in background result body",
+            data={"terminal_outcome": redact_value(raw_terminal_outcome)},
+        )
         return None
-    return {"terminal_outcome": terminal_outcome}
+    return {"terminal_outcome": raw_terminal_outcome}
 
 
 def build_background_completion_follow_up_payload(

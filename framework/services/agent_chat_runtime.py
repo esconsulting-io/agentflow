@@ -29,8 +29,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_EXECUTION_TIMEOUT,
     TERMINAL_OUTCOME_INCOMPLETE,
     TERMINAL_OUTCOME_USER_STOPPED,
-    execution_status_for_terminal_outcome,
-    validate_terminal_outcome_status,
+    terminal_outcome_from_metadata,
 )
 from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_run_best_effort
 from framework.services.question_manager import get_question_manager
@@ -316,22 +315,9 @@ def root_end_terminal_status(event: Any, root_call_id: str | None) -> tuple[str,
     effective_root_call_id = root_call_id or event_root_call_id
     if not (call_id and effective_root_call_id and call_id == effective_root_call_id):
         return None
-    metadata = event_metadata(event)
-    metadata_outcome = metadata.get("terminal_outcome") if isinstance(metadata, dict) else None
-    if metadata_outcome is None:
+    metadata_outcome, status = terminal_outcome_from_metadata(event_metadata(event))
+    if metadata_outcome is None or status is None:
         return None
-    if not isinstance(metadata_outcome, str):
-        raise ValueError("terminal_outcome must be a string")
-    raw_status = metadata.get("execution_status")
-    if raw_status is not None and not isinstance(raw_status, str):
-        raise ValueError("execution_status must be a string")
-    derived_status = execution_status_for_terminal_outcome(metadata_outcome)
-    if derived_status is None:
-        return None
-    status = validate_terminal_outcome_status(
-        metadata_outcome,
-        raw_status if raw_status is not None else derived_status,
-    )
     if status in {"completed", "cancelled"}:
         return status, None
     content = event_content(event)

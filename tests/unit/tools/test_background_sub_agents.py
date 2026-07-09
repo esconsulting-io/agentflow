@@ -1616,6 +1616,88 @@ async def test_completion_follow_up_outbox_enqueue_failure_rolls_back_terminal_s
 
 
 @pytest.mark.asyncio
+async def test_finalize_ignores_non_contract_terminal_outcome_in_result_body(monkeypatch):
+    """A tool result that happens to carry a non-contract ``terminal_outcome``
+    key must not strand finalization — the stray value is dropped, not raised.
+    """
+    from framework.batch.processor import _finalize_background_job
+
+    events: list[tuple[str, Any]] = []
+
+    class _Session:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_exc):
+            return None
+
+        async def commit(self):
+            events.append(("commit", None))
+
+        async def rollback(self):
+            events.append(("rollback", None))
+
+    session = _Session()
+
+    async def _mark_terminal(_session, **kwargs):
+        events.append(("mark_terminal", kwargs))
+        return True
+
+    async def _complete_execution_part(**kwargs):
+        events.append(("complete_execution_part", kwargs))
+        return SimpleNamespace(id="sub_call_stray__response")
+
+    async def _enqueue_outbox(*_args, **_kwargs):
+        events.append(("enqueue_outbox", None))
+        return "outbox_row_1"
+
+    async def _get_database():
+        class _DB:
+            def async_session_factory(self):
+                return session
+
+            async def get_parts_by_call_id(self, _call_id):
+                return []
+
+        return _DB()
+
+    monkeypatch.setattr(
+        "framework.batch.processor.mark_async_job_terminal_in_session",
+        _mark_terminal,
+    )
+    monkeypatch.setattr(
+        "framework.services.execution_service.ExecutionService.complete_execution_part",
+        _complete_execution_part,
+    )
+    monkeypatch.setattr("framework.batch.processor.enqueue_outbox_in_session", _enqueue_outbox)
+    monkeypatch.setattr(
+        "framework.batch.processor.schedule_outbox_apply", lambda *_args: events.append(("schedule", None))
+    )
+    monkeypatch.setattr(
+        "framework.batch.processor.notify_conversation_stream_changed",
+        lambda *_args, **_kwargs: events.append(("notify", None)),
+    )
+    monkeypatch.setattr("framework.batch.processor.get_database", _get_database)
+
+    await _finalize_background_job(
+        job_id="sub_agent_stray",
+        role="sub-agent",
+        tool_call_id="sub_call_stray",
+        tool_name="ResearchAgent",
+        conversation_id="conv_stray",
+        success=True,
+        background_result={"ok": True, "terminal_outcome": "not_a_contract_value"},
+    )
+
+    event_names = [event[0] for event in events]
+    assert "commit" in event_names
+    assert "rollback" not in event_names
+    complete_kwargs = next(kwargs for name, kwargs in events if name == "complete_execution_part")
+    assert complete_kwargs["status"] == "completed"
+    assert complete_kwargs["extra_metadata"] is None
+
+
+@pytest.mark.asyncio
 async def test_message_parent_aggregate_budget_blocks_distinct_children(monkeypatch):
     """AGGREGATE BUDGET: once the per-conversation aggregate cap is hit, further
     interim wakes don't fire and nothing is persisted — even though each call is a

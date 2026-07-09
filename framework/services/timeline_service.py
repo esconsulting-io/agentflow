@@ -20,8 +20,6 @@ from framework.database.base import (
     SYSTEM_EVENT_PART_TYPES,
     ConversationPartData,
     ConversationRunData,
-    is_execution_request_part_type,
-    is_execution_response_part_type,
     is_trace_phase_request_part_type,
     is_trace_phase_response_part_type,
 )
@@ -31,7 +29,12 @@ from framework.guardrails.review import (
 )
 from framework.llm.model_registry import get_model_provider
 from framework.logging.enhanced_logger import get_logger
-from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED, validate_terminal_outcome
+from framework.services.execution_contract import (
+    TERMINAL_OUTCOME_USER_STOPPED,
+    is_execution_request_part_type,
+    is_execution_response_part_type,
+    validate_terminal_outcome,
+)
 from framework.tools.progress import get_live_stream_content_type
 
 logger = get_logger()

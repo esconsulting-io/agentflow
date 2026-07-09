@@ -21,13 +21,14 @@ from app.endpoints.principal_guards import MACHINE_CANCELLATIONS_SCOPE, require_
 from app.middleware.auth0_middleware import Auth0User, get_current_principal
 from framework.batch.job_store import get_status, mark_cancelled, validate_async_job_access
 from framework.cancellation import ACTIVE_CALLS, cancel_all_calls, cancel_call, get_active_calls, is_call_active
-from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES, is_execution_request_part_type
+from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.system_context import system_event_block
 from framework.security.redaction import redact_value
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
+from framework.services.execution_contract import is_execution_request_part_type
 from framework.services.execution_service import ExecutionService
 from framework.utils.datetime_utils import utc_now_naive
 

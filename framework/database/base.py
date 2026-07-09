@@ -552,35 +552,12 @@ class ConversationPartData(BaseModel):
     reflection_rejected_count: StrictIntValue | None = None
 
 
-EXECUTION_RESPONSE_PART_TYPES = {"tool_response", "sub_agent_response"}
-EXECUTION_REQUEST_TO_RESPONSE_PART_TYPE = {
-    "tool_request": "tool_response",
-    "sub_agent_request": "sub_agent_response",
-}
-EXECUTION_REQUEST_PART_TYPES = set(EXECUTION_REQUEST_TO_RESPONSE_PART_TYPE)
-
-
-def is_execution_request_part_type(part_type: str | None) -> bool:
-    return part_type is not None and part_type in EXECUTION_REQUEST_PART_TYPES
-
-
-def is_execution_response_part_type(part_type: str | None) -> bool:
-    return part_type is not None and part_type in EXECUTION_RESPONSE_PART_TYPES
-
-
 def is_trace_phase_request_part_type(part_type: str | None) -> bool:
     return part_type == TRACE_PHASE_REQUEST_PART_TYPE
 
 
 def is_trace_phase_response_part_type(part_type: str | None) -> bool:
     return part_type == TRACE_PHASE_RESPONSE_PART_TYPE
-
-
-def response_part_type_for_request(part_type: str) -> str:
-    response_part_type = EXECUTION_REQUEST_TO_RESPONSE_PART_TYPE.get(part_type)
-    if response_part_type is None:
-        raise ValueError(f"Unsupported execution request part type: {part_type}")
-    return response_part_type
 
 
 USER_VISIBLE_PART_TYPES = frozenset({"user", AGENT_TEXT_PART_TYPE})
