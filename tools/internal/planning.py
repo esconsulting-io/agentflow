@@ -164,7 +164,7 @@ async def planning(
     **kwargs,  # Framework-injected context
 ) -> AsyncGenerator[Any, None]:
     """
-    Generate a structured plan for complex queries with detailed progress tracking.
+    Generate a structured, user-visible plan for a task that requires multiple steps.
 
     Creates living plans with unique UUIDs that can be modified using the update_plan tool.
     Plans persist across conversation turns and can evolve as requirements change.
