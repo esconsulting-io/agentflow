@@ -157,7 +157,7 @@ def _apply_update(steps: list[dict[str, Any]], update: StepUpdate) -> list[dict[
 
 
 @tool(
-    agent=["MainAgent"],
+    agent=["MainAgent", "SlackAgent"],
     label="Update Plan",
     tags=["planning", "update"],
     group="Plan Management",

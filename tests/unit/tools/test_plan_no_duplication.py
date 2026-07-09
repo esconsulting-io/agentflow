@@ -32,6 +32,16 @@ def test_planning_tool_registered_on_target_agents():
     assert "planning" not in other.tool_manager.tools
 
 
+def test_planning_and_update_plan_share_agent_scope():
+    """`planning` and `update_plan` are a pair: an agent that can create a plan must
+    also be able to advance it. Their decorator-declared agent scopes must stay
+    identical so a SlackAgent-created plan can never be stillborn (statuses stuck)."""
+    planning_targets = tool_registry.get_decorator_tool_target_agents("planning")
+    update_plan_targets = tool_registry.get_decorator_tool_target_agents("update_plan")
+    assert planning_targets == update_plan_targets
+    assert "SlackAgent" in planning_targets
+
+
 def test_planning_is_a_normal_tool_not_a_capability():
     """`planning` is a normal, always-available decorator-targeted tool (like
     `update_plan`), disablable via the tool catalog. `reflection` remains the only
