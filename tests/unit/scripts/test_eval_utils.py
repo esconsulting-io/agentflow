@@ -251,3 +251,26 @@ def test_parse_run_log_preserves_multiline_response(tmp_path: Path) -> None:
     assert entries["scenario_a_t0"]["root_agent_name"] == "MainAgent"
     assert entries["scenario_a_t0"]["turn_target_agent_name"] == "MainAgent"
     assert entries["scenario_a_t0"]["response"] == "First line\nSecond line\nSubject: still response content"
+
+
+def test_build_dashboard_headers_includes_bearer_token(monkeypatch):
+    monkeypatch.setenv("EVALS_API_TOKEN", "secret-token")
+    monkeypatch.delenv("CF_ACCESS_CLIENT_ID", raising=False)
+    monkeypatch.delenv("CF_ACCESS_CLIENT_SECRET", raising=False)
+
+    headers = eval_utils.build_dashboard_headers(content_type=True)
+
+    assert headers["Authorization"] == "Bearer secret-token"
+    assert headers["Content-Type"] == "application/json"
+
+
+def test_build_dashboard_headers_includes_cloudflare_access(monkeypatch):
+    monkeypatch.delenv("EVALS_API_TOKEN", raising=False)
+    monkeypatch.setenv("CF_ACCESS_CLIENT_ID", "cf-id")
+    monkeypatch.setenv("CF_ACCESS_CLIENT_SECRET", "cf-secret")
+
+    headers = eval_utils.build_dashboard_headers()
+
+    assert headers["CF-Access-Client-Id"] == "cf-id"
+    assert headers["CF-Access-Client-Secret"] == "cf-secret"
+    assert "Authorization" not in headers

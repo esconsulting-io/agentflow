@@ -93,10 +93,14 @@ def dashboard_api_base(api_base: str | None = None) -> str:
 
 
 def build_dashboard_headers(*, content_type: bool = False) -> dict[str, str]:
-    """Build dashboard request headers, including Cloudflare Access credentials when configured."""
+    """Build dashboard request headers, including auth and Cloudflare Access credentials when configured."""
     headers: dict[str, str] = {}
     if content_type:
         headers["Content-Type"] = "application/json"
+
+    evals_token = os.environ.get("EVALS_API_TOKEN")
+    if evals_token:
+        headers["Authorization"] = f"Bearer {evals_token}"
 
     cf_client_id = os.environ.get("CF_ACCESS_CLIENT_ID")
     cf_client_secret = os.environ.get("CF_ACCESS_CLIENT_SECRET")

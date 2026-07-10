@@ -23,19 +23,15 @@ from typing import Any
 from dotenv import load_dotenv
 import httpx
 
+from scripts.eval.utils import build_dashboard_headers
+
 load_dotenv(override=True)
 
 DEFAULT_DASHBOARD_API = "https://agentflow-evals.syncly-prod.workers.dev/api"
 
 
 def _build_headers() -> dict[str, str]:
-    headers: dict[str, str] = {"Accept": "application/json"}
-    cf_client_id = os.environ.get("CF_ACCESS_CLIENT_ID")
-    cf_client_secret = os.environ.get("CF_ACCESS_CLIENT_SECRET")
-    if cf_client_id and cf_client_secret:
-        headers["CF-Access-Client-Id"] = cf_client_id
-        headers["CF-Access-Client-Secret"] = cf_client_secret
-    return headers
+    return {"Accept": "application/json", **build_dashboard_headers()}
 
 
 def _parse_tool_calls(value: Any) -> list[str]:
