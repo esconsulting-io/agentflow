@@ -48,6 +48,22 @@ class _SimultaneousEscalationApprovalManager:
         return None
 
 
+class _ImmediateApprovalManager:
+    async def register_pending_request(self, _request, _config):
+        future = asyncio.get_running_loop().create_future()
+        future.set_result(
+            SimpleNamespace(
+                status=ApprovalStatus.APPROVED,
+                modified_arguments=None,
+                approver="tester",
+            )
+        )
+        return future
+
+    async def cleanup_request(self, _request_id):
+        return None
+
+
 @pytest.mark.asyncio
 async def test_approval_workflow_rejects_non_object_modified_arguments(monkeypatch):
     monkeypatch.setattr(
@@ -126,6 +142,37 @@ async def test_automated_workflow_rejects_tools_that_need_approval():
     assert error_info["retryable"] is False
     assert error_info["request_id"] == "approval_call"
     assert error_info["details"] == {"tool_name": "headless_approval_probe"}
+
+
+@pytest.mark.asyncio
+async def test_automated_workflow_with_approval_response_channel_emits_approval_request(monkeypatch):
+    monkeypatch.setattr(
+        "framework.services.executable_approval.get_approval_manager",
+        lambda: _ImmediateApprovalManager(),
+    )
+    tool = Tool(
+        name="workflow_approval_probe",
+        description="approval probe",
+        func=lambda: {"ok": True},
+        approval_config=ApprovalConfig(timeout_seconds=30),
+    )
+
+    workflow = tool.run(
+        input="{}",
+        call_id="approval_call",
+        conversation_id="conversation_1",
+        request_context=RuntimeContext(
+            automated=True,
+            approval_response_channel=True,
+            origin_type="workflow_chat",
+        ),
+    )
+
+    events = [event async for event in workflow]
+
+    approval_event = next((event for event in events if event.type == EventType.APPROVAL_REQUIRED), None)
+    assert approval_event is not None, [event.type for event in events]
+    await workflow.aclose()
 
 
 @pytest.mark.asyncio

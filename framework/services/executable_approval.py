@@ -18,6 +18,7 @@ from framework.context.tool_context import (
     apply_tool_approval_policy,
     get_agent_name,
     get_user_id,
+    has_approval_response_channel,
     is_interactive_client,
 )
 from framework.exceptions import ToolExecutionError
@@ -250,11 +251,12 @@ async def handle_executable_approval_workflow(
     event_call_id = call_id or context.call_id
     event_parent_call_id = parent_call_id if parent_call_id is not None else context.parent_call_id
     event_root_call_id = root_call_id if root_call_id is not None else context.root_call_id
-    if not is_interactive_client():
+    if not (is_interactive_client() or has_approval_response_channel()):
         raise ToolExecutionError(
             message=(
-                f"Tool '{tool_name}' requires approval, but this caller cannot answer approval prompts. "
-                "Retry from an interactive client or configure an explicit tool approval policy for this run."
+                f"Tool '{tool_name}' requires approval, but this run has no approval response channel. "
+                "Retry from an interactive client, enable a durable approval channel, or configure an explicit "
+                "tool approval policy for this run."
             ),
             tool_name=tool_name,
             inputs=redact_value(arguments),

@@ -397,14 +397,16 @@ def test_runtime_context_serializes_tool_approval_policies():
 
 
 def test_runtime_context_serializes_automated_origin_metadata():
-    context = RuntimeContext(automated=True, origin_type="workflow_chat")
+    context = RuntimeContext(automated=True, approval_response_channel=True, origin_type="workflow_chat")
 
     payload = context.to_payload()
     restored = RuntimeContext.from_payload(payload)
 
     assert payload["automated"] is True
+    assert payload["approval_response_channel"] is True
     assert payload["origin_type"] == "workflow_chat"
     assert restored.automated is True
+    assert restored.approval_response_channel is True
     assert restored.origin_type == "workflow_chat"
 
 

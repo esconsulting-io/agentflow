@@ -32,6 +32,7 @@ class RuntimeContext:
     tool_approval_policies: str | dict[str, list[str]] | None = None
     automated: bool = False
     interactive_client: bool = True
+    approval_response_channel: bool = False
     simulate: bool = False
     origin_type: str | None = None
     sub_agent_model: str | None = None
@@ -69,6 +70,11 @@ class RuntimeContext:
         self.tool_approval_policies = _tool_approval_policies(self.tool_approval_policies)
         self.automated = _bool_or_default(self.automated, "automated", default=False)
         self.interactive_client = _bool_or_default(self.interactive_client, "interactive_client", default=True)
+        self.approval_response_channel = _bool_or_default(
+            self.approval_response_channel,
+            "approval_response_channel",
+            default=False,
+        )
         self.simulate = _bool_or_default(self.simulate, "simulate", default=False)
         self.origin_type = _optional_string(self.origin_type, "origin_type")
         self.sub_agent_model = _optional_string(self.sub_agent_model, "sub_agent_model")
@@ -161,6 +167,8 @@ class RuntimeContext:
             payload["automated"] = True
         if not context.interactive_client:
             payload["interactive_client"] = False
+        if context.approval_response_channel:
+            payload["approval_response_channel"] = True
         if context.simulate:
             payload["simulate"] = True
         _set_optional(payload, "origin_type", context.origin_type)
