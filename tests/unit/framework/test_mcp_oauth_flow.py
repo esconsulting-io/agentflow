@@ -278,6 +278,28 @@ def test_validate_redirect_uri_accepts_https_member() -> None:
     assert validate_redirect_uri(REDIRECT_URI, allowed_origins_raw=ALLOWED_ORIGINS) == REDIRECT_URI
 
 
+def test_validate_redirect_uri_accepts_single_label_https_wildcard() -> None:
+    redirect_uri = "https://piedpiper.next.syncly-dev.net/settings/integrations/mcp/callback"
+
+    assert validate_redirect_uri(redirect_uri, allowed_origins_raw="https://*.next.syncly-dev.net") == redirect_uri
+
+
+@pytest.mark.parametrize(
+    "redirect_uri",
+    [
+        "https://next.syncly-dev.net/callback",
+        "https://nested.piedpiper.next.syncly-dev.net/callback",
+        "https://piedpiper.next.syncly-dev.net.evil.example/callback",
+        "https://piedpiper.next.syncly-dev.net:8443/callback",
+        "https://piedpiper.next.syncly-dev.net:invalid/callback",
+        "https://user@piedpiper.next.syncly-dev.net/callback",
+    ],
+)
+def test_validate_redirect_uri_rejects_origins_outside_single_label_https_wildcard(redirect_uri: str) -> None:
+    with pytest.raises(McpOauthFlowError, match="not in the configured allowlist"):
+        validate_redirect_uri(redirect_uri, allowed_origins_raw="https://*.next.syncly-dev.net")
+
+
 # --------------------------------------------------------------------------- #
 # discovery
 # --------------------------------------------------------------------------- #
