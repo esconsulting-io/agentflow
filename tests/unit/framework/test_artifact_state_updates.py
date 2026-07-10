@@ -10,6 +10,7 @@ import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework.artifacts import specs as artifact_specs
+from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.specs import ArtifactContentValidationError, ArtifactStateValidationError
 from framework.database import postgresql as postgresql_module
 from framework.database.base import ArtifactData, DatabaseConfig
@@ -32,6 +33,12 @@ from tools.internal.plan_contract import (
 from tools.internal.plan_update import PlanStepNotFoundError, StepUpdate, UserPlanOpError, UserStepUpdate
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
+
+# The plan content-edit contract registers when the draft_plan ARTIFACT module
+# fires its decorator. Load it through discovery — a direct
+# ``import artifacts.draft_plan.ARTIFACT`` would create a second module object
+# and trip the duplicate-registration guard when discovery has already run.
+get_artifact_default(PLAN_ARTIFACT_TYPE)
 
 
 def _artifact(state: dict[str, Any], artifact_type: str = "draft_email") -> ArtifactData:

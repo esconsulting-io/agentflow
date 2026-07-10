@@ -503,6 +503,14 @@ class CreateTaskFromArtifactResponse(BaseModel):
     task_uuid: str | None = None
 
 
+class CreateLinearIssueFromArtifactResponse(BaseModel):
+    success: bool
+    issue_id: str
+    identifier: str
+    title: str
+    url: str
+
+
 class ScheduleMeetingFromArtifactRequest(BaseModel):
     """Request body for scheduling a meeting from a draft_meeting_invite artifact.
 
@@ -1276,6 +1284,110 @@ async def create_task_from_artifact(
             locks=_CREATE_TASK_LOCKS,
             guard=_CREATE_TASK_LOCKS_GUARD,
         )
+
+
+@router.post("/{artifact_id}/create-linear-issue", response_model=CreateLinearIssueFromArtifactResponse)
+async def create_linear_issue_from_artifact(
+    artifact_id: str = Path(..., description="Artifact ID"),
+    current_user: Auth0User = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> CreateLinearIssueFromArtifactResponse:
+    """Create a Linear issue directly from the latest persisted draft."""
+    artifact = await _require_artifact(artifact_id)
+    await require_conversation_access(
+        artifact.conversation_id,
+        current_user.auth0_user_id,
+        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+    )
+    if artifact.artifact_type != "draft_linear_issue":
+        raise HTTPException(status_code=400, detail="Artifact is not a draft_linear_issue")
+    # Every persisted write validates through DraftLinearIssueContent, so
+    # stored content is either the pre-completion stub ({}) or a full schema
+    # dump with every key present. A title (min length 1) marks the latter.
+    content = artifact.content
+    if not content.get("title"):
+        raise HTTPException(status_code=400, detail="Linear issue draft has no title")
+    title = content["title"]
+
+    state = artifact.state
+    if state.get("created"):
+        return CreateLinearIssueFromArtifactResponse(
+            success=True,
+            issue_id=state["issue_id"],
+            identifier=state["issue_identifier"],
+            title=title,
+            url=state["issue_url"],
+        )
+    if state.get("discarded"):
+        raise HTTPException(status_code=409, detail="Linear issue draft was discarded")
+
+    await _set_request_tool_context(current_user=current_user, credentials=credentials)
+
+    def option_id(key: str) -> str | None:
+        option = content[key]
+        return option["id"] if option else None
+
+    input_payload = {
+        "requestKey": f"artifact:{artifact_id}",
+        "title": title,
+        "description": content["description"],
+        "teamId": option_id("team"),
+        "assigneeId": option_id("assignee"),
+        "priority": content["priority"],
+        "projectId": option_id("project"),
+        "statusId": option_id("status"),
+        "labelIds": [item["id"] for item in content["labels"]],
+        "cycleId": option_id("cycle"),
+        "dueDate": content["due_date"],
+        "estimate": content["estimate"],
+    }
+    input_payload = {key: value for key, value in input_payload.items() if value is not None}
+    try:
+        result = await execute_graphql(
+            "CreateLinearIssue",
+            """mutation CreateLinearIssue($input: CreateLinearIssueInput!) {
+              createLinearIssue(input: $input) { id identifier title url }
+            }""",
+            {"input": input_payload},
+            tool_name="create_linear_issue_from_artifact",
+        )
+        issue = result["createLinearIssue"]
+        now = datetime.now(timezone.utc).isoformat()
+        updated, action_events = await ArtifactService.update_artifact_state_and_record_action_events_with_events(
+            artifact_id,
+            {
+                "created": True,
+                "created_at": now,
+                "issue_id": issue["id"],
+                "issue_identifier": issue["identifier"],
+                "issue_url": issue["url"],
+            },
+        )
+        if updated is None:
+            raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+        await _queue_goal_progress_for_artifact_state_actions(
+            conversation_id=updated.conversation_id,
+            action_events=action_events,
+            current_user=current_user,
+            credentials=credentials,
+            source="create_linear_issue",
+        )
+        return CreateLinearIssueFromArtifactResponse(
+            success=True,
+            issue_id=issue["id"],
+            identifier=issue["identifier"],
+            title=issue["title"],
+            url=issue["url"],
+        )
+    except HTTPException:
+        raise
+    except Exception as error:  # noqa: BLE001 - translate the authenticated GraphQL boundary to HTTP.
+        logger.warning(
+            "Direct Linear artifact creation failed",
+            event="artifacts.linear_issue.create_failed",
+            data={"artifact_id": artifact_id, "error": redact_text(str(error), max_chars=500)},
+        )
+        raise HTTPException(status_code=502, detail="Failed to create Linear issue") from None
 
 
 @router.post("/{artifact_id}/schedule-meeting", response_model=ScheduleMeetingFromArtifactResponse)

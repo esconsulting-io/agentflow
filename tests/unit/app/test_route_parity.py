@@ -63,9 +63,10 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # admin control-plane routes and runtime auth exchange endpoint; goal runtime
 # hardening adds continuation request and batch-control metadata endpoints.
 # Mention manifests add the agent-scoped mention manifest route surface.
-# Recent runtime changes add the conversation attention dismiss route; this PR
-# adds two debug-gated conversation trace routes.
-EXPECTED_NON_DOC_ROUTE_COUNT = 384
+# Recent runtime changes add the conversation attention dismiss route, two
+# debug-gated conversation trace routes, and the artifact create-linear-issue
+# route.
+EXPECTED_NON_DOC_ROUTE_COUNT = 385
 
 # The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
 _DOC_ROUTE_COUNT = 4

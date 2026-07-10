@@ -10,6 +10,7 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
         "endDateTime": "2026-01-01T01:00:00Z",
     },
     "draft_slack_message": {"channel": "#general", "text": "hello"},
+    "draft_linear_issue": {"version": 1, "title": "Investigate churn risk"},
     "draft_task": {"name": "Follow up"},
     "crm_change": {
         "operation": "update",

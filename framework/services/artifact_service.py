@@ -22,6 +22,7 @@ from framework.artifacts.html_safety import HtmlValidationError, validate_html_c
 from framework.artifacts.specs import (
     ArtifactContentValidationError,
     ArtifactStateValidationError,
+    get_content_edit_action,
     normalize_artifact_content,
     normalize_artifact_state,
 )
@@ -32,7 +33,6 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
 from framework.utils.datetime_utils import iso_or_none
-from tools.internal.plan_contract import PLAN_ARTIFACT_TYPE, describe_user_plan_step_delta
 
 logger = get_logger()
 
@@ -54,6 +54,15 @@ _SERVER_MANAGED_STATE_KEYS = frozenset(
     }
 )
 _SERVER_MANAGED_STATE_KEYS_BY_TYPE: dict[str, frozenset[str]] = {
+    "draft_linear_issue": frozenset(
+        {
+            "created",
+            "created_at",
+            "issue_id",
+            "issue_identifier",
+            "issue_url",
+        }
+    ),
     "automation": frozenset(
         {
             "last_operation",
@@ -254,26 +263,25 @@ def _build_artifact_action_events_from_spec(
     return events
 
 
-def _build_user_plan_edit_event(
+def _build_user_content_edit_event(
     spec: Any | None,
     artifact: ArtifactData,
     previous_content: dict[str, Any],
 ) -> dict[str, Any] | None:
-    if spec is None or artifact.artifact_type != PLAN_ARTIFACT_TYPE:
+    if spec is None:
+        return None
+    edit_action = get_content_edit_action(artifact.artifact_type)
+    if edit_action is None:
         return None
     updated_content = artifact.content if isinstance(artifact.content, dict) else {}
-    previous_steps = previous_content.get("steps")
-    updated_steps = updated_content.get("steps")
-    if not isinstance(previous_steps, list) or not isinstance(updated_steps, list):
-        return None
-    delta = describe_user_plan_step_delta(previous_steps, updated_steps)
+    delta = edit_action.summarizer(previous_content, updated_content)
     if delta is None:
         return None
     return build_artifact_action_event_payload(
         artifact_id=artifact.id,
-        artifact_type=PLAN_ARTIFACT_TYPE,
+        artifact_type=artifact.artifact_type,
         label=spec.label,
-        action_name="user_edited",
+        action_name=edit_action.action_name,
         timestamp=iso_or_none(datetime.now(timezone.utc), assume_utc=True),
         summary=delta,
         unique_suffix=uuid.uuid4().hex[:12],
@@ -1010,9 +1018,9 @@ class ArtifactService:
                 updated_content,
                 updated_state,
             )
-            user_plan_edit_event = _build_user_plan_edit_event(spec, updated_artifact, previous_content)
-            if user_plan_edit_event is not None:
-                events.append(user_plan_edit_event)
+            user_edit_event = _build_user_content_edit_event(spec, updated_artifact, previous_content)
+            if user_edit_event is not None:
+                events.append(user_edit_event)
             return events
 
         artifact = await db.update_artifact_content_with_system_events(
@@ -1049,6 +1057,7 @@ class ArtifactService:
         400/409.
         """
         from tools.internal import plan_update
+        from tools.internal.plan_contract import PLAN_ARTIFACT_TYPE
 
         db = await get_database()
         artifact = await db.get_artifact(artifact_id)

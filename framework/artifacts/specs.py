@@ -40,7 +40,7 @@ from pydantic import ValidationError
 from pydantic_core import ErrorDetails
 
 from config.settings import MAIN_AGENT_NAME
-from framework.artifacts.action_specs import ActionSpec, EventAction, StateAction
+from framework.artifacts.action_specs import ActionSpec, ContentEditAction, EventAction, StateAction
 from framework.artifacts.defaults import (
     ArtifactAutoOpen,
     ArtifactDefault,
@@ -72,6 +72,7 @@ _EVENT_SCHEMAS: dict[str, dict[str, type[BaseModel]]] = {}
 _EVENT_FOLLOW_UP_ACTIONS: dict[str, frozenset[str]] = {}
 _CONTENT_SCHEMAS: dict[str, type[BaseModel]] = {}
 _STATE_SCHEMAS: dict[str, type[BaseModel]] = {}
+_CONTENT_EDIT_ACTIONS: dict[str, ContentEditAction] = {}
 
 
 class ArtifactStateValidationError(ValueError):
@@ -115,6 +116,11 @@ def get_content_schema(type_name: str) -> type[BaseModel] | None:
 def get_state_schema(type_name: str) -> type[BaseModel] | None:
     """Pydantic model describing the artifact's runtime ``state`` dict, if declared."""
     return _STATE_SCHEMAS.get(type_name)
+
+
+def get_content_edit_action(type_name: str) -> ContentEditAction | None:
+    """Return the content-edit promotion contract for an artifact type."""
+    return _CONTENT_EDIT_ACTIONS.get(type_name)
 
 
 def normalize_artifact_state(type_name: str, state: dict) -> dict:
@@ -190,6 +196,7 @@ def artifact(
     review_resolves_on: Sequence[str] = (),
     content_schema: type[BaseModel] | None = None,
     state_schema: type[BaseModel] | None = None,
+    content_edit_action: ContentEditAction | None = None,
     supports_streaming: bool = True,
     display_mode: str = "panel",
     auto_open: ArtifactAutoOpen = "on_complete",
@@ -288,6 +295,11 @@ def artifact(
         raise ValueError(
             f"@artifact(artifact_type={type_name!r}) progress_update_interval_bytes must be greater than zero."
         )
+    if content_edit_action is not None and not _NAME_PATTERN.match(content_edit_action.action_name):
+        raise ValueError(
+            f"@artifact(artifact_type={type_name!r}) content_edit_action.action_name must match "
+            f"{_NAME_PATTERN.pattern}."
+        )
 
     # Split the unified ``actions`` dict into the two concrete trigger modes.
     # State actions land in ``ArtifactDefault.actions`` (the DB-persisted
@@ -362,6 +374,8 @@ def artifact(
             _CONTENT_SCHEMAS[type_name] = content_schema
         if state_schema is not None:
             _STATE_SCHEMAS[type_name] = state_schema
+        if content_edit_action is not None:
+            _CONTENT_EDIT_ACTIONS[type_name] = content_edit_action
         register_default(
             ArtifactDefault(
                 name=type_name,

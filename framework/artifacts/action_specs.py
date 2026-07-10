@@ -25,8 +25,9 @@ backend to start a follow-up agent message.
 
 from __future__ import annotations
 
+from collections.abc import Callable
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -66,6 +67,18 @@ class EventAction:
     triggers_follow_up: bool = False
 
 
+@dataclass(frozen=True)
+class ContentEditAction:
+    """Action derived from a row-locked before/after content comparison.
+
+    The summarizer returns a concise replay string, or ``None`` when the
+    change is not meaningful enough to promote into the conversation.
+    """
+
+    summarizer: Callable[[dict[str, Any], dict[str, Any]], str | None]
+    action_name: str = "user_edited"
+
+
 ActionSpec = StateAction | EventAction
 
-__all__ = ["ActionSpec", "EventAction", "StateAction"]
+__all__ = ["ActionSpec", "ContentEditAction", "EventAction", "StateAction"]

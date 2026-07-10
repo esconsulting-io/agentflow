@@ -1,7 +1,15 @@
 from typing import Any
 
-from framework.artifacts import artifact
-from tools.internal.plan_contract import DraftPlanContent
+from framework.artifacts import ContentEditAction, artifact
+from tools.internal.plan_contract import DraftPlanContent, describe_user_plan_step_delta
+
+
+def _describe_plan_edit(previous: dict[str, Any], updated: dict[str, Any]) -> str | None:
+    previous_steps = previous.get("steps")
+    updated_steps = updated.get("steps")
+    if not isinstance(previous_steps, list) or not isinstance(updated_steps, list):
+        return None
+    return describe_user_plan_step_delta(previous_steps, updated_steps)
 
 
 @artifact(
@@ -10,6 +18,7 @@ from tools.internal.plan_contract import DraftPlanContent
     icon="checklist",
     in_progress_status="Planning",
     content_schema=DraftPlanContent,
+    content_edit_action=ContentEditAction(summarizer=_describe_plan_edit),
     description="A multi-step plan for user review, produced by the planning capability tool; the model never authors its XML.",
     auto_open="on_output",
     supports_streaming=False,

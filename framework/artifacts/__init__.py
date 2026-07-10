@@ -2,6 +2,7 @@
 
 from framework.artifacts.action_specs import (
     ActionSpec as ActionSpec,
+    ContentEditAction as ContentEditAction,
     EventAction as EventAction,
     StateAction as StateAction,
 )
@@ -33,6 +34,7 @@ from framework.artifacts.specs import (
     ArtifactStateValidationError as ArtifactStateValidationError,
     artifact as artifact,
     get_all_schemas as get_all_schemas,
+    get_content_edit_action as get_content_edit_action,
     get_content_schema as get_content_schema,
     get_event_action_triggers_follow_up as get_event_action_triggers_follow_up,
     get_event_actions as get_event_actions,
