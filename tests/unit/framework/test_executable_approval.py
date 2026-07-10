@@ -117,7 +117,11 @@ async def test_approval_workflow_emits_escalation_when_response_completes_same_t
 
 
 @pytest.mark.asyncio
-async def test_automated_workflow_rejects_tools_that_need_approval():
+async def test_noninteractive_workflow_emits_approval_request(monkeypatch):
+    monkeypatch.setattr(
+        "framework.services.executable_approval.get_approval_manager",
+        lambda: _ImmediateApprovalManager(),
+    )
     tool = Tool(
         name="headless_approval_probe",
         description="approval probe",
@@ -130,22 +134,15 @@ async def test_automated_workflow_rejects_tools_that_need_approval():
         async for event in tool.run(
             input="{}",
             call_id="approval_call",
-            request_context=RuntimeContext(automated=True, origin_type="workflow_chat"),
+            request_context=RuntimeContext(automated=True, origin_type="system_chat"),
         )
     ]
 
-    assert not any(event.type == EventType.APPROVAL_REQUIRED for event in events)
-    error_event = next(event for event in events if event.type == EventType.ERROR)
-    error_info = error_event.content.get("error_info") if isinstance(error_event.content, dict) else None
-    assert isinstance(error_info, dict)
-    assert error_info["error_type"] == "APPROVAL_UNAVAILABLE"
-    assert error_info["retryable"] is False
-    assert error_info["request_id"] == "approval_call"
-    assert error_info["details"] == {"tool_name": "headless_approval_probe"}
+    assert any(event.type == EventType.APPROVAL_REQUIRED for event in events)
 
 
 @pytest.mark.asyncio
-async def test_automated_workflow_with_approval_response_channel_emits_approval_request(monkeypatch):
+async def test_automated_workflow_chat_emits_approval_request(monkeypatch):
     monkeypatch.setattr(
         "framework.services.executable_approval.get_approval_manager",
         lambda: _ImmediateApprovalManager(),
@@ -163,7 +160,6 @@ async def test_automated_workflow_with_approval_response_channel_emits_approval_
         conversation_id="conversation_1",
         request_context=RuntimeContext(
             automated=True,
-            approval_response_channel=True,
             origin_type="workflow_chat",
         ),
     )

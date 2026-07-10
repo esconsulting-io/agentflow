@@ -1595,11 +1595,6 @@ async def _prepare_agent_chat_run(
         automated=automated_turn,
         origin_type=conversation_origin_type,
     )
-    request_context.approval_response_channel = bool(
-        request.approval_response_channel
-        and conversation_origin_type == WORKFLOW_CHAT_ORIGIN_TYPE
-        and not simulated_workflow_turn
-    )
     request_context.simulate = simulated_workflow_turn
     request_context.origin_type = conversation_origin_type
     if simulated_workflow_turn:

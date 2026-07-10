@@ -58,7 +58,6 @@ current_available_tool_names: ContextVar[frozenset[str] | None] = ContextVar(
     default=None,
 )
 current_interactive_client: ContextVar[bool] = ContextVar("current_interactive_client", default=True)
-current_approval_response_channel: ContextVar[bool] = ContextVar("current_approval_response_channel", default=False)
 _REQUEST_CACHE_UPDATE_LOCK = RLock()
 
 
@@ -148,11 +147,6 @@ def set_interactive_client(interactive_client: bool) -> None:
 def is_interactive_client() -> bool:
     """Return whether this turn has a live client capable of user interaction."""
     return current_interactive_client.get()
-
-
-def has_approval_response_channel() -> bool:
-    """Return whether this run can receive a durable asynchronous approval response."""
-    return current_approval_response_channel.get()
 
 
 def resolve_interactive_client(
@@ -317,7 +311,6 @@ REQUEST_CONTEXT_KNOWLEDGE_BASES_KEY = "knowledge_bases"
 REQUEST_CONTEXT_SKILLS_KEY = "skills"
 REQUEST_CONTEXT_ARTIFACTS_KEY = "artifacts"
 REQUEST_CONTEXT_INTERACTIVE_CLIENT_KEY = "interactive_client"
-REQUEST_CONTEXT_APPROVAL_RESPONSE_CHANNEL_KEY = "approval_response_channel"
 _NON_INTERACTIVE_ORIGIN_TYPES = frozenset({"system_chat"})
 _TOOL_APPROVAL_POLICY_KEYS = frozenset(("always", "never"))
 
@@ -462,7 +455,6 @@ def bind_client_capabilities_from_request_context(request_context: Any) -> None:
         return
     principal = current_auth_principal.get()
     interactive_client = _request_context_value(request_context, REQUEST_CONTEXT_INTERACTIVE_CLIENT_KEY)
-    approval_response_channel = _request_context_value(request_context, REQUEST_CONTEXT_APPROVAL_RESPONSE_CHANNEL_KEY)
     automated = _request_context_value(request_context, "automated") is True
     origin_type = _request_context_value(request_context, "origin_type")
     set_interactive_client(
@@ -473,7 +465,6 @@ def bind_client_capabilities_from_request_context(request_context: Any) -> None:
             requested_interactive=bool(interactive_client) if interactive_client is not None else None,
         )
     )
-    current_approval_response_channel.set(approval_response_channel is True)
 
 
 def _request_context_value(request_context: Any, key: str) -> Any:
@@ -604,7 +595,6 @@ def clear_context() -> None:
     current_agent_id.set(None)
     current_is_tenant_admin.set(False)
     current_interactive_client.set(True)
-    current_approval_response_channel.set(False)
     _clear_request_scoped_state()
     set_current_tenant(None)
     clear_tenant_service_tier()
@@ -676,5 +666,4 @@ def set_full_context(
     current_agent_id.set(validated_agent_id)
     current_is_tenant_admin.set(bool(is_tenant_admin))
     current_interactive_client.set(True)
-    current_approval_response_channel.set(False)
     _clear_request_scoped_state()

@@ -54,7 +54,6 @@ _APPROVAL_USER_MESSAGES = {
     "APPROVAL_DENIED": "The tool approval request was denied. Do not retry unless the approval decision changes.",
 }
 _APPROVAL_ERROR_TYPES = frozenset(_APPROVAL_USER_MESSAGES) | {
-    "APPROVAL_UNAVAILABLE",
     "APPROVAL_INVALID_STATUS",
     "APPROVAL_ARGUMENT_VALIDATION",
     "HEADLESS_USER_INTERACTION_REQUIRED",

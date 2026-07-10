@@ -1089,11 +1089,6 @@ class BaseAgentRequest(BaseModel):
     # back to inferring it from the origin type (see execution.py).
     automated: bool | None = None
 
-    # A durable inbox/chat approval channel. This is intentionally distinct
-    # from a live interactive client: workflow runs are machine-authored but
-    # can still wait for a user to approve an action from their conversation.
-    approval_response_channel: StrictBool = False
-
     # File attachments
     attachment_ids: list[str] | None = None  # List of file IDs from upload
 

@@ -373,23 +373,6 @@ def test_only_records_crm_write_tools_require_approval():
 
 
 @pytest.mark.asyncio
-async def test_headless_create_record_requires_explicit_approval_policy():
-    events = [
-        event
-        async for event in create_record._tool.run(
-            input=json.dumps({"object_type": "accounts", "fields": {"accountName": "Acme"}}),
-            call_id="crm-create-record",
-            request_context=RuntimeContext(automated=True, origin_type="workflow_chat"),
-        )
-    ]
-
-    error_event = next(event for event in events if event.type == EventType.ERROR)
-    error_info = error_event.content.get("error_info") if isinstance(error_event.content, dict) else None
-    assert isinstance(error_info, dict)
-    assert error_info["error_type"] == "APPROVAL_UNAVAILABLE"
-
-
-@pytest.mark.asyncio
 async def test_direct_run_never_policy_allows_create_record_execution():
     mock_execute = AsyncMock(
         side_effect=[

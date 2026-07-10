@@ -26,7 +26,6 @@ from framework.context.tool_context import (
     get_skills,
     get_tenant_context,
     get_tool_approval_policy,
-    has_approval_response_channel,
     is_interactive_client,
     set_agent_id,
     set_agent_name,
@@ -312,27 +311,6 @@ def test_client_capability_bind_respects_machine_principal():
     bind_client_capabilities_from_request_context(RuntimeContext())
 
     assert is_interactive_client() is False
-
-
-def test_client_capability_bind_preserves_explicit_approval_response_channel_for_machine_principal():
-    set_full_context(
-        bearer_token=None,
-        tenant_id="tenant-a",
-        user_id="user-a",
-        auth_principal=AuthPrincipal(
-            principal_type="machine",
-            subject="client-a",
-            user_id="user-a",
-            tenant_id="tenant-a",
-        ),
-    )
-
-    bind_client_capabilities_from_request_context(
-        RuntimeContext(automated=True, approval_response_channel=True, origin_type="workflow_chat")
-    )
-
-    assert is_interactive_client() is False
-    assert has_approval_response_channel() is True
 
 
 def test_client_capability_bind_respects_internal_proxy_principal():
