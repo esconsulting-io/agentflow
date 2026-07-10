@@ -22,12 +22,13 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     """
     # The planning capability privately streams strict JSON through the shared
     # artifact middleware. The main agent is not taught to author this tag.
-    steps = content.get("steps", [])
+    raw_steps = content.get("steps", [])
+    steps = [step for step in raw_steps if isinstance(step, dict)] if isinstance(raw_steps, list) else []
     title = content.get("title") or content.get("original_query") or "Plan"
-    step_count = len(steps)
     return {
         "title": title,
-        "subtitle": f"{step_count} step{'s' if step_count != 1 else ''}" if step_count else None,
-        "step_count": step_count,
-        "step_names": [s.get("content", "?") for s in steps if isinstance(s, dict)][:5],
+        "step_count": len(steps),
+        "steps": [
+            f"[{step.get('status', 'unknown')}] {step.get('id', '?')}: {step.get('content', '?')}" for step in steps
+        ],
     }

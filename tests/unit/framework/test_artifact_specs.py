@@ -402,37 +402,74 @@ class TestSummarizeAutomation:
 
 
 class TestSummarizeDraftPlan:
-    def test_full_content(self):
-        steps = [{"content": f"Step {i}"} for i in range(1, 8)]
+    @staticmethod
+    def _step(index: int, status: str) -> dict[str, object]:
+        return {
+            "id": f"step_{index}",
+            "content": f"Step {index}",
+            "status": status,
+            "order": index - 1,
+        }
+
+    def test_full_content_lists_every_step_with_status(self):
+        steps = [self._step(i, "pending") for i in range(1, 8)]
+        steps[0]["status"] = "completed"
+        steps[1]["status"] = "in_progress"
         content = {"title": "Quarterly Review Plan", "steps": steps}
         result = _summarize_draft_plan(content)
         assert result["title"] == "Quarterly Review Plan"
         assert result["step_count"] == 7
-        assert len(result["step_names"]) == 5  # capped at 5
+        # All 7 steps enumerated, not truncated to 5.
+        assert result["steps"] == [
+            "[completed] step_1: Step 1",
+            "[in_progress] step_2: Step 2",
+            "[pending] step_3: Step 3",
+            "[pending] step_4: Step 4",
+            "[pending] step_5: Step 5",
+            "[pending] step_6: Step 6",
+            "[pending] step_7: Step 7",
+        ]
+
+    def test_status_only_change_alters_output(self):
+        steps = [self._step(1, "pending"), self._step(2, "pending")]
+        before = _summarize_draft_plan({"steps": [dict(s) for s in steps]})
+        steps[0]["status"] = "completed"
+        after = _summarize_draft_plan({"steps": [dict(s) for s in steps]})
+        assert before["steps"] != after["steps"]
+        assert after["steps"][0] == "[completed] step_1: Step 1"
 
     def test_falls_back_to_original_query(self):
         result = _summarize_draft_plan({"original_query": "Help me plan", "steps": []})
         assert result["title"] == "Help me plan"
         assert result["step_count"] == 0
-        assert result["step_names"] == []
+        assert result["steps"] == []
 
     def test_minimal_content(self):
-        result = _summarize_draft_plan({"steps": [{"content": "Only step"}]})
+        result = _summarize_draft_plan({"steps": [self._step(1, "in_progress")]})
         assert result["title"] == "Plan"
         assert result["step_count"] == 1
-        assert result["step_names"] == ["Only step"]
+        assert result["steps"] == ["[in_progress] step_1: Step 1"]
 
     def test_empty_content(self):
         result = _summarize_draft_plan({})
         assert result["title"] == "Plan"
         assert result["step_count"] == 0
-        assert result["step_names"] == []
+        assert result["steps"] == []
 
-    def test_non_dict_steps_filtered(self):
-        content = {"steps": [{"content": "Good"}, "bad", 123, {"content": "Also good"}]}
+    def test_malformed_steps_degrade_gracefully(self):
+        content = {"steps": [self._step(1, "pending"), "bad", 123, {"content": "no id or status"}]}
         result = _summarize_draft_plan(content)
-        assert result["step_count"] == 4
-        assert result["step_names"] == ["Good", "Also good"]
+        # Non-dict entries are excluded from both the count and the enumeration.
+        assert result["step_count"] == 2
+        assert result["steps"] == [
+            "[pending] step_1: Step 1",
+            "[unknown] ?: no id or status",
+        ]
+
+    def test_non_list_steps_degrade_gracefully(self):
+        result = _summarize_draft_plan({"steps": "not a list"})
+        assert result["step_count"] == 0
+        assert result["steps"] == []
 
 
 # ---------------------------------------------------------------------------
