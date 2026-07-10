@@ -43,6 +43,7 @@ class StepUpdate(BaseModel):
     operation: PlanOperation
     step_id: str | None = Field(default=None, max_length=MAX_PLAN_STEP_ID_CHARS, pattern=PLAN_STEP_ID_PATTERN)
     step_content: str | None = Field(default=None, max_length=MAX_PLAN_STEP_CONTENT_CHARS)
+    new_index: int | None = Field(default=None)
 
 
 PlanUpdates = Annotated[list[StepUpdate], Field(min_length=1, max_length=MAX_PLAN_UPDATES)]
@@ -102,9 +103,17 @@ def _step_content(update: StepUpdate, *, operation: PlanOperation) -> str:
 
 
 def _apply_update(steps: list[dict[str, Any]], update: StepUpdate) -> list[dict[str, Any]]:
-    """Apply a single update operation to the steps list. Returns the (possibly new) list."""
+    """Apply a single update operation to the steps list. Returns the (possibly new) list.
+
+    ``new_index`` (used by ``add_step`` and ``move_step``) is a 0-based target position
+    within the steps list AFTER the moved/removed step has been taken out; it is clamped
+    into ``[0, len(steps)]`` (out-of-range is saturated, not rejected).
+    """
     op = update.operation
     step_id = update.step_id
+
+    if update.new_index is not None and op not in (PlanOperation.ADD_STEP, PlanOperation.MOVE_STEP):
+        raise ToolError(tool_name="update_plan", message=f"new_index is not valid for {op.value} operation")
 
     if op == PlanOperation.ADD_STEP:
         content = _step_content(update, operation=PlanOperation.ADD_STEP)
@@ -116,14 +125,18 @@ def _apply_update(steps: list[dict[str, Any]], update: StepUpdate) -> list[dict[
             ),
             default=0,
         )
-        steps.append(
-            {
-                "id": f"step_{max_id + 1}",
-                "content": content,
-                "status": StepStatus.PENDING.value,
-                "order": len(steps),
-            }
-        )
+        new_step = {
+            "id": f"step_{max_id + 1}",
+            "content": content,
+            "status": StepStatus.PENDING.value,
+            "order": len(steps),
+        }
+        if update.new_index is None:
+            steps.append(new_step)
+        else:
+            steps.insert(max(0, min(update.new_index, len(steps))), new_step)
+            for idx, step in enumerate(steps):
+                step["order"] = idx
 
     elif op == PlanOperation.UPDATE_STEP:
         if not step_id:
@@ -137,6 +150,17 @@ def _apply_update(steps: list[dict[str, Any]], update: StepUpdate) -> list[dict[
         steps = [step for step in steps if step["id"] != step_id]
         if len(steps) == original_len:
             raise ToolError(tool_name="update_plan", message=f"Step {step_id} not found in plan")
+        for idx, step in enumerate(steps):
+            step["order"] = idx
+
+    elif op == PlanOperation.MOVE_STEP:
+        if not step_id:
+            raise ToolError(tool_name="update_plan", message="step_id is required for move_step operation")
+        if update.new_index is None:
+            raise ToolError(tool_name="update_plan", message="new_index is required for move_step operation")
+        moved_step = _find_step(steps, step_id)
+        steps = [step for step in steps if step["id"] != step_id]
+        steps.insert(max(0, min(update.new_index, len(steps))), moved_step)
         for idx, step in enumerate(steps):
             step["order"] = idx
 
@@ -183,9 +207,14 @@ async def update_plan(
         plan_uuid: REQUIRED. Use the exact `plan_uuid` returned by the `planning`
             tool result for this conversation. Do NOT use `artifact_id`.
         updates: List of step updates to apply atomically. Each update has:
-            - operation: "add_step", "update_step", "remove_step", "start_step", or "complete_step"
+            - operation: "add_step", "update_step", "remove_step", "move_step",
+              "start_step", or "complete_step"
             - step_id: Target step ID in `step_n` format (required for all except add_step)
             - step_content: New step text (required for add_step and update_step)
+            - new_index: 0-based target position (only for add_step and move_step). For
+              add_step it inserts at that position; omit to append. For move_step it is
+              required and places the step at that index in the list AFTER removal.
+              Out-of-range values clamp to the ends; step ids and statuses are preserved.
 
     Returns:
         Dict containing updated plan with all current steps and metadata
@@ -200,10 +229,19 @@ async def update_plan(
             ],
         )
 
-        # Add a new step
+        # Append a new step, or insert one at the front
         update_plan(
             "0f9ec8d1-cc4f-4f1b-8f67-8473f06f22b5",
-            updates=[{"operation": "add_step", "step_content": "Verify data quality"}],
+            updates=[
+                {"operation": "add_step", "step_content": "Verify data quality"},
+                {"operation": "add_step", "step_content": "Confirm access", "new_index": 0},
+            ],
+        )
+
+        # Move an existing step to the second position (preserves its id and status)
+        update_plan(
+            "0f9ec8d1-cc4f-4f1b-8f67-8473f06f22b5",
+            updates=[{"operation": "move_step", "step_id": "step_4", "new_index": 1}],
         )
     """
 

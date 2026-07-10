@@ -7,6 +7,7 @@ from framework.exceptions import ToolError
 from framework.models.agent_models import PlanOperation
 from framework.services.artifact_service import ArtifactService
 from tools.internal import plan_update as plan_update_module
+from tools.internal.plan_contract import is_plan_steps_payload
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -385,6 +386,163 @@ async def test_update_plan_targets_newest_instance_for_duplicate_plan_uuid():
 
     assert mock_update.call_args.kwargs["artifact_id"] == "art_newest"
     assert mock_update.call_args.kwargs["expected_version"] == 7
+
+
+def _mixed_status_steps() -> list[dict]:
+    return [
+        {"id": "step_1", "content": "First", "status": "completed", "order": 0},
+        {"id": "step_2", "content": "Second", "status": "in_progress", "order": 1},
+        {"id": "step_3", "content": "Third", "status": "pending", "order": 2},
+    ]
+
+
+@pytest.mark.parametrize(
+    "new_index,expected_ids",
+    [
+        (0, ["step_3", "step_1", "step_2"]),
+        (1, ["step_1", "step_3", "step_2"]),
+        (2, ["step_1", "step_2", "step_3"]),
+        (99, ["step_1", "step_2", "step_3"]),
+    ],
+)
+async def test_move_step_reindexes_and_preserves_ids_and_statuses(new_index, expected_ids):
+    plan = _make_plan(version=1, steps=_mixed_status_steps())
+    updated = _make_plan(version=2)
+
+    with (
+        _patch_list([plan]),
+        _patch_update(return_value=updated) as mock_update,
+    ):
+        await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "move_step", "step_id": "step_3", "new_index": new_index}],
+            **_KWARGS,
+        )
+
+    written_steps = mock_update.call_args.kwargs["content"]["steps"]
+    assert [s["id"] for s in written_steps] == expected_ids
+    assert [s["order"] for s in written_steps] == [0, 1, 2]
+    status_by_id = {s["id"]: s["status"] for s in written_steps}
+    assert status_by_id == {"step_1": "completed", "step_2": "in_progress", "step_3": "pending"}
+    assert is_plan_steps_payload(written_steps)
+
+
+async def test_move_step_without_new_index_raises_tool_error():
+    plan = _make_plan(version=1)
+
+    with (
+        _patch_list([plan]),
+        pytest.raises(ToolError, match="new_index is required for move_step"),
+    ):
+        await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "move_step", "step_id": "step_2"}],
+            **_KWARGS,
+        )
+
+
+async def test_move_step_missing_step_id_raises_tool_error():
+    plan = _make_plan(version=1)
+
+    with (
+        _patch_list([plan]),
+        pytest.raises(ToolError, match="step_id is required for move_step"),
+    ):
+        await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "move_step", "new_index": 0}],
+            **_KWARGS,
+        )
+
+
+async def test_add_step_with_new_index_inserts_mid_plan():
+    plan = _make_plan(version=1)
+    updated = _make_plan(version=2)
+
+    with (
+        _patch_list([plan]),
+        _patch_update(return_value=updated) as mock_update,
+    ):
+        await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "add_step", "step_content": "Inserted", "new_index": 1}],
+            **_KWARGS,
+        )
+
+    written_steps = mock_update.call_args.kwargs["content"]["steps"]
+    assert [s["id"] for s in written_steps] == ["step_1", "step_4", "step_2", "step_3"]
+    assert [s["order"] for s in written_steps] == [0, 1, 2, 3]
+    inserted = written_steps[1]
+    assert inserted["content"] == "Inserted"
+    assert inserted["status"] == "pending"
+    assert is_plan_steps_payload(written_steps)
+
+
+async def test_new_index_rejected_on_non_positional_operation():
+    plan = _make_plan(version=1)
+
+    with (
+        _patch_list([plan]),
+        pytest.raises(ToolError, match="new_index is not valid for complete_step"),
+    ):
+        await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "complete_step", "step_id": "step_1", "new_index": 0}],
+            **_KWARGS,
+        )
+
+
+async def test_start_step_leaves_other_in_progress_steps_untouched():
+    steps = [
+        {"id": "step_1", "content": "First", "status": "in_progress", "order": 0},
+        {"id": "step_2", "content": "Second", "status": "pending", "order": 1},
+    ]
+    plan = _make_plan(version=1, steps=steps)
+    updated = _make_plan(version=2)
+
+    with (
+        _patch_list([plan]),
+        _patch_update(return_value=updated) as mock_update,
+    ):
+        await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "start_step", "step_id": "step_2"}],
+            **_KWARGS,
+        )
+
+    written_steps = mock_update.call_args.kwargs["content"]["steps"]
+    status_by_id = {s["id"]: s["status"] for s in written_steps}
+    assert status_by_id == {"step_1": "in_progress", "step_2": "in_progress"}
+    assert sum(1 for s in written_steps if s["status"] == "in_progress") == 2
+    assert is_plan_steps_payload(written_steps)
+
+
+async def test_batch_two_start_steps_yields_multiple_in_progress():
+    steps = [
+        {"id": "step_1", "content": "First", "status": "pending", "order": 0},
+        {"id": "step_2", "content": "Second", "status": "pending", "order": 1},
+    ]
+    plan = _make_plan(version=1, steps=steps)
+    updated = _make_plan(version=2)
+
+    with (
+        _patch_list([plan]),
+        _patch_update(return_value=updated) as mock_update,
+    ):
+        await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[
+                {"operation": "start_step", "step_id": "step_1"},
+                {"operation": "start_step", "step_id": "step_2"},
+            ],
+            **_KWARGS,
+        )
+
+    written_steps = mock_update.call_args.kwargs["content"]["steps"]
+    status_by_id = {s["id"]: s["status"] for s in written_steps}
+    assert status_by_id == {"step_1": "in_progress", "step_2": "in_progress"}
+    assert sum(1 for s in written_steps if s["status"] == "in_progress") == 2
+    assert is_plan_steps_payload(written_steps)
 
 
 async def test_update_plan_rejects_extra_step_update_fields_before_loading_artifacts():
