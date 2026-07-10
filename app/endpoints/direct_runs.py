@@ -35,6 +35,10 @@ from app.endpoints.execution import (
     router,
 )
 from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
+from app.endpoints.principal_guards import (
+    MACHINE_AGENT_CHAT_SCOPE,
+    require_user_or_scoped_machine_principal,
+)
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
 from app.endpoints.shared import (
     ERROR_CODE_DUPLICATE_IN_FLIGHT,
@@ -47,7 +51,7 @@ from app.endpoints.shared import (
     logger,
     require_sub_agent,
 )
-from app.middleware.auth0_middleware import Auth0User, get_current_user, security
+from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user, security
 from framework.context.tool_context import (
     set_agent_id,
     set_agent_name,
@@ -282,12 +286,21 @@ async def run_tool_directly(
     id: str = Path(..., description="The agent ID"),
     tool_id: str = Path(..., description="The tool ID or name"),
     idempotency_key_header: str | None = Header(None, alias="Idempotency-Key"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: Auth0User = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
-    """Run a tool directly with the given arguments (tenant-scoped with bearer token)."""
+    """Run a tool directly for a user or an ``agentflow:agent:chat`` machine principal.
+
+    User bearer tokens propagate to user-auth tools. Machine callers retain
+    delegated tenant/user context without forwarding their machine bearer token.
+    """
     lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
     try:
+        require_user_or_scoped_machine_principal(
+            current_user,
+            required_scope=MACHINE_AGENT_CHAT_SCOPE,
+            detail="Machine token is missing required scope for direct tool execution.",
+        )
         await _set_request_tool_context(
             current_user=current_user,
             credentials=credentials,

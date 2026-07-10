@@ -14,6 +14,7 @@ from app.endpoints import (
     direct_runs as direct_run_endpoints,
     execution as execution_endpoints,
 )
+from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
 from app.endpoints.shared import set_agent_registry
 from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
 from framework.agents import _prompt_mixin as prompt_mixin_module
@@ -1701,6 +1702,95 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry, monk
         assert isinstance(end.get("content"), dict)
         assert "result" in end["content"]
         assert seen["agent_id"] == "db-agent-tool-test"
+
+
+@pytest.mark.asyncio
+async def test_tool_run_direct_rejects_unscoped_machine_principal(test_registry):
+    from framework.tools.tool import Tool
+
+    async def _unscoped_machine_principal() -> Auth0User:
+        return Auth0User(
+            auth0_user_id="auth0|delegated-user",
+            email="syncly-api",
+            tenant_name="test-tenant",
+            principal_type="machine",
+            auth0_client_id="syncly-api-client",
+            token_subject="syncly-api-client@clients",
+            token_scopes=[],
+        )
+
+    master = Agent(name="MainAgent", description="direct machine scope guard")
+    master.register_tool(Tool(name="machine_scope_tool", description="d", func=lambda: {"ok": True}))
+    agent_id = test_registry.register(master)
+    app.dependency_overrides[get_current_user] = _unscoped_machine_principal
+    app.dependency_overrides[get_current_principal] = _unscoped_machine_principal
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        response = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/machine_scope_tool/run",
+            json={
+                "arguments": {},
+                "conversation_id": "conv_machine_scope",
+                "message_id": "msg_machine_scope",
+                "stream": False,
+            },
+            headers={"Authorization": "Bearer machine-token"},
+        )
+
+    assert response.status_code == 403
+    assert response.json() == {"detail": "Machine token is missing required scope for direct tool execution."}
+
+
+@pytest.mark.asyncio
+async def test_tool_run_direct_accepts_scoped_machine_principal_without_forwarding_bearer(test_registry):
+    from framework.context.tool_context import get_bearer_token, get_tenant_id, get_user_id
+    from framework.tools.tool import Tool
+
+    async def _scoped_machine_principal() -> Auth0User:
+        return Auth0User(
+            auth0_user_id="auth0|delegated-user",
+            email="syncly-api",
+            tenant_name="test-tenant",
+            principal_type="machine",
+            auth0_client_id="syncly-api-client",
+            token_subject="syncly-api-client@clients",
+            token_scopes=[MACHINE_AGENT_CHAT_SCOPE],
+        )
+
+    def machine_context_tool() -> dict[str, str | None]:
+        return {
+            "tenant": get_tenant_id(),
+            "user_id": get_user_id(),
+            "bearer_token": get_bearer_token(),
+        }
+
+    master = Agent(name="MainAgent", description="direct scoped machine execution")
+    master.register_tool(Tool(name="machine_context_tool", description="d", func=machine_context_tool))
+    agent_id = test_registry.register(master)
+    app.dependency_overrides[get_current_user] = _scoped_machine_principal
+    app.dependency_overrides[get_current_principal] = _scoped_machine_principal
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        response = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/machine_context_tool/run",
+            json={
+                "arguments": {},
+                "conversation_id": "conv_machine_context",
+                "message_id": "msg_machine_context",
+                "stream": False,
+            },
+            headers={"Authorization": "Bearer machine-token"},
+        )
+
+    assert response.status_code == 200
+    end_event = next(event for event in response.json()["events"] if event["type"] == "end")
+    assert end_event["content"]["result"] == {
+        "tenant": "test-tenant",
+        "user_id": "auth0|delegated-user",
+        "bearer_token": None,
+    }
 
 
 @pytest.mark.asyncio

@@ -24,6 +24,14 @@ def test_chat_route_uses_current_principal_dependency() -> None:
     assert get_current_principal in dependency_calls
 
 
+def test_direct_tool_route_uses_current_principal_dependency() -> None:
+    route = _get_route(execution_router, "/agent/{id}/tools/{tool_id}/run")
+    dependency_calls = {dependency.call for dependency in route.dependant.dependencies}
+
+    assert get_current_principal in dependency_calls
+    assert get_current_user not in dependency_calls
+
+
 def test_agents_route_uses_current_user_dependency() -> None:
     # /agents is mounted via meta_router (W2.9-era URL consolidation);
     # it's a user-auth endpoint — m2m clients use /internal/evals/agents
