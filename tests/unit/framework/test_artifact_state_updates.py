@@ -9,6 +9,7 @@ from unittest.mock import AsyncMock
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
+from framework.artifacts import specs as artifact_specs
 from framework.artifacts.specs import ArtifactContentValidationError, ArtifactStateValidationError
 from framework.database import postgresql as postgresql_module
 from framework.database.base import ArtifactData, DatabaseConfig
@@ -19,6 +20,12 @@ from framework.services.artifact_service import (
     ArtifactContentPermissionError,
     ArtifactService,
     ArtifactStatePermissionError,
+)
+from tools.internal.plan_contract import (
+    PLAN_ARTIFACT_TYPE,
+    PLAN_DELTA_CONTENT_PREVIEW_CHARS,
+    DraftPlanContent,
+    describe_user_plan_step_delta,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
@@ -401,6 +408,7 @@ class _FakeContentDatabase:
         self.artifact = artifact
         self.persisted_content: dict[str, Any] | None = None
         self.locked_content: dict[str, Any] | None = None
+        self.system_events: list[dict[str, Any]] = []
         self.verify_calls: list[tuple[str, str, str]] = []
 
     async def get_artifact(self, artifact_id: str) -> ArtifactData | None:
@@ -435,16 +443,17 @@ class _FakeContentDatabase:
         *,
         system_event_builder=None,
     ) -> ArtifactData:
+        current_content = self.locked_content
+        if current_content is None:
+            current_content = self.artifact.content if isinstance(self.artifact.content, dict) else {}
         if preserve_content_keys:
-            current_content = self.locked_content
-            if current_content is None:
-                current_content = self.artifact.content if isinstance(self.artifact.content, dict) else {}
             preserved_content = {key: current_content[key] for key in preserve_content_keys if key in current_content}
             content = {**content, **preserved_content}
         self.persisted_content = content
         self.artifact = _artifact_with(self.artifact, content=content)
         if system_event_builder is not None:
-            await system_event_builder(self.artifact)
+            self.system_events.extend(await system_event_builder(self.artifact, current_content))
+        self.system_events.extend(system_events)
         return self.artifact
 
 
@@ -923,8 +932,12 @@ async def test_postgres_content_update_appends_explicit_system_events_to_builder
         assert conversation_id == "conv_1"
         recorded_events.extend(system_events)
 
-    async def _builder(updated_artifact: ArtifactData) -> list[dict[str, Any]]:
+    async def _builder(
+        updated_artifact: ArtifactData,
+        previous_content: dict[str, Any],
+    ) -> list[dict[str, Any]]:
         assert updated_artifact.content == {"version": 2}
+        assert previous_content == {"version": 1}
         return [builder_event]
 
     monkeypatch.setattr(database, "_upsert_system_events_or_bump_conversation_activity", _record_events)
@@ -1012,3 +1025,281 @@ async def test_postgres_content_state_update_appends_explicit_system_events_to_b
 
     assert recorded_events == [builder_event, explicit_event]
     assert session.committed is True
+
+
+def _plan_step(step_id: str, content: str, status: str, order: int) -> dict[str, Any]:
+    return {"id": step_id, "content": content, "status": status, "order": order}
+
+
+def _plan_content(steps: list[dict[str, Any]], *, original_query: str = "Research the account") -> dict[str, Any]:
+    return {
+        "plan_uuid": "b1891c53",
+        "version": 1,
+        "original_query": original_query,
+        "steps": steps,
+    }
+
+
+def test_describe_plan_delta_reports_removed_added_and_status_change() -> None:
+    old_steps = [
+        _plan_step("step_1", "Gather ARR", "completed", 0),
+        _plan_step("step_3", "Propose three tiers", "pending", 1),
+        _plan_step("step_5", "Summarize metrics", "completed", 2),
+    ]
+    new_steps = [
+        _plan_step("step_1", "Gather ARR", "completed", 0),
+        _plan_step("step_4", "Compare vendors", "pending", 1),
+        _plan_step("step_5", "Summarize metrics", "in_progress", 2),
+    ]
+
+    delta = describe_user_plan_step_delta(old_steps, new_steps)
+
+    assert delta == (
+        'The user made the following updates to the plan: removed step_3 ("Propose three tiers"); '
+        'added step_4 ("Compare vendors", pending); '
+        "changed step_5 status completed→in_progress. Follow the revised plan."
+    )
+
+
+def test_describe_plan_delta_reports_content_edit_and_truncates_long_bodies() -> None:
+    long_old = "Draft " + "x" * 200
+    long_new = "Rewrite " + "y" * 200
+    old_steps = [_plan_step("step_1", long_old, "pending", 0)]
+    new_steps = [_plan_step("step_1", long_new, "pending", 0)]
+
+    delta = describe_user_plan_step_delta(old_steps, new_steps)
+
+    assert delta is not None
+    assert "changed step_1 text" in delta
+    assert "…" in delta
+    # Each preview is capped at the configured width (ellipsis replaces the last char).
+    assert long_old[: PLAN_DELTA_CONTENT_PREVIEW_CHARS - 1] in delta
+    assert long_new[: PLAN_DELTA_CONTENT_PREVIEW_CHARS - 1] in delta
+    assert long_old not in delta
+
+
+def test_describe_plan_delta_collapses_preview_whitespace() -> None:
+    old_steps = [_plan_step("step_1", "Draft\n\n  the summary", "pending", 0)]
+    new_steps = [_plan_step("step_1", "Rewrite\t the summary", "pending", 0)]
+
+    delta = describe_user_plan_step_delta(old_steps, new_steps)
+
+    assert delta is not None
+    assert 'changed step_1 text "Draft the summary"→"Rewrite the summary"' in delta
+
+
+def test_describe_plan_delta_reports_reordered_existing_steps() -> None:
+    old_steps = [
+        _plan_step("step_1", "Gather ARR", "completed", 0),
+        _plan_step("step_2", "Draft summary", "pending", 1),
+        _plan_step("step_3", "Review findings", "pending", 2),
+    ]
+    new_steps = [
+        _plan_step("step_3", "Review findings", "pending", 0),
+        _plan_step("step_1", "Gather ARR", "completed", 1),
+        _plan_step("step_2", "Draft summary", "pending", 2),
+    ]
+
+    delta = describe_user_plan_step_delta(old_steps, new_steps)
+
+    assert delta == (
+        "The user made the following updates to the plan: reordered existing steps to step_3, step_1, step_2. "
+        "Follow the revised plan."
+    )
+
+
+def test_describe_plan_delta_returns_none_when_steps_unchanged() -> None:
+    steps = [
+        _plan_step("step_1", "Gather ARR", "completed", 0),
+        _plan_step("step_2", "Draft summary", "in_progress", 1),
+    ]
+
+    assert describe_user_plan_step_delta(steps, [dict(step) for step in steps]) is None
+
+
+def test_describe_plan_delta_returns_none_for_malformed_steps() -> None:
+    valid = [_plan_step("step_1", "Gather ARR", "completed", 0)]
+    # A user edit persisted through an unschema'd path can carry a step missing
+    # required keys; the delta must skip rather than raise on field access.
+    malformed = [{"content": "Gather ARR", "status": "completed", "order": 0}]
+
+    assert describe_user_plan_step_delta(malformed, valid) is None
+    assert describe_user_plan_step_delta(valid, malformed) is None
+    assert describe_user_plan_step_delta([{"id": "step_1"}], ["not-a-dict"]) is None
+
+
+def _patch_plan_context_spec(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _load_artifact_context_spec(_db: Any, _artifact_type: str):
+        return SimpleNamespace(label="Plan"), None
+
+    monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
+    monkeypatch.setitem(artifact_specs._CONTENT_SCHEMAS, PLAN_ARTIFACT_TYPE, DraftPlanContent)
+
+
+async def test_user_plan_edit_writes_attributed_action_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = _plan_content(
+        [
+            _plan_step("step_1", "Gather ARR", "completed", 0),
+            _plan_step("step_2", "Draft summary", "pending", 1),
+        ]
+    )
+    db = _FakeContentDatabase(_content_artifact("draft_plan", original))
+    _patch_artifact_service_database(monkeypatch, db)
+    _patch_plan_context_spec(monkeypatch)
+
+    edited = _plan_content([_plan_step("step_1", "Gather ARR", "completed", 0)])
+    await ArtifactService.update_artifact_content_for_user(
+        artifact_id="art_1",
+        content=edited,
+        updated_by_part_id="user_1",
+        user_id="user_1",
+    )
+
+    assert len(db.system_events) == 1
+    event = db.system_events[0]
+    assert event["part_id"].startswith("ctx_action_art_1_user_edited_")
+    assert event["extra_metadata"]["trigger_type"] == "artifact_action"
+    assert 'action="user_edited"' in event["content"]
+    assert 'removed step_2 ("Draft summary")' in event["content"]
+    assert "Follow the revised plan." in event["content"]
+
+
+async def test_user_plan_edit_diffs_from_locked_content(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeContentDatabase(
+        _content_artifact(
+            "draft_plan",
+            _plan_content(
+                [
+                    _plan_step("step_1", "Gather ARR", "completed", 0),
+                    _plan_step("step_2", "Stale step", "pending", 1),
+                ]
+            ),
+        )
+    )
+    db.locked_content = _plan_content(
+        [
+            _plan_step("step_1", "Gather ARR", "completed", 0),
+            _plan_step("step_3", "Concurrent step", "pending", 1),
+        ]
+    )
+    _patch_artifact_service_database(monkeypatch, db)
+    _patch_plan_context_spec(monkeypatch)
+
+    await ArtifactService.update_artifact_content_for_user(
+        artifact_id="art_1",
+        content=_plan_content([_plan_step("step_1", "Gather ARR", "completed", 0)]),
+        updated_by_part_id="user_1",
+        user_id="user_1",
+    )
+
+    assert len(db.system_events) == 1
+    assert 'removed step_3 ("Concurrent step")' in db.system_events[0]["content"]
+    assert "Stale step" not in db.system_events[0]["content"]
+
+
+async def test_two_user_plan_edits_write_two_distinct_parts(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeContentDatabase(
+        _content_artifact(
+            "draft_plan",
+            _plan_content(
+                [
+                    _plan_step("step_1", "Gather ARR", "pending", 0),
+                    _plan_step("step_2", "Draft summary", "pending", 1),
+                ]
+            ),
+        )
+    )
+    _patch_artifact_service_database(monkeypatch, db)
+    _patch_plan_context_spec(monkeypatch)
+
+    await ArtifactService.update_artifact_content_for_user(
+        artifact_id="art_1",
+        content=_plan_content(
+            [
+                _plan_step("step_1", "Gather ARR", "in_progress", 0),
+                _plan_step("step_2", "Draft summary", "pending", 1),
+            ]
+        ),
+        updated_by_part_id="user_1",
+        user_id="user_1",
+    )
+    await ArtifactService.update_artifact_content_for_user(
+        artifact_id="art_1",
+        content=_plan_content([_plan_step("step_1", "Gather ARR", "in_progress", 0)]),
+        updated_by_part_id="user_1",
+        user_id="user_1",
+    )
+
+    assert len(db.system_events) == 2
+    assert db.system_events[0]["part_id"] != db.system_events[1]["part_id"]
+    assert "changed step_1 status pending→in_progress" in db.system_events[0]["content"]
+    assert 'removed step_2 ("Draft summary")' in db.system_events[1]["content"]
+
+
+async def test_user_plan_edit_without_step_change_writes_no_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    steps = [_plan_step("step_1", "Gather ARR", "pending", 0)]
+    db = _FakeContentDatabase(_content_artifact("draft_plan", _plan_content(steps, original_query="Old query")))
+    _patch_artifact_service_database(monkeypatch, db)
+    _patch_plan_context_spec(monkeypatch)
+
+    await ArtifactService.update_artifact_content_for_user(
+        artifact_id="art_1",
+        content=_plan_content([dict(step) for step in steps], original_query="New query"),
+        updated_by_part_id="user_1",
+        user_id="user_1",
+    )
+
+    assert db.system_events == []
+
+
+async def test_user_plan_edit_rejects_non_list_steps(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeContentDatabase(
+        _content_artifact("draft_plan", _plan_content([_plan_step("step_1", "Gather ARR", "pending", 0)]))
+    )
+    _patch_artifact_service_database(monkeypatch, db)
+    _patch_plan_context_spec(monkeypatch)
+
+    with pytest.raises(ArtifactContentValidationError):
+        await ArtifactService.update_artifact_content_for_user(
+            artifact_id="art_1",
+            content={"plan_uuid": "b1891c53", "version": 2, "original_query": "Research the account"},
+            updated_by_part_id="user_1",
+            user_id="user_1",
+        )
+
+    assert db.persisted_content is None
+    assert db.system_events == []
+
+
+async def test_user_plan_edit_rejects_unexpected_step_fields(monkeypatch: pytest.MonkeyPatch) -> None:
+    original = _plan_content([_plan_step("step_1", "Gather ARR", "pending", 0)])
+    db = _FakeContentDatabase(_content_artifact("draft_plan", original))
+    _patch_artifact_service_database(monkeypatch, db)
+    _patch_plan_context_spec(monkeypatch)
+    edited_step = {**_plan_step("step_1", "Gather ARR", "completed", 0), "metadata": {"source": "user"}}
+
+    with pytest.raises(ArtifactContentValidationError):
+        await ArtifactService.update_artifact_content_for_user(
+            artifact_id="art_1",
+            content=_plan_content([edited_step]),
+            updated_by_part_id="user_1",
+            user_id="user_1",
+        )
+
+    assert db.persisted_content is None
+    assert db.system_events == []
+
+
+async def test_non_plan_content_edit_writes_no_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeContentDatabase(_content_artifact("podcast_episode", {"title": "Ep 1"}))
+    _patch_artifact_service_database(monkeypatch, db)
+    _patch_plan_context_spec(monkeypatch)
+
+    await ArtifactService.update_artifact_content_for_user(
+        artifact_id="art_1",
+        content={"title": "Ep 1 (edited)"},
+        updated_by_part_id="user_1",
+        user_id="user_1",
+    )
+
+    assert db.system_events == []

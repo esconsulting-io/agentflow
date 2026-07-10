@@ -2443,7 +2443,7 @@ class PostgreSQLDatabase(
         preserve_content_keys: Sequence[str] = (),
         *,
         system_event_builder: Callable[
-            [ArtifactData],
+            [ArtifactData, dict[str, Any]],
             Awaitable[Sequence[dict[str, Any]]] | Sequence[dict[str, Any]],
         ]
         | None = None,
@@ -2472,7 +2472,11 @@ class PostgreSQLDatabase(
                     db_artifact.updated_by_part_id = updated_by_part_id
                     db_artifact.updated_at = utc_now_aware()
                 updated_artifact = self._artifact_to_data(db_artifact)
-                resolved_system_events = await self._build_system_events(system_event_builder, updated_artifact)
+                resolved_system_events = await self._build_system_events(
+                    system_event_builder,
+                    updated_artifact,
+                    current_content,
+                )
                 resolved_system_events = [*resolved_system_events, *system_events]
 
                 if content_changed:

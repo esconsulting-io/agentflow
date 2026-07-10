@@ -2,8 +2,9 @@
 
 from __future__ import annotations
 
-import re
 from typing import Any
+
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, field_validator, model_validator
 
 from framework.models.agent_models import StepStatus
 
@@ -13,9 +14,47 @@ MAX_PLAN_STEP_ID_CHARS = 64
 MAX_PLAN_STEP_CONTENT_CHARS = 1000
 PLAN_STEP_ID_PATTERN = r"^step_\d+$"
 PLAN_STEP_KEYS = frozenset({"id", "content", "status", "order"})
-PLAN_STEP_STATUSES = frozenset(status.value for status in StepStatus)
 
-_PLAN_STEP_ID_RE = re.compile(PLAN_STEP_ID_PATTERN)
+# How much of a step's body to show in an edit-delta clause before eliding.
+PLAN_DELTA_CONTENT_PREVIEW_CHARS = 60
+
+
+class DraftPlanStep(BaseModel):
+    """Strict persisted step contract for ``draft_plan`` artifacts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str = Field(max_length=MAX_PLAN_STEP_ID_CHARS, pattern=PLAN_STEP_ID_PATTERN)
+    content: str = Field(min_length=1, max_length=MAX_PLAN_STEP_CONTENT_CHARS)
+    status: StepStatus
+    order: StrictInt = Field(ge=0)
+
+    @field_validator("content")
+    @classmethod
+    def _require_nonblank_content(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("plan step content must not be blank")
+        return value
+
+
+class DraftPlanContent(BaseModel):
+    """Strict persisted content contract for ``draft_plan`` artifacts."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    plan_uuid: str = Field(min_length=1)
+    version: StrictInt = Field(ge=PLAN_VERSION)
+    original_query: str = Field(min_length=1)
+    steps: list[DraftPlanStep]
+
+    @model_validator(mode="after")
+    def _validate_step_identity_and_order(self) -> DraftPlanContent:
+        step_ids = [step.id for step in self.steps]
+        if len(step_ids) != len(set(step_ids)):
+            raise ValueError("plan step ids must be unique")
+        if any(step.order != index for index, step in enumerate(self.steps)):
+            raise ValueError("plan step order must match its array index")
+        return self
 
 
 def plan_step_id(index: int) -> str:
@@ -27,30 +66,14 @@ def is_plan_version(value: Any) -> bool:
 
 
 def is_plan_step_payload(step: Any, *, expected_order: int, seen_step_ids: set[str]) -> bool:
-    if not isinstance(step, dict) or set(step) != PLAN_STEP_KEYS:
+    try:
+        parsed = DraftPlanStep.model_validate(step)
+    except ValidationError:
+        return False
+    if parsed.id in seen_step_ids or parsed.order != expected_order:
         return False
 
-    step_id = step["id"]
-    content = step["content"]
-    status = step["status"]
-    order = step["order"]
-
-    if (
-        not isinstance(step_id, str)
-        or _PLAN_STEP_ID_RE.fullmatch(step_id) is None
-        or step_id in seen_step_ids
-        or not isinstance(content, str)
-        or not content.strip()
-        or len(content) > MAX_PLAN_STEP_CONTENT_CHARS
-        or not isinstance(status, str)
-        or status not in PLAN_STEP_STATUSES
-        or isinstance(order, bool)
-        or not isinstance(order, int)
-        or order != expected_order
-    ):
-        return False
-
-    seen_step_ids.add(step_id)
+    seen_step_ids.add(parsed.id)
     return True
 
 
@@ -62,3 +85,66 @@ def is_plan_steps_payload(steps: Any) -> bool:
         is_plan_step_payload(step, expected_order=index, seen_step_ids=seen_step_ids)
         for index, step in enumerate(steps)
     )
+
+
+def _plan_step_preview(content: str) -> str:
+    text = " ".join(content.split())
+    if len(text) <= PLAN_DELTA_CONTENT_PREVIEW_CHARS:
+        return text
+    return text[: PLAN_DELTA_CONTENT_PREVIEW_CHARS - 1].rstrip() + "…"
+
+
+def describe_user_plan_step_delta(old_steps: list[dict[str, Any]], new_steps: list[dict[str, Any]]) -> str | None:
+    """Summarize a user's plan-step edits as attributed direction for the agent.
+
+    Diffs two ``draft_plan`` step lists (each step ``{id, content, status, order}``,
+    per the plan contract), matched by ``id``, and returns one concise sentence:
+
+        The user made the following updates to the plan: removed step_3
+        ("Propose three…"); added step_4 ("Compare…", pending); changed step_5
+        status completed→in_progress. Follow the revised plan.
+
+    Reports removed steps, added steps (id + content preview + status), reordered
+    existing steps, content edits (old→new preview), and status changes.
+
+    Both sides must satisfy the plan-steps contract (``id``/``content``/``status``
+    /``order`` per step). A legacy row may predate the registered content schema,
+    so a non-conforming payload yields ``None`` rather than unsafe field access.
+    """
+    if not is_plan_steps_payload(old_steps) or not is_plan_steps_payload(new_steps):
+        return None
+
+    old_by_id = {step["id"]: step for step in old_steps}
+    new_by_id = {step["id"]: step for step in new_steps}
+
+    clauses: list[str] = []
+
+    for step in old_steps:
+        if step["id"] not in new_by_id:
+            clauses.append(f'removed {step["id"]} ("{_plan_step_preview(step["content"])}")')
+
+    for step in new_steps:
+        if step["id"] not in old_by_id:
+            clauses.append(f'added {step["id"]} ("{_plan_step_preview(step["content"])}", {step["status"]})')
+
+    old_common_ids = [step["id"] for step in old_steps if step["id"] in new_by_id]
+    new_common_ids = [step["id"] for step in new_steps if step["id"] in old_by_id]
+    if old_common_ids != new_common_ids:
+        clauses.append(f"reordered existing steps to {', '.join(new_common_ids)}")
+
+    for step in new_steps:
+        old_step = old_by_id.get(step["id"])
+        if old_step is None:
+            continue
+        if old_step["content"] != step["content"]:
+            clauses.append(
+                f'changed {step["id"]} text "{_plan_step_preview(old_step["content"])}"'
+                f'→"{_plan_step_preview(step["content"])}"'
+            )
+        if old_step["status"] != step["status"]:
+            clauses.append(f"changed {step['id']} status {old_step['status']}→{step['status']}")
+
+    if not clauses:
+        return None
+
+    return f"The user made the following updates to the plan: {'; '.join(clauses)}. Follow the revised plan."

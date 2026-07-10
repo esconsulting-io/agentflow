@@ -31,6 +31,7 @@ from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
 from framework.utils.datetime_utils import iso_or_none
+from tools.internal.plan_contract import PLAN_ARTIFACT_TYPE, describe_user_plan_step_delta
 
 logger = get_logger()
 
@@ -250,6 +251,32 @@ def _build_artifact_action_events_from_spec(
             )
         )
     return events
+
+
+def _build_user_plan_edit_event(
+    spec: Any | None,
+    artifact: ArtifactData,
+    previous_content: dict[str, Any],
+) -> dict[str, Any] | None:
+    if spec is None or artifact.artifact_type != PLAN_ARTIFACT_TYPE:
+        return None
+    updated_content = artifact.content if isinstance(artifact.content, dict) else {}
+    previous_steps = previous_content.get("steps")
+    updated_steps = updated_content.get("steps")
+    if not isinstance(previous_steps, list) or not isinstance(updated_steps, list):
+        return None
+    delta = describe_user_plan_step_delta(previous_steps, updated_steps)
+    if delta is None:
+        return None
+    return build_artifact_action_event_payload(
+        artifact_id=artifact.id,
+        artifact_type=PLAN_ARTIFACT_TYPE,
+        label=spec.label,
+        action_name="user_edited",
+        timestamp=iso_or_none(datetime.now(timezone.utc), assume_utc=True),
+        summary=delta,
+        unique_suffix=uuid.uuid4().hex[:12],
+    )
 
 
 def _serialize_replay_summary(summary_dict: dict[str, Any]) -> str:
@@ -969,23 +996,30 @@ class ArtifactService:
         )
         spec, summarizer = await _load_artifact_context_spec(db, artifact.artifact_type)
 
-        async def _build_locked_summary_events(updated_artifact: ArtifactData) -> list[dict[str, Any]]:
+        async def _build_locked_system_events(
+            updated_artifact: ArtifactData,
+            previous_content: dict[str, Any],
+        ) -> list[dict[str, Any]]:
             updated_state = updated_artifact.state if isinstance(updated_artifact.state, dict) else {}
             updated_content = updated_artifact.content if isinstance(updated_artifact.content, dict) else {}
-            return _build_artifact_summary_events_from_spec(
+            events = _build_artifact_summary_events_from_spec(
                 spec,
                 summarizer,
                 updated_artifact,
                 updated_content,
                 updated_state,
             )
+            user_plan_edit_event = _build_user_plan_edit_event(spec, updated_artifact, previous_content)
+            if user_plan_edit_event is not None:
+                events.append(user_plan_edit_event)
+            return events
 
         artifact = await db.update_artifact_content_with_system_events(
             artifact_id,
             normalized_content,
             updated_by_part_id,
             preserve_content_keys=server_managed_content_keys,
-            system_event_builder=_build_locked_summary_events,
+            system_event_builder=_build_locked_system_events,
             expected_version=expected_version,
         )
         await ArtifactService._sync_review_marker(artifact)

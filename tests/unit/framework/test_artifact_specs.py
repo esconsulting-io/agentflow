@@ -411,6 +411,37 @@ class TestSummarizeDraftPlan:
             "order": index - 1,
         }
 
+    def test_content_schema_enforces_step_contract(self):
+        assert get_content_schema("draft_plan") is not None
+        normalized = normalize_artifact_content(
+            "draft_plan",
+            {
+                "plan_uuid": "plan-1",
+                "version": 1,
+                "original_query": "Research the account",
+                "steps": [{"id": "step_1", "content": "Gather ARR", "status": "pending", "order": 0}],
+            },
+        )
+        assert normalized["steps"][0]["status"] == "pending"
+        with pytest.raises(ArtifactContentValidationError):
+            normalize_artifact_content(
+                "draft_plan",
+                {
+                    "plan_uuid": "plan-1",
+                    "version": 1,
+                    "original_query": "Research the account",
+                    "steps": [
+                        {
+                            "id": "step_1",
+                            "content": "Gather ARR",
+                            "status": "pending",
+                            "order": 0,
+                            "metadata": {},
+                        }
+                    ],
+                },
+            )
+
     def test_full_content_lists_every_step_with_status(self):
         steps = [self._step(i, "pending") for i in range(1, 8)]
         steps[0]["status"] = "completed"

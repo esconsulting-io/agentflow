@@ -1,6 +1,7 @@
 from typing import Any
 
 from framework.artifacts import artifact
+from tools.internal.plan_contract import DraftPlanContent
 
 
 @artifact(
@@ -8,6 +9,7 @@ from framework.artifacts import artifact
     label="Plan",
     icon="checklist",
     in_progress_status="Planning",
+    content_schema=DraftPlanContent,
     description="A multi-step plan for user review, produced by the planning capability tool; the model never authors its XML.",
     auto_open="on_output",
     supports_streaming=False,
