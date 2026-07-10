@@ -14,6 +14,8 @@ from framework.artifacts.specs import ArtifactContentValidationError, ArtifactSt
 from framework.database import postgresql as postgresql_module
 from framework.database.base import ArtifactData, DatabaseConfig
 from framework.database.postgresql import PostgreSQLDatabase
+from framework.exceptions import OptimisticLockError
+from framework.models.agent_models import PlanOperation, StepStatus
 from framework.services import artifact_service as artifact_service_module
 from framework.services.artifact_service import (
     APPROVAL_ARTIFACT_TYPE,
@@ -27,6 +29,7 @@ from tools.internal.plan_contract import (
     DraftPlanContent,
     describe_user_plan_step_delta,
 )
+from tools.internal.plan_update import PlanStepNotFoundError, StepUpdate, UserPlanOpError, UserStepUpdate
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
@@ -1303,3 +1306,249 @@ async def test_non_plan_content_edit_writes_no_event(monkeypatch: pytest.MonkeyP
     )
 
     assert db.system_events == []
+
+
+class _ConflictOncePlanDatabase:
+    """Fake DB whose first persist raises a lock conflict after a concurrent write lands.
+
+    Models a non-overlapping race: between the user's read and write, the agent completes
+    a different step. The user's ops must re-apply to that fresh state, not 409.
+    """
+
+    def __init__(self, artifact: ArtifactData) -> None:
+        self.artifact = artifact
+        self.persist_attempts = 0
+        self.persisted_content: dict[str, Any] | None = None
+        self.system_events: list[dict[str, Any]] = []
+
+    async def get_artifact(self, artifact_id: str) -> ArtifactData | None:
+        return self.artifact if artifact_id == self.artifact.id else None
+
+    async def verify_conversation_access(
+        self,
+        conversation_id: str,
+        user_id: str,
+        *,
+        required_access_level: str = "viewer",
+    ) -> bool:
+        return True
+
+    async def update_artifact_content_with_system_events(
+        self,
+        artifact_id: str,
+        content: dict[str, Any],
+        updated_by_part_id: str,
+        system_events: Sequence[dict[str, Any]] = (),
+        expected_version: int | None = None,
+        preserve_content_keys: Sequence[str] = (),
+        *,
+        system_event_builder=None,
+    ) -> ArtifactData:
+        self.persist_attempts += 1
+        current_content = self.artifact.content if isinstance(self.artifact.content, dict) else {}
+        if self.persist_attempts == 1:
+            concurrent_steps = [dict(step) for step in self.artifact.content["steps"]]
+            concurrent_steps[0]["status"] = "completed"
+            concurrent = {
+                **self.artifact.content,
+                "version": self.artifact.content["version"] + 1,
+                "steps": concurrent_steps,
+            }
+            self.artifact = _artifact_with(self.artifact, content=concurrent)
+            raise OptimisticLockError("Optimistic lock failed: expected 1, found 2")
+        self.persisted_content = content
+        self.artifact = _artifact_with(self.artifact, content=content)
+        if system_event_builder is not None:
+            self.system_events.extend(await system_event_builder(self.artifact, current_content))
+        self.system_events.extend(system_events)
+        return self.artifact
+
+
+async def test_apply_plan_ops_persists_bumps_version_and_emits_event(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeContentDatabase(
+        _content_artifact(
+            "draft_plan",
+            _plan_content(
+                [
+                    _plan_step("step_1", "Gather ARR", "pending", 0),
+                    _plan_step("step_2", "Draft summary", "pending", 1),
+                ]
+            ),
+        )
+    )
+    _patch_artifact_service_database(monkeypatch, db)
+    _patch_plan_context_spec(monkeypatch)
+
+    updated = await ArtifactService.apply_plan_ops_for_user(
+        artifact_id="art_1",
+        updates=[UserStepUpdate(operation=PlanOperation.SET_STATUS, step_id="step_2", status=StepStatus.IN_PROGRESS)],
+        updated_by_part_id="user_1",
+        user_id="user_1",
+    )
+
+    assert updated is not None
+    assert db.persisted_content is not None
+    assert db.persisted_content["version"] == 2
+    assert {s["id"]: s["status"] for s in db.persisted_content["steps"]} == {
+        "step_1": "pending",
+        "step_2": "in_progress",
+    }
+    assert len(db.system_events) == 1
+    assert 'action="user_edited"' in db.system_events[0]["content"]
+    assert "changed step_2 status pending→in_progress" in db.system_events[0]["content"]
+    assert "Follow the revised plan." in db.system_events[0]["content"]
+
+
+async def test_apply_plan_ops_reuses_atomic_diff_event_for_reorder(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeContentDatabase(
+        _content_artifact(
+            "draft_plan",
+            _plan_content(
+                [
+                    _plan_step("step_1", "Gather ARR", "pending", 0),
+                    _plan_step("step_2", "Draft summary", "pending", 1),
+                ]
+            ),
+        )
+    )
+    _patch_artifact_service_database(monkeypatch, db)
+    _patch_plan_context_spec(monkeypatch)
+
+    await ArtifactService.apply_plan_ops_for_user(
+        artifact_id="art_1",
+        updates=[UserStepUpdate(operation=PlanOperation.MOVE_STEP, step_id="step_1", new_index=1)],
+        updated_by_part_id="user_1",
+        user_id="user_1",
+    )
+
+    assert db.persisted_content is not None
+    assert [s["id"] for s in db.persisted_content["steps"]] == ["step_2", "step_1"]
+    assert len(db.system_events) == 1
+    assert "reordered existing steps to step_2, step_1" in db.system_events[0]["content"]
+
+
+async def test_apply_plan_ops_retries_and_merges_fresh_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _ConflictOncePlanDatabase(
+        _content_artifact(
+            "draft_plan",
+            _plan_content(
+                [
+                    _plan_step("step_1", "Gather ARR", "pending", 0),
+                    _plan_step("step_2", "Draft summary", "pending", 1),
+                ]
+            ),
+        )
+    )
+    _patch_artifact_service_database(monkeypatch, db)
+    _patch_plan_context_spec(monkeypatch)
+
+    updated = await ArtifactService.apply_plan_ops_for_user(
+        artifact_id="art_1",
+        updates=[UserStepUpdate(operation=PlanOperation.SET_STATUS, step_id="step_2", status=StepStatus.IN_PROGRESS)],
+        updated_by_part_id="user_1",
+        user_id="user_1",
+    )
+
+    assert updated is not None
+    assert db.persist_attempts == 2
+    assert db.persisted_content is not None
+    # The agent's concurrent completion of step_1 survives; the user's step_2 op also lands.
+    assert {s["id"]: s["status"] for s in db.persisted_content["steps"]} == {
+        "step_1": "completed",
+        "step_2": "in_progress",
+    }
+    assert db.persisted_content["version"] == 3
+    assert len(db.system_events) == 1
+    assert "changed step_2 status pending→in_progress" in db.system_events[0]["content"]
+
+
+async def test_apply_plan_ops_deleted_target_raises_step_not_found(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeContentDatabase(
+        _content_artifact("draft_plan", _plan_content([_plan_step("step_1", "Gather ARR", "pending", 0)]))
+    )
+    _patch_artifact_service_database(monkeypatch, db)
+    _patch_plan_context_spec(monkeypatch)
+
+    with pytest.raises(PlanStepNotFoundError, match="step_9 not found"):
+        await ArtifactService.apply_plan_ops_for_user(
+            artifact_id="art_1",
+            updates=[UserStepUpdate(operation=PlanOperation.SET_STATUS, step_id="step_9", status=StepStatus.COMPLETED)],
+            updated_by_part_id="user_1",
+            user_id="user_1",
+        )
+
+
+async def test_apply_plan_ops_rejects_non_plan_artifact(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeContentDatabase(_content_artifact("podcast_episode", {"title": "Ep 1"}))
+    _patch_artifact_service_database(monkeypatch, db)
+
+    with pytest.raises(UserPlanOpError, match="only supported for draft_plan"):
+        await ArtifactService.apply_plan_ops_for_user(
+            artifact_id="art_1",
+            updates=[UserStepUpdate(operation=PlanOperation.SET_STATUS, step_id="step_1", status=StepStatus.COMPLETED)],
+            updated_by_part_id="user_1",
+            user_id="user_1",
+        )
+
+
+async def test_apply_plan_ops_rejects_agent_only_operation(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeContentDatabase(
+        _content_artifact("draft_plan", _plan_content([_plan_step("step_1", "Gather ARR", "pending", 0)]))
+    )
+    _patch_artifact_service_database(monkeypatch, db)
+
+    with pytest.raises(UserPlanOpError, match="not available for user plan edits"):
+        await ArtifactService.apply_plan_ops_for_user(
+            artifact_id="art_1",
+            updates=[StepUpdate(operation=PlanOperation.START_STEP, step_id="step_1")],
+            updated_by_part_id="user_1",
+            user_id="user_1",
+        )
+
+
+async def test_apply_plan_ops_returns_plain_validation_message(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeContentDatabase(_content_artifact("draft_plan", _plan_content([])))
+    _patch_artifact_service_database(monkeypatch, db)
+
+    with pytest.raises(UserPlanOpError) as exc_info:
+        await ArtifactService.apply_plan_ops_for_user(
+            artifact_id="art_1",
+            updates=[UserStepUpdate(operation=PlanOperation.ADD_STEP)],
+            updated_by_part_id="user_1",
+            user_id="user_1",
+        )
+
+    assert str(exc_info.value) == "step_content is required for add_step operation"
+
+
+async def test_apply_plan_ops_returns_none_without_access(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeContentDatabase(
+        _content_artifact("draft_plan", _plan_content([_plan_step("step_1", "Gather ARR", "pending", 0)]))
+    )
+    db.verify_conversation_access = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    _patch_artifact_service_database(monkeypatch, db)
+
+    updated = await ArtifactService.apply_plan_ops_for_user(
+        artifact_id="art_1",
+        updates=[UserStepUpdate(operation=PlanOperation.SET_STATUS, step_id="step_1", status=StepStatus.COMPLETED)],
+        updated_by_part_id="user_1",
+        user_id="user_1",
+    )
+
+    assert updated is None
+    assert db.system_events == []
+
+
+async def test_apply_plan_ops_checks_access_before_artifact_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    db = _FakeContentDatabase(_content_artifact("podcast_episode", {"title": "Ep 1"}))
+    db.verify_conversation_access = AsyncMock(return_value=False)  # type: ignore[method-assign]
+    _patch_artifact_service_database(monkeypatch, db)
+
+    updated = await ArtifactService.apply_plan_ops_for_user(
+        artifact_id="art_1",
+        updates=[UserStepUpdate(operation=PlanOperation.ADD_STEP, step_content="Gather ARR")],
+        updated_by_part_id="user_1",
+        user_id="user_1",
+    )
+
+    assert updated is None

@@ -37,7 +37,7 @@ from framework.artifacts.specs import (
 )
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
-from framework.exceptions import ToolError
+from framework.exceptions import OptimisticLockError, ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text
@@ -55,6 +55,12 @@ from framework.services.outbox_handlers import (
 )
 from framework.services.outbox_service import enqueue_outbox
 from framework.utils.graphql_helper import execute_graphql
+from tools.internal.plan_update import (
+    MAX_PLAN_UPDATES,
+    PlanStepNotFoundError,
+    UserPlanOpError,
+    UserStepUpdate,
+)
 
 logger = get_logger()
 
@@ -184,13 +190,42 @@ class ArtifactStateUpdate(BaseModel):
     state: dict[str, Any]
 
 
+class PlanStepOp(UserStepUpdate):
+    """A single step op on the content-update wire (camelCase: stepId, stepContent, newIndex).
+
+    Inherits ``UserStepUpdate`` fields and validation (patterns, lengths, ``extra=forbid``)
+    so the op vocabulary has one definition; only the wire casing differs from the
+    snake_case the agent's ``update_plan`` tool uses.
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
+
+
 class ArtifactContentUpdate(BaseModel):
-    """Request body for updating artifact content."""
+    """Request body for updating artifact content.
 
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True)
+    Carries exactly one of ``content`` (whole-content blob, any artifact type) or ``ops``
+    (step-level ops for ``draft_plan``). Ops merge item-by-item on the server so a user
+    edit to one step does not conflict with a concurrent write to another.
 
-    content: dict[str, Any]
+    ``expected_version`` is the optimistic-lock token for the ``content`` path only. The
+    ``ops`` path re-reads fresh state and re-applies, so it is not version-gated (a 409
+    surfaces only when an op targets a concurrently-removed step).
+    """
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
+
+    content: dict[str, Any] | None = None
+    ops: list[PlanStepOp] | None = Field(default=None, min_length=1, max_length=MAX_PLAN_UPDATES)
     expected_version: StrictInt | None = None
+
+    @model_validator(mode="after")
+    def _exactly_one_body(self) -> Self:
+        if (self.content is None) == (self.ops is None):
+            raise ValueError("Provide exactly one of 'content' or 'ops'")
+        if self.ops is not None and self.expected_version is not None:
+            raise ValueError("'expectedVersion' is only valid with 'content'")
+        return self
 
 
 class ArtifactActionRequest(BaseModel):
@@ -945,16 +980,51 @@ async def record_artifact_action(
     )
 
 
+async def _apply_plan_ops(
+    artifact_id: str,
+    ops: list[PlanStepOp],
+    current_user: Auth0User,
+) -> ArtifactResponse:
+    """Apply user-submitted step ops to a draft_plan and return the updated artifact.
+
+    Ops re-apply to freshly re-read state under the content-version lock, so a 409 now
+    means only a genuine same-step race (or a concurrently removed target).
+    """
+    try:
+        updated = await ArtifactService.apply_plan_ops_for_user(
+            artifact_id=artifact_id,
+            updates=ops,
+            updated_by_part_id=current_user.auth0_user_id,
+            user_id=current_user.auth0_user_id,
+        )
+    except UserPlanOpError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except PlanStepNotFoundError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    except OptimisticLockError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    if not updated:
+        raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
+
+    return _artifact_to_response(updated)
+
+
 @router.patch("/{artifact_id}/content", response_model=ArtifactResponse)
 async def update_artifact_content(
     artifact_id: str = Path(..., description="Artifact ID"),
     body: ArtifactContentUpdate = Body(...),
     current_user: Auth0User = Depends(get_current_user),
 ) -> ArtifactResponse:
-    """Replace an artifact's content.
+    """Replace an artifact's content, or apply step-level ops to a draft_plan.
 
-    This endpoint supports inline editing for artifact-backed UI components.
+    This endpoint supports inline editing for artifact-backed UI components. A body may
+    carry either ``content`` (whole-content blob) or ``ops`` (draft_plan step ops).
     """
+    if body.ops is not None:
+        return await _apply_plan_ops(artifact_id, body.ops, current_user)
+
+    # ``_exactly_one_body`` guarantees content is present when ops is absent.
+    assert body.content is not None
     try:
         updated = await ArtifactService.update_artifact_content_for_user(
             artifact_id=artifact_id,
@@ -979,10 +1049,8 @@ async def update_artifact_content(
                 "errors": exc.errors,
             },
         ) from exc
-    except ValueError as exc:
-        if str(exc).startswith("Optimistic lock failed:"):
-            raise HTTPException(status_code=409, detail=str(exc)) from exc
-        raise
+    except OptimisticLockError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not updated:
         raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
 

@@ -3,11 +3,12 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.database.base import ArtifactData
-from framework.exceptions import ToolError
-from framework.models.agent_models import PlanOperation
+from framework.exceptions import OptimisticLockError, ToolError
+from framework.models.agent_models import PlanOperation, StepStatus
 from framework.services.artifact_service import ArtifactService
 from tools.internal import plan_update as plan_update_module
 from tools.internal.plan_contract import is_plan_steps_payload
+from tools.internal.plan_update import PlanStepNotFoundError, StepUpdate, UserStepUpdate
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -185,7 +186,7 @@ async def test_version_conflict_retries_and_succeeds():
     plan_v5 = _make_plan(version=5)
     updated = _make_plan(version=6)
 
-    mock_update = AsyncMock(side_effect=[ValueError("version is 5, expected 4"), updated])
+    mock_update = AsyncMock(side_effect=[OptimisticLockError("version is 5, expected 4"), updated])
 
     with (
         _patch_list([plan_v4]),
@@ -209,7 +210,7 @@ async def test_version_conflict_retries_and_succeeds():
 async def test_version_conflict_exhausted_raises_tool_error():
     """All retry attempts fail — surfaces ToolError."""
     plan = _make_plan(version=1)
-    conflict = ValueError("version is 2, expected 1")
+    conflict = OptimisticLockError("version is 2, expected 1")
 
     with (
         _patch_list([plan]),
@@ -336,6 +337,70 @@ async def test_update_plan_rejects_blank_step_content():
             updates=[{"operation": "add_step", "step_content": "   "}],
             **_KWARGS,
         )
+
+
+async def test_set_status_completes_without_demoting_others():
+    steps = [
+        {"id": "step_1", "content": "First", "status": "in_progress", "order": 0},
+        {"id": "step_2", "content": "Second", "status": "pending", "order": 1},
+    ]
+    result = plan_update_module._apply_update(
+        steps, UserStepUpdate(operation=PlanOperation.SET_STATUS, step_id="step_2", status=StepStatus.COMPLETED)
+    )
+    assert {s["id"]: s["status"] for s in result} == {"step_1": "in_progress", "step_2": "completed"}
+
+
+async def test_set_status_in_progress_leaves_other_in_progress_steps_untouched():
+    steps = [
+        {"id": "step_1", "content": "First", "status": "in_progress", "order": 0},
+        {"id": "step_2", "content": "Second", "status": "pending", "order": 1},
+    ]
+    result = plan_update_module._apply_update(
+        steps, UserStepUpdate(operation=PlanOperation.SET_STATUS, step_id="step_2", status=StepStatus.IN_PROGRESS)
+    )
+    assert {s["id"]: s["status"] for s in result} == {"step_1": "in_progress", "step_2": "in_progress"}
+
+
+async def test_set_status_requires_status():
+    steps = [{"id": "step_1", "content": "First", "status": "pending", "order": 0}]
+    with pytest.raises(ToolError, match="status is required for set_status"):
+        plan_update_module._apply_update(steps, UserStepUpdate(operation=PlanOperation.SET_STATUS, step_id="step_1"))
+
+
+async def test_status_field_rejected_on_non_set_status_operation():
+    steps = [{"id": "step_1", "content": "First", "status": "pending", "order": 0}]
+    with pytest.raises(ToolError, match="status is not valid for update_step"):
+        plan_update_module._apply_update(
+            steps,
+            UserStepUpdate(operation=PlanOperation.UPDATE_STEP, step_id="step_1", status=StepStatus.COMPLETED),
+        )
+
+
+async def test_apply_update_missing_target_raises_step_not_found():
+    steps = [{"id": "step_1", "content": "First", "status": "pending", "order": 0}]
+    with pytest.raises(PlanStepNotFoundError, match="step_9 not found"):
+        plan_update_module._apply_update(steps, StepUpdate(operation=PlanOperation.COMPLETE_STEP, step_id="step_9"))
+
+
+async def test_update_plan_rejects_set_status_operation():
+    """set_status is the user-facing verb; the agent keeps start_step/complete_step."""
+    plan = _make_plan(version=1)
+    with (
+        _patch_list([plan]),
+        pytest.raises(ToolError, match="updates payload is invalid"),
+    ):
+        await _run_update(
+            plan_uuid=_PLAN_UUID,
+            updates=[{"operation": "set_status", "step_id": "step_1", "status": "completed"}],
+            **_KWARGS,
+        )
+
+
+async def test_agent_step_update_schema_excludes_user_only_status_operation() -> None:
+    properties = StepUpdate.model_json_schema()["properties"]
+
+    assert "status" not in properties
+    assert "set_status" not in properties["operation"]["enum"]
 
 
 async def test_update_plan_accepts_step_update_models_and_trims_content():

@@ -39,6 +39,7 @@ class PlanOperation(str, Enum):
     MOVE_STEP = "move_step"
     COMPLETE_STEP = "complete_step"
     START_STEP = "start_step"
+    SET_STATUS = "set_status"
 
 
 class PlanStatus(str, Enum):

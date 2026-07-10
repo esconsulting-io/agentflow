@@ -28,6 +28,7 @@ from framework.artifacts.specs import (
 from framework.artifacts.summarizers import artifact_title
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
+from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalRequest, ApprovalStatus
 from framework.utils.datetime_utils import iso_or_none
@@ -1024,6 +1025,72 @@ class ArtifactService:
         )
         await ArtifactService._sync_review_marker(artifact)
         return artifact
+
+    @staticmethod
+    async def apply_plan_ops_for_user(
+        artifact_id: str,
+        updates: Sequence[Any],
+        updated_by_part_id: str,
+        user_id: str,
+    ) -> ArtifactData | None:
+        """Apply user-submitted step ops to a ``draft_plan`` under the content-version
+        optimistic lock.
+
+        Reuses ``update_artifact_content_for_user`` as the version-checked persist (so
+        access, normalization, atomic attribution, and summary-context writes are
+        identical to the blob path) but merges item-level ops onto freshly re-read state.
+        A user's edit to one step therefore no longer 409s against a concurrent agent
+        write to another step; only a true same-step race surfaces a conflict. Returns
+        None when the artifact is absent or inaccessible.
+
+        Raises ``UserPlanOpError`` (wrong artifact type, agent-only op, or malformed op),
+        ``PlanStepNotFoundError`` (targeted step concurrently removed), or
+        ``OptimisticLockError`` (optimistic lock exhausted) for the endpoint to map to
+        400/409.
+        """
+        from tools.internal import plan_update
+
+        db = await get_database()
+        artifact = await db.get_artifact(artifact_id)
+        if not artifact:
+            return None
+        has_access = await db.verify_conversation_access(
+            artifact.conversation_id,
+            user_id,
+            required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+        )
+        if not has_access:
+            return None
+        if artifact.artifact_type != PLAN_ARTIFACT_TYPE:
+            raise plan_update.UserPlanOpError(f"Step ops are only supported for {PLAN_ARTIFACT_TYPE} artifacts")
+        for update in updates:
+            if update.operation not in plan_update.USER_PLAN_OPERATIONS:
+                raise plan_update.UserPlanOpError(
+                    f"operation {update.operation.value} is not available for user plan edits; "
+                    "use set_status to change status"
+                )
+
+        async def _persist(target_id: str, content: dict[str, Any], expected_version: int) -> ArtifactData | None:
+            return await ArtifactService.update_artifact_content_for_user(
+                artifact_id=target_id,
+                content=content,
+                updated_by_part_id=updated_by_part_id,
+                user_id=user_id,
+                expected_version=expected_version,
+            )
+
+        try:
+            result = await plan_update.apply_plan_step_updates(
+                artifact=artifact,
+                updates=list(updates),
+                persist=_persist,
+            )
+        except plan_update.PlanArtifactMissingError:
+            return None
+        except ToolError as exc:
+            raise plan_update.UserPlanOpError(exc.message) from exc
+
+        return result.updated_artifact
 
     @staticmethod
     async def _sync_review_marker(artifact: ArtifactData | None) -> None:

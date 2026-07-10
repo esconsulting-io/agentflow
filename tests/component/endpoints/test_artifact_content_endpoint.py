@@ -12,7 +12,7 @@ from sqlalchemy.exc import SQLAlchemyError
 from app.endpoints import _artifact_automation, artifacts
 from app.middleware.auth0_middleware import Auth0User
 from framework.database.base import ArtifactData
-from framework.exceptions import ToolError
+from framework.exceptions import OptimisticLockError, ToolError
 
 
 def _build_test_app(current_user_dependency):
@@ -191,7 +191,9 @@ def test_update_artifact_content_maps_expected_version_conflict_to_409():
     with patch.object(
         artifacts.ArtifactService,
         "update_artifact_content_for_user",
-        new=AsyncMock(side_effect=ValueError("Optimistic lock failed: artifact art_abc123 version is 2, expected 1")),
+        new=AsyncMock(
+            side_effect=OptimisticLockError("Optimistic lock failed: artifact art_abc123 version is 2, expected 1")
+        ),
     ) as update_mock:
         response = client.patch(
             "/artifacts/art_abc123/content",

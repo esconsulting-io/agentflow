@@ -93,6 +93,14 @@ class MalformedSchemaError(FrameworkError):
     """
 
 
+class OptimisticLockError(ValueError):
+    """Artifact content write lost the version race against a concurrent update.
+
+    Subclasses ``ValueError`` so HTTP callers can translate it to a 409 by catching a
+    dedicated type instead of prefix-matching the exception message string.
+    """
+
+
 class ToolError(FrameworkError):
     """Base class for errors related to tool definition or execution."""
 

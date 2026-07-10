@@ -28,6 +28,7 @@ from framework.database.migration_models import (
     active_parts_filter,
     visible_root_message_part_filter,
 )
+from framework.exceptions import OptimisticLockError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.conversation_stream_signatures import pending_execution_signature
 from framework.services.execution_contract import (
@@ -402,7 +403,7 @@ class _ConversationPartsMixin:
         stored = db_artifact.content
         stored_ver = stored.get("version") if isinstance(stored, dict) else None
         if stored_ver != expected_version:
-            raise ValueError(
+            raise OptimisticLockError(
                 f"Optimistic lock failed: artifact {artifact_id} version is "
                 f"{stored_ver!r}, expected {expected_version} (concurrent update?)"
             )
