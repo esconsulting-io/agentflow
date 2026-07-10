@@ -7,7 +7,7 @@ export interface SecurityEnv {
   EVALS_CORS_ORIGIN?: string;
 }
 
-export function corsHeaders(request: Request, env: SecurityEnv): Record<string, string> {
+export function corsHeaders(_request: Request, env: SecurityEnv): Record<string, string> {
   // Same-origin SPA needs no CORS. Only emit Allow-Origin when explicitly configured
   // (e.g. local Vite at http://localhost:5173). Never default to "*" or reflect Origin.
   const allowOrigin = env.EVALS_CORS_ORIGIN?.trim();
