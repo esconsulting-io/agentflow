@@ -19,9 +19,17 @@ from framework.batch.processor import (
 from framework.context.tool_context import clear_context as clear_tool_context, get_agent_name
 from framework.database.connection import set_current_tenant
 from framework.execution.runtime_context import RuntimeContext
+from framework.identity.principal import PrincipalRef
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
+
+_USER_123 = PrincipalRef(
+    provider="auth0", issuer="https://tenant.auth0.test", subject="auth0|user_123", kind="human"
+).user_id
+_USER_456 = PrincipalRef(
+    provider="auth0", issuer="https://tenant.auth0.test", subject="auth0|user_456", kind="human"
+).user_id
 
 
 class _FakeToolManager:
@@ -177,7 +185,7 @@ async def test_process_artifact_goal_follow_up_job_runs_artifact_action_follow_u
             job_id="artifact_goal_job_123",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_123",
+            user_id=_USER_123,
         )
 
     mark_processing_mock.assert_awaited_once_with("artifact_goal_job_123")
@@ -218,7 +226,7 @@ async def test_process_artifact_goal_follow_up_job_runs_goal_progress_follow_up(
                 "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
             },
             tenant_id="tenant_a",
-            user_id="auth0|user_123",
+            user_id=_USER_123,
         )
 
     mark_processing_mock.assert_awaited_once_with("artifact_goal_job_456")
@@ -287,7 +295,7 @@ async def test_process_async_job_uses_database_registry_for_parent_agent():
             job_id="job_tool_registry",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_123",
+            user_id=_USER_123,
         )
 
     assert registry.agent_ids == ["agent_db_1"]
@@ -339,7 +347,7 @@ async def test_process_async_job_falls_back_to_agent_factory_when_registry_unava
             job_id="job_tool_registry_fallback",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_123",
+            user_id=_USER_123,
         )
 
     assert registry.agent_ids == ["agent_db_1"]
@@ -469,21 +477,24 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
             job_id="job_tool_1",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_123",
+            user_id=_USER_123,
         )
 
     set_full_context_mock.assert_called_once_with(
         bearer_token=None,
         tenant_id="tenant_a",
-        user_id="auth0|user_123",
+        user_id=_USER_123,
         agent_id="agent_db_1",
         auth_principal=ANY,
     )
     auth_principal = set_full_context_mock.call_args.kwargs["auth_principal"]
-    assert auth_principal.principal_type == "internal_proxy"
-    assert auth_principal.subject == "agentflow-background-worker"
-    assert auth_principal.user_id == "auth0|user_123"
-    assert auth_principal.tenant_id == "tenant_a"
+    assert auth_principal.principal_kind == "human"
+    assert auth_principal.token_use == "internal_proxy"
+    assert auth_principal.credential_identity is not None
+    assert auth_principal.credential_identity.kind == "service"
+    assert auth_principal.credential_identity.subject == "background-worker"
+    assert auth_principal.user_id == _USER_123
+    assert auth_principal.tenant_name == "tenant_a"
     assert get_agent_name() == "MainAgent"
     process_tool_job_mock.assert_awaited_once_with(
         job_id="job_tool_1",
@@ -542,7 +553,7 @@ async def test_process_async_job_normalizes_empty_tool_raw_args_to_empty_object(
             job_id="job_empty_tool_args",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_123",
+            user_id=_USER_123,
         )
 
     process_tool_job_mock.assert_awaited_once()
@@ -590,7 +601,7 @@ async def test_process_async_job_preserves_tool_approval_override_from_parent_ag
             job_id="job_tool_approval",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_123",
+            user_id=_USER_123,
         )
 
     process_tool_job_mock.assert_awaited_once()
@@ -630,7 +641,7 @@ async def test_process_async_job_rejects_tool_async_support_drift():
             job_id="job_tool_drift",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_123",
+            user_id=_USER_123,
         )
 
     process_tool_job_mock.assert_not_awaited()
@@ -666,7 +677,7 @@ async def test_process_async_job_rejects_tool_auth_policy_drift():
             job_id="job_tool_auth_drift",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_123",
+            user_id=_USER_123,
         )
 
     process_tool_job_mock.assert_not_awaited()
@@ -810,20 +821,23 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
             job_id="job_sub_1",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_456",
+            user_id=_USER_456,
         )
 
     set_full_context_mock.assert_called_once_with(
         bearer_token=None,
         tenant_id="tenant_a",
-        user_id="auth0|user_456",
+        user_id=_USER_456,
         agent_id="agent_db_1",
         auth_principal=ANY,
     )
     auth_principal = set_full_context_mock.call_args.kwargs["auth_principal"]
-    assert auth_principal.principal_type == "internal_proxy"
-    assert auth_principal.user_id == "auth0|user_456"
-    assert auth_principal.tenant_id == "tenant_a"
+    assert auth_principal.principal_kind == "human"
+    assert auth_principal.token_use == "internal_proxy"
+    assert auth_principal.credential_identity is not None
+    assert auth_principal.credential_identity.kind == "service"
+    assert auth_principal.user_id == _USER_456
+    assert auth_principal.tenant_name == "tenant_a"
     process_sub_agent_job_mock.assert_awaited_once_with(
         job_id="job_sub_1",
         sub_agent=sub_agent,
@@ -885,7 +899,7 @@ async def test_process_async_job_rejects_empty_sub_agent_raw_args():
             job_id="job_empty_sub_args",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_456",
+            user_id=_USER_456,
         )
 
     process_sub_agent_job_mock.assert_not_awaited()
@@ -921,7 +935,7 @@ async def test_process_async_job_rejects_non_bool_sub_agent_skip_initial_pending
             job_id="job_bad_sub_agent_bool",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_456",
+            user_id=_USER_456,
         )
 
     process_sub_agent_job_mock.assert_not_awaited()
@@ -957,7 +971,7 @@ async def test_process_async_job_rejects_non_bool_persist_trace_phases_flag():
             job_id="job_bad_persist_trace_bool",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_456",
+            user_id=_USER_456,
         )
 
     process_sub_agent_job_mock.assert_not_awaited()
@@ -995,7 +1009,7 @@ async def test_process_async_job_rejects_whitespace_wrapped_ids(field_name, fiel
             job_id="job_bad_id",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_456",
+            user_id=_USER_456,
         )
 
     create_agent.assert_not_awaited()
@@ -1023,7 +1037,7 @@ async def test_process_async_job_skips_cancelled_job_before_agent_resolution():
             job_id="job_cancelled",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_456",
+            user_id=_USER_456,
         )
 
     create_agent.assert_not_awaited()
@@ -1050,7 +1064,7 @@ async def test_process_async_job_rejects_missing_background_auth_mode():
             job_id="job_missing_auth_mode",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_456",
+            user_id=_USER_456,
         )
 
 
@@ -1074,7 +1088,7 @@ async def test_process_async_job_rejects_missing_background_auth_mode_before_con
             job_id="job_missing_auth_mode",
             request_payload=payload,
             tenant_id="tenant_a",
-            user_id="auth0|user_456",
+            user_id=_USER_456,
         )
 
     get_conversation.assert_not_awaited()

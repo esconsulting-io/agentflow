@@ -11,7 +11,8 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import memory
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.core, pytest.mark.unit]
 
@@ -25,9 +26,9 @@ def _build_test_app(current_user_dependency):
     return app
 
 
-def _test_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_test",
+def _test_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_test"),
         email="test@example.com",
         tenant_name="tenant-a",
         name="Test User",
@@ -48,7 +49,7 @@ def _make_memory(
         content=content,
         scope=scope,
         agent_id=agent_id,
-        owner_user_id="auth0|user_test",
+        owner_user_id=canonical_test_user_id("auth0|user_test"),
         created_at=now,
         updated_at=now,
     )
@@ -65,8 +66,12 @@ def test_list_memories_returns_empty_list_for_new_user():
 
     assert response.status_code == 200
     assert response.json() == {"memories": [], "total": 0, "limit": 50, "offset": 0}
-    mock_list.assert_awaited_once_with("auth0|user_test", scope="user", agent_id=None, kind=None, limit=50, offset=0)
-    mock_count.assert_awaited_once_with("auth0|user_test", scope="user", agent_id=None, kind=None)
+    mock_list.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"), scope="user", agent_id=None, kind=None, limit=50, offset=0
+    )
+    mock_count.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"), scope="user", agent_id=None, kind=None
+    )
 
 
 def test_list_memories_returns_core_and_archival_rows():
@@ -86,8 +91,12 @@ def test_list_memories_returns_core_and_archival_rows():
     assert payload["offset"] == 0
     assert {item["kind"] for item in payload["memories"]} == {"core", "archival"}
     assert {item["scope"] for item in payload["memories"]} == {"user"}
-    mock_list.assert_awaited_once_with("auth0|user_test", scope="user", agent_id=None, kind=None, limit=50, offset=0)
-    mock_count.assert_awaited_once_with("auth0|user_test", scope="user", agent_id=None, kind=None)
+    mock_list.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"), scope="user", agent_id=None, kind=None, limit=50, offset=0
+    )
+    mock_count.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"), scope="user", agent_id=None, kind=None
+    )
 
 
 def test_list_memories_applies_spa_all_scope_pagination_filters():
@@ -118,14 +127,16 @@ def test_list_memories_applies_spa_all_scope_pagination_filters():
         "offset": 200,
     }
     mock_list.assert_awaited_once_with(
-        "auth0|user_test",
+        canonical_test_user_id("auth0|user_test"),
         scope="all",
         agent_id=None,
         kind="archival",
         limit=200,
         offset=200,
     )
-    mock_count.assert_awaited_once_with("auth0|user_test", scope="all", agent_id=None, kind="archival")
+    mock_count.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"), scope="all", agent_id=None, kind="archival"
+    )
 
 
 def test_create_memory_delegates_to_service():
@@ -138,7 +149,9 @@ def test_create_memory_delegates_to_service():
 
     assert response.status_code == 201
     assert response.json()["content"] == "new fact"
-    mock_create.assert_awaited_once_with("auth0|user_test", "new fact", "core", scope="user", agent_id=None)
+    mock_create.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"), "new fact", "core", scope="user", agent_id=None
+    )
 
 
 def test_create_agent_memory_delegates_scope_to_service():
@@ -155,7 +168,9 @@ def test_create_agent_memory_delegates_scope_to_service():
     assert response.status_code == 201
     assert response.json()["scope"] == "agent"
     assert response.json()["agent_id"] == "agent-x"
-    mock_create.assert_awaited_once_with("auth0|user_test", "agent fact", "archival", scope="agent", agent_id="agent-x")
+    mock_create.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"), "agent fact", "archival", scope="agent", agent_id="agent-x"
+    )
 
 
 def test_patch_memory_updates_existing_row():
@@ -169,7 +184,7 @@ def test_patch_memory_updates_existing_row():
     assert response.status_code == 200
     assert response.json()["kind"] == "archival"
     mock_update.assert_awaited_once_with(
-        "auth0|user_test",
+        canonical_test_user_id("auth0|user_test"),
         TEST_MEMORY_ID,
         content="updated fact",
         kind="archival",
@@ -196,7 +211,7 @@ def test_delete_memory_returns_deleted_status():
 
     assert response.status_code == 200
     assert response.json() == {"status": "deleted"}
-    mock_delete.assert_awaited_once_with("auth0|user_test", TEST_MEMORY_ID)
+    mock_delete.assert_awaited_once_with(canonical_test_user_id("auth0|user_test"), TEST_MEMORY_ID)
 
 
 def test_recall_memory_returns_lightweight_metadata():
@@ -235,7 +250,7 @@ def test_recall_memory_returns_lightweight_metadata():
             "updated_at": updated_at.isoformat(),
         }
     ]
-    mock_recall.assert_awaited_once_with("auth0|user_test", "launch", agent_id=None, limit=5)
+    mock_recall.assert_awaited_once_with(canonical_test_user_id("auth0|user_test"), "launch", agent_id=None, limit=5)
 
 
 def test_recall_memory_rejects_oversized_query():

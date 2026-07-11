@@ -25,7 +25,7 @@ from app.endpoints.shared import (
     recall_archival_for_memory_policy,
     recall_conversations_for_memory_policy,
 )
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config.settings import (
     DEFAULT_RETRIEVAL_SEARCH_TYPE,
     DEFAULT_RETRIEVAL_SIMILARITY_THRESHOLD,
@@ -1033,7 +1033,7 @@ async def _rebuild_chat_history_for_request(
     conversation_id: str,
     is_new_conversation: bool,
     origin_type: str,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
 ) -> tuple[Any, tuple[str, str] | None, str | None]:
     """Rebuild history and handle regenerate-replaced-at cascades.
 
@@ -1072,7 +1072,7 @@ async def _rebuild_chat_history_for_request(
         cancelled_root_call_ids = await cancel_active_runs_for_conversation(
             conversation_id,
             tenant=current_user.tenant_name,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
         )
         if cancelled_root_call_ids:
             logger.info(
@@ -1184,7 +1184,7 @@ async def _recall_conversations_for_prompt(
 async def _prepare_agent_chat_run(
     *,
     request: BaseAgentRequest,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     agent: Any,
     request_agent_id: str,
     agent_db_id: str,
@@ -1286,7 +1286,7 @@ async def _prepare_agent_chat_run(
         await _with_timeout(
             agent_chat_runtime.auto_skip_pending_question_requests(
                 conversation_id=conversation_id,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
             ),
             _GATHER_TIMEOUT_AUTO_SKIP_PENDING_QUESTIONS,
             None,
@@ -1409,7 +1409,7 @@ async def _prepare_agent_chat_run(
             "archival_recall",
             recall_archival_for_memory_policy(
                 memory_policy=memory_policy,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
                 message=model_message,
                 agent_id=agent_db_id,
                 timeout_sec=_GATHER_TIMEOUT_ARCHIVAL_RECALL,
@@ -1424,7 +1424,7 @@ async def _prepare_agent_chat_run(
             "conversation_recall",
             _recall_conversations_for_prompt(
                 memory_policy=memory_policy,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
                 agent_id=agent_db_id,
                 query=model_message,
                 gather_label=gather_label,
@@ -1459,7 +1459,7 @@ async def _prepare_agent_chat_run(
     prompt_configs_task = create_preparation_task(
         "prompt_configs",
         _with_required_timeout(
-            _load_prompt_configs(current_user.auth0_user_id),
+            _load_prompt_configs(current_user.user_id),
             _GATHER_TIMEOUT_PROMPT_CONFIGS,
             "prompt_configs",
         ),

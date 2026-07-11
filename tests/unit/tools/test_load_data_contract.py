@@ -2,8 +2,9 @@
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.data import load_data as load_data_module
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
@@ -54,18 +55,18 @@ def test_duckdb_connection_is_scoped_by_tenant_and_user(monkeypatch, tmp_path):
     clear_context()
 
     try:
-        set_full_context(
+        set_full_context_fixture(
             bearer_token=None,
             tenant_id="Tenant-A",
-            user_id="auth0|user-one",
+            user_id=canonical_test_user_id("auth0|user-one"),
         )
         first = load_data_module.get_duckdb_connection()
         again = load_data_module.get_duckdb_connection()
 
-        set_full_context(
+        set_full_context_fixture(
             bearer_token=None,
             tenant_id="Tenant-A",
-            user_id="auth0|user-two",
+            user_id=canonical_test_user_id("auth0|user-two"),
         )
         second_user = load_data_module.get_duckdb_connection()
     finally:
@@ -92,10 +93,10 @@ def test_duckdb_connection_cache_includes_configured_path(monkeypatch, tmp_path)
     clear_context()
 
     try:
-        set_full_context(
+        set_full_context_fixture(
             bearer_token=None,
             tenant_id="Tenant-A",
-            user_id="auth0|user-one",
+            user_id=canonical_test_user_id("auth0|user-one"),
         )
         monkeypatch.setenv("DUCKDB_PATH", str(tmp_path / "one.duckdb"))
         first = load_data_module.get_duckdb_connection()
@@ -127,10 +128,10 @@ def test_duckdb_connection_cache_key_uses_resolved_path(monkeypatch, tmp_path):
     clear_context()
 
     try:
-        set_full_context(
+        set_full_context_fixture(
             bearer_token=None,
             tenant_id="Tenant-A",
-            user_id="auth0|user-one",
+            user_id=canonical_test_user_id("auth0|user-one"),
         )
         load_data_module.get_duckdb_connection()
     finally:
@@ -180,8 +181,12 @@ def test_duckdb_connection_cache_evicts_and_closes_oldest(monkeypatch, tmp_path)
     cache_size_after_eviction = 0
 
     try:
-        for user_id in ("auth0|user-one", "auth0|user-two", "auth0|user-three"):
-            set_full_context(
+        for user_id in (
+            canonical_test_user_id("auth0|user-one"),
+            canonical_test_user_id("auth0|user-two"),
+            canonical_test_user_id("auth0|user-three"),
+        ):
+            set_full_context_fixture(
                 bearer_token=None,
                 tenant_id="Tenant-A",
                 user_id=user_id,

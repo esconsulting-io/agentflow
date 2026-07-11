@@ -7,7 +7,7 @@ from fastapi import HTTPException
 
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.endpoints.shared import logger
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import get_database
 
 
@@ -23,7 +23,7 @@ async def resolve_requested_agent_knowledge_base_scope(
     agent_db_id: str | None,
     agent_name: str,
     requested_kb_ids: list[str] | None,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
 ) -> list[str] | None:
     """Resolve a request KB scope while preserving allowlist semantics.
 
@@ -49,7 +49,7 @@ async def resolve_agent_knowledge_base_scope(
     agent_db_id: str | None,
     agent_name: str,
     requested_kb_ids: list[str] | None,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
 ) -> list[str] | None:
     """Return requested KB IDs after verifying assignment and caller read access."""
     requested = _dedupe_requested_kb_ids(requested_kb_ids)

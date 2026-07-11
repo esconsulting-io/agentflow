@@ -8,7 +8,7 @@ import pytest
 
 from app.endpoints import goal_continuations
 from app.endpoints.principal_guards import MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalContinuationCallbackRequest
 import framework.batch.processor as processor_module
 from framework.execution.runtime_context import RuntimeContext
@@ -24,6 +24,7 @@ from framework.services.goal_continuation_runner import goal_continuation_follow
 from framework.services.goal_follow_up_context import GoalFollowUpContext
 from framework.services.goal_service import GoalContinuationRequestRecord, GoalService
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.component, pytest.mark.fast]
 
@@ -32,9 +33,9 @@ def _now() -> datetime:
     return datetime(2026, 6, 18, 12, 0, 0)
 
 
-def _machine(scopes: list[str]) -> Auth0User:
-    return Auth0User(
-        auth0_user_id="svc|workflow",
+def _machine(scopes: list[str]) -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("svc|workflow"),
         tenant_name="tenant_a",
         principal_type="machine",
         token_scopes=scopes,
@@ -262,7 +263,7 @@ async def test_external_world_follow_up_rejects_job_user_mismatch(monkeypatch: p
         job_id=job_id,
         continuation_id=record.continuation_id,
         idempotency_key=record.idempotency_key,
-        user_id="svc|workflow",
+        user_id=canonical_test_user_id("svc|workflow"),
     )
 
     run_follow_up.assert_not_awaited()

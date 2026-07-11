@@ -23,7 +23,7 @@ from framework.agents._models import LLMCallOverrides
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
-from framework.context.tool_context import clear_context, get_agent_id, set_full_context
+from framework.context.tool_context import clear_context, get_agent_id
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.enums import ExecutionType, MessageRole
@@ -31,6 +31,7 @@ from framework.models.executable import Event, EventMetadata, EventType, Executi
 from framework.services.approval_manager import get_approval_manager
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.core, pytest.mark.sub_agents]
 
@@ -430,7 +431,7 @@ async def test_blocking_sub_agent_dispatch_is_approval_gated():
             stream=True,
             verbose=True,
             conversation_history=[],
-            user_id="auth0|approval-user",
+            user_id=canonical_test_user_id("auth0|approval-user"),
         )
         executor = ToolExecutor(
             tool_manager=master.tool_manager,
@@ -460,7 +461,7 @@ async def test_blocking_sub_agent_dispatch_is_approval_gated():
             await get_approval_manager().respond_to_approval(
                 approval_id,
                 ApprovalStatus.APPROVED,
-                "auth0|approval-user",
+                canonical_test_user_id("auth0|approval-user"),
             )
             await task
         finally:
@@ -479,7 +480,9 @@ async def test_blocking_sub_agent_dispatch_is_approval_gated():
 @pytest.mark.asyncio
 async def test_dispatch_binds_child_agent_context_before_sub_agent_do_wrapper():
     clear_context()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-a", agent_id="parent-agent-id")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-a"), agent_id="parent-agent-id"
+    )
     _ContextCapturingToolSubAgent.seen_do_agent_id = None
     _ContextCapturingToolSubAgent.seen_tool_agent_id = None
 

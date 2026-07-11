@@ -959,7 +959,7 @@ class SlackIntegrationService:
         tenant_id: str,
         slack_team_id: str,
         slack_user_id: str,
-        auth0_user_id: str,
+        user_id: str,
         auth0_email: str | None,
         display_name: str | None = None,
     ) -> SlackUserLink:
@@ -968,10 +968,10 @@ class SlackIntegrationService:
             tenant_id=tenant_id,
             slack_team_id=slack_team_id,
             slack_user_id=slack_user_id,
-            auth0_user_id=auth0_user_id,
+            auth0_user_id=user_id,
             email=auth0_email,
             display_name=display_name,
-            linked_by_user_id=auth0_user_id,
+            linked_by_user_id=user_id,
         )
 
     async def find_user_link_by_slack_user(

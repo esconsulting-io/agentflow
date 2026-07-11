@@ -4,13 +4,16 @@ from botocore.exceptions import ClientError
 import pytest
 
 from app.endpoints.knowledge_bases import files as files_endpoint
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
-def _auth_user(tenant_name: str = "syncly") -> Auth0User:
-    return Auth0User(auth0_user_id="auth0|test", email="test@example.com", tenant_name=tenant_name)
+def _auth_user(tenant_name: str = "syncly") -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name=tenant_name
+    )
 
 
 class _FakeVectorDB:

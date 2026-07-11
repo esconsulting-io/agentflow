@@ -8,7 +8,7 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints import context_blocks
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import (
     clear_context,
     get_agent_id,
@@ -21,6 +21,7 @@ from framework.context.tool_context import (
     get_user_id,
 )
 from framework.prompts.block_registry import PromptBlockRegistration
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.unit, pytest.mark.asyncio]
 
@@ -41,9 +42,9 @@ def _agent() -> SimpleNamespace:
     return SimpleNamespace(name="RuntimeAgent", role="agent", _db_agent_id="agent-db-id")
 
 
-def _user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|context-user",
+def _user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|context-user"),
         email="context@example.com",
         tenant_name="tenant-test",
         name="Context User",
@@ -146,7 +147,7 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
         return _agent()
 
     async def _load_user_settings(user_id: str) -> dict[str, Any]:
-        assert user_id == "auth0|context-user"
+        assert user_id == canonical_test_user_id("auth0|context-user")
         return {
             "personalization": {
                 "voice": "friendly",
@@ -227,7 +228,7 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
     assert all(call["agent_name"] == "RuntimeAgent" for call in build_calls)
     assert all(call["bearer_token"] == "token-123" for call in build_calls)
     assert all(call["tenant_id"] == "tenant-test" for call in build_calls)
-    assert all(call["user_id"] == "auth0|context-user" for call in build_calls)
+    assert all(call["user_id"] == canonical_test_user_id("auth0|context-user") for call in build_calls)
     assert all(call["agent_id"] == "agent-db-id" for call in build_calls)
     assert all(call["skills"] == ["skill-a"] for call in build_calls)
     assert all(call["artifacts"] == [] for call in build_calls)

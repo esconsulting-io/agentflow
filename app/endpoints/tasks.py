@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field
 
-from app.middleware.auth0_middleware import Auth0User, get_current_user, security
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
@@ -303,7 +303,7 @@ async def list_tasks(
     task_uuids: list[str] | None = Query(None, description="Restrict results to these task UUIDs"),
     sort_field: Literal["name", "createdAt", "record", "dueDate", "priority"] | None = None,
     sort_order: Literal["asc", "desc"] = "asc",
-    user: Auth0User = Depends(get_current_user),
+    user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> dict[str, Any]:
     """
@@ -387,7 +387,7 @@ async def list_tasks(
 @router.post("/")
 async def create_task(
     task_data: CreateTaskRequest,
-    user: Auth0User = Depends(get_current_user),
+    user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> dict[str, Any]:
     """
@@ -442,7 +442,7 @@ async def create_task(
 @router.get("/{task_uuid}")
 async def get_task(
     task_uuid: str,
-    user: Auth0User = Depends(get_current_user),
+    user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> dict[str, Any]:
     """
@@ -472,7 +472,7 @@ async def get_task(
 async def update_task(
     task_uuid: str,
     updates: UpdateTaskRequest,
-    user: Auth0User = Depends(get_current_user),
+    user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> dict[str, Any]:
     """
@@ -601,7 +601,7 @@ async def update_task(
 @router.post("/{task_uuid}/toggle")
 async def toggle_task(
     task_uuid: str,
-    user: Auth0User = Depends(get_current_user),
+    user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> dict[str, Any]:
     """
@@ -630,7 +630,7 @@ async def toggle_task(
 @router.delete("/{task_uuid}")
 async def delete_task(
     task_uuid: str,
-    user: Auth0User = Depends(get_current_user),
+    user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> dict[str, Any]:
     """

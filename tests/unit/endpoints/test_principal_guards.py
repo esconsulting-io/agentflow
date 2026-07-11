@@ -23,25 +23,34 @@ from app.endpoints.principal_guards import (
     require_scoped_machine_principal,
     require_tenant_admin_principal,
 )
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.identity.principal import PrincipalRef
 from framework.services.syncly_user_service import invalidate_permission_cache
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
 def _principal(
     *,
     principal_type: str = "user",
     scopes: list[str] | None = None,
-    auth0_user_id: str = "auth0|test",
+    auth0_user_id: str = canonical_test_user_id("auth0|test"),
     raw_token: str | None = "fake-jwt",
     token_use: str | None = None,
     tenant_name: str = "test-tenant",
     admin_tenant_name: str | None = None,
-) -> Auth0User:
-    return Auth0User(
-        auth0_user_id=auth0_user_id,
+) -> AuthenticatedPrincipal:
+    kind = "service" if principal_type == "machine" else "human"
+    identity = PrincipalRef(
+        provider="auth0",
+        issuer="https://tenant.auth0.test",
+        subject=auth0_user_id,
+        kind=kind,
+    )
+    return authenticated_principal_fixture(
+        identity=identity,
+        credential_identity=identity,
         email="test@example.com",
         tenant_name=tenant_name,
-        principal_type=principal_type,  # type: ignore[arg-type]
         token_scopes=scopes or [],
         token_use=token_use,
         raw_token=raw_token,
@@ -49,9 +58,20 @@ def _principal(
     )
 
 
+def _system_principal() -> AuthenticatedPrincipal:
+    identity = PrincipalRef(
+        provider="agentflow",
+        issuer="agentflow://system",
+        subject="scheduler",
+        kind="system",
+    )
+    return authenticated_principal_fixture(identity=identity, credential_identity=identity, tenant_name="test-tenant")
+
+
 @pytest.fixture(autouse=True)
-def _clear_permission_cache():
+def _clear_permission_cache(monkeypatch: pytest.MonkeyPatch):
     """Drop the in-process cache between tests to avoid cross-test bleed."""
+    monkeypatch.setattr(principal_guards.config_settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "syncly")
     invalidate_permission_cache()
     yield
     invalidate_permission_cache()
@@ -83,27 +103,21 @@ async def test_auth_service_user_exchange_admin_scope_accepted_without_core_look
 
 
 @pytest.mark.asyncio
-async def test_legacy_user_admin_scope_still_uses_core_lookup():
-    with (
-        patch(
-            "app.endpoints.principal_guards.get_user_permission_type",
-            new=AsyncMock(return_value="default"),
-        ) as mock_lookup,
-        pytest.raises(HTTPException) as exc_info,
-    ):
+async def test_direct_user_admin_scope_is_installation_authoritative():
+    mock_lookup = AsyncMock(return_value="default")
+    with patch("app.endpoints.principal_guards.get_user_permission_type", new=mock_lookup):
         await require_tenant_admin_principal(
             _principal(scopes=["agentflow:admin"]),
             detail="Tenant admin required.",
         )
-    assert exc_info.value.status_code == 403
-    mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="test-tenant")
+    mock_lookup.assert_not_awaited()
 
 
 @pytest.mark.asyncio
-async def test_plain_user_principal_without_token_use_uses_core_lookup():
+async def test_plain_user_principal_without_token_use_honors_signed_scope():
     current_principal = SimpleNamespace(
         principal_type="user",
-        auth0_user_id="auth0|plain",
+        user_id=canonical_test_user_id("auth0|plain"),
         tenant_name="test-tenant",
         token_scopes=["agentflow:admin"],
     )
@@ -112,7 +126,20 @@ async def test_plain_user_principal_without_token_use_uses_core_lookup():
         new=AsyncMock(return_value="admin"),
     ) as mock_lookup:
         await require_tenant_admin_principal(current_principal, detail="Tenant admin required.")
-    mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|plain", tenant_name="test-tenant")
+    mock_lookup.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_standalone_direct_user_requires_signed_admin_scope(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(principal_guards.config_settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "default")
+    with pytest.raises(HTTPException) as exc_info:
+        await require_tenant_admin_principal(_principal(scopes=[]), detail="Tenant admin required.")
+    assert exc_info.value.status_code == 403
+
+    await require_tenant_admin_principal(
+        _principal(scopes=["agentflow:admin"]),
+        detail="Tenant admin required.",
+    )
 
 
 @pytest.mark.asyncio
@@ -129,7 +156,7 @@ async def test_auth_service_user_exchange_without_admin_scope_falls_back_to_core
             detail="Tenant admin required.",
         )
     assert exc_info.value.status_code == 403
-    mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="test-tenant")
+    mock_lookup.assert_awaited_once_with(auth0_user_id=canonical_test_user_id("auth0|test"), tenant_name="test-tenant")
 
 
 @pytest.mark.asyncio
@@ -170,7 +197,7 @@ async def test_user_without_raw_token_uses_core_permission_lookup():
             _principal(raw_token=None),
             detail="Tenant admin required.",
         )
-    mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="test-tenant")
+    mock_lookup.assert_awaited_once_with(auth0_user_id=canonical_test_user_id("auth0|test"), tenant_name="test-tenant")
 
 
 @pytest.mark.asyncio
@@ -186,7 +213,7 @@ async def test_scoped_user_uses_admin_tenant_for_core_permission_lookup():
             ),
             detail="Tenant admin required.",
         )
-    mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="xplor")
+    mock_lookup.assert_awaited_once_with(auth0_user_id=canonical_test_user_id("auth0|test"), tenant_name="xplor")
 
 
 @pytest.mark.asyncio
@@ -250,6 +277,13 @@ async def test_machine_without_admin_scope_rejected():
             _principal(principal_type="machine", scopes=["agentflow:conversations"], raw_token=None),
             detail="Tenant admin required.",
         )
+    assert exc_info.value.status_code == 403
+
+
+@pytest.mark.asyncio
+async def test_system_principal_is_never_tenant_admin():
+    with pytest.raises(HTTPException) as exc_info:
+        await require_tenant_admin_principal(_system_principal(), detail="Tenant admin required.")
     assert exc_info.value.status_code == 403
 
 

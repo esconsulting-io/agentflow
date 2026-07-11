@@ -21,7 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 
 from app.endpoints.attachment_access import get_authorized_attachment_metadata
 from app.endpoints.shared import extract_graphql_result
-from app.middleware.auth0_middleware import Auth0User, get_current_user, security
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.email_graphql import SEND_EMAIL_MUTATION
 from framework.email_threading import reply_threading_from_email
@@ -269,7 +269,7 @@ class SendEmailResponse(BaseModel):
 
 async def _resolve_attachments_for_graphql(
     attachments: list[EmailAttachmentRef] | None,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
 ) -> list[dict[str, str]]:
     if not attachments:
         return []
@@ -313,7 +313,7 @@ async def _resolve_attachments_for_graphql(
 
 async def _build_email_mutation_variables(
     request: CreateDraftRequest | SendEmailRequest,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None = None,
 ) -> dict[str, dict[str, Any]]:
     payload: dict[str, Any] = {
@@ -465,7 +465,7 @@ def _map_fetch_email_row(item: dict[str, Any]) -> RelatedEmail:
 @router.post("/draft", response_model=CreateDraftResponse)
 async def create_email_draft(
     request: CreateDraftRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Create an email draft via the connected provider."""
@@ -500,7 +500,7 @@ async def create_email_draft(
 @router.post("/send", response_model=SendEmailResponse)
 async def send_email(
     request: SendEmailRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Send an email immediately via the connected provider."""
@@ -528,7 +528,7 @@ async def send_email(
 @router.post("/query", response_model=list[RelatedEmail])
 async def query_emails(
     request: EmailQueryRequest,
-    _current_user: Auth0User = Depends(get_current_user),
+    _current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Fetch emails using flexible filters backed by GraphQL searchSynclyEmails."""

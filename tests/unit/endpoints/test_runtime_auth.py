@@ -7,8 +7,9 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 from app.endpoints import runtime_auth
-from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config import settings as config_settings
+from framework.identity.principal import PrincipalRef
 from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath, ScopeRef, TenantMapping
 from framework.plugins.registry import plugin_registry
 from framework.services.scoped_config_effective_service import (
@@ -29,9 +30,10 @@ class _FakeRuntimeAuthProvider:
             return None
         return AuthPrincipal(
             provider="fake",
+            issuer="https://issuer.example",
             subject="runtime|user-1",
             principal_type="user",
-            user_id="runtime|user-1",
+            user_id="plugin-mapped-user-99",
             email="runtime@example.com",
             display_name="Runtime User",
             scopes=("agentflow:admin", "agentflow:conversations", "agentflow:agent:chat"),
@@ -150,10 +152,10 @@ def _test_app(effective_service: _FakeEffectiveConfigService) -> FastAPI:
     app.dependency_overrides[runtime_auth.get_scoped_config_effective_service] = lambda: effective_service
 
     @app.get("/api/v1/probe")
-    async def probe(current_user: Auth0User = Depends(get_current_principal)):
+    async def probe(current_user: AuthenticatedPrincipal = Depends(get_current_principal)):
         return {
             "tenant": current_user.tenant_name,
-            "userId": current_user.auth0_user_id,
+            "userId": current_user.user_id,
             "runtimeProvider": current_user.runtime_provider,
             "accountId": current_user.account_id,
             "context": runtime_auth.runtime_scoped_context_from_principal(current_user),
@@ -206,7 +208,15 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
     assert probe.status_code == 200, probe.text
     probe_body = probe.json()
     assert probe_body["tenant"] == "runtime_tenant"
-    assert probe_body["userId"] == "runtime|user-1"
+    assert (
+        probe_body["userId"]
+        == PrincipalRef(
+            provider="fake",
+            issuer="https://issuer.example",
+            subject="runtime|user-1",
+            kind="human",
+        ).user_id
+    )
     assert probe_body["runtimeProvider"] == "fake"
     assert probe_body["accountId"] == "demo-account"
     assert probe_body["context"]["effectiveConfig"]["features"]["runtimeScoped"] is True

@@ -5,7 +5,7 @@ from fastapi import Depends, Path, Query  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.search_models import SearchParams
 
@@ -17,7 +17,7 @@ async def browse_kb_content(
     page_size: int = Query(20, ge=1, le=100),
     source_file: str | None = Query(None),
     flatten: bool = Query(False),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     kb = await get_authorized_kb_from_database(id, current_user)
 

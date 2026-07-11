@@ -15,7 +15,7 @@ from app.endpoints import (
     _artifact_podcast_episode as _podcast,
     _podcast_voice_catalog as _voice_catalog,
 )
-from app.middleware.auth0_middleware import Auth0User, get_current_user, security
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from framework.artifacts.action_metadata import backend_action_route_metadata_for
 
 
@@ -69,7 +69,7 @@ def _route_from_metadata(
 async def update_automation_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
     body: _automation.UpdateAutomationFromArtifactRequest = Body(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> _automation.AutomationFromArtifactResponse:
     """Update a workflow-owned automation from its artifact."""
@@ -86,7 +86,7 @@ async def update_automation_from_artifact(
 
 async def launch_automation_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> _automation.AutomationFromArtifactResponse:
     """Launch a workflow-owned automation from its artifact."""
@@ -102,7 +102,7 @@ async def launch_automation_from_artifact(
 
 async def pause_automation_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> _automation.AutomationFromArtifactResponse:
     """Pause a workflow-owned automation from its artifact."""
@@ -118,7 +118,7 @@ async def pause_automation_from_artifact(
 
 async def resume_automation_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> _automation.AutomationFromArtifactResponse:
     """Resume a workflow-owned automation from its artifact."""
@@ -135,7 +135,7 @@ async def resume_automation_from_artifact(
 async def run_automation_now_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
     body: _automation.RunAutomationNowFromArtifactRequest | None = Body(default=None),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> _automation.AutomationFromArtifactResponse:
     """Queue an immediate run for a workflow-owned automation from its artifact."""
@@ -152,7 +152,7 @@ async def run_automation_now_from_artifact(
 
 async def delete_automation_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> _automation.AutomationFromArtifactResponse:
     """Delete a workflow-owned automation from its artifact."""
@@ -169,7 +169,7 @@ async def delete_automation_from_artifact(
 async def regenerate_podcast_episode_audio_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
     body: _podcast.RegeneratePodcastEpisodeAudioRequest = Body(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> _podcast.RegeneratePodcastEpisodeAudioResponse:
     """Regenerate a podcast_episode artifact's MP3 from its transcript."""
     from app.endpoints import artifacts
@@ -183,7 +183,7 @@ async def regenerate_podcast_episode_audio_from_artifact(
 
 
 async def list_podcast_voices_route(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> _voice_catalog.PodcastVoiceCatalogResponse:
     """List the built-in xAI podcast voices."""
     return _voice_catalog.list_podcast_voices()
@@ -191,7 +191,7 @@ async def list_podcast_voices_route(
 
 async def preview_podcast_voice_route(
     voice_id: str = Path(..., description="Built-in xAI voice id"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> Response:
     """Stream a short audio preview for a built-in xAI podcast voice."""
     return await _voice_catalog.preview_podcast_voice(voice_id=voice_id, current_user=current_user)

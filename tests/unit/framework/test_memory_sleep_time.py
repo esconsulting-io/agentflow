@@ -4,7 +4,9 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.context.tool_context import build_internal_proxy_principal
 from framework.database.base import MemoryData
+from framework.identity.principal import PrincipalRef
 from framework.memory import sleep_time
 from framework.memory.memory_service import MemoryOperation
 from framework.memory.sleep_time import (
@@ -203,8 +205,50 @@ def _patch_sleep_time_runtime(monkeypatch, *, captured_coros: list) -> None:
     monkeypatch.setattr(sleep_time, "_get_redis", AsyncMock(return_value=None))
     monkeypatch.setattr(sleep_time, "get_tenant_id", lambda: "tenant-1")
     monkeypatch.setattr(sleep_time, "_run_wiki_curation", AsyncMock())
+    monkeypatch.setattr(
+        "framework.context.tool_context.build_internal_proxy_principal",
+        lambda **_kwargs: object(),
+    )
     monkeypatch.setattr("framework.context.tool_context.set_full_context", lambda **_kwargs: None)
     monkeypatch.setattr("framework.database.connection.set_current_tenant", lambda *_args: None)
+
+
+@pytest.mark.asyncio
+async def test_sleep_time_rebinds_canonical_actor_through_internal_proxy(monkeypatch):
+    captured: list = []
+    bound_context: dict = {}
+    _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
+    actor = PrincipalRef(
+        provider="auth0",
+        issuer="https://issuer.example",
+        subject="auth0|memory-user",
+        kind="human",
+    )
+
+    def _capture_context(**kwargs):
+        bound_context.update(kwargs)
+
+    monkeypatch.setattr("framework.context.tool_context.set_full_context", _capture_context)
+    monkeypatch.setattr(
+        "framework.context.tool_context.build_internal_proxy_principal",
+        build_internal_proxy_principal,
+    )
+
+    async def _fake_get_db():
+        return SimpleNamespace(get_conversation_parts=AsyncMock(return_value=[]))
+
+    with patch("framework.database.connection.get_database", new=_fake_get_db):
+        schedule_memory_creation("conv-canonical", actor.user_id, "tenant-1", agent_id=None)
+        await captured[0]
+
+    principal = bound_context["auth_principal"]
+    assert bound_context["user_id"] == actor.user_id
+    assert principal.user_id == actor.user_id
+    assert principal.identity == actor
+    assert principal.delegated_actor is not None
+    assert principal.delegated_actor.identity == actor
+    assert principal.credential_identity.provider == "agentflow"
+    assert principal.token_use == "internal_proxy"
 
 
 @pytest.mark.asyncio

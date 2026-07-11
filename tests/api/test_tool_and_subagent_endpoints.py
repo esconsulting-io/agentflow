@@ -16,7 +16,7 @@ from app.endpoints import (
 )
 from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
 from app.endpoints.shared import set_agent_registry
-from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.agents import _prompt_mixin as prompt_mixin_module
 from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
@@ -24,11 +24,20 @@ from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.execution import request_preparation as request_preparation_module
 from framework.execution.runtime_context import RuntimeContext
+from framework.identity.principal import PrincipalRef
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
 from framework.utils import request_dedup as request_dedup_module
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 # Mark all tests in this module as API tests
 pytestmark = [pytest.mark.api, pytest.mark.sub_agents, pytest.mark.streaming]
+
+_DIRECT_MACHINE_IDENTITY = PrincipalRef(
+    provider="auth0",
+    issuer="https://tenant.auth0.test",
+    subject="syncly-api-client@clients",
+    kind="service",
+)
 
 
 class InMemoryAgentRegistry:
@@ -72,8 +81,8 @@ def test_registry(monkeypatch):
     registry = InMemoryAgentRegistry()
 
     async def _mock_user():
-        return Auth0User(
-            auth0_user_id="auth0|test-user",
+        return authenticated_principal_fixture(
+            user_id=canonical_test_user_id("auth0|test-user"),
             email="test@example.com",
             tenant_name="test-tenant",
         )
@@ -462,7 +471,7 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     )
     recall_archival_mock.assert_awaited_once()
     recall_kwargs = recall_archival_mock.await_args.kwargs
-    assert recall_kwargs["user_id"] == "auth0|test-user"
+    assert recall_kwargs["user_id"] == canonical_test_user_id("auth0|test-user")
     assert recall_kwargs["message"] == "What should I do about Acme?"
     assert recall_kwargs["agent_id"] == "db-sub-agent-memory"
     assert recall_kwargs["timeout_sec"] == chat_preparation_endpoints._GATHER_TIMEOUT_ARCHIVAL_RECALL
@@ -1013,7 +1022,7 @@ async def test_subagent_run_direct_existing_conversation_checks_access_and_offse
     assert any(e.get("type") == "end" for e in data.get("events", []))
 
     create_conversation_mock.assert_not_called()
-    assert conversation_lookups == [("c_direct_existing", "auth0|test-user")]
+    assert conversation_lookups == [("c_direct_existing", canonical_test_user_id("auth0|test-user"))]
 
     assert len(user_parts) == 1
     assert user_parts[0]["conversation_id"] == "c_direct_existing"
@@ -1708,14 +1717,13 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry, monk
 async def test_tool_run_direct_rejects_unscoped_machine_principal(test_registry):
     from framework.tools.tool import Tool
 
-    async def _unscoped_machine_principal() -> Auth0User:
-        return Auth0User(
-            auth0_user_id="auth0|delegated-user",
+    async def _unscoped_machine_principal() -> AuthenticatedPrincipal:
+        return authenticated_principal_fixture(
+            identity=_DIRECT_MACHINE_IDENTITY,
+            credential_identity=_DIRECT_MACHINE_IDENTITY,
             email="syncly-api",
             tenant_name="test-tenant",
-            principal_type="machine",
             auth0_client_id="syncly-api-client",
-            token_subject="syncly-api-client@clients",
             token_scopes=[],
         )
 
@@ -1747,14 +1755,13 @@ async def test_tool_run_direct_accepts_scoped_machine_principal_without_forwardi
     from framework.context.tool_context import get_bearer_token, get_tenant_id, get_user_id
     from framework.tools.tool import Tool
 
-    async def _scoped_machine_principal() -> Auth0User:
-        return Auth0User(
-            auth0_user_id="auth0|delegated-user",
+    async def _scoped_machine_principal() -> AuthenticatedPrincipal:
+        return authenticated_principal_fixture(
+            identity=_DIRECT_MACHINE_IDENTITY,
+            credential_identity=_DIRECT_MACHINE_IDENTITY,
             email="syncly-api",
             tenant_name="test-tenant",
-            principal_type="machine",
             auth0_client_id="syncly-api-client",
-            token_subject="syncly-api-client@clients",
             token_scopes=[MACHINE_AGENT_CHAT_SCOPE],
         )
 
@@ -1788,7 +1795,7 @@ async def test_tool_run_direct_accepts_scoped_machine_principal_without_forwardi
     end_event = next(event for event in response.json()["events"] if event["type"] == "end")
     assert end_event["content"]["result"] == {
         "tenant": "test-tenant",
-        "user_id": "auth0|delegated-user",
+        "user_id": _DIRECT_MACHINE_IDENTITY.user_id,
         "bearer_token": None,
     }
 

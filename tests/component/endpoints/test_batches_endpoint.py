@@ -10,22 +10,23 @@ from fastapi import HTTPException, UploadFile
 import pytest
 
 from app.endpoints import batches
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.batch.models import CompletionRequest, OperationJobResponse
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.core, pytest.mark.unit]
 
 
-def _user(user_id: str = "auth0|owner") -> Auth0User:
-    return Auth0User(
-        auth0_user_id=user_id,
+def _user(user_id: str = canonical_test_user_id("auth0|owner")) -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=user_id,
         email="owner@example.com",
         tenant_name="tenant-a",
         name="Owner",
     )
 
 
-def _job(owner_id: str | None = "auth0|owner") -> dict:
+def _job(owner_id: str | None = canonical_test_user_id("auth0|owner")) -> dict:
     return {
         "id": "batch-1",
         "status": "completed",
@@ -40,7 +41,7 @@ def _job(owner_id: str | None = "auth0|owner") -> dict:
     }
 
 
-def _job_with_tenant(tenant_id: str, owner_id: str | None = "auth0|owner") -> dict:
+def _job_with_tenant(tenant_id: str, owner_id: str | None = canonical_test_user_id("auth0|owner")) -> dict:
     job = _job(owner_id)
     job["metadata"] = {"tenant_id": tenant_id}
     return job
@@ -49,7 +50,9 @@ def _job_with_tenant(tenant_id: str, owner_id: str | None = "auth0|owner") -> di
 @pytest.mark.asyncio
 async def test_get_batch_status_hides_non_owner_job():
     with (
-        patch.object(batches, "get_status", new=AsyncMock(return_value=_job("auth0|someone_else"))),
+        patch.object(
+            batches, "get_status", new=AsyncMock(return_value=_job(canonical_test_user_id("auth0|someone_else")))
+        ),
         pytest.raises(HTTPException) as exc_info,
     ):
         await batches.get_batch_status("batch-1", current_user=_user())
@@ -73,13 +76,13 @@ async def test_get_batch_status_hides_missing_owner_job():
 @pytest.mark.asyncio
 @pytest.mark.parametrize("metadata", [None, {"operation": "metadata-without-tenant"}])
 async def test_get_batch_status_allows_owner_job_without_tenant_metadata(metadata):
-    job = _job("auth0|owner")
+    job = _job(canonical_test_user_id("auth0|owner"))
     job["metadata"] = metadata
     with patch.object(batches, "get_status", new=AsyncMock(return_value=job)):
         response = await batches.get_batch_status("batch-1", current_user=_user())
 
     assert response.id == "batch-1"
-    assert response.created_by_user_id == "auth0|owner"
+    assert response.created_by_user_id == canonical_test_user_id("auth0|owner")
 
 
 @pytest.mark.asyncio
@@ -98,7 +101,9 @@ async def test_get_batch_status_hides_same_user_job_from_other_tenant():
 async def test_get_batch_output_hides_non_owner_and_does_not_read_results():
     get_results = AsyncMock(return_value=[{"ok": True}])
     with (
-        patch.object(batches, "get_status", new=AsyncMock(return_value=_job("auth0|someone_else"))),
+        patch.object(
+            batches, "get_status", new=AsyncMock(return_value=_job(canonical_test_user_id("auth0|someone_else")))
+        ),
         patch.object(batches, "get_results", new=get_results),
         pytest.raises(HTTPException) as exc_info,
     ):
@@ -110,19 +115,19 @@ async def test_get_batch_output_hides_non_owner_and_does_not_read_results():
 
 @pytest.mark.asyncio
 async def test_get_batch_status_allows_owner():
-    with patch.object(batches, "get_status", new=AsyncMock(return_value=_job("auth0|owner"))):
+    with patch.object(batches, "get_status", new=AsyncMock(return_value=_job(canonical_test_user_id("auth0|owner")))):
         response = await batches.get_batch_status("batch-1", current_user=_user())
 
     assert response.id == "batch-1"
-    assert response.created_by_user_id == "auth0|owner"
+    assert response.created_by_user_id == canonical_test_user_id("auth0|owner")
 
 
 @pytest.mark.asyncio
 async def test_stream_batch_status_emits_initial_and_terminal_statuses():
-    processing = _job("auth0|owner")
+    processing = _job(canonical_test_user_id("auth0|owner"))
     processing["status"] = "processing"
     processing["started_at"] = datetime(2026, 4, 25, 0, 1, tzinfo=UTC)
-    completed = _job("auth0|owner")
+    completed = _job(canonical_test_user_id("auth0|owner"))
     completed["status"] = "completed"
     completed["completed_at"] = datetime(2026, 4, 25, 0, 2, tzinfo=UTC)
     get_status = AsyncMock(side_effect=[processing, processing, completed])
@@ -141,7 +146,7 @@ async def test_stream_batch_status_emits_initial_and_terminal_statuses():
         stream = await batches.stream_batch_status("batch-1", poll_interval=0.001, current_user=_user())
         events = [event async for event in stream]
 
-    acquire_slot.assert_awaited_once_with(tenant_id="tenant-a", user_id="auth0|owner")
+    acquire_slot.assert_awaited_once_with(tenant_id="tenant-a", user_id=canonical_test_user_id("auth0|owner"))
     assert [event["status"] for event in events] == ["processing", "completed"]
     assert events[0]["type"] == "batch.status"
     assert events[0]["job"]["progress"] == {"processed": 1, "total": 1, "percent": 100.0}
@@ -151,7 +156,9 @@ async def test_stream_batch_status_emits_initial_and_terminal_statuses():
 async def test_stream_batch_status_hides_non_owner_before_acquiring_sse_slot():
     acquire_slot = AsyncMock(return_value=True)
     with (
-        patch.object(batches, "get_status", new=AsyncMock(return_value=_job("auth0|someone_else"))),
+        patch.object(
+            batches, "get_status", new=AsyncMock(return_value=_job(canonical_test_user_id("auth0|someone_else")))
+        ),
         patch.object(batches, "try_acquire_sse_slot", new=acquire_slot),
         pytest.raises(HTTPException) as exc_info,
     ):
@@ -183,7 +190,7 @@ async def test_stream_batch_status_releases_sse_slot_if_response_creation_fails(
         raise RuntimeError("response setup failed")
 
     with (
-        patch.object(batches, "get_status", new=AsyncMock(return_value=_job("auth0|owner"))),
+        patch.object(batches, "get_status", new=AsyncMock(return_value=_job(canonical_test_user_id("auth0|owner")))),
         patch.object(batches, "try_acquire_sse_slot", new=AsyncMock(return_value=True)),
         patch.object(batches, "release_sse_slot", new=release_slot),
         patch.object(batches, "create_sse_response", new=_raise_create_sse_response),
@@ -196,7 +203,7 @@ async def test_stream_batch_status_releases_sse_slot_if_response_creation_fails(
 
 @pytest.mark.asyncio
 async def test_get_batch_status_redacts_internal_and_secret_metadata():
-    job = _job("auth0|owner")
+    job = _job(canonical_test_user_id("auth0|owner"))
     job["metadata"] = {
         "tenant_id": "tenant-a",
         "operation": "label",
@@ -271,7 +278,7 @@ async def test_get_batch_output_includes_pagination_metadata():
         {"index": 3, "status": "completed", "result": {"label": "Sales"}},
     ]
     with (
-        patch.object(batches, "get_status", new=AsyncMock(return_value=_job("auth0|owner"))),
+        patch.object(batches, "get_status", new=AsyncMock(return_value=_job(canonical_test_user_id("auth0|owner")))),
         patch.object(batches, "get_results", new=AsyncMock(return_value=results)) as get_results,
         patch.object(batches, "count_results", new=AsyncMock(return_value=5)),
     ):
@@ -299,7 +306,7 @@ async def test_get_batch_output_advances_cursor_by_actual_page_size():
     """
     results = [{"index": 0, "status": "completed", "result": {"label": "Support"}}]
     with (
-        patch.object(batches, "get_status", new=AsyncMock(return_value=_job("auth0|owner"))),
+        patch.object(batches, "get_status", new=AsyncMock(return_value=_job(canonical_test_user_id("auth0|owner")))),
         patch.object(batches, "get_results", new=AsyncMock(return_value=results)),
         patch.object(batches, "count_results", new=AsyncMock(return_value=10)),
     ):
@@ -317,7 +324,7 @@ async def test_get_batch_output_advances_cursor_by_actual_page_size():
 
 @pytest.mark.asyncio
 async def test_list_batches_filters_to_current_user_and_paginates():
-    list_jobs = AsyncMock(return_value=([_job("auth0|owner")], 3))
+    list_jobs = AsyncMock(return_value=([_job(canonical_test_user_id("auth0|owner"))], 3))
 
     with patch.object(batches, "list_jobs", new=list_jobs):
         response = await batches.list_batches(
@@ -333,7 +340,7 @@ async def test_list_batches_filters_to_current_user_and_paginates():
     # submission time. The test caller passes the alias, but the mock sees
     # the canonical name.
     list_jobs.assert_awaited_once_with(
-        user_id="auth0|owner",
+        user_id=canonical_test_user_id("auth0|owner"),
         tenant_id="tenant-a",
         status="completed",
         operation="label",
@@ -349,7 +356,7 @@ async def test_list_batches_filters_to_current_user_and_paginates():
 @pytest.mark.asyncio
 async def test_list_batches_advances_cursor_by_actual_page_size():
     """Short page from concurrent deletes must not create a cursor gap."""
-    list_jobs = AsyncMock(return_value=([_job("auth0|owner")], 7))
+    list_jobs = AsyncMock(return_value=([_job(canonical_test_user_id("auth0|owner"))], 7))
 
     with patch.object(batches, "list_jobs", new=list_jobs):
         response = await batches.list_batches(
@@ -367,7 +374,7 @@ async def test_delete_batch_deletes_terminal_owner_job():
     delete_job = AsyncMock(return_value=True)
 
     with (
-        patch.object(batches, "get_status", new=AsyncMock(return_value=_job("auth0|owner"))),
+        patch.object(batches, "get_status", new=AsyncMock(return_value=_job(canonical_test_user_id("auth0|owner")))),
         patch.object(batches, "delete_job", new=delete_job),
     ):
         response = await batches.delete_batch("batch-1", current_user=_user())
@@ -378,7 +385,7 @@ async def test_delete_batch_deletes_terminal_owner_job():
 
 @pytest.mark.asyncio
 async def test_delete_batch_rejects_active_job_without_deleting():
-    job = _job("auth0|owner")
+    job = _job(canonical_test_user_id("auth0|owner"))
     job["status"] = "processing"
     delete_job = AsyncMock(return_value=True)
 

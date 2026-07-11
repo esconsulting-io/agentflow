@@ -7,8 +7,10 @@ from fastapi.testclient import TestClient
 
 from app.endpoints import recommendations
 from app.endpoints.principal_guards import MACHINE_RECOMMENDATIONS_GENERATE_SCOPE
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.exceptions import ToolError
+from framework.identity.principal import PrincipalRef
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
 def _build_test_app() -> FastAPI:
@@ -17,35 +19,45 @@ def _build_test_app() -> FastAPI:
     return app
 
 
-async def _machine_principal() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="service-user",
+async def _machine_principal() -> AuthenticatedPrincipal:
+    identity = PrincipalRef(
+        provider="auth0",
+        issuer="https://tenant.auth0.test",
+        subject="syncly-api-client@clients",
+        kind="service",
+    )
+    return authenticated_principal_fixture(
+        identity=identity,
+        credential_identity=identity,
         email="service-user",
         tenant_name="syncly",
         name="syncly-api",
-        principal_type="machine",
         auth0_client_id="syncly-api-client",
-        token_subject="syncly-api-client@clients",
         token_scopes=[MACHINE_RECOMMENDATIONS_GENERATE_SCOPE],
     )
 
 
-async def _unscoped_machine_principal() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="service-user",
+async def _unscoped_machine_principal() -> AuthenticatedPrincipal:
+    identity = PrincipalRef(
+        provider="auth0",
+        issuer="https://tenant.auth0.test",
+        subject="syncly-api-client@clients",
+        kind="service",
+    )
+    return authenticated_principal_fixture(
+        identity=identity,
+        credential_identity=identity,
         email="service-user",
         tenant_name="syncly",
         name="syncly-api",
-        principal_type="machine",
         auth0_client_id="syncly-api-client",
-        token_subject="syncly-api-client@clients",
         token_scopes=[],
     )
 
 
-async def _user_principal() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_123",
+async def _user_principal() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_123"),
         email="user@example.com",
         tenant_name="syncly",
         name="Example User",

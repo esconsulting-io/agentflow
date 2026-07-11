@@ -6,13 +6,14 @@ import pytest
 
 from app.asgi import app
 from app.endpoints import approval as approval_endpoints
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.models.approval_models import (
     ApprovalConfig,
     ApprovalRequest,
     ApprovalStatus,
 )
 from framework.services.approval_manager import ApprovalManager
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.utils.approval_artifacts import install_approval_artifact_store
 from tests.utils.real_data_factory import RealTestDataFactory
 
@@ -25,7 +26,7 @@ pytestmark = [
 async def _build_request(
     *,
     tool_name: str = "restricted_action",
-    user_id: str = "auth0|test-user",
+    user_id: str = canonical_test_user_id("auth0|test-user"),
     tool_id: str | None = None,
 ) -> ApprovalRequest:
     request = await RealTestDataFactory.create_real_approval_request(tool_name=tool_name)
@@ -50,9 +51,9 @@ def approval_artifact_store(monkeypatch):
 
 
 @pytest.fixture
-def auth_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|test-user",
+def auth_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|test-user"),
         email="test@example.com",
         tenant_name="test-tenant",
     )
@@ -66,7 +67,9 @@ def approval_manager() -> ApprovalManager:
 
 
 @pytest.fixture
-async def api_client(monkeypatch, auth_user: Auth0User, approval_manager: ApprovalManager, approval_artifact_store):
+async def api_client(
+    monkeypatch, auth_user: AuthenticatedPrincipal, approval_manager: ApprovalManager, approval_artifact_store
+):
     async def _mock_user():
         return auth_user
 
@@ -86,8 +89,8 @@ async def test_get_pending_approvals_returns_paginated_current_user_requests(
     api_client: AsyncClient,
     approval_manager: ApprovalManager,
 ):
-    own_request = await _build_request(tool_name="delete_file", user_id="auth0|test-user")
-    other_request = await _build_request(tool_name="delete_file", user_id="auth0|other-user")
+    own_request = await _build_request(tool_name="delete_file", user_id=canonical_test_user_id("auth0|test-user"))
+    other_request = await _build_request(tool_name="delete_file", user_id=canonical_test_user_id("auth0|other-user"))
 
     own_task = await _open_pending_request(approval_manager, own_request)
     other_task = await _open_pending_request(approval_manager, other_request)
@@ -107,13 +110,13 @@ async def test_get_pending_approvals_returns_paginated_current_user_requests(
         await approval_manager.respond_to_approval(
             request_id=own_request.id,
             status=ApprovalStatus.APPROVED,
-            approver_id="auth0|test-user",
+            approver_id=canonical_test_user_id("auth0|test-user"),
             reason="Cleanup approval",
         )
         await approval_manager.cancel_approval(
             other_request.id,
             "Cleanup cancel",
-            canceller_id="auth0|other-user",
+            canceller_id=canonical_test_user_id("auth0|other-user"),
         )
         await own_task
         await other_task
@@ -131,7 +134,7 @@ async def test_get_approval_request_forbidden_for_non_owner(
     api_client: AsyncClient,
     approval_manager: ApprovalManager,
 ):
-    request = await _build_request(user_id="auth0|other-user")
+    request = await _build_request(user_id=canonical_test_user_id("auth0|other-user"))
     task = await _open_pending_request(approval_manager, request)
 
     try:
@@ -142,7 +145,7 @@ async def test_get_approval_request_forbidden_for_non_owner(
         await approval_manager.cancel_approval(
             request.id,
             "Cleanup cancel",
-            canceller_id="auth0|other-user",
+            canceller_id=canonical_test_user_id("auth0|other-user"),
         )
         await task
 
@@ -165,13 +168,13 @@ async def test_respond_to_approval_approves_request(
         "message": "Approval request approved successfully",
         "approval_id": request.id,
         "status": "approved",
-        "approver": "auth0|test-user",
+        "approver": canonical_test_user_id("auth0|test-user"),
     }
 
     result = await task
     assert result.status == ApprovalStatus.APPROVED
     assert result.request_id == request.id
-    assert result.approver == "auth0|test-user"
+    assert result.approver == canonical_test_user_id("auth0|test-user")
     assert request.id not in approval_manager.pending_requests
 
 
@@ -237,7 +240,9 @@ async def test_bulk_respond_to_approvals_reports_already_processed_request(
 ):
     request = await _build_request(tool_name="delete_file")
     task = await _open_pending_request(approval_manager, request)
-    await approval_manager.cancel_approval(request.id, reason="Already handled", canceller_id="auth0|test-user")
+    await approval_manager.cancel_approval(
+        request.id, reason="Already handled", canceller_id=canonical_test_user_id("auth0|test-user")
+    )
     result = await task
     assert result.status == ApprovalStatus.CANCELLED
 
@@ -318,7 +323,7 @@ async def test_cancel_approval_cancels_pending_request(
         "message": "Approval request cancelled successfully",
         "approval_id": request.id,
         "reason": "Cancelled for testing",
-        "cancelled_by": "auth0|test-user",
+        "cancelled_by": canonical_test_user_id("auth0|test-user"),
     }
 
     result = await task

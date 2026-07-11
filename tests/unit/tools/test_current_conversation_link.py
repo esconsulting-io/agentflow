@@ -5,9 +5,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_agent_id, set_full_context, set_tenant_context
+from framework.context.tool_context import clear_context, set_agent_id, set_auth_principal
 from framework.database.base import ConversationData
 from framework.exceptions import ToolError
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.conversations import current_conversation_link as ccl
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -15,7 +16,9 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 @pytest.fixture(autouse=True)
 def _conversation_link_context(monkeypatch):
-    set_full_context(bearer_token=None, tenant_id="t1", user_id="u1", agent_id="MainAgent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="t1", user_id=canonical_test_user_id("u1"), agent_id="MainAgent"
+    )
     monkeypatch.delenv("AGENTFLOW_WEB_BASE_URL", raising=False)
     yield
     clear_context()
@@ -25,7 +28,7 @@ def _make_conversation(conv_id: str = "conv_abc", title: str = "Renewal [Plan]")
     now = datetime(2026, 5, 1, 12, 0, 0, tzinfo=timezone.utc).replace(tzinfo=None)
     return ConversationData(
         id=conv_id,
-        user_id="u1",
+        user_id=canonical_test_user_id("u1"),
         agent_id="MainAgent",
         title=title,
         created_at=now,
@@ -54,7 +57,7 @@ async def test_returns_authenticated_link_formats(monkeypatch):
         "slack_mrkdwn": "<https://syncly.test/agent/c/conv_abc|Share [plan]>",
         "html": '<a href="https://syncly.test/agent/c/conv_abc">Share [plan]</a>',
     }
-    mock_verify.assert_awaited_once_with("conv_abc", "u1", required_access_level="viewer")
+    mock_verify.assert_awaited_once_with("conv_abc", canonical_test_user_id("u1"), required_access_level="viewer")
     mock_get.assert_awaited_once_with("conv_abc")
 
 
@@ -124,7 +127,7 @@ async def test_rejects_invalid_label_before_access_check(monkeypatch, label):
 
 
 async def test_requires_user_context():
-    set_tenant_context("t1", None)
+    set_auth_principal(None)
     set_agent_id("MainAgent")
 
     with pytest.raises(ToolError, match="requires user_id context"):

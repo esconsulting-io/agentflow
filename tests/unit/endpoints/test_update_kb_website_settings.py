@@ -3,11 +3,14 @@ import pytest
 
 from app.endpoints.knowledge_bases import update as update_endpoint
 from app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
-def _auth_user(tenant_name: str) -> Auth0User:
-    return Auth0User(auth0_user_id="auth0|test", email="test@example.com", tenant_name=tenant_name)
+def _auth_user(tenant_name: str) -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name=tenant_name
+    )
 
 
 class _FakeUpdateKB:

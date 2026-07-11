@@ -7,16 +7,17 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints import wiki
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.base import WikiPageData, WikiPageSummaryData, WikiTreeEntryData
 from framework.wiki import WikiPageConflict, WikiPageNotFound
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
-def _test_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_test",
+def _test_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_test"),
         email="test@example.com",
         tenant_name="tenant-a",
         name="Test User",
@@ -26,7 +27,7 @@ def _test_user() -> Auth0User:
 def _page(path: str = "home.md", content: str = "# Home") -> WikiPageData:
     timestamp = datetime(2026, 5, 24, 12, 0, 0)
     return WikiPageData(
-        owner_user_id="auth0|user_test",
+        owner_user_id=canonical_test_user_id("auth0|user_test"),
         path=path,
         content=content,
         created_at=timestamp,
@@ -38,7 +39,7 @@ async def test_list_wiki_pages_endpoint_uses_current_user(monkeypatch: pytest.Mo
     mock_list = AsyncMock(
         return_value=[
             WikiPageSummaryData(
-                owner_user_id="auth0|user_test",
+                owner_user_id=canonical_test_user_id("auth0|user_test"),
                 path="home.md",
                 size_chars=12,
                 created_at=datetime(2026, 5, 24, 12, 0, 0),
@@ -55,7 +56,7 @@ async def test_list_wiki_pages_endpoint_uses_current_user(monkeypatch: pytest.Mo
     )
 
     assert response[0].path == "home.md"
-    mock_list.assert_awaited_once_with("auth0|user_test", directory="projects", limit=25)
+    mock_list.assert_awaited_once_with(canonical_test_user_id("auth0|user_test"), directory="projects", limit=25)
 
 
 async def test_get_wiki_page_endpoint_returns_404_for_missing_page(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -79,7 +80,7 @@ async def test_list_wiki_tree_endpoint_uses_current_user(monkeypatch: pytest.Mon
 
     assert response[0].path == "projects"
     assert response[0].kind == "directory"
-    mock_list.assert_awaited_once_with("auth0|user_test", directory=None, limit=25)
+    mock_list.assert_awaited_once_with(canonical_test_user_id("auth0|user_test"), directory=None, limit=25)
 
 
 async def test_save_wiki_page_endpoint_passes_cas_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -97,7 +98,7 @@ async def test_save_wiki_page_endpoint_passes_cas_timestamp(monkeypatch: pytest.
 
     assert response.content == "# Updated"
     mock_save.assert_awaited_once_with(
-        "auth0|user_test",
+        canonical_test_user_id("auth0|user_test"),
         "home.md",
         "# Updated",
         expected_updated_at=datetime(2026, 5, 24, 12, 0, 0),

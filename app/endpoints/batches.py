@@ -17,7 +17,7 @@ from pydantic import BaseModel, Field
 
 from app.endpoints.batch_helpers import MAX_RESULTS_LIMIT, submit_async_operation
 from app.endpoints.files import submit_uploaded_batch_file
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.batch.job_store import (
     ASYNC_JOB_TERMINAL_STATUSES,
     count_results,
@@ -104,9 +104,9 @@ class BackgroundSubAgentTaskListResponse(BaseModel):
     next_offset: int | None = None
 
 
-def _require_batch_owner(job: dict, current_user: Auth0User) -> None:
+def _require_batch_owner(job: dict, current_user: AuthenticatedPrincipal) -> None:
     """Require matching owner and reject cross-tenant rows when tenant metadata is present."""
-    if job.get("created_by_user_id") != current_user.auth0_user_id:
+    if job.get("created_by_user_id") != current_user.user_id:
         raise HTTPException(status_code=404, detail="Job not found")
     metadata = parse_metadata_dict(job.get("metadata"))
     tenant_id = metadata.get("tenant_id") if metadata else None
@@ -322,7 +322,7 @@ def _records_to_csv(results: list[dict[str, object]]) -> str:
 async def create_batch(
     request: CompletionRequest,
     idempotency_key: str | None = Header(default=None, alias="Idempotency-Key"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> OperationJobResponse:
     """Submit a batch job for processing."""
     return await submit_async_operation(request, current_user, idempotency_key=idempotency_key)
@@ -349,7 +349,7 @@ async def upload_batch_file(
     max_concurrent: int | None = Form(default=None),
     webhook_url: str | None = Form(default=None),
     webhook_secret: str | None = Form(default=None),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> OperationJobResponse:
     """Upload a multipart file for batch processing.
 
@@ -386,7 +386,7 @@ async def list_batches(
     operation: str | None = None,
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=100, ge=1, le=MAX_RESULTS_LIMIT),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> JobListResponse:
     """List batch jobs owned by the authenticated user."""
     # `CompletionRequest.normalize_operation` rewrites `"classify"` → `"label"`
@@ -395,7 +395,7 @@ async def list_batches(
     # would query `metadata->>'operation' = 'classify'` and match nothing.
     normalized_operation = "label" if operation == "classify" else operation
     jobs, total = await list_jobs(
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         tenant_id=current_user.tenant_name,
         status=status,
         operation=normalized_operation,
@@ -430,20 +430,20 @@ async def list_background_sub_agent_tasks(
     ),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=100, ge=1, le=MAX_RESULTS_LIMIT),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> BackgroundSubAgentTaskListResponse:
     """List durable background sub-agent tasks as first-class task projections."""
     if conversation_id is not None and conversation_id != conversation_id.strip():
         raise HTTPException(status_code=400, detail="conversation_id cannot include leading or trailing whitespace")
     jobs, total = await list_jobs(
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         tenant_id=current_user.tenant_name,
         operation="sub_agent_async",
         conversation_id=conversation_id,
         offset=offset,
         limit=limit,
     )
-    markers_by_job_id = await _active_background_markers_by_job_id(jobs, user_id=current_user.auth0_user_id)
+    markers_by_job_id = await _active_background_markers_by_job_id(jobs, user_id=current_user.user_id)
     cursor = offset + len(jobs)
     next_offset = cursor if cursor < total and len(jobs) > 0 else None
     return BackgroundSubAgentTaskListResponse(
@@ -459,7 +459,7 @@ async def list_background_sub_agent_tasks(
 @router.get("/{batch_id}", response_model=JobStatusResponse)
 async def get_batch_status(
     batch_id: str,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> JobStatusResponse:
     """Get batch job status."""
     job = await get_status(batch_id)
@@ -470,7 +470,7 @@ async def get_batch_status(
     return _to_status_response(job)
 
 
-async def _batch_status_events(batch_id: str, *, current_user: Auth0User, poll_interval: float):
+async def _batch_status_events(batch_id: str, *, current_user: AuthenticatedPrincipal, poll_interval: float):
     last_signature: tuple[str, int, int, str | None, str | None] | None = None
     while True:
         job = await get_status(batch_id)
@@ -524,7 +524,7 @@ async def stream_batch_status(
         le=5.0,
         description="Seconds between durable job status checks",
     ),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Stream durable batch/background job status until it reaches a terminal state."""
     job = await get_status(batch_id)
@@ -534,7 +534,7 @@ async def stream_batch_status(
 
     async with sse_slot_or_503(
         tenant_id=current_user.tenant_name,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         acquire=try_acquire_sse_slot,
         release=release_sse_slot,
     ) as sse_lease:
@@ -566,7 +566,7 @@ async def get_batch_output(
     format: Literal["json", "jsonl", "csv"] = Query("json"),
     offset: int = Query(default=0, ge=0),
     limit: int = Query(default=1000, ge=1, le=MAX_RESULTS_LIMIT),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> JobResultsResponse | Response:
     """Get batch job results."""
     job = await get_status(batch_id)
@@ -603,7 +603,7 @@ async def get_batch_output(
 @router.post("/{batch_id}/cancel")
 async def cancel_batch(
     batch_id: str,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> dict[str, object]:
     """Request cancellation for a queued, processing, or submitted batch job."""
     job = await get_status(batch_id)
@@ -640,14 +640,14 @@ async def cancel_batch(
             logger.error(
                 "Provider batch cancellation failed",
                 exc_info=True,
-                extra={"batch_id": batch_id, "user_id": current_user.auth0_user_id, "error": str(exc)},
+                extra={"batch_id": batch_id, "user_id": current_user.user_id, "error": str(exc)},
             )
             raise HTTPException(status_code=502, detail="Provider batch cancellation failed") from exc
 
     await cancel_call(
         f"batch_{batch_id}",
         tenant=current_user.tenant_name,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
 
     tool_call_id = None
@@ -659,7 +659,7 @@ async def cancel_batch(
         await cancel_call(
             tool_call_id,
             tenant=current_user.tenant_name,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
         )
 
     cancelled = await mark_cancelled(batch_id, "Operation cancelled by user request")
@@ -673,7 +673,7 @@ async def cancel_batch(
 
     logger.info(
         "Batch cancellation requested",
-        extra={"batch_id": batch_id, "user_id": current_user.auth0_user_id},
+        extra={"batch_id": batch_id, "user_id": current_user.user_id},
     )
     return {
         "success": True,
@@ -686,7 +686,7 @@ async def cancel_batch(
 @router.post("/{batch_id}/retry-failed", response_model=OperationJobResponse)
 async def retry_failed_batch_items(
     batch_id: str,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> OperationJobResponse:
     """Create a new batch containing only failed items from a previous batch."""
     job = await get_status(batch_id)
@@ -722,7 +722,7 @@ async def retry_failed_batch_items(
 @router.delete("/{batch_id}", status_code=204)
 async def delete_batch(
     batch_id: str,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> Response:
     """Delete a completed batch job and its stored results."""
     job = await get_status(batch_id)

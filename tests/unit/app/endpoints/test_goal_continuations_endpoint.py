@@ -8,7 +8,7 @@ import pytest
 
 from app.endpoints import goal_continuations
 from app.endpoints.principal_guards import MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalContinuationCallbackRequest
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.services.goal_service import (
@@ -16,6 +16,7 @@ from framework.services.goal_service import (
     GoalContinuationRequestRecord,
     GoalNotFoundError,
 )
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -24,9 +25,9 @@ def _now() -> datetime:
     return datetime(2026, 6, 18, 12, 0, 0)
 
 
-def _machine(scopes: list[str]) -> Auth0User:
-    return Auth0User(
-        auth0_user_id="svc|workflow",
+def _machine(scopes: list[str]) -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("svc|workflow"),
         tenant_name="tenant_a",
         principal_type="machine",
         token_scopes=scopes,
@@ -216,8 +217,8 @@ async def test_request_goal_continuation_allows_local_dev_bypass_principal(monke
     response = await goal_continuations.request_goal_continuation(
         GoalContinuationCallbackRequest(idempotency_key="reply_1"),
         continuation_id="gcont_1",
-        current_principal=Auth0User(
-            auth0_user_id="dev|local-dev-user",
+        current_principal=authenticated_principal_fixture(
+            user_id=canonical_test_user_id("dev|local-dev-user"),
             tenant_name="tenant_a",
             principal_type="user",
         ),

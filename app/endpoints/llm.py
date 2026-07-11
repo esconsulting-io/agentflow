@@ -18,7 +18,7 @@ from app.endpoints.principal_guards import (
     require_tenant_admin_principal,
 )
 from app.endpoints.shared import SuccessResponse
-from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_AGENT_LLM_TEMPERATURE,
@@ -330,7 +330,7 @@ def _extract_finish_reason(chunk: Any) -> str | None:
 
 
 @router.post("/chat")
-async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(get_current_user)):
+async def llm_chat(request: LLMChatRequest, current_user: AuthenticatedPrincipal = Depends(get_current_user)):
     handler_start = time.perf_counter()
     agent_id = _request_agent_id_or_422(request.agent_id)
     try:
@@ -347,7 +347,7 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
         request.reasoning_effort if request.reasoning_effort is not None else DEFAULT_CHAT_REASONING_EFFORT
     )
 
-    # Extract tenant_name from Auth0 user for multi-tenant API key management
+    # Extract tenant_name from the authenticated principal for multi-tenant API key management.
     tenant_id = current_user.tenant_name
     model = await _resolve_request_model(
         tenant_id=tenant_id,
@@ -447,7 +447,7 @@ async def llm_chat(request: LLMChatRequest, current_user: Auth0User = Depends(ge
 
     async with sse_slot_or_503(
         tenant_id=current_user.tenant_name,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         acquire=try_acquire_sse_slot,
         release=release_sse_slot,
     ) as sse_lease:
@@ -590,7 +590,7 @@ class LLMRecommendRequest(BaseModel):
 
 
 @router.post("/recommend")
-async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = Depends(get_current_user)):
+async def llm_recommend(request: LLMRecommendRequest, current_user: AuthenticatedPrincipal = Depends(get_current_user)):
     agent_id = _request_agent_id_or_422(request.agent_id)
     if not request.candidates or len(request.candidates) < 2:
         raise HTTPException(status_code=400, detail="At least two candidates are required")
@@ -702,7 +702,9 @@ async def llm_recommend(request: LLMRecommendRequest, current_user: Auth0User = 
 
 
 @router.post("/autocomplete", response_model=AutocompleteResponse)
-async def autocomplete_prompt(request: AutocompleteRequest, current_user: Auth0User = Depends(get_current_user)):
+async def autocomplete_prompt(
+    request: AutocompleteRequest, current_user: AuthenticatedPrincipal = Depends(get_current_user)
+):
     """
     Generate AI-powered autocomplete suggestions for chat input.
 
@@ -1216,7 +1218,7 @@ async def _resolve_request_model(
 
 @router.post("/config", response_model=LLMConfigResponse)
 async def save_llm_configuration(
-    request: SaveLLMConfigRequest, current_user: Auth0User = Depends(get_current_principal)
+    request: SaveLLMConfigRequest, current_user: AuthenticatedPrincipal = Depends(get_current_principal)
 ):
     """
     Save or update a tenant API key configuration.
@@ -1270,7 +1272,7 @@ async def save_llm_configuration(
                 aws_access_key_id=request.aws_access_key_id,
                 aws_secret_access_key=request.aws_secret_access_key,
                 aws_session_token=request.aws_session_token,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
                 model_preferences=request.model_preferences,
                 allowed_models=request.allowed_models,
             )
@@ -1279,7 +1281,7 @@ async def save_llm_configuration(
                 tenant_id=current_user.tenant_name,
                 provider=request.provider,
                 model_preferences=request.model_preferences,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
                 allowed_models=request.allowed_models,
             )
         elif request.api_key:
@@ -1288,7 +1290,7 @@ async def save_llm_configuration(
                 tenant_id=current_user.tenant_name,
                 provider=request.provider,
                 api_key=request.api_key,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
                 model_preferences=request.model_preferences,
                 allowed_models=request.allowed_models,
             )
@@ -1298,7 +1300,7 @@ async def save_llm_configuration(
                 tenant_id=current_user.tenant_name,
                 provider=request.provider,
                 model_preferences=request.model_preferences,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
                 allowed_models=request.allowed_models,
             )
         else:
@@ -1314,7 +1316,7 @@ async def save_llm_configuration(
 
 
 @router.get("/config", response_model=LLMConfigListResponse)
-async def get_llm_configurations(current_user: Auth0User = Depends(get_current_principal)):
+async def get_llm_configurations(current_user: AuthenticatedPrincipal = Depends(get_current_principal)):
     """
     Get all active LLM and external API key configurations for the current tenant.
 
@@ -1326,14 +1328,16 @@ async def get_llm_configurations(current_user: Auth0User = Depends(get_current_p
 
 
 @router.put("/config/mode", response_model=LLMKeyModeResponse)
-async def set_llm_key_mode(request: LLMKeyModeRequest, current_user: Auth0User = Depends(get_current_principal)):
+async def set_llm_key_mode(
+    request: LLMKeyModeRequest, current_user: AuthenticatedPrincipal = Depends(get_current_principal)
+):
     """Switch the tenant between platform keys and encrypted BYO keys."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     try:
         mode = await get_tenant_llm_service().set_llm_key_mode(
             current_user.tenant_name,
             request.mode,
-            updated_by=current_user.auth0_user_id,
+            updated_by=current_user.user_id,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -1343,7 +1347,7 @@ async def set_llm_key_mode(request: LLMKeyModeRequest, current_user: Auth0User =
 @router.put("/config/availability", response_model=LLMConfigListResponse)
 async def set_llm_model_availability(
     request: LLMModelAvailabilityRequest,
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """Set tenant-wide disabled LLM providers and models."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
@@ -1352,7 +1356,7 @@ async def set_llm_model_availability(
             current_user.tenant_name,
             disabled_providers=request.disabled_providers,
             disabled_models=request.disabled_models,
-            updated_by=current_user.auth0_user_id,
+            updated_by=current_user.user_id,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -1362,7 +1366,7 @@ async def set_llm_model_availability(
 @router.get("/config/model-options", response_model=BYOModelOptionsResponse)
 async def get_llm_model_options(
     refresh: bool = False,
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """Return model ids admins can include in the tenant BYO policy."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
@@ -1377,7 +1381,7 @@ async def get_llm_model_options(
 @router.post("/config/model-options/discover", response_model=BYOModelOptionsResponse)
 async def discover_llm_model_options(
     request: TestAPIKeyRequest,
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """Discover provider model ids from unsaved credentials."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
@@ -1394,7 +1398,9 @@ async def discover_llm_model_options(
 
 
 @router.post("/config/test-key")
-async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Depends(get_current_principal)):
+async def test_api_key(
+    request: TestAPIKeyRequest, current_user: AuthenticatedPrincipal = Depends(get_current_principal)
+):
     """
     Test if an API key is valid for a specific provider.
 
@@ -1459,7 +1465,9 @@ async def test_api_key(request: TestAPIKeyRequest, current_user: Auth0User = Dep
 
 
 @router.delete("/config/{config_uuid}", response_model=SuccessResponse)
-async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = Depends(get_current_principal)):
+async def delete_llm_configuration(
+    config_uuid: str, current_user: AuthenticatedPrincipal = Depends(get_current_principal)
+):
     """
     Delete (soft delete) a tenant API key configuration.
 
@@ -1475,7 +1483,7 @@ async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = D
 
     try:
         success = await tenant_service.delete_tenant_key(
-            tenant_id=current_user.tenant_name, config_uuid=config_uuid, user_id=current_user.auth0_user_id
+            tenant_id=current_user.tenant_name, config_uuid=config_uuid, user_id=current_user.user_id
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -1487,7 +1495,7 @@ async def delete_llm_configuration(config_uuid: str, current_user: Auth0User = D
 
 
 @internal_router.get("/config/resolve-key/{provider}")
-async def resolve_llm_api_key(provider: str, current_user: Auth0User = Depends(get_current_principal)):
+async def resolve_llm_api_key(provider: str, current_user: AuthenticatedPrincipal = Depends(get_current_principal)):
     """Resolve the effective API key for a provider inside the current tenant scope."""
     require_scoped_machine_principal(
         current_user,

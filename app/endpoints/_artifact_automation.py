@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, 
 from pydantic.alias_generators import to_camel
 
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agent_request_options import AgentRequestOptions
 from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
@@ -290,13 +290,13 @@ def _journey_uuid_from_artifact(artifact: ArtifactData) -> str:
 async def _load_artifact_for_action(
     *,
     artifact_id: str,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     require_artifact,
 ) -> ArtifactData:
     artifact = await require_artifact(artifact_id)
     await require_conversation_access(
         artifact.conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
     )
     _require_automation_artifact(artifact, artifact_id)
@@ -306,14 +306,14 @@ async def _load_artifact_for_action(
 async def _persist_result(
     *,
     artifact: ArtifactData,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     operation: str,
     result: dict[str, Any],
 ) -> AutomationFromArtifactResponse:
     automation = result["automation"]
     updated = await update_automation_artifact(
         artifact_id=artifact.id,
-        call_id=current_user.auth0_user_id,
+        call_id=current_user.user_id,
         operation=operation,
         automation=automation,
     )
@@ -331,7 +331,7 @@ async def update_automation(
     *,
     artifact_id: str,
     body: UpdateAutomationFromArtifactRequest,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     require_artifact,
 ) -> AutomationFromArtifactResponse:
@@ -358,7 +358,7 @@ async def update_automation(
 async def launch_automation(
     *,
     artifact_id: str,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     require_artifact,
 ) -> AutomationFromArtifactResponse:
@@ -376,7 +376,7 @@ async def launch_automation(
 async def pause_automation(
     *,
     artifact_id: str,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     require_artifact,
 ) -> AutomationFromArtifactResponse:
@@ -394,7 +394,7 @@ async def pause_automation(
 async def resume_automation(
     *,
     artifact_id: str,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     require_artifact,
 ) -> AutomationFromArtifactResponse:
@@ -412,7 +412,7 @@ async def resume_automation(
 async def delete_automation(
     *,
     artifact_id: str,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     require_artifact,
 ) -> AutomationFromArtifactResponse:
@@ -431,7 +431,7 @@ async def run_automation_now(
     *,
     artifact_id: str,
     body: RunAutomationNowFromArtifactRequest,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     require_artifact,
 ) -> AutomationFromArtifactResponse:
@@ -460,7 +460,7 @@ async def run_automation_now(
 async def _lifecycle_action(
     *,
     artifact_id: str,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     require_artifact,
     operation: str,

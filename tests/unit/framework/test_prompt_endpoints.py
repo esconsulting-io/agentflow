@@ -174,7 +174,7 @@ class TestPromptConfigurationEndpoints:
     async def test_load_config_no_saved(self):
         """_load_config returns defaults when settings service has nothing saved."""
         mock_user = Mock()
-        mock_user.auth0_user_id = "user_123"
+        mock_user.user_id = "user_123"
 
         mock_prompt_config_svc = AsyncMock()
         mock_prompt_config_svc.get_effective_prompt_config.return_value = None
@@ -198,7 +198,7 @@ class TestPromptConfigurationEndpoints:
     async def test_load_config_with_saved(self):
         """_load_config returns saved config from settings service."""
         mock_user = Mock()
-        mock_user.auth0_user_id = "user_123"
+        mock_user.user_id = "user_123"
 
         mock_prompt_config_svc = AsyncMock()
         mock_prompt_config_svc.get_effective_prompt_config.return_value = {
@@ -231,7 +231,7 @@ class TestPromptConfigurationEndpoints:
     @pytest.mark.asyncio
     async def test_load_config_omits_saved_blocks_missing_from_current_catalog(self):
         mock_user = Mock()
-        mock_user.auth0_user_id = "user_123"
+        mock_user.user_id = "user_123"
 
         mock_prompt_config_svc = AsyncMock()
         mock_prompt_config_svc.get_effective_prompt_config.return_value = {
@@ -259,7 +259,7 @@ class TestPromptConfigurationEndpoints:
     @pytest.mark.asyncio
     async def test_load_config_rejects_malformed_saved_config(self):
         mock_user = Mock()
-        mock_user.auth0_user_id = "user_123"
+        mock_user.user_id = "user_123"
 
         mock_prompt_config_svc = AsyncMock()
         mock_prompt_config_svc.get_effective_prompt_config.return_value = {
@@ -575,7 +575,7 @@ class TestPromptConfigurationEndpoints:
             )
 
             mock_user = Mock()
-            mock_user.auth0_user_id = "user_123"
+            mock_user.user_id = "user_123"
             mock_user.tenant_name = "tenant-a"
             result = await reset_prompt_configuration("agent123", current_user=mock_user)
 

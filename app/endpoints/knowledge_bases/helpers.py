@@ -7,7 +7,7 @@ from typing import Any
 from fastapi import HTTPException
 
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.knowledge.access_policy import can_read_knowledge_base as _can_read_knowledge_base
 from framework.knowledge.kb_lookup import (
     load_knowledge_base,
@@ -21,32 +21,32 @@ from framework.services.conversation_service import ConversationService
 logger = get_logger()
 
 
-async def _is_tenant_admin(current_user: Auth0User) -> bool:
+async def _is_tenant_admin(current_user: AuthenticatedPrincipal) -> bool:
     return await is_tenant_admin_user_principal(
         current_user,
         detail="Tenant admin permission required for this knowledge base operation.",
     )
 
 
-async def can_read_knowledge_base(kb: KnowledgeBase, current_user: Auth0User) -> bool:
+async def can_read_knowledge_base(kb: KnowledgeBase, current_user: AuthenticatedPrincipal) -> bool:
     """Return whether the principal may read this KB within the current tenant DB."""
     return _can_read_knowledge_base(
         kb,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         is_tenant_admin=await _is_tenant_admin(current_user),
     )
 
 
-async def can_write_knowledge_base(kb: KnowledgeBase, current_user: Auth0User) -> bool:
+async def can_write_knowledge_base(kb: KnowledgeBase, current_user: AuthenticatedPrincipal) -> bool:
     """Return whether the principal may mutate this KB within the current tenant DB."""
-    if kb.created_by_user_id is not None and kb.created_by_user_id == current_user.auth0_user_id:
+    if kb.created_by_user_id is not None and kb.created_by_user_id == current_user.user_id:
         return True
     return await _is_tenant_admin(current_user)
 
 
 async def get_authorized_kb_from_database(
     kb_id: str,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     *,
     write: bool = False,
 ) -> KnowledgeBase:
@@ -62,14 +62,14 @@ async def get_authorized_kb_from_database(
 
 
 async def knowledge_base_access_predicate(
-    current_user: Auth0User, *, table_alias: str = "k"
+    current_user: AuthenticatedPrincipal, *, table_alias: str = "k"
 ) -> tuple[str, dict[str, str]]:
     """SQL predicate fragment for catalog/list queries using the same read policy."""
     if await _is_tenant_admin(current_user):
         return "", {}
     return (
         f" AND ({table_alias}.is_public = true OR {table_alias}.created_by_user_id = :current_user_id)",
-        {"current_user_id": current_user.auth0_user_id},
+        {"current_user_id": current_user.user_id},
     )
 
 

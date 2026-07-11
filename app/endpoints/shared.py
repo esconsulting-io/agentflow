@@ -24,7 +24,7 @@ from app.endpoints.principal_guards import (
     principal_has_scope,
 )
 from app.endpoints.sse_event_shapes import conversation_recovery_stream_url
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.knowledge_bases import RetrievalOptions
 from config.settings import REFLECTION_ATTEMPTS_CEILING
 
@@ -1020,7 +1020,7 @@ class InlinePromptBlock(BaseModel):
         return self
 
 
-async def _principal_can_submit_system_prompt_blocks(current_principal: Auth0User) -> bool:
+async def _principal_can_submit_system_prompt_blocks(current_principal: AuthenticatedPrincipal) -> bool:
     if principal_has_scope(current_principal, MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE):
         return True
     # ``is_tenant_admin_principal`` swallows the 403 path internally, but
@@ -1041,7 +1041,7 @@ async def _principal_can_submit_system_prompt_blocks(current_principal: Auth0Use
 async def prompt_block_payloads_for_principal(
     blocks: list[InlinePromptBlock] | None,
     *,
-    current_principal: Auth0User,
+    current_principal: AuthenticatedPrincipal,
 ) -> list[dict[str, Any]]:
     """Render request-time prompt blocks with safe system-role downgrading."""
     if not blocks:

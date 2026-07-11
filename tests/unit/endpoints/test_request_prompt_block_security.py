@@ -10,7 +10,8 @@ from app.endpoints.shared import (
     InlinePromptBlock,
     prompt_block_payloads_for_principal,
 )
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -18,11 +19,11 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 def _principal(
     *,
     scopes: list[str] | None = None,
-    auth0_user_id: str = "auth0|user",
+    auth0_user_id: str = canonical_test_user_id("auth0|user"),
     raw_token: str | None = None,
-) -> Auth0User:
-    return Auth0User(
-        auth0_user_id=auth0_user_id,
+) -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=auth0_user_id,
         email="user@example.com",
         tenant_name="tenant-a",
         token_scopes=scopes or [],

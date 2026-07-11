@@ -14,15 +14,18 @@ import os
 from typing import Any
 
 from framework.batch.processor import _trigger_scheduled_sleep_follow_up
-from framework.context.tool_context import clear_context, set_tenant_context
+from framework.context.tool_context import clear_context, set_auth_principal, set_tenant_context
 from framework.database.connection import set_current_tenant, validate_tenant_name
+from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, PrincipalRef
 from framework.logging.enhanced_logger import get_logger
 from framework.scheduling.store import (
+    WAKEUP_CONVERSATION_ACCESS_LEVEL,
     claim_due_scheduled_wakeups,
     mark_scheduled_wakeup_completed,
     mark_scheduled_wakeup_failed,
     mark_scheduled_wakeup_retry,
 )
+from framework.services.access_control_service import verify_conversation_access
 from framework.workers.base import PollingWorker
 
 logger = get_logger()
@@ -87,7 +90,7 @@ class ScheduledWakeWorker(PollingWorker):
         # resolves tenant-scoped reads (``ResultCache``) instead of failing
         # closed. There is no user principal for a tenant background worker.
         set_current_tenant(self.tenant)
-        set_tenant_context(self.tenant, None)
+        set_tenant_context(self.tenant)
 
     async def teardown(self) -> None:
         # ``clear_context`` resets every request ContextVar and also calls
@@ -142,6 +145,25 @@ class ScheduledWakeWorker(PollingWorker):
         created_at = _coerce_utc_datetime(wakeup["created_at"], "created_at")
 
         try:
+            principal_access_valid = await self._bind_wakeup_principal(wakeup)
+            if not principal_access_valid:
+                error_message = "scheduled wakeup principal no longer has conversation access"
+                failed = await mark_scheduled_wakeup_failed(
+                    wakeup_id=wakeup_id,
+                    error_message=error_message,
+                )
+                if not failed:
+                    raise RuntimeError(f"Failed to mark scheduled wakeup '{wakeup_id}' as access-revoked")
+                logger.warning(
+                    "Scheduled wake-up abandoned because principal access was revoked",
+                    data={
+                        "tenant": self.tenant,
+                        "wakeup_id": wakeup_id,
+                        "conversation_id": conversation_id,
+                        "error": error_message,
+                    },
+                )
+                return
             elapsed_seconds = max(
                 scheduled_seconds,
                 int((datetime.now(timezone.utc) - created_at).total_seconds()),
@@ -225,6 +247,48 @@ class ScheduledWakeWorker(PollingWorker):
                     "error": error_message,
                 },
             )
+        finally:
+            set_auth_principal(None)
+            set_tenant_context(self.tenant)
+
+    async def _bind_wakeup_principal(self, wakeup: dict[str, Any]) -> bool:
+        funding_policy = wakeup.get("funding_policy")
+        snapshot = wakeup.get("principal_snapshot")
+        if funding_policy == "system":
+            if snapshot is not None:
+                raise ValueError("system-funded scheduled wakeup must not contain principal_snapshot")
+            set_auth_principal(None)
+            set_tenant_context(self.tenant)
+            return True
+        if funding_policy != "principal" or not isinstance(snapshot, dict):
+            raise ValueError("principal-funded scheduled wakeup requires a principal_snapshot object")
+
+        identity = PrincipalRef.model_validate(snapshot.get("identity"))
+        credential_payload = snapshot.get("credential_identity")
+        actor_payload = snapshot.get("delegated_actor")
+        required_access = snapshot.get("required_conversation_access")
+        if required_access != WAKEUP_CONVERSATION_ACCESS_LEVEL:
+            raise ValueError("principal-funded scheduled wakeup has invalid conversation access policy")
+        principal = AuthenticatedPrincipal(
+            identity=identity,
+            credential_identity=(
+                PrincipalRef.model_validate(credential_payload) if credential_payload is not None else None
+            ),
+            delegated_actor=DelegatedActor.model_validate(actor_payload) if actor_payload is not None else None,
+            tenant_name=self.tenant,
+            token_use="scheduled_wakeup",
+        )
+        has_access = await verify_conversation_access(
+            wakeup["conversation_id"],
+            principal.user_id,
+            required_access_level=required_access,
+        )
+        if not has_access:
+            return False
+
+        set_auth_principal(principal)
+        set_tenant_context(self.tenant)
+        return True
 
 
 if __name__ == "__main__":

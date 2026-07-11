@@ -52,6 +52,7 @@ async def test_scheduled_wakeup_store_lifecycle_contract():
             scheduled_seconds=10,
             run_at=datetime.now(timezone.utc) - timedelta(seconds=1),
             max_attempts=5,
+            funding_policy="system",
         )
         created_complete = await get_scheduled_wakeup(
             wakeup_id=wakeup_complete,
@@ -90,6 +91,7 @@ async def test_scheduled_wakeup_store_lifecycle_contract():
             scheduled_seconds=10,
             run_at=datetime.now(timezone.utc) - timedelta(seconds=1),
             max_attempts=3,
+            funding_policy="system",
         )
         await _claim_wakeup_or_fail(wakeup_failed)
         assert not await cancel_scheduled_wakeup(
@@ -112,6 +114,7 @@ async def test_scheduled_wakeup_store_lifecycle_contract():
             scheduled_seconds=60,
             run_at=datetime.now(timezone.utc) + timedelta(minutes=10),
             max_attempts=3,
+            funding_policy="system",
         )
         assert await cancel_scheduled_wakeup(
             wakeup_id=wakeup_cancelled,

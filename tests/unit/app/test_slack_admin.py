@@ -14,7 +14,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 def _admin_user() -> Any:
     return SimpleNamespace(
         tenant_name="tenant-a",
-        auth0_user_id="auth0|admin",
+        user_id="auth0|admin",
         email="admin@example.com",
         name="Admin User",
     )
@@ -328,14 +328,14 @@ async def test_oauth_exchange_consumes_state_before_installing_and_links_admin(
             tenant_id,
             slack_team_id,
             slack_user_id,
-            auth0_user_id,
+            user_id,
             auth0_email,
             display_name,
         ):
             assert tenant_id == "tenant-a"
             assert slack_team_id == "T123"
             assert slack_user_id == "U123"
-            assert auth0_user_id == "auth0|admin"
+            assert user_id == "auth0|admin"
             assert auth0_email == "admin@example.com"
             assert display_name == "Admin User"
             calls.append("link")

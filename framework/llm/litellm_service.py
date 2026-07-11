@@ -84,7 +84,6 @@ from framework.context.tool_context import (
     get_agent_id,
     get_agent_name,
     get_tenant_id,
-    get_user_id,
 )
 from framework.llm._prompt_cache import (
     _apply_anthropic_history_cache,
@@ -135,7 +134,7 @@ from framework.observability.llmobs import (
     start_llm_span,
 )
 from framework.observability.tracing import start_span
-from framework.observability.usage_context import request_principal_type, request_user_id
+from framework.observability.usage_context import get_usage_principal_id, get_usage_principal_type
 from framework.security.redaction import redact_text, redact_value
 from framework.services.bedrock_llm import BEDROCK_PROVIDER_ID
 from framework.services.llm_request_snapshot_service import record_llm_request_snapshot
@@ -2859,7 +2858,7 @@ async def record_llm_usage_event(
         "created_at": datetime.now(timezone.utc).isoformat(),
         "tenant_name": tenant_id,
         "user_id": resolve_usage_user_id(context),
-        "principal_type": request_principal_type.get(),
+        "principal_type": get_usage_principal_type(),
         "agent_id": _resolve_usage_agent_id(context),
         "agent_name": _resolve_usage_agent_name(context),
         "conversation_id": getattr(context, "conversation_id", None),
@@ -3305,7 +3304,8 @@ async def get_tenant_spend(tenant_id: str | None) -> float:
 
 
 def resolve_usage_user_id(context: Any | None = None) -> str | None:
-    return request_user_id.get() or getattr(context, "user_id", None) or get_user_id()
+    _ = context
+    return get_usage_principal_id()
 
 
 _resolve_usage_user_id = resolve_usage_user_id

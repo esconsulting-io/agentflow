@@ -566,7 +566,7 @@ async def test_create_artifact_type_returns_conflict_when_name_is_reserved_by_de
                 description="Custom artifact",
                 label="Custom artifact",
             ),
-            current_user=SimpleNamespace(auth0_user_id="auth0|user"),
+            current_user=SimpleNamespace(user_id="auth0|user"),
         )
 
     assert exc.value.status_code == 409
@@ -604,7 +604,7 @@ async def test_create_artifact_type_reraises_non_unique_integrity_error(monkeypa
                 description="Custom artifact",
                 label="Custom artifact",
             ),
-            current_user=SimpleNamespace(auth0_user_id="auth0|user"),
+            current_user=SimpleNamespace(user_id="auth0|user"),
         )
 
 
@@ -649,7 +649,7 @@ async def test_create_artifact_type_assigns_main_agent(monkeypatch: pytest.Monke
             description="Custom artifact",
             label="Custom artifact",
         ),
-        current_user=SimpleNamespace(auth0_user_id="auth0|user", tenant_name="tenant-a"),
+        current_user=SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
     )
 
     assert create_calls
@@ -695,7 +695,7 @@ async def test_create_artifact_type_rejects_missing_main_agent_before_create(
                 description="Custom artifact",
                 label="Custom artifact",
             ),
-            current_user=SimpleNamespace(auth0_user_id="auth0|user", tenant_name="tenant-a"),
+            current_user=SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
         )
 
     assert exc.value.status_code == 500

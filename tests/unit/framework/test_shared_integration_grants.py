@@ -4,12 +4,13 @@ from typing import Any
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.integrations import shared_grants
 from framework.integrations.shared_grants import (
     SharedIntegrationGrantRequirement,
     resolve_shared_integration_grants,
 )
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -44,7 +45,7 @@ async def test_resolve_shared_integration_grants_calls_graphql_contract(
         }
 
     monkeypatch.setattr(shared_grants, "execute_graphql", fake_execute_graphql)
-    set_full_context(bearer_token="token", tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token="token", tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     try:
         grants = await resolve_shared_integration_grants(
             (
@@ -65,7 +66,7 @@ async def test_resolve_shared_integration_grants_calls_graphql_contract(
                 {"providerId": "slack", "capabilities": ["channels_read", "message_send"]},
             ],
             "consumer": {"platform": "agentflow", "surface": "slack_tool_catalog"},
-            "subject": {"tenantId": "tenant-a", "userId": "user-1"},
+            "subject": {"tenantId": "tenant-a", "userId": canonical_test_user_id("user-1")},
         }
     }
     assert captured["kwargs"]["tool_name"] == "integration_availability"
@@ -98,7 +99,7 @@ async def test_resolve_shared_integration_grants_calls_rest_contract() -> None:
             ]
         }
 
-    set_full_context(bearer_token="token", tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token="token", tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     try:
         grants = await resolve_shared_integration_grants(
             (
@@ -122,7 +123,7 @@ async def test_resolve_shared_integration_grants_calls_rest_contract() -> None:
                 {"providerId": "slack", "capabilities": ["channels_read"]},
             ],
             "consumer": {"platform": "agentflow", "surface": "slack_tool_catalog"},
-            "subject": {"tenantId": "tenant-a", "userId": "user-1"},
+            "subject": {"tenantId": "tenant-a", "userId": canonical_test_user_id("user-1")},
         },
         "bearer_token": "token",
         "tool_name": "integration_availability",
@@ -163,7 +164,7 @@ async def test_resolve_shared_integration_grants_fails_open_on_lookup_error(
         raise RuntimeError("upstream unavailable")
 
     monkeypatch.setattr(shared_grants, "execute_graphql", fail_execute_graphql)
-    set_full_context(bearer_token="token", tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token="token", tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     try:
         grants = await resolve_shared_integration_grants(
             (

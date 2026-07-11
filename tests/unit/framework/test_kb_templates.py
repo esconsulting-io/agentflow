@@ -7,12 +7,15 @@ from app.endpoints.knowledge_bases import (
     refresh as refresh_endpoint,
     templates as templates_endpoint,
 )
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.knowledge.kb_templates import scan_kb_template_root
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
-def _auth_user(tenant_name: str) -> Auth0User:
-    return Auth0User(auth0_user_id="auth0|test", email="test@example.com", tenant_name=tenant_name)
+def _auth_user(tenant_name: str) -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name=tenant_name
+    )
 
 
 def test_scan_file_kb_template_resolves_source_path(tmp_path: Path) -> None:
@@ -405,7 +408,7 @@ async def test_website_refresh_deletes_stale_documents_after_success(monkeypatch
 
     async def fake_get_authorized_kb_from_database(
         _id: str,
-        _current_user: Auth0User,
+        _current_user: AuthenticatedPrincipal,
         *,
         write: bool = False,
     ) -> _FakeWebsiteKB:
@@ -429,7 +432,7 @@ async def test_website_refresh_preserves_existing_index_when_recrawl_is_empty(mo
 
     async def fake_get_authorized_kb_from_database(
         _id: str,
-        _current_user: Auth0User,
+        _current_user: AuthenticatedPrincipal,
         *,
         write: bool = False,
     ) -> _FakeWebsiteKB:
@@ -454,7 +457,7 @@ async def test_website_refresh_preserves_stale_documents_after_partial_recrawl(
 
     async def fake_get_authorized_kb_from_database(
         _id: str,
-        _current_user: Auth0User,
+        _current_user: AuthenticatedPrincipal,
         *,
         write: bool = False,
     ) -> _FakeWebsiteKB:
@@ -485,7 +488,7 @@ async def test_website_refresh_skips_initial_crawl_when_uninitialized(
 
     async def fake_get_authorized_kb_from_database(
         _id: str,
-        _current_user: Auth0User,
+        _current_user: AuthenticatedPrincipal,
         *,
         write: bool = False,
     ) -> _FakeWebsiteKB:

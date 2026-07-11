@@ -30,7 +30,7 @@ from app.endpoints.shared import (
     recall_conversations_for_memory_policy,
     require_sub_agent,
 )
-from app.middleware.auth0_middleware import Auth0User, get_current_user, security
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_RETRIEVAL_SEARCH_TYPE,
@@ -216,7 +216,7 @@ def _reconcile_saved_prompt_config(
 async def _load_config(
     config_key: str,
     agent_name: str,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     *,
     role: Any = None,
 ) -> PromptConfigurationResponse:
@@ -224,7 +224,7 @@ async def _load_config(
     prompt_config_service = await get_prompt_config_service()
     saved = await prompt_config_service.get_effective_prompt_config(
         agent_id=config_key,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
     prompt_block_overrides = await _load_prompt_block_overrides(agent_name)
     if not isinstance(saved, dict):
@@ -259,13 +259,13 @@ async def _load_config(
 async def _persist_config(
     config_key: str,
     request: PromptConfigurationRequest,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
 ) -> dict[str, Any]:
     """Persist prompt config under the current user's prompt config rows."""
     prompt_config_service = await get_prompt_config_service()
     persisted = await prompt_config_service.upsert_user_prompt_config(
         agent_id=config_key,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         static_block_ids=request.static_block_ids,
         dynamic_block_ids=request.dynamic_block_ids,
         custom_instructions=request.custom_instructions,
@@ -354,12 +354,12 @@ async def _build_prompt_preview(
     return preview
 
 
-async def _reset_config(config_key: str, current_user: Auth0User) -> None:
+async def _reset_config(config_key: str, current_user: AuthenticatedPrincipal) -> None:
     """Remove saved prompt config for current user/key."""
     prompt_config_service = await get_prompt_config_service()
     await prompt_config_service.delete_user_prompt_config(
         agent_id=config_key,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
 
 
@@ -367,7 +367,7 @@ async def _save_and_persist(
     config_key: str,
     agent_name: str,
     request: PromptConfigurationRequest,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     *,
     role: Any = None,
 ) -> PromptConfigurationResponse:
@@ -391,7 +391,7 @@ async def _save_and_persist(
 @router.get("/{id}/prompts/blocks", response_model=PromptBlocksResponse)
 async def get_prompt_blocks(
     id: str = Path(..., description="The agent ID"),
-    _current_user: Auth0User = Depends(get_current_user),
+    _current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Get available prompt blocks for an agent."""
     agent = await get_agent_by_id(id)
@@ -422,7 +422,7 @@ async def get_prompt_blocks(
 @router.get("/{id}/prompts/config", response_model=PromptConfigurationResponse)
 async def get_prompt_configuration(
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Get current prompt configuration for an agent."""
     agent = await get_agent_by_id(id)
@@ -434,7 +434,7 @@ async def get_prompt_configuration(
 async def save_prompt_configuration(
     id: str,
     request: PromptConfigurationRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Save prompt configuration for an agent."""
     agent = await get_agent_by_id(id)
@@ -445,7 +445,7 @@ async def save_prompt_configuration(
 @router.delete("/{id}/prompts/config", response_model=PromptConfigurationResponse)
 async def reset_prompt_configuration(
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Reset agent prompt configuration to defaults."""
     agent = await get_agent_by_id(id)
@@ -459,7 +459,7 @@ async def reset_prompt_configuration(
             "agent_name": agent.name,
             "config_key": config_key,
             "tenant_id": current_user.tenant_name,
-            "user_id": current_user.auth0_user_id,
+            "user_id": current_user.user_id,
         },
     )
     return await _load_config(config_key, agent.name, current_user, role=_role(agent))
@@ -469,7 +469,7 @@ async def reset_prompt_configuration(
 async def get_prompt_preview(
     id: str,
     request: PromptConfigurationRequest,
-    _current_user: Auth0User = Depends(get_current_user),
+    _current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Generate prompt preview."""
     agent = await get_agent_by_id(id)
@@ -483,7 +483,7 @@ async def get_prompt_preview(
 async def preview_system_prompt(
     request: SystemPromptPreviewRequest,
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """
@@ -492,7 +492,7 @@ async def preview_system_prompt(
     try:
         await _set_request_tool_context(current_user=current_user, credentials=credentials)
         user_settings, agent = await asyncio.gather(
-            _load_user_settings(current_user.auth0_user_id),
+            _load_user_settings(current_user.user_id),
             get_agent_by_id(id),
         )
 
@@ -556,7 +556,7 @@ async def preview_system_prompt(
                 return search_result
             return None
 
-        prompt_configs = await _load_prompt_configs(current_user.auth0_user_id)
+        prompt_configs = await _load_prompt_configs(current_user.user_id)
         prompt_config = prompt_configs.get(agent_db_id) if isinstance(prompt_configs, dict) else None
 
         file_contents_task = asyncio.create_task(
@@ -573,7 +573,7 @@ async def preview_system_prompt(
             asyncio.create_task(
                 recall_archival_for_memory_policy(
                     memory_policy=memory_policy,
-                    user_id=current_user.auth0_user_id,
+                    user_id=current_user.user_id,
                     message=request.message,
                     agent_id=agent_db_id,
                     timeout_sec=_PREVIEW_ARCHIVAL_RECALL_TIMEOUT,
@@ -587,7 +587,7 @@ async def preview_system_prompt(
             asyncio.create_task(
                 recall_conversations_for_memory_policy(
                     memory_policy=memory_policy,
-                    user_id=current_user.auth0_user_id,
+                    user_id=current_user.user_id,
                     agent_id=agent_db_id,
                     query=request.message or "",
                     timeout_sec=_PREVIEW_CONVERSATION_RECALL_TIMEOUT,
@@ -749,7 +749,7 @@ async def preview_system_prompt(
 async def validate_prompt_config(
     id: str,
     request: PromptConfigurationRequest,
-    _current_user: Auth0User = Depends(get_current_user),
+    _current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Validate prompt configuration."""
     agent = await get_agent_by_id(id)
@@ -769,7 +769,7 @@ async def validate_prompt_config(
 async def get_prompt_block_details(
     id: str,
     block_id: str,
-    _current_user: Auth0User = Depends(get_current_user),
+    _current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Get detailed information about a specific prompt block."""
     agent = await get_agent_by_id(id)
@@ -797,7 +797,7 @@ async def get_prompt_block_details(
 async def get_subagent_prompt_blocks(
     id: str,
     subagent_id: str,
-    _current_user: Auth0User = Depends(get_current_user),
+    _current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Get available prompt blocks for a sub-agent."""
     agent = await get_agent_by_id(id)
@@ -832,7 +832,7 @@ async def get_subagent_prompt_block_details(
     id: str,
     subagent_id: str,
     block_id: str,
-    _current_user: Auth0User = Depends(get_current_user),
+    _current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Get detailed information about a specific prompt block for a sub-agent."""
     agent = await get_agent_by_id(id)
@@ -860,7 +860,7 @@ async def get_subagent_prompt_block_details(
 async def get_subagent_prompt_configuration(
     id: str,
     subagent_id: str,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Get current prompt configuration for a sub-agent."""
     agent = await get_agent_by_id(id)
@@ -878,7 +878,7 @@ async def save_subagent_prompt_configuration(
     id: str,
     subagent_id: str,
     request: PromptConfigurationRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Save prompt configuration for a sub-agent."""
     agent = await get_agent_by_id(id)
@@ -895,7 +895,7 @@ async def save_subagent_prompt_configuration(
 async def reset_subagent_prompt_configuration(
     id: str,
     subagent_id: str,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Reset sub-agent prompt configuration to defaults."""
     agent = await get_agent_by_id(id)
@@ -911,7 +911,7 @@ async def get_subagent_prompt_preview(
     id: str,
     subagent_id: str,
     request: PromptConfigurationRequest,
-    _current_user: Auth0User = Depends(get_current_user),
+    _current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Generate prompt preview for a sub-agent."""
     agent = await get_agent_by_id(id)

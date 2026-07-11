@@ -3,7 +3,8 @@ from datetime import datetime, timezone
 import pytest
 
 from app.endpoints.knowledge_bases import list_get as list_get_endpoint
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -39,8 +40,10 @@ def test_estimate_document_characters_falls_back_to_chunk_count_for_binary_docum
     )
 
 
-def _auth_user(tenant_name: str = "syncly") -> Auth0User:
-    return Auth0User(auth0_user_id="auth0|test", email="test@example.com", tenant_name=tenant_name)
+def _auth_user(tenant_name: str = "syncly") -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name=tenant_name
+    )
 
 
 class _FakeWebsiteVectorDB:
@@ -67,7 +70,7 @@ class _FakeWebsiteKB:
     def __init__(self, kb_id: str) -> None:
         self.id = kb_id
         self.chunk_size = 1000
-        self.created_by_user_id = "auth0|creator"
+        self.created_by_user_id = canonical_test_user_id("auth0|creator")
         self.is_public = True
         self.source_paths: list[str] = []
         self.source_type = "website"

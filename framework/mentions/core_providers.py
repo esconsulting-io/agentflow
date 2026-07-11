@@ -57,7 +57,7 @@ class KnowledgeBaseMentionProvider(_DeveloperOwnedMentionProvider):
         context: MentionSearchContext | None = None,
     ) -> list[MentionOption]:
         current_user = context.current_user if context else None
-        user_id = _exact_id(getattr(current_user, "auth0_user_id", None))
+        user_id = _exact_id(getattr(current_user, "user_id", None))
         if user_id is None:
             return []
 
@@ -152,7 +152,7 @@ class FileMentionProvider(_DeveloperOwnedMentionProvider):
         if get_is_tenant_admin():
             return attachments
 
-        user_id = _exact_id(getattr(current_user, "auth0_user_id", None))
+        user_id = _exact_id(getattr(current_user, "user_id", None))
         if user_id is None:
             return []
 

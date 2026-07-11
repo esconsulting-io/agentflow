@@ -13,7 +13,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
 from app.endpoints.shared import ReflectionCapabilityRequest, get_agent_by_id, logger
-from app.middleware.auth0_middleware import Auth0User, get_current_user, security
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from framework.agents.agent import Agent
 from framework.context.tool_context import set_agent_id, set_agent_name
 from framework.models.executable import EventType
@@ -44,7 +44,7 @@ def _build_capability_call_id(request_call_id: str | None, prefix: str, agent_id
 async def _bind_capability_context(
     *,
     agent: Any,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
 ) -> None:
     """Bind request and agent scope before invoking capability tools."""
@@ -104,7 +104,7 @@ async def _load_capability_history(
 async def call_reflection_capability(
     request: ReflectionCapabilityRequest,
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Call the reflection capability of an agent."""
@@ -112,7 +112,7 @@ async def call_reflection_capability(
     await _bind_capability_context(agent=agent, current_user=current_user, credentials=credentials)
     conversation_history = await _load_capability_history(
         conversation_id=request.conversation_id,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
 
     _ensure_capability_enabled(

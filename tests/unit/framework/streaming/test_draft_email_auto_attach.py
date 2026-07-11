@@ -54,7 +54,7 @@ def middleware() -> ArtifactMiddleware:
 @pytest.fixture(autouse=True)
 def _tenant_ctx() -> None:
     """Drive the middleware through the same context var stack production uses."""
-    set_tenant_context(tenant_id="tenant-auto-attach", user_id=None)
+    set_tenant_context(tenant_id="tenant-auto-attach")
 
 
 @pytest.fixture

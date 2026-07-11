@@ -9,7 +9,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import conversations
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.agents import history_rebuilder
 from framework.database.base import ConversationPartData
 from framework.prompts.context_aggregation import (
@@ -17,6 +17,7 @@ from framework.prompts.context_aggregation import (
     build_turn_input_artifact,
 )
 from framework.utils.shared_cache import SharedCache
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
 @pytest.fixture(autouse=True)
@@ -36,9 +37,9 @@ def _build_test_app(current_user_dependency):
     return app
 
 
-def _test_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_123",
+def _test_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_123"),
         email="user@example.com",
         tenant_name="tenant-a",
         name="Test User",

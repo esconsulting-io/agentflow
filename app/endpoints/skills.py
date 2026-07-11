@@ -18,7 +18,7 @@ from sqlalchemy.exc import IntegrityError
 from app.endpoints.control_plane_permissions import require_skill_scope_for_machine
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import MessageResponse, ResourceAvailabilityUpdate, _resolve_agent_db_id, get_agent_by_id
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
@@ -29,7 +29,7 @@ from framework.skills.validation import SKILL_NAME_PATTERN_TEXT, validate_skill_
 router = APIRouter(tags=["skills"])
 
 
-async def _require_skill_admin(current_user: Auth0User) -> None:
+async def _require_skill_admin(current_user: AuthenticatedPrincipal) -> None:
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for skill changes.")
 
 
@@ -201,7 +201,7 @@ class SkillRegistrationUpdate(ResourceAvailabilityUpdate):
     pass
 
 
-async def _require_skill_write(current_user: Auth0User) -> None:
+async def _require_skill_write(current_user: AuthenticatedPrincipal) -> None:
     await _require_skill_admin(current_user)
     require_skill_scope_for_machine(current_user, "skills:write")
 
@@ -264,7 +264,7 @@ async def _skill_detail_dict(db, skill: Skill) -> dict:
 async def get_skills(
     include_files: Annotated[bool, Query(description="Include support-file metadata for each skill")] = False,
     include_disabled: Annotated[bool, Query(description="Include globally disabled skills")] = False,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     if include_disabled:
         await _require_skill_admin(current_user)
@@ -288,7 +288,7 @@ async def get_skills(
 async def get_skill_details(
     id_or_name: str = Path(..., description="Skill id or name"),
     include_disabled: Annotated[bool, Query(description="Allow reading a globally disabled skill")] = False,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     if include_disabled:
         await _require_skill_admin(current_user)
@@ -307,7 +307,7 @@ async def get_skill_content(
     id_or_name: str = Path(..., description="Skill id or name"),
     file_path: str | None = Query(None, description="Relative path to a support file within the skill"),
     include_disabled: Annotated[bool, Query(description="Allow reading a globally disabled skill")] = False,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     if include_disabled:
         await _require_skill_admin(current_user)
@@ -323,7 +323,7 @@ async def get_skill_content(
 
 
 @router.post("/skills", summary="Create Skill")
-async def create_skill(request: SkillCreateRequest, current_user: Auth0User = Depends(get_current_user)):
+async def create_skill(request: SkillCreateRequest, current_user: AuthenticatedPrincipal = Depends(get_current_user)):
     await _require_skill_write(current_user)
     db = await get_database()
     if request.name in _MANAGED_SKILL_NAMES:
@@ -345,7 +345,7 @@ async def create_skill(request: SkillCreateRequest, current_user: Auth0User = De
             body=request.body,
             tags=request.tags,
             files=request.files,
-            created_by_user_id=current_user.auth0_user_id,
+            created_by_user_id=current_user.user_id,
         )
     except IntegrityError as exc:
         if sqlstate(exc) != PG_UNIQUE_VIOLATION:
@@ -361,7 +361,7 @@ async def create_skill(request: SkillCreateRequest, current_user: Auth0User = De
     response = await _skill_detail_dict(db, skill)
     await record_audit_event(
         tenant_name=current_user.tenant_name,
-        actor_user_id=current_user.auth0_user_id,
+        actor_user_id=current_user.user_id,
         actor_principal_type=current_user.principal_type,
         action="skill.create",
         resource_type="skill",
@@ -376,7 +376,7 @@ async def create_skill(request: SkillCreateRequest, current_user: Auth0User = De
 async def update_skill(
     request: SkillUpdateRequest,
     id_or_name: str = Path(..., description="Skill id or name"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_skill_write(current_user)
     db = await get_database()
@@ -413,7 +413,7 @@ async def update_skill(
     response = await _skill_detail_dict(db, fresh or skill)
     await record_audit_event(
         tenant_name=current_user.tenant_name,
-        actor_user_id=current_user.auth0_user_id,
+        actor_user_id=current_user.user_id,
         actor_principal_type=current_user.principal_type,
         action="skill.update",
         resource_type="skill",
@@ -427,7 +427,7 @@ async def update_skill(
 @router.delete("/skills/{id_or_name}", summary="Delete Skill", response_model=MessageResponse)
 async def delete_skill(
     id_or_name: str = Path(..., description="Skill id or name"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_skill_write(current_user)
     db = await get_database()
@@ -440,7 +440,7 @@ async def delete_skill(
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     await record_audit_event(
         tenant_name=current_user.tenant_name,
-        actor_user_id=current_user.auth0_user_id,
+        actor_user_id=current_user.user_id,
         actor_principal_type=current_user.principal_type,
         action="skill.delete",
         resource_type="skill",
@@ -455,7 +455,7 @@ async def delete_skill(
 async def update_skill_availability(
     request: SkillAvailabilityUpdate,
     id_or_name: str = Path(..., description="Skill id or name"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_skill_write(current_user)
     db = await get_database()
@@ -471,7 +471,7 @@ async def update_skill_availability(
     response = await _skill_detail_dict(db, fresh or skill)
     await record_audit_event(
         tenant_name=current_user.tenant_name,
-        actor_user_id=current_user.auth0_user_id,
+        actor_user_id=current_user.user_id,
         actor_principal_type=current_user.principal_type,
         action="skill.availability.update",
         resource_type="skill",
@@ -489,7 +489,7 @@ async def update_skill_availability(
 async def get_agent_skills(
     id: str = Path(..., description="The agent ID"),
     include_disabled: Annotated[bool, Query(description="Include disabled agent-skill assignments")] = False,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     if include_disabled:
         await _require_skill_admin(current_user)
@@ -519,7 +519,7 @@ async def get_agent_skills(
 async def attach_skill_to_agent(
     id: str = Path(..., description="The agent ID"),
     skill_id: str = Path(..., description="Skill ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_skill_write(current_user)
     agent = await get_agent_by_id(id)
@@ -545,7 +545,7 @@ async def update_agent_skill_registration(
     request: SkillRegistrationUpdate,
     id: str = Path(..., description="The agent ID"),
     skill_id: str = Path(..., description="Skill ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_skill_write(current_user)
     agent = await get_agent_by_id(id)
@@ -590,7 +590,7 @@ async def update_agent_skill_registration(
 async def detach_skill_from_agent(
     id: str = Path(..., description="The agent ID"),
     skill_id: str = Path(..., description="Skill ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_skill_write(current_user)
     agent = await get_agent_by_id(id)

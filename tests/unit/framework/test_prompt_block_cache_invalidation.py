@@ -18,7 +18,7 @@ import time
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.prompts.block_registry import (
     PromptBlockCacheKey,
     PromptBlockRegistration,
@@ -28,6 +28,7 @@ from framework.prompts.block_registry import (
     invalidate_user_prompt_block_cache,
     prompt_block_registry,
 )
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = pytest.mark.unit
 
@@ -51,6 +52,8 @@ def _seed(registry: PromptBlockRegistry, key: str, content: str = "x") -> None:
 
 def _cache_key(raw: str) -> PromptBlockCacheKey:
     tenant_id, user_id, agent_name, block_name = raw.split(":", 3)
+    if user_id == "user-1":
+        user_id = canonical_test_user_id(user_id)
     return PromptBlockCacheKey(
         tenant_id=tenant_id,
         user_id=user_id,
@@ -168,7 +171,7 @@ async def test_build_blocks_preserves_registration_order_across_cached_and_built
 ):
     _disable_distributed_cache(monkeypatch)
     reg = _fresh_registry()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
 
     async def first_builder() -> str:
         return "first-built"
@@ -199,7 +202,7 @@ async def test_build_blocks_preserves_registration_order_across_cached_and_built
 async def test_expired_prompt_block_serves_stale_and_refreshes_in_background(monkeypatch: pytest.MonkeyPatch):
     _disable_distributed_cache(monkeypatch)
     reg = _fresh_registry()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     refresh_started = asyncio.Event()
     allow_refresh = asyncio.Event()
     calls = 0
@@ -235,7 +238,7 @@ async def test_expired_prompt_block_serves_stale_and_refreshes_in_background(mon
 async def test_explicit_prompt_block_invalidation_cancels_inflight_stale_refresh(monkeypatch: pytest.MonkeyPatch):
     _disable_distributed_cache(monkeypatch)
     reg = _fresh_registry()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     refresh_started = asyncio.Event()
     allow_refresh = asyncio.Event()
     calls = 0
@@ -278,7 +281,7 @@ async def test_explicit_prompt_block_invalidation_cancels_inflight_stale_refresh
 async def test_explicit_prompt_block_invalidation_does_not_serve_stale(monkeypatch: pytest.MonkeyPatch):
     _disable_distributed_cache(monkeypatch)
     reg = _fresh_registry()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     calls = 0
 
     async def builder() -> str:
@@ -302,7 +305,7 @@ async def test_explicit_prompt_block_invalidation_does_not_serve_stale(monkeypat
 @pytest.mark.asyncio
 async def test_skip_prompt_block_cache_signal_returns_content_without_writing_cache():
     reg = _fresh_registry()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     calls = 0
 
     async def transient_builder() -> str:
@@ -324,7 +327,7 @@ async def test_skip_prompt_block_cache_signal_returns_content_without_writing_ca
 @pytest.mark.asyncio
 async def test_real_time_blocks_are_not_cached():
     reg = _fresh_registry()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     calls = 0
 
     async def realtime_builder() -> str:
@@ -401,7 +404,7 @@ async def test_distributed_cache_key_preserves_structured_fields(monkeypatch):
         async def mget(self, keys: list[str]) -> list[object]:
             assert keys == [
                 "agentflow:prompt_block_cache:tenant:tenant:a",
-                "agentflow:prompt_block_cache:user:tenant:a:auth0|user:1",
+                f"agentflow:prompt_block_cache:user:tenant:a:{canonical_test_user_id('auth0|user:1')}",
                 "agentflow:prompt_block_cache:block:tenant:a:crm_context",
                 "agentflow:prompt_block_cache:block_global:crm_context",
             ]
@@ -414,7 +417,7 @@ async def test_distributed_cache_key_preserves_structured_fields(monkeypatch):
 
     key = PromptBlockCacheKey(
         tenant_id="tenant:a",
-        user_id="auth0|user:1",
+        user_id=canonical_test_user_id("auth0|user:1"),
         agent_name="Agent",
         block_name="crm_context",
         scope_key="kb:scope",
@@ -423,7 +426,7 @@ async def test_distributed_cache_key_preserves_structured_fields(monkeypatch):
     distributed = await PromptBlockRegistry._distributed_cache_key(key)
 
     assert distributed.tenant_id == "tenant:a"
-    assert distributed.user_id == "auth0|user:1"
+    assert distributed.user_id == canonical_test_user_id("auth0|user:1")
     assert distributed.agent_name == "Agent"
     assert distributed.block_name == "crm_context"
     assert distributed.scope_key == "kb:scope|distributed=v1.2.0.4"
@@ -432,7 +435,7 @@ async def test_distributed_cache_key_preserves_structured_fields(monkeypatch):
 @pytest.mark.asyncio
 async def test_multi_section_block_is_wrapped_with_canonical_block_tag():
     reg = _fresh_registry()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
 
     async def memory_builder() -> str:
         return "<user_memory>\nUser facts\n</user_memory>\n<agent_memory>\nAgent facts\n</agent_memory>"
@@ -459,7 +462,7 @@ async def test_multi_section_block_is_wrapped_with_canonical_block_tag():
 async def test_shared_agent_cache_scope_reuses_cached_build_across_agents(monkeypatch: pytest.MonkeyPatch):
     _disable_distributed_cache(monkeypatch)
     reg = _fresh_registry()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     calls = 0
 
     async def builder() -> str:
@@ -492,7 +495,7 @@ async def test_shared_agent_cache_scope_reuses_cached_build_across_agents(monkey
 async def test_default_agent_cache_scope_stays_agent_specific(monkeypatch: pytest.MonkeyPatch):
     _disable_distributed_cache(monkeypatch)
     reg = _fresh_registry()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     calls = 0
 
     async def builder() -> str:
@@ -522,7 +525,7 @@ async def test_default_agent_cache_scope_stays_agent_specific(monkeypatch: pytes
 @pytest.mark.asyncio
 async def test_metadata_overrides_control_dynamic_cache_and_targeting():
     reg = _fresh_registry()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     calls = 0
 
     async def builder() -> str:
@@ -554,7 +557,7 @@ async def test_build_blocks_orders_cached_and_built_blocks_by_metadata_overrides
 ):
     _disable_distributed_cache(monkeypatch)
     reg = _fresh_registry()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
 
     async def cached_builder() -> str:
         raise AssertionError("cached block should not rebuild")
@@ -589,7 +592,7 @@ async def test_build_blocks_orders_cached_and_built_blocks_by_metadata_overrides
 @pytest.mark.asyncio
 async def test_build_blocks_can_raise_builder_errors_for_status_callers():
     reg = _fresh_registry()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
 
     async def failing_builder() -> str:
         raise RuntimeError("dependency unavailable")

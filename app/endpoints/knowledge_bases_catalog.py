@@ -21,7 +21,7 @@ from app.endpoints.knowledge_bases.helpers import (
 from app.endpoints.knowledge_bases.serialization import search_documents_payload
 from app.endpoints.principal_guards import is_tenant_admin_user_principal, require_tenant_admin_principal
 from app.endpoints.shared import MessageResponse, get_agent_by_id
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.schemas.knowledge_bases import AgentKBSearchRequest as KBSearchRequest
 from framework.database.connection import get_database
 from framework.knowledge.website_refresh_guard import raise_if_website_requires_refresh
@@ -37,14 +37,14 @@ def _kb_to_dict(kb: KnowledgeBase) -> dict:
     return {"id": kb.id, "name": kb.name, "description": kb.description}
 
 
-async def _require_agent_kb_admin(current_user: Auth0User) -> None:
+async def _require_agent_kb_admin(current_user: AuthenticatedPrincipal) -> None:
     await require_tenant_admin_principal(
         current_user,
         detail=_AGENT_KB_ADMIN_DETAIL,
     )
 
 
-async def _is_agent_kb_admin(current_user: Auth0User) -> bool:
+async def _is_agent_kb_admin(current_user: AuthenticatedPrincipal) -> bool:
     return await is_tenant_admin_user_principal(current_user, detail=_AGENT_KB_ADMIN_DETAIL)
 
 
@@ -61,7 +61,7 @@ def _require_agent_db_id(agent, agent_label: str) -> str:
 )
 async def get_agent_knowledge_bases(
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     agent = await get_agent_by_id(id)
     agent_db_id = _require_agent_db_id(agent, id)
@@ -69,7 +69,7 @@ async def get_agent_knowledge_bases(
     kbs = await list_knowledge_bases(
         db=db,
         agent_id=agent_db_id,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         include_private=await _is_agent_kb_admin(current_user),
         enforce_read_policy=True,
     )
@@ -84,7 +84,7 @@ async def get_agent_knowledge_bases(
 async def attach_knowledge_base_to_agent(
     id: str = Path(..., description="The agent ID"),
     knowledge_base_id: str = Path(..., description="Knowledge base ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_agent_kb_admin(current_user)
     agent = await get_agent_by_id(id)
@@ -105,7 +105,7 @@ async def attach_knowledge_base_to_agent(
 async def detach_knowledge_base_from_agent(
     id: str = Path(..., description="The agent ID"),
     knowledge_base_id: str = Path(..., description="Knowledge base ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_agent_kb_admin(current_user)
     agent = await get_agent_by_id(id)
@@ -129,7 +129,7 @@ async def search_agent_knowledge_base(
     request: KBSearchRequest,
     id: str = Path(..., description="The agent ID"),
     knowledge_base_id: str = Path(..., description="Knowledge base ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     agent = await get_agent_by_id(id)
     agent_db_id = _require_agent_db_id(agent, id)
@@ -146,7 +146,7 @@ async def search_agent_knowledge_base(
     history = await resolve_history_for_rewrite(
         conversation_id=request.conversation_id,
         enable_query_rewrite=bool(request.enable_query_rewrite),
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
     params = request.to_search_params(conversation_history=history)
     docs = await kb.search(query=params.query, params=params)

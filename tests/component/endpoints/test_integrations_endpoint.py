@@ -8,7 +8,7 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import integrations
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.integrations.availability import IntegrationAvailability
 from framework.integrations.credentials import (
     CredentialFallbackPolicy,
@@ -33,6 +33,7 @@ from framework.services.tenant_external_api_key_service import (
     IntegrationFieldStatus,
     IntegrationStatus,
 )
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
 def _build_test_app() -> FastAPI:
@@ -41,9 +42,9 @@ def _build_test_app() -> FastAPI:
     return app
 
 
-async def _user_principal() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_123",
+async def _user_principal() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_123"),
         email="user@example.com",
         tenant_name="tenant-a",
         name="Example User",
@@ -53,9 +54,9 @@ async def _user_principal() -> Auth0User:
     )
 
 
-async def _non_admin_user_principal() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_456",
+async def _non_admin_user_principal() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_456"),
         email="member@example.com",
         tenant_name="tenant-a",
         name="Member User",
@@ -589,7 +590,7 @@ def test_save_single_field_integration(monkeypatch):
         tenant_id="tenant-a",
         integration_id="perplexity",
         credentials={"api_key": "tenant-pplx"},
-        user_id="auth0|user_123",
+        user_id=canonical_test_user_id("auth0|user_123"),
     )
 
 
@@ -650,7 +651,7 @@ def test_save_reddit_without_user_agent_succeeds(monkeypatch):
         tenant_id="tenant-a",
         integration_id="reddit",
         credentials={"client_id": "rc-id", "client_secret": "rc-secret"},
-        user_id="auth0|user_123",
+        user_id=canonical_test_user_id("auth0|user_123"),
     )
 
 
@@ -712,7 +713,7 @@ def test_save_reddit_with_all_fields(monkeypatch):
         tenant_id="tenant-a",
         integration_id="reddit",
         credentials={"client_id": "rc-id", "client_secret": "rc-secret", "user_agent": "rc-agent"},
-        user_id="auth0|user_123",
+        user_id=canonical_test_user_id("auth0|user_123"),
     )
 
 
@@ -1430,7 +1431,7 @@ def test_delete_integration_soft_deletes(monkeypatch):
     service.delete_integration.assert_awaited_once_with(
         tenant_id="tenant-a",
         integration_id="perplexity",
-        user_id="auth0|user_123",
+        user_id=canonical_test_user_id("auth0|user_123"),
     )
 
 

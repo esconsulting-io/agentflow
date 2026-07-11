@@ -11,7 +11,7 @@ from fastapi import APIRouter, Body, Depends, HTTPException, status
 from pydantic import BaseModel
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.database.tenant_provisioning import TenantProvisioner
 
 router = APIRouter(tags=["tenant"])
@@ -61,7 +61,7 @@ class TenantDeprovisionResponse(BaseModel):
 async def provision_tenant(
     tenant: str,
     request: TenantProvisionRequest = Body(default_factory=TenantProvisionRequest),
-    current_principal: Auth0User = Depends(get_current_principal),
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> TenantProvisionResponse:
     """Create, migrate, and bootstrap the authenticated tenant database."""
     await require_tenant_admin_principal(
@@ -97,7 +97,7 @@ async def provision_tenant(
 )
 async def get_tenant_provisioning_status(
     tenant: str,
-    current_principal: Auth0User = Depends(get_current_principal),
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> TenantProvisionStatusResponse:
     """Return tenant database readiness without opening a tenant-scoped DB connection."""
     await require_tenant_admin_principal(
@@ -133,7 +133,7 @@ async def get_tenant_provisioning_status(
 async def deprovision_tenant(
     tenant: str,
     request: TenantDeprovisionRequest = Body(...),
-    current_principal: Auth0User = Depends(get_current_principal),
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> TenantDeprovisionResponse:
     """Drop the authenticated tenant database after an exact confirmation."""
     await require_tenant_admin_principal(

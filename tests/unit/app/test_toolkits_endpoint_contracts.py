@@ -140,7 +140,7 @@ async def test_import_toolkit_invalidates_registry(monkeypatch: pytest.MonkeyPat
 
     response = await module.import_toolkit(
         ToolkitImportRequest(source=_SAMPLE_SOURCE, module_name="acme-tools"),
-        current_user=SimpleNamespace(tenant_name="tenant-a", auth0_user_id="user-1"),
+        current_user=SimpleNamespace(tenant_name="tenant-a", user_id="user-1"),
     )
 
     assert invalidated["tenant"] is True

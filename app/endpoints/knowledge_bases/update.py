@@ -17,7 +17,7 @@ from app.endpoints.knowledge_bases.processors import (
     MIN_KB_CHUNK_SIZE,
 )
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseUpdateResponse
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.utils.datetime_utils import utc_now_naive
@@ -247,7 +247,7 @@ class UpdateKnowledgeBaseFilesJsonRequest(BaseModel):
 async def update_knowledge_base(
     body: UpdateKnowledgeBaseRequest = Body(...),
     id: str = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     kb = await get_authorized_kb_from_database(id, current_user, write=True)
 
@@ -397,7 +397,7 @@ async def update_kb_files(
     action: str = Form(...),  # append | replace | remove
     files: list[UploadFile] | None = File(None),
     remove_filenames: str | None = Form(None),  # JSON array of basenames
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     kb = await get_authorized_kb_from_database(id, current_user, write=True)
 
@@ -454,7 +454,7 @@ async def update_kb_files(
 async def update_kb_files_json(
     request: UpdateKnowledgeBaseFilesJsonRequest = Body(...),
     id: str = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """JSON body variant for file updates.
 

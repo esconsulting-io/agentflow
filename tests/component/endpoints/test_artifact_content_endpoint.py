@@ -10,9 +10,10 @@ import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.endpoints import _artifact_automation, artifacts
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.base import ArtifactData
 from framework.exceptions import OptimisticLockError, ToolError
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
 def _build_test_app(current_user_dependency):
@@ -22,13 +23,33 @@ def _build_test_app(current_user_dependency):
     return app
 
 
-def _test_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_123",
+def _test_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_123"),
         email="user@example.com",
         tenant_name="tenant-a",
         name="Test User",
     )
+
+
+def _test_service() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("svc|artifact-reader", kind="service"),
+        tenant_name="tenant-a",
+        name="Artifact Reader Service",
+    )
+
+
+def test_list_artifacts_rejects_service_principal_with_canonical_id():
+    app = _build_test_app(_test_service)
+    client = TestClient(app)
+
+    with patch.object(artifacts.ArtifactService, "list_artifacts_for_user", new=AsyncMock()) as list_mock:
+        response = client.get("/artifacts")
+
+    assert response.status_code == 403
+    assert response.json()["detail"] == "Artifact listing requires a user principal"
+    list_mock.assert_not_awaited()
 
 
 def _artifact(
@@ -46,7 +67,7 @@ def _artifact(
         content=content,
         state=state or {},
         created_by_part_id="call_1",
-        updated_by_part_id="auth0|user_123",
+        updated_by_part_id=canonical_test_user_id("auth0|user_123"),
         created_at=now,
         updated_at=now,
     )
@@ -78,8 +99,8 @@ def test_update_artifact_content_returns_404_when_artifact_missing():
     update_mock.assert_awaited_once_with(
         artifact_id="art_missing",
         content={"subject": "Updated subject"},
-        updated_by_part_id="auth0|user_123",
-        user_id="auth0|user_123",
+        updated_by_part_id=canonical_test_user_id("auth0|user_123"),
+        user_id=canonical_test_user_id("auth0|user_123"),
         expected_version=None,
     )
 
@@ -106,12 +127,12 @@ def test_update_artifact_content_replaces_content_successfully():
     payload = response.json()
     assert payload["id"] == "art_abc123"
     assert payload["content"] == {"subject": "New Subject", "body": "New Body"}
-    assert payload["updated_by_part_id"] == "auth0|user_123"
+    assert payload["updated_by_part_id"] == canonical_test_user_id("auth0|user_123")
     update_mock.assert_awaited_once_with(
         artifact_id="art_abc123",
         content={"subject": "New Subject", "body": "New Body"},
-        updated_by_part_id="auth0|user_123",
-        user_id="auth0|user_123",
+        updated_by_part_id=canonical_test_user_id("auth0|user_123"),
+        user_id=canonical_test_user_id("auth0|user_123"),
         expected_version=None,
     )
 
@@ -134,7 +155,7 @@ def test_download_report_passes_conversation_id_to_docx_export():
 
     assert response.status_code == 200
     assert response.content == b"docx"
-    access_mock.assert_awaited_once_with("conv_123", "auth0|user_123")
+    access_mock.assert_awaited_once_with("conv_123", canonical_test_user_id("auth0|user_123"))
     export_mock.assert_awaited_once_with(
         "See ![chart](attachment:file-chart)",
         title="Pipeline Report",
@@ -179,8 +200,8 @@ def test_update_artifact_content_enforces_auth_and_uses_authenticated_user_for_a
 
     assert authorized_response.status_code == 200
     authorized_update_mock.assert_awaited_once()
-    assert authorized_update_mock.await_args.kwargs["updated_by_part_id"] == "auth0|user_123"
-    assert authorized_update_mock.await_args.kwargs["user_id"] == "auth0|user_123"
+    assert authorized_update_mock.await_args.kwargs["updated_by_part_id"] == canonical_test_user_id("auth0|user_123")
+    assert authorized_update_mock.await_args.kwargs["user_id"] == canonical_test_user_id("auth0|user_123")
     assert authorized_update_mock.await_args.kwargs["expected_version"] is None
 
 
@@ -205,8 +226,8 @@ def test_update_artifact_content_maps_expected_version_conflict_to_409():
     update_mock.assert_awaited_once_with(
         artifact_id="art_abc123",
         content={"version": 1, "subject": "Updated"},
-        updated_by_part_id="auth0|user_123",
-        user_id="auth0|user_123",
+        updated_by_part_id=canonical_test_user_id("auth0|user_123"),
+        user_id=canonical_test_user_id("auth0|user_123"),
         expected_version=1,
     )
 
@@ -240,11 +261,11 @@ def test_update_artifact_state_uses_user_state_service():
     update_mock.assert_awaited_once_with(
         artifact_id="art_state_sent",
         state={"sent": True, "sent_at": "2026-03-29T12:00:00Z"},
-        user_id="auth0|user_123",
+        user_id=canonical_test_user_id("auth0|user_123"),
     )
     queue_goal_progress_mock.assert_awaited_once_with(
         conversation_id="conv_123",
-        user_id="auth0|user_123",
+        user_id=canonical_test_user_id("auth0|user_123"),
         artifact_action_part_id="ctx_action_art_state_sent_sent",
     )
 
@@ -281,7 +302,7 @@ def test_update_artifact_state_does_not_fail_when_goal_progress_enqueue_fails():
     update_mock.assert_awaited_once()
     queue_goal_progress_mock.assert_awaited_once_with(
         conversation_id="conv_123",
-        user_id="auth0|user_123",
+        user_id=canonical_test_user_id("auth0|user_123"),
         artifact_action_part_id="ctx_action_art_state_sent_sent",
     )
     safe_increment_mock.assert_called_once_with(
@@ -319,7 +340,7 @@ def test_update_artifact_state_returns_400_for_server_managed_keys():
     update_mock.assert_awaited_once_with(
         artifact_id="art_state_sent",
         state={"last_operation": "pause"},
-        user_id="auth0|user_123",
+        user_id=canonical_test_user_id("auth0|user_123"),
     )
 
 
@@ -442,7 +463,7 @@ def test_record_artifact_action_does_not_fail_when_goal_progress_enqueue_fails()
     resolve_marker_mock.assert_awaited_once_with(artifact, "choice_selected")
     queue_goal_progress_mock.assert_awaited_once_with(
         conversation_id="conv_123",
-        user_id="auth0|user_123",
+        user_id=canonical_test_user_id("auth0|user_123"),
         artifact_action_part_id="ctx_action_art_choice_choice_selected_evt_1",
     )
     safe_increment_mock.assert_called_once_with(
@@ -931,7 +952,7 @@ def test_create_task_from_artifact_sets_creating_and_created_states():
     assert created_call[1]["creating"] is False
     queue_goal_progress_mock.assert_awaited_once_with(
         conversation_id="conv_123",
-        user_id="auth0|user_123",
+        user_id=canonical_test_user_id("auth0|user_123"),
         artifact_action_part_id="ctx_action_art_task_new_created",
     )
 
@@ -1001,7 +1022,7 @@ def test_update_automation_from_artifact_refreshes_backend_owned_snapshot():
     )
     update_artifact_mock.assert_awaited_once_with(
         artifact_id="art_auto",
-        call_id="auth0|user_123",
+        call_id=canonical_test_user_id("auth0|user_123"),
         operation="update",
         automation=automation,
     )
@@ -1239,7 +1260,7 @@ def test_run_automation_now_from_artifact_passes_trigger_key_to_backend():
     )
     update_artifact_mock.assert_awaited_once_with(
         artifact_id="art_auto_run",
-        call_id="auth0|user_123",
+        call_id=canonical_test_user_id("auth0|user_123"),
         operation="run_now",
         automation=automation,
     )
@@ -1355,7 +1376,7 @@ def test_automation_lifecycle_routes_refresh_backend_owned_snapshot(
     api_mock.assert_awaited_once_with("journey-123", tool_name=tool_name)
     update_artifact_mock.assert_awaited_once_with(
         artifact_id="art_auto",
-        call_id="auth0|user_123",
+        call_id=canonical_test_user_id("auth0|user_123"),
         operation=operation,
         automation=automation,
     )
@@ -1791,7 +1812,7 @@ def test_schedule_meeting_from_artifact_calls_create_meeting_and_persists_state(
     assert "scheduled_at" in state_delta
     queue_goal_progress_mock.assert_awaited_once_with(
         conversation_id="conv_123",
-        user_id="auth0|user_123",
+        user_id=canonical_test_user_id("auth0|user_123"),
         artifact_action_part_id="ctx_action_art_meeting_new_scheduled",
     )
 
@@ -2196,7 +2217,7 @@ def test_schedule_meeting_from_artifact_seeds_tool_context_for_create_meeting_un
 
     This test simulates the production split: clear the tool-context
     tenant, set only the database-connection tenant, then assert the
-    handler reseeds ``current_tenant_id`` from ``Auth0User.tenant_name``
+    handler reseeds ``current_tenant_id`` from ``AuthenticatedPrincipal.tenant_name``
     before ``create_meeting`` is invoked.
     """
     from framework.context.tool_context import (

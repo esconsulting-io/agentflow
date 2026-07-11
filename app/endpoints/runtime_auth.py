@@ -14,13 +14,14 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from app.middleware.auth0_middleware import (
     RUNTIME_SESSION_TOKEN_USE,
-    Auth0User,
+    AuthenticatedPrincipal,
     _runtime_session_audiences,
     _runtime_session_issuers,
     _runtime_session_secret,
 )
 import config.settings as config_settings
 from framework.database.connection import validate_tenant_name
+from framework.identity.principal import PrincipalRef
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import AuthPrincipal, ScopePath, ScopeRef, TenantMapping
 from framework.plugins.registry import PluginProviderNotFoundError, plugin_registry
@@ -72,7 +73,7 @@ async def get_scoped_config_effective_service() -> ScopedConfigEffectiveService:
     return ScopedConfigEffectiveService()
 
 
-def runtime_scoped_context_from_principal(principal: Auth0User) -> dict[str, Any]:
+def runtime_scoped_context_from_principal(principal: AuthenticatedPrincipal) -> dict[str, Any]:
     """Return runtime scope/config metadata from an authenticated principal."""
     if isinstance(principal.runtime_context, dict) and principal.runtime_context:
         return dict(principal.runtime_context)
@@ -135,6 +136,7 @@ def _principal_payload(principal: AuthPrincipal) -> dict[str, Any]:
     return jsonable_encoder(
         {
             "provider": principal.provider,
+            "issuer": principal.issuer,
             "subject": principal.subject,
             "principalType": principal.principal_type,
             "tenantName": principal.tenant_name,
@@ -385,13 +387,22 @@ def _issue_runtime_session(
     scope_text = _scope_string(scopes)
     account_id = scoped_context.get("accountId") if isinstance(scoped_context, dict) else None
     principal_type = _session_principal_type(principal)
+    principal_ref = PrincipalRef(
+        provider=principal.provider,
+        issuer=principal.issuer,
+        subject=principal.subject,
+        kind="service" if principal_type == "machine" else "human",
+    )
     claims = {
         "iss": _runtime_session_issuers()[0],
         "aud": _runtime_session_audiences()[0],
         "iat": now,
         "exp": expires_at,
         "sub": principal.subject,
-        "user_id": principal.user_id or principal.subject,
+        "user_id": principal_ref.user_id,
+        "principal_provider": principal_ref.provider,
+        "principal_issuer": principal_ref.issuer,
+        "principal_subject": principal_ref.subject,
         "email": principal.email,
         "name": principal.display_name,
         "tenant": tenant_name,

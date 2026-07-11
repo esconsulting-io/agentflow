@@ -6,8 +6,9 @@ from typing import Any
 import pytest
 
 from app.endpoints import admin
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.services.admin_audit_log_service import AdminAuditEvent
+from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -17,7 +18,7 @@ async def test_list_admin_audit_events_threads_offset_to_service(monkeypatch: py
     calls: dict[str, dict[str, Any]] = {}
     since = datetime(2026, 6, 1, tzinfo=timezone.utc)
 
-    async def _allow_admin(_current_user: Auth0User, *, detail: str) -> None:
+    async def _allow_admin(_current_user: AuthenticatedPrincipal, *, detail: str) -> None:
         calls["guard"] = {"detail": detail}
 
     async def _list_audit_events(**kwargs: Any) -> list[AdminAuditEvent]:
@@ -51,7 +52,7 @@ async def test_list_admin_audit_events_threads_offset_to_service(monkeypatch: py
         since=since,
         limit=5,
         offset=10,
-        current_user=Auth0User(auth0_user_id="user-1", tenant_name="tenant_a"),
+        current_user=authenticated_principal_fixture(user_id="user-1", tenant_name="tenant_a"),
     )
 
     assert calls["list"] == {

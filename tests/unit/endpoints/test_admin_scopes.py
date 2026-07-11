@@ -9,7 +9,7 @@ import pytest
 
 from app.asgi import app
 from app.endpoints import admin_scopes
-from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config import settings as config_settings
 from framework.plugins.contracts import (
     AuthPrincipal,
@@ -22,6 +22,7 @@ from framework.plugins.registry import plugin_registry
 from framework.services.scoped_config_override_service import ScopedConfigOverride
 from framework.services.scoped_resource_binding_service import ScopedResourceBinding
 from framework.services.tenant_mapping_service import TenantMapping
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -110,8 +111,8 @@ class _FakeOverrideService:
                 scope_id=scope_id,
                 display_name="Engineering",
                 override_document={"theme": {"density": "compact"}, "enabled": True},
-                created_by_user_id="auth0|old",
-                updated_by_user_id="auth0|old",
+                created_by_user_id=canonical_test_user_id("auth0|old"),
+                updated_by_user_id=canonical_test_user_id("auth0|old"),
                 created_at=None,
                 updated_at=None,
             )
@@ -123,8 +124,8 @@ class _FakeOverrideService:
                 scope_id=scope_id,
                 display_name="Avery",
                 override_document={"theme": {"accent": "green"}},
-                created_by_user_id="auth0|old",
-                updated_by_user_id="auth0|old",
+                created_by_user_id=canonical_test_user_id("auth0|old"),
+                updated_by_user_id=canonical_test_user_id("auth0|old"),
                 created_at=None,
                 updated_at=None,
             )
@@ -136,8 +137,8 @@ class _FakeOverrideService:
                 scope_id=scope_id,
                 display_name="HQ 1",
                 override_document={"routing": {"queue": "hq"}, "features": {"hq_tools": True}},
-                created_by_user_id="auth0|old",
-                updated_by_user_id="auth0|old",
+                created_by_user_id=canonical_test_user_id("auth0|old"),
+                updated_by_user_id=canonical_test_user_id("auth0|old"),
                 created_at=None,
                 updated_at=None,
             )
@@ -149,8 +150,8 @@ class _FakeOverrideService:
                 scope_id=scope_id,
                 display_name="Account 1",
                 override_document={"routing": {"queue": "account"}, "features": {"account_tools": True}},
-                created_by_user_id="auth0|old",
-                updated_by_user_id="auth0|old",
+                created_by_user_id=canonical_test_user_id("auth0|old"),
+                updated_by_user_id=canonical_test_user_id("auth0|old"),
                 created_at=None,
                 updated_at=None,
             )
@@ -337,15 +338,15 @@ class _FakeTenantMappingService:
         return True
 
 
-def _admin_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|admin",
+def _admin_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|admin"),
         email="admin@example.com",
         tenant_name="tenant_a",
         name="Admin User",
         token_scopes=["agentflow:admin"],
         token_use="user_exchange",
-        token_claims={"sub": "auth0|admin"},
+        token_claims={"sub": canonical_test_user_id("auth0|admin")},
     )
 
 
@@ -640,7 +641,7 @@ async def test_override_upsert_and_clear_use_scoped_config_service(scope_api_cli
     )
 
     assert upsert_response.status_code == 200
-    assert upsert_response.json()["updated_by_user_id"] == "auth0|admin"
+    assert upsert_response.json()["updated_by_user_id"] == canonical_test_user_id("auth0|admin")
     assert scope_api_client.override_service.upserts == [
         {
             "provider": "teams",
@@ -648,7 +649,7 @@ async def test_override_upsert_and_clear_use_scoped_config_service(scope_api_cli
             "scope_id": "engineering",
             "display_name": "Engineering",
             "override_document": {"theme": {"density": "compact"}},
-            "user_id": "auth0|admin",
+            "user_id": canonical_test_user_id("auth0|admin"),
         }
     ]
 

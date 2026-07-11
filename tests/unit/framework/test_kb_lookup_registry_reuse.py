@@ -17,10 +17,11 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.knowledge import kb_registry
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.knowledge_base import KnowledgeBase
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import retrieval as retrieval_module
 
 pytestmark = pytest.mark.unit
@@ -171,7 +172,9 @@ def _mock_embedding_io():
 @pytest.mark.asyncio
 async def test_two_retrievals_reuse_cached_kb_and_embedder(monkeypatch, _mock_embedding_io):
     """Turn 2 reuses the same KB + embedder instance; the query embeds once."""
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="auth0|admin", is_tenant_admin=True)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("auth0|admin"), is_tenant_admin=True
+    )
 
     updated_at = datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc)
     rows = [_record("kb-1", "KB One", updated_at)]
@@ -223,7 +226,7 @@ async def test_load_from_database_hydrates_updated_at(monkeypatch):
         description="d",
         config=_db_config(),
         is_public=False,
-        created_by_user_id="auth0|admin",
+        created_by_user_id=canonical_test_user_id("auth0|admin"),
         extra_metadata={"source": "test"},
         s3_bucket=None,
         s3_prefix=None,
@@ -248,7 +251,9 @@ async def test_load_from_database_hydrates_updated_at(monkeypatch):
 async def test_kb_config_change_invalidates_cached_instance(monkeypatch, _mock_embedding_io):
     """A bumped ``updated_at`` (any KB config change) forces a one-time
     reload+re-register so a stale instance is never served."""
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="auth0|admin", is_tenant_admin=True)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("auth0|admin"), is_tenant_admin=True
+    )
 
     t0 = datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc)
     rows = [_record("kb-1", "KB One", t0)]
@@ -289,7 +294,9 @@ async def test_kb_config_change_invalidates_cached_instance(monkeypatch, _mock_e
 @pytest.mark.asyncio
 async def test_stale_refresh_failure_keeps_cached_kb_registered(monkeypatch, _mock_embedding_io):
     """A transient refresh init failure must not destroy the still-serving cached KB."""
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="auth0|admin", is_tenant_admin=True)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("auth0|admin"), is_tenant_admin=True
+    )
 
     t0 = datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc)
     rows = [_record("kb-1", "KB One", t0)]
@@ -326,7 +333,9 @@ async def test_stale_refresh_failure_keeps_cached_kb_registered(monkeypatch, _mo
 @pytest.mark.asyncio
 async def test_cached_kb_with_naive_timestamp_can_still_be_reused(monkeypatch, _mock_embedding_io):
     """Write endpoints may leave cached timestamps naive; stale checks normalize to UTC."""
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="auth0|admin", is_tenant_admin=True)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("auth0|admin"), is_tenant_admin=True
+    )
 
     aware_updated_at = datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc)
     rows = [_record("kb-1", "KB One", aware_updated_at)]
@@ -390,7 +399,9 @@ async def test_batched_query_embedding_single_provider_call(_mock_embedding_io):
 @pytest.mark.asyncio
 async def test_batched_query_embedding_fallback_only_retries_uncached_non_empty_misses(monkeypatch):
     """A failed batch call must not send cache hits or blank queries through fallback."""
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="auth0|admin", is_tenant_admin=True)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("auth0|admin"), is_tenant_admin=True
+    )
 
     embedder = LiteLLMEmbedder(model="openai/text-embedding-3-small")
     embedder._query_cache[("openai/text-embedding-3-small", "cached question")] = [0.9, 0.8, 0.7]

@@ -8,9 +8,10 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.endpoints import conversations
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from app.schemas.goals import GoalStartRequest
 from framework.goals.models import GoalCriterionData, GoalRunData, GoalSnapshot
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -19,9 +20,9 @@ def _now() -> datetime:
     return datetime(2026, 6, 22, 12, 0, 0)
 
 
-def _user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_test",
+def _user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_test"),
         email="test@syncly.com",
         tenant_name="syncly",
     )
@@ -120,7 +121,7 @@ async def test_start_conversation_goal_schedules_title_from_goal_seed(monkeypatc
     assert follow_up_calls == [
         {
             "snapshot": snapshot,
-            "user_id": "auth0|user_test",
+            "user_id": canonical_test_user_id("auth0|user_test"),
             "agent_id": "MainAgent",
         }
     ]

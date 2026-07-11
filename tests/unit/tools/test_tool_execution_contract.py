@@ -12,7 +12,7 @@ from jsonschema import ValidationError as JsonSchemaValidationError, validate
 from pydantic import Field, create_model as create_pydantic_model
 import pytest
 
-from framework.context.tool_context import clear_context, ensure_request_cache, set_full_context
+from framework.context.tool_context import clear_context, ensure_request_cache
 from framework.decorators.tool import extract_param_descriptions
 from framework.exceptions import MalformedSchemaError, ToolExecutionError, ToolValidationError
 from framework.execution.runtime_context import RuntimeContext
@@ -34,6 +34,7 @@ from framework.tools.discovery import import_tool_modules
 from framework.tools.result_cache import CachedResultRef
 from framework.tools.result_summarizers import ALWAYS_CACHE, cache_large_result, register_cached_tool
 from framework.tools.tool import Tool
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 
 def _placeholder_schema_paths(value: object, path: str) -> list[str]:
@@ -1458,10 +1459,10 @@ async def test_ask_question_tool_populates_request_owner_from_request_context(
         ]
     }
 
-    set_full_context(
+    set_full_context_fixture(
         bearer_token=None,
         tenant_id="test-tenant",
-        user_id="auth0|owner-user",
+        user_id=canonical_test_user_id("auth0|owner-user"),
     )
     try:
         async for _ in ask_question_tool.run(
@@ -1473,7 +1474,7 @@ async def test_ask_question_tool_populates_request_owner_from_request_context(
     finally:
         clear_context()
 
-    assert captured_user_ids == ["auth0|owner-user"]
+    assert captured_user_ids == [canonical_test_user_id("auth0|owner-user")]
 
 
 def test_inline_local_refs_unresolved_ref_raises_malformed_schema():

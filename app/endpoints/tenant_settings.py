@@ -17,7 +17,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import get_agent_by_id, get_agent_registry
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.agents.display_name import resolve_agent_display_name
 from framework.knowledge.sources.url_safety import UnsafeUrlError, normalize_user_url
 from framework.llm.service_tier import set_tenant_service_tier as bind_tenant_service_tier
@@ -147,7 +147,7 @@ async def get_tenant_brand_assets() -> TenantBrandAssetsResponse:
 )
 async def put_tenant_brand_assets(
     request: TenantBrandAssets,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> TenantBrandAssetsResponse:
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for brand-asset changes."
@@ -156,7 +156,7 @@ async def put_tenant_brand_assets(
     fields = request.model_dump(exclude_unset=True)
 
     try:
-        result = await update_brand_assets(fields, updated_by=current_user.auth0_user_id)
+        result = await update_brand_assets(fields, updated_by=current_user.user_id)
     except UnsafeUrlError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
@@ -180,12 +180,12 @@ async def get_tenant_service_tier_setting() -> TenantServiceTierResponse:
 )
 async def put_tenant_service_tier_setting(
     request: TenantServiceTierUpdate,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> TenantServiceTierResponse:
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for service-tier changes."
     )
-    stored = await set_tenant_service_tier(request.service_tier, updated_by=current_user.auth0_user_id)
+    stored = await set_tenant_service_tier(request.service_tier, updated_by=current_user.user_id)
     bind_tenant_service_tier(stored)
     return TenantServiceTierResponse(service_tier=stored)
 
@@ -210,7 +210,7 @@ async def get_tenant_guardrails() -> TenantGuardrailsResponse:
 async def put_tenant_guardrail(
     request: TenantGuardrailUpdateRequest,
     guardrail_id: str = Path(..., min_length=1, max_length=64, description="Guardrail ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> TenantGuardrailSetting:
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for guardrail changes.")
     if guardrail_id not in GUARDRAIL_IDS:
@@ -222,7 +222,7 @@ async def put_tenant_guardrail(
             replacement_message=request.replacement_message,
             model=request.model,
             enabled=request.enabled,
-            updated_by=current_user.auth0_user_id,
+            updated_by=current_user.user_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
@@ -345,7 +345,7 @@ async def get_tenant_agent_display_name_setting(
 async def put_tenant_agent_display_name_setting(
     request: TenantAgentDisplayNameUpdateRequest,
     id: str = Path(..., min_length=1, max_length=255, description="Agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> TenantAgentDisplayNameSetting:
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for agent display-name changes."
@@ -355,7 +355,7 @@ async def put_tenant_agent_display_name_setting(
         updated = await set_agent_display_name_override(
             agent.name,
             request.display_name,
-            updated_by=current_user.auth0_user_id,
+            updated_by=current_user.user_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None

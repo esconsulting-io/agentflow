@@ -5,10 +5,11 @@ from unittest.mock import AsyncMock
 import httpx
 import pytest
 
-from framework.context.tool_context import clear_context, set_tenant_context
+from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
 from framework.models.executable import EventMetadata, EventType, ExecutionContext
 from framework.services.execution_service import ExecutionService
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.calls import call_state, call_tools
 from tools.calls.phone import normalize_phone_number
 
@@ -107,7 +108,7 @@ def test_fill_result_from_state_backfills_structured_transcript() -> None:
         status="ended",
         phone_number="+14155551234",
         tenant_id="tenant-1",
-        user_id="user-1",
+        user_id=canonical_test_user_id("user-1"),
         contact_name="Alex",
         objective="Confirm renewal",
         transcript_messages=[
@@ -183,7 +184,7 @@ def test_extract_result_string_and_structured_transcript_agree() -> None:
         status="ended",
         phone_number="+14155551234",
         tenant_id="tenant-1",
-        user_id="user-1",
+        user_id=canonical_test_user_id("user-1"),
         contact_name=None,
         objective="Agree",
         transcript_messages=result["transcript_messages"],
@@ -204,7 +205,7 @@ async def test_call_state_persists_live_transcript_result_delta(monkeypatch: pyt
         "vapi_live_123",
         phone_number="+14155551234",
         tenant_id="tenant-123",
-        user_id="user-123",
+        user_id=canonical_test_user_id("user-123"),
         contact_name="Alex",
         objective="Confirm renewal timing",
         tool_call_id="tool_call_123",
@@ -233,7 +234,7 @@ async def test_append_transcript_skips_empty_final_turn() -> None:
         "vapi_empty_final_123",
         phone_number="+14155551234",
         tenant_id="tenant-123",
-        user_id="user-123",
+        user_id=canonical_test_user_id("user-123"),
         contact_name="Alex",
         objective="Confirm renewal timing",
     )
@@ -253,7 +254,7 @@ async def test_call_state_ignores_non_terminal_status_after_terminal() -> None:
         "vapi_terminal_123",
         phone_number="+14155551234",
         tenant_id="tenant-123",
-        user_id="user-123",
+        user_id=canonical_test_user_id("user-123"),
         contact_name="Alex",
         objective="Confirm renewal timing",
     )
@@ -272,7 +273,7 @@ async def test_rest_poll_ignores_non_terminal_status_after_terminal() -> None:
         "vapi_terminal_rest_123",
         phone_number="+14155551234",
         tenant_id="tenant-123",
-        user_id="user-123",
+        user_id=canonical_test_user_id("user-123"),
         contact_name="Alex",
         objective="Confirm renewal timing",
     )
@@ -374,7 +375,7 @@ async def test_make_call_framework_progress_sequence_streams_each_phase(monkeypa
     monkeypatch.setattr(call_tools, "_poll_call_status", poll_call_status)
     monkeypatch.setattr(tool, "progress_update_interval_seconds", 0.01)
     monkeypatch.setattr(tool, "randomize_progress", False)
-    set_tenant_context("tenant-123", "user-123")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-123", user_id=canonical_test_user_id("user-123"))
 
     context = ExecutionContext(
         call_id="tool-call-123",
@@ -433,7 +434,7 @@ async def test_make_call_uses_framework_call_id_for_live_state(monkeypatch: pyte
         captured["polled_call_id"] = call_id
         return {"id": call_id, "endedReason": "customer-ended-call", "transcript": "assistant: Hello"}
 
-    set_tenant_context("tenant-123", "user-123")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-123", user_id=canonical_test_user_id("user-123"))
     monkeypatch.setattr(call_tools, "_initiate_call", fake_initiate_call)
     monkeypatch.setattr(call_tools, "_poll_call_status", fake_poll_call_status)
     monkeypatch.setattr(ExecutionService, "update_execution_part_progress", update_progress)

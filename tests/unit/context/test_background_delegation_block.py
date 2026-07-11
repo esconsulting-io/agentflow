@@ -2,9 +2,10 @@ import sys
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 import framework.prompts  # noqa: F401 — trigger content discovery  # pyright: ignore[reportUnusedImport]
 from framework.prompts.block_registry import PromptBlockEmpty, PromptContext, prompt_block_registry
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 background_delegation_mod = sys.modules["_prompts.background_delegation"]
 
@@ -41,14 +42,14 @@ async def test_omitted_when_no_internal_token(monkeypatch):
         "framework.services.graphql_client._get_local_api_env_path",
         lambda: None,
     )
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1")
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
     with pytest.raises(PromptBlockEmpty):
         await background_delegation_mod.render(_prompt_context())
 
 
 async def test_present_when_tenant_user_and_token(monkeypatch):
     monkeypatch.setenv("INTERNAL_API_TOKEN", "internal-token")
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1")
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
     result = await background_delegation_mod.render(_prompt_context())
     assert "blocking by default" in result
     assert "get_sub_agent_progress" in result
@@ -61,7 +62,7 @@ async def test_present_when_tenant_user_and_token(monkeypatch):
 
 async def test_present_without_explicit_prompt_context(monkeypatch):
     monkeypatch.setenv("INTERNAL_API_TOKEN", "internal-token")
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1")
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
 
     result = await background_delegation_mod.render()
 
@@ -73,7 +74,7 @@ async def test_omitted_when_background_tools_not_assigned_to_agent(monkeypatch):
 
     monkeypatch.setenv("INTERNAL_API_TOKEN", "internal-token")
     monkeypatch.setattr(tool_registry, "get_decorator_tool_target_agents", lambda _tool_name: {"MainAgent"})
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1")
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
 
     with pytest.raises(PromptBlockEmpty):
         await background_delegation_mod.render(_prompt_context("OtherAgent"))

@@ -42,7 +42,7 @@ import sqlalchemy as sa
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import LLM_BUDGET_PER_USER
 from framework.database import DatabaseInterface
 from framework.database.connection import get_database
@@ -797,7 +797,7 @@ def _usage_event_from_row(row: Mapping[str, Any]) -> UsageEvent:
 
 async def _query_usage_events(
     *,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     range_: RangeLiteral,
     limit: int,
     offset: int,
@@ -886,7 +886,7 @@ async def get_usage_events(
     provider: str | None = None,
     model: str | None = None,
     success: bool | None = None,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> UsageEventsResponse:
     """Return paginated durable LLM usage events for admin drilldown."""
     return await _query_usage_events(
@@ -906,7 +906,7 @@ async def get_usage_events(
 async def get_usage_user_breakdown(
     range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
     user_id: str = Query(..., min_length=1, description="Exact user id to drill into."),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> UsageUserBreakdownResponse:
     """Aggregate cost and request totals for one tenant user by provider/model."""
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for usage summaries.")
@@ -1027,7 +1027,7 @@ async def export_usage_events_csv(
     provider: str | None = None,
     model: str | None = None,
     success: bool | None = None,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> Response:
     """Export durable LLM usage events as CSV for finance/audit workflows."""
     payload = await _query_usage_events(
@@ -1087,7 +1087,7 @@ async def export_usage_events_csv(
 @router.get("/summary", response_model=UsageSummaryResponse)
 async def get_usage_summary(
     range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> UsageSummaryResponse:
     """Aggregate durable usage rows and monthly cap settings into a dashboard payload.
 
@@ -1414,7 +1414,7 @@ async def get_usage_summary(
 async def get_usage_metrics(
     range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
     top_limit: int = Query(100, ge=10, le=500, description="Maximum rows per top-level model/tool/user/agent rollup."),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> UsageMetricsResponse:
     """Aggregate non-cost operational usage metrics for tenant admins."""
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for usage metrics.")
@@ -2415,7 +2415,7 @@ async def get_usage_metrics(
 @router.get("/latency-stages", response_model=UsageLatencyStagesResponse)
 async def get_usage_latency_stages(
     range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Aggregate durable per-turn latency stage summaries from execution metrics."""
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for usage metrics.")

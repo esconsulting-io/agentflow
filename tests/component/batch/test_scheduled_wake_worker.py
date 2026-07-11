@@ -6,7 +6,11 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.context.tool_context import clear_context
+from framework.identity.principal import PrincipalRef
+from framework.observability.usage_context import get_usage_principal_id, get_usage_principal_type
 from framework.workers.scheduled_wake_worker import ScheduledWakeWorker
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
 def _base_wakeup(*, wakeup_id: str, attempts: int, max_attempts: int) -> dict:
@@ -18,6 +22,8 @@ def _base_wakeup(*, wakeup_id: str, attempts: int, max_attempts: int) -> dict:
         "scheduled_seconds": 90,
         "attempts": attempts,
         "max_attempts": max_attempts,
+        "funding_policy": "system",
+        "principal_snapshot": None,
         "created_at": datetime.now(timezone.utc),
     }
 
@@ -60,6 +66,102 @@ async def test_scheduled_wake_worker_process_success():
     mark_completed_mock.assert_awaited_once_with("wake_success")
     mark_retry_mock.assert_not_awaited()
     mark_failed_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_scheduled_wake_worker_rebinds_principal_for_usage_and_policy():
+    worker = ScheduledWakeWorker(tenant="tenant_a")
+    identity = PrincipalRef(
+        provider="auth0",
+        issuer="https://tenant.auth0.test",
+        subject=canonical_test_user_id("auth0|alice"),
+        kind="human",
+    )
+    principal = authenticated_principal_fixture(
+        identity=identity,
+        credential_identity=identity,
+        tenant_name="tenant_a",
+    )
+    wakeup = _base_wakeup(wakeup_id="wake_principal", attempts=1, max_attempts=3)
+    wakeup.update(
+        funding_policy="principal",
+        principal_snapshot={
+            "identity": principal.identity.model_dump(mode="json", exclude_computed_fields=True),
+            "credential_identity": principal.credential_identity.model_dump(mode="json", exclude_computed_fields=True),
+            "delegated_actor": None,
+            "required_conversation_access": "viewer",
+        },
+    )
+
+    async def _assert_bound(**_kwargs):
+        assert get_usage_principal_id() == identity.user_id
+        assert get_usage_principal_type() == "human"
+
+    try:
+        with (
+            patch(
+                "framework.workers.scheduled_wake_worker.verify_conversation_access",
+                new=AsyncMock(return_value=True),
+            ) as verify_access,
+            patch(
+                "framework.workers.scheduled_wake_worker._trigger_scheduled_sleep_follow_up",
+                new=AsyncMock(side_effect=_assert_bound),
+            ),
+            patch(
+                "framework.workers.scheduled_wake_worker.mark_scheduled_wakeup_completed",
+                new=AsyncMock(return_value=True),
+            ),
+        ):
+            await worker._process_wakeup(wakeup)
+    finally:
+        clear_context()
+
+    verify_access.assert_awaited_once_with("conv_123", identity.user_id, required_access_level="viewer")
+    assert get_usage_principal_id() is None
+    assert get_usage_principal_type() == "system"
+
+
+@pytest.mark.asyncio
+async def test_scheduled_wake_worker_fails_when_collaborator_access_was_revoked():
+    worker = ScheduledWakeWorker(tenant="tenant_a")
+    identity = PrincipalRef(
+        provider="auth0",
+        issuer="https://tenant.auth0.test",
+        subject=canonical_test_user_id("auth0|collaborator"),
+        kind="human",
+    )
+    wakeup = _base_wakeup(wakeup_id="wake_revoked", attempts=1, max_attempts=3)
+    wakeup.update(
+        funding_policy="principal",
+        principal_snapshot={
+            "identity": identity.model_dump(mode="json", exclude_computed_fields=True),
+            "credential_identity": identity.model_dump(mode="json", exclude_computed_fields=True),
+            "delegated_actor": None,
+            "required_conversation_access": "viewer",
+        },
+    )
+
+    with (
+        patch(
+            "framework.workers.scheduled_wake_worker.verify_conversation_access",
+            new=AsyncMock(return_value=False),
+        ),
+        patch(
+            "framework.workers.scheduled_wake_worker._trigger_scheduled_sleep_follow_up",
+            new=AsyncMock(),
+        ) as trigger,
+        patch(
+            "framework.workers.scheduled_wake_worker.mark_scheduled_wakeup_failed",
+            new=AsyncMock(return_value=True),
+        ) as failed,
+    ):
+        await worker._process_wakeup(wakeup)
+
+    trigger.assert_not_awaited()
+    failed.assert_awaited_once_with(
+        wakeup_id="wake_revoked",
+        error_message="scheduled wakeup principal no longer has conversation access",
+    )
 
 
 @pytest.mark.asyncio

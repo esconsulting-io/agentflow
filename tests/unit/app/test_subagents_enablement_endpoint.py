@@ -72,7 +72,7 @@ async def test_create_sub_agent_invalidates_parent_and_created_child_caches(
     result = await subagents.create_sub_agent(
         subagents.SubAgentCreateRequest(name="Child", description="Child agent"),
         id="parent",
-        current_user=SimpleNamespace(auth0_user_id="user"),
+        current_user=SimpleNamespace(user_id="user"),
     )
 
     assert result.id == "child"
@@ -116,7 +116,7 @@ async def test_create_sub_agent_forwards_empty_resource_selections(
             artifact_ids=[],
         ),
         id="parent",
-        current_user=SimpleNamespace(auth0_user_id="user"),
+        current_user=SimpleNamespace(user_id="user"),
     )
 
     assert result.label == "Research Helper"

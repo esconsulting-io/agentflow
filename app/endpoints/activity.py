@@ -13,7 +13,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, Field, field_validator
 
-from app.middleware.auth0_middleware import Auth0User, get_current_user, security
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from framework.services.activity_timeline_service import (
     ActivityTimelineError,
     ActivityTimelineItem,
@@ -56,7 +56,7 @@ class ActivityQueryRequest(BaseModel):
 @router.post("/timeline", response_model=list[ActivityTimelineItem])
 async def query_activity_timeline(
     request: ActivityQueryRequest,
-    _current_user: Auth0User = Depends(get_current_user),
+    _current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> list[ActivityTimelineItem]:
     """Fetch interleaved email + meeting activity timeline items."""

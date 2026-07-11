@@ -6,15 +6,16 @@ from fastapi import HTTPException, Response
 import pytest
 
 from app.endpoints import _podcast_voice_catalog as voice_catalog
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tools.internal import podcast_episode as podcast_tool
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 
 
-def _test_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_123",
+def _test_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_123"),
         email="user@example.com",
         tenant_name="tenant-a",
         name="Test User",

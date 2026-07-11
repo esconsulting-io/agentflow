@@ -8,7 +8,6 @@ from framework.context.tool_context import (
     clear_context,
     set_conversation_id,
     set_conversation_metadata,
-    set_full_context,
     set_memory_policy,
 )
 from framework.database.base import MemoryData
@@ -24,6 +23,7 @@ from framework.prompts.user_memory_snapshot import (
     rendered_user_memory_snapshot_metadata,
     stored_user_memory_snapshot,
 )
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 user_memory_mod = sys.modules["_prompts.user_memory"]
 user_memory_delta_mod = sys.modules["_prompts.user_memory_delta"]
@@ -56,7 +56,7 @@ def _make_memory(
     timestamp = updated_at or datetime(2026, 1, 1, tzinfo=timezone.utc)
     return MemoryData(
         id=f"{scope}-memory",
-        owner_user_id="u1",
+        owner_user_id=canonical_test_user_id("u1"),
         scope=scope,
         agent_id=agent_id,
         kind="core",
@@ -92,7 +92,7 @@ async def test_returns_empty_when_no_user_id():
 
 
 async def test_returns_user_only_when_no_agent_id():
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1")
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
 
     async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
         assert scope == "user"
@@ -107,7 +107,7 @@ async def test_returns_user_only_when_no_agent_id():
 
 
 async def test_renders_both_sections_when_agent_active_and_both_have_content():
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1", agent_id="agent-x")
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
 
     async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
         if scope == "user":
@@ -127,7 +127,7 @@ async def test_renders_both_sections_when_agent_active_and_both_have_content():
 
 
 async def test_render_records_policy_scope_and_data_anchor_metadata(monkeypatch: pytest.MonkeyPatch):
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1", agent_id="agent-x")
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
     older = datetime(2026, 1, 1, tzinfo=timezone.utc)
     newer = datetime(2026, 1, 2, tzinfo=timezone.utc)
 
@@ -171,7 +171,7 @@ async def test_stored_snapshot_rejects_whitespace_only_metadata():
 async def test_registry_build_reuses_stored_conversation_start_snapshot(monkeypatch: pytest.MonkeyPatch):
     first_content = _user_section("- First turn memory.")
     second_content = _user_section("- Later memory.")
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1")
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
     set_conversation_id("conv-memory")
     prompt_block_registry.invalidate_block_cache("user_memory", tenant_id="t")
     calls = 0
@@ -203,7 +203,7 @@ async def test_delta_reminder_renders_only_memories_missing_from_snapshot(monkey
             _agent_section("- Existing agent fact."),
         ]
     )
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1", agent_id="agent-x")
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
     set_conversation_metadata(_stored_snapshot_metadata(stored, anchor=snapshot_anchor_updated_at))
 
     async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
@@ -236,7 +236,7 @@ async def test_delta_reminder_renders_only_memories_missing_from_snapshot(monkey
 
 async def test_delta_reminder_excludes_old_memories_omitted_from_truncated_snapshot(monkeypatch: pytest.MonkeyPatch):
     snapshot_anchor_updated_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1")
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
     set_conversation_metadata(
         _stored_snapshot_metadata(_user_section("- Pinned fact."), anchor=snapshot_anchor_updated_at)
     )
@@ -258,7 +258,7 @@ async def test_delta_reminder_excludes_old_memories_omitted_from_truncated_snaps
 
 async def test_delta_reminder_excludes_memory_updated_exactly_at_snapshot_anchor(monkeypatch: pytest.MonkeyPatch):
     snapshot_anchor_updated_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1")
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
     set_conversation_metadata(
         _stored_snapshot_metadata(_user_section("- Existing fact."), anchor=snapshot_anchor_updated_at)
     )
@@ -282,7 +282,7 @@ async def test_delta_reminder_excludes_memory_updated_exactly_at_snapshot_anchor
 
 async def test_stored_snapshot_policy_scope_mismatch_rerenders(monkeypatch: pytest.MonkeyPatch):
     stored = _user_section("- Stored fact.")
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1", agent_id="agent-x")
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
     set_conversation_metadata(_stored_snapshot_metadata(stored))
     set_memory_policy({"include_user_core": False, "include_agent_core": True})
 
@@ -309,7 +309,7 @@ async def test_delta_registration_is_uncached_reminder():
 async def test_renders_empty_when_both_scopes_empty():
     from framework.prompts.block_registry import PromptBlockEmpty
 
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1", agent_id="agent-x")
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
 
     async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
         return []
@@ -319,7 +319,7 @@ async def test_renders_empty_when_both_scopes_empty():
 
 
 async def test_memory_policy_can_skip_user_core_when_agent_active():
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1", agent_id="agent-x")
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
     set_memory_policy({"include_user_core": False, "include_agent_core": True})
     calls: list[dict[str, str | None]] = []
 
@@ -335,7 +335,7 @@ async def test_memory_policy_can_skip_user_core_when_agent_active():
 
 
 async def test_core_memory_prompt_has_hard_render_budget():
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1")
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
 
     async def fake_list(user_id, *, scope="user", agent_id=None):  # noqa: ARG001
         return [_make_memory("12345"), _make_memory("67890")]
@@ -365,7 +365,7 @@ async def test_user_memory_registration_targets_all_agents_by_default():
 
 
 async def test_memory_policy_can_skip_agent_core_when_agent_active():
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1", agent_id="agent-x")
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
     set_memory_policy({"include_user_core": True, "include_agent_core": False})
     calls: list[dict[str, str | None]] = []
 

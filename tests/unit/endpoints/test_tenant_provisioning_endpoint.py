@@ -18,7 +18,7 @@ pytestmark = pytest.mark.unit
 
 def _machine_principal(*, tenant: str = "tenant-a", scopes: list[str] | None = None):
     return SimpleNamespace(
-        auth0_user_id="m2m|client",
+        user_id="m2m|client",
         tenant_name=tenant,
         principal_type="machine",
         token_scopes=["agentflow:admin"] if scopes is None else scopes,

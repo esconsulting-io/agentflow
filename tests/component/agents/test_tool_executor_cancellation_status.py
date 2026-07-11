@@ -6,11 +6,12 @@ import pytest
 
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 
 class _FakeMemoryManager:
@@ -133,10 +134,10 @@ class _HangingToolManager(_FakeToolManager):
 @pytest.fixture
 def background_execution_context(monkeypatch):
     monkeypatch.setenv("INTERNAL_API_TOKEN", "test-internal-token")
-    set_full_context(
+    set_full_context_fixture(
         bearer_token="foreground-token-not-persisted",
         tenant_id="tenant_a",
-        user_id="auth0|user_123",
+        user_id=canonical_test_user_id("auth0|user_123"),
         agent_id="agent_db_1",
     )
     yield
@@ -356,7 +357,7 @@ async def test_tool_rejects_blocking_false_when_async_not_declared():
 
 @pytest.mark.asyncio
 async def test_user_auth_tool_requires_live_bearer_token():
-    set_full_context(bearer_token=None, tenant_id="tenant_a", user_id="auth0|user_123")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant_a", user_id=canonical_test_user_id("auth0|user_123"))
     tool = _ProbeTool()
     tool.auth = "user"
     tool.supports_async = False
@@ -387,7 +388,7 @@ async def test_user_auth_tool_requires_live_bearer_token():
 @pytest.mark.asyncio
 async def test_internal_auth_tool_requires_internal_token(monkeypatch):
     monkeypatch.delenv("INTERNAL_API_TOKEN", raising=False)
-    set_full_context(bearer_token=None, tenant_id="tenant_a", user_id="auth0|user_123")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant_a", user_id=canonical_test_user_id("auth0|user_123"))
     tool = _ProbeTool()
     tool.auth = "internal"
     tool.supports_async = False

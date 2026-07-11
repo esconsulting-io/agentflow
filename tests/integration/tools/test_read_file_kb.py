@@ -9,10 +9,11 @@ import uuid
 import pytest
 import sqlalchemy as sa
 
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
 from framework.knowledge.kb_persistence import build_kb_config_dict
 from framework.knowledge.knowledge_base import KnowledgeBase
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.basic import file_operations
 from tools.basic.file_operations import read_file
 
@@ -138,10 +139,10 @@ async def seeded_kb_with_fake_s3(monkeypatch):
     fake_s3 = _FakeS3Service({s3_key: body_bytes})
     monkeypatch.setattr(file_operations, "get_s3_service", lambda _tenant: fake_s3)
 
-    set_full_context(
+    set_full_context_fixture(
         bearer_token=None,
         tenant_id="syncly",
-        user_id="auth0|kb-reader",
+        user_id=canonical_test_user_id("auth0|kb-reader"),
         agent_id=agent_id,
     )
 
@@ -284,7 +285,7 @@ async def test_read_file_kb_uri_refuses_unreadable_kb(monkeypatch):
                     description="private KB owned by different user",
                 ),
                 is_public=False,
-                created_by_user_id="auth0|other-owner",
+                created_by_user_id=canonical_test_user_id("auth0|other-owner"),
             )
         )
         await session.flush()
@@ -313,10 +314,10 @@ async def test_read_file_kb_uri_refuses_unreadable_kb(monkeypatch):
     fake_s3 = _FakeS3Service({s3_key: b"never served"})
     monkeypatch.setattr(file_operations, "get_s3_service", lambda _tenant: fake_s3)
 
-    set_full_context(
+    set_full_context_fixture(
         bearer_token=None,
         tenant_id="syncly",
-        user_id="auth0|kb-reader",
+        user_id=canonical_test_user_id("auth0|kb-reader"),
         agent_id=agent_id,
     )
 

@@ -1,13 +1,13 @@
 from __future__ import annotations
 
 from pathlib import Path
-from types import SimpleNamespace
 
 from fastapi import HTTPException
 import pytest
 
 from app.endpoints import management as management_endpoints
 from app.endpoints.shared import ToolPersistenceRequest
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
 
@@ -79,11 +79,11 @@ async def test_persist_tool_disabled_outside_non_production(monkeypatch: pytest.
     # Local-dev bypass user ID short-circuits the Syncly Core API admin lookup.
     # The test exercises the prod-environment gate that runs *after* the admin
     # check, so the user has to clear admin-guard before that gate fires.
-    current_user = SimpleNamespace(
-        auth0_user_id="dev|local-dev-user",
+    current_user = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("dev|local-dev-user"),
+        tenant_name="tenant-a",
         principal_type="user",
         token_scopes=["tools:write"],
-        raw_token=None,
     )
 
     with pytest.raises(HTTPException) as exc_info:

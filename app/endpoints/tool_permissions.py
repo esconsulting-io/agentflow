@@ -3,12 +3,12 @@
 from fastapi import HTTPException
 
 from app.endpoints.control_plane_permissions import require_resource_scope_for_machine
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 
 _TOOL_ADMIN_SCOPES = {"tools:admin", "tools:*"}
 
 
-def require_tool_scope_for_machine(current_user: Auth0User, scope: str) -> None:
+def require_tool_scope_for_machine(current_user: AuthenticatedPrincipal, scope: str) -> None:
     """Require a concrete tool scope for machine principals.
 
     Human admin authorization is resolved by the tenant-admin guard from either

@@ -25,7 +25,7 @@ def _enabled_client() -> tuple[MetricsClient, MagicMock]:
 
 def test_metrics_client_appends_tenant_tag_when_context_is_set():
     client, statsd = _enabled_client()
-    set_tenant_context("tenant-a", "user-a")
+    set_tenant_context("tenant-a")
 
     client.increment("requests", tags=["route:/ready"])
     client.histogram("latency", 1.2, tags=None)
@@ -38,7 +38,7 @@ def test_metrics_client_appends_tenant_tag_when_context_is_set():
 
 def test_metrics_client_does_not_append_tenant_tag_when_caller_provides_one():
     client, statsd = _enabled_client()
-    set_tenant_context("tenant-a", "user-a")
+    set_tenant_context("tenant-a")
 
     client.gauge("depth", 3, tags=["tenant:tenant-b", "queue:scheduled_wakeups"])
 

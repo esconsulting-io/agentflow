@@ -5,18 +5,18 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.endpoints import chat_preparation as prep_mod, detached_stream as det_mod, direct_runs as direct_run_mod
-from app.middleware.auth0_middleware import Auth0User
 from framework.agents._models import ChatTurnResult
 from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.services.conversation_service import ConversationService
+from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = pytest.mark.unit
 
-TEST_USER = Auth0User(
-    auth0_user_id="test-user",
+TEST_USER = authenticated_principal_fixture(
+    user_id="test-user",
     email="prompt.tester@example.com",
     tenant_name="syncly",
     name="Prompt Tester",

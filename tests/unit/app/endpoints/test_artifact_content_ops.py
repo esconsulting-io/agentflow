@@ -13,7 +13,7 @@ from tools.internal.plan_update import PlanStepNotFoundError, UserPlanOpError
 
 pytestmark = [pytest.mark.unit]
 
-_USER = SimpleNamespace(auth0_user_id="user_1")
+_USER = SimpleNamespace(user_id="user_1")
 
 
 def test_content_update_parses_camelcase_ops() -> None:

@@ -6,7 +6,7 @@ from uuid import UUID
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.base import MemoryData
 from framework.memory.memory_service import (
     MAX_MEMORY_CONTENT_CHARS,
@@ -116,7 +116,7 @@ def _memory_response(memory: MemoryData) -> MemoryResponse:
 
 @router.get("", response_model=MemoryListResponse)
 async def list_memories(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     scope: MemoryListScope = Query("user", description="Memory scope to list: user, agent, or all"),
     agent_id: str | None = Query(None, description="Required when scope=agent"),
     kind: MemoryKind | None = Query(None, description="Optional memory kind filter"),
@@ -125,7 +125,7 @@ async def list_memories(
 ) -> MemoryListResponse:
     try:
         memories = await list_memories_service(
-            current_user.auth0_user_id,
+            current_user.user_id,
             scope=scope,
             agent_id=agent_id,
             kind=kind,
@@ -133,7 +133,7 @@ async def list_memories(
             offset=offset,
         )
         total = await count_memories_service(
-            current_user.auth0_user_id,
+            current_user.user_id,
             scope=scope,
             agent_id=agent_id,
             kind=kind,
@@ -151,11 +151,11 @@ async def list_memories(
 @router.post("", response_model=MemoryResponse, status_code=status.HTTP_201_CREATED)
 async def create_memory_endpoint(
     request: MemoryCreateRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     try:
         memory = await create_memory(
-            current_user.auth0_user_id,
+            current_user.user_id,
             request.content,
             request.kind,
             scope=request.scope,
@@ -169,9 +169,9 @@ async def create_memory_endpoint(
 @router.get("/{memory_id}", response_model=MemoryResponse)
 async def get_memory_endpoint(
     memory_id: UUID = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> MemoryResponse:
-    memory = await get_memory(current_user.auth0_user_id, str(memory_id))
+    memory = await get_memory(current_user.user_id, str(memory_id))
     if memory is None:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found")
     return _memory_response(memory)
@@ -181,11 +181,11 @@ async def get_memory_endpoint(
 async def update_memory_endpoint(
     request: MemoryUpdateRequest,
     memory_id: UUID = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     try:
         memory = await update_memory(
-            current_user.auth0_user_id,
+            current_user.user_id,
             str(memory_id),
             content=request.content,
             kind=request.kind,
@@ -200,9 +200,9 @@ async def update_memory_endpoint(
 @router.delete("/{memory_id}", response_model=MemoryDeleteResponse)
 async def delete_memory_endpoint(
     memory_id: UUID = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> MemoryDeleteResponse:
-    deleted = await delete_memory(current_user.auth0_user_id, str(memory_id))
+    deleted = await delete_memory(current_user.user_id, str(memory_id))
     if not deleted:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail="Memory not found")
     return MemoryDeleteResponse(status="deleted")
@@ -211,11 +211,11 @@ async def delete_memory_endpoint(
 @router.post("/recall", response_model=list[MemoryRecallResultResponse])
 async def recall_memory_endpoint(
     request: MemoryRecallRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     results = (
         await recall_archival_entries(
-            current_user.auth0_user_id,
+            current_user.user_id,
             request.query,
             agent_id=request.agent_id,
             limit=request.limit,

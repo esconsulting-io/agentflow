@@ -14,7 +14,7 @@ from sqlalchemy.exc import IntegrityError, SQLAlchemyError
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import set_request_tool_context as _set_request_tool_context
-from app.middleware.auth0_middleware import Auth0User, get_current_principal, security
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent_factory import AgentFactory
 from framework.context.tool_context import set_agent_id, set_agent_name
@@ -415,18 +415,20 @@ async def _bind_preview_agent_context(agent_name: str, db: Any) -> str:
     return role
 
 
-async def _require_prompt_block_admin(current_principal: Auth0User = Depends(get_current_principal)) -> Auth0User:
+async def _require_prompt_block_admin(
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> AuthenticatedPrincipal:
     await require_tenant_admin_principal(current_principal, detail=_ADMIN_DETAIL)
     return current_principal
 
 
-async def _invalidate_prompt_block_row_state(block_name: str, current_user: Auth0User) -> None:
+async def _invalidate_prompt_block_row_state(block_name: str, current_user: AuthenticatedPrincipal) -> None:
     await invalidate_db_prompt_block_rows_cache(current_user.tenant_name)
     invalidate_prompt_block_cache(block_name, tenant_id=current_user.tenant_name)
 
 
 @asynccontextmanager
-async def _prompt_block_row_mutation(block_name: str, current_user: Auth0User) -> AsyncIterator[None]:
+async def _prompt_block_row_mutation(block_name: str, current_user: AuthenticatedPrincipal) -> AsyncIterator[None]:
     try:
         yield
     finally:
@@ -435,7 +437,7 @@ async def _prompt_block_row_mutation(block_name: str, current_user: Auth0User) -
 
 @router.get("/prompt-blocks")
 async def list_prompt_blocks(
-    _current_user: Auth0User = Depends(_require_prompt_block_admin),
+    _current_user: AuthenticatedPrincipal = Depends(_require_prompt_block_admin),
 ) -> dict[str, list[dict[str, Any]]]:
     """List code-registered and DB-backed prompt blocks."""
     db = await get_database()
@@ -456,7 +458,7 @@ async def list_prompt_blocks(
 @router.post("/prompt-blocks", status_code=201)
 async def create_prompt_block(
     request: PromptBlockCreateRequest,
-    current_user: Auth0User = Depends(_require_prompt_block_admin),
+    current_user: AuthenticatedPrincipal = Depends(_require_prompt_block_admin),
 ) -> dict[str, Any]:
     """Create a DB-backed static prompt block or tenant override for a code-managed static block."""
     reg = prompt_block_registry.get_block(request.name)
@@ -483,7 +485,7 @@ async def create_prompt_block(
                 agents=payload["agents"],
                 body=payload["body"],
                 enabled=payload["enabled"],
-                created_by_user_id=current_user.auth0_user_id,
+                created_by_user_id=current_user.user_id,
             )
     except IntegrityError as exc:
         raise _prompt_block_already_exists(request.name) from exc
@@ -496,7 +498,7 @@ async def create_prompt_block(
 @router.get("/prompt-blocks/{name}")
 async def get_prompt_block(
     name: str = Path(...),
-    _current_user: Auth0User = Depends(_require_prompt_block_admin),
+    _current_user: AuthenticatedPrincipal = Depends(_require_prompt_block_admin),
 ) -> dict[str, Any]:
     """Fetch prompt block metadata and static body when available."""
     block_name = validate_prompt_block_name(name)
@@ -514,7 +516,7 @@ async def get_prompt_block(
 async def update_prompt_block(
     name: str,
     request: PromptBlockUpdateRequest,
-    current_user: Auth0User = Depends(_require_prompt_block_admin),
+    current_user: AuthenticatedPrincipal = Depends(_require_prompt_block_admin),
 ) -> dict[str, Any]:
     """Update a DB-backed static block, static override, or code-managed dynamic metadata."""
     block_name = validate_prompt_block_name(name)
@@ -556,7 +558,7 @@ async def update_prompt_block(
                         agents=updates.get("agents", reg.agents),
                         body=body,
                         enabled=updates.get("enabled", reg.enabled),
-                        created_by_user_id=current_user.auth0_user_id,
+                        created_by_user_id=current_user.user_id,
                     )
             else:
                 if existing.type != "static":
@@ -607,7 +609,7 @@ async def update_prompt_block(
                     agents=updates.get("agents", reg.agents),
                     body=updates.get("body"),
                     enabled=updates.get("enabled", reg.enabled),
-                    created_by_user_id=current_user.auth0_user_id,
+                    created_by_user_id=current_user.user_id,
                 )
         else:
             updates = _updates_with_resolved_prompt_block_metadata_or_400(
@@ -653,7 +655,7 @@ async def update_prompt_block(
 @router.post("/prompt-blocks/{name}/override/revert")
 async def revert_prompt_block_override(
     name: str,
-    current_user: Auth0User = Depends(_require_prompt_block_admin),
+    current_user: AuthenticatedPrincipal = Depends(_require_prompt_block_admin),
 ) -> dict[str, Any]:
     """Restore the one previous prompt-block override snapshot."""
     block_name = validate_prompt_block_name(name)
@@ -694,7 +696,7 @@ async def revert_prompt_block_override(
 @router.delete("/prompt-blocks/{name}")
 async def delete_prompt_block(
     name: str,
-    _current_user: Auth0User = Depends(_require_prompt_block_admin),
+    _current_user: AuthenticatedPrincipal = Depends(_require_prompt_block_admin),
 ) -> dict[str, Any]:
     """Delete a DB-backed static block or tenant override row."""
     block_name = validate_prompt_block_name(name)
@@ -714,7 +716,7 @@ async def delete_prompt_block(
 async def preview_prompt_block(
     name: str,
     request: PromptBlockPreviewRequest = Body(default_factory=PromptBlockPreviewRequest),
-    current_user: Auth0User = Depends(_require_prompt_block_admin),
+    current_user: AuthenticatedPrincipal = Depends(_require_prompt_block_admin),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> dict[str, Any]:
     """Preview one static or local dynamic prompt block."""
@@ -770,7 +772,7 @@ async def preview_prompt_block(
 @router.post("/prompt-blocks/{name}/invalidate-cache")
 async def invalidate_prompt_block(
     name: str,
-    current_user: Auth0User = Depends(_require_prompt_block_admin),
+    current_user: AuthenticatedPrincipal = Depends(_require_prompt_block_admin),
 ) -> dict[str, Any]:
     """Clear cached output for a local dynamic prompt block."""
     block_name = validate_prompt_block_name(name)

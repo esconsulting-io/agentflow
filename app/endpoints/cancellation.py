@@ -18,7 +18,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, Field
 
 from app.endpoints.principal_guards import MACHINE_CANCELLATIONS_SCOPE, require_user_or_scoped_machine_principal
-from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.batch.job_store import get_status, mark_cancelled, validate_async_job_access
 from framework.cancellation import ACTIVE_CALLS, cancel_all_calls, cancel_call, get_active_calls, is_call_active
 from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES
@@ -155,8 +155,8 @@ async def _record_user_cancellation_event(
 
 
 async def get_cancellation_principal(
-    current_principal: Auth0User = Depends(get_current_principal),
-) -> Auth0User:
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> AuthenticatedPrincipal:
     """Authenticate cancellation APIs, including scoped M2M delegated-user calls."""
     require_user_or_scoped_machine_principal(
         current_principal,
@@ -175,7 +175,7 @@ class CancelConversationMessageRequest(BaseModel):
 
 async def _cancel_conversation_run(
     run_id: str,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     *,
     conversation_access_checked: bool = False,
 ) -> dict[str, Any]:
@@ -187,10 +187,10 @@ async def _cancel_conversation_run(
     if not conversation_access_checked:
         await require_conversation_access(
             run.conversation_id,
-            current_user.auth0_user_id,
+            current_user.user_id,
             required_access_level=CONVERSATION_WRITE_ACCESS_LEVEL,
         )
-    if run.user_id and run.user_id != current_user.auth0_user_id:
+    if run.user_id and run.user_id != current_user.user_id:
         raise HTTPException(status_code=403, detail="Not authorized to cancel this conversation run")
 
     if run.status == "cancelled":
@@ -221,7 +221,7 @@ async def _cancel_conversation_run(
     success = await cancel_call(
         run.root_call_id,
         tenant=current_user.tenant_name,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
     if not success:
         fresh_run = await ConversationService.get_run(run_id)
@@ -253,14 +253,14 @@ async def _cancel_conversation_run(
     await _safe_mark_children_cancelled(
         run.root_call_id,
         tenant=current_user.tenant_name,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
 
     system_event_written = await _record_user_cancellation_event(
         conversation_id=run.conversation_id,
         cancelled_call_ids=[run.root_call_id],
         scope="run",
-        triggered_by_user_id=current_user.auth0_user_id,
+        triggered_by_user_id=current_user.user_id,
         root_call_id=run.root_call_id,
         run_id=run_id,
     )
@@ -419,7 +419,7 @@ async def cancel_active_runs_for_conversation(
 
 @router.post("/all")
 async def cancel_all_executions(
-    current_user: Auth0User = Depends(get_cancellation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),
 ):
     """
     Cancel all active executions.
@@ -429,7 +429,7 @@ async def cancel_all_executions(
     """
     cancelled_calls = await cancel_all_calls(
         tenant=current_user.tenant_name,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
     db = await get_database()
     # ``cancel_all_calls`` returns every registered call_id (tools and
@@ -444,7 +444,7 @@ async def cancel_all_executions(
         await _safe_mark_children_cancelled(
             call_id,
             tenant=current_user.tenant_name,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
         )
 
         try:
@@ -475,7 +475,7 @@ async def cancel_all_executions(
             conversation_id=conversation_id,
             cancelled_call_ids=conv_root_call_ids,
             scope="all",
-            triggered_by_user_id=current_user.auth0_user_id,
+            triggered_by_user_id=current_user.user_id,
         )
         if not event_written:
             all_events_written = False
@@ -492,7 +492,7 @@ async def cancel_all_executions(
 
 @router.get("/active-calls")
 async def get_active_executions(
-    current_user: Auth0User = Depends(get_cancellation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),
 ):
     """
     Get list of currently active call IDs.
@@ -502,7 +502,7 @@ async def get_active_executions(
     """
     active_calls = await get_active_calls(
         tenant=current_user.tenant_name,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
 
     return {
@@ -515,7 +515,7 @@ async def get_active_executions(
 @router.post("/run/{run_id}")
 async def cancel_conversation_run(
     run_id: str = Path(..., description="The server-side conversation run ID", min_length=1, max_length=128),
-    current_user: Auth0User = Depends(get_cancellation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),
 ):
     """Cancel an active conversation run by run ID."""
     return await _cancel_conversation_run(run_id, current_user)
@@ -524,12 +524,12 @@ async def cancel_conversation_run(
 @router.post("/conversation-message")
 async def cancel_conversation_message(
     request: CancelConversationMessageRequest,
-    current_user: Auth0User = Depends(get_cancellation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),
 ):
     """Cancel the newest open run for a conversation/message pair."""
     await require_conversation_access(
         request.conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level=CONVERSATION_WRITE_ACCESS_LEVEL,
     )
     # Filter `message_id` in SQL so a conversation with many active runs cannot
@@ -563,7 +563,7 @@ async def cancel_background_task(
         min_length=1,
         max_length=128,
     ),
-    current_user: Auth0User = Depends(get_cancellation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),
 ):
     """Cancel a queued or running background async task (tool_async / sub_agent_async)."""
     job = await get_status(task_id)
@@ -571,7 +571,7 @@ async def cancel_background_task(
         raise HTTPException(status_code=404, detail=f"Background task '{task_id}' not found")
 
     try:
-        metadata = validate_async_job_access(job, current_user.auth0_user_id)
+        metadata = validate_async_job_access(job, current_user.user_id)
     except PermissionError as exc:
         raise HTTPException(status_code=403, detail=str(exc)) from exc
     except ValueError as exc:
@@ -610,9 +610,7 @@ async def cancel_background_task(
             except Exception as exc:  # noqa: BLE001 — best-effort row flip; mark_cancelled already succeeded
                 logger.warning(f"Failed to update execution part status for {tool_call_id}: {redact_value(str(exc))}")
 
-        logger.info(
-            "Queued background task cancelled", extra={"task_id": task_id, "user_id": current_user.auth0_user_id}
-        )
+        logger.info("Queued background task cancelled", extra={"task_id": task_id, "user_id": current_user.user_id})
         return {
             "success": True,
             "task_id": task_id,
@@ -629,7 +627,7 @@ async def cancel_background_task(
     cancellation_requested = await cancel_call(
         tool_call_id.strip(),
         tenant=current_user.tenant_name,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
     if not cancellation_requested:
         fresh = await get_status(task_id)
@@ -653,7 +651,7 @@ async def cancel_background_task(
 
     logger.info(
         "Background task cancellation requested",
-        extra={"task_id": task_id, "tool_call_id": tool_call_id.strip(), "user_id": current_user.auth0_user_id},
+        extra={"task_id": task_id, "tool_call_id": tool_call_id.strip(), "user_id": current_user.user_id},
     )
     return {
         "success": True,
@@ -666,7 +664,7 @@ async def cancel_background_task(
 @router.post("/{call_id}")
 async def cancel_execution(
     call_id: str = Path(..., description="The call ID of the execution to cancel", min_length=1, max_length=128),
-    current_user: Auth0User = Depends(get_cancellation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_cancellation_principal),
 ):
     """
     Cancel a specific execution by call ID.
@@ -680,7 +678,7 @@ async def cancel_execution(
     success = await cancel_call(
         call_id,
         tenant=current_user.tenant_name,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
 
     if not success:
@@ -690,7 +688,7 @@ async def cancel_execution(
     await _safe_mark_children_cancelled(
         call_id,
         tenant=current_user.tenant_name,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
 
     # Resolve owning conversation for the durable system_event write.
@@ -736,7 +734,7 @@ async def cancel_execution(
             conversation_id=conversation_id,
             cancelled_call_ids=[call_id],
             scope="call",
-            triggered_by_user_id=current_user.auth0_user_id,
+            triggered_by_user_id=current_user.user_id,
             root_call_id=call_id,
         )
 

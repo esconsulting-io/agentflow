@@ -11,6 +11,7 @@ from framework.prompts.agent_blocks import get_agent_blocks
 from framework.registry import TenantToolState
 from framework.services import question_manager as question_manager_module
 from framework.tools.tool import Tool
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [
     pytest.mark.unit,
@@ -99,12 +100,14 @@ def test_available_skills_is_dynamic_prompt_block():
 async def test_executable_run_propagates_user_id_into_context():
     probe = _UserContextProbeExecutable(name="user-context-probe")
     events = []
-    async for event in probe.run("hello", stream=True, verbose=False, user_id="auth0|probe-user"):
+    async for event in probe.run(
+        "hello", stream=True, verbose=False, user_id=canonical_test_user_id("auth0|probe-user")
+    ):
         events.append(event)
 
     delta_events = [event for event in events if event.type == EventType.DELTA]
     assert delta_events
-    assert delta_events[0].content == "auth0|probe-user"
+    assert delta_events[0].content == canonical_test_user_id("auth0|probe-user")
 
 
 def test_get_display_metadata_returns_copy():
@@ -342,11 +345,11 @@ async def test_register_tool_rejects_missing_target_agent_before_create(monkeypa
         await management_endpoints.register_tool(
             request=request,
             id="primary-agent",
-            current_user=SimpleNamespace(
-                auth0_user_id="dev|local-dev-user",
+            current_user=authenticated_principal_fixture(
+                user_id=canonical_test_user_id("dev|local-dev-user"),
+                tenant_name="tenant-a",
                 principal_type="user",
                 token_scopes=["tools:write"],
-                raw_token=None,
             ),
         )
 
@@ -498,11 +501,11 @@ async def test_register_tool_registers_all_valid_targets(monkeypatch: pytest.Mon
     result = await management_endpoints.register_tool(
         request=request,
         id="primary-agent",
-        current_user=SimpleNamespace(
-            auth0_user_id="dev|local-dev-user",
+        current_user=authenticated_principal_fixture(
+            user_id=canonical_test_user_id("dev|local-dev-user"),
+            tenant_name="tenant-a",
             principal_type="user",
             token_scopes=["tools:write"],
-            raw_token=None,
         ),
     )
 
@@ -588,11 +591,11 @@ async def test_register_tool_rejects_missing_sub_agent_before_create(monkeypatch
         await management_endpoints.register_tool(
             request=request,
             id="primary-agent",
-            current_user=SimpleNamespace(
-                auth0_user_id="dev|local-dev-user",
+            current_user=authenticated_principal_fixture(
+                user_id=canonical_test_user_id("dev|local-dev-user"),
+                tenant_name="tenant-a",
                 principal_type="user",
                 token_scopes=["tools:write"],
-                raw_token=None,
             ),
         )
 
@@ -710,11 +713,11 @@ async def test_register_tool_threads_evictable_to_runtime_tool(monkeypatch: pyte
     result = await management_endpoints.register_tool(
         request=request,
         id="primary-agent",
-        current_user=SimpleNamespace(
-            auth0_user_id="dev|local-dev-user",
+        current_user=authenticated_principal_fixture(
+            user_id=canonical_test_user_id("dev|local-dev-user"),
+            tenant_name="tenant-a",
             principal_type="user",
             token_scopes=["tools:write"],
-            raw_token=None,
         ),
     )
 

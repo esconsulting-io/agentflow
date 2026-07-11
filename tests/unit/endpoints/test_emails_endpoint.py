@@ -6,14 +6,15 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints import emails
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
 
 
-def _user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|email-user",
+def _user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|email-user"),
         email="user@example.com",
         tenant_name="tenant-a",
     )

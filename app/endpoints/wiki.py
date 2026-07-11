@@ -7,7 +7,7 @@ from typing import Literal
 from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.base import WikiPageData, WikiPageSummaryData, WikiTreeEntryData
 from framework.wiki import (
     MAX_WIKI_PAGE_CHARS,
@@ -98,13 +98,13 @@ def _tree_entry_response(entry: WikiTreeEntryData) -> WikiTreeEntryResponse:
 
 @router.get("/pages", response_model=list[WikiPageSummaryResponse])
 async def list_wiki_pages_endpoint(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     directory: str | None = Query(None, description="Optional directory prefix, such as projects"),
     limit: int = Query(100, ge=1, le=MAX_WIKI_API_LIST_LIMIT),
 ):
     try:
         pages = await list_wiki_page_summaries(
-            current_user.auth0_user_id,
+            current_user.user_id,
             directory=directory,
             limit=limit,
         )
@@ -115,13 +115,13 @@ async def list_wiki_pages_endpoint(
 
 @router.get("/tree", response_model=list[WikiTreeEntryResponse])
 async def list_wiki_tree_endpoint(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     directory: str | None = Query(None, description="Optional directory prefix, such as projects/acme"),
     limit: int = Query(100, ge=1, le=MAX_WIKI_API_LIST_LIMIT),
 ):
     try:
         entries = await list_wiki_tree_entries(
-            current_user.auth0_user_id,
+            current_user.user_id,
             directory=directory,
             limit=limit,
         )
@@ -132,11 +132,11 @@ async def list_wiki_tree_endpoint(
 
 @router.get("/page", response_model=WikiPageResponse)
 async def get_wiki_page_endpoint(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     path: str = Query(..., min_length=1, max_length=MAX_WIKI_PATH_CHARS),
 ):
     try:
-        page = await get_wiki_page(current_user.auth0_user_id, path)
+        page = await get_wiki_page(current_user.user_id, path)
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(e)) from e
     if page is None:
@@ -147,12 +147,12 @@ async def get_wiki_page_endpoint(
 @router.put("/page", response_model=WikiPageResponse)
 async def save_wiki_page_endpoint(
     request: WikiPageWriteRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     expected_updated_at = _parse_expected_updated_at(request.expected_updated_at)
     try:
         page = await upsert_wiki_page(
-            current_user.auth0_user_id,
+            current_user.user_id,
             request.path,
             request.content,
             expected_updated_at=expected_updated_at,
@@ -166,7 +166,7 @@ async def save_wiki_page_endpoint(
 
 @router.delete("/page", response_model=WikiDeleteResponse)
 async def delete_wiki_page_endpoint(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     path: str = Query(..., min_length=1, max_length=MAX_WIKI_PATH_CHARS),
     expected_updated_at: str = Query(..., min_length=1),
 ) -> WikiDeleteResponse:
@@ -175,7 +175,7 @@ async def delete_wiki_page_endpoint(
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="expected_updated_at is required")
     try:
         await delete_wiki_page(
-            current_user.auth0_user_id,
+            current_user.user_id,
             path,
             expected_updated_at=parsed_expected_updated_at,
         )

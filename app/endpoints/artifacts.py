@@ -21,7 +21,7 @@ from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
 )
 from app.endpoints.shared import get_artifact_lock, release_artifact_lock
-from app.middleware.auth0_middleware import Auth0User, get_current_user, security
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from framework.artifacts import get_artifact as _lookup_artifact, list_artifacts as _list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.context_writer import write_artifact_action_part
@@ -403,7 +403,7 @@ async def _queue_goal_progress_for_artifact_state_actions(
     *,
     conversation_id: str,
     action_events: list[dict[str, Any]],
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     source: str,
 ) -> None:
@@ -415,7 +415,7 @@ async def _queue_goal_progress_for_artifact_state_actions(
         artifact_action_part_id = str(event["part_id"])
         await _try_queue_goal_progress_after_artifact_action(
             conversation_id=conversation_id,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
             artifact_action_part_id=artifact_action_part_id,
             source=source,
         )
@@ -697,12 +697,12 @@ async def list_artifacts(
     state: str | None = Query(None),
     limit: int = Query(50, ge=1, le=200),
     offset: int = Query(0, ge=0),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> ArtifactListResponse:
-    if not current_user.auth0_user_id:
+    if current_user.principal_kind != "human":
         raise HTTPException(status_code=403, detail="Artifact listing requires a user principal")
     artifacts, total = await ArtifactService.list_artifacts_for_user(
-        current_user.auth0_user_id,
+        current_user.user_id,
         artifact_type=artifact_type,
         state=state,
         limit=limit,
@@ -759,7 +759,7 @@ async def list_artifact_types() -> list[dict]:
 @router.get("/{artifact_id}", response_model=ArtifactResponse)
 async def get_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> ArtifactResponse:
     """Get an artifact by ID.
 
@@ -771,7 +771,7 @@ async def get_artifact(
 
     await require_conversation_access(
         artifact.conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
 
     return _artifact_to_response(artifact)
@@ -780,7 +780,7 @@ async def get_artifact(
 @router.delete("/{artifact_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def delete_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> None:
     artifact = await _require_artifact(artifact_id)
     if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
@@ -788,7 +788,7 @@ async def delete_artifact(
 
     await require_conversation_access(
         artifact.conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
     )
 
@@ -801,7 +801,7 @@ async def delete_artifact(
 async def update_artifact_state(
     artifact_id: str = Path(..., description="Artifact ID"),
     body: ArtifactStateUpdate = Body(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> ArtifactResponse:
     """Update an artifact's state.
@@ -826,7 +826,7 @@ async def update_artifact_state(
         artifact, action_events = await ArtifactService.update_artifact_state_for_user_with_action_events(
             artifact_id=artifact_id,
             state=body.state,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
         )
     except ArtifactStatePermissionError as exc:
         raise HTTPException(
@@ -863,7 +863,7 @@ async def update_artifact_state(
 async def record_artifact_action(
     artifact_id: str = Path(..., description="Artifact ID"),
     body: ArtifactActionRequest = Body(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> ArtifactActionResponse:
     """Record a user action against a multi-event artifact.
@@ -888,7 +888,7 @@ async def record_artifact_action(
 
     await require_conversation_access(
         artifact.conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
     )
 
@@ -962,7 +962,7 @@ async def record_artifact_action(
         await _set_request_tool_context(current_user=current_user, credentials=credentials)
         follow_up_part_id = await _queue_artifact_action_follow_up(
             conversation_id=artifact.conversation_id,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
             artifact_id=artifact.id,
             artifact_type=artifact.artifact_type,
             label=spec.label,
@@ -975,7 +975,7 @@ async def record_artifact_action(
         await _set_request_tool_context(current_user=current_user, credentials=credentials)
         await _try_queue_goal_progress_after_artifact_action(
             conversation_id=artifact.conversation_id,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
             artifact_action_part_id=part_id,
             source="event_action",
         )
@@ -991,7 +991,7 @@ async def record_artifact_action(
 async def _apply_plan_ops(
     artifact_id: str,
     ops: list[PlanStepOp],
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
 ) -> ArtifactResponse:
     """Apply user-submitted step ops to a draft_plan and return the updated artifact.
 
@@ -1002,8 +1002,8 @@ async def _apply_plan_ops(
         updated = await ArtifactService.apply_plan_ops_for_user(
             artifact_id=artifact_id,
             updates=ops,
-            updated_by_part_id=current_user.auth0_user_id,
-            user_id=current_user.auth0_user_id,
+            updated_by_part_id=current_user.user_id,
+            user_id=current_user.user_id,
         )
     except UserPlanOpError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -1021,7 +1021,7 @@ async def _apply_plan_ops(
 async def update_artifact_content(
     artifact_id: str = Path(..., description="Artifact ID"),
     body: ArtifactContentUpdate = Body(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> ArtifactResponse:
     """Replace an artifact's content, or apply step-level ops to a draft_plan.
 
@@ -1037,8 +1037,8 @@ async def update_artifact_content(
         updated = await ArtifactService.update_artifact_content_for_user(
             artifact_id=artifact_id,
             content=body.content,
-            updated_by_part_id=current_user.auth0_user_id,
-            user_id=current_user.auth0_user_id,
+            updated_by_part_id=current_user.user_id,
+            user_id=current_user.user_id,
             expected_version=body.expected_version,
         )
     except ArtifactContentPermissionError as exc:
@@ -1069,13 +1069,13 @@ async def update_artifact_content(
 async def download_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
     output_format: Literal["docx", "pdf"] = Query("docx", alias="format", description="Export format"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> Response:
     artifact = await _require_artifact(artifact_id)
 
     await require_conversation_access(
         artifact.conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
 
     content = artifact.content if isinstance(artifact.content, dict) else {}
@@ -1121,7 +1121,7 @@ async def download_artifact(
 @router.get("/conversation/{conversation_id}", response_model=list[ArtifactResponse])
 async def get_conversation_artifacts(
     conversation_id: str = Path(..., description="Conversation ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> list[ArtifactResponse]:
     """Get all artifacts for a conversation.
 
@@ -1129,7 +1129,7 @@ async def get_conversation_artifacts(
     """
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
     artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
     artifacts = [
@@ -1143,7 +1143,7 @@ async def get_conversation_artifacts(
 async def create_task_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
     body: CreateTaskFromArtifactRequest = Body(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> CreateTaskFromArtifactResponse:
     """Create a task from a draft_task artifact and persist creation state."""
@@ -1151,7 +1151,7 @@ async def create_task_from_artifact(
 
     await require_conversation_access(
         artifact_for_authz.conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
     )
 
@@ -1272,8 +1272,7 @@ async def create_task_from_artifact(
                 if created_task_uuid is None:
                     await _clear_creating_flag()
                 logger.error(
-                    f"Failed to create task from artifact artifact_id={artifact_id} "
-                    f"user_id={current_user.auth0_user_id}",
+                    f"Failed to create task from artifact artifact_id={artifact_id} user_id={current_user.user_id}",
                     exc_info=True,
                 )
                 raise HTTPException(status_code=500, detail="Failed to create task from artifact") from None
@@ -1289,14 +1288,14 @@ async def create_task_from_artifact(
 @router.post("/{artifact_id}/create-linear-issue", response_model=CreateLinearIssueFromArtifactResponse)
 async def create_linear_issue_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> CreateLinearIssueFromArtifactResponse:
     """Create a Linear issue directly from the latest persisted draft."""
     artifact = await _require_artifact(artifact_id)
     await require_conversation_access(
         artifact.conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
     )
     if artifact.artifact_type != "draft_linear_issue":
@@ -1394,7 +1393,7 @@ async def create_linear_issue_from_artifact(
 async def schedule_meeting_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
     body: ScheduleMeetingFromArtifactRequest = Body(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> ScheduleMeetingFromArtifactResponse:
     """Schedule a calendar meeting from a draft_meeting_invite artifact.
@@ -1414,7 +1413,7 @@ async def schedule_meeting_from_artifact(
 
     await require_conversation_access(
         artifact_for_authz.conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
     )
 
@@ -1571,7 +1570,7 @@ async def schedule_meeting_from_artifact(
                     await _clear_scheduling_flag()
                 logger.error(
                     f"Failed to schedule meeting from artifact artifact_id={artifact_id} "
-                    f"user_id={current_user.auth0_user_id}",
+                    f"user_id={current_user.user_id}",
                     exc_info=True,
                 )
                 raise HTTPException(status_code=500, detail="Failed to schedule meeting from artifact") from None

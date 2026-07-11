@@ -6,7 +6,7 @@ from fastapi import Depends, HTTPException, Path  # type: ignore
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database, resolve_history_for_rewrite
 from app.endpoints.knowledge_bases.serialization import document_to_chunk, search_documents_payload
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.schemas.knowledge_bases import KBSearchRequest, MultiKBSearchRequest
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.knowledge.exceptions import SearchError
@@ -56,7 +56,7 @@ from framework.knowledge.website_refresh_guard import raise_if_website_requires_
 async def search_knowledge_base(
     search_request: KBSearchRequest,
     id: str = Path(..., description="UUID of the knowledge base to search"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
     """
     Search a knowledge base for relevant documents.
@@ -76,7 +76,7 @@ async def search_knowledge_base(
     history_for_rewrite = await resolve_history_for_rewrite(
         conversation_id=search_request.conversation_id,
         enable_query_rewrite=bool(search_request.enable_query_rewrite),
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
     try:
         params = search_request.to_search_params(conversation_history=history_for_rewrite)
@@ -109,7 +109,7 @@ async def search_knowledge_base(
 )
 async def search_multiple_knowledge_bases(
     search_request: MultiKBSearchRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> dict[str, Any]:
     """Search across multiple knowledge bases and return ranked results."""
     # Load all requested KBs concurrently (bounded to avoid exhausting the DB pool)
@@ -140,7 +140,7 @@ async def search_multiple_knowledge_bases(
     history_for_rewrite = await resolve_history_for_rewrite(
         conversation_id=search_request.conversation_id,
         enable_query_rewrite=bool(search_request.enable_query_rewrite),
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
 
     try:

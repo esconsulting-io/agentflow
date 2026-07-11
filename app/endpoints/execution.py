@@ -68,7 +68,7 @@ from app.endpoints.shared import (
     require_main_agent,
 )
 from app.endpoints.sse_event_shapes import stream_accepted_event, stream_progress_event, stream_run_started_event
-from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user, security
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user, security
 
 # Third-party / framework imports
 from config.settings import (
@@ -228,7 +228,7 @@ def _chat_request_lock_conversation_id(requested_conversation_id: str | None, *,
 
 async def _init_authenticated_request(
     *,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     agent_id: str,
 ) -> tuple[dict[str, Any], Any]:
@@ -238,7 +238,7 @@ async def _init_authenticated_request(
     """
     set_current_tenant(current_user.tenant_name)
     user_settings, agent, is_tenant_admin = await asyncio.gather(
-        _load_user_settings(current_user.auth0_user_id),
+        _load_user_settings(current_user.user_id),
         get_agent_by_id(agent_id),
         _resolve_request_tool_context_admin(current_user),
     )
@@ -471,7 +471,7 @@ def _request_needs_tool_resolution(request: BaseAgentRequest) -> bool:
 def _resolve_and_validate_tools(
     tool_catalog: _ToolCatalogResolver,
     request: BaseAgentRequest,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
 ) -> str | dict[str, list[str]] | None:
     """Resolve the selected-tool catalog once and run every tool-gate check.
 
@@ -546,7 +546,7 @@ def _resolve_policy_tool_names(
 def _bind_tool_approval_policies(
     tool_catalog: _ToolCatalogResolver,
     request: BaseAgentRequest,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     selected_tool_names: set[str],
 ) -> str | dict[str, list[str]] | None:
     policy = request.tool_approval_policies
@@ -611,7 +611,7 @@ class ConversationResolveResult(NamedTuple):
 async def _resolve_or_create_conversation(
     *,
     requested_conversation_id: str | None,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     agent_id: str,
     title: str = "New Conversation",
     metadata: dict[str, Any] | None = None,
@@ -629,7 +629,7 @@ async def _resolve_or_create_conversation(
     if requested_conversation_id is not None:
         existing = await ConversationService.get_conversation(
             requested_conversation_id,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
         )
         if existing is None or not conversation_access_satisfies(existing.access_level, "editor"):
             raise HTTPException(
@@ -651,7 +651,7 @@ async def _resolve_or_create_conversation(
 
     if origin_id is not None:
         conv, was_created = await ConversationService.get_or_create_conversation_by_origin(
-            owner_user_id=current_user.auth0_user_id,
+            owner_user_id=current_user.user_id,
             origin_type=origin_type,
             origin_id=origin_id,
             title=title,
@@ -662,7 +662,7 @@ async def _resolve_or_create_conversation(
             context_refs=context_refs,
         )
         if not was_created:
-            await require_conversation_access(conv.id, current_user.auth0_user_id, required_access_level="editor")
+            await require_conversation_access(conv.id, current_user.user_id, required_access_level="editor")
             require_conversation_agent_scope(conv, agent_id)
             if managed_access_grant_sources:
                 await ConversationService.sync_managed_access_grants(
@@ -678,7 +678,7 @@ async def _resolve_or_create_conversation(
         return ConversationResolveResult(was_created=was_created, conversation=conv)
 
     conv = await ConversationService.create_conversation(
-        owner_user_id=current_user.auth0_user_id,
+        owner_user_id=current_user.user_id,
         title=title,
         agent_id=agent_id,
         metadata=metadata,
@@ -743,7 +743,7 @@ async def _active_conversation_run(conversation_id: str) -> Any | None:
 async def _guard_conversation_turn_serialization(
     *,
     lifecycle: "_ExecutionLifecycle",
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     conversation_id: str,
     lock_ttl_sec: int,
 ) -> None:
@@ -975,7 +975,7 @@ class _GoalCheckpointTarget:
 
 async def _acquire_request_lock_and_slot(
     *,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     stream: bool,
     lock_conversation_id: str | None,
     lock_message_id: str | None,
@@ -1010,7 +1010,7 @@ async def _acquire_request_lock_and_slot(
         if stream:
             lifecycle.sse_lease = await acquire_sse_slot_or_503(
                 tenant_id=current_user.tenant_name,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
                 acquire=try_acquire_sse_slot,
                 release=release_sse_slot,
             )
@@ -1405,7 +1405,7 @@ async def _execute_prepared_run(
 
 @router.post("/context/preload", summary="Preload Current User Context", operation_id="preload_current_user_context")
 async def preload_context(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Preload cacheable dynamic blocks for the current user.
@@ -1414,7 +1414,7 @@ async def preload_context(
     and knowledge-base context data are cached before the first message.
     """
     await _set_request_tool_context(current_user=current_user, credentials=credentials)
-    user_settings = await _load_user_settings(current_user.auth0_user_id)
+    user_settings = await _load_user_settings(current_user.user_id)
 
     personalization_data = _extract_personalization(user_settings)
     if personalization_data is not None:
@@ -1466,7 +1466,7 @@ async def preload_context(
 async def chat_with_agent(
     request: BaseAgentRequest,
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> Any:
     """Execute an agent with the given message (tenant-scoped, user or machine auth)."""
@@ -1512,7 +1512,7 @@ async def _build_prewarm_request_context(*, user_id: str) -> RuntimeContext:
 @router.post("/{id}/prewarm", status_code=202)
 async def prewarm_agent_cache(
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> dict[str, Any]:
     """Pre-warm the provider prompt cache for an agent's stable prefix.
@@ -1563,7 +1563,7 @@ async def prewarm_agent_cache(
     target_model = resolved.model
     provider = extract_provider(target_model, default=None)
 
-    request_context = await _build_prewarm_request_context(user_id=current_user.auth0_user_id)
+    request_context = await _build_prewarm_request_context(user_id=current_user.user_id)
     system_messages = agent._build_system_messages(request_context=request_context)
     tools = agent._resolve_selected_tool_definitions(None, request_context=request_context)
     # The single user message sits after the cache breakpoint; its content is
@@ -1625,7 +1625,7 @@ async def _chat_with_agent_impl(
     *,
     request: BaseAgentRequest,
     id: str,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     machine_scope_overrides: tuple[str, ...] | None = None,
 ) -> Any:
@@ -1658,7 +1658,7 @@ async def _chat_with_agent_impl(
             current_user=current_user,
             stream=request.stream,
             lock_conversation_id=_chat_request_lock_conversation_id(
-                requested_conversation_id, user_id=current_user.auth0_user_id
+                requested_conversation_id, user_id=current_user.user_id
             ),
             lock_message_id=message_id,
             lock_ttl_sec=request_lock_ttl_sec,
@@ -1836,7 +1836,7 @@ async def _chat_with_agent_impl(
                             conversation_id=conversation_id,
                             message_id=message_id,
                             root_call_id=runtime_call_id,
-                            user_id=current_user.auth0_user_id,
+                            user_id=current_user.user_id,
                             agent_id=agent_db_id,
                             stream=True,
                             origin_type=origin_type,
@@ -1901,7 +1901,7 @@ async def _chat_with_agent_impl(
                     )
                     schedule_prompt_guardrails(
                         tenant=current_user.tenant_name,
-                        user_id=current_user.auth0_user_id,
+                        user_id=current_user.user_id,
                         conversation_id=conversation_id,
                         message_id=message_id,
                         root_call_id=runtime_call_id,
@@ -1952,7 +1952,7 @@ async def _chat_with_agent_impl(
                         ),
                         relay=relay,
                         conversation_id=conversation_id,
-                        user_id=current_user.auth0_user_id,
+                        user_id=current_user.user_id,
                         tenant_name=current_user.tenant_name,
                         agent_id=agent._db_agent_id,
                         root_call_id=runtime_call_id,
@@ -2049,7 +2049,7 @@ async def _chat_with_agent_impl(
                 conversation_id=conversation_id,
                 message_id=message_id,
                 root_call_id=lifecycle.runtime_call_id,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
                 agent_id=agent_db_id,
                 stream=False,
                 origin_type=origin_type,
@@ -2131,7 +2131,7 @@ async def _chat_with_agent_impl(
         await lifecycle.release_conversation_turn_lock()
         schedule_prompt_guardrails(
             tenant=current_user.tenant_name,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
             conversation_id=conversation_id,
             message_id=message_id,
             root_call_id=lifecycle.runtime_call_id,
@@ -2198,7 +2198,7 @@ async def _chat_with_agent_impl(
             lifecycle=lifecycle,
             conversation_id=conversation_id,
             message_id=message_id,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
             tenant_name=current_user.tenant_name,
             agent_id=agent._db_agent_id,
             stream=False,

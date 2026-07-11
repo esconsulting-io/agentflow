@@ -23,7 +23,7 @@ from app.endpoints.knowledge_bases.processors import (
     validate_chunking_parameters,
     validate_website_crawl_config,
 )
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.knowledge.chunking import (
     get_document_type_config,
     get_supported_chunking_strategies,
@@ -219,7 +219,7 @@ async def preview_knowledge_base(
     stream: bool = Form(False),
     # Optional: when true, return a flattened, table-friendly set of rows
     flatten: bool = Form(False),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """
     Preview chunking/enrichment on a small subset of uploaded files without persisting a KB.
@@ -659,7 +659,7 @@ async def preview_website_knowledge_base(
     exclude_patterns: str | None = Form(None),
     include_patterns: str | None = Form(None),
     max_chunks_per_page: int = Form(5),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """
     Preview website crawling and chunking without persisting a KB.

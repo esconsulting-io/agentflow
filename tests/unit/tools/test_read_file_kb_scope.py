@@ -1,7 +1,8 @@
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context, set_knowledge_bases
+from framework.context.tool_context import clear_context, set_knowledge_bases
 from framework.exceptions import ToolError
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.basic import file_operations
 
 pytestmark = pytest.mark.unit
@@ -16,10 +17,10 @@ def reset_tool_context():
 
 @pytest.mark.asyncio
 async def test_read_file_empty_run_scope_disables_kb_documents():
-    set_full_context(
+    set_full_context_fixture(
         bearer_token=None,
         tenant_id="syncly",
-        user_id="auth0|reader",
+        user_id=canonical_test_user_id("auth0|reader"),
         agent_id="agent-with-kbs",
     )
     set_knowledge_bases([])

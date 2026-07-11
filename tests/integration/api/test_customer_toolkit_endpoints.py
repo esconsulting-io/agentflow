@@ -41,7 +41,7 @@ import pytest
 import sqlalchemy as sa
 
 from app.asgi import app
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import get_current_user
 from config.settings import MAIN_AGENT_NAME
 from framework.database.connection import get_database, set_current_tenant
 from framework.integrations.tool_dependencies import (
@@ -49,6 +49,7 @@ from framework.integrations.tool_dependencies import (
     get_tool_integration_dependencies,
 )
 from framework.services.tool_service import tool_runtime_from_data
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [
     pytest.mark.integration,
@@ -160,8 +161,8 @@ def admin_client():
     # ``dev|local-dev-user`` short-circuits ``require_tenant_admin_principal``
     # to admin without hitting the Syncly Core API, matching the pattern in
     # tests/integration/api/test_brand_profile_endpoints.py.
-    app.dependency_overrides[get_current_user] = lambda: Auth0User(
-        auth0_user_id="dev|local-dev-user",
+    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("dev|local-dev-user"),
         email="admin@example.com",
         tenant_name=TENANT,
         principal_type="user",

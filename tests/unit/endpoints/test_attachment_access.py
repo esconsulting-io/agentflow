@@ -6,19 +6,20 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints import attachment_access
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
 def _user(
     *,
-    user_id: str = "auth0|owner",
+    user_id: str = canonical_test_user_id("auth0|owner"),
     principal_type: str = "user",
     scopes: list[str] | None = None,
-) -> Auth0User:
-    return Auth0User(
-        auth0_user_id=user_id,
+) -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=user_id,
         email="owner@example.com",
         tenant_name="syncly",
         principal_type=principal_type,  # type: ignore[arg-type]
@@ -27,13 +28,16 @@ def _user(
 
 
 async def test_attachment_access_allows_uploading_user_without_conversation() -> None:
-    await attachment_access.require_attachment_access({"uploaded_by_user_id": "auth0|owner"}, _user())
+    await attachment_access.require_attachment_access(
+        {"uploaded_by_user_id": canonical_test_user_id("auth0|owner")}, _user()
+    )
 
 
 async def test_attachment_access_rejects_unassigned_attachment_for_other_user() -> None:
     with pytest.raises(HTTPException) as exc_info:
         await attachment_access.require_attachment_access(
-            {"uploaded_by_user_id": "auth0|owner"}, _user(user_id="auth0|x")
+            {"uploaded_by_user_id": canonical_test_user_id("auth0|owner")},
+            _user(user_id=canonical_test_user_id("auth0|x")),
         )
 
     assert exc_info.value.status_code == 404
@@ -44,9 +48,9 @@ async def test_attachment_access_does_not_use_immutable_metadata_conversation() 
         await attachment_access.require_attachment_access(
             {
                 "conversation_id": None,
-                "metadata": {"conversation_id": "conv-1", "uploaded_by_user_id": "auth0|owner"},
+                "metadata": {"conversation_id": "conv-1", "uploaded_by_user_id": canonical_test_user_id("auth0|owner")},
             },
-            _user(user_id="auth0|x"),
+            _user(user_id=canonical_test_user_id("auth0|x")),
         )
 
     assert exc_info.value.status_code == 404
@@ -62,14 +66,14 @@ async def test_attachment_access_delegates_linked_conversation_access(monkeypatc
 
     await attachment_access.require_attachment_access({"conversation_id": "conv-1"}, _user())
 
-    assert calls == [("conv-1", "auth0|owner")]
+    assert calls == [("conv-1", canonical_test_user_id("auth0|owner"))]
 
 
 async def test_gather_authorized_attachment_metadata_is_bounded(monkeypatch: pytest.MonkeyPatch) -> None:
     active = 0
     max_active = 0
 
-    async def _get_authorized_attachment_metadata(file_id: str, current_user: Auth0User) -> dict:  # noqa: ARG001
+    async def _get_authorized_attachment_metadata(file_id: str, current_user: AuthenticatedPrincipal) -> dict:  # noqa: ARG001
         nonlocal active, max_active
         active += 1
         max_active = max(max_active, active)
@@ -100,7 +104,7 @@ async def test_gather_authorized_attachment_metadata_is_bounded(monkeypatch: pyt
 
 async def test_attachment_access_allows_scoped_machine_admin_without_conversation() -> None:
     await attachment_access.require_attachment_access(
-        {"uploaded_by_user_id": "auth0|owner"},
+        {"uploaded_by_user_id": canonical_test_user_id("auth0|owner")},
         _user(user_id="machine-client", principal_type="machine", scopes=["agentflow:admin"]),
     )
 
@@ -108,7 +112,7 @@ async def test_attachment_access_allows_scoped_machine_admin_without_conversatio
 async def test_attachment_access_rejects_unscoped_machine_principal_without_conversation() -> None:
     with pytest.raises(HTTPException) as exc_info:
         await attachment_access.require_attachment_access(
-            {"uploaded_by_user_id": "auth0|owner"},
+            {"uploaded_by_user_id": canonical_test_user_id("auth0|owner")},
             _user(user_id="machine-client", principal_type="machine", scopes=["agentflow:conversations"]),
         )
 
@@ -126,7 +130,7 @@ async def test_attachment_filter_drops_invisible_rows(monkeypatch: pytest.Monkey
         [
             {"file_id": "a", "conversation_id": "conv-ok"},
             {"file_id": "b", "conversation_id": "conv-denied"},
-            {"file_id": "c", "uploaded_by_user_id": "auth0|owner"},
+            {"file_id": "c", "uploaded_by_user_id": canonical_test_user_id("auth0|owner")},
         ],
         _user(),
     )

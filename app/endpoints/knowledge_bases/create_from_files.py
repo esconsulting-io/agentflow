@@ -30,7 +30,7 @@ from app.endpoints.knowledge_bases.processors import (
     validate_kb_config,
 )
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateResponse
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
 from framework.utils.file_utils import (
@@ -203,7 +203,7 @@ async def create_kb_from_files(
     default_title_alpha: float | None = Form(None),
     default_field_alphas: str | None = Form(None),
     # Auth - needed for tenant-scoped S3
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """
     Create knowledge base from uploaded files.
@@ -345,7 +345,7 @@ async def create_kb_from_files(
             # Reranking
             reranker_model=reranker_model,
             is_public=True,
-            created_by_user_id=current_user.auth0_user_id,
+            created_by_user_id=current_user.user_id,
             tenant=current_user.tenant_name,
         )
 

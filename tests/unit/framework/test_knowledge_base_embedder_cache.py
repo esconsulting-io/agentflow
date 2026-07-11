@@ -42,10 +42,10 @@ def test_shared_embedder_cache_is_tenant_scoped(monkeypatch: pytest.MonkeyPatch)
 def test_shared_embedder_cache_uses_request_tenant_for_unscoped_kbs(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("EMBEDDING_MODEL", "openai/text-embedding-3-small")
 
-    set_tenant_context("tenant-a", "user-a")
+    set_tenant_context("tenant-a")
     tenant_a_embedder = _knowledge_base("unscoped-a").embedder
 
-    set_tenant_context("tenant-b", "user-b")
+    set_tenant_context("tenant-b")
     tenant_b_embedder = _knowledge_base("unscoped-b").embedder
 
     assert tenant_b_embedder is not tenant_a_embedder

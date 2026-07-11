@@ -6,14 +6,15 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints import emails
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
-def _user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|email-user",
+def _user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|email-user"),
         email="email-user@example.com",
         tenant_name="test-tenant",
     )
@@ -23,8 +24,8 @@ async def test_email_attachment_resolution_authorizes_before_download(monkeypatc
     calls: list[tuple[str, str]] = []
     downloads: list[tuple[str, bool]] = []
 
-    async def _authorized_metadata(file_id: str, current_user: Auth0User) -> dict[str, Any]:
-        calls.append((file_id, current_user.auth0_user_id))
+    async def _authorized_metadata(file_id: str, current_user: AuthenticatedPrincipal) -> dict[str, Any]:
+        calls.append((file_id, current_user.user_id))
         return {"s3_key": "attachments/file.txt", "original_name": "source.txt"}
 
     class _S3:
@@ -37,7 +38,7 @@ async def test_email_attachment_resolution_authorizes_before_download(monkeypatc
 
     resolved = await emails._resolve_attachments_for_graphql([emails.EmailAttachmentRef(file_id="file-1")], _user())
 
-    assert calls == [("file-1", "auth0|email-user")]
+    assert calls == [("file-1", canonical_test_user_id("auth0|email-user"))]
     assert downloads == [("attachments/file.txt", True)]
     assert resolved == [
         {
@@ -54,7 +55,7 @@ async def test_email_attachment_resolution_does_not_download_unauthorized_attach
 ) -> None:
     s3_requested = False
 
-    async def _authorized_metadata(_file_id: str, _current_user: Auth0User) -> dict[str, Any]:
+    async def _authorized_metadata(_file_id: str, _current_user: AuthenticatedPrincipal) -> dict[str, Any]:
         raise HTTPException(status_code=404, detail="Attachment not found")
 
     def _get_s3_service(_tenant: str) -> Any:

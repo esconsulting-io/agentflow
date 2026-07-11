@@ -425,10 +425,15 @@ def schedule_memory_creation(
         memory_suppressed = await _consume_memory_suppression(conversation_id)
 
         try:
-            from framework.context.tool_context import set_full_context
+            from framework.context.tool_context import build_internal_proxy_principal, set_full_context
             from framework.database.connection import get_database, set_current_tenant
 
-            set_full_context(bearer_token=None, tenant_id=tenant_id, user_id=user_id)
+            set_full_context(
+                bearer_token=None,
+                tenant_id=tenant_id,
+                user_id=user_id,
+                auth_principal=build_internal_proxy_principal(tenant_id=tenant_id, user_id=user_id),
+            )
             set_current_tenant(tenant_id)
 
             db = await get_database()

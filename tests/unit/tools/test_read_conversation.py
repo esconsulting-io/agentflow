@@ -5,9 +5,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_agent_id, set_full_context, set_tenant_context
+from framework.context.tool_context import clear_context, set_agent_id, set_auth_principal
 from framework.database.base import ConversationData, ConversationPartData
 from framework.exceptions import ToolError
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.conversations import read_conversation as rc
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -15,7 +16,9 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 @pytest.fixture(autouse=True)
 def _set_full_user_agent_context():
-    set_full_context(bearer_token=None, tenant_id="t1", user_id="u1", agent_id="MainAgent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="t1", user_id=canonical_test_user_id("u1"), agent_id="MainAgent"
+    )
     yield
     clear_context()
 
@@ -26,7 +29,9 @@ def conversation_access_mock():
         yield mock
 
 
-def _make_conv(*, owner_user_id: str = "u1", agent_id: str | None = "MainAgent") -> ConversationData:
+def _make_conv(
+    *, owner_user_id: str = canonical_test_user_id("u1"), agent_id: str | None = "MainAgent"
+) -> ConversationData:
     now = datetime(2026, 5, 1, 12, 0, 0, tzinfo=timezone.utc).replace(tzinfo=None)
     return ConversationData(
         id="conv_abc",
@@ -84,15 +89,14 @@ async def test_read_conversation_schema_exposes_bounds():
 
 
 async def test_missing_user_id_raises():
-    # set_full_context rejects None user_id, so unset it directly.
-    set_tenant_context("t1", None)
+    set_auth_principal(None)
     set_agent_id("MainAgent")
     with pytest.raises(ToolError, match="user_id"):
         await rc.read_conversation("conv_abc")
 
 
 async def test_missing_agent_id_raises():
-    set_full_context(bearer_token=None, tenant_id="t1", user_id="u1", agent_id=None)
+    set_full_context_fixture(bearer_token=None, tenant_id="t1", user_id=canonical_test_user_id("u1"), agent_id=None)
     with pytest.raises(ToolError, match="agent_id"):
         await rc.read_conversation("conv_abc")
 
@@ -133,7 +137,7 @@ async def test_shared_conversation_reads_when_grant_allows():
 async def test_agent_id_mismatch_returns_identical_opaque_error():
     """An agent mismatch must surface the SAME error as a user mismatch — leaking
     "this conversation exists but isn't yours" defeats per-agent isolation."""
-    sub_agent_conv = _make_conv(owner_user_id="u1", agent_id="SubAgentX")
+    sub_agent_conv = _make_conv(owner_user_id=canonical_test_user_id("u1"), agent_id="SubAgentX")
     with (
         patch.object(rc.ConversationService, "get_conversation", new=AsyncMock(return_value=sub_agent_conv)),
         pytest.raises(ToolError) as exc_info,

@@ -8,12 +8,13 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import conversations
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
-def _test_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_123",
+def _test_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_123"),
         email="user@example.com",
         tenant_name="tenant-a",
         name="Test User",
@@ -126,7 +127,7 @@ def test_cancel_conversation_scheduled_wakeup_success():
     assert payload["status"] == "cancelled"
     cancel_mock.assert_awaited_once()
     cancel_reason = cancel_mock.await_args.kwargs["reason"]
-    assert "auth0|user_123" in cancel_reason
+    assert canonical_test_user_id("auth0|user_123") in cancel_reason
 
 
 @pytest.mark.core

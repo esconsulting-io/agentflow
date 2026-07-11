@@ -26,6 +26,7 @@ from app.endpoints.prompt_blocks import (
 )
 from framework.database.base import PromptBlockData
 from framework.prompts.block_registry import prompt_block, prompt_block_registry, static_block
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
 
@@ -155,12 +156,11 @@ def _user(*, admin: bool = True):
     API (the caller JWT is never forwarded — the lookup uses Syncly internal
     auth), so tests exercising the non-admin path must stub that lookup.
     """
-    return SimpleNamespace(
-        auth0_user_id="dev|local-dev-user" if admin else "auth0|non-admin",
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("dev|local-dev-user") if admin else canonical_test_user_id("auth0|non-admin"),
         tenant_name="tenant-a",
         principal_type="user",
         token_scopes=[],
-        raw_token=None,
     )
 
 

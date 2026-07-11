@@ -6,10 +6,11 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE
 from framework.exceptions import ToolError
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import background_sub_agents
 from tools.internal.background_sub_agents import (
     _build_progress_context,
@@ -158,13 +159,15 @@ def test_elapsed_seconds_since_accepts_naive_database_timestamps():
 
 @pytest.mark.asyncio
 async def test_get_sub_agent_progress_uses_llm_history(monkeypatch):
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
     captured: dict[str, object] = {}
 
     async def _get_status(_task_id: str):
         return {
             "status": "processing",
-            "created_by_user_id": "user_1",
+            "created_by_user_id": canonical_test_user_id("user_1"),
             "started_at": datetime.now(timezone.utc),
             "metadata": {
                 "operation": "sub_agent_async",
@@ -225,12 +228,14 @@ async def test_get_sub_agent_progress_uses_llm_history(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_get_sub_agent_progress_reports_queued_without_llm(monkeypatch):
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
 
     async def _get_status(_task_id: str):
         return {
             "status": "queued",
-            "created_by_user_id": "user_1",
+            "created_by_user_id": canonical_test_user_id("user_1"),
             "created_at": datetime.now(timezone.utc),
             "metadata": {
                 "operation": "sub_agent_async",
@@ -268,12 +273,14 @@ async def test_get_sub_agent_progress_reports_queued_without_llm(monkeypatch):
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool_name", ["get_sub_agent_progress", "message_sub_agent"])
 async def test_sub_agent_message_tools_reject_plain_tool_async_jobs(monkeypatch, tool_name):
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
 
     async def _get_status(_task_id: str):
         return {
             "status": "processing",
-            "created_by_user_id": "user_1",
+            "created_by_user_id": canonical_test_user_id("user_1"),
             "metadata": {
                 "operation": "tool_async",
                 "config": {
@@ -299,12 +306,14 @@ async def test_sub_agent_message_tools_reject_plain_tool_async_jobs(monkeypatch,
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool_name", ["get_sub_agent_progress", "message_sub_agent"])
 async def test_sub_agent_message_tools_reject_cross_conversation_jobs(monkeypatch, tool_name):
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
 
     async def _get_status(_task_id: str):
         return {
             "status": "processing",
-            "created_by_user_id": "user_1",
+            "created_by_user_id": canonical_test_user_id("user_1"),
             "metadata": {
                 "operation": "sub_agent_async",
                 "config": {
@@ -331,12 +340,14 @@ async def test_sub_agent_message_tools_reject_cross_conversation_jobs(monkeypatc
 @pytest.mark.asyncio
 @pytest.mark.parametrize("tool_name", ["get_sub_agent_progress", "message_sub_agent"])
 async def test_sub_agent_message_tools_reject_cross_agent_jobs(monkeypatch, tool_name):
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
 
     async def _get_status(_task_id: str):
         return {
             "status": "processing",
-            "created_by_user_id": "user_1",
+            "created_by_user_id": canonical_test_user_id("user_1"),
             "metadata": {
                 "operation": "sub_agent_async",
                 "config": {
@@ -362,13 +373,15 @@ async def test_sub_agent_message_tools_reject_cross_agent_jobs(monkeypatch, tool
 
 @pytest.mark.asyncio
 async def test_message_sub_agent_persists_parent_message_metadata(monkeypatch):
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
     created_parts = []
 
     async def _get_status(_task_id: str):
         return {
             "status": "processing",
-            "created_by_user_id": "user_1",
+            "created_by_user_id": canonical_test_user_id("user_1"),
             "metadata": {
                 "operation": "sub_agent_async",
                 "config": {
@@ -444,7 +457,7 @@ def _sub_agent_job(
     """
     return {
         "status": status,
-        "created_by_user_id": "user_1",
+        "created_by_user_id": canonical_test_user_id("user_1"),
         "metadata": {
             "operation": "sub_agent_async",
             "config": {
@@ -581,7 +594,9 @@ async def test_message_parent_child_caller_is_not_job_owner_agent(monkeypatch):
     equality. Before the fix this raised PermissionError → ToolError."""
     # Context agent id is the CHILD's id, while the job's config.agent_id is the
     # PARENT — the exact production mismatch the old code rejected.
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
     wakes = []
@@ -637,7 +652,9 @@ async def test_message_parent_resolves_scope_from_parent_call_id_not_call_id(mon
     from framework.models.executable import ExecutionContext
     from framework.registry import tool_registry
 
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
     requested_job_ids: list[str] = []
@@ -672,7 +689,7 @@ async def test_message_parent_resolves_scope_from_parent_call_id_not_call_id(mon
         parent_call_id=_CHILD_EXEC_CALL_ID,
         root_call_id="root_1",
         conversation_id="conv_1",
-        user_id="user_1",
+        user_id=canonical_test_user_id("user_1"),
     )
 
     try:
@@ -703,7 +720,9 @@ async def test_message_sub_agent_keeps_strict_agent_id_check(monkeypatch):
     a caller whose agent id is not the job's config.agent_id is rejected. This
     guards against the finding-A fix accidentally weakening the parent direction."""
     # Caller agent id differs from the job's config.agent_id on the parent path.
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="some_other_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="some_other_agent"
+    )
 
     async def _get_status(_task_id):
         return _sub_agent_job(agent_id=_PARENT_AGENT_ID)
@@ -724,7 +743,9 @@ async def test_message_parent_send_and_continue_round_trips_real_persistence(mon
     """Child→parent send_and_continue persists in the child scope via REAL
     ConversationService code, wakes the parent fire-and-forget, and returns
     immediately so the child keeps running."""
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
     wakes = []
@@ -804,7 +825,9 @@ async def test_message_parent_send_and_wait_decoupled_round_trip_no_deadlock(mon
         return 1
 
     async def _wake(**kwargs):
-        set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_PARENT_AGENT_ID)
+        set_full_context_fixture(
+            bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_PARENT_AGENT_ID
+        )
         await background_sub_agents.message_sub_agent(
             kwargs["job_id"],
             "Yes — prioritize churn risk.",
@@ -819,7 +842,9 @@ async def test_message_parent_send_and_wait_decoupled_round_trip_no_deadlock(mon
     monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
     monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
 
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     try:
         result = await asyncio.wait_for(
             background_sub_agents.message_parent(
@@ -864,7 +889,9 @@ async def test_message_parent_send_and_wait_reply_delivered_exactly_once(monkeyp
         return 1
 
     async def _wake(**kwargs):
-        set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_PARENT_AGENT_ID)
+        set_full_context_fixture(
+            bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_PARENT_AGENT_ID
+        )
         await background_sub_agents.message_sub_agent(
             kwargs["job_id"],
             "Yes — prioritize churn risk.",
@@ -876,7 +903,9 @@ async def test_message_parent_send_and_wait_reply_delivered_exactly_once(monkeyp
     monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
     monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
 
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     try:
         result = await asyncio.wait_for(
             background_sub_agents.message_parent(
@@ -921,7 +950,9 @@ async def test_message_parent_aggregate_reject_does_not_burn_per_child_counter(m
     incremented when the conversation-aggregate gate rejects the message. The
     aggregate gate is checked first, so a child whose message is dropped for
     aggregate-budget reasons keeps its full per-child budget intact."""
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
     per_child_increments = 0
@@ -980,7 +1011,9 @@ async def test_woken_parent_calls_message_sub_agent_no_hang(monkeypatch):
         return 1
 
     async def _wake(**kwargs):
-        set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_PARENT_AGENT_ID)
+        set_full_context_fixture(
+            bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_PARENT_AGENT_ID
+        )
         await background_sub_agents.message_sub_agent(
             kwargs["job_id"], "Acknowledged.", mode="send", conversation_id="conv_1"
         )
@@ -996,7 +1029,9 @@ async def test_woken_parent_calls_message_sub_agent_no_hang(monkeypatch):
     monkeypatch.setattr(background_sub_agents, "increment_child_message_wake_count", _incr)
     monkeypatch.setattr("framework.batch.processor.wake_parent_with_child_message", _wake)
 
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     try:
         result = await asyncio.wait_for(
             background_sub_agents.message_parent(
@@ -1019,7 +1054,9 @@ async def test_woken_parent_calls_message_sub_agent_no_hang(monkeypatch):
 async def test_message_parent_persists_child_scope_and_root_wake_seed(monkeypatch):
     """The displayed message is child-scoped (never in the root timeline); the wake
     seed is a root-scope ui_hidden user part written by trigger_agent_follow_up."""
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
     seed_calls = {}
 
     async def _trigger_agent_follow_up(**kwargs):
@@ -1064,7 +1101,9 @@ async def test_message_parent_over_budget_persists_nothing(monkeypatch):
     child kept appending parts and burning seq blocks unbounded. The budget is
     now checked BEFORE persistence: over budget, nothing new is written and the
     parent is not woken."""
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
 
@@ -1102,7 +1141,9 @@ async def test_message_parent_over_budget_persists_nothing(monkeypatch):
 async def test_message_parent_within_budget_persists(monkeypatch):
     """A within-budget message IS persisted (no silent drop) — complements the
     over-budget drop test so finding E's fix doesn't drop legitimate messages."""
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
 
@@ -1155,7 +1196,9 @@ async def test_message_sub_agent_send_and_wait_ignores_child_interim_message(mon
     child_agent_message part in the scope and only returns a genuine sub-agent
     agent_text reply. Both are persisted in the same scope through the real
     ConversationService/_wait_for_scoped_reply code."""
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_PARENT_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_PARENT_AGENT_ID
+    )
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
 
@@ -1244,7 +1287,9 @@ async def test_message_parent_requires_child_execution_call_id():
     injected ``parent_call_id`` (the sub-agent's execution call_id) there is no
     scope to resolve, so it errors loudly. A bare ``call_id`` is the tool call's
     own id and is not enough."""
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
     try:
         with pytest.raises(ToolError, match="inside a running sub-agent"):
             await background_sub_agents.message_parent(
@@ -1259,7 +1304,9 @@ async def test_message_parent_requires_child_execution_call_id():
 
 @pytest.mark.asyncio
 async def test_stop_sub_agent_cancels_running_child(monkeypatch):
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
     cancelled = {}
 
     async def _get_status(_task_id):
@@ -1283,12 +1330,14 @@ async def test_stop_sub_agent_cancels_running_child(monkeypatch):
     assert result["status"] == "cancellation_requested"
     assert cancelled["call_id"] == "sub_call_1"
     assert cancelled["tenant"] == "tenant_1"
-    assert cancelled["user_id"] == "user_1"
+    assert cancelled["user_id"] == canonical_test_user_id("user_1")
 
 
 @pytest.mark.asyncio
 async def test_stop_sub_agent_marks_queued_child_cancelled(monkeypatch):
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
     marked = {}
 
     async def _get_status(_task_id):
@@ -1318,7 +1367,9 @@ async def test_stop_sub_agent_marks_queued_child_cancelled(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_stop_sub_agent_rejects_terminal_child(monkeypatch):
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id="parent_agent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id="parent_agent"
+    )
 
     async def _get_status(_task_id):
         return _sub_agent_job(status="completed")
@@ -1704,7 +1755,9 @@ async def test_message_parent_aggregate_budget_blocks_distinct_children(monkeypa
     DISTINCT child within its own per-child budget. The per-child budget alone
     cannot bound this (every child reads wake_count==1)."""
     monkeypatch.setenv("CONVERSATION_WAKE_BUDGET", "2")
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
     wakes: list[dict] = []
@@ -1801,7 +1854,9 @@ async def test_message_parent_send_and_wait_signals_parent_ran_no_reply(monkeypa
     from framework.batch.processor import child_message_wake_seed_part_id
     from framework.services.conversation_service import ConversationService
 
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
 
@@ -1852,7 +1907,9 @@ async def test_message_parent_send_and_wait_signals_wake_not_observed(monkeypatc
     """SIGNAL (other branch): when no wake seed exists at timeout, the child is told
     the wake was not observed (distinct reason), still with a stated-assumption
     instruction."""
-    set_full_context(bearer_token=None, tenant_id="tenant_1", user_id="user_1", agent_id=_CHILD_AGENT_ID)
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_CHILD_AGENT_ID
+    )
     store = _InMemoryPartStore()
     _bind_in_memory_db(monkeypatch, store)
 

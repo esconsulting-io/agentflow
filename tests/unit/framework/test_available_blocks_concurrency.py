@@ -43,7 +43,7 @@ def _isolate_context():
 def _bind_tenant():
     # The available_* blocks no-op when no agent is bound; tenant context is
     # required by downstream DB plumbing in the mocks below.
-    set_tenant_context("tenant-test", "user-test")
+    set_tenant_context("tenant-test")
 
 
 async def _render_in_task(
@@ -64,7 +64,7 @@ async def _render_in_task(
     """
     from framework.prompts.block_registry import PromptBlockEmpty
 
-    set_tenant_context("tenant-test", "user-test")
+    set_tenant_context("tenant-test")
     set_agent_id(agent_id)
     scope_setter(scope)
     await asyncio.sleep(settle_ms / 1000.0)

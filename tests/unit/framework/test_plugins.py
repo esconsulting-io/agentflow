@@ -57,7 +57,7 @@ async def test_default_providers_keep_tenant_only_behavior_available():
         "tenant_mapping": ("default", "noop"),
     }
 
-    principal = AuthPrincipal(provider="agentflow", subject="auth0|user")
+    principal = AuthPrincipal(provider="agentflow", issuer="https://issuer.example", subject="auth0|user")
     scope = ScopeRef(provider="agentflow", scope_type="tenant", scope_id="tenant_a")
 
     assert await registry.get_admin_auth_provider("default").authenticate(token=None) is None
@@ -117,6 +117,7 @@ class SampleRuntimeAuthProvider:
     async def authenticate(self, *, token, headers=None, metadata=None):
         return AuthPrincipal(
             provider="sample",
+        issuer="https://issuer.example",
             subject=token or "anonymous",
             user_id="sample-user",
         )
@@ -138,7 +139,12 @@ register_runtime_auth_provider("sample", SampleRuntimeAuthProvider())
 
         assert result.loaded_modules == ("sample_plugin.providers",)
         principal = await plugin_registry.get_runtime_auth_provider("sample").authenticate(token="runtime-subject")
-        assert principal == AuthPrincipal(provider="sample", subject="runtime-subject", user_id="sample-user")
+        assert principal == AuthPrincipal(
+            provider="sample",
+            issuer="https://issuer.example",
+            subject="runtime-subject",
+            user_id="sample-user",
+        )
     finally:
         _remove_modules("sample_plugin")
 

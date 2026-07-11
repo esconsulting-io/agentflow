@@ -9,7 +9,7 @@ from pydantic import BaseModel, Field, ValidationError
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import MessageResponse, _resolve_agent_db_id, get_agent_by_id, mention_type_keys_from_metadata
-from app.middleware.auth0_middleware import Auth0User, get_current_user, security
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from framework.database.connection import get_database
 from framework.mentions.catalog import get_mention_type, list_mention_types, mention_type_to_dict
 from framework.mentions.models import MENTION_KEY_PATTERN, MentionDefinition, MentionSearchContext
@@ -19,7 +19,7 @@ from framework.prompts.block_registry import invalidate_tenant_prompt_block_cach
 router = APIRouter(tags=["mention-types"])
 
 
-async def _require_mention_type_admin(current_user: Auth0User) -> None:
+async def _require_mention_type_admin(current_user: AuthenticatedPrincipal) -> None:
     await require_tenant_admin_principal(
         current_user,
         detail="Tenant admin permission required for mention type changes.",
@@ -145,7 +145,7 @@ async def _search_definition_options(
     *,
     q: str,
     limit: int,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     agent_id: str | None = None,
 ) -> list[dict[str, Any]]:
     try:
@@ -178,7 +178,9 @@ async def get_mention_type_details(id_or_key: str = Path(...)):
 
 
 @router.post("/mention-types", summary="Create Mention Type")
-async def create_mention_type(request: MentionTypeCreateRequest, current_user: Auth0User = Depends(get_current_user)):
+async def create_mention_type(
+    request: MentionTypeCreateRequest, current_user: AuthenticatedPrincipal = Depends(get_current_user)
+):
     await _require_mention_type_admin(current_user)
     _validate_definition_payload(request)
     db = await get_database()
@@ -198,7 +200,7 @@ async def create_mention_type(request: MentionTypeCreateRequest, current_user: A
         hover_config=request.hover_config,
         enrichment_config=request.enrichment_config,
         is_enabled=request.is_enabled,
-        created_by_user_id=current_user.auth0_user_id,
+        created_by_user_id=current_user.user_id,
     )
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     return await _definition_response(db, row["id"])
@@ -208,7 +210,7 @@ async def create_mention_type(request: MentionTypeCreateRequest, current_user: A
 async def update_mention_type(
     request: MentionTypeUpdateRequest,
     id_or_key: str = Path(...),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_mention_type_admin(current_user)
     db = await get_database()
@@ -239,7 +241,9 @@ async def update_mention_type(
 
 
 @router.delete("/mention-types/{id_or_key}", summary="Delete Mention Type", response_model=MessageResponse)
-async def delete_mention_type(id_or_key: str = Path(...), current_user: Auth0User = Depends(get_current_user)):
+async def delete_mention_type(
+    id_or_key: str = Path(...), current_user: AuthenticatedPrincipal = Depends(get_current_user)
+):
     await _require_mention_type_admin(current_user)
     db = await get_database()
     definition = await get_mention_type(db, id_or_key)
@@ -257,7 +261,7 @@ async def search_mention_type_options(
     id_or_key: str = Path(...),
     q: str = Query("", max_length=256),
     limit: int = Query(10, ge=1, le=50),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     await set_request_tool_context(current_user=current_user, credentials=credentials)
@@ -274,7 +278,7 @@ async def search_agent_mention_type_options(
     id_or_key: str = Path(...),
     q: str = Query("", max_length=256),
     limit: int = Query(10, ge=1, le=50),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     await set_request_tool_context(current_user=current_user, credentials=credentials)
@@ -301,7 +305,7 @@ async def search_agent_mention_type_options(
 @router.get("/agents/{id}/mentions/manifest", summary="Get Agent Mention Manifest")
 async def get_agent_mention_manifest(
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     agent = await get_agent_by_id(id)
     db = await get_database()

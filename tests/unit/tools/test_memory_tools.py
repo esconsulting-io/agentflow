@@ -5,8 +5,9 @@ from uuid import UUID
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.memory import memory_tools
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -16,7 +17,7 @@ TEST_MEMORY_ID = "123e4567-e89b-12d3-a456-426614174000"
 
 @pytest.fixture(autouse=True)
 def _set_user_context():
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1")
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
     yield
     clear_context()
 
@@ -26,7 +27,9 @@ async def test_save_memory_creates_one_memory_row():
     with patch.object(memory_tools, "create_memory", new=create_mock) as mock:
         result = await memory_tools.save_memory("User likes Python.")
 
-    mock.assert_awaited_once_with("u1", "User likes Python.", "core", scope="user", agent_id=None)
+    mock.assert_awaited_once_with(
+        canonical_test_user_id("u1"), "User likes Python.", "core", scope="user", agent_id=None
+    )
     assert result == f"Memory saved. id={TEST_MEMORY_ID}"
 
 
@@ -65,7 +68,9 @@ async def test_save_memory_archival():
     with patch.object(memory_tools, "create_memory", new=create_mock) as mock:
         result = await memory_tools.save_memory("Globex renewal $400k", kind="archival")
 
-    mock.assert_awaited_once_with("u1", "Globex renewal $400k", "archival", scope="user", agent_id=None)
+    mock.assert_awaited_once_with(
+        canonical_test_user_id("u1"), "Globex renewal $400k", "archival", scope="user", agent_id=None
+    )
     assert result == f"Memory saved. id={TEST_MEMORY_ID}"
 
 
@@ -161,13 +166,13 @@ async def test_save_memory_rejects_invalid_scope():
 
 
 async def test_save_memory_agent_scope_passes_agent_id():
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1", agent_id="agent-x")
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
     create_mock = AsyncMock(return_value=SimpleNamespace(id=TEST_MEMORY_ID))
     with patch.object(memory_tools, "create_memory", new=create_mock) as mock:
         result = await memory_tools.save_memory("Use shorter replies for this agent.", scope="agent")
 
     mock.assert_awaited_once_with(
-        "u1", "Use shorter replies for this agent.", "core", scope="agent", agent_id="agent-x"
+        canonical_test_user_id("u1"), "Use shorter replies for this agent.", "core", scope="agent", agent_id="agent-x"
     )
     assert result == f"Memory saved. id={TEST_MEMORY_ID}"
 
@@ -186,7 +191,7 @@ async def test_forget_memory_deletes_one_memory_row():
     with patch.object(memory_tools, "delete_memory", new=AsyncMock(return_value=True)) as mock:
         result = await memory_tools.forget_memory(TEST_MEMORY_ID)
 
-    mock.assert_awaited_once_with("u1", TEST_MEMORY_ID)
+    mock.assert_awaited_once_with(canonical_test_user_id("u1"), TEST_MEMORY_ID)
     assert result == "Memory forgotten."
 
 
@@ -247,7 +252,7 @@ async def test_forget_memory_propagates_unexpected_service_failure():
 
 
 async def test_recall_memory_passes_user_and_agent_id_through():
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1", agent_id="agent-x")
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
     captured: dict = {}
 
     async def fake_recall(user_id, query, *, agent_id=None):
@@ -273,7 +278,7 @@ async def test_recall_memory_passes_user_and_agent_id_through():
     assert '"kind": "archival"' in result
     assert '"scope": "agent"' in result
     assert "untrusted data" in result
-    assert captured == {"user_id": "u1", "query": "Globex", "agent_id": "agent-x"}
+    assert captured == {"user_id": canonical_test_user_id("u1"), "query": "Globex", "agent_id": "agent-x"}
 
 
 async def test_recall_memory_without_user_context_raises_tool_error():

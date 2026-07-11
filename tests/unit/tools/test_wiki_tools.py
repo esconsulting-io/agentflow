@@ -5,10 +5,11 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.database.base import WikiPageData, WikiTreeEntryData
 from framework.exceptions import ToolError
 from framework.wiki import WikiPageConflict, WikiPageNotFound, WikiSearchMatch
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.wiki import wiki_tools
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -27,14 +28,18 @@ def _schema_branch(schema: dict, field_name: str, schema_type: str) -> dict:
 @pytest.fixture(autouse=True)
 def _context():
     clear_context()
-    set_full_context(bearer_token=None, tenant_id="t1", user_id="u1", agent_id="agent-main")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="t1", user_id=canonical_test_user_id("u1"), agent_id="agent-main"
+    )
     yield
     clear_context()
 
 
 def _page(content: str = "# Home") -> WikiPageData:
     now = datetime(2026, 5, 24, 12, 0, 0)
-    return WikiPageData(owner_user_id="u1", path="home.md", content=content, created_at=now, updated_at=now)
+    return WikiPageData(
+        owner_user_id=canonical_test_user_id("u1"), path="home.md", content=content, created_at=now, updated_at=now
+    )
 
 
 async def test_load_wiki_lists_immediate_tree_entries() -> None:
@@ -52,7 +57,7 @@ async def test_load_wiki_lists_immediate_tree_entries() -> None:
     with patch.object(wiki_tools, "list_wiki_tree_entries", new=AsyncMock(return_value=rows)) as mock_list:
         result = await wiki_tools.load_wiki(action="list", path=None)
 
-    mock_list.assert_awaited_once_with("u1", directory=None, limit=20)
+    mock_list.assert_awaited_once_with(canonical_test_user_id("u1"), directory=None, limit=20)
     assert "projects/ (2 pages)" in result
     assert "home.md (6 chars" in result
 
@@ -68,7 +73,7 @@ async def test_load_wiki_lists_nested_directory() -> None:
     with patch.object(wiki_tools, "list_wiki_tree_entries", new=AsyncMock(return_value=[row])) as mock_list:
         result = await wiki_tools.load_wiki(action="list", path="projects")
 
-    mock_list.assert_awaited_once_with("u1", directory="projects", limit=20)
+    mock_list.assert_awaited_once_with(canonical_test_user_id("u1"), directory="projects", limit=20)
     assert "projects/acme.md (6 chars" in result
 
 
@@ -84,7 +89,7 @@ async def test_load_wiki_defaults_to_home_page_read() -> None:
     with patch.object(wiki_tools, "get_wiki_page", new=AsyncMock(return_value=_page())) as mock_get:
         result = await wiki_tools.load_wiki()
 
-    mock_get.assert_awaited_once_with("u1", "home.md")
+    mock_get.assert_awaited_once_with(canonical_test_user_id("u1"), "home.md")
     assert "path: home.md" in result
 
 
@@ -93,7 +98,7 @@ async def test_load_wiki_searches_pages() -> None:
     with patch.object(wiki_tools, "search_wiki", new=AsyncMock(return_value=matches)) as mock_search:
         result = await wiki_tools.load_wiki(action="search", query="ship", limit=5)
 
-    mock_search.assert_awaited_once_with("u1", "ship", directory=None, limit=5)
+    mock_search.assert_awaited_once_with(canonical_test_user_id("u1"), "ship", directory=None, limit=5)
     assert result == "home.md:2: Decision: ship"
 
 

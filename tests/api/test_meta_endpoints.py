@@ -16,11 +16,12 @@ import pytest
 
 from app.asgi import app
 from app.endpoints.shared import set_agent_registry
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import get_current_user
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.database.connection import set_current_tenant
 from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.api]
 
@@ -107,8 +108,8 @@ def client_with_stub_registry(monkeypatch):
     set_current_tenant("syncly")
     monkeypatch.setattr("app.endpoints.meta.get_tenant_llm_service", lambda: _StubTenantLLMService())
     monkeypatch.setattr("app.endpoints.meta.get_agent_display_name_overrides", AsyncMock(return_value={}))
-    app.dependency_overrides[get_current_user] = lambda: Auth0User(
-        auth0_user_id="auth0|test",
+    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|test"),
         email="test@example.com",
         tenant_name="syncly",
     )
@@ -233,8 +234,8 @@ async def test_models_applies_runtime_scoped_availability(client_with_stub_regis
         "policy",
         TenantModelPolicy("platform", frozenset(), frozenset()),
     )
-    app.dependency_overrides[get_current_user] = lambda: Auth0User(
-        auth0_user_id="runtime|scoped-user",
+    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("runtime|scoped-user"),
         email="scoped-user@example.com",
         tenant_name="syncly",
         runtime_provider="teams",

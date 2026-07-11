@@ -15,7 +15,8 @@ product user row.
 
 from fastapi import HTTPException, status
 
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+import config.settings as config_settings
 from config.settings import settings
 from framework.services.syncly_user_service import get_user_permission_type
 
@@ -44,7 +45,7 @@ AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE = "user_exchange"
 _DEV_BYPASS_USER_ID = "dev|local-dev-user"
 
 
-def principal_has_scope(current_principal: Auth0User, required_scope: str) -> bool:
+def principal_has_scope(current_principal: AuthenticatedPrincipal, required_scope: str) -> bool:
     """Return true when a principal has an exact or hierarchical wildcard scope.
 
     ``agentflow:*`` remains supported for existing machine tokens, while
@@ -65,15 +66,15 @@ def principal_has_scope(current_principal: Auth0User, required_scope: str) -> bo
     return False
 
 
-def _machine_has_scope(current_principal: Auth0User, required_scope: str) -> bool:
+def _machine_has_scope(current_principal: AuthenticatedPrincipal, required_scope: str) -> bool:
     return principal_has_scope(current_principal, required_scope)
 
 
-def is_dev_bypass_principal(current_principal: Auth0User) -> bool:
-    return current_principal.auth0_user_id == _DEV_BYPASS_USER_ID and settings.DEV_AUTH_BYPASS
+def is_dev_bypass_principal(current_principal: AuthenticatedPrincipal) -> bool:
+    return current_principal.identity.subject == _DEV_BYPASS_USER_ID and settings.DEV_AUTH_BYPASS
 
 
-def require_machine_principal(current_principal: Auth0User, *, detail: str) -> None:
+def require_machine_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> None:
     """Fail closed unless the authenticated principal is a machine token principal."""
     if current_principal.principal_type != "machine":
         raise HTTPException(
@@ -83,7 +84,7 @@ def require_machine_principal(current_principal: Auth0User, *, detail: str) -> N
 
 
 def require_scoped_machine_principal(
-    current_principal: Auth0User,
+    current_principal: AuthenticatedPrincipal,
     *,
     required_scope: str,
     detail: str,
@@ -100,7 +101,7 @@ def require_scoped_machine_principal(
 
 
 def require_user_or_scoped_machine_principal(
-    current_principal: Auth0User,
+    current_principal: AuthenticatedPrincipal,
     *,
     required_scope: str,
     detail: str,
@@ -117,7 +118,7 @@ def require_user_or_scoped_machine_principal(
 
 
 def require_user_or_scoped_machine_principal_any(
-    current_principal: Auth0User,
+    current_principal: AuthenticatedPrincipal,
     *,
     required_scopes: tuple[str, ...],
     detail: str,
@@ -137,7 +138,7 @@ def require_user_or_scoped_machine_principal_any(
     )
 
 
-def require_user_principal(current_principal: Auth0User, *, detail: str) -> None:
+def require_user_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> None:
     """Fail closed unless the authenticated principal is a user token principal."""
     if current_principal.principal_type != "user":
         raise HTTPException(
@@ -146,21 +147,19 @@ def require_user_principal(current_principal: Auth0User, *, detail: str) -> None
         )
 
 
-def _auth_service_user_has_tenant_admin_scope(current_principal: Auth0User) -> bool:
-    return (
-        getattr(current_principal, "principal_type", None) == "user"
-        and getattr(current_principal, "token_use", None) == AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE
-        and principal_has_scope(current_principal, MACHINE_TENANT_ADMIN_SCOPE)
+def _user_has_tenant_admin_scope(current_principal: AuthenticatedPrincipal) -> bool:
+    return current_principal.principal_type == "user" and principal_has_scope(
+        current_principal, MACHINE_TENANT_ADMIN_SCOPE
     )
 
 
-def _tenant_name_for_admin_lookup(current_principal: Auth0User) -> str:
+def _tenant_name_for_admin_lookup(current_principal: AuthenticatedPrincipal) -> str:
     return (
         getattr(current_principal, "admin_tenant_name", None) or getattr(current_principal, "tenant_name", None) or ""
     )
 
 
-async def require_tenant_admin_principal(current_principal: Auth0User, *, detail: str) -> None:
+async def require_tenant_admin_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> None:
     """Fail closed unless the caller may administer tenant-level settings.
 
     AgentFlow Auth user-exchange tokens authorize directly from the signed
@@ -184,21 +183,27 @@ async def require_tenant_admin_principal(current_principal: Auth0User, *, detail
     if principal_type != "user":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
-    if _auth_service_user_has_tenant_admin_scope(current_principal):
+    if _user_has_tenant_admin_scope(current_principal):
         return
 
     if is_dev_bypass_principal(current_principal):
         return
 
+    if config_settings.AGENTFLOW_ADMIN_AUTH_PROVIDER not in {"syncly", "syncly-core"}:
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+    if current_principal.identity.provider != "auth0":
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
     permission_type = await get_user_permission_type(
-        auth0_user_id=current_principal.auth0_user_id,
+        auth0_user_id=current_principal.identity.subject,
         tenant_name=_tenant_name_for_admin_lookup(current_principal),
     )
     if permission_type != "admin":
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
 
-async def is_tenant_admin_principal(current_principal: Auth0User, *, detail: str) -> bool:
+async def is_tenant_admin_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> bool:
     """Return true for user or machine principals with tenant-admin scope."""
     try:
         await require_tenant_admin_principal(current_principal, detail=detail)
@@ -209,7 +214,7 @@ async def is_tenant_admin_principal(current_principal: Auth0User, *, detail: str
     return True
 
 
-async def is_tenant_admin_user_principal(current_principal: Auth0User, *, detail: str) -> bool:
+async def is_tenant_admin_user_principal(current_principal: AuthenticatedPrincipal, *, detail: str) -> bool:
     """Return true only for user principals with tenant-admin scope.
 
     ``require_tenant_admin_principal`` deliberately accepts scoped machine

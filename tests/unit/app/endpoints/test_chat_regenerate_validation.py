@@ -24,26 +24,27 @@ import pytest
 
 from app.asgi import app
 from app.endpoints import chat_preparation as prep_mod, execution as execution_module
-from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.database.base import ConversationData, ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
 from framework.services.conversation_service import ConversationService
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.datetime_utils import utc_now_naive
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
 _TENANT = "test-tenant"
-_USER_ID = "auth0|regenerate-tester"
+_USER_ID = canonical_test_user_id("auth0|regenerate-tester")
 _AGENT_ID = "test-agent"
 _CONVERSATION_ID = "conv-regen-1"
 _OTHER_CONVERSATION_ID = "conv-regen-other"
 
 
-def _auth_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id=_USER_ID,
+def _auth_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=_USER_ID,
         email="regen@example.com",
         tenant_name=_TENANT,
     )
@@ -113,11 +114,11 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         "events": [],
     }
 
-    async def _override_principal() -> Auth0User:
+    async def _override_principal() -> AuthenticatedPrincipal:
         return _auth_user()
 
     async def _stub_init_authenticated_request(
-        *, current_user: Auth0User, credentials: Any, agent_id: str
+        *, current_user: AuthenticatedPrincipal, credentials: Any, agent_id: str
     ) -> tuple[dict[str, Any], _StubAgent]:
         return {}, _StubAgent()
 
@@ -191,7 +192,7 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
 
     async def _stub_gather_authorized_attachment_contents(
         _attachment_ids: list[str],
-        _current_user: Auth0User,
+        _current_user: AuthenticatedPrincipal,
         **_kwargs: Any,
     ) -> list[dict[str, Any]]:
         return []
@@ -572,6 +573,6 @@ def test_non_regenerate_preloads_last_response(regenerate_client) -> None:
     # And the regenerate cascade must not have run on a non-regenerate request.
     assert captured["marked_replaced_calls"] == []
     assert captured["auto_skip_calls"] == [
-        {"conversation_id": _CONVERSATION_ID, "user_id": _USER_ID},
+        {"conversation_id": _CONVERSATION_ID, "user_id": _auth_user().user_id},
     ]
     assert captured["events"].index("auto_skip_pending_questions") < captured["events"].index("rebuild_history")

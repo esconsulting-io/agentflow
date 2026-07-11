@@ -14,9 +14,10 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context, set_skills
+from framework.context.tool_context import clear_context, set_skills
 from framework.exceptions import ToolError
 from framework.skills import Skill
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import load_skill as load_skill_module
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -24,7 +25,9 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 @pytest.fixture(autouse=True)
 def _bind_agent_context():
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1", agent_id="agent-main")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-main"
+    )
     yield
     clear_context()
 
@@ -119,7 +122,7 @@ async def test_load_skill_refuses_when_no_agent_in_context():
     a caller bug we must surface as an error rather than silently leaking
     every tenant skill via an unscoped fallback."""
     clear_context()
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1")  # no agent_id
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))  # no agent_id
 
     with pytest.raises(ToolError) as exc_info:
         await load_skill_module.load_skill("any-skill")

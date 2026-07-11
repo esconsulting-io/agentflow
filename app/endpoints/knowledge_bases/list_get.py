@@ -16,7 +16,7 @@ from app.endpoints.knowledge_bases.helpers import (
     get_authorized_kb_from_database,
     knowledge_base_access_predicate,
 )
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
 
 LEGACY_ESTIMATED_CHARS_PER_CHUNK = 500
@@ -47,7 +47,7 @@ def _estimate_document_characters(doc: dict, *, size_bytes: int) -> int:
 
 @router.get("")
 async def list_knowledge_bases(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     search: str | None = Query(None, max_length=255),
@@ -172,7 +172,7 @@ def _serialize_catalog_row(row: Any) -> dict:
 
 
 @router.get("/{id}")
-async def get_knowledge_base(id: str = Path(...), current_user: Auth0User = Depends(get_current_user)):
+async def get_knowledge_base(id: str = Path(...), current_user: AuthenticatedPrincipal = Depends(get_current_user)):
     kb = await get_authorized_kb_from_database(id, current_user)
     await ensure_kb_connected(kb)
     kb_info = kb.to_dict()

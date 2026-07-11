@@ -3,16 +3,20 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from app.endpoints import principal_guards
 from app.endpoints.request_context import set_request_tool_context
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import clear_context, get_is_tenant_admin
+from framework.identity.principal import PrincipalRef
 from framework.services.syncly_user_service import invalidate_permission_cache
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
 
 
 @pytest.fixture(autouse=True)
-def reset_tool_context():
+def reset_tool_context(monkeypatch: pytest.MonkeyPatch):
+    monkeypatch.setattr(principal_guards.config_settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "syncly")
     clear_context()
     invalidate_permission_cache()
     yield
@@ -25,12 +29,18 @@ def _principal(
     principal_type: str = "user",
     scopes: list[str] | None = None,
     raw_token: str | None = "fake-jwt",
-) -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|principal",
+) -> AuthenticatedPrincipal:
+    identity = PrincipalRef(
+        provider="auth0",
+        issuer="https://tenant.auth0.test",
+        subject=canonical_test_user_id("auth0|principal"),
+        kind="service" if principal_type == "machine" else "human",
+    )
+    return authenticated_principal_fixture(
+        identity=identity,
+        credential_identity=identity,
         email="principal@example.com",
         tenant_name="syncly",
-        principal_type=principal_type,  # type: ignore[arg-type]
         token_scopes=scopes or [],
         raw_token=raw_token,
     )

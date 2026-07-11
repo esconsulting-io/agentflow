@@ -4,7 +4,7 @@ from typing import Any
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
 from framework.utils.shared_cache import SharedCache
 from prompts.dynamic.crm_context.PROMPT import (
@@ -12,6 +12,7 @@ from prompts.dynamic.crm_context.PROMPT import (
     _CRM_CONTEXT_GRAPHQL_TIMEOUT_SEC,
     _fetch_crm_user_context_data,
 )
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 
 class _FakeGraphQLClient:
@@ -48,7 +49,7 @@ class _FakeGraphQLClient:
                 return self._me_response
             return {
                 "me": {
-                    "userId": "user-1",
+                    "userId": canonical_test_user_id("user-1"),
                     "email": "user@example.com",
                     "title": "AE",
                     "department": "Sales",
@@ -58,7 +59,7 @@ class _FakeGraphQLClient:
         if operation_name == "Integrations":
             return {"integrations": [{"type": "salesforce", "isConnected": True, "identity": {"userId": "crm-user-1"}}]}
         if operation_name == "GetRepHierarchy":
-            return {"getRepHierarchy": {"reps": [], "tree": {"user-1": ["user-2"]}}}
+            return {"getRepHierarchy": {"reps": [], "tree": {canonical_test_user_id("user-1"): ["user-2"]}}}
         if operation_name == "GetAllFiscalQuarters":
             return {"getAllFiscalQuarters": [{"uuid": "q1", "year": 2026, "quarter": 1}]}
         if operation_name == "GetOwnedAccounts":
@@ -143,7 +144,7 @@ async def test_crm_context_graphql_reads_are_explicitly_idempotent(monkeypatch: 
 
 @pytest.mark.asyncio
 async def test_crm_context_treats_unprovisioned_core_user_as_empty(monkeypatch: pytest.MonkeyPatch) -> None:
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-a")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-a"))
     fake_client = _FakeGraphQLClient(me_response={"me": None})
     _install_fake_client(monkeypatch, fake_client)
 
@@ -169,7 +170,7 @@ async def test_crm_context_reraises_other_graphql_errors(monkeypatch: pytest.Mon
 async def test_crm_context_reuses_request_preparation_profile_lookup(monkeypatch: pytest.MonkeyPatch) -> None:
     from framework.execution.request_preparation import _fetch_user_profile
 
-    set_full_context(bearer_token="bearer-token", tenant_id="tenant-a", user_id="agentflow-user-1")
+    set_full_context_fixture(bearer_token="bearer-token", tenant_id="tenant-a", user_id="agentflow-user-1")
     fake_client = _FakeGraphQLClient()
     _install_fake_client(monkeypatch, fake_client)
 

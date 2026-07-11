@@ -27,7 +27,7 @@ import pytest
 import sqlalchemy as sa
 
 from app.asgi import app
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import get_database, set_current_tenant
 from framework.knowledge.kb_templates import load_system_kb_template_kwargs
 from framework.services.brand_profile_service import _SINGLETON_ID as PROFILE_SINGLETON
@@ -43,6 +43,7 @@ from framework.services.website_to_brand import (
     DesignTokensSuggestion,
     WebsiteSuggestion,
 )
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [
     pytest.mark.integration,
@@ -104,8 +105,8 @@ def admin_client():
     # ``dev|local-dev-user`` short-circuits ``require_tenant_admin_principal``
     # to admin without hitting the Syncly Core API. CI doesn't run Core, so a
     # real lookup would fail closed and break every admin-gated assertion.
-    app.dependency_overrides[get_current_user] = lambda: Auth0User(
-        auth0_user_id="dev|local-dev-user",
+    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("dev|local-dev-user"),
         email="admin@example.com",
         tenant_name=TENANT,
         principal_type="user",

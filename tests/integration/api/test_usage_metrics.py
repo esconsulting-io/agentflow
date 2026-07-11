@@ -18,8 +18,9 @@ import pytest
 import sqlalchemy as sa
 
 from app.asgi import app
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import get_database, set_current_tenant
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [
     pytest.mark.integration,
@@ -69,8 +70,8 @@ async def _cleanup_usage_metric_sources():
 @pytest.fixture
 def authed_client():
     # See test_brand_profile_endpoints.py admin_client for the dev-bypass rationale.
-    app.dependency_overrides[get_current_user] = lambda: Auth0User(
-        auth0_user_id="dev|local-dev-user",
+    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("dev|local-dev-user"),
         email="admin@example.com",
         tenant_name=TENANT,
         token_scopes=[],
@@ -84,8 +85,8 @@ def authed_client():
 
 @pytest.fixture
 def non_admin_client():
-    app.dependency_overrides[get_current_user] = lambda: Auth0User(
-        auth0_user_id="auth0|viewer",
+    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|viewer"),
         email="viewer@example.com",
         tenant_name=TENANT,
         token_scopes=[],
@@ -179,7 +180,7 @@ async def _insert_conversation_run(
 
 async def _insert_event(
     *,
-    user_id: str = "auth0|alice",
+    user_id: str = canonical_test_user_id("auth0|alice"),
     principal_type: str = "human",
     agent_id: str | None = "usage_metrics_agent_main",
     agent_name: str | None = "Usage Metrics MainAgent",
@@ -339,14 +340,14 @@ async def test_usage_metrics_by_day_active_users_unions_usage_and_conversations(
 
     await _insert_agent(agent_id=agent_id, agent_name="Daily Active Users Agent")
     await _insert_event(
-        user_id="auth0|alice",
+        user_id=canonical_test_user_id("auth0|alice"),
         agent_id=agent_id,
         agent_name="Daily Active Users Agent",
         created_at=now,
     )
     await _insert_conversation(
         conversation_id="usage_metrics_conv_daily_active_bob",
-        user_id="auth0|bob",
+        user_id=canonical_test_user_id("auth0|bob"),
         agent_id=agent_id,
         created_at=now,
     )
@@ -380,19 +381,19 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
     await _insert_agent(agent_id=sub_agent_id, agent_name="Usage Metrics SubAgent")
     await _insert_conversation(
         conversation_id=alice_conv_id,
-        user_id="auth0|alice",
+        user_id=canonical_test_user_id("auth0|alice"),
         agent_id=main_agent_id,
         created_at=now,
     )
     await _insert_conversation(
         conversation_id=bob_conv_id,
-        user_id="auth0|bob",
+        user_id=canonical_test_user_id("auth0|bob"),
         agent_id=sub_agent_id,
         created_at=now,
     )
 
     await _insert_event(
-        user_id="auth0|alice",
+        user_id=canonical_test_user_id("auth0|alice"),
         agent_id=main_agent_id,
         agent_name="Usage Metrics MainAgent",
         model_name="claude-opus-4-7",
@@ -404,7 +405,7 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
         created_at=now,
     )
     await _insert_event(
-        user_id="auth0|alice",
+        user_id=canonical_test_user_id("auth0|alice"),
         principal_type="service",
         agent_id=main_agent_id,
         agent_name="Legacy MainAgent",
@@ -415,7 +416,7 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
         created_at=now,
     )
     await _insert_event(
-        user_id="auth0|bob",
+        user_id=canonical_test_user_id("auth0|bob"),
         agent_id=sub_agent_id,
         agent_name="Usage Metrics SubAgent",
         model_name="claude-sonnet-4-5",
@@ -433,7 +434,7 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
     await _insert_conversation_run(
         conversation_id=alice_conv_id,
         root_call_id=main_root_call_id,
-        user_id="auth0|alice",
+        user_id=canonical_test_user_id("auth0|alice"),
         duration_ms=6500,
         started_at=now,
     )
@@ -711,14 +712,14 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
 
     by_user = {row["user_id"]: row for row in body["by_user"]}
     assert len(body["by_user"]) == 2
-    assert by_user["auth0|alice"]["requests"] == 2
-    assert by_user["auth0|alice"]["tool_calls"] == 3
-    assert by_user["auth0|alice"]["sub_agent_calls"] == 1
-    assert by_user["auth0|alice"]["feedback_thumbs_up"] == 1
-    assert by_user["auth0|bob"]["failed_requests"] == 1
-    assert by_user["auth0|bob"]["failed_tool_calls"] == 1
-    assert by_user["auth0|bob"]["failed_sub_agent_calls"] == 1
-    assert by_user["auth0|bob"]["feedback_thumbs_down"] == 1
+    assert by_user[canonical_test_user_id("auth0|alice")]["requests"] == 2
+    assert by_user[canonical_test_user_id("auth0|alice")]["tool_calls"] == 3
+    assert by_user[canonical_test_user_id("auth0|alice")]["sub_agent_calls"] == 1
+    assert by_user[canonical_test_user_id("auth0|alice")]["feedback_thumbs_up"] == 1
+    assert by_user[canonical_test_user_id("auth0|bob")]["failed_requests"] == 1
+    assert by_user[canonical_test_user_id("auth0|bob")]["failed_tool_calls"] == 1
+    assert by_user[canonical_test_user_id("auth0|bob")]["failed_sub_agent_calls"] == 1
+    assert by_user[canonical_test_user_id("auth0|bob")]["feedback_thumbs_down"] == 1
 
     by_agent = {row["agent_id"]: row for row in body["by_agent"]}
     assert len(body["by_agent"]) == 2
@@ -749,7 +750,7 @@ async def test_usage_metrics_treats_completed_tool_with_empty_error_info_as_succ
     await _insert_agent(agent_id=agent_id, agent_name="Usage Metrics MainAgent")
     await _insert_conversation(
         conversation_id=conversation_id,
-        user_id="auth0|alice",
+        user_id=canonical_test_user_id("auth0|alice"),
         agent_id=agent_id,
         created_at=now,
     )
@@ -793,12 +794,12 @@ async def test_usage_metrics_by_agent_uses_conversation_agent_for_requests_and_t
     await _insert_agent(agent_id=snowflake_agent_id, agent_name="SnowflakeAgent")
     await _insert_conversation(
         conversation_id=conversation_id,
-        user_id="auth0|alice",
+        user_id=canonical_test_user_id("auth0|alice"),
         agent_id=snowflake_agent_id,
         created_at=now,
     )
     await _insert_event(
-        user_id="auth0|alice",
+        user_id=canonical_test_user_id("auth0|alice"),
         agent_id=main_agent_id,
         agent_name="Usage Metrics MainAgent",
         conversation_id=conversation_id,
@@ -930,18 +931,18 @@ async def test_usage_metrics_range_filter_applies_to_operational_sources(authed_
     await _insert_agent(agent_id=agent_id, agent_name="Usage Metrics MainAgent")
     await _insert_conversation(
         conversation_id=recent_conv_id,
-        user_id="auth0|alice",
+        user_id=canonical_test_user_id("auth0|alice"),
         agent_id=agent_id,
         created_at=recent,
     )
     await _insert_conversation(
         conversation_id=old_conv_id,
-        user_id="auth0|old",
+        user_id=canonical_test_user_id("auth0|old"),
         agent_id=agent_id,
         created_at=old,
     )
-    await _insert_event(user_id="auth0|alice", agent_id=agent_id, created_at=recent)
-    await _insert_event(user_id="auth0|old", agent_id=agent_id, created_at=old)
+    await _insert_event(user_id=canonical_test_user_id("auth0|alice"), agent_id=agent_id, created_at=recent)
+    await _insert_event(user_id=canonical_test_user_id("auth0|old"), agent_id=agent_id, created_at=old)
     await _insert_part(
         conversation_id=recent_conv_id,
         part_type="tool_request",
@@ -1017,13 +1018,13 @@ async def test_usage_metrics_sub_agent_nested_rollups_are_conversation_scoped(au
     await _insert_agent(agent_id=agent_id, agent_name="Usage Metrics MainAgent")
     await _insert_conversation(
         conversation_id=owning_conv_id,
-        user_id="auth0|alice",
+        user_id=canonical_test_user_id("auth0|alice"),
         agent_id=agent_id,
         created_at=now,
     )
     await _insert_conversation(
         conversation_id=other_conv_id,
-        user_id="auth0|bob",
+        user_id=canonical_test_user_id("auth0|bob"),
         agent_id=agent_id,
         created_at=now,
     )
@@ -1073,7 +1074,7 @@ async def test_usage_metrics_by_sub_agent_respects_top_limit(authed_client):
     await _insert_agent(agent_id=agent_id, agent_name="Sub-agent Limit Agent")
     await _insert_conversation(
         conversation_id=conversation_id,
-        user_id="auth0|alice",
+        user_id=canonical_test_user_id("auth0|alice"),
         agent_id=agent_id,
         created_at=now,
     )

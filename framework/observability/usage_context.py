@@ -1,17 +1,14 @@
 """Request-scoped principal attribution for the LLM usage-tracking pipeline.
 
-These ContextVars carry ``(user_id, principal_type)`` from request-time auth
-resolution down to the LiteLLM writer (landed in PR 3) so that every row we
-insert into ``llm_usage_events`` can be attributed to the caller that
-triggered it.
+Usage attribution reads the same immutable authenticated-principal ContextVar
+used by ownership and tools. There is no second ambient ID/type pair that can
+drift from authentication.
 
 Defaults
 --------
 
-Both vars default to the "uncontextualized background task" state:
-
-- ``request_user_id = None``
-- ``request_principal_type = "system"``
+Without an authenticated principal, usage resolves to the explicit background
+state: no user ID and principal kind ``system``.
 
 This is the shape of any code path that runs outside a request — a
 scheduled wakeup, an eval harness, a worker cron. LLM calls from those
@@ -31,18 +28,17 @@ on task teardown without manual reset.
 Principal-type mapping
 ----------------------
 
-The ``Auth0User.principal_type`` literal (``"user"`` | ``"machine"``) is
+The ``AuthenticatedPrincipal.principal_type`` literal (``"user"`` | ``"machine"``) is
 auth-layer vocabulary. We translate to billing-layer vocabulary here:
 
-- ``Auth0User.principal_type == "user"``   → ``"human"``
-- ``Auth0User.principal_type == "machine"`` → ``"service"``
+- ``AuthenticatedPrincipal.principal_type == "user"``   → ``"human"``
+- ``AuthenticatedPrincipal.principal_type == "machine"`` → ``"service"``
 - no auth (default)                         → ``"system"``
 """
 
 from __future__ import annotations
 
 from contextlib import contextmanager
-from contextvars import ContextVar
 from dataclasses import dataclass
 from typing import Iterator, Literal
 
@@ -50,6 +46,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.context.tool_context import (
     get_agent_id,
     get_agent_name,
+    get_auth_principal,
     set_agent_id,
     set_agent_name,
 )
@@ -85,10 +82,18 @@ class LLMUsageContext:
     root_call_id: str | None = None
 
 
-# Set by auth dependency resolution post-verification; read by the writer
-# (PR 3) when enqueueing an ``llm_usage_events`` row.
-request_user_id: ContextVar[str | None] = ContextVar("request_user_id", default=None)
-request_principal_type: ContextVar[PrincipalType] = ContextVar("request_principal_type", default="system")
+def get_usage_principal_id() -> str | None:
+    """Return the authenticated principal key used by budgets and usage rows."""
+    principal = get_auth_principal()
+    if principal is None or principal.principal_kind == "system":
+        return None
+    return principal.user_id
+
+
+def get_usage_principal_type() -> PrincipalType:
+    """Return usage vocabulary directly from the canonical principal kind."""
+    principal = get_auth_principal()
+    return principal.principal_kind if principal is not None else "system"
 
 
 @contextmanager
@@ -157,7 +162,7 @@ __all__ = [
     "PrincipalType",
     "SYSTEM_USAGE_AGENT_NAME",
     "main_agent_usage_attribution",
-    "request_principal_type",
-    "request_user_id",
+    "get_usage_principal_id",
+    "get_usage_principal_type",
     "system_usage_attribution",
 ]

@@ -12,7 +12,7 @@ from typing import Any
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, field_validator
 
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.personalization import validate_personalization_update
 from framework.services.settings_service import get_settings_service, normalize_model_settings, validate_tool_settings
 
@@ -24,7 +24,7 @@ class SettingsResponse(BaseModel):
     """Response model for settings."""
 
     settings: dict[str, Any]
-    auth0_user_id: str | None = None
+    user_id: str | None = None
     tenant_name: str | None = None
 
 
@@ -58,7 +58,7 @@ class SettingsUpdateRequest(BaseModel):
 
 @router.get("", response_model=SettingsResponse)
 async def get_settings(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> SettingsResponse:
     """
     Get settings for the authenticated user.
@@ -74,10 +74,10 @@ async def get_settings(
     """
     settings_service = await get_settings_service()
 
-    settings = await settings_service.get_settings(user_id=current_user.auth0_user_id)
+    settings = await settings_service.get_settings(user_id=current_user.user_id)
     return SettingsResponse(
         settings=settings,
-        auth0_user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         tenant_name=current_user.tenant_name,
     )
 
@@ -85,7 +85,7 @@ async def get_settings(
 @router.patch("", response_model=SettingsResponse)
 async def update_settings(
     request: SettingsUpdateRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> SettingsResponse:
     """
     Update user-level settings (partial update supported).
@@ -103,17 +103,19 @@ async def update_settings(
     settings_service = await get_settings_service()
 
     updated_settings = await settings_service.update_user_settings(
-        user_id=current_user.auth0_user_id, settings=request.settings
+        user_id=current_user.user_id, settings=request.settings
     )
 
     return SettingsResponse(
-        settings=updated_settings, auth0_user_id=current_user.auth0_user_id, tenant_name=current_user.tenant_name
+        settings=updated_settings,
+        user_id=current_user.user_id,
+        tenant_name=current_user.tenant_name,
     )
 
 
 @router.post("/reset", response_model=SettingsResponse)
 async def reset_settings(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> SettingsResponse:
     """
     Reset user settings to defaults.
@@ -128,11 +130,9 @@ async def reset_settings(
     """
     settings_service = await get_settings_service()
 
-    reset_settings = await settings_service.reset_user_settings(user_id=current_user.auth0_user_id)
+    reset_settings = await settings_service.reset_user_settings(user_id=current_user.user_id)
 
-    return SettingsResponse(
-        settings=reset_settings, auth0_user_id=current_user.auth0_user_id, tenant_name=current_user.tenant_name
-    )
+    return SettingsResponse(settings=reset_settings, user_id=current_user.user_id, tenant_name=current_user.tenant_name)
 
 
 @router.get("/defaults", response_model=SettingsResponse)

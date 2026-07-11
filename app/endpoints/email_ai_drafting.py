@@ -23,7 +23,7 @@ from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field
 
 from app.endpoints.shared import extract_graphql_result
-from app.middleware.auth0_middleware import Auth0User, get_current_user, security
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from config.settings import DEFAULT_CONCURRENCY_LIMIT, MAIN_AGENT_NAME
 from framework.email_threading import reply_threading_from_email
 from framework.exceptions import FrameworkError, ToolError
@@ -986,7 +986,7 @@ async def _load_user_context(user: Any) -> tuple[dict[str, Any], dict[str, Any]]
     async def _load_settings() -> dict[str, Any]:
         try:
             svc = await get_settings_service()
-            settings = await svc.get_settings(user_id=user.auth0_user_id)
+            settings = await svc.get_settings(user_id=user.user_id)
             return settings if isinstance(settings, dict) else {}
         except (RuntimeError, OSError):
             logger.debug("Failed to load user settings for draft-reply", exc_info=True)
@@ -1032,7 +1032,7 @@ async def _load_user_context(user: Any) -> tuple[dict[str, Any], dict[str, Any]]
 @router.post("/draft-reply", response_model=DraftReplyResponse)
 async def draft_reply_with_ai(
     request: DraftReplyRequest,
-    user: Auth0User = Depends(get_current_user),
+    user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> DraftReplyResponse:
     from app.endpoints.request_context import set_request_tool_context
@@ -1229,7 +1229,7 @@ def _build_compose_agent_input(
 @router.post("/draft-email", response_model=DraftEmailResponse)
 async def draft_email_with_ai(
     request: DraftEmailRequest,
-    user: Auth0User = Depends(get_current_user),
+    user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> DraftEmailResponse:
     from app.endpoints.request_context import set_request_tool_context

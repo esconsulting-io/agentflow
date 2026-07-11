@@ -13,8 +13,9 @@ import inspect
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.meetings import meetings_tools, transcript_summary
 
 
@@ -25,8 +26,8 @@ def _clear_tool_context():
     clear_context()
 
 
-def _set_calendar_user(user_id: str = "auth0|calendar-user") -> None:
-    set_full_context(
+def _set_calendar_user(user_id: str = canonical_test_user_id("auth0|calendar-user")) -> None:
+    set_full_context_fixture(
         bearer_token="token-123",
         tenant_id="tenant-a",
         user_id=user_id,
@@ -279,13 +280,13 @@ async def test_search_meetings_defaults_calendar_wide_queries_to_current_user(mo
     assert result == {"count": 0, "total": 0, "limit": 25, "meetings": []}
     assert captured["operation_name"] == "SearchSynclyMeetings"
     assert captured["kwargs"]["tool_name"] == "search_meetings"
-    assert captured["variables"]["input"]["attendeeUserIds"] == ["auth0|calendar-user"]
+    assert captured["variables"]["input"]["attendeeUserIds"] == [canonical_test_user_id("auth0|calendar-user")]
 
 
 @pytest.mark.asyncio
 async def test_search_meetings_resolves_self_rep_id_to_current_user(monkeypatch):
     captured: dict = {}
-    _set_calendar_user("auth0|self-user")
+    _set_calendar_user(canonical_test_user_id("auth0|self-user"))
 
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
         captured["variables"] = variables
@@ -295,7 +296,7 @@ async def test_search_meetings_resolves_self_rep_id_to_current_user(monkeypatch)
 
     await meetings_tools.search_meetings(rep_ids=["self"])
 
-    assert captured["variables"]["input"]["attendeeUserIds"] == ["auth0|self-user"]
+    assert captured["variables"]["input"]["attendeeUserIds"] == [canonical_test_user_id("auth0|self-user")]
 
 
 @pytest.mark.asyncio
@@ -317,7 +318,7 @@ async def test_search_meetings_all_rep_scope_omits_attendee_user_filter(monkeypa
 @pytest.mark.asyncio
 async def test_search_meetings_attendee_email_defaults_to_current_user_calendar(monkeypatch):
     captured: dict = {}
-    _set_calendar_user("auth0|attendee-filter-user")
+    _set_calendar_user(canonical_test_user_id("auth0|attendee-filter-user"))
 
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
         captured["operation_name"] = operation_name
@@ -330,7 +331,7 @@ async def test_search_meetings_attendee_email_defaults_to_current_user_calendar(
 
     assert result["count"] == 0
     assert captured["operation_name"] == "SearchSynclyMeetings"
-    assert captured["variables"]["input"]["attendeeUserIds"] == ["auth0|attendee-filter-user"]
+    assert captured["variables"]["input"]["attendeeUserIds"] == [canonical_test_user_id("auth0|attendee-filter-user")]
     assert captured["variables"]["input"]["offset"] == 0
 
 
@@ -432,7 +433,7 @@ async def test_search_meetings_rejects_malformed_filters_before_broadening_scope
 @pytest.mark.asyncio
 async def test_check_availability_scopes_busy_blocks_to_current_user(monkeypatch):
     captured: dict = {}
-    _set_calendar_user("auth0|availability-user")
+    _set_calendar_user(canonical_test_user_id("auth0|availability-user"))
 
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
         captured["operation_name"] = operation_name
@@ -451,12 +452,12 @@ async def test_check_availability_scopes_busy_blocks_to_current_user(monkeypatch
     assert result["total_free_slots"] == 1
     assert captured["operation_name"] == "AvailabilitySearch"
     assert captured["kwargs"]["tool_name"] == "check_availability"
-    assert captured["variables"]["input"]["attendeeUserIds"] == ["auth0|availability-user"]
+    assert captured["variables"]["input"]["attendeeUserIds"] == [canonical_test_user_id("auth0|availability-user")]
 
 
 @pytest.mark.asyncio
 async def test_check_availability_rejects_invalid_ranges_before_graphql(monkeypatch):
-    _set_calendar_user("auth0|availability-user")
+    _set_calendar_user(canonical_test_user_id("auth0|availability-user"))
 
     async def fake_execute_graphql(*args, **kwargs):
         raise AssertionError("GraphQL should not be called for invalid ranges")
@@ -472,7 +473,7 @@ async def test_check_availability_rejects_invalid_ranges_before_graphql(monkeypa
 
 @pytest.mark.asyncio
 async def test_check_availability_rejects_unbounded_ranges_before_graphql(monkeypatch):
-    _set_calendar_user("auth0|availability-user")
+    _set_calendar_user(canonical_test_user_id("auth0|availability-user"))
 
     async def fake_execute_graphql(*args, **kwargs):
         raise AssertionError("GraphQL should not be called for unbounded availability ranges")
@@ -488,7 +489,7 @@ async def test_check_availability_rejects_unbounded_ranges_before_graphql(monkey
 
 @pytest.mark.asyncio
 async def test_check_availability_rejects_partial_busy_event_pages(monkeypatch):
-    _set_calendar_user("auth0|availability-user")
+    _set_calendar_user(canonical_test_user_id("auth0|availability-user"))
 
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
         return {

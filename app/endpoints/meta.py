@@ -14,7 +14,7 @@ import asyncio
 from fastapi import APIRouter, Depends
 
 from app.endpoints.shared import get_agent_registry
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.sub_agent import SubAgent
 from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
@@ -44,7 +44,7 @@ def _is_hidden_sub_agent(agent: object) -> bool:
     "/features",
     summary="Get product feature availability",
 )
-async def get_product_features(current_user: Auth0User = Depends(get_current_user)) -> dict:
+async def get_product_features(current_user: AuthenticatedPrincipal = Depends(get_current_user)) -> dict:
     return {
         "goals": {
             "enabled": is_goal_feature_enabled(current_user.tenant_name),
@@ -123,7 +123,7 @@ async def list_agents() -> list[dict]:
     "/models",
     summary="List Available Models",
 )
-async def list_available_models(current_user: Auth0User = Depends(get_current_user)) -> list[dict]:
+async def list_available_models(current_user: AuthenticatedPrincipal = Depends(get_current_user)) -> list[dict]:
     available_models: list[dict] = []
     tenant_service = get_tenant_llm_service()
     tenant_policy = await tenant_service.get_model_policy(current_user.tenant_name)

@@ -5,19 +5,20 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_agent_name, set_available_tool_names, set_full_context
+from framework.context.tool_context import clear_context, set_agent_name, set_available_tool_names
 from framework.database.base import WikiDirectorySummaryData, WikiPageSummaryData
 from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import PromptBlockEmpty
 from framework.prompts.runtime_blocks import get_default_dynamic_block_ids
 from prompts.dynamic.available_wiki import PROMPT as available_wiki_prompt
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
 def _summary(path: str) -> WikiPageSummaryData:
     return WikiPageSummaryData(
-        owner_user_id="u1",
+        owner_user_id=canonical_test_user_id("u1"),
         path=path,
         size_chars=10,
         created_at=datetime(2026, 5, 24, 12, 0, 0),
@@ -32,7 +33,9 @@ def _directory(name: str, page_count: int) -> WikiDirectorySummaryData:
 @pytest.fixture(autouse=True)
 def _context():
     clear_context()
-    set_full_context(bearer_token=None, tenant_id="t1", user_id="u1", agent_id="agent-main")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="t1", user_id=canonical_test_user_id("u1"), agent_id="agent-main"
+    )
     set_available_tool_names(["load_wiki"])
     yield
     clear_context()
@@ -135,9 +138,11 @@ async def test_available_wiki_renders_directories_and_root_pages_only() -> None:
     ):
         rendered = await available_wiki_prompt.render()
 
-    mock_pages.assert_awaited_once_with("u1", limit=available_wiki_prompt.MAX_ROOT_PAGE_QUERY_ROWS)
+    mock_pages.assert_awaited_once_with(
+        canonical_test_user_id("u1"), limit=available_wiki_prompt.MAX_ROOT_PAGE_QUERY_ROWS
+    )
     mock_directories.assert_awaited_once_with(
-        "u1",
+        canonical_test_user_id("u1"),
         limit=available_wiki_prompt.MAX_TOP_LEVEL_DIRECTORY_QUERY_ROWS,
     )
     assert '<directory name="projects" pages="2" />' in rendered

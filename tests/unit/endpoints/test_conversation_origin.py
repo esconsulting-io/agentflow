@@ -86,7 +86,7 @@ async def test_create_conversation_defaults_to_main_agent_db_id(monkeypatch) -> 
 
     response = await conversations_endpoint.create_conversation(
         ConversationCreateRequest(),
-        current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+        current_user=SimpleNamespace(user_id="auth0|alice"),
     )
 
     require_main_agent.assert_awaited_once_with()
@@ -106,7 +106,7 @@ async def test_create_conversation_rejects_missing_default_agent_db_id(monkeypat
     with pytest.raises(HTTPException) as exc:
         await conversations_endpoint.create_conversation(
             ConversationCreateRequest(),
-            current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+            current_user=SimpleNamespace(user_id="auth0|alice"),
         )
 
     assert exc.value.status_code == 503
@@ -134,7 +134,7 @@ async def test_create_conversation_accepts_explicit_agent_id_before_persisting(m
 
     response = await conversations_endpoint.create_conversation(
         ConversationCreateRequest(agent_id="agent-db-id"),
-        current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+        current_user=SimpleNamespace(user_id="auth0|alice"),
     )
 
     get_agent_by_id.assert_awaited_once_with("agent-db-id")
@@ -153,7 +153,7 @@ async def test_create_conversation_rejects_agent_name_before_persisting(monkeypa
     with pytest.raises(HTTPException) as exc:
         await conversations_endpoint.create_conversation(
             ConversationCreateRequest(agent_id="MainAgent"),
-            current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+            current_user=SimpleNamespace(user_id="auth0|alice"),
         )
 
     assert exc.value.status_code == 404
@@ -193,7 +193,7 @@ async def test_create_conversation_uses_default_agent_id_for_origin_dedupe(monke
             origin_type="embedded_chat",
             origin_id="external-thread-1",
         ),
-        current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+        current_user=SimpleNamespace(user_id="auth0|alice"),
     )
 
     require_main_agent.assert_awaited_once_with()
@@ -214,7 +214,7 @@ async def test_list_all_conversations_validates_agent_id_filter(monkeypatch) -> 
     monkeypatch.setattr(conversations_endpoint.ConversationService, "count_conversations", count_conversations)
 
     response = await conversations_endpoint.list_all_conversations(
-        current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+        current_user=SimpleNamespace(user_id="auth0|alice"),
         limit=50,
         offset=0,
         agent_id="agent-db-id",
@@ -245,7 +245,7 @@ async def test_list_all_conversations_accepts_multiple_origin_type_filter(monkey
     monkeypatch.setattr(conversations_endpoint.ConversationService, "count_conversations", count_conversations)
 
     response = await conversations_endpoint.list_all_conversations(
-        current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+        current_user=SimpleNamespace(user_id="auth0|alice"),
         limit=50,
         offset=0,
         agent_id=None,
@@ -275,7 +275,7 @@ async def test_list_all_conversations_forwards_read_state_filters(monkeypatch) -
     monkeypatch.setattr(conversations_endpoint.ConversationService, "count_conversations", count_conversations)
 
     await conversations_endpoint.list_all_conversations(
-        current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+        current_user=SimpleNamespace(user_id="auth0|alice"),
         limit=50,
         offset=0,
         agent_id=None,
@@ -320,7 +320,7 @@ async def test_count_conversation_inbox_returns_aggregate_buckets(monkeypatch) -
     )
 
     response = await conversations_endpoint.count_conversation_inbox(
-        current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+        current_user=SimpleNamespace(user_id="auth0|alice"),
         agent_id=None,
         scope="visible",
         origin_type="user_chat,workflow_chat",
@@ -367,7 +367,7 @@ async def test_count_conversation_inbox_rejects_unread_filter(monkeypatch) -> No
 
     with pytest.raises(HTTPException) as exc:
         await conversations_endpoint.count_conversation_inbox(
-            current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+            current_user=SimpleNamespace(user_id="auth0|alice"),
             agent_id=None,
             scope="visible",
             origin_type=None,
@@ -397,7 +397,7 @@ async def test_count_conversation_inbox_rejects_invalid_excluded_origin_type(mon
 
     with pytest.raises(HTTPException) as exc:
         await conversations_endpoint.count_conversation_inbox(
-            current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+            current_user=SimpleNamespace(user_id="auth0|alice"),
             agent_id=None,
             scope="visible",
             origin_type="user_chat",
@@ -426,7 +426,7 @@ async def test_count_conversation_inbox_service_validation_errors_return_400(mon
 
     with pytest.raises(HTTPException) as exc:
         await conversations_endpoint.count_conversation_inbox(
-            current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+            current_user=SimpleNamespace(user_id="auth0|alice"),
             agent_id=None,
             scope="visible",
             origin_type=None,
@@ -466,7 +466,7 @@ async def test_count_conversation_inbox_tenant_scope_requires_tenant_guard(monke
     )
 
     await conversations_endpoint.count_conversation_inbox(
-        current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+        current_user=SimpleNamespace(user_id="auth0|alice"),
         agent_id=None,
         scope="tenant",
         origin_type=None,
@@ -513,7 +513,7 @@ async def test_list_all_conversations_rejects_invalid_origin_type_filter(monkeyp
 
     with pytest.raises(HTTPException) as exc_info:
         await conversations_endpoint.list_all_conversations(
-            current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+            current_user=SimpleNamespace(user_id="auth0|alice"),
             limit=50,
             offset=0,
             agent_id=None,
@@ -539,7 +539,7 @@ async def test_list_all_conversations_rejects_invalid_excluded_origin_type(monke
 
     with pytest.raises(HTTPException) as exc_info:
         await conversations_endpoint.list_all_conversations(
-            current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+            current_user=SimpleNamespace(user_id="auth0|alice"),
             limit=50,
             offset=0,
             agent_id=None,
@@ -571,7 +571,7 @@ async def test_agent_conversation_list_validates_agent_id_filter(monkeypatch) ->
     response = await conversations_endpoint.list_conversations(
         limit=50,
         offset=0,
-        current_user=SimpleNamespace(auth0_user_id="auth0|alice"),
+        current_user=SimpleNamespace(user_id="auth0|alice"),
         agent_id="agent-db-id",
         include_total=True,
         attention_status=None,

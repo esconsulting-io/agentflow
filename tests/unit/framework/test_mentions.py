@@ -584,7 +584,7 @@ async def test_slack_conversation_search_reuses_short_ttl_directory_cache(monkey
     public_definition = next(item for item in get_builtin_mention_definitions() if item.key == "public_channel")
     private_definition = next(item for item in get_builtin_mention_definitions() if item.key == "private_channel")
     context = MentionSearchContext(
-        current_user=SimpleNamespace(auth0_user_id="auth0|user", tenant_name="tenant-a"),
+        current_user=SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
         agent_id="agent-1",
     )
 

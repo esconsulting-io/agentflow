@@ -7,20 +7,21 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints import attachment_access
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.base import ArtifactData
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
 def _user(
     *,
-    user_id: str = "auth0|owner",
+    user_id: str = canonical_test_user_id("auth0|owner"),
     principal_type: str = "user",
     scopes: list[str] | None = None,
-) -> Auth0User:
-    return Auth0User(
-        auth0_user_id=user_id,
+) -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=user_id,
         email="owner@example.com",
         tenant_name="syncly",
         principal_type=principal_type,  # type: ignore[arg-type]
@@ -100,7 +101,7 @@ async def test_happy_path_returns_metadata(
     )
 
     assert metadata == mock_get_metadata["metadata"]
-    assert mock_require_conversation_access == [("conv_1", "auth0|owner")]
+    assert mock_require_conversation_access == [("conv_1", canonical_test_user_id("auth0|owner"))]
 
 
 async def test_tenant_admin_shortcut_skips_artifact_check(
@@ -323,7 +324,7 @@ async def test_orphaned_attachment_uses_stored_metadata_conversation_id(
     )
 
     assert metadata == mock_get_metadata["metadata"]
-    assert mock_require_conversation_access == [("conv_1", "auth0|owner")]
+    assert mock_require_conversation_access == [("conv_1", canonical_test_user_id("auth0|owner"))]
 
 
 async def test_attachment_from_different_conversation_returns_403(

@@ -15,7 +15,7 @@ from app.endpoints.principal_guards import (
     require_scoped_machine_principal,
 )
 from app.endpoints.shared import BaseAgentRequest, get_agent_registry, logger
-from app.middleware.auth0_middleware import Auth0User, get_current_principal, security
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from framework.agents.display_name import resolve_agent_display_name
 from framework.database.connection import get_database
 from framework.services.tenant_config_service import get_agent_display_name_overrides
@@ -25,7 +25,7 @@ from framework.services.tenant_config_service import get_agent_display_name_over
 async def chat_with_agent_internal(
     request: BaseAgentRequest,
     id: str = Path(..., description="The agent ID"),
-    current_principal: Auth0User = Depends(get_current_principal),
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Execute an agent chat turn for internal evaluators using machine auth."""
@@ -67,7 +67,7 @@ async def _load_sub_agent_child_ids() -> set[str]:
 
 @internal_router.get("/agents")
 async def list_eval_agents_internal(
-    current_principal: Auth0User = Depends(get_current_principal),
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
     include_subagents: bool = Query(
         False,
         description="When true, include sub-agents in the returned eval target list.",

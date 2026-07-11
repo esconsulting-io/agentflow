@@ -12,7 +12,7 @@ from pydantic import BaseModel
 
 from app.endpoints.attachment_access import get_authorized_attachment_metadata
 from app.endpoints.shared import _resolve_agent_db_id, get_agent_by_id
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.attachments import get_attachment_content
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
 from framework.logging.enhanced_logger import get_logger
@@ -106,7 +106,7 @@ def _document_payload(
 
 async def get_knowledge_base_document_view(
     *,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     kb_id: str | None,
     document_id: str | None = None,
     file_path: str | None = None,
@@ -167,7 +167,7 @@ async def get_knowledge_base_document_view(
 
 async def get_attachment_document_view(
     *,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     file_id: str | None,
     agent_id: str | None = None,
 ) -> dict[str, Any]:
@@ -205,7 +205,7 @@ async def get_attachment_document_view(
 @router.get("/viewer", response_model=DocumentViewerResponse, response_model_exclude_none=True)
 async def get_document_viewer(
     source: DocumentSource = Query(..., description="Document source type"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     kb_id: str | None = Query(None, description="Knowledge base ID when source=knowledge_base"),
     document_id: str | None = Query(None, description="Knowledge base document ID when source=knowledge_base"),
     file_path: str | None = Query(None, description="Knowledge base source file path when source=knowledge_base"),

@@ -75,7 +75,7 @@ async def test_list_background_sub_agent_tasks_projects_durable_jobs(monkeypatch
         conversation_id="conv-123",
         offset=0,
         limit=100,
-        current_user=SimpleNamespace(auth0_user_id="auth0|user", tenant_name="tenant-a"),
+        current_user=SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
     )
 
     assert captured["user_id"] == "auth0|user"
@@ -170,7 +170,7 @@ async def test_list_background_sub_agent_tasks_rejects_whitespace_conversation_i
             conversation_id=" conv-123",
             offset=0,
             limit=100,
-            current_user=SimpleNamespace(auth0_user_id="auth0|user", tenant_name="tenant-a"),
+            current_user=SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
         )
 
     assert getattr(exc_info.value, "status_code", None) == 400

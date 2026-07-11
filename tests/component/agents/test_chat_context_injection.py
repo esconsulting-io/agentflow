@@ -6,7 +6,6 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.endpoints import chat_preparation as prep_mod
-from app.middleware.auth0_middleware import Auth0User
 from framework.knowledge import kb_registry
 from framework.knowledge.constants import DEFAULT_EMBEDDING_DIMENSION
 from framework.knowledge.kb_lifecycle import delete_kb_resources
@@ -14,6 +13,7 @@ from framework.knowledge.knowledge_base import (
     KnowledgeBase,
     KnowledgeBase as _RealKB,  # noqa: F401
 )
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 
 
 def _pg_available() -> bool:
@@ -87,8 +87,8 @@ pytestmark = [
     pytest.mark.streaming,
 ]
 
-TEST_USER = Auth0User(
-    auth0_user_id="test-user",
+TEST_USER = authenticated_principal_fixture(
+    user_id=canonical_test_user_id("test-user"),
     email="prompt.tester@example.com",
     tenant_name="syncly",
     name="Prompt Tester",
@@ -98,10 +98,9 @@ TEST_USER = Auth0User(
 def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
     """Patch auth, conversation, and user-profile internals so chat_with_agent
     can be called directly (outside FastAPI dependency injection)."""
-    from framework.context.tool_context import set_full_context
 
     async def _fake_init_auth(*, current_user, credentials, agent_id):  # noqa: ARG001
-        set_full_context(bearer_token=None, tenant_id="syncly", user_id="test-user")
+        set_full_context_fixture(bearer_token=None, tenant_id="syncly", user_id=canonical_test_user_id("test-user"))
         return {}, fake_agent
 
     async def _fake_resolve_or_create_conversation(
@@ -206,9 +205,9 @@ def _stub_attachment_authz_seam(monkeypatch):
         return {
             "file_id": file_id,
             "file_type": file_type,
-            "uploaded_by_user_id": TEST_USER.auth0_user_id,
+            "uploaded_by_user_id": TEST_USER.user_id,
             "conversation_id": None,
-            "metadata": {"uploaded_by_user_id": TEST_USER.auth0_user_id},
+            "metadata": {"uploaded_by_user_id": TEST_USER.user_id},
         }
 
     monkeypatch.setattr(authz_mod, "get_attachment_metadata", _fake_get_attachment_metadata)

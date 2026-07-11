@@ -6,7 +6,7 @@ from typing import Any
 import pytest
 
 from app.endpoints.chat_preparation import _resolve_simulated_workflow_turn
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.execution.request_preparation import (
     _build_request_context,
     _fetch_user_profile,
@@ -15,6 +15,7 @@ from framework.execution.request_preparation import (
 )
 from framework.execution.runtime_context import RuntimeContext
 from framework.utils.shared_cache import SharedCache
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -74,7 +75,7 @@ async def test_fetch_user_profile_caches_unprovisioned_user_as_empty(
     import framework.utils.core_account_status as core_account_status
 
     clear_context()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-a")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-a"))
     monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
     monkeypatch.setattr(
         core_user_profile,
@@ -118,7 +119,7 @@ async def test_fetch_user_profile_coalesces_concurrent_cache_misses(
     import framework.utils.core_account_status as core_account_status
 
     clear_context()
-    set_full_context(bearer_token="token-a", tenant_id="tenant-a", user_id="user-a")
+    set_full_context_fixture(bearer_token="token-a", tenant_id="tenant-a", user_id=canonical_test_user_id("user-a"))
     monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
     monkeypatch.setattr(
         core_user_profile,
@@ -134,7 +135,7 @@ async def test_fetch_user_profile_coalesces_concurrent_cache_misses(
     fake_client = _ProfileGraphQLClient(
         {
             "me": {
-                "userId": "user-a",
+                "userId": canonical_test_user_id("user-a"),
                 "title": "Director",
                 "department": "Product",
                 "managedReps": [{"userId": "user-b"}],
@@ -172,7 +173,7 @@ async def test_fetch_user_profile_uses_cache_after_success(
     import framework.utils.core_account_status as core_account_status
 
     clear_context()
-    set_full_context(bearer_token="token-a", tenant_id="tenant-a", user_id="user-a")
+    set_full_context_fixture(bearer_token="token-a", tenant_id="tenant-a", user_id=canonical_test_user_id("user-a"))
     monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
     monkeypatch.setattr(
         core_user_profile,
@@ -186,7 +187,14 @@ async def test_fetch_user_profile_uses_cache_after_success(
         SharedCache(cache_name="core_no_account_sequential_cache_test", ttl_sec=60),
     )
     fake_client = _ProfileGraphQLClient(
-        {"me": {"userId": "user-a", "title": "Director", "department": "Product", "managedReps": []}}
+        {
+            "me": {
+                "userId": canonical_test_user_id("user-a"),
+                "title": "Director",
+                "department": "Product",
+                "managedReps": [],
+            }
+        }
     )
 
     async def get_fake_graphql_client() -> _ProfileGraphQLClient:
@@ -224,7 +232,7 @@ async def test_fetch_user_profile_treats_malformed_cache_payload_as_miss(
     import framework.utils.core_account_status as core_account_status
 
     clear_context()
-    set_full_context(bearer_token="token-a", tenant_id="tenant-a", user_id="user-a")
+    set_full_context_fixture(bearer_token="token-a", tenant_id="tenant-a", user_id=canonical_test_user_id("user-a"))
     monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
     cache = SharedCache(cache_name="core_user_profile_malformed_cache_test", ttl_sec=60)
     monkeypatch.setattr(core_user_profile, "_core_user_profile_cache", cache)
@@ -235,7 +243,14 @@ async def test_fetch_user_profile_treats_malformed_cache_payload_as_miss(
         SharedCache(cache_name="core_no_account_malformed_cache_test", ttl_sec=60),
     )
     fake_client = _ProfileGraphQLClient(
-        {"me": {"userId": "user-a", "title": "Director", "department": "Product", "managedReps": []}}
+        {
+            "me": {
+                "userId": canonical_test_user_id("user-a"),
+                "title": "Director",
+                "department": "Product",
+                "managedReps": [],
+            }
+        }
     )
 
     async def get_fake_graphql_client() -> _ProfileGraphQLClient:

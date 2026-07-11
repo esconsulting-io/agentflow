@@ -7,11 +7,14 @@ from __future__ import annotations
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import datetime, timedelta, timezone
-from typing import Any
+import json
+from typing import Any, Literal
 
 import sqlalchemy as sa
 
+from framework.context.tool_context import get_auth_principal
 from framework.database.connection import get_database
+from framework.identity.principal import AuthenticatedPrincipal
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -29,8 +32,39 @@ _ACTIVE_STATUSES = (
 _WAKEUP_COLUMNS = (
     "id, conversation_id, tool_call_id, note, "
     "scheduled_seconds, run_at, status, attempts, max_attempts, "
-    "claimed_at, completed_at, last_error, created_at, updated_at"
+    "claimed_at, completed_at, last_error, funding_policy, principal_snapshot, created_at, updated_at"
 )
+
+WakeupFundingPolicy = Literal["principal", "system"]
+WAKEUP_CONVERSATION_ACCESS_LEVEL = "viewer"
+
+
+def _principal_snapshot(
+    principal: AuthenticatedPrincipal | None,
+    funding_policy: WakeupFundingPolicy,
+) -> dict[str, Any] | None:
+    if funding_policy == "system":
+        if principal is not None:
+            raise ValueError("system-funded wakeups must not persist a principal")
+        return None
+    if funding_policy != "principal":
+        raise ValueError("funding_policy must be 'principal' or 'system'")
+    if principal is None:
+        raise ValueError("principal-funded wakeups require an authenticated principal")
+    return {
+        "identity": principal.identity.model_dump(mode="json", exclude_computed_fields=True),
+        "credential_identity": (
+            principal.credential_identity.model_dump(mode="json", exclude_computed_fields=True)
+            if principal.credential_identity
+            else None
+        ),
+        "delegated_actor": (
+            principal.delegated_actor.model_dump(mode="json", exclude_computed_fields=True)
+            if principal.delegated_actor
+            else None
+        ),
+        "required_conversation_access": WAKEUP_CONVERSATION_ACCESS_LEVEL,
+    }
 
 
 @asynccontextmanager
@@ -57,6 +91,8 @@ async def create_scheduled_wakeup(
     scheduled_seconds: int,
     run_at: datetime,
     max_attempts: int,
+    funding_policy: WakeupFundingPolicy = "principal",
+    principal: AuthenticatedPrincipal | None = None,
 ) -> None:
     """Persist a scheduled wake-up request."""
     if scheduled_seconds < 1:
@@ -65,6 +101,8 @@ async def create_scheduled_wakeup(
         raise ValueError("max_attempts must be >= 1")
 
     normalized_run_at = _require_utc_datetime(run_at, "run_at")
+    effective_principal = principal if principal is not None else get_auth_principal()
+    snapshot = _principal_snapshot(effective_principal, funding_policy)
     now = datetime.now(timezone.utc)
 
     async with _wakeup_session() as session:
@@ -77,6 +115,7 @@ async def create_scheduled_wakeup(
                         note, scheduled_seconds, run_at,
                         status, attempts, max_attempts,
                         claimed_at, completed_at, last_error,
+                        funding_policy, principal_snapshot,
                         created_at, updated_at
                     )
                     VALUES (
@@ -84,6 +123,7 @@ async def create_scheduled_wakeup(
                         :note, :scheduled_seconds, :run_at,
                         :status, 0, :max_attempts,
                         NULL, NULL, NULL,
+                        :funding_policy, CAST(:principal_snapshot AS jsonb),
                         :now, :now
                     )
                     """
@@ -97,6 +137,8 @@ async def create_scheduled_wakeup(
                     "run_at": normalized_run_at,
                     "status": SCHEDULED_WAKEUP_STATUS_SCHEDULED,
                     "max_attempts": max_attempts,
+                    "funding_policy": funding_policy,
+                    "principal_snapshot": json.dumps(snapshot) if snapshot is not None else None,
                     "now": now,
                 },
             )
@@ -182,6 +224,8 @@ async def claim_due_scheduled_wakeups(
                         sw.run_at,
                         sw.attempts,
                         sw.max_attempts,
+                        sw.funding_policy,
+                        sw.principal_snapshot,
                         sw.created_at
                     """
                 ),

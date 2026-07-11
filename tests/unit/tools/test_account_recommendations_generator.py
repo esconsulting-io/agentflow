@@ -17,7 +17,6 @@ from framework.exceptions import ToolError
 from tools.research.account_research import account_recommendations as generator
 
 _ACCOUNT_ID = "acct-1"
-_USER_ID = "user-9"
 _TENANT_ID = "tenant-7"
 
 
@@ -42,7 +41,7 @@ def _install(monkeypatch, *, llm_payload: dict[str, Any], mutation_result: list[
     generation always runs, and writes are captured. Tests exercising the gate
     override ``read_account_field`` to return a fresh payload.
     """
-    set_tenant_context(_TENANT_ID, _USER_ID)
+    set_tenant_context(_TENANT_ID)
     captured: dict[str, Any] = {}
 
     async def fake_create_chat_completion(**kwargs):
@@ -225,7 +224,7 @@ async def test_other_type_without_custom_type_is_rejected(monkeypatch):
 async def test_non_string_account_name_is_rejected(monkeypatch):
     """A non-string ``accountName`` (e.g. a dict) must be rejected at the boundary,
     not passed through into the result payload."""
-    set_tenant_context(_TENANT_ID, _USER_ID)
+    set_tenant_context(_TENANT_ID)
 
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
         assert operation_name == "AccountSummaryPrompt"
@@ -245,7 +244,7 @@ async def test_non_string_account_name_is_rejected(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_prompt_graphql_failure_is_logged_redacted_and_wrapped(monkeypatch):
-    set_tenant_context(_TENANT_ID, _USER_ID)
+    set_tenant_context(_TENANT_ID)
     secret = "sk-testsecret1234567890"
     captured_logs: list[dict[str, Any]] = []
 
@@ -329,7 +328,7 @@ async def test_runs_without_authenticated_user(monkeypatch):
             }
         ],
     )
-    set_tenant_context(_TENANT_ID, None)
+    set_tenant_context(_TENANT_ID)
 
     result = await _run()
 
@@ -485,7 +484,7 @@ async def test_non_list_persist_response_raises_write_failed(monkeypatch):
             }
         ]
     }
-    set_tenant_context(_TENANT_ID, _USER_ID)
+    set_tenant_context(_TENANT_ID)
 
     async def fake_create_chat_completion(**_kwargs):
         return _fake_llm_response(llm_payload)
@@ -511,7 +510,7 @@ async def test_rejects_unclean_account_id_before_any_io(monkeypatch):
     async def fake_execute_graphql(*_args, **_kwargs):
         raise AssertionError("GraphQL should not run for invalid account ids")
 
-    set_tenant_context(_TENANT_ID, _USER_ID)
+    set_tenant_context(_TENANT_ID)
     monkeypatch.setattr(generator, "execute_graphql", fake_execute_graphql)
 
     with pytest.raises(ToolError, match="without whitespace"):

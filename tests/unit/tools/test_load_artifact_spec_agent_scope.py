@@ -15,8 +15,9 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.artifacts import Artifact
-from framework.context.tool_context import clear_context, set_artifacts, set_full_context
+from framework.context.tool_context import clear_context, set_artifacts
 from framework.exceptions import ToolError
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import load_artifact_spec as load_artifact_spec_module
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -24,7 +25,9 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 @pytest.fixture(autouse=True)
 def _bind_agent_context():
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1", agent_id="agent-main")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-main"
+    )
     yield
     clear_context()
 
@@ -106,7 +109,7 @@ async def test_empty_custom_body_returns_neutral_message():
 
 async def test_refuses_when_no_agent_in_context():
     clear_context()
-    set_full_context(bearer_token=None, tenant_id="t", user_id="u1")  # no agent_id
+    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))  # no agent_id
 
     with pytest.raises(ToolError) as exc_info:
         await load_artifact_spec_module.load_artifact_spec("report")

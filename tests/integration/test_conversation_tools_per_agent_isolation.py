@@ -5,7 +5,7 @@ Seeds two conversations for the same user under two distinct agent ids and
 verifies that:
 
   * ``search_past_conversations`` only returns conversations owned by the
-    currently-active agent (as determined by ``set_full_context``).
+    currently-active agent (as determined by ````).
   * ``read_conversation`` raises ``ToolError("Conversation not found")``
     when called for another agent's conversation, with the same opaque
     message a missing/foreign-user lookup would produce.
@@ -22,11 +22,12 @@ import uuid
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.models.agent_models import AgentConfig
 from framework.services.conversation_service import ConversationService
+from tests.fixtures.principals import set_full_context_fixture
 
 pytestmark = [
     pytest.mark.integration,
@@ -122,7 +123,7 @@ async def test_search_past_conversations_only_returns_own_agents_history(seeded_
     sub_id = seeded_two_agent_conversations["sub"]
 
     # As the main test agent: should only see its own conversation.
-    set_full_context(bearer_token=None, tenant_id=os.environ["TENANT"], user_id=_USER_ID, agent_id=_MAIN_AGENT)
+    set_full_context_fixture(bearer_token=None, tenant_id=os.environ["TENANT"], user_id=_USER_ID, agent_id=_MAIN_AGENT)
     try:
         result = await search_past_conversations("Acme renewal")
         assert main_id in result
@@ -131,7 +132,7 @@ async def test_search_past_conversations_only_returns_own_agents_history(seeded_
         clear_context()
 
     # As the second test agent: mirror image — only its own conversation.
-    set_full_context(bearer_token=None, tenant_id=os.environ["TENANT"], user_id=_USER_ID, agent_id=_SUB_AGENT)
+    set_full_context_fixture(bearer_token=None, tenant_id=os.environ["TENANT"], user_id=_USER_ID, agent_id=_SUB_AGENT)
     try:
         result = await search_past_conversations("Acme renewal")
         assert sub_id in result
@@ -147,7 +148,7 @@ async def test_read_conversation_blocks_other_agents_id(seeded_two_agent_convers
     sub_id = seeded_two_agent_conversations["sub"]
 
     # The main test agent reading its own conversation: succeeds.
-    set_full_context(bearer_token=None, tenant_id=os.environ["TENANT"], user_id=_USER_ID, agent_id=_MAIN_AGENT)
+    set_full_context_fixture(bearer_token=None, tenant_id=os.environ["TENANT"], user_id=_USER_ID, agent_id=_MAIN_AGENT)
     try:
         own_result = await read_conversation(main_id)
         assert "[seq:" in own_result or own_result == "[end_of_conversation]"
@@ -161,7 +162,7 @@ async def test_read_conversation_blocks_other_agents_id(seeded_two_agent_convers
         clear_context()
 
     # And mirror image.
-    set_full_context(bearer_token=None, tenant_id=os.environ["TENANT"], user_id=_USER_ID, agent_id=_SUB_AGENT)
+    set_full_context_fixture(bearer_token=None, tenant_id=os.environ["TENANT"], user_id=_USER_ID, agent_id=_SUB_AGENT)
     try:
         with pytest.raises(ToolError) as exc_info:
             await read_conversation(main_id)

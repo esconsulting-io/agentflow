@@ -1,8 +1,9 @@
 import pytest
 
-from framework.context.tool_context import clear_context, set_tenant_context
+from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
 from framework.integrations.shared_actions import execute_shared_integration_action
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.unit, pytest.mark.asyncio]
 
@@ -10,7 +11,7 @@ pytestmark = [pytest.mark.mock_only, pytest.mark.unit, pytest.mark.asyncio]
 @pytest.fixture(autouse=True)
 def integration_action_context():
     clear_context()
-    set_tenant_context("tenant-1", "user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-1", user_id=canonical_test_user_id("user-1"))
     yield
     clear_context()
 
@@ -53,7 +54,7 @@ async def test_execute_shared_integration_action_builds_contract_payload() -> No
             "action": "slack.messages.send",
             "payload": {"channel": "C123", "text": "hello"},
             "consumer": {"platform": "agentflow", "surface": "tool_runtime"},
-            "subject": {"tenantId": "tenant-1", "userId": "user-1"},
+            "subject": {"tenantId": "tenant-1", "userId": canonical_test_user_id("user-1")},
         }
     }
     assert captured["kwargs"] == {
@@ -98,7 +99,7 @@ async def test_execute_shared_integration_action_calls_rest_contract() -> None:
             "action": "slack.messages.send",
             "payload": {"channel": "C123", "text": "hello"},
             "consumer": {"platform": "agentflow", "surface": "tool_runtime"},
-            "subject": {"tenantId": "tenant-1", "userId": "user-1"},
+            "subject": {"tenantId": "tenant-1", "userId": canonical_test_user_id("user-1")},
         },
         "bearer_token": None,
         "tool_name": "send_slack_message",

@@ -5,8 +5,9 @@ from fastapi.testclient import TestClient  # type: ignore
 import pytest
 
 from app.asgi import app
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import set_current_tenant
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 # Mark all tests in this module
 pytestmark = [pytest.mark.api, pytest.mark.slow]
@@ -18,7 +19,9 @@ client = TestClient(app)
 def _auth_user_override():
     async def _current_user():
         set_current_tenant("test")
-        return Auth0User(auth0_user_id="auth0|test", email="test@example.com", tenant_name="test")
+        return authenticated_principal_fixture(
+            user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name="test"
+        )
 
     previous = app.dependency_overrides.get(get_current_user)
     app.dependency_overrides[get_current_user] = _current_user

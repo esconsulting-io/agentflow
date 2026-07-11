@@ -1,20 +1,21 @@
 import pytest
 
 from app.endpoints.request_context import set_request_tool_context
-from app.middleware.auth0_middleware import Auth0User
 from framework.context.tool_context import clear_context, get_auth_principal
 from framework.database.connection import get_current_tenant, set_current_tenant
+from framework.identity.principal import PrincipalRef
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
 
 
 async def test_set_request_tool_context_binds_database_tenant_context():
     set_current_tenant(None)
-    user = Auth0User(
+    user = authenticated_principal_fixture(
         # ``dev|local-dev-user`` skips the Syncly Core API lookup so this
         # test stays hermetic — the dev-bypass branch in
         # ``require_tenant_admin_principal`` short-circuits to admin.
-        auth0_user_id="dev|local-dev-user",
+        user_id=canonical_test_user_id("dev|local-dev-user"),
         email="tester@example.com",
         tenant_name="syncly",
     )
@@ -25,9 +26,9 @@ async def test_set_request_tool_context_binds_database_tenant_context():
         principal = get_auth_principal()
         assert principal is not None
         assert principal.principal_type == "user"
-        assert principal.subject == "dev|local-dev-user"
-        assert principal.user_id == "dev|local-dev-user"
-        assert principal.tenant_id == "syncly"
+        assert principal.identity.subject == "dev|local-dev-user"
+        assert principal.user_id == canonical_test_user_id("dev|local-dev-user")
+        assert principal.tenant_name == "syncly"
         assert principal.token_use is None
     finally:
         clear_context()
@@ -36,11 +37,17 @@ async def test_set_request_tool_context_binds_database_tenant_context():
 
 async def test_set_request_tool_context_preserves_auth_service_principal_fields():
     set_current_tenant(None)
-    user = Auth0User(
-        auth0_user_id="auth0|user-1",
+    identity = PrincipalRef(
+        provider="agentflow-auth",
+        issuer="https://auth.example.com",
+        subject=canonical_test_user_id("auth0|user-1"),
+        kind="human",
+    )
+    user = authenticated_principal_fixture(
+        identity=identity,
+        credential_identity=identity,
         email="tester@example.com",
         tenant_name="syncly",
-        token_subject="auth0|user-1",
         token_scopes=["accounts:read"],
         token_use="user_exchange",
         account_id="acct-1",
@@ -65,8 +72,8 @@ async def test_set_request_tool_context_preserves_auth_service_principal_fields(
         assert principal.role == "admin"
         assert principal.token_use == "user_exchange"
         assert principal.deployment_env == "dev"
-        assert principal.scopes == ("accounts:read",)
-        assert principal.claims == {"account_id": "acct-1"}
+        assert principal.token_scopes == ("accounts:read",)
+        assert principal.token_claims == {"account_id": "acct-1"}
     finally:
         clear_context()
         set_current_tenant(None)

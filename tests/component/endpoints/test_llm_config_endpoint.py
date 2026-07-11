@@ -8,9 +8,18 @@ from fastapi.testclient import TestClient
 
 from app.endpoints import llm
 from app.middleware import auth0_middleware
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.identity.principal import PrincipalRef
 from framework.llm.model_registry import ModelSpec, clear_spec_overrides, set_catalog_model_specs
 from framework.services.bedrock_llm import BedrockDiscoveredModel
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+
+_MACHINE_USER_ID = PrincipalRef(
+    provider="auth0",
+    issuer="https://tenant.auth0.test",
+    subject="syncly-api-client@clients",
+    kind="service",
+).user_id
 
 
 def _build_test_app() -> FastAPI:
@@ -20,34 +29,39 @@ def _build_test_app() -> FastAPI:
     return app
 
 
-async def _machine_principal() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="service-user",
+async def _machine_principal() -> AuthenticatedPrincipal:
+    identity = PrincipalRef(
+        provider="auth0",
+        issuer="https://tenant.auth0.test",
+        subject="syncly-api-client@clients",
+        kind="service",
+    )
+    return authenticated_principal_fixture(
+        identity=identity,
+        credential_identity=identity,
         email="service-user",
         tenant_name="tenant-a",
         name="syncly-api",
-        principal_type="machine",
         auth0_client_id="syncly-api-client",
-        token_subject="syncly-api-client@clients",
         token_scopes=["agentflow:admin", "agentflow:llm-key:resolve"],
     )
 
 
-async def _user_principal() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_123",
+async def _user_principal() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_123"),
         email="user@example.com",
         tenant_name="tenant-a",
         name="Example User",
         principal_type="user",
-        token_scopes=["llm:admin"],
+        token_scopes=["agentflow:admin"],
         raw_token="user-token",
     )
 
 
-async def _non_admin_user_principal() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_456",
+async def _non_admin_user_principal() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_456"),
         email="member@example.com",
         tenant_name="tenant-a",
         name="Member User",
@@ -153,7 +167,7 @@ def test_save_llm_configuration_allows_machine_principal(monkeypatch):
         tenant_id="tenant-a",
         provider="openai",
         api_key="sk-test",
-        user_id="service-user",
+        user_id=_MACHINE_USER_ID,
         model_preferences=None,
         allowed_models=["openai/gpt-5.4-mini"],
     )
@@ -235,7 +249,7 @@ def test_delete_llm_configuration_allows_machine_principal(monkeypatch):
     tenant_service.delete_tenant_key.assert_awaited_once_with(
         tenant_id="tenant-a",
         config_uuid="config-123",
-        user_id="service-user",
+        user_id=_MACHINE_USER_ID,
     )
     # Decoupling: deleting an LLM config no longer touches the external
     # integrations cache (external credentials live in tenant_integrations now).
@@ -324,7 +338,7 @@ def test_save_llm_configuration_creates_config_for_user_principal(monkeypatch):
         tenant_id="tenant-a",
         provider="openai",
         api_key="sk-new",
-        user_id="auth0|user_123",
+        user_id=canonical_test_user_id("auth0|user_123"),
         model_preferences={"chat": "balanced"},
         allowed_models=["openai/gpt-5.4-mini"],
     )
@@ -389,7 +403,7 @@ def test_save_llm_configuration_creates_bedrock_api_key_config(monkeypatch):
         aws_access_key_id=None,
         aws_secret_access_key=None,
         aws_session_token=None,
-        user_id="auth0|user_123",
+        user_id=canonical_test_user_id("auth0|user_123"),
         model_preferences=None,
         allowed_models=["bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"],
     )
@@ -495,7 +509,7 @@ def test_save_llm_configuration_updates_existing_config_case_insensitive_provide
         tenant_id="tenant-a",
         provider="openai",
         model_preferences={"chat": "new"},
-        user_id="auth0|user_123",
+        user_id=canonical_test_user_id("auth0|user_123"),
         allowed_models=["openai/gpt-5.4-mini"],
     )
     tenant_service.save_tenant_key.assert_not_called()
@@ -570,7 +584,7 @@ def test_set_llm_key_mode_for_admin_user(monkeypatch):
     tenant_service.set_llm_key_mode.assert_awaited_once_with(
         "tenant-a",
         "platform",
-        updated_by="auth0|user_123",
+        updated_by=canonical_test_user_id("auth0|user_123"),
     )
 
 
@@ -624,7 +638,7 @@ def test_set_llm_model_availability_for_admin_user(monkeypatch):
         "tenant-a",
         disabled_providers=["xai"],
         disabled_models=["anthropic/claude-haiku-4-5-20251001"],
-        updated_by="service-user",
+        updated_by=_MACHINE_USER_ID,
     )
 
 
@@ -657,7 +671,7 @@ def test_set_llm_model_availability_accepts_openrouter_provider(monkeypatch):
         "tenant-a",
         disabled_providers=["openrouter"],
         disabled_models=[],
-        updated_by="service-user",
+        updated_by=_MACHINE_USER_ID,
     )
 
 

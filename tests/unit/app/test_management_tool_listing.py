@@ -72,7 +72,7 @@ async def test_register_tool_reraises_non_unique_integrity_error(monkeypatch: py
             ),
             id="MainAgent",
             current_user=SimpleNamespace(
-                auth0_user_id="auth0|user",
+                user_id="auth0|user",
                 principal_type="user",
                 token_scopes=[],
             ),
@@ -151,7 +151,7 @@ async def _empty_agent_tool_assignment_db():
 
 def _user_principal(*, auth0_user_id: str = "auth0|admin-user") -> SimpleNamespace:
     return SimpleNamespace(
-        auth0_user_id=auth0_user_id,
+        user_id=auth0_user_id,
         principal_type="user",
         token_scopes=["openid", "profile"],
     )
@@ -159,7 +159,7 @@ def _user_principal(*, auth0_user_id: str = "auth0|admin-user") -> SimpleNamespa
 
 def _machine_principal(*, token_scopes: list[str]) -> SimpleNamespace:
     return SimpleNamespace(
-        auth0_user_id="machine-client",
+        user_id="machine-client",
         principal_type="machine",
         token_scopes=token_scopes,
     )
@@ -1798,7 +1798,7 @@ async def test_unregister_tool_permanent_deletes_when_unassigned(monkeypatch: py
 
     async def fake_delete_persisted_user_tool_if_unassigned(tool_data, *, current_user):
         assert tool_data is persisted
-        assert current_user.auth0_user_id == "admin-user"
+        assert current_user.user_id == "admin-user"
         deleted_tool_ids.append(tool_data.id)
 
     async def fake_invalidate_global_tool_caches_after_committed_mutation(_operation: str):
@@ -1851,13 +1851,13 @@ async def test_delete_catalog_tool_soft_deletes_unassigned_user_tool(monkeypatch
 
     async def fake_resolve_persisted_user_tool_for_delete(tool_identifier: str, current_user):
         assert tool_identifier == "customer-tool-id"
-        assert current_user.auth0_user_id == "admin-user"
+        assert current_user.user_id == "admin-user"
         return persisted
 
     async def fake_delete_persisted_user_tool_if_unassigned(tool_data, *, current_user):
         nonlocal deleted
         assert tool_data is persisted
-        assert current_user.auth0_user_id == "admin-user"
+        assert current_user.user_id == "admin-user"
         deleted = True
 
     async def fake_invalidate_global_tool_caches_after_committed_mutation(_operation: str):

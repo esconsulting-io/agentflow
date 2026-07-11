@@ -8,16 +8,17 @@ from uuid import UUID
 import pytest
 
 from app.endpoints import memory
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 TEST_MEMORY_ID = "00000000-0000-4000-8000-000000000001"
 
 
-def _test_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_test",
+def _test_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_test"),
         email="test@example.com",
         tenant_name="tenant-a",
         name="Test User",
@@ -31,7 +32,7 @@ def _make_memory(kind: str = "core", content: str = "likes Python") -> SimpleNam
         content=content,
         scope="user",
         agent_id=None,
-        owner_user_id="auth0|user_test",
+        owner_user_id=canonical_test_user_id("auth0|user_test"),
         created_at=datetime.now(timezone.utc),
         updated_at=datetime.now(timezone.utc),
     )
@@ -47,7 +48,9 @@ async def test_create_memory_endpoint_delegates_to_service(monkeypatch: pytest.M
     )
 
     assert response.kind == "core"
-    mock_create.assert_awaited_once_with("auth0|user_test", "new fact", "core", scope="user", agent_id=None)
+    mock_create.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"), "new fact", "core", scope="user", agent_id=None
+    )
 
 
 async def test_update_memory_endpoint_delegates_to_service(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -62,7 +65,7 @@ async def test_update_memory_endpoint_delegates_to_service(monkeypatch: pytest.M
 
     assert response.kind == "archival"
     mock_update.assert_awaited_once_with(
-        "auth0|user_test",
+        canonical_test_user_id("auth0|user_test"),
         TEST_MEMORY_ID,
         content="updated fact",
         kind="archival",
@@ -79,4 +82,4 @@ async def test_delete_memory_endpoint_delegates_to_service(monkeypatch: pytest.M
     )
 
     assert response.status == "deleted"
-    mock_delete.assert_awaited_once_with("auth0|user_test", TEST_MEMORY_ID)
+    mock_delete.assert_awaited_once_with(canonical_test_user_id("auth0|user_test"), TEST_MEMORY_ID)

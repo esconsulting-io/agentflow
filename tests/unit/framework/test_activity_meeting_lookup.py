@@ -7,13 +7,14 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints import activity
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.services import activity_timeline_service
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
-def _test_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|test-user",
+def _test_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|test-user"),
         email="user@example.com",
         tenant_name="tenant-a",
         name="Test User",

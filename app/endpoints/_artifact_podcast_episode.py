@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from pydantic.alias_generators import to_camel
 
 from app.endpoints._artifact_action_helpers import RequireArtifact
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.artifacts.progress import ArtifactProgressContractError, require_artifact_progress_state
 from framework.attachments import ingest_bytes
 from framework.database.base import ArtifactData
@@ -151,14 +151,14 @@ async def regenerate_podcast_episode_audio(
     *,
     artifact_id: str,
     body: RegeneratePodcastEpisodeAudioRequest,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     require_artifact: RequireArtifact,
 ) -> RegeneratePodcastEpisodeAudioResponse:
     """Re-synthesize an existing podcast episode artifact with selected voices."""
     artifact = await require_artifact(artifact_id)
     await require_conversation_access(
         artifact.conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
     )
     _require_podcast_episode_artifact(artifact, artifact_id)
@@ -202,7 +202,7 @@ async def regenerate_podcast_episode_audio(
             conversation_id=artifact.conversation_id,
             tenant=current_user.tenant_name,
             source=_ACTION_SOURCE,
-            uploaded_by_user_id=current_user.auth0_user_id,
+            uploaded_by_user_id=current_user.user_id,
             max_size_bytes=podcast_tool._MAX_PODCAST_BYTES,
         )
 
@@ -219,7 +219,7 @@ async def regenerate_podcast_episode_audio(
             artifact_id,
             content,
             {"stream_status": "complete", "status_label": None, "progress_phase": None},
-            updated_by_part_id=current_user.auth0_user_id,
+            updated_by_part_id=current_user.user_id,
         )
         if updated is None:
             raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
@@ -246,8 +246,7 @@ async def regenerate_podcast_episode_audio(
         raise HTTPException(status_code=_tool_error_status(exc), detail=message) from exc
     except Exception:
         logger.error(
-            "Failed to regenerate podcast episode audio "
-            f"artifact_id={artifact_id} user_id={current_user.auth0_user_id}",
+            f"Failed to regenerate podcast episode audio artifact_id={artifact_id} user_id={current_user.user_id}",
             exc_info=True,
         )
         await ArtifactService.update_artifact_state(

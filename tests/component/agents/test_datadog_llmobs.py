@@ -6,7 +6,7 @@ import pytest
 
 from framework.agents.tool_executor import ToolExecutor
 from framework.cancellation import OperationCancelled
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.models.executable import (
@@ -18,6 +18,7 @@ from framework.models.executable import (
 from framework.observability.llmobs import _llmobs_enabled, sanitize_llmobs_value
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 
 class _FakeSpan:
@@ -220,7 +221,7 @@ async def test_root_execution_attaches_context_tags_and_starts_llmobs_workflow()
     def fake_annotate_llmobs_span(**kwargs):  # noqa: ANN003
         annotate_calls.append(dict(kwargs))
 
-    set_full_context("bearer-token", "tenant-123", "user-456")
+    set_full_context_fixture("bearer-token", "tenant-123", canonical_test_user_id("user-456"))
     try:
         with (
             patch("framework.observability.tracing.start_span", new=fake_start_span),
@@ -247,7 +248,7 @@ async def test_root_execution_attaches_context_tags_and_starts_llmobs_workflow()
     assert apm_tags["conversation_id"] == "conv-123"
     assert apm_tags["session_id"] == "conv-123"
     assert apm_tags["tenant_id"] == "tenant-123"
-    assert apm_tags["user_id"] == "user-456"
+    assert apm_tags["user_id"] == canonical_test_user_id("user-456")
     assert apm_tags["user_name"] == "Test User"
     assert apm_tags["user_email"] == "test@example.com"
 
@@ -256,7 +257,7 @@ async def test_root_execution_attaches_context_tags_and_starts_llmobs_workflow()
     assert fake_llmobs_calls[0][1]["ml_app"] == "RootAgent"
     assert annotate_calls
     assert annotate_calls[-1]["tags"]["tenant_id"] == "tenant-123"
-    assert annotate_calls[-1]["tags"]["user_id"] == "user-456"
+    assert annotate_calls[-1]["tags"]["user_id"] == canonical_test_user_id("user-456")
     assert annotate_calls[-1]["tags"]["conversation_id"] == "conv-123"
 
 

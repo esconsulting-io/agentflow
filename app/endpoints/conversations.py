@@ -50,7 +50,7 @@ from app.endpoints.sse_event_shapes import (
     conversation_stream_complete_event,
     conversation_stream_event,
 )
-from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from app.schemas.goals import (
     GoalActionRequest,
     GoalOverviewResponse,
@@ -177,14 +177,14 @@ DismissedAttentionItemKey = Annotated[str, Field(min_length=1, max_length=512)]
 
 
 async def get_conversation_principal(
-    current_principal: Auth0User = Depends(get_current_principal),
-) -> Auth0User:
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
+) -> AuthenticatedPrincipal:
     """Authenticate user-owned conversation APIs, including scoped M2M delegated-user calls."""
     _require_conversation_api_access(current_principal)
     return current_principal
 
 
-def _require_conversation_api_access(current_principal: Auth0User) -> None:
+def _require_conversation_api_access(current_principal: AuthenticatedPrincipal) -> None:
     require_user_or_scoped_machine_principal(
         current_principal,
         required_scope=MACHINE_CONVERSATIONS_SCOPE,
@@ -192,7 +192,7 @@ def _require_conversation_api_access(current_principal: Auth0User) -> None:
     )
 
 
-async def _require_tenant_scope_conversation_access(current_user: Auth0User) -> None:
+async def _require_tenant_scope_conversation_access(current_user: AuthenticatedPrincipal) -> None:
     detail = f"Listing conversations across users requires {MACHINE_CONVERSATIONS_ALL_SCOPE} or tenant admin scope."
     if principal_has_scope(current_user, MACHINE_CONVERSATIONS_ALL_SCOPE):
         return
@@ -201,7 +201,7 @@ async def _require_tenant_scope_conversation_access(current_user: Auth0User) -> 
     raise HTTPException(status_code=403, detail=detail)
 
 
-async def _require_conversation_debug_access(current_user: Auth0User) -> None:
+async def _require_conversation_debug_access(current_user: AuthenticatedPrincipal) -> None:
     detail = f"Conversation LLM debug output requires {MACHINE_CONVERSATIONS_DEBUG_SCOPE} or tenant admin scope."
     if principal_has_scope(current_user, MACHINE_CONVERSATIONS_DEBUG_SCOPE):
         return
@@ -1842,7 +1842,7 @@ router = APIRouter(
 @router.post("", response_model=ConversationCreateResponse)
 async def create_conversation(
     payload: ConversationCreateRequest,
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> ConversationCreateResponse:
     """Create a conversation row explicitly.
 
@@ -1864,7 +1864,7 @@ async def create_conversation(
         )
         if payload.origin_id is not None:
             conversation, created = await ConversationService.get_or_create_conversation_by_origin(
-                owner_user_id=current_user.auth0_user_id,
+                owner_user_id=current_user.user_id,
                 origin_type=payload.origin_type,
                 origin_id=payload.origin_id,
                 title=payload.title,
@@ -1882,7 +1882,7 @@ async def create_conversation(
                 )
                 await require_conversation_access(
                     conversation.id,
-                    current_user.auth0_user_id,
+                    current_user.user_id,
                     required_access_level=required_access_level,
                 )
                 require_conversation_agent_scope(conversation, agent_id)
@@ -1899,7 +1899,7 @@ async def create_conversation(
                     )
         else:
             conversation = await ConversationService.create_conversation(
-                owner_user_id=current_user.auth0_user_id,
+                owner_user_id=current_user.user_id,
                 title=payload.title,
                 agent_id=agent_id,
                 metadata=payload.metadata,
@@ -1921,12 +1921,12 @@ async def create_conversation(
 @router.get("/{conversation_id}/grants", response_model=ConversationGrantListResponse)
 async def list_conversation_grants(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> ConversationGrantListResponse:
     """List active access grants for a conversation."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level="owner",
     )
     grants = await ConversationService.list_grants(conversation_id)
@@ -1937,12 +1937,12 @@ async def list_conversation_grants(
 async def upsert_conversation_grant(
     payload: ConversationGrantRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> ConversationGrantResponse:
     """Create or update a direct user share or tenant-wide read grant."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level="owner",
     )
     try:
@@ -1960,7 +1960,7 @@ async def upsert_conversation_grant(
             grantee_id=grantee_id,
             access_level=access_level,
             grant_source=CONVERSATION_DIRECT_SHARE_GRANT_SOURCE,
-            granted_by_user_id=current_user.auth0_user_id,
+            granted_by_user_id=current_user.user_id,
         )
     except ValueError as e:
         raise HTTPException(status_code=400, detail=str(e)) from e
@@ -1971,12 +1971,12 @@ async def upsert_conversation_grant(
 async def revoke_conversation_grant(
     conversation_id: str = Path(..., description="The conversation ID"),
     grant_id: str = Path(..., description="The grant ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ):
     """Revoke a direct conversation share."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level="owner",
     )
     grants = await ConversationService.list_grants(conversation_id)
@@ -1992,7 +1992,7 @@ async def revoke_conversation_grant(
 
 @router.get("", response_model=ConversationListResponse)
 async def list_all_conversations(
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
     limit: int = Query(50, ge=1, le=100, description="Number of conversations to return"),
     offset: int = Query(0, ge=0, description="Number of conversations to skip"),
     agent_id: str | None = Query(None, description="Filter by agent ID"),
@@ -2063,7 +2063,7 @@ async def list_all_conversations(
         ref_id=context_ref_id,
         relationship=context_ref_relationship,
     )
-    user_filter = None if scope == "tenant" else current_user.auth0_user_id
+    user_filter = None if scope == "tenant" else current_user.user_id
     conversations, total = await asyncio.gather(
         ConversationService.list_conversations(
             user_id=user_filter,
@@ -2074,10 +2074,10 @@ async def list_all_conversations(
             context_ref_filter=context_ref_filter,
             exclude_origin_type=exclude_origin_type,
             attention_status=attention_status,
-            attention_user_id=current_user.auth0_user_id,
+            attention_user_id=current_user.user_id,
             access_level=access_level,
             unread=unread,
-            viewer_user_id=current_user.auth0_user_id,
+            viewer_user_id=current_user.user_id,
         ),
         ConversationService.count_conversations(
             user_id=user_filter,
@@ -2086,10 +2086,10 @@ async def list_all_conversations(
             context_ref_filter=context_ref_filter,
             exclude_origin_type=exclude_origin_type,
             attention_status=attention_status,
-            attention_user_id=current_user.auth0_user_id,
+            attention_user_id=current_user.user_id,
             access_level=access_level,
             unread=unread,
-            viewer_user_id=current_user.auth0_user_id,
+            viewer_user_id=current_user.user_id,
         ),
     )
 
@@ -2103,7 +2103,7 @@ async def list_all_conversations(
 
 @router.get("/counts", response_model=ConversationCountsResponse)
 async def count_conversation_inbox(
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
     agent_id: str | None = Query(None, description="Filter by agent ID"),
     scope: Literal["visible", "tenant"] = Query(
         "visible",
@@ -2161,17 +2161,17 @@ async def count_conversation_inbox(
             ref_id=context_ref_id,
             relationship=context_ref_relationship,
         )
-        user_filter = None if scope == "tenant" else current_user.auth0_user_id
+        user_filter = None if scope == "tenant" else current_user.user_id
         counts = await ConversationService.count_conversation_inbox(
             user_id=user_filter,
             agent_id=agent_id,
             origin_type=origin_type,
             context_ref_filter=context_ref_filter,
             exclude_origin_type=exclude_origin_type,
-            attention_user_id=current_user.auth0_user_id,
+            attention_user_id=current_user.user_id,
             access_level=access_level,
             unread=unread,
-            viewer_user_id=current_user.auth0_user_id,
+            viewer_user_id=current_user.user_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
@@ -2182,7 +2182,7 @@ async def count_conversation_inbox(
 @router.get("/search", response_model=ConversationSearchResponse)
 async def search_conversations(
     q: str = Query(..., min_length=1, description="Search text for titles and visible user/assistant messages"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
     limit: int = Query(20, ge=1, le=100, description="Maximum number of conversations to return"),
     exclude_origin_type: str | None = Query(
         None,
@@ -2196,9 +2196,9 @@ async def search_conversations(
     conversations = await ConversationService.search_conversations(
         search_text,
         limit=limit,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         exclude_origin_type=exclude_origin_type,
-        attention_user_id=current_user.auth0_user_id,
+        attention_user_id=current_user.user_id,
     )
     return ConversationSearchResponse(
         conversations=[ConversationSummary(**_conversation_summary_payload(conv)) for conv in conversations],
@@ -2211,7 +2211,7 @@ async def search_conversations(
 @router.get("/{conversation_id}", response_model=ConversationMetadataResponse)
 async def get_conversation(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ):
     """Get conversation metadata only (no messages or timeline).
 
@@ -2220,12 +2220,12 @@ async def get_conversation(
     """
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
 
     conversation = await ConversationService.get_conversation(
         conversation_id,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
     if not conversation:
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
@@ -2233,7 +2233,7 @@ async def get_conversation(
     payload = _conversation_metadata_payload(conversation)
     payload["attention_status"] = await ConversationService.get_attention_status(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
     return payload
 
@@ -2241,14 +2241,14 @@ async def get_conversation(
 async def _run_conversation_goal_action(
     *,
     conversation_id: str,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     payload: GoalActionRequest | None,
     action: Callable[..., Awaitable[GoalSnapshot]],
 ) -> GoalOverviewResponse:
     _require_goal_feature_tenant(current_user)
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level="editor",
     )
 
@@ -2259,7 +2259,7 @@ async def _run_conversation_goal_action(
     try:
         snapshot = await action(
             conversation_id,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
             status_message=payload.status_message if payload is not None else None,
         )
     except GoalNotFoundError as exc:
@@ -2270,11 +2270,11 @@ async def _run_conversation_goal_action(
     return await _goal_overview_for_snapshot(
         conversation_id=conversation_id,
         snapshot=snapshot,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
 
 
-def _require_goal_feature_tenant(current_user: Auth0User) -> None:
+def _require_goal_feature_tenant(current_user: AuthenticatedPrincipal) -> None:
     try:
         require_goal_feature_enabled(current_user.tenant_name)
     except GoalFeatureDisabledError as exc:
@@ -2285,13 +2285,13 @@ def _require_goal_feature_tenant(current_user: Auth0User) -> None:
 async def start_conversation_goal(
     payload: GoalStartRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> GoalOverviewResponse:
     """Start and activate a goal for the conversation side panel."""
     _require_goal_feature_tenant(current_user)
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level="editor",
     )
 
@@ -2305,7 +2305,7 @@ async def start_conversation_goal(
         snapshot = await GoalService.create_goal(
             payload.to_goal_create(
                 conversation_id=conversation_id,
-                created_by_user_id=current_user.auth0_user_id,
+                created_by_user_id=current_user.user_id,
             )
         )
     except ActiveGoalConflictError as exc:
@@ -2322,7 +2322,7 @@ async def start_conversation_goal(
     try:
         await create_and_enqueue_goal_start_follow_up(
             snapshot=snapshot,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
             agent_id=conversation.agent_id,
         )
     except Exception as exc:  # noqa: BLE001 - goal already exists; surface the failed automation in goal state.
@@ -2342,20 +2342,20 @@ async def start_conversation_goal(
     return await _goal_overview_for_snapshot(
         conversation_id=conversation_id,
         snapshot=snapshot,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
     )
 
 
 @router.get("/{conversation_id}/goal", response_model=GoalOverviewResponse)
 async def get_conversation_goal_overview(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> GoalOverviewResponse:
     """Get the latest goal overview for the conversation side panel."""
     _require_goal_feature_tenant(current_user)
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
 
     conversation = await ConversationService.get_conversation(conversation_id)
@@ -2365,7 +2365,7 @@ async def get_conversation_goal_overview(
     snapshot = await GoalService.get_latest_conversation_goal(conversation_id)
     return await _goal_overview_for_snapshot(
         conversation_id=conversation_id,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         snapshot=snapshot,
     )
 
@@ -2374,13 +2374,13 @@ async def get_conversation_goal_overview(
 async def update_conversation_goal(
     payload: GoalUpdateRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> GoalOverviewResponse:
     """Update objective, deadline, or operating boundaries for the latest visible goal."""
     _require_goal_feature_tenant(current_user)
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level="editor",
     )
 
@@ -2390,7 +2390,7 @@ async def update_conversation_goal(
     try:
         snapshot = await GoalService.update_goal_details(
             snapshot.goal.id,
-            payload.to_goal_details_update(actor_id=current_user.auth0_user_id),
+            payload.to_goal_details_update(actor_id=current_user.user_id),
         )
     except GoalNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
@@ -2401,7 +2401,7 @@ async def update_conversation_goal(
 
     return await _goal_overview_for_snapshot(
         conversation_id=conversation_id,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         snapshot=snapshot,
     )
 
@@ -2410,7 +2410,7 @@ async def update_conversation_goal(
 async def pause_conversation_goal(
     payload: GoalActionRequest | None = Body(default=None),
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> GoalOverviewResponse:
     """Pause the current visible goal so it stops steering future agent turns."""
     return await _run_conversation_goal_action(
@@ -2425,7 +2425,7 @@ async def pause_conversation_goal(
 async def resume_conversation_goal(
     payload: GoalActionRequest | None = Body(default=None),
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> GoalOverviewResponse:
     """Resume a paused goal and make it active goal context again."""
     return await _run_conversation_goal_action(
@@ -2440,7 +2440,7 @@ async def resume_conversation_goal(
 async def reopen_conversation_goal(
     payload: GoalActionRequest | None = Body(default=None),
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> GoalOverviewResponse:
     """Reopen the latest terminal goal and make it active goal context again."""
 
@@ -2468,7 +2468,7 @@ async def reopen_conversation_goal(
 async def archive_conversation_goal(
     payload: GoalActionRequest | None = Body(default=None),
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> GoalOverviewResponse:
     """Archive the latest visible goal and clear active goal mode for the conversation."""
     return await _run_conversation_goal_action(
@@ -2483,12 +2483,12 @@ async def archive_conversation_goal(
 async def get_cached_result(
     conversation_id: str = Path(..., description="The conversation ID"),
     cache_id: str = Path(..., description="The cached result ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ):
     """Retrieve the full cached payload behind a cached tool-result reference."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
     data = await get_result_cache().get(conversation_id, cache_id)
     if data is None:
@@ -2500,12 +2500,12 @@ async def get_cached_result(
 async def get_cached_result_items(
     conversation_id: str = Path(..., description="The conversation ID"),
     cache_id: str = Path(..., description="The cached result ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ):
     """Retrieve just the item list from a cached tool-result reference."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
     items = await get_result_cache().get_items(conversation_id, cache_id)
     if items is None:
@@ -2519,14 +2519,14 @@ async def get_cached_result_items(
 )
 async def list_conversation_messages(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
     limit: int = Query(50, ge=1, le=500, description="Number of messages to return"),
     offset: int = Query(0, ge=0, description="Number of messages to skip"),
 ) -> ConversationMessageListResponse:
     """List flat user/assistant messages for SDK conversation history."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
     (message_parts, total), runs = await asyncio.gather(
         ConversationService.list_conversation_message_parts(
@@ -2557,12 +2557,12 @@ async def list_conversation_messages(
 async def add_conversation_message(
     payload: ConversationMessageCreateRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> ConversationMessageResponse:
     """Append a manual user message to a conversation."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level="editor",
     )
     tag_span("conversation_id", conversation_id)
@@ -2587,7 +2587,7 @@ async def add_conversation_message(
 @router.get("/{conversation_id}/timeline", response_model=ConversationTimelineResponse)
 async def get_conversation_timeline(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ):
     """
     Get a canonical UI-ready conversation timeline.
@@ -2598,7 +2598,7 @@ async def get_conversation_timeline(
     """
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
 
     conversation = await ConversationService.get_conversation(conversation_id)
@@ -2610,7 +2610,7 @@ async def get_conversation_timeline(
         db.get_conversation_metrics(conversation_id),
         db.get_conversation_attachments(conversation_id),
         ConversationService.get_conversation_parts(conversation_id, limit=None),
-        ConversationService.get_attention_status(conversation_id, current_user.auth0_user_id),
+        ConversationService.get_attention_status(conversation_id, current_user.user_id),
         ConversationService.list_runs(conversation_id, limit=CONVERSATION_GUARDRAIL_REVIEW_RUN_LIMIT),
     )
     ui_messages = _build_timeline_from_parts(
@@ -2633,7 +2633,7 @@ async def get_conversation_timeline(
 @router.get("/{conversation_id}/stream")
 async def stream_conversation_updates(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
     poll_interval: Annotated[
         float,
         Query(
@@ -2672,7 +2672,7 @@ async def stream_conversation_updates(
     """
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
     resume_cursor = cursor if cursor is not None else last_event_id
     resume_seq = (
@@ -2682,17 +2682,17 @@ async def stream_conversation_updates(
     )
     async with sse_slot_or_503(
         tenant_id=current_user.tenant_name,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         acquire=try_acquire_sse_slot,
         release=release_sse_slot,
     ) as sse_lease:
         initial_snapshot = await _build_conversation_stream_snapshot(
             conversation_id,
-            current_user.auth0_user_id,
+            current_user.user_id,
         )
         event_generator = _conversation_stream_events(
             conversation_id,
-            current_user.auth0_user_id,
+            current_user.user_id,
             tenant_id=current_user.tenant_name,
             poll_interval=poll_interval,
             watch_goal=watch_goal,
@@ -2713,12 +2713,12 @@ async def update_conversation_part_feedback(
     payload: ConversationPartFeedbackRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
     part_id: str = Path(..., description="The conversation part ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> ConversationPartFeedbackResponse:
     """Set or clear thumbs feedback for an assistant message."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level="editor",
     )
 
@@ -2763,7 +2763,7 @@ async def update_conversation_part_feedback(
 )
 async def mark_conversation_read(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> ConversationMarkReadResponse:
     """Stamp ``last_read_at = now()`` on a conversation owned by the caller.
 
@@ -2777,7 +2777,7 @@ async def mark_conversation_read(
     """
     stamped = await ConversationService.mark_read(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
     if stamped is None:
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
@@ -2793,7 +2793,7 @@ async def mark_conversation_read(
 )
 async def list_conversation_runs(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
     status: ConversationRunStatus | None = Query(None, description="Optional run status filter"),
     limit: int = Query(50, ge=1, le=100, description="Number of runs to return"),
     offset: int = Query(0, ge=0, description="Number of runs to skip"),
@@ -2801,7 +2801,7 @@ async def list_conversation_runs(
     """List durable execution lifecycle rows for a conversation."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
     try:
         runs, total = await asyncio.gather(
@@ -2830,11 +2830,11 @@ async def list_conversation_runs(
 async def get_conversation_run(
     conversation_id: str = Path(..., description="The conversation ID"),
     run_id: str = Path(..., description="The run ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> ConversationRunResponse:
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
     run = await ConversationService.get_run(run_id)
     if run is None or run.conversation_id != conversation_id:
@@ -2848,7 +2848,7 @@ async def get_conversation_run(
 )
 async def list_conversation_markers(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
     kind: ConversationMarkerKind | None = Query(None, description="Optional marker kind filter"),
     state: ConversationMarkerState | None = Query("active", description="Optional marker state filter"),
     limit: int = Query(100, ge=1, le=200, description="Number of markers to return"),
@@ -2857,13 +2857,13 @@ async def list_conversation_markers(
     """List filterable inbox/action markers for a conversation."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
     try:
         markers, total = await asyncio.gather(
             ConversationService.list_markers(
                 conversation_id,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
                 kind=kind,
                 state=state,
                 limit=limit,
@@ -2871,7 +2871,7 @@ async def list_conversation_markers(
             ),
             ConversationService.count_markers(
                 conversation_id,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
                 kind=kind,
                 state=state,
             ),
@@ -2893,19 +2893,19 @@ async def list_conversation_markers(
 async def resolve_conversation_marker(
     conversation_id: str = Path(..., description="The conversation ID"),
     marker_id: str = Path(..., description="The marker ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> ConversationMarkerResponse:
     """Resolve an action marker owned by or visible to the current user."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level="editor",
     )
     marker = await ConversationService.get_marker(marker_id)
     if (
         marker is None
         or marker.conversation_id != conversation_id
-        or (marker.user_id is not None and marker.user_id != current_user.auth0_user_id)
+        or (marker.user_id is not None and marker.user_id != current_user.user_id)
     ):
         raise HTTPException(status_code=404, detail=f"Conversation marker {marker_id} not found")
 
@@ -2922,12 +2922,12 @@ async def resolve_conversation_marker(
 async def dismiss_conversation_attention(
     payload: ConversationAttentionDismissRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> ConversationAttentionDismissResponse:
     """Dismiss visible conversation attention banners for the current user."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level="editor",
     )
 
@@ -2937,7 +2937,7 @@ async def dismiss_conversation_attention(
             _get_attention_marker_for_dismissal(
                 conversation_id=conversation_id,
                 marker_id=marker_id,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
             )
             for marker_id in marker_ids
         ]
@@ -2980,7 +2980,7 @@ async def dismiss_conversation_attention(
 @router.get("/{conversation_id}/llm-format", response_model=ConversationLlmFormatResponse)
 async def get_conversation_llm_format(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> ConversationLlmFormatResponse:
     """
     Get conversation history in the exact format passed to the LLM.
@@ -3008,7 +3008,7 @@ async def get_conversation_llm_format(
     await _require_conversation_debug_access(current_user)
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
 
     conv_parts, llm_history = await asyncio.gather(
@@ -3066,12 +3066,12 @@ async def get_conversation_llm_format(
 async def get_conversation_call_request_snapshot(
     conversation_id: str = Path(..., description="The conversation ID"),
     call_id: str = Path(..., description="The provider call ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> ConversationRequestSnapshotResponse:
     """Return the stored provider request snapshot for one call."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
     await _require_conversation_debug_access(current_user)
 
@@ -3091,12 +3091,12 @@ async def get_conversation_call_request_snapshot(
 @router.get("/{conversation_id}/trace", response_model=ConversationTraceResponse)
 async def get_conversation_trace_view(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> ConversationTraceResponse:
     """Return joined request snapshots, usage, phase timings, and parts."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
     await _require_conversation_debug_access(current_user)
 
@@ -3107,12 +3107,12 @@ async def get_conversation_trace_view(
 async def get_conversation_context_usage_detail(
     conversation_id: str = Path(..., description="The conversation ID"),
     call_id: str = Path(..., description="The assistant execution call ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> ConversationContextUsageDetailResponse:
     """Return raw Agent Lab context detail for a single assistant response."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
     conversation = await ConversationService.get_conversation(conversation_id)
     if conversation is None:
@@ -3156,12 +3156,12 @@ async def list_conversation_scheduled_wakeups(
     ),
     limit: int = Query(50, ge=1, le=200, description="Number of wake-ups to return"),
     offset: int = Query(0, ge=0, description="Number of wake-ups to skip"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> list[ScheduledWakeupResponse]:
     """List scheduled wake-ups for a conversation."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
     wakeups = await list_scheduled_wakeups_for_conversation(
         conversation_id=conversation_id,
@@ -3179,12 +3179,12 @@ async def list_conversation_scheduled_wakeups(
 async def cancel_conversation_scheduled_wakeup(
     conversation_id: str = Path(..., description="The conversation ID"),
     wakeup_id: str = Path(..., description="Scheduled wake-up ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> ScheduledWakeupCancelResponse:
     """Cancel a scheduled wake-up for a conversation."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level="editor",
     )
 
@@ -3217,7 +3217,7 @@ async def cancel_conversation_scheduled_wakeup(
     cancelled = await cancel_scheduled_wakeup(
         wakeup_id=wakeup_id,
         conversation_id=conversation_id,
-        reason=f"Cancelled by user request ({current_user.auth0_user_id})",
+        reason=f"Cancelled by user request ({current_user.user_id})",
     )
     if not cancelled:
         refreshed = await get_scheduled_wakeup(
@@ -3242,7 +3242,7 @@ async def cancel_conversation_scheduled_wakeup(
         data={
             "conversation_id": conversation_id,
             "wakeup_id": wakeup_id,
-            "user_id": current_user.auth0_user_id,
+            "user_id": current_user.user_id,
         },
     )
     return ScheduledWakeupCancelResponse(
@@ -3261,12 +3261,12 @@ async def reschedule_conversation_scheduled_wakeup(
     request: ScheduledWakeupRescheduleRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
     wakeup_id: str = Path(..., description="Scheduled wake-up ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ) -> ScheduledWakeupResponse:
     """Move a scheduled wake-up that has not started processing."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level="editor",
     )
 
@@ -3314,7 +3314,7 @@ async def reschedule_conversation_scheduled_wakeup(
 @router.delete("/{conversation_id}", response_model=ConversationDeleteResponse)
 async def delete_conversation(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ):
     """
     Delete a conversation and all associated data.
@@ -3336,7 +3336,7 @@ async def delete_conversation(
     """
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level="owner",
     )
 
@@ -3352,7 +3352,7 @@ async def delete_conversation(
 async def update_conversation(
     updates: ConversationUpdateRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ):
     """
     Update conversation metadata.
@@ -3364,7 +3364,7 @@ async def update_conversation(
     """
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level="owner",
     )
 
@@ -3438,12 +3438,12 @@ agent_conversations_router = APIRouter(
 @agent_conversations_router.get("/{conversation_id}/title", response_model=ConversationTitleResponse)
 async def get_conversation_title(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ):
     """Get the title for a specific conversation."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
 
     title = await title_service.get_title(conversation_id)
@@ -3459,11 +3459,11 @@ async def get_conversation_title(
 
 
 @agent_conversations_router.get("/titles", response_model=ConversationTitlesResponse)
-async def get_all_conversation_titles(current_user: Auth0User = Depends(get_conversation_principal)):
+async def get_all_conversation_titles(current_user: AuthenticatedPrincipal = Depends(get_conversation_principal)):
     """Get all conversation titles (database-backed)."""
     # Fetch from database
     conversations = await ConversationService.list_conversations(
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         limit=1000,
         offset=0,
     )
@@ -3483,7 +3483,7 @@ async def list_conversations(
         None,
         description="Filter by derived attention status: needs_approval, needs_reply, needs_review, or none",
     ),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ):
     """List conversations with pagination for sidebar display."""
     if agent_id is not None:
@@ -3496,12 +3496,12 @@ async def list_conversations(
     # to False and the field would be meaningless.
     fetch_limit = limit if include_total else limit + 1
     conversations = await ConversationService.list_conversations(
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         limit=fetch_limit,
         offset=offset,
         agent_id=agent_id,
         attention_status=attention_status,
-        attention_user_id=current_user.auth0_user_id,
+        attention_user_id=current_user.user_id,
     )
     sentinel_has_more = len(conversations) > limit
     conversations = conversations[:limit]
@@ -3509,10 +3509,10 @@ async def list_conversations(
     total = None
     if include_total:
         total = await ConversationService.count_conversations(
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
             agent_id=agent_id,
             attention_status=attention_status,
-            attention_user_id=current_user.auth0_user_id,
+            attention_user_id=current_user.user_id,
         )
         has_more = (offset + limit) < total
     else:
@@ -3533,12 +3533,12 @@ async def list_conversations(
 @agent_conversations_router.get("/{conversation_id}", response_model=FullConversationResponse)
 async def get_full_conversation(
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ):
     """Get a full conversation with all messages."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
     )
 
     # Get conversation metadata
@@ -3555,7 +3555,7 @@ async def get_full_conversation(
         update={
             "attention_status": await ConversationService.get_attention_status(
                 conversation_id,
-                current_user.auth0_user_id,
+                current_user.user_id,
             )
         }
     )
@@ -3582,12 +3582,12 @@ async def get_full_conversation(
 async def update_conversation_title(
     payload: ConversationTitleUpdateRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ):
     """Update the title for a specific conversation."""
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level="owner",
     )
 
@@ -3604,7 +3604,7 @@ async def update_conversation_title(
 async def generate_conversation_title(
     payload: ConversationTitleGenerateRequest,
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_conversation_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
 ):
     """Generate (or regenerate) a title for a conversation using a provided seed message.
 
@@ -3612,7 +3612,7 @@ async def generate_conversation_title(
     """
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level="owner",
     )
 

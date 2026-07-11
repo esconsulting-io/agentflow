@@ -527,7 +527,7 @@ class TestAttachmentIsolation:
 async def _seed_user_settings(tenant: str, *, user_id: str, settings_json: str) -> None:
     """Seed a ``user_settings`` row for a given auth0 user id.
 
-    The settings endpoint keys everything by ``current_user.auth0_user_id``
+    The settings endpoint keys everything by ``current_user.user_id``
     (no id-by-body path), so the probe shape is different from conversations:
     we seed the same auth0 user id in tenant A's DB, then authenticate as
     the same auth0 id in tenant B and assert tenant B's read returns

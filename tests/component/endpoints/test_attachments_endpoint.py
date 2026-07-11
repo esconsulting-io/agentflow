@@ -9,14 +9,15 @@ from fastapi import HTTPException, UploadFile
 import pytest
 
 from app.endpoints import attachments
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.core, pytest.mark.unit]
 
 
-def _user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|u1",
+def _user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|u1"),
         email="u1@example.com",
         tenant_name="tenant-a",
         name="User One",
@@ -56,7 +57,7 @@ async def test_universal_upload_requires_conversation_access_with_current_user_i
             file=_file(),
         )
 
-    require_access.assert_awaited_once_with("conv-1", "auth0|u1")
+    require_access.assert_awaited_once_with("conv-1", canonical_test_user_id("auth0|u1"))
     assert response.file_id == "file-1"
 
 

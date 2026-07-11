@@ -10,7 +10,7 @@ from app.endpoints.principal_guards import (
     MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE,
     require_scoped_machine_principal,
 )
-from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from app.schemas.goals import GoalContinuationCallbackRequest, GoalOverviewResponse, goal_overview_response
 from framework.goals.conversation_markers import goal_attention_marker_id, visible_goal_attention_marker
 from framework.logging.enhanced_logger import get_logger
@@ -30,7 +30,7 @@ logger = get_logger()
 async def request_goal_continuation(
     request: GoalContinuationCallbackRequest,
     continuation_id: str = Path(..., min_length=1, max_length=255),
-    current_principal: Auth0User = Depends(get_current_principal),
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> GoalOverviewResponse:
     """Record a workflow callback and enqueue durable goal follow-up.
 

@@ -1,12 +1,12 @@
 from fastapi import Depends
 
 from app.endpoints.knowledge_bases import router
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.knowledge.kb_templates import load_kb_templates
 
 
 @router.get("/templates")
-async def list_knowledge_base_templates(current_user: Auth0User = Depends(get_current_user)):
+async def list_knowledge_base_templates(current_user: AuthenticatedPrincipal = Depends(get_current_user)):
     """List code-managed KB recipes available to the current tenant."""
     templates = []
     for template in load_kb_templates():

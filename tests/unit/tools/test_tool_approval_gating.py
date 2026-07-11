@@ -3,7 +3,7 @@ import json
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context, set_tool_approval_policies
+from framework.context.tool_context import clear_context, set_tool_approval_policies
 from framework.models.approval_models import (
     ApprovalConfig,
     ApprovalInvalidStatusError,
@@ -19,6 +19,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
 )
 from framework.tools.tool import Tool
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 # Mark all tests in this module
 pytestmark = [
@@ -27,11 +28,11 @@ pytestmark = [
     pytest.mark.unit,
 ]
 
-APPROVAL_TEST_USER_ID = "tester"
+APPROVAL_TEST_USER_ID = canonical_test_user_id("tester")
 
 
 def _set_approval_context() -> None:
-    set_full_context(bearer_token=None, tenant_id="test-tenant", user_id=APPROVAL_TEST_USER_ID)
+    set_full_context_fixture(bearer_token=None, tenant_id="test-tenant", user_id=APPROVAL_TEST_USER_ID)
 
 
 @pytest.fixture(autouse=True)
@@ -219,14 +220,16 @@ async def test_tool_emits_approval_required_and_waits():
     mgr = get_approval_manager()
     # Fallback to internal futures if test path used
     if hasattr(mgr, "response_futures") and req_id in getattr(mgr, "response_futures", {}):
-        await mgr.respond_to_approval(req_id, status=ApprovalStatus.APPROVED, approver_id="tester")  # type: ignore
+        await mgr.respond_to_approval(
+            req_id, status=ApprovalStatus.APPROVED, approver_id=canonical_test_user_id("tester")
+        )  # type: ignore
     else:
         # If respond API differs, simulate approved result by setting future
         with contextlib.suppress(Exception):
             await mgr.respond_to_approval(
                 req_id,
                 __import__("framework.models.approval_models").framework.models.approval_models.ApprovalStatus.APPROVED,
-                "tester",
+                canonical_test_user_id("tester"),
             )  # type: ignore
 
     # Drain remaining events; final should be delta with result 5
@@ -301,7 +304,7 @@ async def test_tool_requires_approval_when_current_run_policy_is_always():
         await get_approval_manager().respond_to_approval(
             req_id,
             status=ApprovalStatus.APPROVED,
-            approver_id="tester",
+            approver_id=canonical_test_user_id("tester"),
         )
         events = [approval_event]
         async for ev in agen:
@@ -332,7 +335,7 @@ async def test_approval_modified_arguments_are_validated_and_executed():
     await mgr.respond_to_approval(
         req_id,
         status=ApprovalStatus.APPROVED,
-        approver_id="tester",
+        approver_id=canonical_test_user_id("tester"),
         modified_arguments={"a": 10, "b": 5},
     )
 
@@ -372,7 +375,7 @@ async def test_approval_modified_arguments_ignore_hidden_credentials_only_params
     await mgr.respond_to_approval(
         req_id,
         status=ApprovalStatus.APPROVED,
-        approver_id="tester",
+        approver_id=canonical_test_user_id("tester"),
         modified_arguments={"credentials": {"token": "user-supplied"}, "ignored": "extra"},
     )
 
@@ -404,7 +407,7 @@ async def test_tool_emits_denial_reason_as_terminal_result():
     await mgr.respond_to_approval(
         req_id,
         status=ApprovalStatus.DENIED,  # type: ignore[arg-type]
-        approver_id="tester",
+        approver_id=canonical_test_user_id("tester"),
         reason=denial_reason,
     )
 
@@ -488,7 +491,7 @@ async def test_cancelled_approval_does_not_execute_tool():
     assert req_id is not None
 
     mgr = get_approval_manager()
-    cancelled = await mgr.cancel_approval(req_id, reason="run cancelled", canceller_id="tester")
+    cancelled = await mgr.cancel_approval(req_id, reason="run cancelled", canceller_id=canonical_test_user_id("tester"))
     assert cancelled is True
 
     events = [approval_event]
@@ -528,8 +531,10 @@ async def test_human_response_rejects_backend_owned_status():
 
     mgr = get_approval_manager()
     with pytest.raises(ApprovalInvalidStatusError):
-        await mgr.respond_to_approval(req_id, status=ApprovalStatus.PENDING, approver_id="tester")
-    await mgr.cancel_approval(req_id, reason="cleanup", canceller_id="tester")
+        await mgr.respond_to_approval(
+            req_id, status=ApprovalStatus.PENDING, approver_id=canonical_test_user_id("tester")
+        )
+    await mgr.cancel_approval(req_id, reason="cleanup", canceller_id=canonical_test_user_id("tester"))
     with contextlib.suppress(Exception):
         async for _event in agen:
             pass

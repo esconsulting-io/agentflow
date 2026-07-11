@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, Request
 from fastapi.responses import JSONResponse
 
 from app.endpoints.principal_guards import is_tenant_admin_user_principal
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import local_development_features_enabled, settings
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -42,16 +42,16 @@ def _can_skip_vapi_secret() -> bool:
     return environment in _VAPI_SECRET_DEV_SKIP_ENVIRONMENTS and local_development_features_enabled()
 
 
-async def _is_tenant_admin(current_user: Auth0User) -> bool:
+async def _is_tenant_admin(current_user: AuthenticatedPrincipal) -> bool:
     return await is_tenant_admin_user_principal(
         current_user, detail="Tenant admin permission required for this call lookup."
     )
 
 
-async def _caller_can_access_call(state: VapiCallState, current_user: Auth0User) -> bool:
+async def _caller_can_access_call(state: VapiCallState, current_user: AuthenticatedPrincipal) -> bool:
     if state.tenant_id != current_user.tenant_name:
         return False
-    if state.user_id == current_user.auth0_user_id:
+    if state.user_id == current_user.user_id:
         return True
     return await _is_tenant_admin(current_user)
 
@@ -147,7 +147,7 @@ async def vapi_webhook(request: Request) -> JSONResponse:
 @router.get("/api/calls/lookup/by-phone")
 async def lookup_call_by_phone(
     phone_number: str,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> JSONResponse:
     """Find the most recent call to a phone number. Used by the frontend before vapi_call_id is known."""
     is_tenant_admin = await _is_tenant_admin(current_user)
@@ -155,7 +155,7 @@ async def lookup_call_by_phone(
         state = await find_active_by_phone(
             phone_number,
             tenant_id=current_user.tenant_name,
-            user_id=None if is_tenant_admin else current_user.auth0_user_id,
+            user_id=None if is_tenant_admin else current_user.user_id,
         )
     except ToolError as exc:
         return JSONResponse(status_code=400, content={"error": exc.message})
@@ -168,7 +168,7 @@ async def lookup_call_by_phone(
 @router.get("/api/calls/{vapi_call_id}")
 async def get_call_status(
     vapi_call_id: str,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> JSONResponse:
     """Return current call state for frontend polling."""
     state = await get_call(vapi_call_id)

@@ -4,13 +4,14 @@ from fastapi import HTTPException
 import pytest
 
 from app.endpoints import knowledge_base_scope
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
 
 
-def _user(user_id: str = "auth0|reader") -> Auth0User:
-    return Auth0User(auth0_user_id=user_id, email="reader@example.com", tenant_name="syncly")
+def _user(user_id: str = canonical_test_user_id("auth0|reader")) -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(user_id=user_id, email="reader@example.com", tenant_name="syncly")
 
 
 class _FakeDb:
@@ -21,7 +22,7 @@ class _FakeDb:
 
 @pytest.mark.asyncio
 async def test_agent_kb_scope_requires_caller_read_access(monkeypatch):
-    async def deny_private_kb(_kb_id: str, _current_user: Auth0User):
+    async def deny_private_kb(_kb_id: str, _current_user: AuthenticatedPrincipal):
         raise HTTPException(status_code=404, detail="Knowledge base not found")
 
     monkeypatch.setattr(knowledge_base_scope, "get_authorized_kb_from_database", deny_private_kb)
@@ -32,7 +33,7 @@ async def test_agent_kb_scope_requires_caller_read_access(monkeypatch):
             agent_db_id="agent-db-id",
             agent_name="MainAgent",
             requested_kb_ids=["private-kb"],
-            current_user=_user("auth0|not-owner"),
+            current_user=_user(canonical_test_user_id("auth0|not-owner")),
         )
 
     assert exc_info.value.status_code == 404
@@ -40,7 +41,7 @@ async def test_agent_kb_scope_requires_caller_read_access(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_agent_kb_scope_returns_assigned_readable_ids(monkeypatch):
-    async def allow_public_kb(_kb_id: str, _current_user: Auth0User):
+    async def allow_public_kb(_kb_id: str, _current_user: AuthenticatedPrincipal):
         return None
 
     monkeypatch.setattr(knowledge_base_scope, "get_authorized_kb_from_database", allow_public_kb)
@@ -97,7 +98,7 @@ async def test_agent_kb_scope_authorizes_requested_kbs_concurrently(monkeypatch)
     started: list[str] = []
     all_started = asyncio.Event()
 
-    async def allow_public_kb(kb_id: str, _current_user: Auth0User):
+    async def allow_public_kb(kb_id: str, _current_user: AuthenticatedPrincipal):
         started.append(kb_id)
         if len(started) == 3:
             all_started.set()
@@ -127,7 +128,7 @@ async def test_agent_kb_scope_dedupes_before_authorization(monkeypatch):
 
     authorized: list[str] = []
 
-    async def allow_public_kb(kb_id: str, _current_user: Auth0User):
+    async def allow_public_kb(kb_id: str, _current_user: AuthenticatedPrincipal):
         authorized.append(kb_id)
         return None
 

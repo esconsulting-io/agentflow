@@ -7,7 +7,7 @@ from typing import Any
 import pytest
 
 from config.settings import MAIN_AGENT_NAME
-from framework.context.tool_context import set_conversation_id, set_conversation_metadata, set_full_context
+from framework.context.tool_context import set_conversation_id, set_conversation_metadata
 from framework.models.enums import ExecutionType
 import framework.prompts  # noqa: F401 — trigger content discovery
 from framework.prompts.block_registry import (
@@ -18,6 +18,7 @@ from framework.prompts.block_registry import (
 )
 from framework.prompts.tasks_overview_snapshot import TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY
 from framework.services.graphql_client import GraphQLClientError
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 tasks = sys.modules["_prompts.tasks_overview"]
 
@@ -38,7 +39,7 @@ def _bind_block_name_context(monkeypatch: pytest.MonkeyPatch) -> object:
     registry sets around builder invocations. Tests call ``tasks.render()``
     directly, so the fixture establishes the same binding.
     """
-    monkeypatch.setattr(tasks, "get_user_id", lambda: "user-1")
+    monkeypatch.setattr(tasks, "get_user_id", lambda: canonical_test_user_id("user-1"))
     with prompt_block_name_context("tasks_overview"):
         yield
 
@@ -102,7 +103,7 @@ async def test_render_returns_wrapped_counts_when_both_succeed(
     assert captured["calls"][0]["timeout"] == tasks._TASKS_OVERVIEW_GRAPHQL_TIMEOUT_SEC
     assert captured["calls"][0]["max_attempts"] == tasks._TASKS_OVERVIEW_GRAPHQL_MAX_ATTEMPTS
     variables = captured["calls"][0]["variables"] or {}
-    assert variables["outstandingQuery"]["assignees"] == ["user-1"]
+    assert variables["outstandingQuery"]["assignees"] == [canonical_test_user_id("user-1")]
     assert variables["outstandingQuery"]["limit"] == 1
     assert "createdBy" not in variables["outstandingQuery"]
 
@@ -147,13 +148,13 @@ async def test_overdue_query_uses_before_operator(monkeypatch: pytest.MonkeyPatc
             "completed": False,
             "offset": 0,
             "limit": 1,
-            "assignees": ["user-1"],
+            "assignees": [canonical_test_user_id("user-1")],
         },
         "overdueQuery": {
             "completed": False,
             "offset": 0,
             "limit": 1,
-            "assignees": ["user-1"],
+            "assignees": [canonical_test_user_id("user-1")],
             "dueAt": "2026-03-31T22:29:50.000Z",
             "dueAtOperator": "before",
         },
@@ -233,7 +234,7 @@ async def test_render_reuses_stored_conversation_snapshot(monkeypatch: pytest.Mo
 async def test_tasks_overview_registry_build_reuses_stored_conversation_start_snapshot(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     set_conversation_id("conv-start")
     prompt_block_registry.invalidate_block_cache("tasks_overview", tenant_id="tenant-a")
     counts = iter((7, 8))

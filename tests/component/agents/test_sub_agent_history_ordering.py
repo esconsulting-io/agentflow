@@ -26,13 +26,14 @@ from framework.agents.message_seq import SEQ_KEY, strip_seq_keys
 from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.batch.processor import process_sub_agent_job
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.database.base import ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.services import ServiceRegistry
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.kwargs_utils import build_call_id
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tests.utils.agent_dispatch import execute_agent_sub_agent
 
 pytestmark = [
@@ -222,10 +223,10 @@ class TestInitialSeqPropagation:
     @pytest.fixture
     def _background_execution_context(self, monkeypatch):
         monkeypatch.setenv("INTERNAL_API_TOKEN", "test-internal-token")
-        set_full_context(
+        set_full_context_fixture(
             bearer_token="foreground-token-not-persisted",
             tenant_id="tenant_component",
-            user_id="auth0|component-user",
+            user_id=canonical_test_user_id("auth0|component-user"),
             agent_id="agent_component",
         )
         yield

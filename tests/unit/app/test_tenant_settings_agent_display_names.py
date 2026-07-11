@@ -69,7 +69,7 @@ async def test_put_tenant_agent_display_name_setting_persists_by_resolved_agent(
     response = await tenant_settings.put_tenant_agent_display_name_setting(
         tenant_settings.TenantAgentDisplayNameUpdateRequest(display_name=" Acme Copilot "),
         id="agent-main",
-        current_user=SimpleNamespace(auth0_user_id="auth0|admin"),
+        current_user=SimpleNamespace(user_id="auth0|admin"),
     )
 
     set_override.assert_awaited_once_with(
@@ -96,7 +96,7 @@ async def test_put_tenant_agent_display_name_setting_clears_blank_override(monke
     response = await tenant_settings.put_tenant_agent_display_name_setting(
         tenant_settings.TenantAgentDisplayNameUpdateRequest(display_name="   "),
         id="agent-main",
-        current_user=SimpleNamespace(auth0_user_id="auth0|admin"),
+        current_user=SimpleNamespace(user_id="auth0|admin"),
     )
 
     set_override.assert_awaited_once_with(
@@ -207,7 +207,7 @@ async def test_put_tenant_guardrail_preserves_exact_fields(monkeypatch) -> None:
             enabled=False,
         ),
         guardrail_id="pii_detection",
-        current_user=SimpleNamespace(auth0_user_id="auth0|admin"),
+        current_user=SimpleNamespace(user_id="auth0|admin"),
     )
 
     set_setting.assert_awaited_once_with(
@@ -254,7 +254,7 @@ async def test_put_tenant_guardrail_resets_when_fields_match_defaults(monkeypatc
             enabled=True,
         ),
         guardrail_id="adherence_detection",
-        current_user=SimpleNamespace(auth0_user_id="auth0|admin"),
+        current_user=SimpleNamespace(user_id="auth0|admin"),
     )
 
     set_setting.assert_awaited_once_with(
@@ -280,7 +280,7 @@ async def test_put_tenant_guardrail_rejects_unknown_id(monkeypatch) -> None:
                 enabled=True,
             ),
             guardrail_id="unknown",
-            current_user=SimpleNamespace(auth0_user_id="auth0|admin"),
+            current_user=SimpleNamespace(user_id="auth0|admin"),
         )
 
     assert exc_info.value.status_code == 404

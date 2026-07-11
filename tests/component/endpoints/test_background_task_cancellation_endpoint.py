@@ -7,21 +7,22 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import cancellation
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
-def _test_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_123",
+def _test_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_123"),
         email="user@example.com",
         tenant_name="tenant-a",
         name="Test User",
     )
 
 
-def _test_machine_without_cancellation_scope() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_123",
+def _test_machine_without_cancellation_scope() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_123"),
         email="machine@example.com",
         tenant_name="tenant-a",
         name="Machine Client",
@@ -31,7 +32,7 @@ def _test_machine_without_cancellation_scope() -> Auth0User:
     )
 
 
-def _test_machine_with_cancellation_scope() -> Auth0User:
+def _test_machine_with_cancellation_scope() -> AuthenticatedPrincipal:
     principal = _test_machine_without_cancellation_scope()
     return principal.model_copy(update={"token_scopes": ["agentflow:cancellations"]})
 
@@ -61,7 +62,7 @@ def test_cancel_background_task_allows_scoped_machine_principal():
     job = {
         "job_id": "tool_call_123",
         "status": "queued",
-        "created_by_user_id": "auth0|user_123",
+        "created_by_user_id": canonical_test_user_id("auth0|user_123"),
         "metadata": {
             "operation": "tool_async",
             "config": {"tool_call_id": "call_123"},
@@ -86,7 +87,7 @@ def test_cancel_background_task_cancels_queued_job_immediately():
     job = {
         "job_id": "tool_call_123",
         "status": "queued",
-        "created_by_user_id": "auth0|user_123",
+        "created_by_user_id": canonical_test_user_id("auth0|user_123"),
         "metadata": {
             "operation": "tool_async",
             "config": {"tool_call_id": "call_123"},
@@ -121,7 +122,7 @@ def test_cancel_background_task_requests_cancellation_for_processing_job():
     job = {
         "job_id": "tool_call_456",
         "status": "processing",
-        "created_by_user_id": "auth0|user_123",
+        "created_by_user_id": canonical_test_user_id("auth0|user_123"),
         "metadata": {
             "operation": "tool_async",
             "config": {"tool_call_id": "call_456"},
@@ -144,7 +145,9 @@ def test_cancel_background_task_requests_cancellation_for_processing_job():
     payload = response.json()
     assert payload["success"] is True
     assert payload["status"] == "cancellation_requested"
-    cancel_call_mock.assert_awaited_once_with("call_456", tenant="tenant-a", user_id="auth0|user_123")
+    cancel_call_mock.assert_awaited_once_with(
+        "call_456", tenant="tenant-a", user_id=canonical_test_user_id("auth0|user_123")
+    )
     mark_cancelled_mock.assert_not_awaited()
     update_part_mock.assert_not_awaited()
 
@@ -156,7 +159,7 @@ def test_cancel_background_task_rejects_job_owned_by_different_user():
     job = {
         "job_id": "tool_call_789",
         "status": "queued",
-        "created_by_user_id": "auth0|other_user",
+        "created_by_user_id": canonical_test_user_id("auth0|other_user"),
         "metadata": {
             "operation": "tool_async",
             "config": {"tool_call_id": "call_789"},

@@ -16,7 +16,7 @@ from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from app.endpoints.conversation_title_generation import generate_title_background, log_title_generation_error
-from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.sub_agent import SubAgent as SubAgentBase
@@ -541,32 +541,32 @@ async def _create_agent_lab_child_conversation(
 
 @router.get("/targets", response_model=AgentLabTargetListResponse)
 async def list_agent_lab_targets(
-    _current_user: Auth0User = Depends(get_current_principal),
+    _current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabTargetListResponse:
     return AgentLabTargetListResponse(targets=await _agent_lab_targets())
 
 
 @router.get("/sessions", response_model=AgentLabSessionListResponse)
 async def list_agent_lab_sessions(
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
     limit: int = Query(25, ge=1, le=100),
     offset: int = Query(0, ge=0),
 ) -> AgentLabSessionListResponse:
     session_metadata_filter = {AGENT_LAB_METADATA_KEY: {AGENT_LAB_RECORD_TYPE_KEY: AGENT_LAB_SESSION_RECORD_TYPE}}
     sessions, total = await asyncio.gather(
         ConversationService.list_conversations(
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
             limit=limit,
             offset=offset,
             origin_type=AGENT_LAB_ORIGIN_TYPE,
             metadata_contains=session_metadata_filter,
-            viewer_user_id=current_user.auth0_user_id,
+            viewer_user_id=current_user.user_id,
         ),
         ConversationService.count_conversations(
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
             origin_type=AGENT_LAB_ORIGIN_TYPE,
             metadata_contains=session_metadata_filter,
-            viewer_user_id=current_user.auth0_user_id,
+            viewer_user_id=current_user.user_id,
         ),
     )
     return AgentLabSessionListResponse(
@@ -580,7 +580,7 @@ async def list_agent_lab_sessions(
 @router.post("/sessions", response_model=AgentLabSession, status_code=status.HTTP_201_CREATED)
 async def create_agent_lab_session(
     request: AgentLabCreateSessionRequest,
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabSession:
     targets = await _resolve_targets(request.target_ids)
     title = request.title or _DEFAULT_CONVERSATION_TITLE
@@ -588,7 +588,7 @@ async def create_agent_lab_session(
     lane_title = request.title or _DEFAULT_AGENT_LAB_TITLE
     main_agent = next((target for target in targets if target.kind == "agent"), None) or targets[0]
     session = await ConversationService.create_conversation(
-        owner_user_id=current_user.auth0_user_id,
+        owner_user_id=current_user.user_id,
         title=title,
         agent_id=main_agent.agent_id,
         origin_type=AGENT_LAB_ORIGIN_TYPE,
@@ -600,7 +600,7 @@ async def create_agent_lab_session(
         lane_results = await asyncio.gather(
             *(
                 _create_agent_lab_child_conversation(
-                    user_id=current_user.auth0_user_id,
+                    user_id=current_user.user_id,
                     title=lane_title,
                     session_id=session.id,
                     target=target,
@@ -634,7 +634,7 @@ async def create_agent_lab_session(
         event="agent_lab_session_created",
         data={
             "session_id": updated.id,
-            "user_id": current_user.auth0_user_id,
+            "user_id": current_user.user_id,
             "target_ids": [target.id for target in targets],
             "lane_count": len(lanes),
         },
@@ -645,9 +645,9 @@ async def create_agent_lab_session(
 @router.get("/sessions/{session_id}", response_model=AgentLabSession)
 async def get_agent_lab_session(
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabSession:
-    conversation = await _require_agent_lab_session(session_id, current_user.auth0_user_id)
+    conversation = await _require_agent_lab_session(session_id, current_user.user_id)
     messages, messages_has_more = await _session_messages(session_id)
     return _conversation_to_session(conversation, messages, messages_has_more=messages_has_more)
 
@@ -656,9 +656,9 @@ async def get_agent_lab_session(
 async def create_agent_lab_message(
     request: AgentLabCreateMessageRequest,
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabCreateMessageResponse:
-    conversation = await _require_agent_lab_session(session_id, current_user.auth0_user_id, access_level="editor")
+    conversation = await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     session = _conversation_to_session(conversation)
     if len(session.lanes) < _MIN_TARGETS or len(session.lanes) > _MAX_TARGETS:
         raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Agent Lab session has invalid lane count")
@@ -682,14 +682,14 @@ async def create_agent_lab_message(
             "lanes": [_agent_lab_message_lane_payload(lane) for lane in lane_messages],
         },
     )
-    _schedule_agent_lab_title_generation(conversation, request.message, user_id=current_user.auth0_user_id)
+    _schedule_agent_lab_title_generation(conversation, request.message, user_id=current_user.user_id)
     logger.info(
         f"Created Agent Lab message: {message_id}",
         event="agent_lab_message_created",
         data={
             "session_id": session_id,
             "message_id": message_id,
-            "user_id": current_user.auth0_user_id,
+            "user_id": current_user.user_id,
             "lane_count": len(lane_messages),
         },
     )
@@ -712,9 +712,9 @@ async def update_agent_lab_message_lane(
     session_id: str = Path(..., description="Agent Lab session conversation ID"),
     message_id: str = Path(..., description="Agent Lab message ID"),
     target_id: str = Path(..., description="Agent Lab target ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> AgentLabUpdateMessageLaneResponse:
-    await _require_agent_lab_session(session_id, current_user.auth0_user_id, access_level="editor")
+    await _require_agent_lab_session(session_id, current_user.user_id, access_level="editor")
     part = await ConversationService.get_conversation_part(message_id)
     if part is None or part.conversation_id != session_id:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=f"Agent Lab message '{message_id}' not found")
@@ -780,7 +780,7 @@ async def update_agent_lab_message_lane(
             "recommended": updated_lane.recommended,
             "recommended_reason_present": updated_lane.recommended_reason is not None,
             "recommended_reason_characters": len(updated_lane.recommended_reason or ""),
-            "user_id": current_user.auth0_user_id,
+            "user_id": current_user.user_id,
         },
     )
     return AgentLabUpdateMessageLaneResponse(lane=updated_lane)

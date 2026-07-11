@@ -490,7 +490,7 @@ def get_s3_service(tenant: str) -> S3Service:
     """Get or create S3 service for a tenant.
 
     Args:
-        tenant: Tenant name (e.g., from Auth0User.tenant_name)
+        tenant: Tenant name (e.g., from AuthenticatedPrincipal.tenant_name)
 
     Returns:
         S3Service instance for the specified tenant

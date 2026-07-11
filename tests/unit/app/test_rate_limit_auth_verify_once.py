@@ -17,6 +17,7 @@ import pytest
 from starlette.requests import Request
 
 from app.middleware import auth0_middleware, rate_limit
+from framework.identity.principal import PrincipalRef
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -34,7 +35,7 @@ def _heavy_scope(token: str, *, client_ip: str = "203.0.113.7") -> dict[str, obj
         "headers": [
             (b"authorization", f"Bearer {token}".encode("ascii")),
             (b"snc-tenant", b"tenant-good"),
-            (b"snc-userid", b"service-user"),
+            (b"snc-userid", b"svc-client@clients"),
         ],
     }
 
@@ -69,7 +70,7 @@ async def _no_redis() -> None:
 
 def _patch_tenant_binding(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _name: None)
-    monkeypatch.setattr(auth0_middleware, "set_tenant_context", lambda _name, _user: None)
+    monkeypatch.setattr(auth0_middleware, "set_tenant_context", lambda _name: None)
 
 
 class _VerifierSpies:
@@ -162,7 +163,15 @@ async def test_user_token_verified_exactly_once_across_middleware_and_principal(
         clear_context()
 
     assert principal.principal_type == "user"
-    assert principal.auth0_user_id == "auth0|user-1"
+    assert (
+        principal.user_id
+        == PrincipalRef(
+            provider="auth0",
+            issuer="https://agentflow.example.com",
+            subject="auth0|user-1",
+            kind="human",
+        ).user_id
+    )
     assert principal.tenant_name == "tenant-good"
     # Exactly one signature verification total across the whole request.
     assert spies.calls == {"user": 1, "machine": 0, "auth_service": 0}
@@ -177,6 +186,7 @@ async def test_machine_token_verified_exactly_once_across_middleware_and_princip
 
     spies = _VerifierSpies()
     machine_claims = {
+        "iss": "https://agentflow.example.com/",
         "sub": "svc-client@clients",
         "gty": "client-credentials",
         "azp": "svc-client-id",
@@ -202,7 +212,15 @@ async def test_machine_token_verified_exactly_once_across_middleware_and_princip
         clear_context()
 
     assert principal.principal_type == "machine"
-    assert principal.auth0_user_id == "service-user"
+    assert (
+        principal.user_id
+        == PrincipalRef(
+            provider="auth0",
+            issuer="https://agentflow.example.com",
+            subject="svc-client@clients",
+            kind="service",
+        ).user_id
+    )
     assert principal.token_subject == "svc-client@clients"
     assert spies.calls == {"user": 0, "machine": 1, "auth_service": 0}
 
@@ -243,7 +261,15 @@ async def test_auth_service_token_verified_exactly_once_across_middleware_and_pr
         clear_context()
 
     assert principal.principal_type == "user"
-    assert principal.auth0_user_id == "auth0|user-1"
+    assert (
+        principal.user_id
+        == PrincipalRef(
+            provider="agentflow-auth",
+            issuer="https://auth.example.com",
+            subject="auth0|user-1",
+            kind="human",
+        ).user_id
+    )
     assert principal.tenant_name == "tenant-good"
     assert spies.calls == {"user": 0, "machine": 0, "auth_service": 1}
 
@@ -283,7 +309,15 @@ async def test_user_token_verified_exactly_once_with_get_current_user(monkeypatc
         clear_context()
 
     assert principal.principal_type == "user"
-    assert principal.auth0_user_id == "auth0|user-1"
+    assert (
+        principal.user_id
+        == PrincipalRef(
+            provider="auth0",
+            issuer="https://agentflow.example.com",
+            subject="auth0|user-1",
+            kind="human",
+        ).user_id
+    )
     assert spies.calls == {"user": 1, "machine": 0, "auth_service": 0}
 
 
@@ -328,7 +362,15 @@ async def test_dependency_token_differs_from_cache_verifies_fresh(monkeypatch):
 
     # The stale machine entry is ignored; a fresh user verification runs.
     assert principal.principal_type == "user"
-    assert principal.auth0_user_id == "auth0|user-1"
+    assert (
+        principal.user_id
+        == PrincipalRef(
+            provider="auth0",
+            issuer="https://agentflow.example.com",
+            subject="auth0|user-1",
+            kind="human",
+        ).user_id
+    )
     assert spies.calls == {"user": 1, "machine": 0, "auth_service": 0}
     # Cache now reflects the freshly verified token.
     assert scope["state"][auth0_middleware._VERIFIED_TOKEN_STATE] == token

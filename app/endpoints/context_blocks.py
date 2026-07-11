@@ -12,7 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
 from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import get_agent_by_id, logger
-from app.middleware.auth0_middleware import Auth0User, get_current_user, security
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
 from framework.context.tool_context import (
@@ -211,12 +211,12 @@ def _non_preloadable_block_statuses(
 async def _bind_context_block_runtime(
     *,
     agent: Agent,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     request: ContextBlocksBuildRequest,
 ) -> None:
     await set_request_tool_context(current_user=current_user, credentials=credentials)
-    user_settings = await _load_user_settings(current_user.auth0_user_id)
+    user_settings = await _load_user_settings(current_user.user_id)
     personalization_data = _extract_personalization(user_settings) if agent.name == MAIN_AGENT_NAME else None
     if personalization_data is not None:
         set_personalization(personalization_data)
@@ -337,7 +337,7 @@ def _overall_status(blocks: list[dict[str, Any]]) -> str:
 async def _build_context_blocks_response(
     *,
     agent_id: str,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     request: ContextBlocksBuildRequest,
     preload_only: bool = False,
@@ -440,7 +440,7 @@ async def list_context_blocks(
 @router.post("/{id}/context/blocks/build", summary="Build Context Blocks")
 async def build_context_blocks(
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
     request: ContextBlocksBuildRequest = Body(default_factory=ContextBlocksBuildRequest),
 ):
@@ -464,7 +464,7 @@ async def build_context_blocks(
 )
 async def preload_context_blocks(
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
     request: ContextBlocksBuildRequest = Body(default_factory=ContextBlocksBuildRequest),
 ):

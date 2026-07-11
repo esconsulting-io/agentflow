@@ -22,7 +22,7 @@ from app.endpoints.shared import (
     get_agent_registry,
     require_sub_agent,
 )
-from app.middleware.auth0_middleware import Auth0User, get_current_principal
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from framework.agents.display_name import resolve_agent_display_name
 from framework.database.connection import get_database
 from framework.llm.model_registry import normalize_llm_config
@@ -224,7 +224,7 @@ class SubAgentResponse(BaseModel):
     icon_display: str | None = None  # Display value for the icon
     icon_color: str | None = None
     is_system_agent: bool
-    created_by_user_id: str | None  # Auth0 user ID
+    created_by_user_id: str | None  # Authenticated principal ID
     tool_count: int
     enabled: bool
     enable_reflection: bool
@@ -294,11 +294,11 @@ async def _build_sub_agent_response(
     )
 
 
-async def _require_sub_agent_control_plane_admin(current_user: Auth0User) -> None:
+async def _require_sub_agent_control_plane_admin(current_user: AuthenticatedPrincipal) -> None:
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for sub-agent changes.")
 
 
-async def _require_user_or_sub_agent_control_plane_admin(current_principal: Auth0User) -> None:
+async def _require_user_or_sub_agent_control_plane_admin(current_principal: AuthenticatedPrincipal) -> None:
     """Allow normal users, or M2M principals with tenant-admin scope."""
     if current_principal.principal_type == "user":
         return
@@ -336,7 +336,7 @@ async def list_sub_agents(
         bool,
         Query(description="Include disabled sub-agent relationships for admin settings"),
     ] = False,
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """
     List all sub-agents for a parent agent.
@@ -386,7 +386,7 @@ async def list_sub_agents(
 async def create_sub_agent(
     request: SubAgentCreateRequest,
     id: str = Path(..., description="Parent agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """
     Create a new user sub-agent.
@@ -397,7 +397,7 @@ async def create_sub_agent(
         await _require_sub_agent_control_plane_admin(current_user)
         created = await SubAgentService.create_sub_agent(
             parent_agent_id=id,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
             name=request.name,
             description=request.description,
             label=request.label,
@@ -438,7 +438,7 @@ async def create_sub_agent(
 async def get_sub_agent(
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """
     Get sub-agent details.
@@ -460,7 +460,7 @@ async def update_sub_agent_enabled(
     request: SubAgentAvailabilityUpdate,
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """Enable or disable a sub-agent relationship for this parent agent."""
     await _require_sub_agent_control_plane_admin(current_user)
@@ -487,7 +487,7 @@ async def update_sub_agent_enabled(
 async def get_sub_agent_config(
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """
     Get complete sub-agent configuration (tenant-aware).
@@ -539,7 +539,7 @@ async def update_sub_agent(
     request: SubAgentUpdateRequest,
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """
     Update a sub-agent.
@@ -578,7 +578,7 @@ async def update_sub_agent(
 async def delete_sub_agent(
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """
     Delete a sub-agent.
@@ -608,7 +608,7 @@ async def delete_sub_agent(
 async def list_subagent_tools(
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """
     List tools assigned to a sub-agent.
@@ -632,7 +632,7 @@ async def assign_tool_to_subagent(
     request: ToolAssignmentRequest,
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """
     Assign an existing tool to a sub-agent.
@@ -699,7 +699,7 @@ async def remove_tool_from_subagent(
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
     tool_identifier: str = Path(..., description="Tool ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """
     Remove a tool assignment from a sub-agent.
@@ -756,7 +756,7 @@ async def remove_tool_from_subagent(
 async def get_available_tools(
     id: str = Path(..., description="Parent agent ID"),
     subagent_id: str = Path(..., description="Sub-agent ID"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ):
     """
     Get catalog of parent-agent tools available for assignment to sub-agent.

@@ -29,10 +29,11 @@ import pytest
 
 from framework import base_client
 from framework.base_client import BaseClientSingleton
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.models.executable import Event, EventType
 from framework.services.graphql_client import GraphQLClient, GraphQLProfile
 from framework.tools.tool import Tool
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.users import user_tools
 
 # Matches the existing tests/component/* convention; component tests mark
@@ -267,10 +268,10 @@ class TestResolveUsersHappyPath:
 
         # Seed bearer+tenant context the way a real request would, so the auth
         # branches in GraphQLClient.execute actually exercise.
-        set_full_context(
+        set_full_context_fixture(
             bearer_token="test-user-bearer",
             tenant_id="tenant-abc",
-            user_id="auth0|test-user",
+            user_id=canonical_test_user_id("auth0|test-user"),
         )
 
         async with _install_graphql_mock(_graphql_ok(users_payload)) as captured:
@@ -329,10 +330,10 @@ class TestResolveUsersHappyPath:
         """When the request context has a bearer token, it must be forwarded
         verbatim. The profile's static token is only a fallback.
         """
-        set_full_context(
+        set_full_context_fixture(
             bearer_token="override-bearer-for-this-request",
             tenant_id="tenant-abc",
-            user_id="auth0|override-user",
+            user_id=canonical_test_user_id("auth0|override-user"),
         )
         async with _install_graphql_mock(
             _graphql_ok({"users": [{"userId": "u-1", "email": "a@b.com"}]}),

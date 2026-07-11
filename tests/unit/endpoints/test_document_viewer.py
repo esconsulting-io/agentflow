@@ -8,21 +8,22 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 import app.endpoints.document_viewer as document_viewer
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.asyncio
 
 
-def _auth_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|viewer-user",
+def _auth_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|viewer-user"),
         email="viewer@example.com",
         tenant_name="test-tenant",
     )
 
 
 def _patch_attachment_metadata(monkeypatch: pytest.MonkeyPatch, metadata: dict[str, Any]) -> None:
-    async def _authorized_metadata(_file_id: str, _current_user: Auth0User) -> dict[str, Any]:
+    async def _authorized_metadata(_file_id: str, _current_user: AuthenticatedPrincipal) -> dict[str, Any]:
         return metadata
 
     monkeypatch.setattr(document_viewer, "get_authorized_attachment_metadata", _authorized_metadata)
@@ -44,7 +45,7 @@ class _FakeS3Service:
 async def test_kb_document_viewer_uses_document_reference(monkeypatch: pytest.MonkeyPatch):
     state: dict[str, Any] = {"downloads": [], "metadata_keys": [], "s3_tenants": []}
 
-    async def _authorized_kb(kb_id: str, current_user: Auth0User):
+    async def _authorized_kb(kb_id: str, current_user: AuthenticatedPrincipal):
         state["authorized"] = {"kb_id": kb_id, "tenant": current_user.tenant_name}
         return SimpleNamespace(id="kb-db-id")
 
@@ -88,7 +89,7 @@ async def test_kb_document_viewer_uses_document_reference(monkeypatch: pytest.Mo
 async def test_kb_document_viewer_falls_back_to_scoped_file_path(monkeypatch: pytest.MonkeyPatch):
     state: dict[str, Any] = {"downloads": [], "metadata_keys": [], "s3_tenants": []}
 
-    async def _authorized_kb(kb_id: str, _current_user: Auth0User):
+    async def _authorized_kb(kb_id: str, _current_user: AuthenticatedPrincipal):
         return SimpleNamespace(id=f"resolved-{kb_id}")
 
     def _get_s3_service(tenant_name: str):
@@ -111,7 +112,7 @@ async def test_kb_document_viewer_falls_back_to_scoped_file_path(monkeypatch: py
 
 
 async def test_kb_document_viewer_requires_document_locator(monkeypatch: pytest.MonkeyPatch):
-    async def _authorized_kb(_kb_id: str, _current_user: Auth0User):
+    async def _authorized_kb(_kb_id: str, _current_user: AuthenticatedPrincipal):
         return SimpleNamespace(id="kb-1")
 
     monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_authorized_kb_from_database", _authorized_kb)
@@ -124,7 +125,7 @@ async def test_kb_document_viewer_requires_document_locator(monkeypatch: pytest.
 
 
 async def test_kb_document_viewer_rejects_padded_kb_id_before_authorization(monkeypatch: pytest.MonkeyPatch):
-    async def _authorized_kb(_kb_id: str, _current_user: Auth0User):
+    async def _authorized_kb(_kb_id: str, _current_user: AuthenticatedPrincipal):
         raise AssertionError("KB authorization should not run for padded kb_id")
 
     monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_authorized_kb_from_database", _authorized_kb)
@@ -141,7 +142,7 @@ async def test_kb_document_viewer_rejects_padded_kb_id_before_authorization(monk
 
 
 async def test_kb_document_viewer_rejects_padded_document_id_before_authorization(monkeypatch: pytest.MonkeyPatch):
-    async def _authorized_kb(_kb_id: str, _current_user: Auth0User):
+    async def _authorized_kb(_kb_id: str, _current_user: AuthenticatedPrincipal):
         raise AssertionError("KB authorization should not run for padded document_id")
 
     monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_authorized_kb_from_database", _authorized_kb)
@@ -158,7 +159,7 @@ async def test_kb_document_viewer_rejects_padded_document_id_before_authorizatio
 
 
 async def test_kb_document_viewer_rejects_padded_file_path_before_authorization(monkeypatch: pytest.MonkeyPatch):
-    async def _authorized_kb(_kb_id: str, _current_user: Auth0User):
+    async def _authorized_kb(_kb_id: str, _current_user: AuthenticatedPrincipal):
         raise AssertionError("KB authorization should not run for padded file_path")
 
     monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_authorized_kb_from_database", _authorized_kb)
@@ -175,7 +176,7 @@ async def test_kb_document_viewer_rejects_padded_file_path_before_authorization(
 
 
 async def test_kb_document_viewer_raises_when_document_id_is_unknown(monkeypatch: pytest.MonkeyPatch):
-    async def _authorized_kb(_kb_id: str, _current_user: Auth0User):
+    async def _authorized_kb(_kb_id: str, _current_user: AuthenticatedPrincipal):
         return SimpleNamespace(id="kb-1")
 
     async def _document_reference(kb_id: str, document_id: str | None, file_path: str | None):
@@ -231,7 +232,7 @@ async def test_attachment_document_viewer_returns_standard_payload(monkeypatch: 
 
 
 async def test_attachment_document_viewer_rejects_padded_file_id_before_metadata(monkeypatch: pytest.MonkeyPatch):
-    async def _authorized_metadata(_file_id: str, _current_user: Auth0User) -> dict[str, Any]:
+    async def _authorized_metadata(_file_id: str, _current_user: AuthenticatedPrincipal) -> dict[str, Any]:
         raise AssertionError("attachment metadata lookup should not run for padded file_id")
 
     monkeypatch.setattr(document_viewer, "get_authorized_attachment_metadata", _authorized_metadata)
@@ -372,7 +373,7 @@ async def test_canonical_document_viewer_route_dispatches_to_kb_viewer(monkeypat
         "encoding": "utf-8",
     }
 
-    async def _current_user() -> Auth0User:
+    async def _current_user() -> AuthenticatedPrincipal:
         return _auth_user()
 
     async def _get_viewer(**kwargs: Any):
@@ -404,7 +405,7 @@ async def test_canonical_document_viewer_route_dispatches_to_kb_viewer(monkeypat
 async def test_canonical_document_viewer_route_dispatches_to_attachment_viewer(monkeypatch: pytest.MonkeyPatch):
     from app.asgi import app
 
-    async def _current_user() -> Auth0User:
+    async def _current_user() -> AuthenticatedPrincipal:
         return _auth_user()
 
     metadata = {

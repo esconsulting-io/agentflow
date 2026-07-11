@@ -6,11 +6,11 @@ from collections.abc import Iterable
 
 from fastapi import HTTPException, status
 
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 
 
 def require_resource_scope_for_machine(
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
     scope: str,
     *,
     admin_scopes: Iterable[str],
@@ -34,9 +34,9 @@ def require_resource_scope_for_machine(
     )
 
 
-def require_skill_scope_for_machine(current_user: Auth0User, scope: str) -> None:
+def require_skill_scope_for_machine(current_user: AuthenticatedPrincipal, scope: str) -> None:
     require_resource_scope_for_machine(current_user, scope, admin_scopes={"skills:admin", "skills:*"})
 
 
-def require_artifact_scope_for_machine(current_user: Auth0User, scope: str) -> None:
+def require_artifact_scope_for_machine(current_user: AuthenticatedPrincipal, scope: str) -> None:
     require_resource_scope_for_machine(current_user, scope, admin_scopes={"artifacts:admin", "artifacts:*"})

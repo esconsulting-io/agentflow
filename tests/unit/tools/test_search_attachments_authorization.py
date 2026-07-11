@@ -1,8 +1,9 @@
 from fastapi import HTTPException
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.basic import file_operations
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -35,32 +36,32 @@ async def test_search_attachments_filters_conversation_and_unlinked_results(monk
             file_id="file_allowed_conv",
             original_name="allowed-conversation.pdf",
             conversation_id="conv-ok",
-            uploaded_by_user_id="auth0|other",
+            uploaded_by_user_id=canonical_test_user_id("auth0|other"),
         ),
         _attachment_row(
             file_id="file_allowed_conv_2",
             original_name="allowed-conversation-2.pdf",
             conversation_id="conv-ok",
-            uploaded_by_user_id="auth0|other",
+            uploaded_by_user_id=canonical_test_user_id("auth0|other"),
         ),
         _attachment_row(
             file_id="file_denied_conv",
             original_name="denied-conversation.pdf",
             conversation_id="conv-denied",
-            uploaded_by_user_id="auth0|other",
+            uploaded_by_user_id=canonical_test_user_id("auth0|other"),
         ),
         _attachment_row(
             file_id="file_owner_unlinked",
             original_name="owner-unlinked.pdf",
             conversation_id=None,
-            uploaded_by_user_id="auth0|owner",
+            uploaded_by_user_id=canonical_test_user_id("auth0|owner"),
             estimated_tokens=None,
         ),
         _attachment_row(
             file_id="file_other_unlinked",
             original_name="other-unlinked.pdf",
             conversation_id=None,
-            uploaded_by_user_id="auth0|other",
+            uploaded_by_user_id=canonical_test_user_id("auth0|other"),
         ),
     ]
 
@@ -70,7 +71,7 @@ async def test_search_attachments_filters_conversation_and_unlinked_results(monk
     access_calls: list[str] = []
 
     async def _require_conversation_access(conversation_id: str, user_id: str):
-        assert user_id == "auth0|owner"
+        assert user_id == canonical_test_user_id("auth0|owner")
         access_calls.append(conversation_id)
         if conversation_id == "conv-denied":
             raise HTTPException(status_code=404, detail="not found")
@@ -78,10 +79,10 @@ async def test_search_attachments_filters_conversation_and_unlinked_results(monk
     monkeypatch.setattr(file_operations, "search_attachment_files", _search_attachment_files)
     monkeypatch.setattr(file_operations, "require_conversation_access", _require_conversation_access)
     clear_context()
-    set_full_context(
+    set_full_context_fixture(
         bearer_token=None,
         tenant_id="tenant-a",
-        user_id="auth0|owner",
+        user_id=canonical_test_user_id("auth0|owner"),
         is_tenant_admin=False,
     )
 
@@ -105,7 +106,7 @@ async def test_search_attachments_does_not_trim_padded_conversation_ids(monkeypa
             file_id="file_padded_conv",
             original_name="padded-conversation.pdf",
             conversation_id=" conv-ok ",
-            uploaded_by_user_id="auth0|other",
+            uploaded_by_user_id=canonical_test_user_id("auth0|other"),
         )
     ]
 
@@ -118,10 +119,10 @@ async def test_search_attachments_does_not_trim_padded_conversation_ids(monkeypa
     monkeypatch.setattr(file_operations, "search_attachment_files", _search_attachment_files)
     monkeypatch.setattr(file_operations, "require_conversation_access", _require_conversation_access)
     clear_context()
-    set_full_context(
+    set_full_context_fixture(
         bearer_token=None,
         tenant_id="tenant-a",
-        user_id="auth0|owner",
+        user_id=canonical_test_user_id("auth0|owner"),
         is_tenant_admin=False,
     )
 
@@ -139,13 +140,13 @@ async def test_search_attachments_tenant_admin_can_see_all_results_without_row_a
             file_id="file_denied_conv",
             original_name="denied-conversation.pdf",
             conversation_id="conv-denied",
-            uploaded_by_user_id="auth0|other",
+            uploaded_by_user_id=canonical_test_user_id("auth0|other"),
         ),
         _attachment_row(
             file_id="file_other_unlinked",
             original_name="other-unlinked.pdf",
             conversation_id=None,
-            uploaded_by_user_id="auth0|other",
+            uploaded_by_user_id=canonical_test_user_id("auth0|other"),
         ),
     ]
 
@@ -158,10 +159,10 @@ async def test_search_attachments_tenant_admin_can_see_all_results_without_row_a
     monkeypatch.setattr(file_operations, "search_attachment_files", _search_attachment_files)
     monkeypatch.setattr(file_operations, "require_conversation_access", _require_conversation_access)
     clear_context()
-    set_full_context(
+    set_full_context_fixture(
         bearer_token=None,
         tenant_id="tenant-a",
-        user_id="auth0|admin",
+        user_id=canonical_test_user_id("auth0|admin"),
         is_tenant_admin=True,
     )
 
@@ -184,7 +185,7 @@ async def test_read_file_direct_uuid_requires_attachment_access(monkeypatch):
             "file_size": 128,
             "uploaded_at": "2026-05-03T12:00:00+00:00",
             "conversation_id": "conv-private",
-            "uploaded_by_user_id": "auth0|other",
+            "uploaded_by_user_id": canonical_test_user_id("auth0|other"),
         }
 
     async def _get_attachment_content(_file_id: str, tenant: str | None = None):
@@ -192,17 +193,17 @@ async def test_read_file_direct_uuid_requires_attachment_access(monkeypatch):
 
     async def _require_conversation_access(conversation_id: str, user_id: str):
         assert conversation_id == "conv-private"
-        assert user_id == "auth0|owner"
+        assert user_id == canonical_test_user_id("auth0|owner")
         raise HTTPException(status_code=404, detail="not found")
 
     monkeypatch.setattr(file_operations, "get_attachment_metadata", _get_attachment_metadata)
     monkeypatch.setattr(file_operations, "get_attachment_content", _get_attachment_content)
     monkeypatch.setattr(file_operations, "require_conversation_access", _require_conversation_access)
     clear_context()
-    set_full_context(
+    set_full_context_fixture(
         bearer_token=None,
         tenant_id="tenant-a",
-        user_id="auth0|owner",
+        user_id=canonical_test_user_id("auth0|owner"),
         is_tenant_admin=False,
     )
 
@@ -225,7 +226,7 @@ async def test_read_file_direct_uuid_authorizes_before_fetching_content(monkeypa
             "file_size": 128,
             "uploaded_at": "2026-05-03T12:00:00+00:00",
             "conversation_id": "conv-allowed",
-            "uploaded_by_user_id": "auth0|other",
+            "uploaded_by_user_id": canonical_test_user_id("auth0|other"),
         }
 
     async def _require_conversation_access(conversation_id: str, user_id: str):
@@ -240,7 +241,7 @@ async def test_read_file_direct_uuid_authorizes_before_fetching_content(monkeypa
                 "file_size": 128,
                 "uploaded_at": "2026-05-03T12:00:00+00:00",
                 "conversation_id": "conv-allowed",
-                "uploaded_by_user_id": "auth0|other",
+                "uploaded_by_user_id": canonical_test_user_id("auth0|other"),
             },
             "content": {"summary": "allowed", "text": "visible text"},
         }
@@ -249,10 +250,10 @@ async def test_read_file_direct_uuid_authorizes_before_fetching_content(monkeypa
     monkeypatch.setattr(file_operations, "require_conversation_access", _require_conversation_access)
     monkeypatch.setattr(file_operations, "get_attachment_content", _get_attachment_content)
     clear_context()
-    set_full_context(
+    set_full_context_fixture(
         bearer_token=None,
         tenant_id="tenant-a",
-        user_id="auth0|owner",
+        user_id=canonical_test_user_id("auth0|owner"),
         is_tenant_admin=False,
     )
 
@@ -263,7 +264,7 @@ async def test_read_file_direct_uuid_authorizes_before_fetching_content(monkeypa
 
     assert calls == [
         ("metadata", file_id, "tenant-a"),
-        ("access", "conv-allowed", "auth0|owner"),
+        ("access", "conv-allowed", canonical_test_user_id("auth0|owner")),
         ("content", file_id, "tenant-a"),
     ]
     assert "visible text" in output
@@ -272,10 +273,10 @@ async def test_read_file_direct_uuid_authorizes_before_fetching_content(monkeypa
 async def test_file_tools_use_isolated_workspace(monkeypatch, tmp_path):
     monkeypatch.setattr(file_operations, "TOOL_WORKSPACE_BASE", tmp_path)
     clear_context()
-    set_full_context(
+    set_full_context_fixture(
         bearer_token=None,
         tenant_id="tenant-a",
-        user_id="auth0|owner",
+        user_id=canonical_test_user_id("auth0|owner"),
         is_tenant_admin=False,
     )
 
@@ -293,7 +294,9 @@ async def test_file_tools_use_isolated_workspace(monkeypatch, tmp_path):
     assert "Successfully wrote" in write_result
     assert "Successfully edited" in edit_result
     assert read_result == "hello"
-    workspace = tmp_path / "tenant-a" / "auth0_owner"
+    workspace = (
+        tmp_path / "tenant-a" / file_operations._safe_workspace_segment(canonical_test_user_id("auth0|owner"), "User")
+    )
     output_file = workspace / "notes.txt"
     assert output_file.read_text() == "hello"
     assert workspace.stat().st_mode & 0o777 == 0o700
@@ -303,10 +306,10 @@ async def test_file_tools_use_isolated_workspace(monkeypatch, tmp_path):
 async def test_list_directory_allows_workspace_root(monkeypatch, tmp_path):
     monkeypatch.setattr(file_operations, "TOOL_WORKSPACE_BASE", tmp_path)
     clear_context()
-    set_full_context(
+    set_full_context_fixture(
         bearer_token=None,
         tenant_id="tenant-a",
-        user_id="auth0|owner",
+        user_id=canonical_test_user_id("auth0|owner"),
         is_tenant_admin=False,
     )
 

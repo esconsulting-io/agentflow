@@ -51,7 +51,7 @@ def has_runtime_scope_context(principal: Any) -> bool:
     if not isinstance(provider, str) or provider.strip().lower() in _NOOP_RUNTIME_PROVIDERS:
         return False
     scope_path = getattr(principal, "runtime_scope_path", None)
-    return isinstance(scope_path, list) and bool(scope_path)
+    return isinstance(scope_path, (list, tuple)) and bool(scope_path)
 
 
 def merge_runtime_effective_settings(user_settings: dict[str, Any], principal: Any) -> dict[str, Any]:

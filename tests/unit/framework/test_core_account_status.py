@@ -4,8 +4,9 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.utils.shared_cache import SharedCache
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = pytest.mark.unit
 
@@ -23,7 +24,7 @@ async def test_core_account_unprovisioned_cache_emits_domain_observability(
         metric_calls.append((metric, tags))
 
     clear_context()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-a")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-a"))
     monkeypatch.setattr("config.settings.REDIS_URL", "", raising=False)
     monkeypatch.setattr(
         core_account_status,

@@ -23,7 +23,7 @@ from app.endpoints.attachment_access import (
 )
 from app.endpoints.document_viewer import get_attachment_document_view
 from app.endpoints.shared import MessageResponse, get_agent_by_id
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.artifacts.attachment_formats import ATTACHMENT_SOURCE_TAGS
 from framework.attachments import delete_attachment, get_attachment_content, ingest_file, search_attachment_files
 from framework.logging.enhanced_logger import get_logger
@@ -154,7 +154,7 @@ def _download_headers(filename: str, media_type: str | None) -> dict[str, str]:
 
 @router.post("/{id}/attachments", response_model=AttachmentResponse)
 async def upload_attachment(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     id: str = Path(..., description="The agent ID"),
     conversation_id: str = Form(..., description="Conversation ID for the attachment"),
     file: UploadFile = _FILE_UPLOAD,
@@ -167,7 +167,7 @@ async def upload_attachment(
     """
 
     conversation_id = _validate_conversation_id(conversation_id, required=True)
-    await require_conversation_access(conversation_id, current_user.auth0_user_id)
+    await require_conversation_access(conversation_id, current_user.user_id)
 
     agent = await get_agent_by_id(id)
     agent_metadata_id = _agent_metadata_id(agent, id)
@@ -219,7 +219,7 @@ async def upload_attachment(
             agent_id=agent_metadata_id,
             conversation_id=conversation_id,
             tenant=current_user.tenant_name,  # Upload to tenant-scoped S3 bucket
-            uploaded_by_user_id=current_user.auth0_user_id,
+            uploaded_by_user_id=current_user.user_id,
         )
 
         metadata = result["metadata"]
@@ -245,7 +245,7 @@ async def upload_attachment(
 
 @router.get("/{id}/attachments", response_model=AttachmentListResponse)
 async def list_attachments(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     id: str = Path(..., description="The agent ID"),
     conversation_id: str | None = None,
     file_type: str | None = None,
@@ -259,7 +259,7 @@ async def list_attachments(
     agent_metadata_id = await _get_agent_metadata_id(id)
     conversation_id = _validate_conversation_id(conversation_id, required=False)
     if conversation_id:
-        await require_conversation_access(conversation_id, current_user.auth0_user_id)
+        await require_conversation_access(conversation_id, current_user.user_id)
 
     try:
         # Search attachments
@@ -294,7 +294,7 @@ async def list_attachments(
 
 @router.get("/{id}/attachments/{file_id}")
 async def get_attachment_details(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
 ):
@@ -334,7 +334,7 @@ async def get_attachment_details(
 
 @router.delete("/{id}/attachments/{file_id}", response_model=MessageResponse)
 async def delete_attachment_endpoint(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
 ):
@@ -361,7 +361,7 @@ async def delete_attachment_endpoint(
 
 @router.get("/{id}/attachments/{file_id}/content")
 async def get_attachment_content_endpoint(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
 ):
@@ -371,7 +371,7 @@ async def get_attachment_content_endpoint(
 
 @router.get("/{id}/attachments/{file_id}/download")
 async def download_attachment(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     id: str = Path(..., description="The agent ID"),
     file_id: str = Path(..., description="The file ID"),
 ):
@@ -435,7 +435,7 @@ _ALLOWED_UPLOAD_SOURCES = ATTACHMENT_SOURCE_TAGS | frozenset({"chart_png"})
 # Universal attachment upload (no agent requirement)
 @universal_router.post("", response_model=AttachmentResponse)
 async def upload_universal_attachment(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     conversation_id: str | None = Form(None, description="Conversation ID for the attachment"),
     source: str | None = Form(
         None,
@@ -465,7 +465,7 @@ async def upload_universal_attachment(
 
     if conversation_id:
         try:
-            await require_conversation_access(conversation_id, current_user.auth0_user_id)
+            await require_conversation_access(conversation_id, current_user.user_id)
         except HTTPException as exc:
             if exc.status_code == 404:
                 raise HTTPException(status_code=400, detail=f"conversation_id not found: {conversation_id}") from exc
@@ -522,7 +522,7 @@ async def upload_universal_attachment(
             agent_id="universal",  # Use universal agent_id
             conversation_id=conversation_id,
             tenant=current_user.tenant_name,  # Upload to tenant-scoped S3 bucket
-            uploaded_by_user_id=current_user.auth0_user_id,
+            uploaded_by_user_id=current_user.user_id,
             source=normalized_source,
         )
 
@@ -550,7 +550,7 @@ async def upload_universal_attachment(
 # Universal attachment listing (no agent requirement)
 @universal_router.get("", response_model=AttachmentListResponse)
 async def list_universal_attachments(
-    current_user: Auth0User = Depends(get_current_user),  # Required for tenant context
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),  # Required for tenant context
     conversation_id: str | None = None,
     file_type: str | None = None,
     query: str | None = None,
@@ -561,7 +561,7 @@ async def list_universal_attachments(
     """
     conversation_id = _validate_conversation_id(conversation_id, required=False)
     if conversation_id:
-        await require_conversation_access(conversation_id, current_user.auth0_user_id)
+        await require_conversation_access(conversation_id, current_user.user_id)
 
     # Search attachments without agent_id filter
     results = await search_attachment_files(
@@ -593,7 +593,7 @@ async def list_universal_attachments(
 # Universal attachment details (no agent requirement)
 @universal_router.get("/{file_id}")
 async def get_universal_attachment_details(
-    current_user: Auth0User = Depends(get_current_user),  # Required for tenant context
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),  # Required for tenant context
     file_id: str = Path(..., description="The file ID"),
 ):
     """Get detailed information about a specific attachment."""
@@ -626,7 +626,7 @@ async def get_universal_attachment_details(
 # Universal attachment content (no agent requirement)
 @universal_router.get("/{file_id}/content")
 async def get_universal_attachment_content(
-    current_user: Auth0User = Depends(get_current_user),  # Required for tenant context
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),  # Required for tenant context
     file_id: str = Path(..., description="The file ID"),
 ):
     """Get full text content of an attachment for preview."""
@@ -636,7 +636,7 @@ async def get_universal_attachment_content(
 # Universal attachment deletion (no agent requirement)
 @universal_router.delete("/{file_id}", response_model=MessageResponse)
 async def delete_universal_attachment(
-    current_user: Auth0User = Depends(get_current_user),  # Required for tenant context
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),  # Required for tenant context
     file_id: str = Path(..., description="The file ID"),
 ):
     """Delete an attachment."""
@@ -666,7 +666,7 @@ async def download_universal_attachment(
             "the ondelete=SET NULL orphan-attachment race for replayed conversations."
         ),
     ),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Download the original attachment file."""
 

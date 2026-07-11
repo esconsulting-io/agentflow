@@ -48,7 +48,7 @@ from app.endpoints.shared import (
     require_sub_agent,
 )
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import local_development_features_enabled
 from framework.agents.agent import Agent
 from framework.agents.display_name import resolve_agent_display_name, resolve_tool_display_name
@@ -739,19 +739,19 @@ async def _build_tool_info(
     )
 
 
-def _require_can_mutate_persisted_tool(tool_data, current_user: Auth0User) -> None:
+def _require_can_mutate_persisted_tool(tool_data, current_user: AuthenticatedPrincipal) -> None:
     """Reject edits to system tools or user tools owned by a different user."""
     if tool_data.is_system_tool:
         raise HTTPException(status_code=403, detail="System tools cannot be modified through this endpoint")
     owner = getattr(tool_data, "created_by_user_id", None)
-    if owner and owner != current_user.auth0_user_id:
+    if owner and owner != current_user.user_id:
         raise HTTPException(status_code=403, detail="Not authorized to modify this tool")
 
 
 async def _delete_persisted_user_tool_if_unassigned(
     persisted: ToolData,
     *,
-    current_user: Auth0User,
+    current_user: AuthenticatedPrincipal,
 ) -> None:
     """Soft-delete a persisted user tool when it has no active agent assignments."""
     if (persisted.metadata or {}).get(TOOL_INACTIVE_REASON_KEY) == TOOL_INACTIVE_REASON_DELETED:
@@ -781,7 +781,9 @@ async def _delete_persisted_user_tool_if_unassigned(
         )
 
 
-async def _resolve_persisted_user_tool_for_delete(tool_identifier: str, current_user: Auth0User) -> ToolData:
+async def _resolve_persisted_user_tool_for_delete(
+    tool_identifier: str, current_user: AuthenticatedPrincipal
+) -> ToolData:
     persisted = await ToolService.get_tool(tool_identifier)
     if persisted is None:
         persisted = await ToolService.get_tool_by_name(tool_identifier, include_inactive=True)
@@ -795,7 +797,7 @@ async def _resolve_persisted_user_tool_for_delete(tool_identifier: str, current_
     return persisted
 
 
-async def _require_agent_control_plane_admin(current_user: Auth0User) -> None:
+async def _require_agent_control_plane_admin(current_user: AuthenticatedPrincipal) -> None:
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for agent control-plane changes."
     )
@@ -1111,7 +1113,7 @@ async def list_global_tools(
     include_disabled: Annotated[
         bool, Query(description="Include tenant-global disabled tools for admin settings")
     ] = False,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """List tenant-global tools independent of per-agent assignment.
 
@@ -1153,7 +1155,7 @@ async def list_global_tools(
 async def update_global_tool_enabled(
     update: ToolAvailabilityUpdate,
     tool_identifier: str = Path(..., description="The tool ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Enable or disable a tool for the whole tenant environment."""
     await _require_agent_control_plane_admin(current_user)
@@ -1188,7 +1190,7 @@ async def update_global_tool_enabled(
 async def update_global_tool_approval(
     update: ToolApprovalUpdate,
     tool_identifier: str = Path(..., description="The tool ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Update tenant-global approval defaults for a catalog tool."""
     await _require_agent_control_plane_admin(current_user)
@@ -1229,7 +1231,7 @@ async def update_global_tool_approval(
 @router.delete("/tools/catalog/{tool_identifier}", response_model=MessageResponse)
 async def delete_catalog_tool(
     tool_identifier: str = Path(..., description="The tool ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Permanently delete a persisted user-created tool from the tenant catalog."""
     await _require_agent_control_plane_admin(current_user)
@@ -1243,7 +1245,7 @@ async def delete_catalog_tool(
 
 @router.get("/{id}", response_model=AgentInfo)
 async def get_agent_info(
-    id: str = Path(..., description="The agent ID"), current_user: Auth0User = Depends(get_current_user)
+    id: str = Path(..., description="The agent ID"), current_user: AuthenticatedPrincipal = Depends(get_current_user)
 ):
     """Get basic information about an agent."""
     agent = await get_agent_by_id(id)
@@ -1253,7 +1255,7 @@ async def get_agent_info(
 @router.delete("/{id}")
 async def remove_agent(
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """
     Delete an agent from the database.
@@ -1287,7 +1289,7 @@ async def remove_agent(
 @router.get("/{id}/config", response_model=AgentConfigResponse)
 async def get_agent_config(
     id: str,
-    current_user: Auth0User = Depends(get_current_user),  # noqa: ARG001 — router auth plus explicit schema
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),  # noqa: ARG001 — router auth plus explicit schema
 ) -> AgentConfigResponse:
     """Get complete agent configuration."""
     db = await get_database()
@@ -1302,7 +1304,7 @@ async def get_agent_config(
 async def patch_agent_config(
     config_update: AgentConfigUpdate,
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> AgentConfigResponse:
     """
     Update main agent configuration (partial update, authenticated).
@@ -1315,7 +1317,7 @@ async def patch_agent_config(
     response = await _apply_agent_config_updates(id, config_update)
     await record_audit_event(
         tenant_name=current_user.tenant_name,
-        actor_user_id=current_user.auth0_user_id,
+        actor_user_id=current_user.user_id,
         actor_principal_type=current_user.principal_type,
         action="agent.config.update",
         resource_type="agent",
@@ -1337,7 +1339,7 @@ async def list_tools(
     include_disabled: Annotated[
         bool, Query(description="Include disabled tool assignments for admin settings")
     ] = False,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """List all tools available to an agent.
 
@@ -1420,7 +1422,7 @@ async def update_tool_approval(
     id: str,
     tool_identifier: str,
     update: ToolApprovalUpdate,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_agent_control_plane_admin(current_user)
     require_tool_scope_for_machine(current_user, "tools:approve-config")
@@ -1464,7 +1466,7 @@ async def update_tool_assignment_config(
     update: ToolAssignmentConfigUpdate,
     id: str = Path(..., description="The agent ID"),
     tool_identifier: str = Path(..., description="The tool ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Update per-agent runtime config for an assigned tool."""
     await _require_agent_control_plane_admin(current_user)
@@ -1516,7 +1518,7 @@ async def update_tool_enabled(
     update: ToolAvailabilityUpdate,
     id: str = Path(..., description="The agent ID"),
     tool_identifier: str = Path(..., description="The tool ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Enable or disable a tool assignment for an agent without deleting the tool."""
     await _require_agent_control_plane_admin(current_user)
@@ -1580,7 +1582,7 @@ async def update_tool_enabled(
 async def register_tool(
     request: ToolRegistrationRequest,
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """
     Create and register a new tool with an agent.
@@ -1624,7 +1626,7 @@ async def register_tool(
 
     create_kwargs = {
         "agent_id": id,
-        "user_id": current_user.auth0_user_id,
+        "user_id": current_user.user_id,
         "name": request.name,
         "description": request.description,
         "function_code": request.function_code,
@@ -1799,7 +1801,7 @@ def _build_args_schema_from_code(code_str: str) -> dict:
 async def generate_tool_code(
     request: ToolGenerationRequest,
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Generate Python function code for a tool using the configured LLM service."""
     try:
@@ -1934,7 +1936,7 @@ async def generate_tool_code(
 async def dry_run_tool(
     request: ToolDryRunRequest,
     id: str = Path(..., description="The agent ID"),  # noqa: ARG001 — route grouping only
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Execute provided tool code in a sandbox with arguments and return results (no registration)."""
     await _require_agent_control_plane_admin(current_user)
@@ -2005,7 +2007,7 @@ async def update_tool(
     request: ToolUpdateRequest,
     id: str = Path(..., description="The agent ID"),
     tool_identifier: str = Path(..., description="The tool ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Update a persistent user-created tool and increment its revision."""
     await _require_agent_control_plane_admin(current_user)
@@ -2175,7 +2177,7 @@ async def update_tool(
 async def persist_tool(
     request: ToolPersistenceRequest,
     id: str = Path(..., description="The agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Persist tool code to tools/user/ as a decorated module for auto-discovery on restart."""
     await _require_agent_control_plane_admin(current_user)
@@ -2218,7 +2220,7 @@ async def unregister_tool(
         bool,
         Query(description="When true, also delete the persisted tool if it has no remaining agent assignments"),
     ] = False,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Disable a tool assignment for an agent."""
     await _require_agent_control_plane_admin(current_user)

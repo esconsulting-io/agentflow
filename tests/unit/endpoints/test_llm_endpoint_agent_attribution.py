@@ -19,10 +19,11 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 import app.endpoints.llm as llm_endpoint
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import get_current_user
 from framework.context.tool_context import clear_context
 from framework.llm.litellm_service import _resolve_usage_agent_id
 from framework.services.service_registry import ServiceRegistry
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -119,8 +120,8 @@ def failing_llm_service(monkeypatch) -> _RecordingLLMService:
 def _client() -> AsyncClient:
     app = FastAPI()
     app.include_router(llm_endpoint.router)
-    app.dependency_overrides[get_current_user] = lambda: Auth0User(
-        auth0_user_id="auth0|attribution-user",
+    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|attribution-user"),
         email="attribution@example.com",
         tenant_name="test-tenant",
     )

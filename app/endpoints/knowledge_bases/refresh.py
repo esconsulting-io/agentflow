@@ -2,7 +2,7 @@ from fastapi import Depends, HTTPException, Path, Query  # type: ignore
 
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.utils.datetime_utils import utc_now_naive
 
 
@@ -10,7 +10,7 @@ from framework.utils.datetime_utils import utc_now_naive
 async def refresh_knowledge_base(
     id: str = Path(...),
     force: bool = Query(False, description="Reprocess all source documents even when file hashes match."),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     kb = await get_authorized_kb_from_database(id, current_user, write=True)
 
@@ -124,7 +124,7 @@ async def refresh_knowledge_base(
 async def refresh_single_document(
     id: str = Path(..., description="Knowledge base ID"),
     document_id: str = Path(..., description="Document ID to refresh"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """
     Refresh a single document in a knowledge base.

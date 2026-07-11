@@ -7,9 +7,10 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.agents.message_seq import SEQ_KEY
-from framework.context.tool_context import clear_context, set_agent_id, set_full_context, set_tenant_context
+from framework.context.tool_context import clear_context, set_agent_id, set_auth_principal
 from framework.database.base import ConversationData, ConversationRecallMatch
 from framework.exceptions import ToolError
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.conversations import search_past_conversations as spc
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -17,7 +18,9 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 @pytest.fixture(autouse=True)
 def _set_full_user_agent_context():
-    set_full_context(bearer_token=None, tenant_id="t1", user_id="u1", agent_id="MainAgent")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="t1", user_id=canonical_test_user_id("u1"), agent_id="MainAgent"
+    )
     yield
     clear_context()
 
@@ -26,7 +29,7 @@ def _make_conversation(conv_id: str, title: str = "Renewal chat") -> Conversatio
     now = datetime(2026, 5, 1, 12, 0, 0, tzinfo=timezone.utc).replace(tzinfo=None)
     return ConversationData(
         id=conv_id,
-        user_id="u1",
+        user_id=canonical_test_user_id("u1"),
         agent_id="MainAgent",
         title=title,
         created_at=now,
@@ -74,16 +77,14 @@ async def test_overlong_query_raises_tool_error():
 
 
 async def test_missing_user_id_raises_tool_error():
-    # set_full_context rejects None user_id, so unset it directly via tenant
-    # context (which accepts an optional user_id).
-    set_tenant_context("t1", None)
+    set_auth_principal(None)
     set_agent_id("MainAgent")
     with pytest.raises(ToolError, match="user_id"):
         await spc.search_past_conversations("anything")
 
 
 async def test_missing_agent_id_raises_tool_error():
-    set_full_context(bearer_token=None, tenant_id="t1", user_id="u1", agent_id=None)
+    set_full_context_fixture(bearer_token=None, tenant_id="t1", user_id=canonical_test_user_id("u1"), agent_id=None)
     with pytest.raises(ToolError, match="agent_id"):
         await spc.search_past_conversations("anything")
 
@@ -102,7 +103,7 @@ async def test_no_candidates_returns_plain_string_sentinel():
     # Verify agent_id is threaded through.
     _, kwargs = mock_search.call_args
     assert kwargs["agent_id"] == "MainAgent"
-    assert kwargs["user_id"] == "u1"
+    assert kwargs["user_id"] == canonical_test_user_id("u1")
 
 
 async def test_query_is_forwarded_without_whitespace_repair():
@@ -182,7 +183,9 @@ async def test_history_rebuild_db_error_is_swallowed():
 
 
 async def test_passes_agent_id_filter_to_service():
-    set_full_context(bearer_token=None, tenant_id="t1", user_id="u1", agent_id="SubAgentX")
+    set_full_context_fixture(
+        bearer_token=None, tenant_id="t1", user_id=canonical_test_user_id("u1"), agent_id="SubAgentX"
+    )
     with patch.object(
         spc.ConversationService,
         "search_conversations_for_recall",

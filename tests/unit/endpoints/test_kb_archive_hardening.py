@@ -8,8 +8,8 @@ from fastapi import HTTPException, UploadFile
 import pytest
 
 from app.endpoints.knowledge_bases import create_from_files
-from app.middleware.auth0_middleware import Auth0User
 from framework.utils.file_utils import ZipExtractionError, safe_extract_zip
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit]
 
@@ -185,7 +185,9 @@ async def test_create_from_files_releases_archive_resources_after_save(
         kb_metadata=None,
         default_title_alpha=None,
         default_field_alphas=None,
-        current_user=Auth0User(auth0_user_id="auth0|test", email="test@example.com", tenant_name="test"),
+        current_user=authenticated_principal_fixture(
+            user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name="test"
+        ),
     )
 
     assert response["status"] == "completed"

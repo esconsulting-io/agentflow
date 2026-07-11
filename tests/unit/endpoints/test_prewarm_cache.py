@@ -163,7 +163,7 @@ def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAge
 
 
 def _fake_user() -> SimpleNamespace:
-    return SimpleNamespace(tenant_name="tenant-x", auth0_user_id="user-1", name="Ada", email="ada@example.com")
+    return SimpleNamespace(tenant_name="tenant-x", user_id="user-1", name="Ada", email="ada@example.com")
 
 
 async def _drain_background_warm() -> None:
@@ -186,7 +186,7 @@ async def test_prewarm_returns_without_awaiting_the_warm_completion(
 
     Proves the multi-second provider prefill is backgrounded, not awaited inline.
     """
-    set_tenant_context("tenant-x", "user-1")
+    set_tenant_context("tenant-x")
     gate = asyncio.Event()
     agent = _FakeAgent("anthropic/claude-opus-4-8", gate=gate)
     _patch_prewarm_dependencies(monkeypatch, agent)
@@ -209,7 +209,7 @@ async def test_prewarm_returns_without_awaiting_the_warm_completion(
 async def test_anthropic_warm_uses_max_tokens_zero_without_stream_or_forced_choice(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    set_tenant_context("tenant-x", "user-1")
+    set_tenant_context("tenant-x")
     agent = _FakeAgent("anthropic/claude-opus-4-8")
     _patch_prewarm_dependencies(monkeypatch, agent)
 
@@ -232,7 +232,7 @@ async def test_anthropic_warm_uses_max_tokens_zero_without_stream_or_forced_choi
 async def test_openai_warm_uses_minimal_budget_and_matching_prompt_cache_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    set_tenant_context("tenant-x", "user-1")
+    set_tenant_context("tenant-x")
     agent = _FakeAgent("openai/gpt-5.1")
     _patch_prewarm_dependencies(monkeypatch, agent)
 
@@ -257,7 +257,7 @@ async def test_openai_warm_uses_minimal_budget_and_matching_prompt_cache_key(
 async def test_sub_agent_anthropic_warm_uses_explicit_no_reasoning(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    set_tenant_context("tenant-x", "user-1")
+    set_tenant_context("tenant-x")
     agent = _FakeAgent("anthropic/claude-opus-4-8", role=ExecutionType.SUB_AGENT)
     _patch_prewarm_dependencies(monkeypatch, agent)
 
@@ -273,7 +273,7 @@ async def test_sub_agent_anthropic_warm_uses_explicit_no_reasoning(
 async def test_sub_agent_openai_warm_matches_real_sub_agent_cache_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    set_tenant_context("tenant-x", "user-1")
+    set_tenant_context("tenant-x")
     agent = _FakeAgent("openai/gpt-5.1", role=ExecutionType.SUB_AGENT)
     _patch_prewarm_dependencies(monkeypatch, agent)
 
@@ -291,7 +291,7 @@ async def test_sub_agent_openai_warm_matches_real_sub_agent_cache_key(
 
 @pytest.mark.asyncio
 async def test_unsupported_provider_fails_loud(monkeypatch: pytest.MonkeyPatch) -> None:
-    set_tenant_context("tenant-x", "user-1")
+    set_tenant_context("tenant-x")
     agent = _FakeAgent("gemini/gemini-2.5-pro")
     _patch_prewarm_dependencies(monkeypatch, agent)
 

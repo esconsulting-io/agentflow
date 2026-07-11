@@ -16,7 +16,7 @@ from app.endpoints.principal_guards import (
     require_scoped_machine_principal,
 )
 from app.endpoints.request_context import set_request_tool_context
-from app.middleware.auth0_middleware import Auth0User, get_current_principal, security
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import main_agent_usage_attribution
@@ -34,7 +34,7 @@ class GenerateRecommendationsRequest(BaseModel):
 @router.post("/generate")
 async def generate_recommendations(
     request: GenerateRecommendationsRequest,
-    current_principal: Auth0User = Depends(get_current_principal),
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Generate and persist recommendations for one account in system context."""

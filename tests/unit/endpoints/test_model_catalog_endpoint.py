@@ -7,7 +7,6 @@ tests); the admin path uses the ``dev|local-dev-user`` bypass principal so
 
 import json
 from pathlib import Path
-from types import SimpleNamespace
 
 from fastapi import HTTPException
 import pytest
@@ -19,9 +18,11 @@ from app.endpoints.model_catalog import (
     refresh_model_catalog,
     rollback_model_catalog,
 )
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 import framework.llm.model_catalog as model_catalog
 from framework.llm.model_catalog import ModelCatalogDisabledError, ModelCatalogRefreshError, ModelCatalogService
 from framework.llm.model_registry import clear_spec_overrides
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.unit, pytest.mark.asyncio]
 
@@ -37,13 +38,12 @@ def _clean_overrides():
     clear_spec_overrides()
 
 
-def _user(*, admin: bool = True) -> SimpleNamespace:
-    return SimpleNamespace(
-        auth0_user_id="dev|local-dev-user" if admin else "auth0|non-admin",
+def _user(*, admin: bool = True) -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("dev|local-dev-user") if admin else canonical_test_user_id("auth0|non-admin"),
         tenant_name="tenant-a",
         principal_type="user",
         token_scopes=[],
-        raw_token=None,
     )
 
 

@@ -16,24 +16,24 @@ from app.endpoints import (
     direct_runs as direct_run_mod,
     shared as shared_mod,
 )
-from app.middleware.auth0_middleware import Auth0User
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.request_dedup import RequestLockLease
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
 
-TEST_USER = Auth0User(
-    auth0_user_id="test-user",
+TEST_USER = authenticated_principal_fixture(
+    user_id="test-user",
     email="prompt.tester@example.com",
     tenant_name="syncly",
     name="Prompt Tester",
 )
 
-TEST_MACHINE = Auth0User(
-    auth0_user_id="test-user",
+TEST_MACHINE = authenticated_principal_fixture(
+    user_id="test-user",
     tenant_name="syncly",
     name="Syncly API",
     principal_type="machine",
@@ -169,7 +169,7 @@ async def test_finish_conversation_run_checkpoints_captured_active_goal(monkeypa
     await exec_mod._finish_conversation_run_from_events(
         events=[],
         conversation_id="conv_1",
-        user_id="auth0|user",
+        user_id=canonical_test_user_id("auth0|user"),
         run_id="run_1",
         root_call_id="root_1",
         active_goal_id="goal_old",
@@ -182,7 +182,7 @@ async def test_finish_conversation_run_checkpoints_captured_active_goal(monkeypa
         "status": "completed",
         "goal_id": "goal_old",
         "expected_goal_version": 3,
-        "user_id": "auth0|user",
+        "user_id": canonical_test_user_id("auth0|user"),
     }
 
 
@@ -212,7 +212,7 @@ async def test_finish_conversation_run_uses_refreshed_goal_target(monkeypatch):
     await exec_mod._finish_conversation_run_from_events(
         events=[],
         conversation_id="conv_1",
-        user_id="auth0|user",
+        user_id=canonical_test_user_id("auth0|user"),
         run_id="run_1",
         root_call_id="root_1",
         active_goal_id="goal_old",
@@ -226,7 +226,7 @@ async def test_finish_conversation_run_uses_refreshed_goal_target(monkeypatch):
         "status": "completed",
         "goal_id": "goal_new",
         "expected_goal_version": 7,
-        "user_id": "auth0|user",
+        "user_id": canonical_test_user_id("auth0|user"),
     }
 
 
@@ -1669,7 +1669,7 @@ async def test_chat_auto_skips_pending_question_for_fresh_prompt(monkeypatch):
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
     _patch_common_chat_dependencies.last_auto_skip.assert_awaited_once_with(
         conversation_id="conv-lock",
-        user_id="test-user",
+        user_id=canonical_test_user_id("test-user"),
     )
 
 
@@ -1786,7 +1786,7 @@ async def test_chat_duplicate_insert_replays_existing_response(monkeypatch):
     ]
     _patch_common_chat_dependencies.last_auto_skip.assert_awaited_once_with(
         conversation_id="conv-lock",
-        user_id="test-user",
+        user_id=canonical_test_user_id("test-user"),
     )
 
 
@@ -1987,7 +1987,7 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
     # First message (conversation_id=None) now locks on the per-user new-thread
     # namespace keyed on the client message_id, so a retried first submit can't
     # double-bill — while a different user reusing the same message_id won't collide.
-    new_thread_key = f"{exec_mod._NEW_THREAD_LOCK_NAMESPACE}:{TEST_USER.auth0_user_id}"
+    new_thread_key = f"{exec_mod._NEW_THREAD_LOCK_NAMESPACE}:{TEST_USER.user_id}"
     # The first-message lock keys on the per-user new-thread namespace. Resolution
     # reports was_created=False (the losing side of an origin-dedup race), so the
     # turn-serialization guard also acquires its conversation-scoped lock — two
@@ -2195,7 +2195,7 @@ async def test_workflow_chat_automated_false_schedules_memory(monkeypatch):
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
     schedule_memory_mock.assert_called_once_with(
         "conv-lock",
-        "test-user",
+        canonical_test_user_id("test-user"),
         "syncly",
         agent_id=None,
     )
@@ -2322,7 +2322,7 @@ async def test_existing_conversation_origin_controls_day_at_a_glance_side_effect
     _assert_non_stream_response(response, conversation_id="conv_test", message_id="msg-lock")
     schedule_memory_mock.assert_called_once_with(
         "conv_test",
-        "test-user",
+        canonical_test_user_id("test-user"),
         "syncly",
         agent_id=None,
     )
@@ -3713,7 +3713,7 @@ async def test_chat_first_message_without_conversation_id_locks_on_message_id(mo
     # The first message locked on the per-user new-thread namespace, not the
     # conversation id — the user segment keeps two users in one tenant who reuse
     # the same client message_id from colliding.
-    new_thread_key = f"{exec_mod._NEW_THREAD_LOCK_NAMESPACE}:{TEST_USER.auth0_user_id}"
+    new_thread_key = f"{exec_mod._NEW_THREAD_LOCK_NAMESPACE}:{TEST_USER.user_id}"
     assert (new_thread_key, "msg-lock") in captured_keys
 
     # A retry with the same message_id and no conversation_id is rejected before it
@@ -3780,8 +3780,8 @@ async def test_chat_agent_default_kb_timeout_warns_model_and_client(monkeypatch)
     assert "knowledge_bases (search_timeout)" in rendered
 
 
-SECOND_TENANT_USER = Auth0User(
-    auth0_user_id="other-user",
+SECOND_TENANT_USER = authenticated_principal_fixture(
+    user_id="other-user",
     email="other.tester@example.com",
     tenant_name="syncly",
     name="Other Tester",
@@ -3834,10 +3834,10 @@ async def test_chat_new_thread_lock_is_per_user_so_two_users_same_message_id_bot
     assert len(resolved_ids) == 2
 
     # The two new-thread lock keys differ only by user segment.
-    key_a = exec_mod._chat_request_lock_conversation_id(None, user_id=TEST_USER.auth0_user_id)
-    key_b = exec_mod._chat_request_lock_conversation_id(None, user_id=SECOND_TENANT_USER.auth0_user_id)
+    key_a = exec_mod._chat_request_lock_conversation_id(None, user_id=TEST_USER.user_id)
+    key_b = exec_mod._chat_request_lock_conversation_id(None, user_id=SECOND_TENANT_USER.user_id)
     assert key_a != key_b
-    assert key_a == f"{exec_mod._NEW_THREAD_LOCK_NAMESPACE}:{TEST_USER.auth0_user_id}"
+    assert key_a == f"{exec_mod._NEW_THREAD_LOCK_NAMESPACE}:{TEST_USER.user_id}"
 
 
 @pytest.mark.asyncio

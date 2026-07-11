@@ -51,7 +51,7 @@ def _expected_skill_fields(skill: Skill) -> dict:
 
 def _current_user() -> SimpleNamespace:
     return SimpleNamespace(
-        auth0_user_id="auth0|admin",
+        user_id="auth0|admin",
         tenant_name="tenant-a",
         principal_type="user",
     )
@@ -355,7 +355,7 @@ async def test_create_skill_returns_conflict_when_name_is_reserved_by_deleted_ro
     with pytest.raises(HTTPException) as exc:
         await skills_endpoint.create_skill(
             skills_endpoint.SkillCreateRequest(name="custom-skill", description="Custom skill"),
-            current_user=SimpleNamespace(auth0_user_id="auth0|user"),
+            current_user=SimpleNamespace(user_id="auth0|user"),
         )
 
     assert exc.value.status_code == 409
@@ -385,7 +385,7 @@ async def test_create_skill_reraises_non_unique_integrity_error(monkeypatch: pyt
     with pytest.raises(IntegrityError):
         await skills_endpoint.create_skill(
             skills_endpoint.SkillCreateRequest(name="custom-skill", description="Custom skill"),
-            current_user=SimpleNamespace(auth0_user_id="auth0|user"),
+            current_user=SimpleNamespace(user_id="auth0|user"),
         )
 
 

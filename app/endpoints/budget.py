@@ -25,7 +25,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, status
 from pydantic import BaseModel, Field
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import LLM_BUDGET_PER_USER, LLM_BUDGET_RESERVATION_USD
 from framework.llm.litellm_service import next_month_reset_utc
 from framework.services.tenant_config_service import (
@@ -152,7 +152,7 @@ async def _user_budget_payload(
 
 @router.get("", response_model=BudgetResponse)
 async def get_budget(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> BudgetResponse:
     """Return the current per-tenant budget override + effective cap."""
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
@@ -162,7 +162,7 @@ async def get_budget(
 @router.put("", response_model=BudgetResponse)
 async def update_budget(
     request: BudgetUpdateRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> BudgetResponse:
     """Upsert the per-tenant budget override.
 
@@ -176,7 +176,7 @@ async def update_budget(
     monthly_budget_usd = _normalize_monthly_budget(request.monthly_budget_usd)
     await set_tenant_monthly_budget(
         monthly_budget_usd,
-        updated_by=current_user.auth0_user_id,
+        updated_by=current_user.user_id,
     )
     return await _current_budget_payload()
 
@@ -184,7 +184,7 @@ async def update_budget(
 @router.get("/users", response_model=UserBudgetListResponse)
 async def list_user_budgets(
     user_id: list[str] | None = Query(None, description="Repeatable user id filter."),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> UserBudgetListResponse:
     """Return per-user budget caps for requested users or configured users."""
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
@@ -195,7 +195,7 @@ async def list_user_budgets(
 @router.post("/users/query", response_model=UserBudgetListResponse)
 async def query_user_budgets(
     request: UserBudgetQueryRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> UserBudgetListResponse:
     """Return per-user budget caps using a JSON body for large tenant user sets."""
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
@@ -230,7 +230,7 @@ async def _list_user_budgets_payload(
 @router.put("/users", response_model=UserBudgetResponse)
 async def update_user_budget(
     request: UserBudgetUpdateRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> UserBudgetResponse:
     """Upsert a user's monthly LLM budget override."""
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for budget settings.")
@@ -239,6 +239,6 @@ async def update_user_budget(
     monthly_budget = await set_user_monthly_budget(
         user_id,
         monthly_budget_usd,
-        updated_by=current_user.auth0_user_id,
+        updated_by=current_user.user_id,
     )
     return await _user_budget_payload(user_id, monthly_budget)

@@ -20,7 +20,7 @@ from sqlalchemy.exc import IntegrityError
 from app.endpoints.control_plane_permissions import require_artifact_scope_for_machine
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import MessageResponse, ResourceAvailabilityUpdate, _resolve_agent_db_id, get_agent_by_id
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import MAIN_AGENT_NAME
 from framework.artifacts import Artifact, get_all_schemas, get_artifact, get_event_actions, list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
@@ -50,13 +50,13 @@ def _invalidate_artifact_catalog_caches(tenant_name: str) -> None:
 router = APIRouter(tags=["artifact-types"])
 
 
-async def _require_artifact_type_admin(current_user: Auth0User) -> None:
+async def _require_artifact_type_admin(current_user: AuthenticatedPrincipal) -> None:
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for artifact type changes."
     )
 
 
-async def _require_artifact_type_write(current_user: Auth0User) -> None:
+async def _require_artifact_type_write(current_user: AuthenticatedPrincipal) -> None:
     await _require_artifact_type_admin(current_user)
     require_artifact_scope_for_machine(current_user, "artifacts:write")
 
@@ -248,7 +248,7 @@ def _validate_review_metadata(
 @router.get("/artifact-types", summary="List All Artifact Types")
 async def get_artifact_types(
     include_disabled: Annotated[bool, Query(description="Include globally disabled artifact types")] = False,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     if include_disabled:
         await _require_artifact_type_admin(current_user)
@@ -304,7 +304,7 @@ async def get_artifact_type_manifests() -> list[dict]:
 async def get_artifact_type_details(
     id_or_name: str = Path(..., description="Artifact id or name"),
     include_disabled: Annotated[bool, Query(description="Allow reading a globally disabled artifact type")] = False,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     if include_disabled:
         await _require_artifact_type_admin(current_user)
@@ -318,7 +318,7 @@ async def get_artifact_type_details(
 @router.post("/artifact-types", summary="Create Tenant Artifact Type")
 async def create_artifact_type(
     request: ArtifactTypeCreateRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_artifact_type_write(current_user)
     db = await get_database()
@@ -347,7 +347,7 @@ async def create_artifact_type(
             supports_streaming=request.supports_streaming,
             display_mode=request.display_mode,
             summarizer_name=request.summarizer_name,
-            created_by_user_id=current_user.auth0_user_id,
+            created_by_user_id=current_user.user_id,
         )
     except IntegrityError as exc:
         if sqlstate(exc) != PG_UNIQUE_VIOLATION:
@@ -367,7 +367,7 @@ async def create_artifact_type(
 async def update_artifact_type(
     request: ArtifactTypeUpdateRequest,
     id_or_name: str = Path(..., description="Artifact id or name"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_artifact_type_write(current_user)
     db = await get_database()
@@ -422,7 +422,7 @@ async def update_artifact_type(
 )
 async def delete_artifact_type(
     id_or_name: str = Path(..., description="Artifact id or name"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_artifact_type_write(current_user)
     db = await get_database()
@@ -444,7 +444,7 @@ async def delete_artifact_type(
 async def update_artifact_type_availability(
     request: ArtifactTypeAvailabilityUpdate,
     id_or_name: str = Path(..., description="Artifact id or name"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_artifact_type_write(current_user)
     db = await get_database()
@@ -466,7 +466,7 @@ async def update_artifact_type_availability(
 async def get_agent_artifacts(
     id: str = Path(..., description="The agent ID"),
     include_disabled: Annotated[bool, Query(description="Include disabled agent-artifact assignments")] = False,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     if include_disabled:
         await _require_artifact_type_admin(current_user)
@@ -486,7 +486,7 @@ async def get_agent_artifacts(
 async def attach_artifact_to_agent(
     id: str = Path(..., description="The agent ID"),
     artifact_id: str = Path(..., description="Artifact type ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_artifact_type_write(current_user)
     agent = await get_agent_by_id(id)
@@ -515,7 +515,7 @@ async def update_agent_artifact_registration(
     request: ArtifactTypeRegistrationUpdate,
     id: str = Path(..., description="The agent ID"),
     artifact_id: str = Path(..., description="Artifact type ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_artifact_type_write(current_user)
     agent = await get_agent_by_id(id)
@@ -557,7 +557,7 @@ async def update_agent_artifact_registration(
 async def detach_artifact_from_agent(
     id: str = Path(..., description="The agent ID"),
     artifact_id: str = Path(..., description="Artifact type ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_artifact_type_write(current_user)
     agent = await get_agent_by_id(id)

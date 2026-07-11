@@ -10,7 +10,7 @@ from app.endpoints.knowledge_bases.file_metadata import (
     resolve_document_size_bytes,
 )
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.services.s3_service import get_s3_service
 from framework.utils.file_utils import get_file_metadata
 
@@ -40,7 +40,7 @@ async def _get_s3_file_size(
 
 
 @router.get("/{id}/files")
-async def list_kb_files(id: str = Path(...), current_user: Auth0User = Depends(get_current_user)):
+async def list_kb_files(id: str = Path(...), current_user: AuthenticatedPrincipal = Depends(get_current_user)):
     kb = await get_authorized_kb_from_database(id, current_user)
 
     # Ensure KB is initialized

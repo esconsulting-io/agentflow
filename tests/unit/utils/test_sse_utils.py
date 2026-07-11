@@ -6,9 +6,10 @@ import json
 import pytest
 
 from framework.agents.trace_phases import TracePhase
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.models.executable import Event, ExecutionContext
 from framework.utils import sse as sse_utils
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.unit]
 
@@ -119,7 +120,7 @@ async def test_try_acquire_sse_slot_uses_explicit_tenant_user_when_context_unset
     monkeypatch.setattr(sse_utils, "_MAX_SSE_CONNECTIONS", 5)
     monkeypatch.setattr(sse_utils, "_MAX_SSE_CONNECTIONS_PER_TENANT", 5)
     monkeypatch.setattr(sse_utils, "_MAX_SSE_CONNECTIONS_PER_USER", 5)
-    # Deliberately NOT calling ``set_full_context`` — the regression
+    # Deliberately NOT calling ```` — the regression
     # this test pins is exactly that the contextvars aren't populated
     # at the SSE-acquire moment.
 
@@ -131,7 +132,7 @@ async def test_try_acquire_sse_slot_uses_explicit_tenant_user_when_context_unset
     assert (
         await sse_utils.try_acquire_sse_slot(
             tenant_id="tenant-a",
-            user_id="auth0|owner",
+            user_id=canonical_test_user_id("auth0|owner"),
         )
         is True
     )
@@ -139,7 +140,7 @@ async def test_try_acquire_sse_slot_uses_explicit_tenant_user_when_context_unset
     expected_keys = {
         sse_utils._DISTRIBUTED_SSE_SLOT_KEY,
         f"{sse_utils._DISTRIBUTED_SSE_SLOT_KEY}:tenant:tenant-a",
-        f"{sse_utils._DISTRIBUTED_SSE_SLOT_KEY}:tenant:tenant-a:user:auth0|owner",
+        f"{sse_utils._DISTRIBUTED_SSE_SLOT_KEY}:tenant:tenant-a:user:{canonical_test_user_id('auth0|owner')}",
     }
     assert set(redis.zsets) == expected_keys
 
@@ -155,7 +156,7 @@ async def test_release_sse_slot_releases_all_scoped_distributed_leases(monkeypat
     monkeypatch.setattr(sse_utils, "_MAX_SSE_CONNECTIONS", 5)
     monkeypatch.setattr(sse_utils, "_MAX_SSE_CONNECTIONS_PER_TENANT", 5)
     monkeypatch.setattr(sse_utils, "_MAX_SSE_CONNECTIONS_PER_USER", 5)
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="auth0|owner")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("auth0|owner"))
 
     async def _get_sse_redis():
         return redis
@@ -166,7 +167,7 @@ async def test_release_sse_slot_releases_all_scoped_distributed_leases(monkeypat
     expected_keys = {
         sse_utils._DISTRIBUTED_SSE_SLOT_KEY,
         f"{sse_utils._DISTRIBUTED_SSE_SLOT_KEY}:tenant:tenant-a",
-        f"{sse_utils._DISTRIBUTED_SSE_SLOT_KEY}:tenant:tenant-a:user:auth0|owner",
+        f"{sse_utils._DISTRIBUTED_SSE_SLOT_KEY}:tenant:tenant-a:user:{canonical_test_user_id('auth0|owner')}",
     }
     assert set(redis.zsets) == expected_keys
     active_counts = [await redis.zcard(key) for key in expected_keys]

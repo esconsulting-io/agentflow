@@ -4,8 +4,9 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from app.endpoints import knowledge_bases_catalog as catalog
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.knowledge_bases import KnowledgeBase
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
 
@@ -27,10 +28,10 @@ def _stub_core_permission_lookup():
         yield
 
 
-def _user(*, admin: bool = False) -> Auth0User:
+def _user(*, admin: bool = False) -> AuthenticatedPrincipal:
     """Admin path uses the dev-bypass user ID so the guard skips the Core API."""
-    return Auth0User(
-        auth0_user_id="dev|local-dev-user" if admin else "auth0|kb-user",
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("dev|local-dev-user") if admin else canonical_test_user_id("auth0|kb-user"),
         email="kb-user@example.com",
         tenant_name="test-tenant",
         token_scopes=[],
@@ -117,7 +118,7 @@ async def test_agent_kb_search_scope_uses_resolved_agent_database_id(monkeypatch
     async def _get_database():
         return _Db()
 
-    async def _get_authorized_kb_from_database(_kb_id: str, _current_user: Auth0User):
+    async def _get_authorized_kb_from_database(_kb_id: str, _current_user: AuthenticatedPrincipal):
         return _Kb()
 
     async def _resolve_history_for_rewrite(**_kwargs):

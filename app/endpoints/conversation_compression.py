@@ -21,7 +21,7 @@ from app.endpoints.execution import (
     router,
 )
 from app.endpoints.shared import get_agent_by_id, logger
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.agents.conversation_memory import ConversationMemoryManager, MemoryConfig
 from framework.models.executable import Event, EventMetadata, ExecutionContext
 from framework.security.redaction import redact_text
@@ -36,7 +36,7 @@ from framework.utils.sse import create_sse_response, release_sse_slot, sse_slot_
 async def compress_conversation_history(
     id: str = Path(..., description="The agent ID"),
     conversation_id: str = Path(..., description="The conversation ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Compress (summarize) conversation history on-demand and stream the result.
 
@@ -47,12 +47,12 @@ async def compress_conversation_history(
     """
     await require_conversation_access(
         conversation_id,
-        current_user.auth0_user_id,
+        current_user.user_id,
         required_access_level="editor",
     )
     background_job_id = manual_compression_job_id(
         tenant_id=current_user.tenant_name,
-        user_id=current_user.auth0_user_id,
+        user_id=current_user.user_id,
         conversation_id=conversation_id,
     )
     compression_call_id = build_call_id("compress")
@@ -244,14 +244,14 @@ async def compress_conversation_history(
         await prepare_manual_compression_job(
             job_id=background_job_id,
             tenant_id=current_user.tenant_name,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
             conversation_id=conversation_id,
             agent_id=id,
         )
         manual_compression_job_prepared = True
         async with sse_slot_or_503(
             tenant_id=current_user.tenant_name,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
             acquire=try_acquire_sse_slot,
             release=release_sse_slot,
         ) as sse_lease:

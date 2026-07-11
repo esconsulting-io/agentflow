@@ -9,13 +9,14 @@ from pydantic import BaseModel
 import pytest
 
 from framework.batch import processor
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import Event, EventType
 from framework.services.approval_manager import get_approval_manager
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.goal_service import GoalContinuationRequestRecord
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -74,7 +75,7 @@ async def test_goal_continuation_job_requeues_when_conversation_run_is_in_flight
         job_id="job_1",
         continuation_id="gcont_1",
         idempotency_key="reply_1",
-        user_id="auth0|user_1",
+        user_id=canonical_test_user_id("auth0|user_1"),
     )
 
     retry_processing_job.assert_awaited_once()
@@ -206,10 +207,10 @@ async def test_approved_sub_agent_runner_gates_child_until_approved() -> None:
             )
 
     get_approval_manager.cache_clear()
-    set_full_context(
+    set_full_context_fixture(
         bearer_token=None,
         tenant_id="tenant-a",
-        user_id="auth0|approval-user",
+        user_id=canonical_test_user_id("auth0|approval-user"),
         agent_id="agent-parent",
     )
     try:
@@ -242,7 +243,7 @@ async def test_approved_sub_agent_runner_gates_child_until_approved() -> None:
         await get_approval_manager().respond_to_approval(
             required.content["id"],
             ApprovalStatus.APPROVED,
-            "auth0|approval-user",
+            canonical_test_user_id("auth0|approval-user"),
             modified_arguments={"message": "approved"},
         )
 

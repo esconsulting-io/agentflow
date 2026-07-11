@@ -46,7 +46,7 @@ from app.endpoints.shared import (
     ConversationAccessPolicy,
     conversation_access_policy_to_grants,
 )
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import close_database, get_database
 from framework.models.agent_models import AgentConfig
 from framework.services import agent_chat_runtime
@@ -56,6 +56,7 @@ from framework.services.access_control_service import (
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
 from framework.utils.datetime_utils import utc_now_naive
+from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [
     pytest.mark.integration,
@@ -214,9 +215,9 @@ def _viewer_asgi_app() -> FastAPI:
     app = FastAPI()
     app.include_router(conversations_endpoint.router, prefix="/api/v1")
 
-    async def _viewer_principal() -> Auth0User:
-        return Auth0User(
-            auth0_user_id=_TENANT_MEMBER_USER_ID,
+    async def _viewer_principal() -> AuthenticatedPrincipal:
+        return authenticated_principal_fixture(
+            user_id=_TENANT_MEMBER_USER_ID,
             email="viewer@example.com",
             tenant_name=os.environ["TENANT"],
             name="Tenant Viewer",
@@ -478,9 +479,9 @@ async def test_follow_up_turn_access_owner_editor_tenant_viewer():
     previous_registry = shared_endpoint._agent_registry
     shared_endpoint.set_agent_registry(DatabaseBackedRegistry())
 
-    async def _viewer_machine_principal() -> Auth0User:
-        return Auth0User(
-            auth0_user_id=_TENANT_MEMBER_USER_ID,
+    async def _viewer_machine_principal() -> AuthenticatedPrincipal:
+        return authenticated_principal_fixture(
+            user_id=_TENANT_MEMBER_USER_ID,
             email="machine@example.com",
             tenant_name=os.environ["TENANT"],
             name="Journey M2M Client",

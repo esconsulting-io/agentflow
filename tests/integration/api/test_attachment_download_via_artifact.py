@@ -16,11 +16,12 @@ import pytest
 import sqlalchemy as sa
 
 from app.asgi import app
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import get_current_user
 from framework.attachments import save_attachment_metadata
 from framework.database.connection import close_database, get_database, set_current_tenant
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
+from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = [
     pytest.mark.integration,
@@ -54,8 +55,8 @@ async def _fresh_db_instance():
 def viewer_client():
     """Viewer is the conversation owner but NOT the original uploader —
     isolates the artifact-anchored auth path from the legacy uploader fallback."""
-    app.dependency_overrides[get_current_user] = lambda: Auth0User(
-        auth0_user_id=VIEWER_ID,
+    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+        user_id=VIEWER_ID,
         email="viewer@example.com",
         tenant_name=TENANT,
         principal_type="user",

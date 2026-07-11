@@ -11,7 +11,7 @@ from pydantic import BaseModel, ConfigDict, field_validator, model_validator
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import get_agent_registry
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.registry import tool_registry
 from framework.services.customer_toolkit_service import (
     CustomerToolkitError,
@@ -131,7 +131,7 @@ class ToolkitUninstallResponse(BaseModel):
     removed_tools: list[str]
 
 
-async def _require_toolkit_admin(current_user: Auth0User) -> None:
+async def _require_toolkit_admin(current_user: AuthenticatedPrincipal) -> None:
     if not customer_toolkits_enabled():
         raise HTTPException(status_code=403, detail="Customer toolkits are disabled for this deployment.")
     await require_tenant_admin_principal(
@@ -144,7 +144,7 @@ async def _require_toolkit_admin(current_user: Auth0User) -> None:
 @router.post("/validate", response_model=ToolkitValidateResponse)
 async def validate_toolkit(
     request: ToolkitValidateRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Validate a customer toolkit JavaScript module without importing tools."""
     await _require_toolkit_admin(current_user)
@@ -162,14 +162,14 @@ async def validate_toolkit(
 @router.post("/import", response_model=ToolkitImportResponse)
 async def import_toolkit(
     request: ToolkitImportRequest,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     """Import a customer toolkit JavaScript module into the current tenant."""
     await _require_toolkit_admin(current_user)
     try:
         result = await import_customer_toolkit(
             tenant_id=current_user.tenant_name,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
             source=request.source,
             module_name=request.module_name,
             filename=request.filename,
@@ -186,7 +186,7 @@ async def import_toolkit(
 
 
 @router.get("", response_model=list[ListedToolkitResponse])
-async def list_toolkits(current_user: Auth0User = Depends(get_current_user)):
+async def list_toolkits(current_user: AuthenticatedPrincipal = Depends(get_current_user)):
     """List customer toolkit modules imported into the current tenant."""
     await _require_toolkit_admin(current_user)
     return await list_customer_toolkits()
@@ -195,7 +195,7 @@ async def list_toolkits(current_user: Auth0User = Depends(get_current_user)):
 @router.get("/{module_name}/export", response_model=ToolkitExportResponse)
 async def export_toolkit(
     module_name: str,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> ToolkitExportResponse:
     """Export an installed customer toolkit module."""
     await _require_toolkit_admin(current_user)
@@ -209,7 +209,7 @@ async def export_toolkit(
 @router.delete("/{module_name}", response_model=ToolkitUninstallResponse)
 async def uninstall_toolkit(
     module_name: str,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> ToolkitUninstallResponse:
     """Remove all tools imported from a customer toolkit module."""
     await _require_toolkit_admin(current_user)

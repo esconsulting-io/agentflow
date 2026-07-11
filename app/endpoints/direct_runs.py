@@ -51,7 +51,12 @@ from app.endpoints.shared import (
     logger,
     require_sub_agent,
 )
-from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user, security
+from app.middleware.auth0_middleware import (
+    AuthenticatedPrincipal,
+    get_current_principal,
+    get_current_user,
+    security,
+)
 from framework.context.tool_context import (
     set_agent_id,
     set_agent_name,
@@ -286,7 +291,7 @@ async def run_tool_directly(
     id: str = Path(..., description="The agent ID"),
     tool_id: str = Path(..., description="The tool ID or name"),
     idempotency_key_header: str | None = Header(None, alias="Idempotency-Key"),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Run a tool directly for a user or an ``agentflow:agent:chat`` machine principal.
@@ -457,7 +462,7 @@ async def run_tool_directly(
                     conversation_id=conversation_id,
                     message_id=message_id,
                     root_call_id=lifecycle.runtime_call_id,
-                    user_id=current_user.auth0_user_id,
+                    user_id=current_user.user_id,
                     agent_id=tool_owner_db_id,
                     stream=True,
                     origin_type=origin_type,
@@ -468,7 +473,7 @@ async def run_tool_directly(
                     conversation_id=conversation_id,
                     message_id=message_id,
                     root_call_id=lifecycle.runtime_call_id,
-                    user_id=current_user.auth0_user_id,
+                    user_id=current_user.user_id,
                     agent_id=tool_owner_db_id,
                     stream=False,
                     origin_type=origin_type,
@@ -525,7 +530,7 @@ async def run_tool_directly(
                 lifecycle=lifecycle,
                 conversation_id=conversation_id,
                 message_id=message_id,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
                 tenant_name=current_user.tenant_name,
                 agent_id=getattr(tool_owner, "_db_agent_id", None),
                 stream=request.stream,
@@ -565,7 +570,7 @@ async def run_sub_agent_directly(
     request: SubAgentCallRequest,
     id: str = Path(..., description="The agent ID"),
     subagent_id: str = Path(..., description="The sub-agent ID"),
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Run a sub-agent directly with the given message (tenant-scoped with bearer token)."""
@@ -741,7 +746,7 @@ async def run_sub_agent_directly(
                 conversation_id=conversation_id,
                 message_id=message_id,
                 root_call_id=lifecycle.runtime_call_id,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
                 agent_id=sub_agent_db_id,
                 stream=True,
                 origin_type=origin_type,
@@ -753,7 +758,7 @@ async def run_sub_agent_directly(
                 conversation_id=conversation_id,
                 message_id=message_id,
                 root_call_id=lifecycle.runtime_call_id,
-                user_id=current_user.auth0_user_id,
+                user_id=current_user.user_id,
                 agent_id=sub_agent_db_id,
                 stream=False,
                 origin_type=origin_type,
@@ -789,7 +794,7 @@ async def run_sub_agent_directly(
             lifecycle=lifecycle,
             conversation_id=conversation_id,
             message_id=message_id,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
             tenant_name=current_user.tenant_name,
             agent_id=getattr(sub_agent, "_db_agent_id", None),
             stream=request.stream,

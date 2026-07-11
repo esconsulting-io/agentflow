@@ -27,7 +27,7 @@ from pydantic import BaseModel
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import SuccessResponse, get_agent_registry
-from app.middleware.auth0_middleware import Auth0User, get_current_principal, security
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from framework.integrations.availability import IntegrationAvailability, get_integration_availability
 from framework.integrations.credential_resolver import get_credential_resolver
 from framework.integrations.manifests import INTEGRATION_SPECS, IntegrationField, IntegrationManifest
@@ -524,7 +524,7 @@ async def _invalidate_native_integration_caches_best_effort(operation: str) -> N
 
 @router.get("", response_model=IntegrationListResponse)
 async def list_integrations(
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> IntegrationListResponse:
     """List every integration with its per-tenant configuration status."""
@@ -548,7 +548,7 @@ async def list_integrations(
 @router.get("/{integration_id}", response_model=IntegrationResponse)
 async def get_integration(
     integration_id: str = Path(..., min_length=1, max_length=64),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> IntegrationResponse:
     """Return a single integration with its per-tenant configuration status."""
@@ -569,7 +569,7 @@ async def get_integration(
 async def save_integration(
     request: Request,
     integration_id: str = Path(..., min_length=1, max_length=64),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> IntegrationResponse:
     """Replace an integration's credentials (full set of required fields)."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
@@ -618,7 +618,7 @@ async def save_integration(
             tenant_id=current_user.tenant_name,
             integration_id=integration_id,
             credentials=credentials,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
@@ -630,7 +630,7 @@ async def save_integration(
 @router.post("/{integration_id}/test", response_model=IntegrationTestResponse)
 async def test_integration(
     integration_id: str = Path(..., min_length=1, max_length=64),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> IntegrationTestResponse:
     """Run a real live-connection probe against the integration's provider.
 
@@ -731,7 +731,7 @@ async def test_integration(
 @router.post("/{integration_id}/install", response_model=IntegrationInstallResponse)
 async def install_integration(
     integration_id: str = Path(..., min_length=1, max_length=64),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> IntegrationInstallResponse:
     """Install a native manifest-backed integration by converging existing code capabilities."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
@@ -783,7 +783,7 @@ async def install_integration(
 @router.delete("/{integration_id}", response_model=SuccessResponse)
 async def delete_integration(
     integration_id: str = Path(..., min_length=1, max_length=64),
-    current_user: Auth0User = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
 ) -> SuccessResponse:
     """Soft-delete a tenant integration's stored credentials."""
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
@@ -792,7 +792,7 @@ async def delete_integration(
         await get_tenant_external_api_key_service().delete_integration(
             tenant_id=current_user.tenant_name,
             integration_id=integration_id,
-            user_id=current_user.auth0_user_id,
+            user_id=current_user.user_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc

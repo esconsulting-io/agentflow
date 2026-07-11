@@ -6,14 +6,15 @@ from app.endpoints.principal_guards import (
     MACHINE_EVAL_CHAT_SCOPE,
     require_user_or_scoped_machine_principal_any,
 )
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
-def _machine(scopes: list[str]) -> Auth0User:
-    return Auth0User(
-        auth0_user_id="svc|eval-runner",
+def _machine(scopes: list[str]) -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("svc|eval-runner"),
         tenant_name="syncly",
         principal_type="machine",
         token_scopes=scopes,

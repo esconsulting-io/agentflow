@@ -14,7 +14,7 @@ from fastapi import APIRouter, Depends, HTTPException
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.knowledge.sources.url_safety import UnsafeUrlError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.brand_profile_service import (
@@ -134,14 +134,14 @@ async def get_brand_profile_endpoint() -> dict:
 @router.put("/brand-profile", summary="Update brand profile")
 async def put_brand_profile_endpoint(
     request: BrandProfileBase,
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> dict:
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for brand profile changes."
     )
     # ``model_dump`` collapses nested profile models into dicts for SQL bind vars.
     fields = request.model_dump(exclude_unset=True)
-    return await update_brand_profile(fields, updated_by=current_user.auth0_user_id)
+    return await update_brand_profile(fields, updated_by=current_user.user_id)
 
 
 @router.post(
@@ -149,7 +149,7 @@ async def put_brand_profile_endpoint(
     summary="Regenerate the brand profile from the tenant's website",
 )
 async def regenerate_brand_profile_endpoint(
-    current_user: Auth0User = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> dict:
     """Re-scrape ``tenant_config.website_url`` and overwrite the saved profile.
 
@@ -159,7 +159,7 @@ async def regenerate_brand_profile_endpoint(
     """
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for brand regenerate.")
     try:
-        return await regenerate_brand_profile_from_website(updated_by=current_user.auth0_user_id)
+        return await regenerate_brand_profile_from_website(updated_by=current_user.user_id)
     except UnsafeUrlError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
     except LookupError as exc:
@@ -174,6 +174,6 @@ async def regenerate_brand_profile_endpoint(
 
 
 @router.post("/brand-profile/reset", summary="Reset brand profile to defaults")
-async def reset_brand_profile_endpoint(current_user: Auth0User = Depends(get_current_user)) -> dict:
+async def reset_brand_profile_endpoint(current_user: AuthenticatedPrincipal = Depends(get_current_user)) -> dict:
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for brand reset.")
-    return await reset_brand_profile(updated_by=current_user.auth0_user_id)
+    return await reset_brand_profile(updated_by=current_user.user_id)

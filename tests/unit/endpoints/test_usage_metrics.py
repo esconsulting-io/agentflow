@@ -20,9 +20,10 @@ from app.endpoints.usage import (
     _usage_user_id,
     get_usage_metrics,
 )
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database import DatabaseInterface
 from framework.database.migration_models import ConversationPart
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
 class _FakeMetricRows:
@@ -161,7 +162,7 @@ async def test_usage_metrics_query_batch_includes_query_name_on_sql_errors() -> 
 async def test_usage_metrics_endpoint_returns_http_error_when_metric_batch_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def allow_admin(_current_user: Auth0User, *, detail: str) -> None:
+    async def allow_admin(_current_user: AuthenticatedPrincipal, *, detail: str) -> None:
         assert detail == "Tenant admin permission required for usage metrics."
 
     async def fake_get_database() -> DatabaseInterface:
@@ -178,8 +179,8 @@ async def test_usage_metrics_endpoint_returns_http_error_when_metric_batch_fails
         await get_usage_metrics(
             range_="7d",
             top_limit=100,
-            current_user=Auth0User(
-                auth0_user_id="auth0|admin",
+            current_user=authenticated_principal_fixture(
+                user_id=canonical_test_user_id("auth0|admin"),
                 email="admin@example.com",
                 tenant_name="tenant",
             ),
@@ -232,7 +233,7 @@ def test_usage_rows_cte_uses_recorded_usage_user_id() -> None:
 def test_usage_user_id_preserves_exact_recorded_value() -> None:
     assert _usage_user_id(None) is None
     assert _usage_user_id("") is None
-    assert _usage_user_id("auth0|alice") == "auth0|alice"
+    assert _usage_user_id(canonical_test_user_id("auth0|alice")) == canonical_test_user_id("auth0|alice")
     assert _usage_user_id(" auth0|alice ") == " auth0|alice "
 
 

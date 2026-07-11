@@ -19,11 +19,12 @@ from app.endpoints.knowledge_bases import (
     list_get as list_get_endpoints,
 )
 from app.middleware import auth0_middleware
-from app.middleware.auth0_middleware import Auth0User, get_current_principal, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.knowledge import kb_registry
 from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.utils import request_dedup as request_dedup_module
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [
     pytest.mark.api,
@@ -43,7 +44,7 @@ class FakeKnowledgeBaseRecord:
     is_active: bool = True
     description: str = "Test KB"
     config: dict[str, Any] = field(default_factory=lambda: {"source_type": "file", "vector_db_type": "pgvector"})
-    created_by_user_id: str = "auth0|kb-test-user"
+    created_by_user_id: str = canonical_test_user_id("auth0|kb-test-user")
     created_at: datetime = field(default_factory=lambda: datetime(2025, 1, 1, tzinfo=timezone.utc))
     updated_at: datetime = field(default_factory=lambda: datetime(2025, 1, 2, tzinfo=timezone.utc))
     enrichment_completed_at: datetime | None = field(default_factory=lambda: datetime(2025, 1, 3, tzinfo=timezone.utc))
@@ -258,7 +259,7 @@ def _build_test_kb(
         source_type="file",
         vector_db_type=vector_db_type,
         is_public=is_public,
-        created_by_user_id="auth0|kb-test-user",
+        created_by_user_id=canonical_test_user_id("auth0|kb-test-user"),
         tenant="test-tenant",
     )
     kb._id = kb_id
@@ -306,9 +307,9 @@ def _build_test_kb(
 
 
 @pytest.fixture
-def auth_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|test-user",
+def auth_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|test-user"),
         email="test@example.com",
         tenant_name="test-tenant",
     )
@@ -575,7 +576,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
 async def test_list_knowledge_bases_excludes_non_owner_private_kbs(
     monkeypatch,
     kb_catalog,
-    auth_user: Auth0User,
+    auth_user: AuthenticatedPrincipal,
 ):
     expected_ids = [
         "11111111-1111-1111-1111-111111111111",
@@ -608,7 +609,7 @@ async def test_list_knowledge_bases_excludes_non_owner_private_kbs(
 
 async def test_list_knowledge_bases_applies_search_pagination_and_access_filter(
     kb_catalog,
-    auth_user: Auth0User,
+    auth_user: AuthenticatedPrincipal,
 ):
     try:
         _set_dependency_override(get_current_user, auth_user)
@@ -657,7 +658,7 @@ async def test_search_defaults_route_is_not_shadowed_by_kb_detail_route(monkeypa
 
 async def test_agent_chat_rejects_unknown_retrieval_options_at_request_boundary(
     monkeypatch,
-    auth_user: Auth0User,
+    auth_user: AuthenticatedPrincipal,
 ):
     init_authenticated_request = AsyncMock(return_value=({}, FakeChatAgent()))
 
@@ -689,7 +690,7 @@ async def test_agent_chat_rejects_unknown_retrieval_options_at_request_boundary(
 
 async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
     monkeypatch,
-    auth_user: Auth0User,
+    auth_user: AuthenticatedPrincipal,
 ):
     patched = _patch_chat_endpoint_dependencies(monkeypatch, assigned_kb_ids=["allowed-kb"])
 
@@ -730,7 +731,7 @@ async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
 
 async def test_agent_chat_returns_403_when_any_requested_kb_is_not_assigned(
     monkeypatch,
-    auth_user: Auth0User,
+    auth_user: AuthenticatedPrincipal,
 ):
     patched = _patch_chat_endpoint_dependencies(monkeypatch, assigned_kb_ids=["allowed-kb"])
 
@@ -778,7 +779,7 @@ async def test_agent_chat_returns_403_when_any_requested_kb_is_not_assigned(
 async def test_get_knowledge_base_returns_summary_for_authenticated_user(
     monkeypatch,
     kb_catalog,
-    auth_user: Auth0User,
+    auth_user: AuthenticatedPrincipal,
     kb_key: str,
     expected_file_count: int,
     expected_chunk_count: int,
@@ -819,7 +820,7 @@ async def test_get_knowledge_base_returns_summary_for_authenticated_user(
 
 async def test_get_private_knowledge_base_returns_404_for_non_owner(
     kb_catalog,
-    auth_user: Auth0User,
+    auth_user: AuthenticatedPrincipal,
 ):
     kb = kb_catalog["private"]
 
@@ -839,8 +840,8 @@ async def test_get_private_knowledge_base_returns_summary_for_owner(
     kb_catalog,
 ):
     kb = kb_catalog["private"]
-    owner = Auth0User(
-        auth0_user_id="auth0|kb-test-user",
+    owner = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|kb-test-user"),
         email="owner@example.com",
         tenant_name="test-tenant",
     )
@@ -856,7 +857,7 @@ async def test_get_private_knowledge_base_returns_summary_for_owner(
         payload = response.json()
         assert payload["id"] == kb.id
         assert payload["is_public"] is False
-        assert payload["created_by_user_id"] == "auth0|kb-test-user"
+        assert payload["created_by_user_id"] == canonical_test_user_id("auth0|kb-test-user")
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 
@@ -874,7 +875,7 @@ async def test_get_knowledge_base_requires_authentication(monkeypatch, kb_catalo
     assert kb.initialize_calls == 0
 
 
-async def test_browse_kb_content_returns_sorted_chunks_from_doc_map(kb_catalog, auth_user: Auth0User):
+async def test_browse_kb_content_returns_sorted_chunks_from_doc_map(kb_catalog, auth_user: AuthenticatedPrincipal):
     kb = kb_catalog["public"]
 
     try:
@@ -901,7 +902,9 @@ async def test_browse_kb_content_returns_sorted_chunks_from_doc_map(kb_catalog, 
         app.dependency_overrides.pop(get_current_user, None)
 
 
-async def test_browse_kb_content_flattened_search_fallback_returns_table_rows(kb_catalog, auth_user: Auth0User):
+async def test_browse_kb_content_flattened_search_fallback_returns_table_rows(
+    kb_catalog, auth_user: AuthenticatedPrincipal
+):
     kb = kb_catalog["fallback"]
 
     try:
@@ -938,7 +941,7 @@ async def test_browse_kb_content_flattened_search_fallback_returns_table_rows(kb
         app.dependency_overrides.pop(get_current_user, None)
 
 
-async def test_create_from_files_rejects_empty_zip_payload(monkeypatch, auth_user: Auth0User):
+async def test_create_from_files_rejects_empty_zip_payload(monkeypatch, auth_user: AuthenticatedPrincipal):
     async def _noop_validate_kb_config(**_kwargs):
         return None
 
@@ -965,7 +968,7 @@ async def test_create_from_files_rejects_empty_zip_payload(monkeypatch, auth_use
         app.dependency_overrides.pop(get_current_user, None)
 
 
-async def test_create_from_files_rejects_unsafe_zip_member(monkeypatch, auth_user: Auth0User):
+async def test_create_from_files_rejects_unsafe_zip_member(monkeypatch, auth_user: AuthenticatedPrincipal):
     async def _noop_validate_kb_config(**_kwargs):
         return None
 
@@ -993,7 +996,9 @@ async def test_create_from_files_rejects_unsafe_zip_member(monkeypatch, auth_use
         app.dependency_overrides.pop(get_current_user, None)
 
 
-async def test_create_from_files_processes_only_supported_files_from_zip(monkeypatch, auth_user: Auth0User):
+async def test_create_from_files_processes_only_supported_files_from_zip(
+    monkeypatch, auth_user: AuthenticatedPrincipal
+):
     async def _noop_validate_kb_config(**_kwargs):
         return None
 

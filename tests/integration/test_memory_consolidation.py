@@ -47,7 +47,7 @@ def _tenant_context():
     tenant = os.getenv("TENANT")
     previous = get_current_tenant()
     set_current_tenant(tenant)
-    set_tenant_context(tenant, None)
+    set_tenant_context(tenant)
     try:
         yield
     finally:

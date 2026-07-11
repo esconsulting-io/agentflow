@@ -57,6 +57,7 @@ from framework.cancellation import OperationCancelled, deregister_call, register
 from framework.context.tool_context import (
     build_internal_proxy_principal,
     clear_context,
+    current_auth_principal,
     get_user_id,
     set_agent_name,
     set_full_context,
@@ -82,7 +83,6 @@ from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
 from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType, ExecutionContext
 from framework.observability.metrics import safe_increment
-from framework.observability.usage_context import request_principal_type, request_user_id
 from framework.security.redaction import redact_text, redact_value
 from framework.services.conversation_service import ConversationService
 from framework.services.executable_approval import (
@@ -477,8 +477,10 @@ async def _record_provider_batch_usage_event(
         raw_owner = job.get("created_by_user_id") if job else None
         owner_user_id = raw_owner if isinstance(raw_owner, str) and raw_owner else None
 
-    user_token = request_user_id.set(owner_user_id)
-    principal_token = request_principal_type.set("human" if owner_user_id else "system")
+    usage_principal = (
+        build_internal_proxy_principal(tenant_id=tenant_id, user_id=owner_user_id) if owner_user_id else None
+    )
+    principal_token = current_auth_principal.set(usage_principal)
     try:
         usage_recorded = await record_llm_usage_event(
             tenant_id=tenant_id,
@@ -516,8 +518,7 @@ async def _record_provider_batch_usage_event(
             raise ProviderBatchError(f"Provider batch {job_id} usage row could not be enqueued")
         return model, breakdown["total_cost_usd"], owner_user_id
     finally:
-        request_principal_type.reset(principal_token)
-        request_user_id.reset(user_token)
+        current_auth_principal.reset(principal_token)
 
 
 def _get_async_job_agent_registry() -> Any:

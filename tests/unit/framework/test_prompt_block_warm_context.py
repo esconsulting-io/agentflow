@@ -5,7 +5,7 @@ from typing import Any
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_full_context
+from framework.context.tool_context import clear_context
 from framework.database.base import PromptBlockData
 from framework.prompts import db_blocks
 from framework.prompts.block_registry import (
@@ -15,6 +15,7 @@ from framework.prompts.block_registry import (
     prompt_block_registry,
     static_block,
 )
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = pytest.mark.unit
 
@@ -401,7 +402,7 @@ async def test_load_db_prompt_blocks_raises_when_db_rows_cannot_load(monkeypatch
 @pytest.mark.asyncio
 async def test_build_registered_prompt_blocks_preload_only_builds_preloadable_blocks(monkeypatch):
     registry = PromptBlockRegistry()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
 
     calls: list[str] = []
 
@@ -514,7 +515,7 @@ async def test_build_registered_prompt_blocks_preload_only_noops_when_nothing_is
 @pytest.mark.asyncio
 async def test_build_registered_prompt_blocks_can_reuse_preloaded_db_rows(monkeypatch):
     registry = PromptBlockRegistry()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     registry._register(PromptBlockRegistration(name="shared_context", agents=["Agent"], builder=_builder("shared")))
 
     async def _unexpected_load(*_args: Any, **_kwargs: Any) -> list[dict[str, Any]]:
@@ -546,7 +547,7 @@ async def test_build_registered_prompt_blocks_can_reuse_preloaded_db_rows(monkey
 @pytest.mark.asyncio
 async def test_build_registered_prompt_blocks_applies_config_after_metadata_overrides(monkeypatch):
     registry = PromptBlockRegistry()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
 
     registry._register(
         PromptBlockRegistration(
@@ -604,7 +605,7 @@ async def test_build_blocks_empty_names_builds_nothing():
 @pytest.mark.asyncio
 async def test_build_blocks_ignores_non_targeted_disabled_metadata_override():
     registry = PromptBlockRegistry()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     registry._register(PromptBlockRegistration(name="shared_context", agents=["Agent"], builder=_builder("shared")))
 
     result = await registry.build_blocks(
@@ -618,7 +619,7 @@ async def test_build_blocks_ignores_non_targeted_disabled_metadata_override():
 @pytest.mark.asyncio
 async def test_build_blocks_ignores_blank_dynamic_content_override():
     registry = PromptBlockRegistry()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     registry._register(PromptBlockRegistration(name="shared_context", agents=["Agent"], builder=_builder("shared")))
 
     result = await registry.build_blocks(
@@ -635,7 +636,7 @@ async def test_build_blocks_omits_block_when_builder_raises_prompt_block_empty()
     from framework.prompts.block_registry import PromptBlockEmpty
 
     registry = PromptBlockRegistry()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
 
     async def _empty_builder() -> str:
         raise PromptBlockEmpty()
@@ -658,7 +659,7 @@ async def test_build_blocks_writes_empty_cache_entry_when_builder_raises_prompt_
     from framework.prompts.block_registry import PromptBlockEmpty
 
     registry = PromptBlockRegistry()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
 
     call_count = 0
 
@@ -688,7 +689,7 @@ async def test_build_blocks_does_not_propagate_prompt_block_empty_with_raise_on_
     from framework.prompts.block_registry import PromptBlockEmpty
 
     registry = PromptBlockRegistry()
-    set_full_context(bearer_token=None, tenant_id="tenant-a", user_id="user-1")
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
 
     async def _empty_builder() -> str:
         raise PromptBlockEmpty()

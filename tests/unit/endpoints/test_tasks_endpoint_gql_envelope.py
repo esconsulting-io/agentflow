@@ -7,15 +7,16 @@ from fastapi.security import HTTPAuthorizationCredentials
 import pytest
 
 from app.endpoints import tasks
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.exceptions import ToolError
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
 
 
-def _user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|tasks-user",
+def _user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|tasks-user"),
         email="tasks-user@example.com",
         tenant_name="tenant-a",
     )

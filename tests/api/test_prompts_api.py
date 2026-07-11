@@ -16,7 +16,7 @@ import pytest
 
 from app.asgi import app
 from app.endpoints import prompts as prompts_endpoints
-from app.middleware.auth0_middleware import Auth0User, get_current_user
+from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import MAIN_AGENT_NAME
 from framework.execution.runtime_context import RuntimeContext
 from framework.personalization import extract_personalization
@@ -27,6 +27,7 @@ from framework.prompts.configuration import (
     validate_prompt_custom_instructions,
 )
 from framework.prompts.runtime_blocks import RuntimePromptBlockGroups, compose_user_content_with_runtime_context
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio, pytest.mark.sub_agents]
 
@@ -234,9 +235,9 @@ def prompt_api_harness(monkeypatch):
     previous_user_override = app.dependency_overrides.get(get_current_user)
     recall_archival_mock = AsyncMock(return_value=None)
 
-    async def _current_user() -> Auth0User:
-        return Auth0User(
-            auth0_user_id="auth0|prompt-test-user",
+    async def _current_user() -> AuthenticatedPrincipal:
+        return authenticated_principal_fixture(
+            user_id=canonical_test_user_id("auth0|prompt-test-user"),
             email="prompt.tester@example.com",
             tenant_name="test-tenant",
             name="Prompt Tester",
@@ -457,7 +458,7 @@ def prompt_api_harness(monkeypatch):
 
     async def _gather_authorized_attachment_contents(
         attachment_ids: list[str] | None,
-        _current_user: Auth0User,
+        _current_user: AuthenticatedPrincipal,
     ) -> list[dict[str, Any]]:
         if not attachment_ids:
             return []
@@ -497,7 +498,7 @@ def prompt_api_harness(monkeypatch):
         agent_db_id: str | None,
         agent_name: str,
         requested_kb_ids: list[str] | None,
-        current_user: Auth0User,
+        current_user: AuthenticatedPrincipal,
     ) -> list[str] | None:
         return None if requested_kb_ids is None else list(requested_kb_ids)
 
@@ -551,7 +552,7 @@ def prompt_api_harness(monkeypatch):
 
     def _build_request_context(
         *,
-        current_user: Auth0User,
+        current_user: AuthenticatedPrincipal,
         agent_name: str | None = None,
         user_settings: dict[str, Any],
         client_timezone: str | None,
@@ -707,7 +708,7 @@ async def test_agent_prompt_blocks_and_block_details(prompt_api_harness):
 async def test_agent_prompt_config_round_trip(prompt_api_harness):
     agent_id = prompt_api_harness["agent_id"]
     prompt_config_service = prompt_api_harness["prompt_config_service"]
-    user_id = "auth0|prompt-test-user"
+    user_id = canonical_test_user_id("auth0|prompt-test-user")
 
     default_resp = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/config")
     assert default_resp.status_code == 200
@@ -868,7 +869,7 @@ async def test_agent_prompt_config_uses_canonical_id_and_reset_returns_tenant_de
     agent_id = prompt_api_harness["agent_id"]
     agent = prompt_api_harness["primary_agent"]
     prompt_config_service = prompt_api_harness["prompt_config_service"]
-    user_id = "auth0|prompt-test-user"
+    user_id = canonical_test_user_id("auth0|prompt-test-user")
     canonical_agent_id = "db-agent-primary"
 
     agent._db_agent_id = canonical_agent_id
@@ -1088,7 +1089,7 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
 
     await prompt_config_service.upsert_user_prompt_config(
         agent_id=agent_id,
-        user_id="auth0|prompt-test-user",
+        user_id=canonical_test_user_id("auth0|prompt-test-user"),
         static_block_ids=["role"],
         dynamic_block_ids=[],
         custom_instructions="Saved instructions",
@@ -1172,7 +1173,7 @@ async def test_full_prompt_preview_image_attachment_overrides_text_only_model(pr
 
     async def _gather_image_attachment(
         attachment_ids: list[str] | None,
-        _current_user: Auth0User,
+        _current_user: AuthenticatedPrincipal,
     ) -> list[dict[str, Any]]:
         return [
             {
@@ -1263,7 +1264,7 @@ async def test_full_prompt_preview_binds_catalog_scoping_before_dynamic_blocks(p
         agent_db_id: str | None,
         agent_name: str,
         requested_kb_ids: list[str] | None,
-        current_user: Auth0User,
+        current_user: AuthenticatedPrincipal,
     ) -> list[str] | None:
         return ["kb-allowed"]
 
@@ -1393,7 +1394,7 @@ async def test_full_prompt_preview_uses_agent_scoped_kbs(prompt_api_harness, mon
         agent_db_id: str | None,
         agent_name: str,
         requested_kb_ids: list[str] | None,
-        current_user: Auth0User,
+        current_user: AuthenticatedPrincipal,
     ) -> list[str] | None:
         assert agent_db_id == agent_id
         assert agent_name == "PromptAgent"
@@ -1446,7 +1447,7 @@ async def test_full_prompt_preview_auto_memory_policy_injects_archival_memory(pr
     assert "<past_conversations>" not in user_content
     recall_archival.assert_awaited_once()
     recall_kwargs = recall_archival.await_args.kwargs
-    assert recall_kwargs["user_id"] == "auth0|prompt-test-user"
+    assert recall_kwargs["user_id"] == canonical_test_user_id("auth0|prompt-test-user")
     assert recall_kwargs["message"] == "What should I remember about Acme?"
     assert recall_kwargs["agent_id"] == agent_id
     assert recall_kwargs["timeout_sec"] == prompts_endpoints._PREVIEW_ARCHIVAL_RECALL_TIMEOUT
@@ -1547,7 +1548,7 @@ async def test_full_prompt_preview_auto_memory_policy_injects_past_conversations
     assert "<archival_memory>" not in user_content
     recall_conversations.assert_awaited_once()
     kwargs = recall_conversations.await_args.kwargs
-    assert kwargs["user_id"] == "auth0|prompt-test-user"
+    assert kwargs["user_id"] == canonical_test_user_id("auth0|prompt-test-user")
     assert kwargs["agent_id"] == agent_id
     assert kwargs["query"] == "Remind me about Acme renewal"
     assert kwargs["label"] == "prompt_preview conversation_recall"

@@ -9,7 +9,8 @@ from fastapi.testclient import TestClient
 import pytest
 
 from app.endpoints import settings as settings_endpoint
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.core, pytest.mark.unit]
 
@@ -21,9 +22,9 @@ def _build_test_app(current_user_dependency):
     return app
 
 
-def _test_user() -> Auth0User:
-    return Auth0User(
-        auth0_user_id="auth0|user_test",
+def _test_user() -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|user_test"),
         email="test@example.com",
         tenant_name="tenant-a",
         name="Test User",
@@ -53,7 +54,8 @@ def test_get_settings_returns_merged_settings():
     assert response.status_code == 200
     body = response.json()
     assert body["settings"] == merged
-    assert body["auth0_user_id"] == "auth0|user_test"
+    assert body["user_id"] == canonical_test_user_id("auth0|user_test")
+    assert "auth0_user_id" not in body
     assert body["tenant_name"] == "tenant-a"
 
 

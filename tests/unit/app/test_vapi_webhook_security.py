@@ -4,8 +4,9 @@ import pytest
 from starlette.datastructures import Headers
 
 from app.endpoints import vapi_webhook
-from app.middleware.auth0_middleware import Auth0User
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.exceptions import ToolError
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tools.calls.call_state import VapiCallState
 
 pytestmark = pytest.mark.unit
@@ -13,12 +14,12 @@ pytestmark = pytest.mark.unit
 
 def _principal(
     *,
-    user_id: str = "auth0|caller",
+    user_id: str = canonical_test_user_id("auth0|caller"),
     principal_type: str = "user",
     scopes: list[str] | None = None,
-) -> Auth0User:
-    return Auth0User(
-        auth0_user_id=user_id,
+) -> AuthenticatedPrincipal:
+    return authenticated_principal_fixture(
+        user_id=user_id,
         email="caller@example.com",
         tenant_name="syncly",
         principal_type=principal_type,  # type: ignore[arg-type]
@@ -61,17 +62,17 @@ async def test_vapi_machine_principal_can_only_read_delegated_user_calls():
         status="in-progress",
         phone_number="+15551234567",
         tenant_id="syncly",
-        user_id="auth0|owner",
+        user_id=canonical_test_user_id("auth0|owner"),
         contact_name=None,
         objective="Follow up",
     )
 
     assert await vapi_webhook._caller_can_access_call(
-        state, _principal(user_id="auth0|owner", principal_type="machine")
+        state, _principal(user_id=canonical_test_user_id("auth0|owner"), principal_type="machine")
     )
     assert not await vapi_webhook._caller_can_access_call(
         state,
-        _principal(user_id="auth0|other", principal_type="machine"),
+        _principal(user_id=canonical_test_user_id("auth0|other"), principal_type="machine"),
     )
 
 
@@ -82,13 +83,13 @@ async def test_lookup_call_by_phone_scopes_non_admin_to_current_user(monkeypatch
 
     await vapi_webhook.lookup_call_by_phone(
         "+15551234567",
-        current_user=_principal(user_id="auth0|caller"),
+        current_user=_principal(user_id=canonical_test_user_id("auth0|caller")),
     )
 
     find_active_by_phone.assert_awaited_once_with(
         "+15551234567",
         tenant_id="syncly",
-        user_id="auth0|caller",
+        user_id=canonical_test_user_id("auth0|caller"),
     )
 
 
@@ -99,7 +100,7 @@ async def test_lookup_call_by_phone_allows_tenant_admin_scope(monkeypatch):
 
     await vapi_webhook.lookup_call_by_phone(
         "+15551234567",
-        current_user=_principal(user_id="auth0|admin"),
+        current_user=_principal(user_id=canonical_test_user_id("auth0|admin")),
     )
 
     find_active_by_phone.assert_awaited_once_with(
@@ -118,7 +119,7 @@ async def test_lookup_call_by_phone_returns_400_for_invalid_phone(monkeypatch):
 
     response = await vapi_webhook.lookup_call_by_phone(
         "not-a-phone",
-        current_user=_principal(user_id="auth0|caller"),
+        current_user=_principal(user_id=canonical_test_user_id("auth0|caller")),
     )
 
     assert response.status_code == 400
@@ -131,7 +132,7 @@ async def test_lookup_call_by_phone_returns_404_when_no_match(monkeypatch):
 
     response = await vapi_webhook.lookup_call_by_phone(
         "+15551234567",
-        current_user=_principal(user_id="auth0|caller"),
+        current_user=_principal(user_id=canonical_test_user_id("auth0|caller")),
     )
 
     assert response.status_code == 404

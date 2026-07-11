@@ -462,7 +462,7 @@ async def test_create_session_cleans_up_created_conversations_when_lane_creation
     with pytest.raises(RuntimeError, match="lane failed"):
         await create_agent_lab_session(
             AgentLabCreateSessionRequest(target_ids=[target.id for target in targets]),
-            SimpleNamespace(auth0_user_id="auth0|user"),
+            SimpleNamespace(user_id="auth0|user"),
         )
 
     assert deleted_ids == ["conv_lane_renewals", "conv_lane_main", "conv_lab"]
@@ -537,7 +537,7 @@ async def test_create_session_logs_success(monkeypatch):
 
     session = await create_agent_lab_session(
         AgentLabCreateSessionRequest(target_ids=[target.id for target in targets]),
-        SimpleNamespace(auth0_user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user"),
     )
 
     assert session.id == "conv_lab"
@@ -624,7 +624,7 @@ async def test_create_session_preserves_explicit_title(monkeypatch):
 
     session = await create_agent_lab_session(
         AgentLabCreateSessionRequest(title="Renewal comparison", target_ids=[target.id for target in targets]),
-        SimpleNamespace(auth0_user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user"),
     )
 
     assert session.title == "Renewal comparison"
@@ -701,7 +701,7 @@ async def test_create_session_cleans_up_when_metadata_update_returns_none(monkey
     with pytest.raises(RuntimeError, match="was not updated"):
         await create_agent_lab_session(
             AgentLabCreateSessionRequest(target_ids=[target.id for target in targets]),
-            SimpleNamespace(auth0_user_id="auth0|user"),
+            SimpleNamespace(user_id="auth0|user"),
         )
 
     assert deleted_ids == ["conv_lane_research", "conv_lane_main", "conv_lab"]
@@ -828,7 +828,7 @@ async def test_create_message_returns_timezone_aware_created_at(monkeypatch):
     response = await create_agent_lab_message(
         AgentLabCreateMessageRequest(message="Compare these"),
         "conv_lab",
-        SimpleNamespace(auth0_user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user"),
     )
 
     assert response.message.created_at.endswith("+00:00")
@@ -922,7 +922,7 @@ async def test_create_message_schedules_title_generation_for_default_session(mon
     await create_agent_lab_message(
         AgentLabCreateMessageRequest(message="Compare renewal risk for Acme"),
         "conv_lab",
-        SimpleNamespace(auth0_user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user"),
     )
 
     update_conversation.assert_not_awaited()
@@ -1012,7 +1012,7 @@ async def test_create_message_keeps_manual_title(monkeypatch):
     await create_agent_lab_message(
         AgentLabCreateMessageRequest(message="Compare renewal risk for Acme"),
         "conv_lab",
-        SimpleNamespace(auth0_user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user"),
     )
 
     update_conversation.assert_not_awaited()
@@ -1056,7 +1056,7 @@ async def test_create_message_rejects_invalid_lane_count_before_persisting(monke
         await create_agent_lab_message(
             AgentLabCreateMessageRequest(message="Compare these"),
             "conv_lab",
-            SimpleNamespace(auth0_user_id="auth0|user"),
+            SimpleNamespace(user_id="auth0|user"),
         )
 
     assert exc_info.value.status_code == 400
@@ -1122,7 +1122,7 @@ async def test_update_message_lane_persists_new_lane_message_id(monkeypatch):
         "conv_lab",
         "labmsg_existing",
         "agent-main",
-        SimpleNamespace(auth0_user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user"),
     )
 
     assert response.lane.message_id == "labmsg_existing_0_retry"
@@ -1228,7 +1228,7 @@ async def test_update_message_lane_persists_single_recommended_lane(monkeypatch)
         "conv_lab",
         "labmsg_existing",
         "agent-research",
-        SimpleNamespace(auth0_user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user"),
     )
 
     assert response.lane.recommended is True
@@ -1285,7 +1285,7 @@ async def test_update_message_lane_persists_single_recommended_lane(monkeypatch)
         "conv_lab",
         "labmsg_existing",
         "agent-main",
-        SimpleNamespace(auth0_user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user"),
     )
 
     assert response.lane.recommended is False
@@ -1505,7 +1505,7 @@ async def test_list_agent_lab_targets_returns_target_response(monkeypatch):
 
     monkeypatch.setattr("app.endpoints.agent_lab._agent_lab_targets", fake_agent_lab_targets)
 
-    response = await list_agent_lab_targets(SimpleNamespace(auth0_user_id="auth0|user"))
+    response = await list_agent_lab_targets(SimpleNamespace(user_id="auth0|user"))
 
     assert response.targets == targets
 
@@ -1539,7 +1539,7 @@ async def test_list_agent_lab_sessions_applies_pagination(monkeypatch):
     monkeypatch.setattr("app.endpoints.agent_lab.ConversationService.count_conversations", fake_count_conversations)
 
     response = await list_agent_lab_sessions(
-        SimpleNamespace(auth0_user_id="auth0|user"),
+        SimpleNamespace(user_id="auth0|user"),
         limit=10,
         offset=20,
     )

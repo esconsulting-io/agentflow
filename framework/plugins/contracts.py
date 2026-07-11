@@ -26,6 +26,7 @@ class AuthPrincipal(_StrictContractModel):
     """Normalized authenticated identity returned by an auth plugin."""
 
     provider: str
+    issuer: str
     subject: str
     principal_type: PrincipalType = "user"
     tenant_name: str | None = None
@@ -37,7 +38,7 @@ class AuthPrincipal(_StrictContractModel):
     claims: dict[str, Any] = Field(default_factory=dict)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
-    @field_validator("provider", "subject")
+    @field_validator("provider", "issuer", "subject")
     @classmethod
     def _required_text(cls, value: str, info) -> str:
         return _non_empty(value, field_name=info.field_name)

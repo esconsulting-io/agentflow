@@ -10,6 +10,7 @@ import httpx
 
 from app.slack_runtime import AgentFlowSlackRuntimeService
 from config.settings import MAIN_AGENT_NAME, settings
+from framework.identity.principal import PrincipalRef
 from framework.logging.enhanced_logger import get_logger
 from framework.services.agent_chat_runtime import resolve_agent_db_id_by_name_or_id
 from framework.services.conversation_service import ConversationService
@@ -96,19 +97,19 @@ class _ResolvedTurnContext:
     """Installation/user resolution shared by the turn and regenerate paths.
 
     ``slack_client``/``bot_token`` are always present (the installation gate passed).
-    ``auth0_user_id`` is ``None`` when the Slack user is not linked to an AgentFlow user;
+    ``principal_user_id`` is ``None`` when the Slack user is not linked to an AgentFlow user;
     each caller maps that to its own distinct unmapped-user notice.
     """
 
     slack_client: Any
     bot_token: str
-    auth0_user_id: str | None
+    principal_user_id: str | None
     email: str | None
     display_name: str | None
 
     @property
     def is_mapped(self) -> bool:
-        return self.auth0_user_id is not None
+        return self.principal_user_id is not None
 
 
 @dataclass(frozen=True)
@@ -167,7 +168,9 @@ class SlackAgentTurnHandler:
         return _ResolvedTurnContext(
             slack_client=slack_client,
             bot_token=tokens.bot_token,
-            auth0_user_id=str(user_link.auth0_user_id) if user_link is not None else None,
+            principal_user_id=(
+                _canonical_auth0_user_id(str(user_link.auth0_user_id)) if user_link is not None else None
+            ),
             email=user_link.email if user_link is not None and isinstance(user_link.email, str) else None,
             display_name=(
                 user_link.display_name if user_link is not None and isinstance(user_link.display_name, str) else None
@@ -177,7 +180,7 @@ class SlackAgentTurnHandler:
     def _build_runtime(self, context: _ResolvedTurnContext) -> AgentFlowSlackRuntimeService:
         return AgentFlowSlackRuntimeService(
             tenant_id=self._tenant_id,
-            auth0_user_id=_require_mapped(context.auth0_user_id),
+            principal_user_id=_require_mapped(context.principal_user_id),
             email=context.email,
             name=context.display_name,
         )
@@ -216,7 +219,7 @@ class SlackAgentTurnHandler:
                 text=UNMAPPED_SLACK_USER_MESSAGE,
             )
             return
-        auth0_user_id = _require_mapped(context.auth0_user_id)
+        auth0_user_id = _require_mapped(context.principal_user_id)
 
         binding = await self._integration_service.get_thread_binding(
             tenant_id=self._tenant_id,
@@ -316,7 +319,7 @@ class SlackAgentTurnHandler:
         if not context.is_mapped:
             await self._notice_failure(context.slack_client, action, UNMAPPED_SLACK_USER_MESSAGE)
             return
-        auth0_user_id = _require_mapped(context.auth0_user_id)
+        auth0_user_id = _require_mapped(context.principal_user_id)
         slack_client = context.slack_client
 
         binding = await self._integration_service.get_thread_binding(
@@ -665,6 +668,15 @@ def _require_mapped(auth0_user_id: str | None) -> str:
     if auth0_user_id is None:
         raise ValueError("Slack turn context is not mapped to an AgentFlow user")
     return auth0_user_id
+
+
+def _canonical_auth0_user_id(subject: str) -> str:
+    issuer = settings.AUTH0_ISSUER or (
+        f"https://{settings.AUTH0_DOMAIN.strip().rstrip('/')}" if settings.AUTH0_DOMAIN else None
+    )
+    if issuer is None:
+        raise RuntimeError("Slack linked-user attribution requires AUTH0_ISSUER or AUTH0_DOMAIN")
+    return PrincipalRef(provider="auth0", issuer=issuer, subject=subject, kind="human").user_id
 
 
 async def _assistant_context_ref(
