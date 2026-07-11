@@ -1546,10 +1546,25 @@ class ConversationService:
         """Get injected user parts scoped to a sub-agent execution.
 
         Returns user parts with extra_metadata.injected = true, excluding any
-        already-processed part IDs passed in exclude_part_ids.
+        part IDs already appended as continuations.
         """
         db = await get_database()
         return await db.get_pending_injections(conversation_id, parent_call_id, exclude_part_ids)
+
+    @staticmethod
+    async def get_root_artifact_action_parts_after_seq(
+        conversation_id: str,
+        after_seq: int,
+        exclude_part_ids: set[str] | None = None,
+    ) -> list[ConversationPartData]:
+        """Root-scope user artifact-action parts after ``after_seq``.
+
+        Delivers per-action ``artifact_action`` system events (records-table row
+        actions, plan actions) to a running root agent mid-turn, excluding
+        already-appended part IDs and ``artifact_summary`` upserts.
+        """
+        db = await get_database()
+        return await db.get_root_artifact_action_parts_after_seq(conversation_id, after_seq, exclude_part_ids)
 
     @staticmethod
     async def mark_parent_reply_consumed_inline(part_id: str) -> None:

@@ -45,7 +45,7 @@ async def test_artifact_action_wakes_active_goal_progress(monkeypatch: pytest.Mo
 
     await follow_up.trigger_goal_progress_after_artifact_action(
         conversation_id="conv_1",
-        action_part_id="ctx_action_art_1_sent",
+        artifact_action_part_id="ctx_action_art_1_sent",
     )
 
     run_goal_progress.assert_awaited_once()
@@ -64,7 +64,7 @@ async def test_artifact_action_resumes_waiting_goal_progress(monkeypatch: pytest
 
     await follow_up.trigger_goal_progress_after_artifact_action(
         conversation_id="conv_1",
-        action_part_id="ctx_action_art_1_sent",
+        artifact_action_part_id="ctx_action_art_1_sent",
     )
 
     run_goal_progress.assert_awaited_once()
@@ -87,7 +87,7 @@ async def test_artifact_action_does_not_wake_waiting_goal_without_artifact_metad
 
     await follow_up.trigger_goal_progress_after_artifact_action(
         conversation_id="conv_1",
-        action_part_id="ctx_action_art_1_sent",
+        artifact_action_part_id="ctx_action_art_1_sent",
     )
 
     run_goal_progress.assert_not_awaited()
@@ -106,7 +106,7 @@ async def test_artifact_action_does_not_wake_in_progress_goal_without_artifact_m
 
     await follow_up.trigger_goal_progress_after_artifact_action(
         conversation_id="conv_1",
-        action_part_id="ctx_action_art_1_sent",
+        artifact_action_part_id="ctx_action_art_1_sent",
     )
 
     run_goal_progress.assert_not_awaited()
@@ -119,7 +119,7 @@ async def test_artifact_action_does_not_wake_terminal_goal(monkeypatch: pytest.M
 
     await follow_up.trigger_goal_progress_after_artifact_action(
         conversation_id="conv_1",
-        action_part_id="ctx_action_art_1_sent",
+        artifact_action_part_id="ctx_action_art_1_sent",
     )
 
     run_goal_progress.assert_not_awaited()
@@ -132,7 +132,7 @@ async def test_artifact_action_goal_progress_queue_uses_outbox(monkeypatch: pyte
     await artifacts._queue_goal_progress_after_artifact_action(
         conversation_id="conv_1",
         user_id="auth0|user_1",
-        action_part_id="ctx_action_art_1_sent",
+        artifact_action_part_id="ctx_action_art_1_sent",
     )
 
     enqueue_outbox.assert_awaited_once_with(
@@ -140,7 +140,7 @@ async def test_artifact_action_goal_progress_queue_uses_outbox(monkeypatch: pyte
         {
             "conversation_id": "conv_1",
             "user_id": "auth0|user_1",
-            "action_part_id": "ctx_action_art_1_sent",
+            "artifact_action_part_id": "ctx_action_art_1_sent",
         },
     )
 
@@ -157,7 +157,7 @@ async def test_artifact_action_follow_up_queue_uses_outbox(monkeypatch: pytest.M
         label="Email draft",
         action_name="email_sent",
         event_id="evt_1",
-        action_part_id="ctx_action_art_1_email_sent_evt_1",
+        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
         summary={"subject": "Hello"},
     )
 
@@ -172,7 +172,7 @@ async def test_artifact_action_follow_up_queue_uses_outbox(monkeypatch: pytest.M
             "label": "Email draft",
             "action_name": "email_sent",
             "event_id": "evt_1",
-            "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+            "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
             "summary": {"subject": "Hello"},
             "seed_part_id": "msg_art_art_1_email_sent_evt_1",
         },

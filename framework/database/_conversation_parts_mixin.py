@@ -1264,7 +1264,7 @@ class _ConversationPartsMixin:
         """Get injected user parts scoped to a sub-agent execution.
 
         Returns user parts with extra_metadata.injected = true that have not
-        yet been processed (not in exclude_part_ids).
+        yet been appended as continuations (not in exclude_part_ids).
 
         Parts a ``send_and_wait`` child already read directly as its tool result
         carry ``reply_consumed_inline = true`` and are excluded here so the same
@@ -1292,6 +1292,47 @@ class _ConversationPartsMixin:
                 return [self._conversation_part_to_data(p) for p in parts]
         except SQLAlchemyError as e:
             logger.error(f"Failed to get pending injections for {parent_call_id} in {conversation_id}: {e}")
+            raise
+
+    async def get_root_artifact_action_parts_after_seq(
+        self,
+        conversation_id: str,
+        after_seq: int,
+        exclude_part_ids: set[str] | None = None,
+    ) -> list[ConversationPartData]:
+        """Root-scope user-authored artifact-action parts after ``after_seq``.
+
+        Returns active ``system_event`` parts scoped to the root conversation
+        (``parent_call_id IS NULL``) whose ``extra_metadata.trigger_type`` is
+        ``artifact_action`` and whose ``seq`` is strictly greater than
+        ``after_seq``, ordered by seq and excluding ``exclude_part_ids``.
+
+        These are per-action user events (records-table row actions, plan actions)
+        that must reach a running root agent mid-turn. ``artifact_summary``
+        upserts are excluded: they mutate in place at their original seq and are
+        not new-information events.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(ConversationPart)
+                    .where(
+                        ConversationPart.conversation_id == conversation_id,
+                        active_parts_filter(),
+                        ConversationPart.parent_call_id.is_(None),
+                        ConversationPart.part_type == "system_event",
+                        ConversationPart.seq > after_seq,
+                        text("extra_metadata->>'trigger_type' = 'artifact_action'"),
+                    )
+                    .order_by(ConversationPart.seq)
+                )
+                result = await session.execute(stmt)
+                parts = result.scalars().all()
+                if exclude_part_ids:
+                    parts = [p for p in parts if p.id not in exclude_part_ids]
+                return [self._conversation_part_to_data(p) for p in parts]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get new artifact-action events after seq {after_seq} in {conversation_id}: {e}")
             raise
 
     async def get_conversation_part(

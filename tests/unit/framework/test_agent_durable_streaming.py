@@ -226,7 +226,7 @@ async def _run_finish_reason_turn(monkeypatch, llm_service):
     async for event, maybe_outcome in agent._run_turn(
         context=context,
         run_state=_run_state_for_finish_reason(),
-        seen_injection_ids=set(),
+        conversation_part_ids_appended_as_continuations=set(),
     ):
         if event is not None:
             events.append(event)

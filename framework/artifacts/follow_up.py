@@ -31,6 +31,7 @@ _FAILURE_STATUS_MESSAGE = (
 )
 ARTIFACT_ACTION_FOLLOW_UP_OPERATION = "artifact_action_follow_up"
 GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION = "goal_progress_after_artifact_action"
+ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY = "artifact_action_part_id"
 
 
 @dataclass(frozen=True)
@@ -64,9 +65,9 @@ def artifact_action_follow_up_job_id(*, artifact_id: str, action_name: str, even
     return f"artifact_goal_follow_up_{digest[:32]}"
 
 
-def goal_progress_after_artifact_action_job_id(*, conversation_id: str, action_part_id: str) -> str:
+def goal_progress_after_artifact_action_job_id(*, conversation_id: str, artifact_action_part_id: str) -> str:
     """Deterministic batch job id for resuming goal progress after an artifact action."""
-    digest = hashlib.sha256(f"{conversation_id}|{action_part_id}".encode()).hexdigest()
+    digest = hashlib.sha256(f"{conversation_id}|{artifact_action_part_id}".encode()).hexdigest()
     return f"artifact_goal_progress_{digest[:32]}"
 
 
@@ -97,7 +98,7 @@ async def enqueue_artifact_action_follow_up_job(
     label: str,
     action_name: str,
     event_id: str,
-    action_part_id: str,
+    artifact_action_part_id: str,
     summary: dict[str, Any],
     seed_part_id: str,
 ) -> str:
@@ -123,7 +124,7 @@ async def enqueue_artifact_action_follow_up_job(
                 "label": label,
                 "action_name": action_name,
                 "event_id": event_id,
-                "action_part_id": action_part_id,
+                ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
                 "summary": summary,
                 "seed_part_id": seed_part_id,
             },
@@ -136,7 +137,7 @@ async def enqueue_goal_progress_after_artifact_action_job(
     *,
     conversation_id: str,
     user_id: str,
-    action_part_id: str,
+    artifact_action_part_id: str,
 ) -> str:
     """Durably enqueue goal progress after a persisted artifact action."""
     tenant_id = get_current_tenant()
@@ -144,7 +145,7 @@ async def enqueue_goal_progress_after_artifact_action_job(
         raise ValueError("Artifact goal progress job requires tenant context")
     job_id = goal_progress_after_artifact_action_job_id(
         conversation_id=conversation_id,
-        action_part_id=action_part_id,
+        artifact_action_part_id=artifact_action_part_id,
     )
     await _create_artifact_goal_job(
         job_id=job_id,
@@ -154,7 +155,7 @@ async def enqueue_goal_progress_after_artifact_action_job(
             tenant_id=tenant_id,
             config={
                 "conversation_id": conversation_id,
-                "action_part_id": action_part_id,
+                ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
             },
         ),
     )
@@ -168,7 +169,7 @@ def build_artifact_action_follow_up_prompt(
     label: str,
     action_name: str,
     event_id: str,
-    action_part_id: str,
+    artifact_action_part_id: str,
     summary: dict[str, Any],
 ) -> str:
     """Build the synthetic user prompt that wakes the agent after an action."""
@@ -180,7 +181,7 @@ def build_artifact_action_follow_up_prompt(
         f"Artifact ID: {artifact_id}\n"
         f"Action: {action_name}\n"
         f"Event ID: {event_id}\n"
-        f"Recorded context part ID: {action_part_id}\n\n"
+        f"Recorded context part ID: {artifact_action_part_id}\n\n"
         "Action summary JSON:\n"
         f"{summary_json}\n\n"
         "Respond naturally to the user's action. If this was a selection, continue "
@@ -200,7 +201,7 @@ async def trigger_artifact_action_follow_up(
     label: str,
     action_name: str,
     event_id: str,
-    action_part_id: str,
+    artifact_action_part_id: str,
     summary: dict[str, Any],
     seed_part_id: str,
 ) -> ArtifactActionFollowUp:
@@ -216,7 +217,7 @@ async def trigger_artifact_action_follow_up(
         label=label,
         action_name=action_name,
         event_id=event_id,
-        action_part_id=action_part_id,
+        artifact_action_part_id=artifact_action_part_id,
         summary=summary,
     )
     goal_context = await _goal_follow_up_context(conversation_id)
@@ -238,7 +239,7 @@ async def trigger_artifact_action_follow_up(
                 "artifact_type": artifact_type,
                 "action_name": action_name,
                 "event_id": event_id,
-                "action_part_id": action_part_id,
+                ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
             },
             run_on_duplicate_seed=True,
             run_kwargs={"request_context": goal_context.request_context} if goal_context else None,
@@ -247,7 +248,7 @@ async def trigger_artifact_action_follow_up(
         if goal_context is not None:
             await _record_goal_follow_up_failure(
                 goal_context.snapshot,
-                action_part_id=action_part_id,
+                artifact_action_part_id=artifact_action_part_id,
                 error=_error_payload_from_exception(exc),
             )
         raise
@@ -255,7 +256,7 @@ async def trigger_artifact_action_follow_up(
         if goal_context is not None:
             await _record_goal_follow_up_failure_or_raise(
                 goal_context.snapshot,
-                action_part_id=action_part_id,
+                artifact_action_part_id=artifact_action_part_id,
                 error=result.error,
                 failure_context="artifact action follow-up run failure",
             )
@@ -274,12 +275,12 @@ async def trigger_artifact_action_follow_up(
         await _checkpoint_goal_after_artifact_follow_up(
             goal_context.snapshot,
             root_call_id=result.root_call_id,
-            action_part_id=action_part_id,
+            artifact_action_part_id=artifact_action_part_id,
         )
     elif goal_context is not None and not result.skipped:
         await _record_goal_follow_up_failure_or_raise(
             goal_context.snapshot,
-            action_part_id=action_part_id,
+            artifact_action_part_id=artifact_action_part_id,
             error={
                 "error_type": "MissingRootCallId",
                 "error_message": "Artifact action follow-up did not produce a root call id.",
@@ -293,30 +294,30 @@ async def trigger_artifact_action_follow_up(
     )
 
 
-async def trigger_goal_progress_after_artifact_action(*, conversation_id: str, action_part_id: str) -> None:
+async def trigger_goal_progress_after_artifact_action(*, conversation_id: str, artifact_action_part_id: str) -> None:
     """Resume active goal progress after a durable artifact action context row exists."""
     snapshot = await GoalService.get_active_goal(conversation_id)
     if snapshot is None or snapshot.goal.status not in {"in_progress", "waiting"}:
         return
-    if not _artifact_action_matches_waiting_goal(snapshot, action_part_id):
+    if not _artifact_action_matches_waiting_goal(snapshot, artifact_action_part_id):
         return
     try:
         updated_snapshot = await run_goal_progress_follow_up(
             snapshot,
-            reason_key=f"artifact_action:{action_part_id}",
+            reason_key=f"artifact_action:{artifact_action_part_id}",
             allow_waiting_start=True,
         )
     except Exception as exc:  # noqa: BLE001 - keep goal state observable, then let the batch job fail.
         await _record_goal_follow_up_failure(
             snapshot,
-            action_part_id=action_part_id,
+            artifact_action_part_id=artifact_action_part_id,
             error=_error_payload_from_exception(exc),
         )
         raise
     if updated_snapshot is None:
         await _record_goal_follow_up_failure_or_raise(
             snapshot,
-            action_part_id=action_part_id,
+            artifact_action_part_id=artifact_action_part_id,
             error={
                 "error_type": "MissingGoalProgressSnapshot",
                 "error_message": "Artifact action goal progress follow-up did not update the goal.",
@@ -329,21 +330,21 @@ async def _goal_follow_up_context(conversation_id: str) -> GoalFollowUpContext |
     return await load_goal_follow_up_context(conversation_id=conversation_id)
 
 
-def _artifact_action_matches_waiting_goal(snapshot: GoalSnapshot, action_part_id: str) -> bool:
+def _artifact_action_matches_waiting_goal(snapshot: GoalSnapshot, artifact_action_part_id: str) -> bool:
     waiting_on_artifact = snapshot.goal.extra_metadata.get("waiting_on_artifact")
     if not isinstance(waiting_on_artifact, dict):
         return False
     artifact_id = waiting_on_artifact.get("artifact_id")
     if not isinstance(artifact_id, str) or not artifact_id:
         return False
-    return action_part_id.startswith(f"ctx_action_{artifact_id}_")
+    return artifact_action_part_id.startswith(f"ctx_action_{artifact_id}_")
 
 
 async def _checkpoint_goal_after_artifact_follow_up(
     snapshot: GoalSnapshot,
     *,
     root_call_id: str,
-    action_part_id: str,
+    artifact_action_part_id: str,
 ) -> GoalSnapshot | None:
     result = await checkpoint_active_goal_after_completed_run_result(
         conversation_id=snapshot.goal.conversation_id,
@@ -358,7 +359,7 @@ async def _checkpoint_goal_after_artifact_follow_up(
             data={
                 "goal_id": snapshot.goal.id,
                 "conversation_id": snapshot.goal.conversation_id,
-                "action_part_id": action_part_id,
+                ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
                 "outcome": result.outcome,
             },
         )
@@ -369,7 +370,7 @@ async def _checkpoint_goal_after_artifact_follow_up(
     if checkpoint.goal.status == "in_progress":
         return await run_goal_progress_follow_up(
             checkpoint,
-            reason_key=f"artifact_action_follow_up:{action_part_id}",
+            reason_key=f"artifact_action_follow_up:{artifact_action_part_id}",
         )
     return checkpoint
 
@@ -377,7 +378,7 @@ async def _checkpoint_goal_after_artifact_follow_up(
 async def _record_goal_follow_up_failure(
     snapshot: GoalSnapshot,
     *,
-    action_part_id: str,
+    artifact_action_part_id: str,
     error: dict[str, Any] | None,
 ) -> GoalSnapshot | None:
     try:
@@ -390,9 +391,9 @@ async def _record_goal_follow_up_failure(
                 actor_id=_FAILURE_ACTOR_ID,
                 summary="Artifact action follow-up failed.",
                 status_message=_FAILURE_STATUS_MESSAGE,
-                idempotency_key=f"artifact_action_follow_up_failure:{snapshot.goal.id}:{action_part_id}",
+                idempotency_key=f"artifact_action_follow_up_failure:{snapshot.goal.id}:{artifact_action_part_id}",
                 metadata={
-                    "action_part_id": action_part_id,
+                    ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
                     "error": redact_value(error or {}),
                 },
             ),
@@ -409,13 +410,13 @@ async def _record_goal_follow_up_failure(
 async def _record_goal_follow_up_failure_or_raise(
     snapshot: GoalSnapshot,
     *,
-    action_part_id: str,
+    artifact_action_part_id: str,
     error: dict[str, Any] | None,
     failure_context: str,
 ) -> GoalSnapshot:
     recorded = await _record_goal_follow_up_failure(
         snapshot,
-        action_part_id=action_part_id,
+        artifact_action_part_id=artifact_action_part_id,
         error=error,
     )
     if recorded is None:

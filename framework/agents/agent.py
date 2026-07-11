@@ -3014,6 +3014,14 @@ class Agent(PromptMixin, Executable):
                 ),
                 skip_initial_pending_injection_check=bool(skip_initial_pending_injection_check),
                 is_blocking_sub_agent=bool(is_blocking_sub_agent),
+                # ``initial_seq`` is one past the persisted root user-message
+                # part that started this run. Artifact-action parts with a
+                # greater seq are external input that landed mid-turn.
+                root_user_message_seq=(
+                    context.initial_seq - 1
+                    if context.parent_call_id is None and context.initial_seq is not None
+                    else None
+                ),
             )
         except Exception:
             llmobs_handle.close()
@@ -3027,14 +3035,14 @@ class Agent(PromptMixin, Executable):
     ) -> AsyncIterator[Event]:
         """Drive the turn loop: per-turn dispatch + forced final turn when max_turns hit."""
         ts = run_state.turn_state
-        seen_injection_ids: set[str] = set()
+        conversation_part_ids_appended_as_continuations: set[str] = set()
 
         while not ts.completed and run_state.turn_budget.has_turn_available(ts.turn):
             outcome = TurnOutcome.CONTINUE
             async for event, turn_outcome in self._run_turn(
                 context=context,
                 run_state=run_state,
-                seen_injection_ids=seen_injection_ids,
+                conversation_part_ids_appended_as_continuations=conversation_part_ids_appended_as_continuations,
             ):
                 if event is not None:
                     yield event
@@ -3042,19 +3050,20 @@ class Agent(PromptMixin, Executable):
                     outcome = turn_outcome
 
             if outcome == TurnOutcome.COMPLETED:
-                # A parent message can land via ``message_sub_agent`` during the
-                # just-finished turn — after its top-of-turn injection check but
-                # while the background job is still ``processing`` — so it is
-                # persisted as a pending injection that the broken loop would
-                # never read. Re-check once before exiting and take one more turn
-                # to consume it. Bounded so a parent messaging on every
-                # completion boundary cannot uncap the run.
-                if run_state.turn_budget.can_recheck_completion_injection() and await self._has_unconsumed_injections(
-                    context=context,
-                    run_state=run_state,
-                    seen_injection_ids=seen_injection_ids,
+                # External input can land during the just-finished turn — after
+                # its top-of-turn input check but while the run is still
+                # processing — so it would otherwise be stranded. Re-check once
+                # before exiting and take one more turn to append it. Bounded so
+                # repeated external input cannot uncap the run.
+                if (
+                    run_state.turn_budget.can_recheck_completion_continuation()
+                    and await self._has_pending_continuation_parts(
+                        context=context,
+                        run_state=run_state,
+                        conversation_part_ids_appended_as_continuations=conversation_part_ids_appended_as_continuations,
+                    )
                 ):
-                    run_state.turn_budget.record_completion_injection_recheck(ts.turn)
+                    run_state.turn_budget.record_completion_continuation_recheck(ts.turn)
                     continue
                 ts.completed = True
                 break
@@ -3088,40 +3097,62 @@ class Agent(PromptMixin, Executable):
                     seq=context.next_seq(),
                 )
 
-    async def _has_unconsumed_injections(
+    async def _has_pending_continuation_parts(
         self,
         *,
         context: ExecutionContext,
         run_state: _RunState,
-        seen_injection_ids: set[str],
+        conversation_part_ids_appended_as_continuations: set[str],
     ) -> bool:
-        """Whether a not-yet-consumed parent injection is pending in this scope.
+        """Whether external input not yet appended as a continuation is pending.
 
-        Mirrors the turn-top gate in ``_run_turn``: only a non-blocking sub-agent
-        with a scoped conversation can be a ``message_sub_agent`` target. Used on
-        the completion seam to avoid stranding a message that arrived during the
-        final turn. Best-effort: a query failure reports "none pending" so it can
-        never wedge the loop.
+        Mirrors the turn-top gates in ``_run_turn``. Used on the completion seam
+        so input that arrived during the final turn is not stranded:
+
+        - Root scope: a user artifact action (``artifact_action`` event) appended
+          after the root user-message sequence.
+        - Sub-agent scope: a non-blocking sub-agent with a scoped conversation
+          can be a ``message_sub_agent`` target.
+
+        Best-effort: a query failure reports "none pending" so it can never wedge
+        the loop.
         """
-        if not (context.parent_call_id and context.conversation_id):
+        if context.conversation_id is None:
             return False
+        if context.parent_call_id is None:
+            if run_state.root_user_message_seq is None:
+                return False
+            try:
+                pending_artifact_action_parts = await ConversationService.get_root_artifact_action_parts_after_seq(
+                    conversation_id=context.conversation_id,
+                    after_seq=run_state.root_user_message_seq,
+                    exclude_part_ids=conversation_part_ids_appended_as_continuations,
+                )
+            except Exception as exc:  # noqa: BLE001 — completion recheck must not crash the loop
+                logger.warning(
+                    "Completion-seam artifact-action recheck failed",
+                    event="agent.completion_artifact_action_recheck.failed",
+                    data={"conversation_id": context.conversation_id, "call_id": context.call_id, "error": str(exc)},
+                )
+                return False
+            return bool(pending_artifact_action_parts)
         if run_state.is_blocking_sub_agent:
             return False
         assert context.conversation_id is not None
         try:
-            pending = await ConversationService.get_pending_injections(
+            pending_injection_parts = await ConversationService.get_pending_injections(
                 conversation_id=context.conversation_id,
                 parent_call_id=context.call_id,
-                exclude_part_ids=seen_injection_ids,
+                exclude_part_ids=conversation_part_ids_appended_as_continuations,
             )
         except Exception as exc:  # noqa: BLE001 — completion recheck must not crash the loop
             logger.warning(
-                "Completion-seam injection recheck failed",
-                event="agent.completion_injection_recheck.failed",
+                "Completion-seam external-input recheck failed",
+                event="agent.completion_continuation_recheck.failed",
                 data={"conversation_id": context.conversation_id, "call_id": context.call_id, "error": str(exc)},
             )
             return False
-        return bool(pending)
+        return bool(pending_injection_parts)
 
     async def _emit_turn_retry_backoff(
         self,
@@ -3155,7 +3186,7 @@ class Agent(PromptMixin, Executable):
         *,
         context: ExecutionContext,
         run_state: _RunState,
-        seen_injection_ids: set[str],
+        conversation_part_ids_appended_as_continuations: set[str],
     ) -> AsyncIterator[tuple[Event | None, TurnOutcome | None]]:
         """Run one turn: cancellation/injection check → chat → tools-or-reflect-or-done.
 
@@ -3197,7 +3228,7 @@ class Agent(PromptMixin, Executable):
                 injected_parts = await ConversationService.get_pending_injections(
                     conversation_id=context.conversation_id,
                     parent_call_id=context.call_id,
-                    exclude_part_ids=seen_injection_ids,
+                    exclude_part_ids=conversation_part_ids_appended_as_continuations,
                 )
                 continuation_seq_start = None
                 if injected_parts:
@@ -3219,7 +3250,7 @@ class Agent(PromptMixin, Executable):
                     if isinstance(part.seq, int):
                         injected_message[SEQ_KEY] = part.seq
                     context.conversation_history.append(injected_message)
-                    seen_injection_ids.add(part.id)
+                    conversation_part_ids_appended_as_continuations.add(part.id)
                     extra_metadata = part.extra_metadata if isinstance(part.extra_metadata, dict) else {}
                     if extra_metadata.get("continue_after_reply", False):
                         ts.continue_after_parent_message_reply = True
@@ -3232,6 +3263,43 @@ class Agent(PromptMixin, Executable):
             except Exception as exc:  # noqa: BLE001 — must not crash the loop
                 logger.warning(
                     f"Injection check failed (conversation={context.conversation_id}, call={context.call_id}): {exc}"
+                )
+
+        # Root scope: deliver user-authored artifact actions that landed mid-turn.
+        # The root history is rebuilt once at setup, so without this rail a
+        # sidebar plan/table action made while the agent is working is invisible
+        # until the next user message — and the agent can semantically revert it
+        # ("the plan state drifted again … so I'm closing it"). We read the
+        # ``artifact_action`` system events appended past the root user-message seq
+        # and append them as user-role continuations, exactly as sub-agent
+        # injections are appended above, so hydration/compaction handle them.
+        if context.parent_call_id is None and context.conversation_id and run_state.root_user_message_seq is not None:
+            try:
+                artifact_action_parts = await ConversationService.get_root_artifact_action_parts_after_seq(
+                    conversation_id=context.conversation_id,
+                    after_seq=run_state.root_user_message_seq,
+                    exclude_part_ids=conversation_part_ids_appended_as_continuations,
+                )
+                for part in artifact_action_parts:
+                    # ``INJECTED_CONTINUATION_KEY`` keeps the hydration sweep from
+                    # treating this as a fresh user turn; ``_seq`` rides on the
+                    # dict so compaction/checkpoint coverage tracks it. The
+                    # content is already a ``<system_events>`` envelope — deliver
+                    # verbatim.
+                    artifact_action_continuation_message: dict[str, Any] = {
+                        "role": "user",
+                        "content": part.content,
+                        INJECTED_CONTINUATION_KEY: True,
+                    }
+                    if isinstance(part.seq, int):
+                        artifact_action_continuation_message[SEQ_KEY] = part.seq
+                    context.conversation_history.append(artifact_action_continuation_message)
+                    conversation_part_ids_appended_as_continuations.add(part.id)
+            except Exception as exc:  # noqa: BLE001 — must not crash the loop
+                logger.warning(
+                    "Mid-turn artifact-action delivery failed",
+                    event="agent.artifact_action_delivery.failed",
+                    data={"conversation_id": context.conversation_id, "call_id": context.call_id, "error": str(exc)},
                 )
 
         # If reflection might reject this turn, buffer client deltas so the

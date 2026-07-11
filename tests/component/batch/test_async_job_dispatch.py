@@ -161,7 +161,7 @@ async def test_process_artifact_goal_follow_up_job_runs_artifact_action_follow_u
         "label": "Email draft",
         "action_name": "email_sent",
         "event_id": "evt_1",
-        "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+        "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
         "summary": {"recipient": "sam@example.com"},
         "seed_part_id": "msg_art_art_1_email_sent_evt_1",
     }
@@ -188,7 +188,7 @@ async def test_process_artifact_goal_follow_up_job_runs_artifact_action_follow_u
         label="Email draft",
         action_name="email_sent",
         event_id="evt_1",
-        action_part_id="ctx_action_art_1_email_sent_evt_1",
+        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
         summary={"recipient": "sam@example.com"},
         seed_part_id="msg_art_art_1_email_sent_evt_1",
     )
@@ -215,7 +215,7 @@ async def test_process_artifact_goal_follow_up_job_runs_goal_progress_follow_up(
             request_payload={
                 "operation": GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
                 "conversation_id": "conv_1",
-                "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+                "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
             },
             tenant_id="tenant_a",
             user_id="auth0|user_123",
@@ -224,7 +224,7 @@ async def test_process_artifact_goal_follow_up_job_runs_goal_progress_follow_up(
     mark_processing_mock.assert_awaited_once_with("artifact_goal_job_456")
     trigger_mock.assert_awaited_once_with(
         conversation_id="conv_1",
-        action_part_id="ctx_action_art_1_email_sent_evt_1",
+        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
     )
     mark_completed_mock.assert_awaited_once_with("artifact_goal_job_456")
     mark_failed_mock.assert_not_awaited()
@@ -245,7 +245,7 @@ async def test_process_artifact_goal_follow_up_job_marks_failed_when_payload_con
             request_payload={
                 "operation": GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
                 "conversation_id": "conv_1",
-                "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+                "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
             },
             tenant_id="tenant_a",
             user_id=None,

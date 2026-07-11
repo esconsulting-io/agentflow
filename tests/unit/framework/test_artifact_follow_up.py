@@ -99,11 +99,11 @@ def test_artifact_action_follow_up_job_id_is_deterministic():
 def test_goal_progress_after_artifact_action_job_id_is_deterministic():
     first = goal_progress_after_artifact_action_job_id(
         conversation_id="conv_123",
-        action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+        artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
     )
     second = goal_progress_after_artifact_action_job_id(
         conversation_id="conv_123",
-        action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+        artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
     )
 
     assert first == second
@@ -124,7 +124,7 @@ async def test_enqueue_artifact_action_follow_up_job_uses_batch_jobs():
             label="Choice Card",
             action_name="choice_selected",
             event_id="evt_abc",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             summary={"choice": "Plan A"},
             seed_part_id="msg_art_art_123_choice_selected_evt_abc",
         )
@@ -143,7 +143,7 @@ async def test_enqueue_artifact_action_follow_up_job_uses_batch_jobs():
         "label": "Choice Card",
         "action_name": "choice_selected",
         "event_id": "evt_abc",
-        "action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
+        "artifact_action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
         "summary": {"choice": "Plan A"},
         "seed_part_id": "msg_art_art_123_choice_selected_evt_abc",
     }
@@ -158,7 +158,7 @@ async def test_enqueue_goal_progress_after_artifact_action_job_uses_batch_jobs()
         job_id = await enqueue_goal_progress_after_artifact_action_job(
             conversation_id="conv_123",
             user_id="auth0|user_1",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
         )
 
     create_job_mock.assert_awaited_once()
@@ -170,7 +170,7 @@ async def test_enqueue_goal_progress_after_artifact_action_job_uses_batch_jobs()
     assert metadata.tenant_id == "tenant_1"
     assert metadata.config == {
         "conversation_id": "conv_123",
-        "action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
+        "artifact_action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
     }
 
 
@@ -191,7 +191,7 @@ async def test_enqueue_artifact_action_follow_up_job_logs_and_propagates_create_
             label="Choice Card",
             action_name="choice_selected",
             event_id="evt_abc",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             summary={"choice": "Plan A"},
             seed_part_id="msg_art_art_123_choice_selected_evt_abc",
         )
@@ -206,7 +206,7 @@ def test_build_artifact_action_follow_up_prompt_is_self_contained():
         label="Choice Card",
         action_name="choice_selected",
         event_id="evt_abc",
-        action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+        artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
         summary={"choice": "Plan A", "reason": "Fastest"},
     )
 
@@ -246,7 +246,7 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
             label="Choice Card",
             action_name="choice_selected",
             event_id="evt_abc",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             summary={"choice": "Plan A"},
             seed_part_id=seed_part_id,
         )
@@ -271,14 +271,14 @@ async def test_trigger_artifact_action_follow_up_delegates_to_shared_runner():
         "artifact_type": "choice_card",
         "action_name": "choice_selected",
         "event_id": "evt_abc",
-        "action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
+        "artifact_action_part_id": "ctx_action_art_123_choice_selected_evt_abc",
     }
     assert "request_context" in runner_kwargs["run_kwargs"]
     assert '"choice": "Plan A"' in runner_kwargs["prompt"]
     checkpoint_mock.assert_awaited_once_with(
         snapshot,
         root_call_id="root_1",
-        action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+        artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
     )
     assert result.error is None
 
@@ -321,7 +321,7 @@ async def test_trigger_artifact_action_follow_up_checkpoints_active_goal():
             label="Choice Card",
             action_name="choice_selected",
             event_id="evt_abc",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             summary={"choice": "Plan A"},
             seed_part_id=seed_part_id,
         )
@@ -363,7 +363,7 @@ async def test_trigger_artifact_action_follow_up_propagates_run_failure():
             label="Choice Card",
             action_name="choice_selected",
             event_id="evt_abc",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             summary={"choice": "Plan A"},
             seed_part_id=seed_part_id,
         )
@@ -400,7 +400,7 @@ async def test_trigger_artifact_action_follow_up_blocks_active_goal_on_run_failu
             label="Choice Card",
             action_name="choice_selected",
             event_id="evt_abc",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             summary={"choice": "Plan A"},
             seed_part_id=seed_part_id,
         )
@@ -442,7 +442,7 @@ async def test_trigger_artifact_action_follow_up_raises_when_failure_checkpoint_
             label="Choice Card",
             action_name="choice_selected",
             event_id="evt_abc",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
             summary={"choice": "Plan A"},
             seed_part_id=seed_part_id,
         )
@@ -465,7 +465,7 @@ async def test_trigger_goal_progress_after_artifact_action_blocks_goal_when_prog
     ):
         await trigger_goal_progress_after_artifact_action(
             conversation_id="conv_123",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
         )
 
     record_checkpoint_mock.assert_awaited_once()
@@ -492,7 +492,7 @@ async def test_trigger_goal_progress_after_artifact_action_raises_when_missing_p
     ):
         await trigger_goal_progress_after_artifact_action(
             conversation_id="conv_123",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
         )
 
     record_checkpoint_mock.assert_awaited_once()
@@ -517,7 +517,7 @@ async def test_trigger_goal_progress_after_artifact_action_blocks_goal_when_prog
     ):
         await trigger_goal_progress_after_artifact_action(
             conversation_id="conv_123",
-            action_part_id="ctx_action_art_123_choice_selected_evt_abc",
+            artifact_action_part_id="ctx_action_art_123_choice_selected_evt_abc",
         )
 
     record_checkpoint_mock.assert_awaited_once()

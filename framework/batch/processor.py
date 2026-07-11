@@ -1720,6 +1720,7 @@ async def process_artifact_goal_follow_up_job(
     """Run a persisted artifact-triggered goal continuation from worker state."""
     from framework.artifacts.follow_up import (
         ARTIFACT_ACTION_FOLLOW_UP_OPERATION,
+        ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
         GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION,
         trigger_artifact_action_follow_up,
         trigger_goal_progress_after_artifact_action,
@@ -1762,14 +1763,18 @@ async def process_artifact_goal_follow_up_job(
                 label=require_non_empty_str(request_payload.get("label"), "label"),
                 action_name=require_non_empty_str(request_payload.get("action_name"), "action_name"),
                 event_id=require_non_empty_str(request_payload.get("event_id"), "event_id"),
-                action_part_id=require_non_empty_str(request_payload.get("action_part_id"), "action_part_id"),
+                artifact_action_part_id=require_non_empty_str(
+                    request_payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY), ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
+                ),
                 summary=summary,
                 seed_part_id=require_non_empty_str(request_payload.get("seed_part_id"), "seed_part_id"),
             )
         elif operation == GOAL_PROGRESS_AFTER_ARTIFACT_ACTION_OPERATION:
             await trigger_goal_progress_after_artifact_action(
                 conversation_id=require_non_empty_str(request_payload.get("conversation_id"), "conversation_id"),
-                action_part_id=require_non_empty_str(request_payload.get("action_part_id"), "action_part_id"),
+                artifact_action_part_id=require_non_empty_str(
+                    request_payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY), ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
+                ),
             )
         else:
             raise ValueError(f"Unsupported artifact goal operation {operation!r}")

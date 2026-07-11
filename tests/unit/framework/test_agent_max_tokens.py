@@ -298,7 +298,7 @@ async def test_forced_tool_choice_is_consumed_after_first_turn(monkeypatch):
     async for _event, turn_outcome in agent._run_turn(
         context=ExecutionContext(call_id="call_1", root_call_id="call_1"),
         run_state=run_state,
-        seen_injection_ids=set(),
+        conversation_part_ids_appended_as_continuations=set(),
     ):
         if turn_outcome is not None:
             outcome = turn_outcome

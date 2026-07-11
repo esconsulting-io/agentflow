@@ -195,7 +195,7 @@ async def test_artifact_action_follow_up_handler_rejects_missing_summary() -> No
                 "label": "Email draft",
                 "action_name": "email_sent",
                 "event_id": "evt_1",
-                "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+                "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
                 "seed_part_id": "msg_art_art_1_email_sent_evt_1",
             }
         )
@@ -219,7 +219,7 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
             "label": "Email draft",
             "action_name": "email_sent",
             "event_id": "evt_1",
-            "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+            "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
             "summary": {"recipient": "sam@example.com"},
             "seed_part_id": "msg_art_art_1_email_sent_evt_1",
         }
@@ -228,7 +228,7 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
     validate_action_user.assert_awaited_once_with(
         conversation_id="conv_1",
         user_id="auth0|user_1",
-        action_part_id="ctx_action_art_1_email_sent_evt_1",
+        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
     )
     enqueue_follow_up.assert_awaited_once_with(
         conversation_id="conv_1",
@@ -238,7 +238,7 @@ async def test_artifact_action_follow_up_handler_enqueues_batch_job(monkeypatch)
         label="Email draft",
         action_name="email_sent",
         event_id="evt_1",
-        action_part_id="ctx_action_art_1_email_sent_evt_1",
+        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
         summary={"recipient": "sam@example.com"},
         seed_part_id="msg_art_art_1_email_sent_evt_1",
     )
@@ -257,19 +257,19 @@ async def test_goal_progress_artifact_action_handler_enqueues_batch_job(monkeypa
         {
             "conversation_id": "conv_1",
             "user_id": "auth0|user_1",
-            "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+            "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
         }
     )
 
     validate_action_user.assert_awaited_once_with(
         conversation_id="conv_1",
         user_id="auth0|user_1",
-        action_part_id="ctx_action_art_1_email_sent_evt_1",
+        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
     )
     enqueue_goal_progress.assert_awaited_once_with(
         conversation_id="conv_1",
         user_id="auth0|user_1",
-        action_part_id="ctx_action_art_1_email_sent_evt_1",
+        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
     )
 
 
@@ -289,7 +289,7 @@ async def test_goal_progress_artifact_action_handler_rejects_invalid_action_user
             {
                 "conversation_id": "conv_1",
                 "user_id": "auth0|user_2",
-                "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+                "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
             }
         )
 
@@ -317,7 +317,7 @@ async def test_artifact_action_follow_up_handler_rejects_user_without_conversati
                 "label": "Email draft",
                 "action_name": "email_sent",
                 "event_id": "evt_1",
-                "action_part_id": "ctx_action_art_1_email_sent_evt_1",
+                "artifact_action_part_id": "ctx_action_art_1_email_sent_evt_1",
                 "summary": {"recipient": "sam@example.com"},
                 "seed_part_id": "msg_art_art_1_email_sent_evt_1",
             }
@@ -354,7 +354,7 @@ async def test_validate_artifact_action_user_accepts_accessible_artifact_action_
     await _validate_artifact_action_user(
         conversation_id="conv_1",
         user_id="auth0|user_1",
-        action_part_id="ctx_action_art_1_email_sent_evt_1",
+        artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
     )
 
 
@@ -382,7 +382,7 @@ async def test_validate_artifact_action_user_rejects_inaccessible_conversation(m
         await _validate_artifact_action_user(
             conversation_id="conv_1",
             user_id="auth0|user_2",
-            action_part_id="ctx_action_art_1_email_sent_evt_1",
+            artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
         )
 
 
@@ -414,7 +414,7 @@ async def test_validate_artifact_action_user_rejects_action_part_from_other_conv
         await _validate_artifact_action_user(
             conversation_id="conv_1",
             user_id="auth0|user_1",
-            action_part_id="ctx_action_art_1_email_sent_evt_1",
+            artifact_action_part_id="ctx_action_art_1_email_sent_evt_1",
         )
 
 

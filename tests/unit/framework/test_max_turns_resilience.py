@@ -704,7 +704,9 @@ async def test_reflection_rejected_draft_does_not_record_final_finish_reason(mon
     monkeypatch.setattr(Agent, "_run_reflection", _request_refinement)
 
     outcomes: list[TurnOutcome] = []
-    async for _event, outcome in agent._run_turn(context=context, run_state=run_state, seen_injection_ids=set()):
+    async for _event, outcome in agent._run_turn(
+        context=context, run_state=run_state, conversation_part_ids_appended_as_continuations=set()
+    ):
         if outcome is not None:
             outcomes.append(outcome)
 

@@ -26,7 +26,7 @@ from framework.artifacts import get_artifact as _lookup_artifact, list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.context_writer import write_artifact_action_part
 from framework.artifacts.defaults import get_artifact_runtime_config
-from framework.artifacts.follow_up import artifact_action_follow_up_part_id
+from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY, artifact_action_follow_up_part_id
 from framework.artifacts.preview import compute_artifact_preview
 from framework.artifacts.specs import (
     ArtifactContentValidationError,
@@ -372,7 +372,7 @@ async def _queue_artifact_action_follow_up(
     label: str,
     action_name: str,
     event_id: str,
-    action_part_id: str,
+    artifact_action_part_id: str,
     summary: dict[str, Any],
 ) -> str:
     """Queue a background agent response for an action that asks for one."""
@@ -391,7 +391,7 @@ async def _queue_artifact_action_follow_up(
             "label": label,
             "action_name": action_name,
             "event_id": event_id,
-            "action_part_id": action_part_id,
+            ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
             "summary": summary,
             "seed_part_id": seed_part_id,
         },
@@ -412,11 +412,11 @@ async def _queue_goal_progress_for_artifact_state_actions(
 
     await _set_request_tool_context(current_user=current_user, credentials=credentials)
     for event in action_events:
-        action_part_id = str(event["part_id"])
+        artifact_action_part_id = str(event["part_id"])
         await _try_queue_goal_progress_after_artifact_action(
             conversation_id=conversation_id,
             user_id=current_user.auth0_user_id,
-            action_part_id=action_part_id,
+            artifact_action_part_id=artifact_action_part_id,
             source=source,
         )
 
@@ -425,14 +425,14 @@ async def _try_queue_goal_progress_after_artifact_action(
     *,
     conversation_id: str,
     user_id: str,
-    action_part_id: str,
+    artifact_action_part_id: str,
     source: str,
 ) -> None:
     try:
         await _queue_goal_progress_after_artifact_action(
             conversation_id=conversation_id,
             user_id=user_id,
-            action_part_id=action_part_id,
+            artifact_action_part_id=artifact_action_part_id,
         )
     except SQLAlchemyError:
         logger.warning(
@@ -440,7 +440,7 @@ async def _try_queue_goal_progress_after_artifact_action(
             event="artifact.goal_progress.enqueue_failed",
             data={
                 "conversation_id": conversation_id,
-                "action_part_id": action_part_id,
+                ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
                 "source": source,
             },
             exc_info=True,
@@ -452,14 +452,14 @@ async def _queue_goal_progress_after_artifact_action(
     *,
     conversation_id: str,
     user_id: str,
-    action_part_id: str,
+    artifact_action_part_id: str,
 ) -> None:
     await enqueue_outbox(
         HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
         {
             "conversation_id": conversation_id,
             "user_id": user_id,
-            "action_part_id": action_part_id,
+            ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
         },
     )
 
@@ -968,7 +968,7 @@ async def record_artifact_action(
             label=spec.label,
             action_name=body.action_name,
             event_id=body.event_id,
-            action_part_id=part_id,
+            artifact_action_part_id=part_id,
             summary=summary,
         )
     else:
@@ -976,7 +976,7 @@ async def record_artifact_action(
         await _try_queue_goal_progress_after_artifact_action(
             conversation_id=artifact.conversation_id,
             user_id=current_user.auth0_user_id,
-            action_part_id=part_id,
+            artifact_action_part_id=part_id,
             source="event_action",
         )
 

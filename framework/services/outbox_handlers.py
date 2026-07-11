@@ -251,7 +251,7 @@ def _outbox_usage_cost(value: Any, field_name: str) -> float:
     return float(value)
 
 
-async def _validate_artifact_action_user(*, conversation_id: str, user_id: str, action_part_id: str) -> None:
+async def _validate_artifact_action_user(*, conversation_id: str, user_id: str, artifact_action_part_id: str) -> None:
     db = await get_database()
     has_access = await db.verify_conversation_access(
         conversation_id,
@@ -261,14 +261,14 @@ async def _validate_artifact_action_user(*, conversation_id: str, user_id: str, 
     if not has_access:
         raise PermissionError("Artifact action user cannot access the conversation")
 
-    action_part = await db.get_conversation_part(action_part_id)
-    if action_part is None:
+    artifact_action_part = await db.get_conversation_part(artifact_action_part_id)
+    if artifact_action_part is None:
         raise ValueError("Artifact action context part was not found")
-    if action_part.conversation_id != conversation_id:
+    if artifact_action_part.conversation_id != conversation_id:
         raise ValueError("Artifact action context part does not belong to the conversation")
-    if action_part.part_type != "system_event":
+    if artifact_action_part.part_type != "system_event":
         raise ValueError("Artifact action context part must be a system event")
-    if action_part.extra_metadata.get("trigger_type") != "artifact_action":
+    if artifact_action_part.extra_metadata.get("trigger_type") != "artifact_action":
         raise ValueError("Artifact action context part must be an artifact action")
 
 
@@ -573,7 +573,7 @@ async def _record_llm_request_snapshot(payload: dict[str, Any], *, session: Any 
 
 
 async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
-    from framework.artifacts.follow_up import enqueue_artifact_action_follow_up_job
+    from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY, enqueue_artifact_action_follow_up_job
 
     user_id = require_non_empty_str(payload.get("user_id"), "user_id")
     summary = payload.get("summary")
@@ -581,11 +581,13 @@ async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
         raise ValueError("Outbox summary must be a JSON object")
 
     conversation_id = require_non_empty_str(payload.get("conversation_id"), "conversation_id")
-    action_part_id = require_non_empty_str(payload.get("action_part_id"), "action_part_id")
+    artifact_action_part_id = require_non_empty_str(
+        payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY), ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
+    )
     await _validate_artifact_action_user(
         conversation_id=conversation_id,
         user_id=user_id,
-        action_part_id=action_part_id,
+        artifact_action_part_id=artifact_action_part_id,
     )
     await enqueue_artifact_action_follow_up_job(
         conversation_id=conversation_id,
@@ -595,27 +597,32 @@ async def _artifact_action_follow_up(payload: dict[str, Any]) -> None:
         label=require_non_empty_str(payload.get("label"), "label"),
         action_name=require_non_empty_str(payload.get("action_name"), "action_name"),
         event_id=require_non_empty_str(payload.get("event_id"), "event_id"),
-        action_part_id=action_part_id,
+        artifact_action_part_id=artifact_action_part_id,
         summary=summary,
         seed_part_id=require_non_empty_str(payload.get("seed_part_id"), "seed_part_id"),
     )
 
 
 async def _goal_progress_after_artifact_action(payload: dict[str, Any]) -> None:
-    from framework.artifacts.follow_up import enqueue_goal_progress_after_artifact_action_job
+    from framework.artifacts.follow_up import (
+        ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY,
+        enqueue_goal_progress_after_artifact_action_job,
+    )
 
     user_id = require_non_empty_str(payload.get("user_id"), "user_id")
     conversation_id = require_non_empty_str(payload.get("conversation_id"), "conversation_id")
-    action_part_id = require_non_empty_str(payload.get("action_part_id"), "action_part_id")
+    artifact_action_part_id = require_non_empty_str(
+        payload.get(ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY), ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY
+    )
     await _validate_artifact_action_user(
         conversation_id=conversation_id,
         user_id=user_id,
-        action_part_id=action_part_id,
+        artifact_action_part_id=artifact_action_part_id,
     )
     await enqueue_goal_progress_after_artifact_action_job(
         conversation_id=conversation_id,
         user_id=user_id,
-        action_part_id=action_part_id,
+        artifact_action_part_id=artifact_action_part_id,
     )
 
 

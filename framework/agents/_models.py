@@ -15,9 +15,9 @@ if TYPE_CHECKING:
     from framework.services.tenant_llm_service import ResolvedTenantModel
 
 
-# Bounds completion-boundary rechecks for parent messages that land after the
-# turn's top-of-loop injection poll.
-_COMPLETION_INJECTION_RECHECK_LIMIT = 3
+# Bounds completion-boundary rechecks for external input that lands after the
+# turn's top-of-loop input poll.
+_COMPLETION_CONTINUATION_RECHECK_LIMIT = 3
 
 
 @dataclasses.dataclass
@@ -82,10 +82,10 @@ class TurnBudget:
 
     base_max_turns: int
     reflection_extension_limit: int = 0
-    completion_injection_recheck_limit: int = _COMPLETION_INJECTION_RECHECK_LIMIT
+    completion_continuation_recheck_limit: int = _COMPLETION_CONTINUATION_RECHECK_LIMIT
     reflection_extensions_granted: int = 0
-    completion_injection_rechecks: int = 0
-    completion_injection_extensions_granted: int = 0
+    completion_continuation_rechecks: int = 0
+    completion_continuation_extensions_granted: int = 0
     parent_reply_extensions_granted: int = 0
 
     @property
@@ -97,7 +97,7 @@ class TurnBudget:
         return (
             self.base_max_turns
             + self.reflection_extensions_granted
-            + self.completion_injection_extensions_granted
+            + self.completion_continuation_extensions_granted
             + self.parent_reply_extensions_granted
         )
 
@@ -122,13 +122,13 @@ class TurnBudget:
         self.reflection_extensions_granted += 1
         return True
 
-    def can_recheck_completion_injection(self) -> bool:
-        return self.completion_injection_rechecks < self.completion_injection_recheck_limit
+    def can_recheck_completion_continuation(self) -> bool:
+        return self.completion_continuation_rechecks < self.completion_continuation_recheck_limit
 
-    def record_completion_injection_recheck(self, turn: int) -> None:
-        self.completion_injection_rechecks += 1
+    def record_completion_continuation_recheck(self, turn: int) -> None:
+        self.completion_continuation_rechecks += 1
         if self.is_exhausted(turn):
-            self.completion_injection_extensions_granted += 1
+            self.completion_continuation_extensions_granted += 1
 
     def grant_parent_reply_extension(self, turn: int) -> bool:
         if not self.is_exhausted(turn) or self.parent_reply_extensions_granted >= self.parent_reply_extension_limit:
@@ -143,9 +143,9 @@ class TurnBudget:
             "remaining_turns": self.remaining_turns(turn),
             "reflection_extensions_granted": self.reflection_extensions_granted,
             "reflection_extension_limit": self.reflection_extension_limit,
-            "completion_injection_rechecks": self.completion_injection_rechecks,
-            "completion_injection_recheck_limit": self.completion_injection_recheck_limit,
-            "completion_injection_extensions_granted": self.completion_injection_extensions_granted,
+            "completion_continuation_rechecks": self.completion_continuation_rechecks,
+            "completion_continuation_recheck_limit": self.completion_continuation_recheck_limit,
+            "completion_continuation_extensions_granted": self.completion_continuation_extensions_granted,
             "parent_reply_extensions_granted": self.parent_reply_extensions_granted,
             "parent_reply_extension_limit": self.parent_reply_extension_limit,
         }
@@ -290,6 +290,11 @@ class _RunState:
     # parent is itself suspended awaiting the child. So the per-turn pending
     # injection SELECT is pure latency and ``_run_turn`` skips it entirely.
     is_blocking_sub_agent: bool = False
+    # Seq of the persisted root user-message part that started this run. The
+    # per-turn root delivery rail treats any ``artifact_action`` system event
+    # with a greater seq as external input that landed mid-turn and must reach
+    # the running agent. ``None`` when this run has no root user-message seq.
+    root_user_message_seq: int | None = None
     # Set when a per-attempt refinement-event part failed to persist. The
     # final-part ``reflection_history`` is the authoritative audit trail, so a
     # dropped refinement-event row is non-fatal — but it must be visible, not

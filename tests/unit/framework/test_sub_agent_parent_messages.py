@@ -81,12 +81,14 @@ def trace_phase_persistence(monkeypatch):
     return record_trace_phase
 
 
-async def _collect_outcomes(sub_agent: SubAgent, context: ExecutionContext, run_state: _RunState, seen: set[str]):
+async def _collect_outcomes(
+    sub_agent: SubAgent, context: ExecutionContext, run_state: _RunState, appended_part_ids: set[str]
+):
     outcomes = []
     async for _event, outcome in sub_agent._run_turn(
         context=context,
         run_state=run_state,
-        seen_injection_ids=seen,
+        conversation_part_ids_appended_as_continuations=appended_part_ids,
     ):
         if outcome is not None:
             outcomes.append(outcome)
@@ -97,14 +99,14 @@ async def _collect_events_and_outcomes(
     sub_agent: SubAgent,
     context: ExecutionContext,
     run_state: _RunState,
-    seen: set[str],
+    appended_part_ids: set[str],
 ):
     events = []
     outcomes = []
     async for event, outcome in sub_agent._run_turn(
         context=context,
         run_state=run_state,
-        seen_injection_ids=seen,
+        conversation_part_ids_appended_as_continuations=appended_part_ids,
     ):
         if event is not None:
             events.append(event)
@@ -145,7 +147,7 @@ async def test_initial_pending_injection_check_can_be_skipped_when_dispatcher_kn
     monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
-    outcomes = await _collect_outcomes(sub_agent, context, run_state, seen=set())
+    outcomes = await _collect_outcomes(sub_agent, context, run_state, appended_part_ids=set())
 
     assert outcomes == [TurnOutcome.COMPLETED]
     assert context.get_custom_metrics()["pending_injections_initial_skip"] is True
@@ -192,7 +194,7 @@ async def test_blocking_sub_agent_never_polls_pending_injections(monkeypatch):
     monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
-    outcomes = await _collect_outcomes(sub_agent, context, run_state, seen=set())
+    outcomes = await _collect_outcomes(sub_agent, context, run_state, appended_part_ids=set())
 
     assert outcomes == [TurnOutcome.COMPLETED]
     assert context.get_custom_metrics()["pending_injections_blocking_skip"] is True
@@ -234,7 +236,7 @@ async def test_non_blocking_sub_agent_polls_pending_injections(monkeypatch):
     monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
-    outcomes = await _collect_outcomes(sub_agent, context, run_state, seen=set())
+    outcomes = await _collect_outcomes(sub_agent, context, run_state, appended_part_ids=set())
 
     assert outcomes == [TurnOutcome.COMPLETED]
     assert polled is True
@@ -273,7 +275,7 @@ async def test_final_response_persistence_is_trace_phased(monkeypatch, trace_pha
     monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
-    events, outcomes = await _collect_events_and_outcomes(sub_agent, context, run_state, seen=set())
+    events, outcomes = await _collect_events_and_outcomes(sub_agent, context, run_state, appended_part_ids=set())
 
     phase_starts = [
         event.content["name"]
@@ -317,7 +319,7 @@ async def test_empty_response_retry_backoff_is_trace_phased(monkeypatch, trace_p
     monkeypatch.setattr("framework.agents.agent.asyncio.sleep", sleep)
     monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
 
-    events, outcomes = await _collect_events_and_outcomes(sub_agent, context, run_state, seen=set())
+    events, outcomes = await _collect_events_and_outcomes(sub_agent, context, run_state, appended_part_ids=set())
 
     phase_starts = [
         event.content["name"]
@@ -367,7 +369,7 @@ async def test_parent_message_reply_is_intermediate_turn(monkeypatch):
     monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
-    outcomes = await _collect_outcomes(sub_agent, context, run_state, seen=set())
+    outcomes = await _collect_outcomes(sub_agent, context, run_state, appended_part_ids=set())
 
     assert outcomes == [TurnOutcome.CONTINUE]
     assert phases == ["parent_message_reply"]
@@ -422,7 +424,7 @@ async def test_parent_message_reply_reserves_fresh_continuation_seq_block(monkey
     monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
-    outcomes = await _collect_outcomes(sub_agent, context, run_state, seen=set())
+    outcomes = await _collect_outcomes(sub_agent, context, run_state, appended_part_ids=set())
 
     assert outcomes == [TurnOutcome.CONTINUE]
     assert reserved_seq_blocks == [("conv_1", None, 1000)]
@@ -478,7 +480,7 @@ async def test_legacy_injection_without_continue_flag_completes_normally(monkeyp
     monkeypatch.setattr(Agent, "_process_chat_turn", _fake_process_chat_turn)
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
-    outcomes = await _collect_outcomes(sub_agent, context, run_state, seen=set())
+    outcomes = await _collect_outcomes(sub_agent, context, run_state, appended_part_ids=set())
 
     # Legacy injection lacked the explicit flag, so the sub-agent must complete
     # normally rather than treat its text response as an intermediate turn.
@@ -493,7 +495,7 @@ async def test_parent_message_continuation_survives_tool_turn_before_reply(monke
     context = _sub_agent_context()
     run_state = _run_state()
     injected_part = _injected_parent_message()
-    seen: set[str] = set()
+    appended_part_ids: set[str] = set()
     phases: list[str] = []
     turn_results = [
         ChatTurnResult(
@@ -541,12 +543,12 @@ async def test_parent_message_continuation_survives_tool_turn_before_reply(monke
     monkeypatch.setattr(Agent, "_dispatch_tool_calls", _fake_dispatch_tool_calls)
     monkeypatch.setattr(Agent, "_persist_final_assistant_turn", _fake_persist_final)
 
-    first_outcomes = await _collect_outcomes(sub_agent, context, run_state, seen)
+    first_outcomes = await _collect_outcomes(sub_agent, context, run_state, appended_part_ids)
 
     assert first_outcomes == [TurnOutcome.CONTINUE]
     assert run_state.turn_state.continue_after_parent_message_reply is True
 
-    second_outcomes = await _collect_outcomes(sub_agent, context, run_state, seen)
+    second_outcomes = await _collect_outcomes(sub_agent, context, run_state, appended_part_ids)
 
     assert second_outcomes == [TurnOutcome.CONTINUE]
     assert phases == ["parent_message_reply"]
@@ -692,8 +694,8 @@ async def test_completion_seam_consumes_injection_that_landed_during_final_turn(
     assert phases == ["final", "final"]
     assert run_state.turn_budget.base_max_turns == 1
     assert run_state.turn_budget.effective_max_turns == 2
-    assert run_state.turn_budget.completion_injection_rechecks == 1
-    assert run_state.turn_budget.completion_injection_extensions_granted == 1
+    assert run_state.turn_budget.completion_continuation_rechecks == 1
+    assert run_state.turn_budget.completion_continuation_extensions_granted == 1
     assert run_state.turn_state.completed is True
     # The late message was consumed exactly once on the extra turn.
     late_messages = [m for m in context.conversation_history if m.get("content") == late_part.content]
@@ -740,7 +742,7 @@ async def test_completion_seam_does_not_loop_when_no_pending_injection(monkeypat
         pass
 
     assert run_state.turn_state.completed is True
-    assert run_state.turn_budget.completion_injection_rechecks == 0
+    assert run_state.turn_budget.completion_continuation_rechecks == 0
     # One turn-top check + one completion recheck, then exit (no extra turn).
     assert poll_calls == 2
 

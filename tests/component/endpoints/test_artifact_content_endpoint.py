@@ -245,7 +245,7 @@ def test_update_artifact_state_uses_user_state_service():
     queue_goal_progress_mock.assert_awaited_once_with(
         conversation_id="conv_123",
         user_id="auth0|user_123",
-        action_part_id="ctx_action_art_state_sent_sent",
+        artifact_action_part_id="ctx_action_art_state_sent_sent",
     )
 
 
@@ -282,7 +282,7 @@ def test_update_artifact_state_does_not_fail_when_goal_progress_enqueue_fails():
     queue_goal_progress_mock.assert_awaited_once_with(
         conversation_id="conv_123",
         user_id="auth0|user_123",
-        action_part_id="ctx_action_art_state_sent_sent",
+        artifact_action_part_id="ctx_action_art_state_sent_sent",
     )
     safe_increment_mock.assert_called_once_with(
         "artifact.goal_progress.enqueue_failed",
@@ -443,7 +443,7 @@ def test_record_artifact_action_does_not_fail_when_goal_progress_enqueue_fails()
     queue_goal_progress_mock.assert_awaited_once_with(
         conversation_id="conv_123",
         user_id="auth0|user_123",
-        action_part_id="ctx_action_art_choice_choice_selected_evt_1",
+        artifact_action_part_id="ctx_action_art_choice_choice_selected_evt_1",
     )
     safe_increment_mock.assert_called_once_with(
         "artifact.goal_progress.enqueue_failed",
@@ -932,7 +932,7 @@ def test_create_task_from_artifact_sets_creating_and_created_states():
     queue_goal_progress_mock.assert_awaited_once_with(
         conversation_id="conv_123",
         user_id="auth0|user_123",
-        action_part_id="ctx_action_art_task_new_created",
+        artifact_action_part_id="ctx_action_art_task_new_created",
     )
 
 
@@ -1792,7 +1792,7 @@ def test_schedule_meeting_from_artifact_calls_create_meeting_and_persists_state(
     queue_goal_progress_mock.assert_awaited_once_with(
         conversation_id="conv_123",
         user_id="auth0|user_123",
-        action_part_id="ctx_action_art_meeting_new_scheduled",
+        artifact_action_part_id="ctx_action_art_meeting_new_scheduled",
     )
 
     # ``state.scheduled`` flipping false→true is what the SPA's
