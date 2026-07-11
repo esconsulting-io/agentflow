@@ -8,8 +8,14 @@ from framework.tools.jsdoc_tool_parser import (
     parse_sandbox_tools_from_source,
     validate_module_name,
 )
+from framework.tools.sandbox.deno_argv import deno_executable_ready
 
 pytestmark = pytest.mark.unit
+
+requires_deno = pytest.mark.skipif(
+    not deno_executable_ready(),
+    reason="Deno executable not installed; sandbox tool discovery requires the bundled Deno binary.",
+)
 
 _SAMPLE_SOURCE = """
 /**
@@ -34,6 +40,7 @@ def test_validate_module_name_rejects_uppercase() -> None:
         validate_module_name("AcmeTools")
 
 
+@requires_deno
 def test_parse_sandbox_tools_discovers_export_without_tool_tag() -> None:
     tools = parse_sandbox_tools_from_source(_SAMPLE_SOURCE)
     assert len(tools) == 1
@@ -52,6 +59,7 @@ def test_parse_sandbox_tools_discovers_export_without_tool_tag() -> None:
     }
 
 
+@requires_deno
 def test_parse_sandbox_tools_discovers_every_exported_function() -> None:
     source = """
 export function add_a_number(a, b) {
@@ -69,6 +77,7 @@ export function multiply(a, b) {
     assert tools[1].description == "Multiply two numbers"
 
 
+@requires_deno
 def test_infer_single_export_uses_api_description_fallback() -> None:
     tool = infer_single_export_from_source(
         "export function add_a_number(a, b) { return a + b; }",

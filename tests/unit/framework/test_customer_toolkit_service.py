@@ -10,8 +10,14 @@ from framework.integrations.tool_dependencies import (
 )
 from framework.services import customer_toolkit_service as module
 from framework.services.tool_service import ToolData, tool_runtime_from_data
+from framework.tools.sandbox.deno_argv import deno_executable_ready
 
 pytestmark = pytest.mark.unit
+
+requires_deno = pytest.mark.skipif(
+    not deno_executable_ready(),
+    reason="Deno executable not installed; sandbox tool discovery requires the bundled Deno binary.",
+)
 
 _SAMPLE_SOURCE = """
 /**
@@ -71,6 +77,7 @@ def _clear_customer_tool_deps() -> None:
     clear_customer_tool_integration_dependencies()
 
 
+@requires_deno
 def test_preview_customer_toolkit_source_accepts_jsdoc_module() -> None:
     preview = module.preview_customer_toolkit_source(_SAMPLE_SOURCE, module_name="acme-tools")
 
@@ -170,6 +177,7 @@ async def test_list_customer_toolkits_groups_by_module_name(monkeypatch: pytest.
 
 
 @pytest.mark.asyncio
+@requires_deno
 async def test_import_customer_toolkit_persists_deno_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     created_kwargs: dict[str, Any] = {}
     archived: dict[str, Any] = {}
@@ -265,6 +273,7 @@ def test_tool_runtime_from_data_registers_customer_integration_dependencies() ->
 
 
 @pytest.mark.asyncio
+@requires_deno
 async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pytest.MonkeyPatch) -> None:
     inactive_tool = ToolData(
         id="tool-1",

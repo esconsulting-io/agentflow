@@ -28,6 +28,11 @@ load_dotenv()
 # Prevent botocore from probing EC2 instance metadata during tests.
 os.environ.setdefault("AWS_EC2_METADATA_DISABLED", "true")
 
+# Pristine snapshot of the code-owned artifact defaults, captured in
+# ``pytest_configure`` and restored after every test by the autouse
+# ``_restore_artifact_defaults`` fixture. ``None`` until configure runs.
+_ARTIFACT_DEFAULTS_BASELINE = None
+
 # Enable the dev-auth bypass for the test process. Admin-gated tests use
 # the ``dev|local-dev-user`` short-circuit in
 # ``require_tenant_admin_principal`` so they don't need a live Syncly Core
@@ -348,6 +353,36 @@ async def cleanup_created_knowledge_bases(monkeypatch):
         set_current_tenant(previous_tenant)
 
 
+@pytest.fixture(scope="function", autouse=True)
+def _restore_artifact_defaults():
+    """Restore ``_DEFAULTS`` to the pristine discovered baseline after every test.
+
+    Tests legitimately register transient artifact types, and both the AtScale
+    demo grants and the stream-middleware helpers mutate real ``ArtifactDefault``
+    entries in place (``default_agents.append(...)``, ``supports_streaming = ...``)
+    or pop them outright. Without a restore, that state leaks into whichever test
+    runs next in the same worker, so an assertion on ``_DEFAULTS[...]`` fails only
+    for some collection orders.
+
+    The baseline is captured in ``pytest_configure`` (before collection imports
+    any demo module), so it holds only the code-owned artifacts and never a demo
+    grant. ``@artifact`` decorators fire exactly once and the ARTIFACT.py modules
+    stay cached in ``sys.modules``, so a cleared ``_DEFAULTS`` cannot be rebuilt
+    by re-scanning — we restore from the deep copy instead of re-import.
+    """
+    import copy
+
+    from framework.artifacts.defaults import _DEFAULTS
+    from framework.streaming.artifact_parsers import invalidate_artifact_type_caches
+
+    yield
+
+    if _ARTIFACT_DEFAULTS_BASELINE is not None:
+        _DEFAULTS.clear()
+        _DEFAULTS.update(copy.deepcopy(_ARTIFACT_DEFAULTS_BASELINE))
+        invalidate_artifact_type_caches()
+
+
 @pytest.fixture(scope="function")
 def isolated_service_registry():
     """
@@ -570,6 +605,18 @@ def _get_memory_usage():
 # Pytest configuration
 def pytest_configure(config):
     """Configure pytest settings."""
+    # Snapshot the code-owned artifact defaults before collection imports any
+    # test (in particular any demo module whose registration grants extra
+    # agents). ``_restore_artifact_defaults`` repopulates ``_DEFAULTS`` from this
+    # pristine deep copy after every test.
+    global _ARTIFACT_DEFAULTS_BASELINE
+    import copy
+
+    from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
+
+    load_artifact_defaults()
+    _ARTIFACT_DEFAULTS_BASELINE = copy.deepcopy(_DEFAULTS)
+
     # Add custom markers
     config.addinivalue_line("markers", "integration: marks tests as integration tests")
     config.addinivalue_line("markers", "slow: marks tests as slow running")

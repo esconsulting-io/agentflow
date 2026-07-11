@@ -27,11 +27,21 @@ def ts(monkeypatch):
     )
     monkeypatch.setitem(sys.modules, "framework.llm.task_executor", fake_task_executor)
 
+    # Import a private copy of the module bound to the fake task_executor, then
+    # put the ORIGINAL module object back. Leaving the name popped would make
+    # the next importer build a fresh module object while earlier importers
+    # (e.g. tests/unit/tools/test_meetings_tools.py and
+    # tools/meetings/meetings_tools.py's module-level import) keep the old one —
+    # an identity split that silently defeats their monkeypatches and lets the
+    # real network path run.
     module_name = "tools.meetings.transcript_summary"
-    sys.modules.pop(module_name, None)
+    original_module = sys.modules.pop(module_name, None)
     module = importlib.import_module(module_name)
     yield module
-    sys.modules.pop(module_name, None)
+    if original_module is not None:
+        sys.modules[module_name] = original_module
+    else:
+        sys.modules.pop(module_name, None)
 
 
 def test_value_preview_redacts_string_content(ts):

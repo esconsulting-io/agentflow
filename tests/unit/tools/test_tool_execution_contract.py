@@ -23,6 +23,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_QUESTION_TIMEOUT,
     TERMINAL_OUTCOME_USER_STOPPED,
 )
+from framework.tools import result_summarizers
 from framework.tools.clean_validation import (
     _inline_local_refs,
     create_model_from_openai_schema,
@@ -635,43 +636,50 @@ async def test_always_cache_serializes_once_off_loop(monkeypatch):
         summarizer=lambda r: {"count": len(r["items"])},
         cache_threshold=ALWAYS_CACHE,
     )
-    monkeypatch.setattr("framework.tools.result_summarizers.get_result_cache", lambda: _Cache())
+    try:
+        monkeypatch.setattr("framework.tools.result_summarizers.get_result_cache", lambda: _Cache())
 
-    real_dumps = json.dumps
-    payload_dumps_calls = 0
+        real_dumps = json.dumps
+        payload_dumps_calls = 0
 
-    def _counting_dumps(obj, *args, **kwargs):
-        nonlocal payload_dumps_calls
-        if obj is result:
-            payload_dumps_calls += 1
-        return real_dumps(obj, *args, **kwargs)
+        def _counting_dumps(obj, *args, **kwargs):
+            nonlocal payload_dumps_calls
+            if obj is result:
+                payload_dumps_calls += 1
+            return real_dumps(obj, *args, **kwargs)
 
-    monkeypatch.setattr("framework.tools.result_summarizers.json.dumps", _counting_dumps)
+        monkeypatch.setattr("framework.tools.result_summarizers.json.dumps", _counting_dumps)
 
-    to_thread_calls: list[object] = []
-    real_to_thread = asyncio.to_thread
+        to_thread_calls: list[object] = []
+        real_to_thread = asyncio.to_thread
 
-    async def _tracking_to_thread(func, *args, **kwargs):
-        to_thread_calls.append(func)
-        return await real_to_thread(func, *args, **kwargs)
+        async def _tracking_to_thread(func, *args, **kwargs):
+            to_thread_calls.append(func)
+            return await real_to_thread(func, *args, **kwargs)
 
-    monkeypatch.setattr("framework.tools.result_summarizers.asyncio.to_thread", _tracking_to_thread)
+        monkeypatch.setattr("framework.tools.result_summarizers.asyncio.to_thread", _tracking_to_thread)
 
-    cached = await cache_large_result(result, tool_name, "conv-1")
+        cached = await cache_large_result(result, tool_name, "conv-1")
 
-    assert cached == {
-        "cache_id": "cr_000000abcdef",
-        "tool_name": tool_name,
-        "summary": {"count": 3},
-        "cached_at": "2026-05-31T12:00:00+00:00",
-        "expires_at": "2026-05-31T13:00:00+00:00",
-    }
-    # Exactly one json.dumps of the payload, and it ran inside to_thread.
-    assert payload_dumps_calls == 1
-    assert to_thread_calls == [json.dumps]
-    # store got the same single serialization, with a consistent byte length.
-    canonical = real_dumps(result, ensure_ascii=False, separators=(",", ":"), default=str)
-    assert store_calls == [(canonical, len(canonical.encode("utf-8")))]
+        assert cached == {
+            "cache_id": "cr_000000abcdef",
+            "tool_name": tool_name,
+            "summary": {"count": 3},
+            "cached_at": "2026-05-31T12:00:00+00:00",
+            "expires_at": "2026-05-31T13:00:00+00:00",
+        }
+        # Exactly one json.dumps of the payload, and it ran inside to_thread.
+        assert payload_dumps_calls == 1
+        assert to_thread_calls == [json.dumps]
+        # store got the same single serialization, with a consistent byte length.
+        canonical = real_dumps(result, ensure_ascii=False, separators=(",", ":"), default=str)
+        assert store_calls == [(canonical, len(canonical.encode("utf-8")))]
+    finally:
+        # register_cached_tool writes the module-global _REGISTRY; a leaked
+        # uuid-named ALWAYS_CACHE entry fails the registry sweep in
+        # tests/unit/framework/test_result_summarizer_cache.py, which requires
+        # every ALWAYS_CACHE entry to be a registered tool.
+        result_summarizers._REGISTRY.pop(tool_name, None)
 
 
 @pytest.mark.asyncio

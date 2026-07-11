@@ -4,6 +4,7 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints.shared import IntegrationDependencyRequest, ToolRegistrationRequest
+from framework.tools.sandbox.deno_argv import deno_executable_ready
 from framework.tools.sandbox.registration import (
     DenoToolRegistrationError,
     resolve_deno_tool_registration,
@@ -11,6 +12,11 @@ from framework.tools.sandbox.registration import (
 )
 
 pytestmark = pytest.mark.unit
+
+requires_deno = pytest.mark.skipif(
+    not deno_executable_ready(),
+    reason="Deno executable not installed; sandbox tool discovery requires the bundled Deno binary.",
+)
 
 _ADD_SOURCE = """
 /**
@@ -24,6 +30,7 @@ export function add_a_number(a, b) {
 """
 
 
+@requires_deno
 def test_resolve_deno_tool_registration_infers_positional_contract() -> None:
     resolved = resolve_deno_tool_registration(
         name="add_a_number",
@@ -38,6 +45,7 @@ def test_resolve_deno_tool_registration_infers_positional_contract() -> None:
     assert resolved.supports_async is False
 
 
+@requires_deno
 def test_resolve_deno_tool_registration_honors_explicit_args_schema() -> None:
     explicit_schema = {
         "type": "object",
@@ -100,6 +108,7 @@ def test_tool_registration_request_rejects_unknown_fields() -> None:
         )
 
 
+@requires_deno
 def test_resolve_tool_registration_runtime_for_inline_js() -> None:
     from app.endpoints.management import _resolve_tool_registration_runtime
 

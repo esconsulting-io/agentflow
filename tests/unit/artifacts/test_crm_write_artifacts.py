@@ -1,15 +1,28 @@
 from pydantic import ValidationError
 import pytest
 
-from artifacts.crm_batch_result.ARTIFACT import summarize as summarize_crm_batch_result
-from artifacts.crm_change.ARTIFACT import CrmChangeContent, summarize as summarize_crm_change
-from artifacts.draft_custom_field.ARTIFACT import DraftCustomFieldContent, summarize as summarize_draft_custom_field
+from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.preview import compute_artifact_preview
-from framework.artifacts.specs import normalize_artifact_content
+from framework.artifacts.specs import get_content_schema, normalize_artifact_content
+from framework.artifacts.summarizers import get_summarizer
 from framework.registry import tool_registry
 from framework.streaming.artifact_parsers import parse_artifact_xml
 from framework.tools.result_summarizers import _REGISTRY, ALWAYS_CACHE
 from tools.records import records_tools  # noqa: F401 - imports CRM write tools into the registry for cross-checks
+
+# Load these artifact types through discovery so their ``@artifact`` decorators
+# register the summarizers and content schemas asserted below. A direct
+# ``import artifacts.<type>.ARTIFACT`` would create a second module object under
+# a divergent module name and trip the duplicate-registration guard once
+# discovery has already run (see tests/unit/framework/test_artifact_state_updates.py).
+for _artifact_type in ("crm_batch_result", "crm_change", "draft_custom_field"):
+    get_artifact_default(_artifact_type)
+
+summarize_crm_batch_result = get_summarizer("crm_batch_result")
+summarize_crm_change = get_summarizer("crm_change")
+summarize_draft_custom_field = get_summarizer("draft_custom_field")
+CrmChangeContent = get_content_schema("crm_change")
+DraftCustomFieldContent = get_content_schema("draft_custom_field")
 
 
 def test_crm_change_schema_accepts_and_summarizes_update():
