@@ -17,6 +17,7 @@ import pytest
 from sqlalchemy.exc import IntegrityError
 
 from framework.context.tool_context import clear_context, current_tenant_id
+from framework.llm.litellm_service import _BudgetReservationBundle
 from framework.llm.utils import extract_provider
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -877,7 +878,7 @@ class TestRerankerErrorPropagation:
         with (
             patch(
                 "framework.knowledge.rerankers.litellm_reranker.check_and_reserve_tenant_capacity",
-                new_callable=AsyncMock,
+                new=AsyncMock(return_value=_BudgetReservationBundle()),
             ),
             patch(
                 "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_api_key",
@@ -889,8 +890,6 @@ class TestRerankerErrorPropagation:
                 new_callable=AsyncMock,
                 side_effect=_pass_through_resolved_model,
             ),
-            patch("framework.knowledge.rerankers.litellm_reranker.resolve_usage_user_id", return_value="user-a"),
-            patch("framework.knowledge.rerankers.litellm_reranker.release_budget_reservation", new_callable=AsyncMock),
             pytest.raises(RuntimeError, match="No key for provider"),
         ):
             await reranker.rerank("query", docs)
@@ -908,7 +907,7 @@ class TestRerankerErrorPropagation:
         with (
             patch(
                 "framework.knowledge.rerankers.litellm_reranker.check_and_reserve_tenant_capacity",
-                new_callable=AsyncMock,
+                new=AsyncMock(return_value=_BudgetReservationBundle()),
             ),
             patch(
                 "framework.knowledge.rerankers.litellm_reranker.resolve_tenant_api_key",
@@ -921,8 +920,6 @@ class TestRerankerErrorPropagation:
                 side_effect=_pass_through_resolved_model,
             ),
             patch("litellm.arerank", new_callable=AsyncMock, side_effect=ConnectionError("network error")),
-            patch("framework.knowledge.rerankers.litellm_reranker.resolve_usage_user_id", return_value="user-a"),
-            patch("framework.knowledge.rerankers.litellm_reranker.release_budget_reservation", new_callable=AsyncMock),
             patch.object(reranker_module.logger, "warning", log_warning),
             pytest.raises(ConnectionError),
         ):

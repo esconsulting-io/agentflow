@@ -419,7 +419,7 @@ async def _record_provider_batch_usage_event(
     tenant_id: str | None,
     provider_metadata: dict[str, Any],
     item_results: list[dict[str, Any]],
-) -> tuple[str, float, str | None] | None:
+) -> None:
     if not tenant_id:
         return None
     provider = str(provider_metadata.get("provider") or "").lower()
@@ -516,7 +516,7 @@ async def _record_provider_batch_usage_event(
         )
         if not usage_recorded:
             raise ProviderBatchError(f"Provider batch {job_id} usage row could not be enqueued")
-        return model, breakdown["total_cost_usd"], owner_user_id
+        return None
     finally:
         current_auth_principal.reset(principal_token)
 
@@ -1057,7 +1057,7 @@ async def poll_submitted_provider_batch_job(
             merged_metadata = {**provider_metadata, **poll_result.provider_metadata}
             expected_count = _provider_batch_item_count(merged_metadata)
             _validate_provider_item_results(job_id, poll_result.item_results, expected_count)
-            usage_spend = await _record_provider_batch_usage_event(
+            await _record_provider_batch_usage_event(
                 job_id=job_id,
                 request=request,
                 tenant_id=tenant_id,
@@ -1068,17 +1068,6 @@ async def poll_submitted_provider_batch_job(
                 await save_results(job_id, poll_result.item_results)
             completed = await mark_provider_batch_completed(job_id)
             if completed:
-                if usage_spend is not None:
-                    from framework.llm.litellm_service import settle_budget_reservations_after_usage
-
-                    model, total_cost, owner_user_id = usage_spend
-                    await settle_budget_reservations_after_usage(
-                        tenant_id=tenant_id,
-                        user_id=owner_user_id,
-                        cost=total_cost,
-                        model=model,
-                        operation="provider_batch",
-                    )
                 await _deliver_batch_webhook(job_id=job_id, request=request, status="completed", tenant_id=tenant_id)
             return
         if poll_result.item_results:

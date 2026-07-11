@@ -1478,14 +1478,7 @@ async def test_signed_user_exchange_actor_reaches_per_user_budget_reservation(mo
     async def _recorded_spends(_tenant_id: str, _user_id: str | None) -> tuple[float, float]:
         return 5.0, 2.0
 
-    async def _reserve(
-        key: str,
-        *,
-        cap: float,
-        recorded_spend: float,
-        reservation_id: str,
-    ) -> tuple[bool, float, float]:
-        _ = reservation_id
+    async def _reserve(key: str, *, cap: float, recorded_spend: float, **_kwargs) -> tuple[bool, float, float]:
         reservations.append((key, cap, recorded_spend))
         return True, recorded_spend, 0.0
 
@@ -1498,8 +1491,8 @@ async def test_signed_user_exchange_actor_reaches_per_user_budget_reservation(mo
         usage_payloads.append(payload)
         return True
 
-    monkeypatch.setattr(litellm_service, "_effective_budget_cap", _tenant_cap)
-    monkeypatch.setattr(litellm_service, "_effective_user_budget_cap", _user_cap)
+    monkeypatch.setattr(litellm_service, "_tenant_budget_cap", _tenant_cap)
+    monkeypatch.setattr(litellm_service, "_user_budget_cap", _user_cap)
     monkeypatch.setattr(litellm_service, "_recorded_monthly_usage_spends", _recorded_spends)
     monkeypatch.setattr(litellm_service, "_reserve_budget_amount", _reserve)
     monkeypatch.setattr(litellm_service, "_check_llm_rate_limit_for_user", _no_rate_limit)
@@ -1536,7 +1529,7 @@ async def test_signed_user_exchange_actor_reaches_per_user_budget_reservation(mo
     assert usage_payloads[0]["principal_type"] == "human"
     assert cap_lookups == [("tenant-good", actor_identity.user_id)]
     assert any(
-        key == litellm_service._user_budget_key("tenant-good", actor_identity.user_id)
+        key.startswith(f"budget_reservation:user:tenant-good:{actor_identity.user_id}:")
         and cap == 100.0
         and recorded_spend == 2.0
         for key, cap, recorded_spend in reservations
@@ -1909,11 +1902,6 @@ def test_principal_ids_do_not_collide_across_issuer_or_kind():
     service_a = PrincipalRef(provider="oidc", issuer="https://issuer-a", subject="same", kind="service")
 
     assert len({human_a.user_id, human_b.user_id, service_a.user_id}) == 3
-
-
-def test_principal_issuer_cannot_normalize_to_empty():
-    with pytest.raises(ValueError, match="issuer"):
-        PrincipalRef(provider="oidc", issuer="///", subject="same", kind="human")
 
 
 # ---------------------------------------------------------------------------

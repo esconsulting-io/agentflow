@@ -133,7 +133,6 @@ async def _reset_budget_row() -> None:
 
 
 async def _clear_budget_state() -> None:
-    litellm_service._budget_reservation_balances.clear()
     r = litellm_service._get_budget_redis()
     if r is not None:
         for tenant in (TENANT, OTHER_TENANT):
@@ -244,29 +243,27 @@ async def test_get_returns_env_fallback_when_no_override(authed_client):
         resp = await client.get("/api/v1/admin/budget")
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["monthly_budget_usd"] is None
-    assert body["effective_monthly_budget_usd"] == pytest.approx(LLM_BUDGET_PER_TENANT)
+    assert body["tenant_cap_usd"] == pytest.approx(LLM_BUDGET_PER_TENANT)
     assert body["period_resets_at"].endswith("Z")
 
 
 async def test_put_sets_value_and_get_reflects(authed_client):
     async with authed_client as client:
-        put_resp = await client.put("/api/v1/admin/budget", json={"monthly_budget_usd": 42.5})
+        put_resp = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": 42.5})
         assert put_resp.status_code == 200, put_resp.text
-        assert put_resp.json()["monthly_budget_usd"] == pytest.approx(42.5)
-        assert put_resp.json()["effective_monthly_budget_usd"] == pytest.approx(42.5)
+        assert put_resp.json()["tenant_cap_usd"] == pytest.approx(42.5)
 
         get_resp = await client.get("/api/v1/admin/budget")
     assert get_resp.status_code == 200
-    assert get_resp.json()["monthly_budget_usd"] == pytest.approx(42.5)
+    assert get_resp.json()["tenant_cap_usd"] == pytest.approx(42.5)
 
 
 async def test_put_rounds_budget_values_consistently(authed_client):
     async with authed_client as client:
-        tenant_put = await client.put("/api/v1/admin/budget", json={"monthly_budget_usd": 12.345})
+        tenant_put = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": 12.345})
         user_put = await client.put(
             "/api/v1/admin/budget/users",
-            json={"user_id": canonical_test_user_id("auth0|alice"), "monthly_budget_usd": 12.345},
+            json={"user_id": canonical_test_user_id("auth0|alice"), "user_cap_usd": 12.345},
         )
         tenant_get = await client.get("/api/v1/admin/budget")
         user_get = await client.get(
@@ -275,10 +272,10 @@ async def test_put_rounds_budget_values_consistently(authed_client):
 
     assert tenant_put.status_code == 200, tenant_put.text
     assert user_put.status_code == 200, user_put.text
-    assert tenant_put.json()["monthly_budget_usd"] == pytest.approx(12.35)
-    assert user_put.json()["monthly_budget_usd"] == pytest.approx(12.35)
-    assert tenant_get.json()["monthly_budget_usd"] == pytest.approx(12.35)
-    assert user_get.json()["users"][0]["monthly_budget_usd"] == pytest.approx(12.35)
+    assert tenant_put.json()["tenant_cap_usd"] == pytest.approx(12.35)
+    assert user_put.json()["user_cap_usd"] == pytest.approx(12.35)
+    assert tenant_get.json()["tenant_cap_usd"] == pytest.approx(12.35)
+    assert user_get.json()["users"][0]["user_cap_usd"] == pytest.approx(12.35)
     assert await get_user_monthly_budget(canonical_test_user_id("auth0|alice")) == pytest.approx(12.35)
 
 
@@ -286,33 +283,32 @@ async def test_put_null_clears_override(authed_client):
     # Seed an override then clear it.
     await set_tenant_monthly_budget(25.0, updated_by=canonical_test_user_id("auth0|admin"))
     async with authed_client as client:
-        resp = await client.put("/api/v1/admin/budget", json={"monthly_budget_usd": None})
+        resp = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": None})
     assert resp.status_code == 200, resp.text
     body = resp.json()
-    assert body["monthly_budget_usd"] is None
-    assert body["effective_monthly_budget_usd"] == pytest.approx(LLM_BUDGET_PER_TENANT)
+    assert body["tenant_cap_usd"] == pytest.approx(LLM_BUDGET_PER_TENANT)
 
 
 @pytest.mark.parametrize("bad_value", [0, 0.0, 0.001, -1, -0.01])
 async def test_put_invalid_precision_or_non_positive_is_400(authed_client, bad_value):
     async with authed_client as client:
-        resp = await client.put("/api/v1/admin/budget", json={"monthly_budget_usd": bad_value})
+        resp = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": bad_value})
     assert resp.status_code == 400, resp.text
 
 
 async def test_put_machine_principal_is_403(machine_client):
     async with machine_client as client:
-        resp = await client.put("/api/v1/admin/budget", json={"monthly_budget_usd": 50.0})
+        resp = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": 50.0})
     assert resp.status_code == 403, resp.text
 
 
 async def test_non_admin_user_is_403(non_admin_client):
     async with non_admin_client as client:
         get_resp = await client.get("/api/v1/admin/budget")
-        put_resp = await client.put("/api/v1/admin/budget", json={"monthly_budget_usd": 50.0})
+        put_resp = await client.put("/api/v1/admin/budget", json={"tenant_cap_usd": 50.0})
         user_resp = await client.put(
             "/api/v1/admin/budget/users",
-            json={"user_id": canonical_test_user_id("auth0|alice"), "monthly_budget_usd": 12.0},
+            json={"user_id": canonical_test_user_id("auth0|alice"), "user_cap_usd": 12.0},
         )
 
     assert get_resp.status_code == 403, get_resp.text
@@ -334,15 +330,13 @@ async def test_list_user_budgets_returns_requested_users_with_defaults(authed_cl
         )
     assert resp.status_code == 200, resp.text
     rows = {row["user_id"]: row for row in resp.json()["users"]}
-    assert rows[canonical_test_user_id("auth0|alice")]["monthly_budget_usd"] == pytest.approx(25.0)
-    assert rows[canonical_test_user_id("auth0|alice")]["effective_monthly_budget_usd"] == pytest.approx(25.0)
-    assert rows[canonical_test_user_id("auth0|bob")]["monthly_budget_usd"] is None
-    assert rows[canonical_test_user_id("auth0|bob")]["effective_monthly_budget_usd"] == pytest.approx(
-        LLM_BUDGET_PER_USER
-    )
+    assert rows[canonical_test_user_id("auth0|alice")]["user_cap_usd"] == pytest.approx(25.0)
+    assert rows[canonical_test_user_id("auth0|alice")]["tenant_cap_usd"] == pytest.approx(LLM_BUDGET_PER_TENANT)
+    assert rows[canonical_test_user_id("auth0|bob")]["user_cap_usd"] == pytest.approx(LLM_BUDGET_PER_USER)
+    assert rows[canonical_test_user_id("auth0|bob")]["tenant_cap_usd"] == pytest.approx(LLM_BUDGET_PER_TENANT)
 
 
-async def test_user_budget_effective_cap_is_clamped_by_tenant_cap(authed_client):
+async def test_user_budget_and_tenant_cap_are_reported_separately(authed_client):
     await set_tenant_monthly_budget(10.0, updated_by=canonical_test_user_id("auth0|admin"))
     await set_user_monthly_budget(
         canonical_test_user_id("auth0|alice"), 25.0, updated_by=canonical_test_user_id("auth0|admin")
@@ -359,26 +353,26 @@ async def test_user_budget_effective_cap_is_clamped_by_tenant_cap(authed_client)
 
     assert resp.status_code == 200, resp.text
     rows = {row["user_id"]: row for row in resp.json()["users"]}
-    assert rows[canonical_test_user_id("auth0|alice")]["monthly_budget_usd"] == pytest.approx(25.0)
-    assert rows[canonical_test_user_id("auth0|alice")]["effective_monthly_budget_usd"] == pytest.approx(10.0)
-    assert rows[canonical_test_user_id("auth0|bob")]["monthly_budget_usd"] is None
-    assert rows[canonical_test_user_id("auth0|bob")]["effective_monthly_budget_usd"] == pytest.approx(10.0)
+    assert rows[canonical_test_user_id("auth0|alice")]["user_cap_usd"] == pytest.approx(25.0)
+    assert rows[canonical_test_user_id("auth0|alice")]["tenant_cap_usd"] == pytest.approx(10.0)
+    assert rows[canonical_test_user_id("auth0|bob")]["user_cap_usd"] == pytest.approx(LLM_BUDGET_PER_USER)
+    assert rows[canonical_test_user_id("auth0|bob")]["tenant_cap_usd"] == pytest.approx(10.0)
 
 
 async def test_put_user_budget_sets_value_and_get_reflects(authed_client):
     async with authed_client as client:
         put_resp = await client.put(
             "/api/v1/admin/budget/users",
-            json={"user_id": canonical_test_user_id("auth0|alice"), "monthly_budget_usd": 12.5},
+            json={"user_id": canonical_test_user_id("auth0|alice"), "user_cap_usd": 12.5},
         )
         assert put_resp.status_code == 200, put_resp.text
-        assert put_resp.json()["monthly_budget_usd"] == pytest.approx(12.5)
+        assert put_resp.json()["user_cap_usd"] == pytest.approx(12.5)
 
         get_resp = await client.get(
             "/api/v1/admin/budget/users", params={"user_id": canonical_test_user_id("auth0|alice")}
         )
     assert get_resp.status_code == 200
-    assert get_resp.json()["users"][0]["monthly_budget_usd"] == pytest.approx(12.5)
+    assert get_resp.json()["users"][0]["user_cap_usd"] == pytest.approx(12.5)
     assert await get_user_monthly_budget(canonical_test_user_id("auth0|alice")) == pytest.approx(12.5)
 
 
@@ -387,7 +381,7 @@ async def test_put_user_budget_invalid_precision_or_non_positive_is_400(authed_c
     async with authed_client as client:
         resp = await client.put(
             "/api/v1/admin/budget/users",
-            json={"user_id": canonical_test_user_id("auth0|alice"), "monthly_budget_usd": bad_value},
+            json={"user_id": canonical_test_user_id("auth0|alice"), "user_cap_usd": bad_value},
         )
     assert resp.status_code == 400, resp.text
 
@@ -411,8 +405,8 @@ async def test_query_user_budgets_accepts_body_for_large_user_sets(authed_client
 
     assert resp.status_code == 200, resp.text
     rows = {row["user_id"]: row for row in resp.json()["users"]}
-    assert rows[canonical_test_user_id("auth0|alice")]["monthly_budget_usd"] == pytest.approx(25.0)
-    assert rows[canonical_test_user_id("auth0|bob")]["monthly_budget_usd"] is None
+    assert rows[canonical_test_user_id("auth0|alice")]["user_cap_usd"] == pytest.approx(25.0)
+    assert rows[canonical_test_user_id("auth0|bob")]["user_cap_usd"] == pytest.approx(LLM_BUDGET_PER_USER)
 
 
 async def test_put_user_budget_null_deletes_override_row(authed_client):
@@ -423,12 +417,12 @@ async def test_put_user_budget_null_deletes_override_row(authed_client):
     async with authed_client as client:
         resp = await client.put(
             "/api/v1/admin/budget/users",
-            json={"user_id": canonical_test_user_id("auth0|alice"), "monthly_budget_usd": None},
+            json={"user_id": canonical_test_user_id("auth0|alice"), "user_cap_usd": None},
         )
         assert resp.status_code == 200, resp.text
         get_resp = await client.get("/api/v1/admin/budget/users")
 
-    assert resp.json()["monthly_budget_usd"] is None
+    assert resp.json()["user_cap_usd"] == pytest.approx(LLM_BUDGET_PER_USER)
     assert get_resp.status_code == 200
     assert get_resp.json()["users"] == []
 
@@ -582,7 +576,7 @@ async def test_enforcement_via_http_returns_structured_429(authed_client):
     body = resp.json()
     assert body["error"] == "tenant_budget_exceeded"
     assert body["current_spend_usd"] == pytest.approx(5.0)
-    assert body["limit_usd"] == pytest.approx(5.0)
+    assert body["tenant_cap_usd"] == pytest.approx(5.0)
     assert body["period"] == "month"
     assert body["period_resets_at"].endswith("Z")
     assert "message" in body and body["message"]

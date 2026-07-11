@@ -63,7 +63,7 @@ async def test_tenant_budget_exceeded_handler_preserves_response_body_and_retrya
         "retryable": False,
         "message": "Monthly LLM budget reached. Contact your admin or wait until 2099-02-01 for the next reset.",
         "current_spend_usd": 5.0,
-        "limit_usd": 5.0,
+        "tenant_cap_usd": 5.0,
         "period": "month",
         "period_resets_at": "2099-02-01T00:00:00Z",
     }
@@ -100,7 +100,7 @@ async def test_user_budget_exceeded_handler_preserves_response_body_and_retryabl
         "tenant_id": "tenant-a",
         "user_id": "auth0|user-1",
         "current_spend_usd": 3.0,
-        "limit_usd": 3.0,
+        "user_cap_usd": 3.0,
         "period": "month",
         "period_resets_at": "2099-02-01T00:00:00Z",
     }

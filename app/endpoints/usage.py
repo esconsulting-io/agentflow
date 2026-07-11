@@ -46,8 +46,10 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from config.settings import LLM_BUDGET_PER_USER
 from framework.database import DatabaseInterface
 from framework.database.connection import get_database
+from framework.llm.litellm_service import get_live_budget_reservation_balances
 from framework.logging.enhanced_logger import get_logger
-from framework.services.tenant_config_service import get_effective_monthly_budget
+from framework.services.outbox_handlers import HANDLER_RECORD_LLM_USAGE
+from framework.services.tenant_config_service import get_tenant_monthly_cap
 from framework.services.user_budget_service import list_user_monthly_budgets
 
 logger = get_logger()
@@ -55,6 +57,7 @@ logger = get_logger()
 router = APIRouter(prefix="/admin/usage", tags=["admin-usage"])
 
 RangeLiteral = Literal["7d", "30d", "90d", "all"]
+DiagnosticPrincipalKind = Literal["human", "service", "system", "mixed"]
 
 # Day-count lookup for the finite ranges. ``all`` is handled separately since
 # it has no lower bound and no fixed number of day-bucket rows.
@@ -206,7 +209,7 @@ class UsageTotals(BaseModel):
 
 
 class UsageBudget(BaseModel):
-    limit_usd: float
+    tenant_cap_usd: float
     recorded_monthly_cost_usd: float = 0.0
     remaining_usd: float
     percent_used: float
@@ -242,11 +245,12 @@ class UsageByUser(BaseModel):
     principal_type: str
     cost_usd: float = 0.0
     requests: int = 0
-    monthly_budget_usd: float | None = None
-    effective_monthly_budget_usd: float | None = None
+    budget_editable: bool = False
+    user_cap_usd: float | None = None
+    tenant_cap_usd: float | None = None
     recorded_monthly_cost_usd: float = 0.0
-    monthly_remaining_usd: float | None = None
-    monthly_percent_used: float | None = None
+    user_cap_remaining_usd: float | None = None
+    user_cap_percent_used: float | None = None
 
 
 class UsageByAgent(BaseModel):
@@ -266,6 +270,24 @@ class UsageSummaryResponse(BaseModel):
     by_model: list[UsageByModel]
     by_user: list[UsageByUser]
     by_agent: list[UsageByAgent]
+
+
+class UsageEnforcementDiagnosticRow(BaseModel):
+    principal_id: str | None
+    principal_kind: DiagnosticPrincipalKind
+    recorded_spend_usd: float = 0.0
+    pending_spend_usd: float = 0.0
+    reserved_spend_usd: float = 0.0
+    enforcement_spend_usd: float = 0.0
+    cap_usd: float | None = None
+    can_update: bool
+
+
+class UsageEnforcementDiagnosticsResponse(BaseModel):
+    tenant_name: str
+    period_start: str
+    tenant: UsageEnforcementDiagnosticRow
+    principals: list[UsageEnforcementDiagnosticRow]
 
 
 class UsageUserBreakdownResponse(BaseModel):
@@ -666,6 +688,38 @@ def _empty_metrics_by_day(range_: RangeLiteral, now: datetime) -> list[UsageMetr
     days = _RANGE_DAYS[range_]
     today = now.astimezone(timezone.utc).date()
     return [UsageMetricsByDay(date=(today - timedelta(days=offset)).isoformat()) for offset in range(days - 1, -1, -1)]
+
+
+def _diagnostic_row(
+    *,
+    principal_id: str | None,
+    principal_kind: DiagnosticPrincipalKind,
+    recorded: float,
+    pending: float,
+    reservation: float,
+    cap: float | None = None,
+    can_update: bool = False,
+) -> UsageEnforcementDiagnosticRow:
+    return UsageEnforcementDiagnosticRow(
+        principal_id=principal_id,
+        principal_kind=principal_kind,
+        recorded_spend_usd=recorded,
+        pending_spend_usd=pending,
+        reserved_spend_usd=reservation,
+        enforcement_spend_usd=recorded + pending + reservation,
+        cap_usd=cap,
+        can_update=can_update,
+    )
+
+
+def _diagnostic_principal_kind(value: str) -> DiagnosticPrincipalKind:
+    if value == "human":
+        return "human"
+    if value == "service":
+        return "service"
+    if value == "mixed":
+        return "mixed"
+    return "system"
 
 
 def _safe_percent(numerator: int | float, denominator: int | float) -> float | None:
@@ -1084,6 +1138,186 @@ async def export_usage_events_csv(
     )
 
 
+@router.get("/enforcement-reconciliation", response_model=UsageEnforcementDiagnosticsResponse)
+async def get_usage_enforcement_reconciliation(
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> UsageEnforcementDiagnosticsResponse:
+    """Explain the admin-only budget enforcement total for the current month.
+
+    Rows with malformed or blank recorded user IDs stay visible as ``user_id=None``.
+    Per-user reservation lookup is intentionally omitted for those rows because
+    runtime reservation keys are only queried for strict, unmodified user IDs.
+
+    Reservations are read after the Postgres recorded+pending snapshot, so a request
+    that settles between the two reads can be transiently double-counted or missed;
+    this is diagnostics-only and self-corrects on the next read. Reservation and cap
+    read failures are returned as request failures rather than as a partial snapshot.
+
+    The ``principals`` list is unbounded by design: this is an admin-only endpoint and
+    the SPA renders the full roster, so no pagination or row cap is applied.
+    """
+    await require_tenant_admin_principal(
+        current_user,
+        detail="Tenant admin permission required for usage enforcement diagnostics.",
+    )
+    tenant = current_user.tenant_name
+    month_since = _month_start(datetime.now(timezone.utc))
+    sql = sa.text(
+        """
+        WITH recorded AS (
+            SELECT
+                user_id,
+                COALESCE(principal_type, 'system') AS principal_type,
+                COALESCE(SUM(total_cost_usd), 0) AS cost_usd
+            FROM llm_usage_events
+            WHERE tenant_name = :tenant
+              AND created_at >= :month_since
+            GROUP BY user_id, COALESCE(principal_type, 'system')
+        ),
+        pending_events AS (
+            SELECT DISTINCT ON (outbox.usage_event_key)
+                outbox.usage_event_key,
+                outbox.usage_user_id AS user_id,
+                COALESCE(outbox.usage_principal_type, 'system') AS principal_type,
+                outbox.usage_total_cost_usd AS cost_usd
+            FROM persistence_outbox outbox
+            WHERE outbox.handler = :usage_handler
+              AND outbox.usage_created_at >= :month_since
+              AND outbox.usage_tenant_name = :tenant
+              AND outbox.usage_event_key IS NOT NULL
+              AND NOT EXISTS (
+                SELECT 1
+                FROM llm_usage_events landed
+                WHERE landed.tenant_name = :tenant
+                  AND landed.usage_event_key = outbox.usage_event_key
+              )
+            ORDER BY outbox.usage_event_key, outbox.created_at, outbox.id
+        ),
+        pending AS (
+            SELECT
+                user_id,
+                principal_type,
+                SUM(cost_usd) AS cost_usd
+            FROM pending_events
+            GROUP BY user_id, principal_type
+        ),
+        combined AS (
+            SELECT user_id, principal_type, cost_usd AS recorded_cost_usd, 0::DOUBLE PRECISION AS pending_cost_usd
+            FROM recorded
+            UNION ALL
+            SELECT user_id, principal_type, 0::DOUBLE PRECISION AS recorded_cost_usd, cost_usd AS pending_cost_usd
+            FROM pending
+        )
+        SELECT
+            user_id,
+            principal_type,
+            COALESCE(SUM(recorded_cost_usd), 0) AS recorded_cost_usd,
+            COALESCE(SUM(pending_cost_usd), 0) AS pending_cost_usd
+        FROM combined
+        GROUP BY user_id, principal_type
+        ORDER BY COALESCE(SUM(recorded_cost_usd), 0) + COALESCE(SUM(pending_cost_usd), 0) DESC,
+                 user_id NULLS LAST
+        """
+    )
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        rows = (
+            (
+                await session.execute(
+                    sql,
+                    {
+                        "tenant": tenant,
+                        "month_since": month_since,
+                        "usage_handler": HANDLER_RECORD_LLM_USAGE,
+                    },
+                )
+            )
+            .mappings()
+            .all()
+        )
+
+    resolved_rows = [
+        (
+            _user_budget_lookup_id(_usage_user_id(row["user_id"])),
+            str(row["principal_type"] or "system"),
+            float(row["recorded_cost_usd"] or 0.0),
+            float(row["pending_cost_usd"] or 0.0),
+        )
+        for row in rows
+    ]
+    user_ids = [user_id for user_id, _, _, _ in resolved_rows if user_id is not None]
+    tenant_reservation, user_reservations = await get_live_budget_reservation_balances(tenant, user_ids)
+    tenant_cap = await get_tenant_monthly_cap()
+    user_budget_overrides = await list_user_monthly_budgets(user_ids) if user_ids else {}
+    aggregated_rows: list[tuple[str | None, str, float, float]] = []
+    aggregated_by_user: dict[str, tuple[set[str], float, float]] = {}
+    for user_id, principal_type, recorded, pending in resolved_rows:
+        if user_id is None:
+            aggregated_rows.append((None, principal_type, recorded, pending))
+            continue
+        principal_types, recorded_total, pending_total = aggregated_by_user.get(
+            user_id,
+            (set(), 0.0, 0.0),
+        )
+        principal_types.add(principal_type)
+        aggregated_by_user[user_id] = (
+            principal_types,
+            recorded_total + recorded,
+            pending_total + pending,
+        )
+    for user_id, (principal_types, recorded, pending) in aggregated_by_user.items():
+        principal_type = next(iter(principal_types)) if len(principal_types) == 1 else "mixed"
+        aggregated_rows.append((user_id, principal_type, recorded, pending))
+
+    resolved_by_user = set(aggregated_by_user)
+    for user_id, reservation in user_reservations.items():
+        if user_id not in resolved_by_user and reservation > 0:
+            aggregated_rows.append((user_id, "human", 0.0, 0.0))
+    users = [
+        _diagnostic_row(
+            principal_id=user_id,
+            principal_kind=_diagnostic_principal_kind(principal_type),
+            recorded=recorded,
+            pending=pending,
+            reservation=user_reservations.get(user_id, 0.0) if user_id is not None else 0.0,
+            cap=(
+                float(
+                    user_budget_overrides[user_id]
+                    if user_budget_overrides.get(user_id) is not None
+                    else LLM_BUDGET_PER_USER
+                )
+                if user_id is not None and principal_type == "human"
+                else None
+            ),
+            can_update=principal_type == "human" and user_id is not None,
+        )
+        for user_id, principal_type, recorded, pending in aggregated_rows
+    ]
+    users.sort(
+        key=lambda row: (
+            -row.enforcement_spend_usd,
+            row.principal_id is None,
+            row.principal_id or "",
+        )
+    )
+    tenant_recorded = sum(row.recorded_spend_usd for row in users)
+    tenant_pending = sum(row.pending_spend_usd for row in users)
+    return UsageEnforcementDiagnosticsResponse(
+        tenant_name=tenant,
+        period_start=month_since.isoformat().replace("+00:00", "Z"),
+        tenant=_diagnostic_row(
+            principal_id=None,
+            principal_kind="system",
+            recorded=tenant_recorded,
+            pending=tenant_pending,
+            reservation=tenant_reservation,
+            cap=tenant_cap,
+            can_update=True,
+        ),
+        principals=users,
+    )
+
+
 @router.get("/summary", response_model=UsageSummaryResponse)
 async def get_usage_summary(
     range_: RangeLiteral = Query("7d", alias="range", description="Time window: 7d|30d|90d|all"),
@@ -1304,7 +1538,7 @@ async def get_usage_summary(
     )
     user_budget_overrides = await list_user_monthly_budgets(user_budget_ids) if user_budget_ids else {}
     durable_user_spends = {user_id: float(row["cost_usd"]) for user_id, row in monthly_user_spend_by_id.items()}
-    cap = await get_effective_monthly_budget()
+    cap = await get_tenant_monthly_cap()
     by_user = []
 
     def append_user_row(
@@ -1315,9 +1549,9 @@ async def get_usage_summary(
         range_requests: int,
     ) -> None:
         budget_lookup_id = _user_budget_lookup_id(user_id)
-        monthly_budget = user_budget_overrides.get(budget_lookup_id) if budget_lookup_id else None
-        user_budget = monthly_budget if monthly_budget is not None else LLM_BUDGET_PER_USER
-        effective_budget = min(user_budget, cap) if user_id else None
+        user_override = user_budget_overrides.get(budget_lookup_id) if budget_lookup_id else None
+        user_cap = user_override if user_override is not None else LLM_BUDGET_PER_USER
+        has_user_cap = budget_lookup_id is not None
         durable_user_spend = durable_user_spends.get(user_id, 0.0) if user_id else 0.0
         recorded_monthly_spend = durable_user_spend if user_id else 0.0
         by_user.append(
@@ -1326,15 +1560,14 @@ async def get_usage_summary(
                 principal_type=principal_type,
                 cost_usd=range_cost_usd,
                 requests=range_requests,
-                monthly_budget_usd=monthly_budget,
-                effective_monthly_budget_usd=effective_budget,
+                budget_editable=budget_lookup_id is not None,
+                user_cap_usd=user_cap if has_user_cap else None,
+                tenant_cap_usd=cap,
                 recorded_monthly_cost_usd=durable_user_spend,
-                monthly_remaining_usd=max(effective_budget - recorded_monthly_spend, 0.0)
-                if effective_budget is not None
-                else None,
-                monthly_percent_used=(recorded_monthly_spend / effective_budget * 100.0)
-                if effective_budget and effective_budget > 0
-                else (0.0 if effective_budget is not None else None),
+                user_cap_remaining_usd=max(user_cap - recorded_monthly_spend, 0.0) if has_user_cap else None,
+                user_cap_percent_used=(recorded_monthly_spend / user_cap * 100.0)
+                if has_user_cap and user_cap > 0
+                else (0.0 if has_user_cap else None),
             )
         )
 
@@ -1375,11 +1608,11 @@ async def get_usage_summary(
     ]
 
     durable_spend = float(monthly_spend_row["cost_usd"])
-    # Use the effective per-tenant cap (admin override or env fallback). Reading
+    # Use the resolved tenant cap (admin override or default). Reading
     # LLM_BUDGET_PER_TENANT directly would ignore admin edits made via
     # /admin/budget.
     budget = UsageBudget(
-        limit_usd=cap,
+        tenant_cap_usd=cap,
         recorded_monthly_cost_usd=durable_spend,
         remaining_usd=max(cap - durable_spend, 0.0),
         percent_used=(durable_spend / cap * 100.0) if cap > 0 else 0.0,

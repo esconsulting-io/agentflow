@@ -56,7 +56,7 @@ logger = get_logger()
 # 0030_tenant_config so every tenant DB starts with exactly one row.
 _SINGLETON_ID = "00000000-0000-0000-0000-000000000001"
 
-# Cache TTL for the effective cap. The budget check runs on every LLM call,
+# Cache TTL for the tenant cap. The budget check runs on every LLM call,
 # so a DB round trip per call is unacceptable; 60s of staleness after an
 # admin PUT is acceptable and we bust the entry on write anyway.
 _CACHE_TTL_SECONDS = 60.0
@@ -306,15 +306,13 @@ def invalidate_tenant_cache(tenant: str | None = None) -> None:
         _service_tier_cache.pop(tenant, None)
 
 
-async def get_effective_monthly_budget() -> float:
-    """Resolved monthly LLM cap with the env-default fallback applied.
+async def get_tenant_monthly_cap() -> float:
+    """Return the resolved monthly cap shared by the tenant.
 
-    Single source of truth for "the cap actually enforced on LLM calls"
-    so the admin dashboard and the enforcement path can't drift apart.
+    Single source of truth for the tenant cap so the admin dashboard and the
+    enforcement path cannot drift apart.
     Equal to the per-tenant override when set, else
-    :data:`config.settings.LLM_BUDGET_PER_TENANT`. Future tier
-    multipliers / floors / grace amounts should land here so both
-    consumers pick them up automatically.
+    :data:`config.settings.LLM_BUDGET_PER_TENANT` when no override is set.
     """
     # Local import to keep this module decoupled from config at module-load
     # time (config.settings is initialised before the framework package).
@@ -325,12 +323,12 @@ async def get_effective_monthly_budget() -> float:
 
 
 async def get_tenant_monthly_budget() -> float | None:
-    """Return the per-tenant monthly LLM budget, or ``None`` when unset.
+    """Return the per-tenant monthly cap override, or ``None`` when unset.
 
     ``None`` means "inherit the env default" (see
     :data:`config.settings.LLM_BUDGET_PER_TENANT`). Most callers should
-    use :func:`get_effective_monthly_budget` instead so the fallback
-    stays centralised.
+    use :func:`get_tenant_monthly_cap` instead so the default stays
+    centralised.
 
     Reads the short-TTL cache first; falls through to the DB on miss.
     """

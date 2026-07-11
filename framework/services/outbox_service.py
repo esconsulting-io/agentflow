@@ -31,10 +31,13 @@ from __future__ import annotations
 
 from collections.abc import Awaitable, Callable
 import contextlib
+from datetime import datetime
 from inspect import Parameter, signature
 import json
+import math
 import time
 from typing import Any
+import uuid
 
 import sqlalchemy as sa
 
@@ -52,6 +55,7 @@ OutboxHandler = Callable[..., Awaitable[None]]
 # handler imports the handler modules at startup so every replica agrees on
 # which handler names are valid.
 _handlers: dict[str, OutboxHandler] = {}
+_LLM_USAGE_HANDLER = "record_llm_usage"
 
 
 # Cap on backoff. One hour matches "if it's broken this long, an operator
@@ -160,13 +164,113 @@ async def enqueue_outbox_in_session(session: Any, handler_name: str, payload: di
         raise ValueError(f"Unknown outbox handler {handler_name!r}. Registered handlers: {sorted(_handlers)}")
 
     payload_json = json.dumps(payload)
+    usage_columns = ""
+    usage_values = ""
+    usage_params: dict[str, Any] = {}
+    conflict_sql = ""
+    if handler_name == _LLM_USAGE_HANDLER:
+        usage_event_key = payload.get("usage_event_key")
+        tenant_name = payload.get("tenant_name")
+        created_at_value = payload.get("created_at")
+        total_cost = payload.get("total_cost_usd")
+        if not isinstance(usage_event_key, str) or not usage_event_key or usage_event_key != usage_event_key.strip():
+            raise ValueError("record_llm_usage requires a non-empty, unpadded usage_event_key")
+        if not isinstance(tenant_name, str) or not tenant_name or tenant_name != tenant_name.strip():
+            raise ValueError("record_llm_usage requires a non-empty, unpadded tenant_name")
+        if (
+            not isinstance(created_at_value, str)
+            or not created_at_value
+            or created_at_value != created_at_value.strip()
+        ):
+            raise ValueError("record_llm_usage requires an ISO created_at")
+        try:
+            created_at = datetime.fromisoformat(created_at_value.replace("Z", "+00:00"))
+        except ValueError as exc:
+            raise ValueError("record_llm_usage created_at must be an ISO timestamp") from exc
+        if created_at.tzinfo is None:
+            raise ValueError("record_llm_usage created_at must be timezone-aware")
+        if (
+            isinstance(total_cost, bool)
+            or not isinstance(total_cost, (int, float))
+            or not math.isfinite(total_cost)
+            or total_cost < 0
+        ):
+            raise ValueError("record_llm_usage total_cost_usd must be a finite non-negative number")
+        principal_type = payload.get("principal_type")
+        if principal_type not in {"human", "service", "system"}:
+            raise ValueError("record_llm_usage principal_type must be human, service, or system")
+        user_id = payload.get("user_id")
+        if user_id is not None and (not isinstance(user_id, str) or not user_id or user_id != user_id.strip()):
+            raise ValueError("record_llm_usage user_id must be null or a non-empty, unpadded string")
+        usage_columns = (
+            ", usage_event_key, usage_tenant_name, usage_user_id, usage_principal_type, "
+            "usage_created_at, usage_total_cost_usd"
+        )
+        usage_values = (
+            ", :usage_event_key, :usage_tenant_name, :usage_user_id, :usage_principal_type, "
+            ":usage_created_at, :usage_total_cost_usd"
+        )
+        usage_params = {
+            "usage_event_key": usage_event_key,
+            "usage_tenant_name": tenant_name,
+            "usage_user_id": user_id,
+            "usage_principal_type": principal_type,
+            "usage_created_at": created_at,
+            "usage_total_cost_usd": total_cost,
+        }
+        conflict_sql = (
+            " ON CONFLICT (handler, usage_tenant_name, usage_event_key) "
+            "WHERE handler = 'record_llm_usage' AND usage_event_key IS NOT NULL DO NOTHING"
+        )
     row = await session.execute(
         sa.text(
-            "INSERT INTO persistence_outbox (handler, payload) VALUES (:handler, CAST(:payload AS jsonb)) RETURNING id"
+            "INSERT INTO persistence_outbox (handler, payload"
+            f"{usage_columns}) VALUES (:handler, CAST(:payload AS jsonb)"
+            f"{usage_values}){conflict_sql} RETURNING id"
         ),
-        {"handler": handler_name, "payload": payload_json},
+        {"handler": handler_name, "payload": payload_json, **usage_params},
     )
-    return str(row.scalar_one())
+    if handler_name != _LLM_USAGE_HANDLER:
+        return str(row.scalar_one())
+    inserted_id = row.scalar_one_or_none()
+    if inserted_id is not None:
+        return str(inserted_id)
+    existing = await session.execute(
+        sa.text(
+            "SELECT id, payload = CAST(:payload AS jsonb) AS payload_matches FROM persistence_outbox "
+            "WHERE handler = :handler AND usage_tenant_name = :usage_tenant_name "
+            "AND usage_event_key = :usage_event_key "
+            "ORDER BY created_at ASC LIMIT 1"
+        ),
+        {
+            "handler": handler_name,
+            "usage_tenant_name": usage_params["usage_tenant_name"],
+            "usage_event_key": usage_params["usage_event_key"],
+            "payload": payload_json,
+        },
+    )
+    existing_row = existing.mappings().one_or_none()
+    if existing_row is None:
+        # The conflicting row was drained (applied and deleted) between our
+        # INSERT ... ON CONFLICT DO NOTHING and this lookup. The original write
+        # is already durably applied, so there is nothing left to enqueue. Return
+        # a non-colliding token: the caller's inline apply then no-ops against a
+        # row id that cannot exist, mirroring the already-deleted path in
+        # ``_apply_with_claim``.
+        logger.info(
+            "record_llm_usage conflict row already drained; treating enqueue as already applied",
+            event="outbox.record_llm_usage.conflict_already_drained",
+            data={
+                "usage_event_key": usage_params["usage_event_key"],
+                "usage_tenant_name": usage_params["usage_tenant_name"],
+            },
+        )
+        return str(uuid.uuid4())
+    if not existing_row["payload_matches"]:
+        raise ValueError(
+            f"Conflicting record_llm_usage payload for existing usage_event_key={usage_params['usage_event_key']!r}"
+        )
+    return str(existing_row["id"])
 
 
 def schedule_outbox_apply(outbox_id: str, handler_name: str, payload: dict[str, Any]) -> None:

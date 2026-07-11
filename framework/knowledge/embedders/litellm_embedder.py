@@ -29,13 +29,12 @@ from framework.context.tool_context import get_tenant_id
 from framework.knowledge.base import BaseEmbedder
 from framework.llm.litellm_errors import is_litellm_exception
 from framework.llm.litellm_service import (
+    LLMUsageAccountingError,
     ModelPricingMissingError,
+    _BudgetReservationBundle,
+    _release_budget_reservation_bundle,
     check_and_reserve_tenant_capacity,
     record_llm_usage_event,
-    release_budget_reservation,
-    resolve_usage_user_id,
-    settle_budget_reservations_after_usage,
-    suppress_budget_reservation_settlement,
 )
 from framework.llm.usage_helpers import (
     embedding_input_cost_per_token,
@@ -151,6 +150,7 @@ class LiteLLMEmbedder(BaseEmbedder):
         duration_ms: int,
         success: bool,
         error_type: str | None = None,
+        budget_reservations: _BudgetReservationBundle | None = None,
     ) -> None:
         """Record spend + emit a usage event. Best-effort: callers wrap in
         try/except so a transient Redis/DB blip can't discard a successful
@@ -167,7 +167,7 @@ class LiteLLMEmbedder(BaseEmbedder):
         rate = pricing["rate"] if pricing is not None else None
         cost = input_tokens * rate if rate is not None and input_tokens > 0 else 0.0
 
-        usage_recorded = await record_llm_usage_event(
+        await record_llm_usage_event(
             tenant_id=tenant_id,
             context=None,
             model=resolved_model,
@@ -202,15 +202,8 @@ class LiteLLMEmbedder(BaseEmbedder):
                 "dimensions": self.dimensions,
                 "pricing_source": "litellm.model_cost",
             },
+            budget_reservations=budget_reservations,
         )
-        if usage_recorded:
-            await settle_budget_reservations_after_usage(
-                tenant_id=tenant_id,
-                user_id=resolve_usage_user_id(),
-                cost=cost,
-                model=resolved_model,
-                operation="embedding",
-            )
 
     async def _safe_record_embedding_usage(
         self,
@@ -223,6 +216,7 @@ class LiteLLMEmbedder(BaseEmbedder):
         duration_ms: int,
         success: bool,
         error_type: str | None = None,
+        budget_reservations: _BudgetReservationBundle | None = None,
     ) -> None:
         """Swallow usage-tracking failures on the success path so a
         transient spend/Redis error never discards a valid embedding
@@ -238,8 +232,11 @@ class LiteLLMEmbedder(BaseEmbedder):
                 duration_ms=duration_ms,
                 success=success,
                 error_type=error_type,
+                budget_reservations=budget_reservations,
             )
-        except Exception as exc:  # noqa: BLE001 — usage tracking is best-effort; never break the embedding return path
+        except LLMUsageAccountingError:
+            raise
+        except Exception as exc:  # noqa: BLE001 — non-budget usage tracking remains best-effort
             logger.warning(
                 f"Embedding usage recording failed (non-fatal): {exc}",
                 event="embedding.usage_recording_failed",
@@ -314,7 +311,7 @@ class LiteLLMEmbedder(BaseEmbedder):
             # tenant cap ~N× sooner than the chat-completion path. The chat
             # path also gates once at the top of the request — mirror it here.
             self._require_embedding_pricing(resolved_model.model)
-            await check_and_reserve_tenant_capacity(tenant_id)
+            budget_reservations = await check_and_reserve_tenant_capacity(tenant_id)
             try:
                 # Split into batches to avoid API payload limits
                 batches = [documents[i : i + batch_size] for i in range(0, len(documents), batch_size)]
@@ -325,13 +322,17 @@ class LiteLLMEmbedder(BaseEmbedder):
                 # Multiple batches — run concurrently with bounded parallelism
                 from framework.knowledge.internals.concurrency import semaphore_gather
 
-                with suppress_budget_reservation_settlement():
-                    batch_results = await semaphore_gather(
-                        *[self._embed_batch(b, tenant_id=tenant_id, resolved_model=resolved_model) for b in batches],
-                        max_concurrent=5,
-                    )
+                batch_results = await semaphore_gather(
+                    *[self._embed_batch(b, tenant_id=tenant_id, resolved_model=resolved_model) for b in batches],
+                    max_concurrent=5,
+                )
             finally:
-                await release_budget_reservation(tenant_id, resolve_usage_user_id())
+                await _release_budget_reservation_bundle(
+                    budget_reservations,
+                    model=resolved_model.model,
+                    operation="embedding",
+                    raise_on_exhaustion=False,
+                )
 
             # Flatten results preserving order
             embeddings: list[list[float]] = []
@@ -460,7 +461,9 @@ class LiteLLMEmbedder(BaseEmbedder):
 
         if reserve_budget:
             self._require_embedding_pricing(resolved_model.model)
-            await check_and_reserve_tenant_capacity(tenant_id)
+            budget_reservations = await check_and_reserve_tenant_capacity(tenant_id)
+        else:
+            budget_reservations = _BudgetReservationBundle()
 
         kwargs = self._query_embedding_kwargs(resolved_model.model, [query])
 
@@ -481,6 +484,7 @@ class LiteLLMEmbedder(BaseEmbedder):
                 duration_ms=int((time.perf_counter() - request_start) * 1000),
                 success=False,
                 error_type=type(exc).__name__,
+                budget_reservations=budget_reservations,
             )
             raise
         else:
@@ -492,10 +496,16 @@ class LiteLLMEmbedder(BaseEmbedder):
                 input_type=kwargs.get("input_type"),
                 duration_ms=int((time.perf_counter() - request_start) * 1000),
                 success=True,
+                budget_reservations=budget_reservations,
             )
         finally:
             if reserve_budget:
-                await release_budget_reservation(tenant_id, resolve_usage_user_id())
+                await _release_budget_reservation_bundle(
+                    budget_reservations,
+                    model=resolved_model.model,
+                    operation="embedding",
+                    raise_on_exhaustion=False,
+                )
         embedding = response.data[0]["embedding"]
 
         self._query_cache[cache_key] = list(embedding)
@@ -597,7 +607,7 @@ class LiteLLMEmbedder(BaseEmbedder):
                 return embeddings
 
             self._require_embedding_pricing(resolved_model.model)
-            await check_and_reserve_tenant_capacity(tenant_id)
+            budget_reservations = await check_and_reserve_tenant_capacity(tenant_id)
             try:
                 kwargs = self._query_embedding_kwargs(resolved_model.model, miss_queries)
 
@@ -618,6 +628,7 @@ class LiteLLMEmbedder(BaseEmbedder):
                         duration_ms=int((time.perf_counter() - request_start) * 1000),
                         success=False,
                         error_type=type(exc).__name__,
+                        budget_reservations=budget_reservations,
                     )
                     raise
                 await self._safe_record_embedding_usage(
@@ -628,6 +639,7 @@ class LiteLLMEmbedder(BaseEmbedder):
                     input_type=kwargs.get("input_type"),
                     duration_ms=int((time.perf_counter() - request_start) * 1000),
                     success=True,
+                    budget_reservations=budget_reservations,
                 )
 
                 for offset, item in enumerate(response.data):
@@ -641,7 +653,12 @@ class LiteLLMEmbedder(BaseEmbedder):
 
                 return embeddings
             finally:
-                await release_budget_reservation(tenant_id, resolve_usage_user_id())
+                await _release_budget_reservation_bundle(
+                    budget_reservations,
+                    model=resolved_model.model,
+                    operation="embedding",
+                    raise_on_exhaustion=False,
+                )
 
         except RuntimeError:
             raise  # BYOK / budget errors must reach the caller

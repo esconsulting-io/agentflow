@@ -610,9 +610,9 @@ def pytest_sessionfinish(session, exitstatus):  # noqa: ARG001
         await _shared_cache.close_shared_cache_clients()
         litellm_service = sys.modules.get("framework.llm.litellm_service")
         if litellm_service is not None:
-            close_budget_redis = getattr(litellm_service, "close_budget_redis", None)
-            if close_budget_redis is not None:
-                await close_budget_redis()
+            close_llm_counter_redis = getattr(litellm_service, "close_llm_counter_redis", None)
+            if close_llm_counter_redis is not None:
+                await close_llm_counter_redis()
 
     with contextlib.suppress(Exception):
         asyncio.run(_close_async_clients())

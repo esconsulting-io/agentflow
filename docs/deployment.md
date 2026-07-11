@@ -131,7 +131,7 @@ so attempted changes fail with a clear message.
 | `OPENROUTER_API_KEY` | Optional | API | Platform default OpenRouter key; tenants may still store BYO OpenRouter keys. |
 | `OPENROUTER_API_BASE` | Optional | API | OpenRouter-compatible base URL override. Defaults to LiteLLM/OpenRouter defaults when unset. |
 | `OR_SITE_URL`, `OR_APP_NAME` | Optional | API | Sent as OpenRouter attribution headers for platform/local requests when configured. |
-| `REDIS_URL` | Recommended | API | Enables shared LLM/cache behavior. Compose default is `redis://redis:6379`. |
+| `REDIS_URL` | Budget enforcement | API | Required for monthly budget reservations and shared rate limits; also enables shared cache behavior. Compose default is `redis://redis:6379`. |
 | `TENANT` | Local/single tenant | API, scripts | Default tenant for local dev and single-tenant jobs. |
 | `TENANT_NAMES` | Multi-tenant | workers, migrations | Comma or whitespace separated tenant DB names. |
 | `PREWARM_TENANTS` | Recommended | API | Comma or whitespace separated tenants to bootstrap at startup. |

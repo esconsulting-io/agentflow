@@ -686,7 +686,6 @@ async def test_completed_provider_poll_rejects_incomplete_results(monkeypatch: p
 
 async def test_completed_openai_provider_poll_records_batch_usage(monkeypatch: pytest.MonkeyPatch) -> None:
     usage_calls: list[dict[str, Any]] = []
-    spend_calls: list[dict[str, Any]] = []
     saved_results: list[dict[str, Any]] = []
 
     async def _poll_provider_batch(**_kwargs: Any) -> ProviderBatchPollResult:
@@ -724,9 +723,6 @@ async def test_completed_openai_provider_poll_records_batch_usage(monkeypatch: p
         usage_calls.append(kwargs)
         return True
 
-    async def _settle_budget_reservations_after_usage(**kwargs: Any) -> None:
-        spend_calls.append(kwargs)
-
     from framework.llm import litellm_service
 
     monkeypatch.setattr(processor, "poll_provider_batch", _poll_provider_batch)
@@ -736,11 +732,6 @@ async def test_completed_openai_provider_poll_records_batch_usage(monkeypatch: p
     monkeypatch.setattr(processor, "_deliver_batch_webhook", _deliver_batch_webhook)
     monkeypatch.setattr(processor, "get_status", _get_status)
     monkeypatch.setattr(litellm_service, "record_llm_usage_event", _record_llm_usage_event)
-    monkeypatch.setattr(
-        litellm_service,
-        "settle_budget_reservations_after_usage",
-        _settle_budget_reservations_after_usage,
-    )
 
     await processor.poll_submitted_provider_batch_job(
         job_id="job-1",
@@ -773,13 +764,6 @@ async def test_completed_openai_provider_poll_records_batch_usage(monkeypatch: p
     assert usage["pricing_basis"]["service_tier_pricing"] == "provider_batch_discount"
     assert usage["metadata"]["operation"] == "provider_batch"
     assert usage["metadata"]["batch_job_id"] == "job-1"
-    assert len(spend_calls) == 1
-    spend = spend_calls[0]
-    assert spend["tenant_id"] == "tenant-a"
-    assert spend["user_id"] == _BATCH_OWNER_ID
-    assert spend["cost"] == pytest.approx(0.003, abs=1e-10)
-    assert spend["model"] == "openai/gpt-5.4-mini"
-    assert spend["operation"] == "provider_batch"
 
 
 async def test_xai_provider_batch_usage_uses_provider_reported_cost_ticks(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -823,7 +807,7 @@ async def test_xai_provider_batch_usage_uses_provider_reported_cost_ticks(monkey
         ],
     )
 
-    assert result == ("xai/grok-4", pytest.approx(0.0042, abs=1e-10), _BATCH_OWNER_ID)
+    assert result is None
     assert len(usage_calls) == 1
     usage = usage_calls[0]
     assert usage["total_cost_usd"] == pytest.approx(0.0042, abs=1e-10)
@@ -1009,7 +993,7 @@ async def test_xai_provider_batch_cost_breakdown_records_cost_only_row(monkeypat
         item_results=[],
     )
 
-    assert result == ("xai/grok-4", pytest.approx(0.0042, abs=1e-10), _BATCH_OWNER_ID)
+    assert result is None
     assert len(usage_calls) == 1
     usage = usage_calls[0]
     assert usage["input_tokens"] == 0

@@ -83,9 +83,10 @@ async def _run_non_stream_completion_message(message: SimpleNamespace) -> Simple
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=SimpleNamespace(params={})),
         ),
-        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
-        patch("framework.llm.litellm_service.settle_tenant_budget_reservation", new=AsyncMock()),
-        patch("framework.llm.litellm_service.settle_user_budget_reservation", new=AsyncMock()),
+        patch(
+            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
+        ),
         patch("framework.llm.litellm_service._record_llm_usage_event", new=AsyncMock()),
         patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
         patch("framework.llm.litellm_service.finish_llm_span"),

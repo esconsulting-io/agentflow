@@ -175,8 +175,10 @@ def _patched_response_call(captured_params: dict) -> Iterator[None]:
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=SimpleNamespace(params={})),
         ),
-        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
-        patch("framework.llm.litellm_service.settle_tenant_budget_reservation", new=AsyncMock()),
+        patch(
+            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
+        ),
     ):
         mock_litellm_any.aresponses = AsyncMock(side_effect=_fake_aresponses)
         yield
@@ -208,8 +210,10 @@ def _patched_chat_completion(captured_kwargs: dict) -> Iterator[None]:
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=SimpleNamespace(params={})),
         ),
-        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
-        patch("framework.llm.litellm_service.settle_tenant_budget_reservation", new=AsyncMock()),
+        patch(
+            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
+        ),
     ):
         mock_litellm.acompletion = AsyncMock(side_effect=_fake_acompletion)
         yield

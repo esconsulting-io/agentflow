@@ -92,6 +92,7 @@ def _minimal_payload(**overrides) -> dict:
         "conversation_id": "conv_xyz",
         "call_id": "call_123",
         "usage_event_key": "usage_test_call_123",
+        "created_at": datetime.now(timezone.utc).isoformat(),
         "provider": "anthropic",
         "model_name": "claude-sonnet-4-5-20250929",
         "input_tokens": 1500,
@@ -282,7 +283,7 @@ class TestRecordLlmUsageHandler:
 
     @pytest.mark.asyncio
     async def test_recorded_monthly_spend_dedupes_landed_usage_and_pending_outbox(self):
-        from framework.llm.litellm_service import _recorded_monthly_usage_spend
+        from framework.llm import litellm_service
 
         now = datetime.now(timezone.utc)
         first_of_month = now.replace(day=1, hour=0, minute=0, second=0, microsecond=0)
@@ -318,4 +319,6 @@ class TestRecordLlmUsageHandler:
             )
             await session.commit()
 
-        assert await _recorded_monthly_usage_spend("syncly", "auth0|user-1") == pytest.approx(1.25)
+        tenant_spend, user_spend = await litellm_service._recorded_monthly_usage_spends("syncly", "auth0|user-1")
+        assert tenant_spend == pytest.approx(1.25)
+        assert user_spend == pytest.approx(1.25)

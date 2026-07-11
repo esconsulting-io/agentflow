@@ -366,8 +366,7 @@ async def test_scheduled_account_handlers_run_in_main_agent_attribution(
 def _captured_usage_rows(monkeypatch):
     """Capture ``record_llm_usage_event`` calls made by the raw-probe recorders
     and resolve their attribution exactly as the writer does, without touching
-    the outbox/DB. Stubs spend settlement (Redis-backed) so the recorder runs
-    end-to-end offline."""
+    the outbox/DB."""
     from framework.llm import litellm_service
 
     rows: list[dict] = []
@@ -377,11 +376,7 @@ def _captured_usage_rows(monkeypatch):
         kwargs["resolved_agent_id"] = _resolve_usage_agent_id(kwargs.get("context"))
         rows.append(kwargs)
 
-    async def _noop_spend(**kwargs):  # noqa: ARG001
-        return None
-
     monkeypatch.setattr(litellm_service, "record_llm_usage_event", _capture)
-    monkeypatch.setattr(litellm_service, "settle_budget_reservations_after_usage", _noop_spend)
     return rows
 
 

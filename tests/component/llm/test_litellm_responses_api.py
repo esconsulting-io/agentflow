@@ -1236,7 +1236,10 @@ class TestCreateResponse:
                 "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
                 new=AsyncMock(return_value=SimpleNamespace(params={})),
             ),
-            patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+            patch(
+                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+                new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
+            ),
             patch("framework.llm.litellm_service.install_shared_http_client"),
             patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
             patch("framework.llm.litellm_service.build_input_data", return_value=[]),
@@ -2371,8 +2374,6 @@ class TestCreateResponse:
             patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
             patch("framework.llm.litellm_service.service_tier_for_model", return_value="flex"),
             patch("framework.llm.litellm_service.compute_cost", return_value=fake_breakdown) as compute_cost,
-            patch("framework.llm.litellm_service.settle_tenant_budget_reservation", new=AsyncMock()),
-            patch("framework.llm.litellm_service.settle_user_budget_reservation", new=AsyncMock()),
             patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
             patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
             patch("framework.llm.litellm_service.finish_llm_span"),
@@ -2447,16 +2448,11 @@ class TestCreateResponse:
                 "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
                 new=AsyncMock(return_value=SimpleNamespace(params={})),
             ),
-            patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+            patch(
+                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+                new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
+            ),
             patch("framework.llm.litellm_service.compute_cost", side_effect=_compute_cost),
-            patch(
-                "framework.llm.litellm_service.settle_tenant_budget_reservation",
-                new_callable=AsyncMock,
-            ) as tenant_settlement,
-            patch(
-                "framework.llm.litellm_service.settle_user_budget_reservation",
-                new_callable=AsyncMock,
-            ) as user_settlement,
             patch("framework.llm.litellm_service._record_llm_usage_event", new_callable=AsyncMock) as usage_event,
             patch("framework.llm.litellm_service.start_llm_span", return_value=MagicMock()),
             patch("framework.llm.litellm_service.finish_llm_span"),
@@ -2483,8 +2479,6 @@ class TestCreateResponse:
                 tenant_id="tenant-123",
             )
 
-        tenant_settlement.assert_awaited_once_with("tenant-123")
-        user_settlement.assert_awaited_once_with("tenant-123", None)
         usage_event.assert_awaited_once()
         usage_payload = usage_event.await_args.kwargs
         assert usage_payload["success"] is True
@@ -2609,12 +2603,14 @@ class TestCreateResponse:
                 "framework.llm.litellm_service.resolve_tenant_model",
                 new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
             ),
-            patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+            patch(
+                "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+                new=AsyncMock(return_value=SimpleNamespace(has_reservations=False)),
+            ),
             patch(
                 "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
                 new=AsyncMock(side_effect=RuntimeError("key lookup failed")),
             ),
-            patch("framework.llm.litellm_service.release_budget_reservation", new=AsyncMock()) as release_budget,
             pytest.raises(RuntimeError, match="key lookup failed"),
         ):
             await service.create_response(
@@ -2626,8 +2622,6 @@ class TestCreateResponse:
                 tenant_id="tenant-123",
                 response_metadata={},
             )
-
-        release_budget.assert_awaited_once_with("tenant-123", "auth0|alice")
 
     @pytest.mark.asyncio
     async def test_stream_open_rate_limit_surfaces_typed_litellm_error(self):
