@@ -6,8 +6,8 @@ from typing import Any
 
 from framework.exceptions import ToolError
 from framework.utils.validation import (
-    require_non_empty_str_tool as _require_non_empty_string,
-    require_unpadded_str_tool as _require_unpadded_string,
+    validate_exact_string,
+    validate_non_empty_string,
 )
 from tools._record_metadata import load_record_metadata
 from tools.records.field_mapping import _field_options_from_mapping, _find_field_mapping, _lower_string
@@ -165,7 +165,7 @@ def _validate_write_fields_payload(fields: Any, *, tool_name: str) -> dict[str, 
             errors.append("field names must be strings")
             continue
         try:
-            field_name = _require_unpadded_string(raw_name, field_name="field name", tool_name=tool_name)
+            field_name = validate_exact_string(raw_name, field_name="field name", tool_name=tool_name)
         except ToolError as exc:
             errors.append(str(exc))
             continue
@@ -202,7 +202,7 @@ async def _coerce_write_fields(object_type: str, fields: Any, *, tool_name: str)
             continue
         try:
             _validate_update_field_reference(field_reference, tool_name=tool_name)
-            coerced[field_name] = _normalize_update_value(value, field_reference, tool_name=tool_name)
+            coerced[field_name] = _coerce_update_value(value, field_reference, tool_name=tool_name)
         except ToolError as exc:
             errors.append(f"`{field_name}`: {exc.message}")
 
@@ -228,7 +228,7 @@ def _option_error(field_name: Any, allowed_values: list[str], *, tool_name: str)
 
 
 def _coerce_picklist_option(value: Any, options: list[dict[str, Any]], field_name: Any, *, tool_name: str) -> str:
-    raw_value = _require_non_empty_string(value, field_name="value", tool_name=tool_name)
+    raw_value = validate_non_empty_string(value, field_name="value", tool_name=tool_name)
     value_by_exact = {
         str(option["value"]): str(option["value"]) for option in options if option.get("value") is not None
     }
@@ -242,13 +242,13 @@ def _coerce_picklist_option(value: Any, options: list[dict[str, Any]], field_nam
     if raw_value in label_by_exact:
         return label_by_exact[raw_value]
 
-    normalized = raw_value.lower()
+    lookup_value = raw_value.lower()
     value_by_lower = {key.lower(): value for key, value in value_by_exact.items()}
     label_by_lower = {key.lower(): value for key, value in label_by_exact.items()}
-    if normalized in value_by_lower:
-        return value_by_lower[normalized]
-    if normalized in label_by_lower:
-        return label_by_lower[normalized]
+    if lookup_value in value_by_lower:
+        return value_by_lower[lookup_value]
+    if lookup_value in label_by_lower:
+        return label_by_lower[lookup_value]
 
     raise _option_error(field_name, list(value_by_exact), tool_name=tool_name)
 
@@ -272,7 +272,7 @@ def _coerce_multiselect_values(value: Any, *, tool_name: str) -> list[Any]:
     raise ToolError("value must be a string or list for multiselect fields", tool_name=tool_name)
 
 
-def _normalize_number_value(value: Any, field_name: Any, *, integer: bool, tool_name: str) -> str:
+def _coerce_number_value(value: Any, field_name: Any, *, integer: bool, tool_name: str) -> str:
     if isinstance(value, bool) or value == "":
         raise ToolError(f"Value for `{field_name}` must be numeric", tool_name=tool_name)
     try:
@@ -284,13 +284,13 @@ def _normalize_number_value(value: Any, field_name: Any, *, integer: bool, tool_
     return str(int(numeric_value)) if integer else str(value).strip()
 
 
-def _normalize_boolean_value(value: Any, field_name: Any, *, tool_name: str) -> str:
+def _coerce_boolean_value(value: Any, field_name: Any, *, tool_name: str) -> str:
     if isinstance(value, bool):
         return "true" if value else "false"
-    normalized = _require_non_empty_string(value, field_name="value", tool_name=tool_name).lower()
-    if normalized in {"true", "1", "yes"}:
+    boolean_value = validate_non_empty_string(value, field_name="value", tool_name=tool_name).lower()
+    if boolean_value in {"true", "1", "yes"}:
         return "true"
-    if normalized in {"false", "0", "no"}:
+    if boolean_value in {"false", "0", "no"}:
         return "false"
     raise ToolError(f"Value for `{field_name}` must be true or false", tool_name=tool_name)
 
@@ -300,15 +300,15 @@ def _validate_temporal_value(value: str, field_name: Any, *, field_type: str, to
         if field_type == "date":
             date.fromisoformat(value)
         else:
-            normalized = f"{value[:-1]}+00:00" if value.endswith(("Z", "z")) else value
-            datetime.fromisoformat(normalized)
+            parsed_value = f"{value[:-1]}+00:00" if value.endswith(("Z", "z")) else value
+            datetime.fromisoformat(parsed_value)
     except ValueError as exc:
         expected = "YYYY-MM-DD" if field_type == "date" else "an ISO datetime"
         raise ToolError(f"Value for `{field_name}` must be {expected}", tool_name=tool_name) from exc
     return value
 
 
-def _normalize_update_value(value: Any, field_reference: dict[str, Any], *, tool_name: str) -> str | None:
+def _coerce_update_value(value: Any, field_reference: dict[str, Any], *, tool_name: str) -> str | None:
     if value is None:
         return None
 
@@ -326,32 +326,32 @@ def _normalize_update_value(value: Any, field_reference: dict[str, Any], *, tool
     if field_type in multiselect_types:
         raw_values = _coerce_multiselect_values(value, tool_name=tool_name)
         if not isinstance(options, list) or len(options) == 0:
-            normalized_values = [
-                _require_non_empty_string(item, field_name="value[]", tool_name=tool_name) for item in raw_values
+            coerced_values = [
+                validate_non_empty_string(item, field_name="value[]", tool_name=tool_name) for item in raw_values
             ]
         else:
-            normalized_values = [
+            coerced_values = [
                 _coerce_picklist_option(item, options, field_name, tool_name=tool_name) for item in raw_values
             ]
-        return json.dumps(normalized_values, separators=(",", ":"))
+        return json.dumps(coerced_values, separators=(",", ":"))
 
     if isinstance(value, list):
         raise ToolError(f"Field `{field_name}` does not accept multiple values", tool_name=tool_name)
 
     if (isinstance(options, list) and options) or field_type in picklist_types:
         if not isinstance(options, list) or len(options) == 0:
-            return _require_non_empty_string(value, field_name="value", tool_name=tool_name)
+            return validate_non_empty_string(value, field_name="value", tool_name=tool_name)
         return _coerce_picklist_option(value, options, field_name, tool_name=tool_name)
 
     if field_type in numeric_types | integer_types:
-        return _normalize_number_value(value, field_name, integer=field_type in integer_types, tool_name=tool_name)
+        return _coerce_number_value(value, field_name, integer=field_type in integer_types, tool_name=tool_name)
 
     if field_type in boolean_types:
-        return _normalize_boolean_value(value, field_name, tool_name=tool_name)
+        return _coerce_boolean_value(value, field_name, tool_name=tool_name)
 
-    normalized_value = str(value).strip() if not isinstance(value, str) else value.strip()
-    if not normalized_value and field_type in temporal_types:
+    text_value = str(value).strip() if not isinstance(value, str) else value.strip()
+    if not text_value and field_type in temporal_types:
         raise ToolError(f"Use value=None to clear `{field_name}`", tool_name=tool_name)
     if field_type in temporal_types:
-        return _validate_temporal_value(normalized_value, field_name, field_type=field_type, tool_name=tool_name)
-    return normalized_value
+        return _validate_temporal_value(text_value, field_name, field_type=field_type, tool_name=tool_name)
+    return text_value

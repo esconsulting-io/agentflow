@@ -18,7 +18,7 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
-from framework.utils.validation import require_unpadded_str_tool as _require_unpadded_string
+from framework.utils.validation import validate_exact_string
 from tools.emails.emails_tools import _compact_email
 from tools.records.queries import (
     GET_ACCOUNT_QUERY,
@@ -332,17 +332,17 @@ async def get_contact_information(contact_id: str, include_source_record: bool =
         include_source_record: Include the raw source_record blob. Defaults to false to keep responses compact.
     """
     tool_name = "get_contact_information"
-    normalized = _require_unpadded_string(contact_id, field_name="contact_id", tool_name=tool_name)
+    contact_id = validate_exact_string(contact_id, field_name="contact_id", tool_name=tool_name)
 
     contact_resp = await execute_graphql(
         "GetSynclyContact",
         GET_CONTACT_QUERY,
-        {"contactId": normalized},
+        {"contactId": contact_id},
         tool_name=tool_name,
     )
     contact = extract_graphql_payload(contact_resp, "synclyContact", tool_name=tool_name)
     if contact is None:
-        raise ToolError(f"No contact found for contact_id `{normalized}`", tool_name=tool_name)
+        raise ToolError(f"No contact found for contact_id `{contact_id}`", tool_name=tool_name)
 
     account_id = contact.get("accountId")
     contact_email = contact.get("email")
@@ -368,14 +368,14 @@ async def get_contact_information(contact_id: str, include_source_record: bool =
     warnings: list[str] = []
     account_resp = _warn_if_failed(
         tool_name=tool_name,
-        entity_id=normalized,
+        entity_id=contact_id,
         label="account",
         value=account_resp,
         warnings=warnings,
     )
     engagement = _warn_if_failed(
         tool_name=tool_name,
-        entity_id=normalized,
+        entity_id=contact_id,
         label="engagement",
         value=engagement,
         warnings=warnings,
@@ -419,13 +419,13 @@ async def get_account_information(account_id: str, include_source_record: bool =
         include_source_record: Include the raw source_record blob. Defaults to false to keep responses compact.
     """
     tool_name = "get_account_information"
-    normalized = _require_unpadded_string(account_id, field_name="account_id", tool_name=tool_name)
+    account_id = validate_exact_string(account_id, field_name="account_id", tool_name=tool_name)
 
     account_resp, contacts_resp, opps_resp, engagement = await asyncio.gather(
         execute_graphql(
             "GetSynclyAccount",
             GET_ACCOUNT_QUERY,
-            {"accountId": normalized},
+            {"accountId": account_id},
             tool_name=tool_name,
         ),
         execute_graphql(
@@ -433,7 +433,7 @@ async def get_account_information(account_id: str, include_source_record: bool =
             SEARCH_SYNCLY_CONTACTS_QUERY,
             {
                 "input": {
-                    "filters": {"bool": {"must": [{"term": {"accountId": normalized}}]}},
+                    "filters": {"bool": {"must": [{"term": {"accountId": account_id}}]}},
                     "limit": 10,
                 }
             },
@@ -447,7 +447,7 @@ async def get_account_information(account_id: str, include_source_record: bool =
                     "filters": {
                         "bool": {
                             "must": [
-                                {"term": {"accountId": normalized}},
+                                {"term": {"accountId": account_id}},
                                 {"term": {"isClosed": False}},
                             ]
                         }
@@ -457,7 +457,7 @@ async def get_account_information(account_id: str, include_source_record: bool =
             },
             tool_name=tool_name,
         ),
-        _fetch_engagement(account_id=normalized, contact_email=None, tool_name=tool_name),
+        _fetch_engagement(account_id=account_id, contact_email=None, tool_name=tool_name),
         return_exceptions=True,
     )
 
@@ -467,26 +467,26 @@ async def get_account_information(account_id: str, include_source_record: bool =
 
     account = extract_graphql_payload(account_resp, "synclyAccount", tool_name=tool_name)
     if account is None:
-        raise ToolError(f"No account found for account_id `{normalized}`", tool_name=tool_name)
+        raise ToolError(f"No account found for account_id `{account_id}`", tool_name=tool_name)
 
     warnings: list[str] = []
     contacts_resp = _warn_if_failed(
         tool_name=tool_name,
-        entity_id=normalized,
+        entity_id=account_id,
         label="contacts",
         value=contacts_resp,
         warnings=warnings,
     )
     opps_resp = _warn_if_failed(
         tool_name=tool_name,
-        entity_id=normalized,
+        entity_id=account_id,
         label="opportunities",
         value=opps_resp,
         warnings=warnings,
     )
     engagement = _warn_if_failed(
         tool_name=tool_name,
-        entity_id=normalized,
+        entity_id=account_id,
         label="engagement",
         value=engagement,
         warnings=warnings,
@@ -543,17 +543,17 @@ async def get_opportunity_information(opportunity_id: str, include_source_record
         include_source_record: Include the raw source_record blob. Defaults to false to keep responses compact.
     """
     tool_name = "get_opportunity_information"
-    normalized = _require_unpadded_string(opportunity_id, field_name="opportunity_id", tool_name=tool_name)
+    opportunity_id = validate_exact_string(opportunity_id, field_name="opportunity_id", tool_name=tool_name)
 
     opp_resp = await execute_graphql(
         "GetSynclyOpportunity",
         GET_OPPORTUNITY_QUERY,
-        {"opportunityId": normalized},
+        {"opportunityId": opportunity_id},
         tool_name=tool_name,
     )
     opp = extract_graphql_payload(opp_resp, "synclyOpportunity", tool_name=tool_name)
     if opp is None:
-        raise ToolError(f"No opportunity found for opportunity_id `{normalized}`", tool_name=tool_name)
+        raise ToolError(f"No opportunity found for opportunity_id `{opportunity_id}`", tool_name=tool_name)
 
     account_id = opp.get("accountId")
 
@@ -599,21 +599,21 @@ async def get_opportunity_information(opportunity_id: str, include_source_record
     warnings: list[str] = []
     account_resp = _warn_if_failed(
         tool_name=tool_name,
-        entity_id=normalized,
+        entity_id=opportunity_id,
         label="account",
         value=account_resp,
         warnings=warnings,
     )
     contacts_resp = _warn_if_failed(
         tool_name=tool_name,
-        entity_id=normalized,
+        entity_id=opportunity_id,
         label="contacts",
         value=contacts_resp,
         warnings=warnings,
     )
     engagement = _warn_if_failed(
         tool_name=tool_name,
-        entity_id=normalized,
+        entity_id=opportunity_id,
         label="engagement",
         value=engagement,
         warnings=warnings,

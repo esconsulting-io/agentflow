@@ -21,8 +21,8 @@ from framework.tools.progress import ToolProgress
 from framework.tools.streaming import AwaitableToolStream
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
 from framework.utils.validation import (
-    require_non_empty_str_tool as _require_non_empty_string,
-    require_unpadded_str_tool as _require_unpadded_string,
+    validate_exact_string,
+    validate_non_empty_string,
 )
 from tools._record_metadata import (
     find_field_mapping_or_none,
@@ -302,15 +302,15 @@ async def _prepare_batch_field_items(
 
 
 def _validate_custom_field_type(field_type: str, *, tool_name: str) -> CustomFieldType:
-    normalized = _require_unpadded_string(field_type, field_name="field_type", tool_name=tool_name)
-    if normalized not in _CUSTOM_FIELD_TYPE_VALUES:
+    field_type = validate_exact_string(field_type, field_name="field_type", tool_name=tool_name)
+    if field_type not in _CUSTOM_FIELD_TYPE_VALUES:
         raise ToolError(
             "field_type must be one of: " + ", ".join(sorted(_CUSTOM_FIELD_TYPE_VALUES)),
             tool_name=tool_name,
             is_retryable=False,
             error_type="VALIDATION_ERROR",
         )
-    return cast(CustomFieldType, normalized)
+    return cast(CustomFieldType, field_type)
 
 
 def _build_custom_field_options(
@@ -338,7 +338,7 @@ def _build_custom_field_options(
     custom_options: list[dict[str, str]] = []
     seen: set[str] = set()
     for index, raw_option in enumerate(options):
-        option = _require_unpadded_string(raw_option, field_name=f"options[{index}]", tool_name=tool_name)
+        option = validate_exact_string(raw_option, field_name=f"options[{index}]", tool_name=tool_name)
         if option in seen:
             raise ToolError(
                 f"options contains duplicate value `{option}`",
@@ -391,22 +391,22 @@ async def search_records(
         limit: Max records to return across all requested object types (1-50).
     """
     tool_name = "search_records"
-    normalized_query = _require_non_empty_string(query, field_name="query", tool_name=tool_name)
-    normalized_limit = _require_limit(limit, tool_name=tool_name, max_limit=50)
+    query = validate_non_empty_string(query, field_name="query", tool_name=tool_name)
+    limit = _require_limit(limit, tool_name=tool_name, max_limit=50)
     object_types = _validate_object_types(objects, tool_name=tool_name)
-    normalized_rep_ids = _validate_rep_ids(rep_ids, tool_name=tool_name)
+    rep_ids = _validate_rep_ids(rep_ids, tool_name=tool_name)
 
     results = await asyncio.gather(
         *[
             _search_object(
                 object_type,
-                query=normalized_query,
-                rep_ids=normalized_rep_ids,
+                query=query,
+                rep_ids=rep_ids,
                 field_filters=None,
                 sort_field=None,
                 sort_field_kind=None,
                 sort_order=None,
-                limit=normalized_limit,
+                limit=limit,
                 offset=0,
                 tool_name=tool_name,
             )
@@ -414,7 +414,7 @@ async def search_records(
         ]
     )
 
-    truncated = _balanced_merge_search_records(results, limit=normalized_limit)
+    truncated = _balanced_merge_search_records(results, limit=limit)
 
     counts_by_object: dict[str, int] = {}
     for record in truncated:
@@ -433,7 +433,7 @@ async def search_records(
         "counts_by_object": counts_by_object,
         "totals_by_object": totals_by_object,
         "object_types": object_types,
-        "applied_limit": normalized_limit,
+        "applied_limit": limit,
     }
     inferred_object_type = _infer_unambiguous_record_object_type(object_types, truncated)
     if inferred_object_type is not None:
@@ -521,10 +521,10 @@ async def _list_records_stream(
     offset: int,
 ) -> AsyncIterator[ToolProgress | dict[str, Any]]:
     yield ToolProgress(phase="normalizing", status="Preparing records query")
-    normalized_object_type = _validate_object_type(object_type, tool_name="list_records")
-    yield ToolProgress(phase="loading", status=f"Loading {normalized_object_type} records")
+    object_type = _validate_object_type(object_type, tool_name="list_records")
+    yield ToolProgress(phase="loading", status=f"Loading {object_type} records")
     result = await _list_records_impl(
-        normalized_object_type,
+        object_type,
         query=query,
         rep_ids=rep_ids,
         field_filters=field_filters,
@@ -564,9 +564,9 @@ async def get_record_fields(object_type: RecordObjectType) -> dict[str, Any]:
         object_type: Record type whose field catalog should be loaded.
             Use plural form: "accounts", "contacts", or "opportunities".
     """
-    normalized_object_type = _validate_object_type(object_type, tool_name="get_record_fields")
+    object_type = _validate_object_type(object_type, tool_name="get_record_fields")
     field_mappings, object_definition = await load_record_metadata(
-        normalized_object_type,
+        object_type,
         tool_name="get_record_fields",
     )
 
@@ -575,7 +575,7 @@ async def get_record_fields(object_type: RecordObjectType) -> dict[str, Any]:
     mapped_fields = [field for field in compact_fields if not field["is_metric"]]
 
     return {
-        "object_type": normalized_object_type,
+        "object_type": object_type,
         "built_in_fields": [
             _compact_builtin_field(
                 field,
@@ -623,11 +623,11 @@ async def get_record(
             "contacts", or "opportunities".
         record_id: Warehouse record ID from search_records or list_records.
     """
-    normalized_object_type = _validate_object_type(object_type, tool_name="get_record")
+    object_type = _validate_object_type(object_type, tool_name="get_record")
     return {
-        "object_type": normalized_object_type,
+        "object_type": object_type,
         "record": await _get_record_detail(
-            normalized_object_type,
+            object_type,
             record_id,
             tool_name="get_record",
         ),
@@ -661,9 +661,8 @@ async def list_views(
             "accounts", "contacts", or "opportunities". Omit to list
             views across all record types.
     """
-    normalized_object_type: RecordObjectType | None = None
     if object_type is not None:
-        normalized_object_type = _validate_object_type(object_type, tool_name="list_views")
+        object_type = _validate_object_type(object_type, tool_name="list_views")
 
     response = await execute_graphql(
         "ListViews",
@@ -682,7 +681,7 @@ async def list_views(
         view_object_type = _record_object_type_or_none(raw_view.get("type"))
         if view_object_type is None:
             continue
-        if normalized_object_type is not None and view_object_type != normalized_object_type:
+        if object_type is not None and view_object_type != object_type:
             continue
 
         view_filters = raw_view.get("filters")
@@ -724,17 +723,17 @@ async def get_view(view_uuid: str) -> dict[str, Any]:
     Args:
         view_uuid: Saved view UUID from list_views.
     """
-    normalized_view_uuid = _require_unpadded_string(view_uuid, field_name="view_uuid", tool_name="get_view")
+    view_uuid = validate_exact_string(view_uuid, field_name="view_uuid", tool_name="get_view")
     response = await execute_graphql(
         "GetView",
         GET_VIEW_QUERY,
-        {"uuid": normalized_view_uuid},
+        {"uuid": view_uuid},
         tool_name="get_view",
     )
     payload = extract_graphql_payload(response, "view", tool_name="get_view")
     if payload is None:
         raise ToolError(
-            f"No view found for view_uuid `{normalized_view_uuid}`",
+            f"No view found for view_uuid `{view_uuid}`",
             tool_name="get_view",
         )
     if not isinstance(payload, dict):
@@ -743,7 +742,7 @@ async def get_view(view_uuid: str) -> dict[str, Any]:
     object_type = _record_object_type_or_none(payload.get("type"))
     if object_type is None:
         raise ToolError(
-            f"View `{normalized_view_uuid}` is not a records table view",
+            f"View `{view_uuid}` is not a records table view",
             tool_name="get_view",
         )
 
@@ -819,15 +818,13 @@ async def record_metric_drilldown(
         thread_id: Narrow results to a specific email thread.
         meeting_uuid: Narrow results to a specific meeting.
     """
-    normalized_object_type = _validate_object_type(object_type, tool_name="record_metric_drilldown")
-    normalized_record_id = _require_unpadded_string(
-        record_id, field_name="record_id", tool_name="record_metric_drilldown"
-    )
-    normalized_limit = _require_limit(limit, tool_name="record_metric_drilldown", max_limit=100)
-    normalized_offset = _require_offset(offset, tool_name="record_metric_drilldown")
+    object_type = _validate_object_type(object_type, tool_name="record_metric_drilldown")
+    record_id = validate_exact_string(record_id, field_name="record_id", tool_name="record_metric_drilldown")
+    limit = _require_limit(limit, tool_name="record_metric_drilldown", max_limit=100)
+    offset = _require_offset(offset, tool_name="record_metric_drilldown")
 
     field_mappings, _ = await load_record_metadata(
-        normalized_object_type,
+        object_type,
         tool_name="record_metric_drilldown",
     )
     mapping = _find_field_mapping(
@@ -844,19 +841,19 @@ async def record_metric_drilldown(
     resolved_field_id = int(str(mapping.get("id")))
     drilldown_input: dict[str, Any] = {
         "fieldId": resolved_field_id,
-        "entityId": normalized_record_id,
-        "entityType": normalized_object_type,
-        "limit": normalized_limit,
-        "offset": normalized_offset,
+        "entityId": record_id,
+        "entityType": object_type,
+        "limit": limit,
+        "offset": offset,
     }
     if mapping.get("aggregateChildren") is True:
         drilldown_input["aggregateChildren"] = True
     if thread_id is not None:
-        drilldown_input["threadId"] = _require_unpadded_string(
+        drilldown_input["threadId"] = validate_exact_string(
             thread_id, field_name="thread_id", tool_name="record_metric_drilldown"
         )
     if meeting_uuid is not None:
-        drilldown_input["meetingUuid"] = _require_unpadded_string(
+        drilldown_input["meetingUuid"] = validate_exact_string(
             meeting_uuid,
             field_name="meeting_uuid",
             tool_name="record_metric_drilldown",
@@ -890,8 +887,8 @@ async def record_metric_drilldown(
         "email_threads": payload.get("emailThreads"),
         "total": payload.get("total"),
         "pagination": payload.get("pagination"),
-        "applied_limit": normalized_limit,
-        "applied_offset": normalized_offset,
+        "applied_limit": limit,
+        "applied_offset": offset,
     }
 
 
@@ -926,11 +923,11 @@ async def update_record_field(
         value: New field value. Pass None to explicitly clear the field.
         field_id: Field to update by ID. Use the `id` value from get_record_fields.
     """
-    normalized_object_type = _validate_object_type(object_type, tool_name="update_record_field")
-    normalized_record_id = _require_unpadded_string(record_id, field_name="record_id", tool_name="update_record_field")
+    object_type = _validate_object_type(object_type, tool_name="update_record_field")
+    record_id = validate_exact_string(record_id, field_name="record_id", tool_name="update_record_field")
 
     field_mappings, _ = await load_record_metadata(
-        normalized_object_type,
+        object_type,
         tool_name="update_record_field",
     )
     field_reference = _resolve_upsert_field_reference(
@@ -939,11 +936,11 @@ async def update_record_field(
         tool_name="update_record_field",
     )
     coerced_fields = await _coerce_write_fields(
-        normalized_object_type,
+        object_type,
         {str(field_reference.get("name")): value},
         tool_name="update_record_field",
     )
-    normalized_value = coerced_fields[str(field_reference.get("name"))]
+    coerced_value = coerced_fields[str(field_reference.get("name"))]
 
     response = await execute_graphql(
         "UpsertFieldObjectValue",
@@ -951,9 +948,9 @@ async def update_record_field(
         {
             "input": {
                 "fieldUuid": str(field_reference.get("field_uuid")),
-                "objectType": normalized_object_type,
-                "objectUuid": normalized_record_id,
-                "value": normalized_value,
+                "objectType": object_type,
+                "objectUuid": record_id,
+                "value": coerced_value,
             }
         },
         tool_name="update_record_field",
@@ -978,14 +975,14 @@ async def update_record_field(
 
     return {
         "success": True,
-        "object_type": normalized_object_type,
-        "record_id": normalized_record_id,
+        "object_type": object_type,
+        "record_id": record_id,
         "field": {
             "id": field_reference.get("field_uuid"),
             "name": field_reference.get("name"),
             "label": field_reference.get("label"),
         },
-        "value": normalized_value,
+        "value": coerced_value,
         "writeback": writeback,
     }
 
@@ -1010,10 +1007,8 @@ async def update_account_owner(account_id: str, owner_user_id: str) -> dict[str,
         account_id: Account ID from search_records, list_records, or get_record.
         owner_user_id: Syncly userId. Use resolve_users first when starting from a name or email.
     """
-    normalized_account_id = _require_unpadded_string(
-        account_id, field_name="account_id", tool_name="update_account_owner"
-    )
-    normalized_owner_user_id = _require_unpadded_string(
+    account_id = validate_exact_string(account_id, field_name="account_id", tool_name="update_account_owner")
+    owner_user_id = validate_exact_string(
         owner_user_id,
         field_name="owner_user_id",
         tool_name="update_account_owner",
@@ -1023,8 +1018,8 @@ async def update_account_owner(account_id: str, owner_user_id: str) -> dict[str,
         UPDATE_ACCOUNT_OWNER_MUTATION,
         {
             "input": {
-                "accountId": normalized_account_id,
-                "ownerUserId": normalized_owner_user_id,
+                "accountId": account_id,
+                "ownerUserId": owner_user_id,
             }
         },
         tool_name="update_account_owner",
@@ -1042,8 +1037,8 @@ async def update_account_owner(account_id: str, owner_user_id: str) -> dict[str,
 
     return {
         "success": True,
-        "account_id": normalized_account_id,
-        "owner_user_id": normalized_owner_user_id,
+        "account_id": account_id,
+        "owner_user_id": owner_user_id,
     }
 
 
@@ -1070,12 +1065,9 @@ async def update_contact_account(
         contact_id: Contact ID from search_records, list_records, or get_record.
         account_id: Account ID to link. Omit only when intentionally clearing the contact's account.
     """
-    normalized_contact_id = _require_unpadded_string(
-        contact_id, field_name="contact_id", tool_name="update_contact_account"
-    )
-    normalized_account_id: str | None = None
+    contact_id = validate_exact_string(contact_id, field_name="contact_id", tool_name="update_contact_account")
     if account_id is not None:
-        normalized_account_id = _require_unpadded_string(
+        account_id = validate_exact_string(
             account_id,
             field_name="account_id",
             tool_name="update_contact_account",
@@ -1086,8 +1078,8 @@ async def update_contact_account(
         UPDATE_CONTACT_ACCOUNT_MUTATION,
         {
             "input": {
-                "contactId": normalized_contact_id,
-                "accountId": normalized_account_id,
+                "contactId": contact_id,
+                "accountId": account_id,
             }
         },
         tool_name="update_contact_account",
@@ -1143,12 +1135,12 @@ async def create_record(object_type: RecordObjectType, fields: RecordFields) -> 
             get_record_fields returns an exact field for it.
     """
     tool_name = "create_record"
-    normalized_object_type = _validate_object_type(object_type, tool_name=tool_name)
-    coerced = await _coerce_write_fields(normalized_object_type, fields, tool_name=tool_name)
+    object_type = _validate_object_type(object_type, tool_name=tool_name)
+    coerced = await _coerce_write_fields(object_type, fields, tool_name=tool_name)
     response = await execute_graphql(
         "CreateRecord",
         CREATE_RECORD_MUTATION,
-        {"input": {"objectType": normalized_object_type, "fields": coerced}},
+        {"input": {"objectType": object_type, "fields": coerced}},
         tool_name=tool_name,
     )
     return _record_write_result(response, "createRecord", tool_name=tool_name)
@@ -1186,13 +1178,13 @@ async def update_record(object_type: RecordObjectType, record_id: str, fields: R
             get_record_fields returns an exact field for it.
     """
     tool_name = "update_record"
-    normalized_object_type = _validate_object_type(object_type, tool_name=tool_name)
-    normalized_record_id = _require_unpadded_string(record_id, field_name="record_id", tool_name=tool_name)
-    coerced = await _coerce_write_fields(normalized_object_type, fields, tool_name=tool_name)
+    object_type = _validate_object_type(object_type, tool_name=tool_name)
+    record_id = validate_exact_string(record_id, field_name="record_id", tool_name=tool_name)
+    coerced = await _coerce_write_fields(object_type, fields, tool_name=tool_name)
     response = await execute_graphql(
         "UpdateRecord",
         UPDATE_RECORD_MUTATION,
-        {"input": {"objectType": normalized_object_type, "recordId": normalized_record_id, "fields": coerced}},
+        {"input": {"objectType": object_type, "recordId": record_id, "fields": coerced}},
         tool_name=tool_name,
     )
     return _record_write_result(response, "updateRecord", tool_name=tool_name)
@@ -1225,12 +1217,12 @@ async def delete_record(object_type: RecordObjectType, record_id: str) -> dict[s
             to the user before calling this tool.
     """
     tool_name = "delete_record"
-    normalized_object_type = _validate_object_type(object_type, tool_name=tool_name)
-    normalized_record_id = _require_unpadded_string(record_id, field_name="record_id", tool_name=tool_name)
+    object_type = _validate_object_type(object_type, tool_name=tool_name)
+    record_id = validate_exact_string(record_id, field_name="record_id", tool_name=tool_name)
     response = await execute_graphql(
         "DeleteRecord",
         DELETE_RECORD_MUTATION,
-        {"input": {"objectType": normalized_object_type, "recordId": normalized_record_id}},
+        {"input": {"objectType": object_type, "recordId": record_id}},
         tool_name=tool_name,
     )
     return _record_write_result(response, "deleteRecord", tool_name=tool_name, include_record=False)
@@ -1263,10 +1255,10 @@ async def batch_create_records(object_type: RecordObjectType, records: BatchCrea
             or opportunityName when available.
     """
     tool_name = "batch_create_records"
-    normalized_object_type = _validate_object_type(object_type, tool_name=tool_name)
+    object_type = _validate_object_type(object_type, tool_name=tool_name)
     _require_batch_items_count(records, field_name="records", tool_name=tool_name)
     valid_records, names_by_index = await _prepare_batch_field_items(
-        normalized_object_type,
+        object_type,
         records,
         tool_name=tool_name,
     )
@@ -1274,7 +1266,7 @@ async def batch_create_records(object_type: RecordObjectType, records: BatchCrea
     response = await execute_graphql(
         "BatchCreateRecords",
         BATCH_CREATE_RECORDS_MUTATION,
-        {"input": {"objectType": normalized_object_type, "records": valid_records}},
+        {"input": {"objectType": object_type, "records": valid_records}},
         tool_name=tool_name,
     )
     payload = _require_record_write_payload(
@@ -1292,7 +1284,7 @@ async def batch_create_records(object_type: RecordObjectType, records: BatchCrea
     summary = _batch_summary(len(records), payload, tool_name=tool_name)
     return {
         "success": summary["failed"] == 0,
-        "object_type": normalized_object_type,
+        "object_type": object_type,
         "operation": "create",
         "summary": summary,
         "results": results,
@@ -1325,7 +1317,7 @@ async def batch_update_records(object_type: RecordObjectType, updates: BatchUpda
         updates: One record_id plus exact field-name map per record.
     """
     tool_name = "batch_update_records"
-    normalized_object_type = _validate_object_type(object_type, tool_name=tool_name)
+    object_type = _validate_object_type(object_type, tool_name=tool_name)
     _require_batch_items_count(updates, field_name="updates", tool_name=tool_name)
 
     valid_updates: list[dict[str, Any]] = []
@@ -1343,8 +1335,8 @@ async def batch_update_records(object_type: RecordObjectType, updates: BatchUpda
             continue
         names_by_index[index] = _record_name_from_fields(fields) if isinstance(fields, dict) else None
         try:
-            record_id = _require_unpadded_string(raw_record_id, field_name="updates[].record_id", tool_name=tool_name)
-            coerced = await _coerce_write_fields(normalized_object_type, fields, tool_name=tool_name)
+            record_id = validate_exact_string(raw_record_id, field_name="updates[].record_id", tool_name=tool_name)
+            coerced = await _coerce_write_fields(object_type, fields, tool_name=tool_name)
             valid_updates.append({"recordId": record_id, "fields": coerced})
         except ToolError as exc:
             errors.append(f"updates[{index}]: {exc}")
@@ -1359,7 +1351,7 @@ async def batch_update_records(object_type: RecordObjectType, updates: BatchUpda
     response = await execute_graphql(
         "BatchUpdateRecords",
         BATCH_UPDATE_RECORDS_MUTATION,
-        {"input": {"objectType": normalized_object_type, "updates": valid_updates}},
+        {"input": {"objectType": object_type, "updates": valid_updates}},
         tool_name=tool_name,
     )
     payload = _require_record_write_payload(
@@ -1377,7 +1369,7 @@ async def batch_update_records(object_type: RecordObjectType, updates: BatchUpda
     summary = _batch_summary(len(updates), payload, tool_name=tool_name)
     return {
         "success": summary["failed"] == 0,
-        "object_type": normalized_object_type,
+        "object_type": object_type,
         "operation": "update",
         "summary": summary,
         "results": results,
@@ -1409,7 +1401,7 @@ async def batch_delete_records(object_type: RecordObjectType, record_ids: BatchR
         record_ids: Record IDs to delete. Order children before parents when both appear in the same batch.
     """
     tool_name = "batch_delete_records"
-    normalized_object_type = _validate_object_type(object_type, tool_name=tool_name)
+    object_type = _validate_object_type(object_type, tool_name=tool_name)
     _require_batch_items_count(record_ids, field_name="record_ids", tool_name=tool_name)
 
     valid_record_ids: list[str] = []
@@ -1417,7 +1409,7 @@ async def batch_delete_records(object_type: RecordObjectType, record_ids: BatchR
     names_by_index: dict[int, str | None] = {}
     for index, record_id in enumerate(record_ids):
         try:
-            valid_record_ids.append(_require_unpadded_string(record_id, field_name="record_ids[]", tool_name=tool_name))
+            valid_record_ids.append(validate_exact_string(record_id, field_name="record_ids[]", tool_name=tool_name))
         except ToolError as exc:
             errors.append(f"record_ids[{index}]: {exc}")
     if errors:
@@ -1431,7 +1423,7 @@ async def batch_delete_records(object_type: RecordObjectType, record_ids: BatchR
     response = await execute_graphql(
         "BatchDeleteRecords",
         BATCH_DELETE_RECORDS_MUTATION,
-        {"input": {"objectType": normalized_object_type, "recordIds": valid_record_ids}},
+        {"input": {"objectType": object_type, "recordIds": valid_record_ids}},
         tool_name=tool_name,
     )
     payload = _require_record_write_payload(
@@ -1449,7 +1441,7 @@ async def batch_delete_records(object_type: RecordObjectType, record_ids: BatchR
     summary = _batch_summary(len(record_ids), payload, tool_name=tool_name)
     return {
         "success": summary["failed"] == 0,
-        "object_type": normalized_object_type,
+        "object_type": object_type,
         "operation": "delete",
         "summary": summary,
         "results": results,
@@ -1490,19 +1482,19 @@ async def create_custom_field(
         options: Option labels, in display order. Required for picklist/multi_picklist types.
     """
     tool_name = "create_custom_field"
-    normalized_object_type = _validate_object_type(object_type, tool_name=tool_name)
-    normalized_label = _require_unpadded_string(label, field_name="label", tool_name=tool_name)
-    normalized_field_type = _validate_custom_field_type(field_type, tool_name=tool_name)
-    normalized_description = None
+    object_type = _validate_object_type(object_type, tool_name=tool_name)
+    label = validate_exact_string(label, field_name="label", tool_name=tool_name)
+    field_type = _validate_custom_field_type(field_type, tool_name=tool_name)
+    description_text = None
     if description is not None:
-        normalized_description = _require_unpadded_string(description, field_name="description", tool_name=tool_name)
-    field_options_payload = _build_custom_field_options(normalized_field_type, options, tool_name=tool_name)
+        description_text = validate_exact_string(description, field_name="description", tool_name=tool_name)
+    field_options_payload = _build_custom_field_options(field_type, options, tool_name=tool_name)
 
     field_mappings, object_definition = await load_record_metadata(
-        normalized_object_type,
+        object_type,
         tool_name=tool_name,
     )
-    label_key = normalized_label.casefold()
+    label_key = label.casefold()
     for field in [*field_mappings, *object_definition]:
         if not isinstance(field, dict):
             continue
@@ -1515,20 +1507,20 @@ async def create_custom_field(
             and existing_name.casefold() == label_key
         ):
             raise ToolError(
-                f"Field `{normalized_label}` already exists as `{existing_name or existing_label}`",
+                f"Field `{label}` already exists as `{existing_name or existing_label}`",
                 tool_name=tool_name,
                 is_retryable=False,
                 error_type="VALIDATION_ERROR",
             )
 
     input_payload: dict[str, Any] = {
-        "name": normalized_label,
-        "label": normalized_label,
-        "type": _API_CUSTOM_FIELD_TYPE[normalized_field_type],
-        "targetTableName": normalized_object_type,
+        "name": label,
+        "label": label,
+        "type": _API_CUSTOM_FIELD_TYPE[field_type],
+        "targetTableName": object_type,
     }
-    if normalized_description is not None:
-        input_payload["description"] = normalized_description
+    if description_text is not None:
+        input_payload["description"] = description_text
     if field_options_payload is not None:
         input_payload["options"] = field_options_payload
 
@@ -1581,26 +1573,24 @@ async def describe_picklist(
         object_type: The object type. Use plural form: "accounts",
             "contacts", or "opportunities".
     """
-    normalized_field_name = _require_non_empty_string(
-        field_name, field_name="field_name", tool_name="describe_picklist"
-    )
-    normalized_object_type = _validate_object_type(object_type, tool_name="describe_picklist")
+    field_name = validate_exact_string(field_name, field_name="field_name", tool_name="describe_picklist")
+    object_type = _validate_object_type(object_type, tool_name="describe_picklist")
     response = await execute_graphql(
         "FieldByName",
         FIELD_BY_NAME_QUERY,
-        {"name": normalized_field_name, "objectType": normalized_object_type},
+        {"name": field_name, "objectType": object_type},
         tool_name="describe_picklist",
     )
     field = extract_graphql_payload(response, "fieldByName", tool_name="describe_picklist")
     if field is None:
         raise ToolError(
-            f"Field '{normalized_field_name}' not found on {normalized_object_type}",
+            f"Field '{field_name}' not found on {object_type}",
             tool_name="describe_picklist",
         )
 
     options = field.get("fieldOptions") or []
     return {
-        "object_type": normalized_object_type,
+        "object_type": object_type,
         "field": field.get("name"),
         "label": field.get("label"),
         "type": field.get("type"),
@@ -1643,15 +1633,14 @@ async def list_custom_object_schemas(
     if not isinstance(include_fields, bool):
         raise ToolError("include_fields must be a boolean", tool_name="list_custom_object_schemas")
 
-    normalized_parent_schema_uuid = None
     if parent_schema_uuid is not None:
-        normalized_parent_schema_uuid = _require_non_empty_string(
+        parent_schema_uuid = validate_exact_string(
             parent_schema_uuid,
             field_name="parent_schema_uuid",
             tool_name="list_custom_object_schemas",
         )
     schemas = await _load_custom_object_schemas(
-        parent_schema_uuid=normalized_parent_schema_uuid,
+        parent_schema_uuid=parent_schema_uuid,
         tool_name="list_custom_object_schemas",
     )
     return {
@@ -1713,34 +1702,34 @@ async def search_custom_objects(
         schema_slug=schema_slug,
         tool_name="search_custom_objects",
     )
-    normalized_entity_uuid = _require_non_empty_string(
+    entity_uuid = validate_exact_string(
         schema.get("uuid"),
         field_name="schema.uuid",
         tool_name="search_custom_objects",
     )
-    normalized_limit = _require_limit(limit, tool_name="search_custom_objects", max_limit=100)
-    normalized_offset = _require_offset(offset, tool_name="search_custom_objects")
+    limit = _require_limit(limit, tool_name="search_custom_objects", max_limit=100)
+    offset = _require_offset(offset, tool_name="search_custom_objects")
     projection_fields = _validate_custom_object_projection(fields, schema, tool_name="search_custom_objects")
-    normalized_filters = _build_custom_object_filters(filters, schema, tool_name="search_custom_objects")
-    normalized_sorting = _build_custom_object_sorting(sorting, schema, tool_name="search_custom_objects")
+    filter_payload = _build_custom_object_filters(filters, schema, tool_name="search_custom_objects")
+    sorting_payload = _build_custom_object_sorting(sorting, schema, tool_name="search_custom_objects")
 
     variables: dict[str, Any] = {
-        "entityUuid": normalized_entity_uuid,
-        "offset": normalized_offset,
-        "limit": normalized_limit,
+        "entityUuid": entity_uuid,
+        "offset": offset,
+        "limit": limit,
     }
     if account_id is not None:
-        variables["accountId"] = _require_non_empty_string(
+        variables["accountId"] = validate_exact_string(
             account_id, field_name="account_id", tool_name="search_custom_objects"
         )
     if parent_id is not None:
-        variables["parentId"] = _require_non_empty_string(
+        variables["parentId"] = validate_exact_string(
             parent_id, field_name="parent_id", tool_name="search_custom_objects"
         )
-    if normalized_filters is not None:
-        variables["filters"] = normalized_filters
-    if normalized_sorting is not None:
-        variables["sorting"] = normalized_sorting
+    if filter_payload is not None:
+        variables["filters"] = filter_payload
+    if sorting_payload is not None:
+        variables["sorting"] = sorting_payload
 
     response = await execute_graphql(
         "EntityUploads",
@@ -1775,8 +1764,8 @@ async def search_custom_objects(
             _project_custom_object_record(record, projection_fields) for record in records if isinstance(record, dict)
         ],
         "total": pagination.get("total", 0),
-        "offset": pagination.get("offset", normalized_offset),
-        "limit": pagination.get("limit", normalized_limit),
+        "offset": pagination.get("offset", offset),
+        "limit": pagination.get("limit", limit),
         "status": payload.get("status"),
     }
     if projection_fields is not None:

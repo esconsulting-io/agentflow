@@ -9,7 +9,7 @@ from framework.context.tool_context import ensure_request_cache
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
-from framework.utils.validation import require_non_empty_str_tool as _require_non_empty_string
+from framework.utils.validation import validate_exact_string
 from tools.records.field_mapping import SortOrder
 from tools.records.queries import (
     CUSTOM_OBJECT_SCHEMA_QUERY,
@@ -246,20 +246,20 @@ async def _resolve_custom_object_schema(
     if entity_uuid is not None and schema_slug is not None:
         raise ToolError("Provide entity_uuid or schema_slug, not both", tool_name=tool_name)
     if entity_uuid is not None:
-        normalized_uuid = _require_non_empty_string(entity_uuid, field_name="entity_uuid", tool_name=tool_name)
-        return await _load_custom_object_schema_by_uuid(normalized_uuid, tool_name=tool_name)
+        entity_uuid = validate_exact_string(entity_uuid, field_name="entity_uuid", tool_name=tool_name)
+        return await _load_custom_object_schema_by_uuid(entity_uuid, tool_name=tool_name)
     if schema_slug is None:
         raise ToolError("Provide entity_uuid or schema_slug", tool_name=tool_name)
 
-    normalized_slug = _require_non_empty_string(schema_slug, field_name="schema_slug", tool_name=tool_name)
+    schema_slug = validate_exact_string(schema_slug, field_name="schema_slug", tool_name=tool_name)
     cache = _ensure_custom_schema_cache()
-    cached = cache.get(f"slug:{normalized_slug}")
+    cached = cache.get(f"slug:{schema_slug}")
     if isinstance(cached, dict):
         return cached
 
     schemas = await _load_custom_object_schemas(parent_schema_uuid=None, tool_name=tool_name)
     for schema in _walk_custom_object_schemas(schemas):
-        if schema.get("slug") == normalized_slug:
+        if schema.get("slug") == schema_slug:
             return schema
     raise ToolError(f"No custom object schema found for schema_slug `{schema_slug}`", tool_name=tool_name)
 
@@ -295,7 +295,7 @@ def _custom_object_filter_node_to_dict(node: Any) -> Any:
 
 
 def _validate_custom_filter_operator(node: dict[str, Any], *, tool_name: str) -> str:
-    operator = _require_non_empty_string(node.get("operator"), field_name="operator", tool_name=tool_name)
+    operator = validate_exact_string(node.get("operator"), field_name="operator", tool_name=tool_name)
     if operator not in CUSTOM_OBJECT_FILTER_OPERATORS:
         raise ToolError(
             f"Unsupported custom object filter operator `{operator}`. "
@@ -394,10 +394,10 @@ def _build_custom_object_filters(
         _validate_custom_filter_values(node, operator=operator, tool_name=tool_name)
         return {**node, "operator": operator}
 
-    normalized = build_node(filters)
-    if "filters" not in normalized:
-        return {"join": "and", "filters": [normalized]}
-    return normalized
+    filter_payload = build_node(filters)
+    if "filters" not in filter_payload:
+        return {"join": "and", "filters": [filter_payload]}
+    return filter_payload
 
 
 def _build_custom_object_sorting(
@@ -420,7 +420,7 @@ def _build_custom_object_sorting(
         raise ToolError(f"Unsupported custom object sorting key(s): {formatted_keys}", tool_name=tool_name)
 
     valid_fields = _custom_object_field_ids(schema)
-    field_id = _require_non_empty_string(sorting.get("field"), field_name="sorting.field", tool_name=tool_name)
+    field_id = validate_exact_string(sorting.get("field"), field_name="sorting.field", tool_name=tool_name)
     if valid_fields and field_id not in valid_fields:
         raise ToolError(f"Unknown custom object sort field `{field_id}`", tool_name=tool_name)
 
@@ -441,19 +441,19 @@ def _validate_custom_object_projection(
     if not isinstance(fields, list):
         raise ToolError("fields must be a list of field IDs", tool_name=tool_name)
     valid_fields = _custom_object_field_ids(schema)
-    normalized: list[str] = []
+    field_ids: list[str] = []
     seen: set[str] = set()
     for raw_field in fields:
-        field_id = _require_non_empty_string(raw_field, field_name="fields[]", tool_name=tool_name)
+        field_id = validate_exact_string(raw_field, field_name="fields[]", tool_name=tool_name)
         if valid_fields and field_id not in valid_fields:
             raise ToolError(f"Unknown custom object projection field `{field_id}`", tool_name=tool_name)
         if field_id in seen:
             raise ToolError(f"fields contains duplicate field ID `{field_id}`", tool_name=tool_name)
         seen.add(field_id)
-        normalized.append(field_id)
-    if len(normalized) > 50:
+        field_ids.append(field_id)
+    if len(field_ids) > 50:
         raise ToolError("fields must contain 50 or fewer field IDs", tool_name=tool_name)
-    return normalized
+    return field_ids
 
 
 def _project_custom_object_record(record: Any, fields: list[str] | None) -> Any:

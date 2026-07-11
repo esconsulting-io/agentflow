@@ -4,8 +4,8 @@ from typing import Any, Literal, cast, get_args
 
 from framework.exceptions import ToolError
 from framework.utils.validation import (
-    require_int_range_tool,
-    require_unpadded_str_tool as _require_unpadded_string,
+    validate_exact_string,
+    validate_integer_range,
 )
 
 RecordObjectType = Literal["accounts", "contacts", "opportunities"]
@@ -21,7 +21,7 @@ _PICKLIST_FIELD_TYPES = frozenset({"enum", "picklist", "select", "single_select"
 
 
 def _require_limit(limit: int, *, tool_name: str, max_limit: int = 100) -> int:
-    return require_int_range_tool(
+    return validate_integer_range(
         limit,
         field_name="limit",
         tool_name=tool_name,
@@ -31,7 +31,7 @@ def _require_limit(limit: int, *, tool_name: str, max_limit: int = 100) -> int:
 
 
 def _require_offset(offset: int, *, tool_name: str) -> int:
-    return require_int_range_tool(
+    return validate_integer_range(
         offset,
         field_name="offset",
         tool_name=tool_name,
@@ -41,7 +41,7 @@ def _require_offset(offset: int, *, tool_name: str) -> int:
 
 
 def _validate_object_type(value: str, *, tool_name: str) -> RecordObjectType:
-    raw_value = _require_unpadded_string(value, field_name="object_type", tool_name=tool_name)
+    raw_value = validate_exact_string(value, field_name="object_type", tool_name=tool_name)
     if raw_value not in _RECORD_OBJECT_TYPE_VALUES:
         raise ToolError(
             "object_type must be one of: accounts, contacts, opportunities",
@@ -61,12 +61,12 @@ def _validate_object_types(
             tool_name=tool_name,
         )
 
-    normalized: list[RecordObjectType] = []
+    object_types: list[RecordObjectType] = []
     for raw_value in objects:
-        normalized_value = _validate_object_type(raw_value, tool_name=tool_name)
-        if normalized_value not in normalized:
-            normalized.append(normalized_value)
-    return normalized
+        object_type = _validate_object_type(raw_value, tool_name=tool_name)
+        if object_type not in object_types:
+            object_types.append(object_type)
+    return object_types
 
 
 def _record_object_type_or_none(value: Any) -> RecordObjectType | None:
@@ -102,10 +102,18 @@ def _validate_rep_ids(
     if not isinstance(rep_ids, list):
         raise ToolError("rep_ids must be a list of strings", tool_name=tool_name)
 
-    normalized: list[str] = []
+    validated_rep_ids: list[str] = []
     for rep_id in rep_ids:
-        normalized.append(_require_unpadded_string(rep_id, field_name="rep_ids[]", tool_name=tool_name))
-    return normalized
+        validated_rep_ids.append(validate_exact_string(rep_id, field_name="rep_ids[]", tool_name=tool_name))
+    return validated_rep_ids
+
+
+def _validate_email(value: str, *, field_name: str, tool_name: str) -> str:
+    email = validate_exact_string(value, field_name=field_name, tool_name=tool_name)
+    local, separator, domain = email.partition("@")
+    if not local or separator != "@" or "." not in domain or domain.startswith(".") or domain.endswith("."):
+        raise ToolError(f"{field_name} must be a valid email address", tool_name=tool_name)
+    return email
 
 
 def _validate_optional_field_kind(
@@ -114,7 +122,7 @@ def _validate_optional_field_kind(
     tool_name: str,
 ) -> FieldKind | None:
     if field_kind is not None:
-        raw_value = _require_unpadded_string(field_kind, field_name="field_kind", tool_name=tool_name)
+        raw_value = validate_exact_string(field_kind, field_name="field_kind", tool_name=tool_name)
         if raw_value not in {"builtin", "custom", "metric"}:
             raise ToolError(
                 "field_kind must be one of: builtin, custom, metric",
@@ -361,12 +369,11 @@ def _find_field_mapping(
     field_id: str,
     tool_name: str,
 ) -> dict[str, Any]:
-    normalized_id = _require_unpadded_string(field_id, field_name="field_id", tool_name=tool_name)
+    field_id = validate_exact_string(field_id, field_name="field_id", tool_name=tool_name)
     for mapping in field_mappings:
-        if isinstance(mapping, dict) and str(mapping.get("id")) == normalized_id:
+        if isinstance(mapping, dict) and str(mapping.get("id")) == field_id:
             return mapping
     raise ToolError(
-        f"No field mapping found for field_id `{normalized_id}`. "
-        "field_id must be a mapping id from get_record_fields().",
+        f"No field mapping found for field_id `{field_id}`. field_id must be a mapping id from get_record_fields().",
         tool_name=tool_name,
     )

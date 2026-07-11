@@ -12,7 +12,7 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
-from framework.utils.validation import require_int_range_tool
+from framework.utils.validation import validate_exact_string, validate_integer_range
 
 # Type alias for due date operator enum - generates proper OpenAI schema enum
 DueAtOperator = Literal["before", "after", "on", "between"]
@@ -110,32 +110,8 @@ def _optional_text(value: Any, *, field_name: str, tool_name: str, max_chars: in
     return _require_text(value, field_name=field_name, tool_name=tool_name, max_chars=max_chars)
 
 
-def _require_unpadded_text(value: Any, *, field_name: str, tool_name: str, max_chars: int) -> str:
-    if not isinstance(value, str) or not value:
-        raise ToolError(f"{field_name} is required", tool_name=tool_name, error_type="VALIDATION_ERROR")
-    if value != value.strip():
-        raise ToolError(
-            f"{field_name} cannot contain surrounding whitespace",
-            tool_name=tool_name,
-            error_type="VALIDATION_ERROR",
-        )
-    if len(value) > max_chars:
-        raise ToolError(
-            f"{field_name} cannot exceed {max_chars} characters",
-            tool_name=tool_name,
-            error_type="VALIDATION_ERROR",
-        )
-    return value
-
-
-def _optional_unpadded_text(value: Any, *, field_name: str, tool_name: str, max_chars: int) -> str | None:
-    if value is None:
-        return None
-    return _require_unpadded_text(value, field_name=field_name, tool_name=tool_name, max_chars=max_chars)
-
-
 def _require_id(value: Any, *, field_name: str, tool_name: str) -> str:
-    return _require_unpadded_text(value, field_name=field_name, tool_name=tool_name, max_chars=MAX_TASK_ID_CHARS)
+    return validate_exact_string(value, field_name=field_name, tool_name=tool_name, max_length=MAX_TASK_ID_CHARS)
 
 
 def _optional_id(value: Any, *, field_name: str, tool_name: str) -> str | None:
@@ -276,14 +252,15 @@ def _validate_record_pair(
 
 
 def _validate_source_url(value: str | None, *, tool_name: str) -> str | None:
-    source_url = _optional_unpadded_text(
+    if value is None:
+        return None
+
+    source_url = validate_exact_string(
         value,
         field_name="source_url",
         tool_name=tool_name,
-        max_chars=MAX_LINEAR_ISSUE_SOURCE_URL_CHARS,
+        max_length=MAX_LINEAR_ISSUE_SOURCE_URL_CHARS,
     )
-    if source_url is None:
-        return None
 
     parsed = urlparse(source_url)
     if parsed.scheme not in {"http", "https"} or not parsed.netloc:
@@ -322,11 +299,14 @@ def _validate_linear_related_entity_pair(
 
 
 def _resolve_originating_agent(*, tool_name: str) -> str | None:
-    return _optional_unpadded_text(
-        get_agent_name(),
+    agent_name = get_agent_name()
+    if agent_name is None:
+        return None
+    return validate_exact_string(
+        agent_name,
         field_name="originating_agent",
         tool_name=tool_name,
-        max_chars=MAX_LINEAR_ISSUE_CONTEXT_CHARS,
+        max_length=MAX_LINEAR_ISSUE_CONTEXT_CHARS,
     )
 
 
@@ -442,13 +422,20 @@ def _validate_due_filter(
     *,
     tool_name: str,
 ) -> tuple[str | None, str | None, DueAtOperator | None]:
-    due_at = _optional_unpadded_text(due_at, field_name="due_at", tool_name=tool_name, max_chars=MAX_TASK_DATE_CHARS)
-    due_at_end = _optional_unpadded_text(
-        due_at_end,
-        field_name="due_at_end",
-        tool_name=tool_name,
-        max_chars=MAX_TASK_DATE_CHARS,
-    )
+    if due_at is not None:
+        due_at = validate_exact_string(
+            due_at,
+            field_name="due_at",
+            tool_name=tool_name,
+            max_length=MAX_TASK_DATE_CHARS,
+        )
+    if due_at_end is not None:
+        due_at_end = validate_exact_string(
+            due_at_end,
+            field_name="due_at_end",
+            tool_name=tool_name,
+            max_length=MAX_TASK_DATE_CHARS,
+        )
     due_at_operator = _validate_choice(
         due_at_operator,
         field_name="due_at_operator",
@@ -829,7 +816,13 @@ async def create_task(
         tool_name=tool_name,
         max_chars=MAX_TASK_DESCRIPTION_CHARS,
     )
-    due_at = _optional_unpadded_text(due_at, field_name="due_at", tool_name=tool_name, max_chars=MAX_TASK_DATE_CHARS)
+    if due_at is not None:
+        due_at = validate_exact_string(
+            due_at,
+            field_name="due_at",
+            tool_name=tool_name,
+            max_length=MAX_TASK_DATE_CHARS,
+        )
     priority = _validate_choice(
         priority,
         field_name="priority",
@@ -1088,7 +1081,13 @@ async def update_task(
         tool_name=tool_name,
         max_chars=MAX_TASK_DESCRIPTION_CHARS,
     )
-    due_at = _optional_unpadded_text(due_at, field_name="due_at", tool_name=tool_name, max_chars=MAX_TASK_DATE_CHARS)
+    if due_at is not None:
+        due_at = validate_exact_string(
+            due_at,
+            field_name="due_at",
+            tool_name=tool_name,
+            max_length=MAX_TASK_DATE_CHARS,
+        )
     priority = _validate_choice(
         priority,
         field_name="priority",
@@ -1356,7 +1355,7 @@ async def list_tasks(
         raise ToolError("offset must be an integer", tool_name=tool_name, error_type="VALIDATION_ERROR")
     if offset < 0:
         raise ToolError("offset must be at least 0", tool_name=tool_name, error_type="VALIDATION_ERROR")
-    limit = require_int_range_tool(
+    limit = validate_integer_range(
         limit,
         field_name="limit",
         tool_name=tool_name,

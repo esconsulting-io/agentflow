@@ -955,7 +955,7 @@ async def test_create_meeting_rejects_malformed_attachments(monkeypatch):
 
     monkeypatch.setattr(meetings_tools, "execute_graphql", fake_execute_graphql)
 
-    with pytest.raises(ToolError, match="attachments\\[1\\].file_id is required"):
+    with pytest.raises(ToolError, match="attachments\\[1\\].file_id must be a string"):
         await meetings_tools.create_meeting(
             name="Sync",
             start_date_time="2026-05-04T15:00:00Z",

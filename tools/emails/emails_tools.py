@@ -27,9 +27,10 @@ from framework.utils.validation import (
     EMAIL_PATTERN as _EMAIL_PATTERN,
     EMAIL_RE,
     EmailAddress,
-    require_int_range_tool,
     require_iso_datetime_tz,
-    require_unpadded_str_tool,
+    validate_exact_string,
+    validate_integer_range,
+    validate_non_empty_string,
 )
 
 EMAILS_AGENT_NAME = "EmailsAgent"
@@ -247,7 +248,7 @@ def _recipient_emails(value: Any) -> list[str]:
 def _validate_optional_id(value: Any, *, field_name: str, tool_name: str) -> str | None:
     if value is None:
         return None
-    return require_unpadded_str_tool(
+    return validate_exact_string(
         value,
         field_name=field_name,
         tool_name=tool_name,
@@ -328,7 +329,7 @@ def _validate_string_list(
     validated: list[str] = []
     seen: set[str] = set()
     for value in values:
-        candidate = require_unpadded_str_tool(
+        candidate = validate_exact_string(
             value,
             field_name=f"{field_name}[]",
             tool_name=tool_name,
@@ -354,7 +355,7 @@ def _validate_attachment_ids(attachments: list[str] | None, *, tool_name: str) -
     validated: list[str] = []
     seen: set[str] = set()
     for attachment in attachments:
-        file_id = require_unpadded_str_tool(
+        file_id = validate_exact_string(
             attachment,
             field_name="attachments[]",
             tool_name=tool_name,
@@ -431,7 +432,7 @@ def html_to_plain_text(html: str, max_chars: int = _MAX_BODY_CHARS) -> str:
     common email paragraphs like ``<p>First</p><p>Second</p>`` as blank-line
     separated text, keeps explicit line breaks inside signatures/lists, and
     keeps inline runs like ``<p>Please <b>confirm</b> the meeting</p>`` on one
-    line. Whitespace is then normalized: space runs collapse, spaces around
+    line. Whitespace is then cleaned up: space runs collapse, spaces around
     newlines are trimmed, and blank-line runs are capped at one.
     ``max_chars=0`` disables the length cap.
     """
@@ -538,7 +539,7 @@ async def _fetch_email_detail(
     include_body: bool = True,
     tool_name: str = "get_email",
 ) -> dict[str, Any]:
-    email_id = require_unpadded_str_tool(
+    email_id = validate_exact_string(
         email_id,
         field_name="email_id",
         tool_name=tool_name,
@@ -610,8 +611,8 @@ async def _download_attachment_url(url: str, *, tool_name: str) -> tuple[str, by
 
 
 def _is_text_attachment(content_type: str, filename: str | None = None) -> bool:
-    normalized_type = content_type.lower().split(";", 1)[0]
-    if normalized_type.startswith("text/") or normalized_type in _TEXT_ATTACHMENT_TYPES:
+    base_content_type = content_type.lower().split(";", 1)[0]
+    if base_content_type.startswith("text/") or base_content_type in _TEXT_ATTACHMENT_TYPES:
         return True
     if filename:
         return filename.lower().endswith(_TEXT_ATTACHMENT_EXTENSIONS)
@@ -622,8 +623,8 @@ def _attachment_suffix(content_type: str, filename: str | None) -> str | None:
     suffix = Path(filename).suffix.lower() if filename else ""
     if suffix:
         return suffix
-    normalized_type = content_type.lower().split(";", 1)[0]
-    return _PARSER_SUFFIX_BY_CONTENT_TYPE.get(normalized_type)
+    base_content_type = content_type.lower().split(";", 1)[0]
+    return _PARSER_SUFFIX_BY_CONTENT_TYPE.get(base_content_type)
 
 
 def _cap_attachment_text(text: str, *, max_chars: int) -> tuple[str, bool]:
@@ -704,7 +705,7 @@ async def get_email(email_id: str, max_chars: EmailBodyChars = MAX_EMAIL_BODY_CH
         email_id: Email identifier (`email_id`) from email/thread tool results.
         max_chars: Maximum body characters to return (1-50,000). Defaults to 50,000.
     """
-    max_chars = require_int_range_tool(
+    max_chars = validate_integer_range(
         max_chars,
         field_name="max_chars",
         tool_name="get_email",
@@ -743,18 +744,16 @@ async def get_email_attachment(
         max_chars: Maximum text preview characters to return.
     """
     tool_name = "get_email_attachment"
-    attachment_id = require_unpadded_str_tool(
+    attachment_id = validate_exact_string(
         attachment_id,
         field_name="attachment_id",
         tool_name=tool_name,
         max_length=MAX_EMAIL_ID_CHARS,
     )
     filename = (
-        require_unpadded_str_tool(filename, field_name="filename", tool_name=tool_name)
-        if filename is not None
-        else None
+        validate_exact_string(filename, field_name="filename", tool_name=tool_name) if filename is not None else None
     )
-    max_chars = require_int_range_tool(
+    max_chars = validate_integer_range(
         max_chars,
         field_name="max_chars",
         minimum=1,
@@ -858,7 +857,7 @@ async def emails(
         offset: Pagination offset.
     """
     tool_name = "emails"
-    query = require_unpadded_str_tool(query, field_name="query", tool_name=tool_name) if query is not None else None
+    query = validate_non_empty_string(query, field_name="query", tool_name=tool_name) if query is not None else None
     rep_ids = _validate_string_list(rep_ids, field_name="rep_ids", tool_name=tool_name)
     account_ids = _validate_string_list(account_ids, field_name="account_ids", tool_name=tool_name)
     account_id = _validate_optional_id(account_id, field_name="account_id", tool_name=tool_name)
@@ -873,7 +872,7 @@ async def emails(
         else None
     )
     days = (
-        require_int_range_tool(
+        validate_integer_range(
             days,
             field_name="days",
             minimum=1,
@@ -897,14 +896,14 @@ async def emails(
         raise ToolError("end_date_time must be after start_date_time", tool_name=tool_name)
     if account_id is not None and account_ids:
         raise ToolError("Provide either account_id or account_ids, not both", tool_name=tool_name)
-    limit = require_int_range_tool(
+    limit = validate_integer_range(
         limit,
         field_name="limit",
         minimum=1,
         maximum=MAX_EMAIL_SEARCH_LIMIT,
         tool_name=tool_name,
     )
-    offset = require_int_range_tool(
+    offset = validate_integer_range(
         offset,
         field_name="offset",
         minimum=0,
@@ -1008,20 +1007,20 @@ async def email_threads(
         offset: Pagination offset over the grouped threads.
         limit: Maximum threads to return per call.
     """
-    account_id = require_unpadded_str_tool(
+    account_id = validate_exact_string(
         account_id,
         field_name="account_id",
         tool_name="email_threads",
         max_length=MAX_EMAIL_ID_CHARS,
     )
-    offset = require_int_range_tool(
+    offset = validate_integer_range(
         offset,
         field_name="offset",
         minimum=0,
         maximum=MAX_EMAIL_THREAD_OFFSET,
         tool_name="email_threads",
     )
-    limit = require_int_range_tool(
+    limit = validate_integer_range(
         limit,
         field_name="limit",
         minimum=1,
@@ -1109,7 +1108,7 @@ async def manage_email(
         email_message_id: Provider message ID (message_id field from email/thread tool results).
         record_id: Record ID, needed for trash/restore actions.
     """
-    validated_message_id = require_unpadded_str_tool(
+    validated_message_id = validate_exact_string(
         email_message_id,
         field_name="email_message_id",
         tool_name="manage_email",
@@ -1244,7 +1243,7 @@ async def send_email(
         tool_name="send_email",
     )
     references = (
-        require_unpadded_str_tool(references, field_name="references", tool_name="send_email")
+        validate_exact_string(references, field_name="references", tool_name="send_email")
         if references is not None
         else None
     )
@@ -1485,7 +1484,7 @@ async def get_thread_participants(
         sender_email: Sender's email to exclude from results.
         primary_recipient_email: Primary recipient's email to exclude from results.
     """
-    thread_id = require_unpadded_str_tool(
+    thread_id = validate_exact_string(
         thread_id,
         field_name="thread_id",
         tool_name="get_thread_participants",

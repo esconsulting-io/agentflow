@@ -32,7 +32,7 @@ from framework.knowledge.kb_lookup import list_knowledge_bases as list_registere
 from framework.services.access_control_service import require_conversation_access
 from framework.services.s3_service import get_s3_service
 from framework.utils.timeout_utils import run_with_timeout
-from framework.utils.validation import require_int_range_tool
+from framework.utils.validation import validate_integer_range
 
 # Setup logger for this module
 logger = logging.getLogger(__name__)
@@ -424,7 +424,7 @@ async def read_file(path: FileToolPath, max_lines: FileToolMaxLines = 0) -> str:
             required=True,
             reject_surrounding_whitespace=True,
         )
-        max_lines = require_int_range_tool(
+        max_lines = validate_integer_range(
             max_lines,
             field_name="max_lines",
             tool_name="read_file",
@@ -868,7 +868,7 @@ async def search_attachments(
             max_chars=MAX_ATTACHMENT_CONVERSATION_ID_CHARS,
             reject_surrounding_whitespace=True,
         )
-        limit = require_int_range_tool(
+        limit = validate_integer_range(
             limit,
             field_name="limit",
             tool_name="search_attachments",

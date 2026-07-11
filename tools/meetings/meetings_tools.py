@@ -16,9 +16,10 @@ from framework.utils.validation import (
     EMAIL_PATTERN as _EMAIL_PATTERN,
     EMAIL_RE,
     EmailAddress,
-    require_int_range_tool,
     require_iso_datetime_tz,
-    require_unpadded_str_tool,
+    validate_exact_string,
+    validate_integer_range,
+    validate_non_empty_string,
 )
 from tools._record_metadata import load_field_mappings
 from tools.meetings.transcript_summary import extract_transcript_text
@@ -170,7 +171,7 @@ def _validate_meeting_uuid_list(meeting_uuids: list[str], *, tool_name: str) -> 
     validated: list[str] = []
     seen: set[str] = set()
     for meeting_uuid in meeting_uuids:
-        candidate = require_unpadded_str_tool(
+        candidate = validate_exact_string(
             meeting_uuid,
             field_name="meeting_uuids[]",
             tool_name=tool_name,
@@ -717,7 +718,7 @@ def _calendar_attachments_payload(
         else:
             raise ToolError(f"attachments[{index}] must be an object.", tool_name=tool_name)
 
-        file_id = require_unpadded_str_tool(
+        file_id = validate_exact_string(
             file_id,
             field_name=f"attachments[{index}].file_id",
             tool_name=tool_name,
@@ -986,7 +987,7 @@ async def search_meetings(
         limit: Max meetings to return.
     """
     tool_name = "search_meetings"
-    limit = require_int_range_tool(limit, field_name="limit", minimum=1, maximum=100, tool_name=tool_name)
+    limit = validate_integer_range(limit, field_name="limit", minimum=1, maximum=100, tool_name=tool_name)
 
     if external_only and internal_only:
         raise ToolError("external_only and internal_only cannot both be true.", tool_name=tool_name)
@@ -1005,9 +1006,9 @@ async def search_meetings(
     )
 
     if name is not None:
-        name = require_unpadded_str_tool(name, field_name="name", tool_name=tool_name)
+        name = validate_non_empty_string(name, field_name="name", tool_name=tool_name)
     if record_id is not None:
-        record_id = require_unpadded_str_tool(record_id, field_name="record_id", tool_name=tool_name)
+        record_id = validate_exact_string(record_id, field_name="record_id", tool_name=tool_name)
 
     # Direct UUID lookup → fetch full details via meeting(uuid)
     if meeting_uuids:
@@ -1124,7 +1125,7 @@ async def check_availability(
         tool_name=tool_name,
         max_days=MAX_AVAILABILITY_RANGE_DAYS,
     )
-    min_duration_minutes = require_int_range_tool(
+    min_duration_minutes = validate_integer_range(
         min_duration_minutes,
         field_name="min_duration_minutes",
         minimum=1,
@@ -1268,7 +1269,7 @@ async def create_meeting(
             links for Google Calendar; inline attachments for Outlook).
     """
     tool_name = "create_meeting"
-    name = require_unpadded_str_tool(name, field_name="name", tool_name=tool_name)
+    name = validate_non_empty_string(name, field_name="name", tool_name=tool_name)
     _validate_time_range(start_date_time, end_date_time, tool_name=tool_name)
     attendee_emails = _validate_email_list(attendee_emails, field_name="attendee_emails", tool_name=tool_name)
 
@@ -1370,9 +1371,9 @@ async def update_meeting(
         remove_attendee_emails: Email addresses to remove from the existing attendee list.
     """
     tool_name = "update_meeting"
-    meeting_uuid = require_unpadded_str_tool(meeting_uuid, field_name="meeting_uuid", tool_name=tool_name)
+    meeting_uuid = validate_exact_string(meeting_uuid, field_name="meeting_uuid", tool_name=tool_name)
     if name is not None:
-        name = require_unpadded_str_tool(name, field_name="name", tool_name=tool_name)
+        name = validate_non_empty_string(name, field_name="name", tool_name=tool_name)
     if start_date_time is not None:
         require_iso_datetime_tz(start_date_time, field_name="start_date_time", tool_name=tool_name)
     if end_date_time is not None:
@@ -1479,7 +1480,7 @@ async def delete_meeting(
         send_updates: Email notification mode.
     """
     tool_name = "delete_meeting"
-    meeting_uuid = require_unpadded_str_tool(meeting_uuid, field_name="meeting_uuid", tool_name=tool_name)
+    meeting_uuid = validate_exact_string(meeting_uuid, field_name="meeting_uuid", tool_name=tool_name)
     input_payload: dict[str, Any] = {"meetingUuid": meeting_uuid}
     if scope is not None:
         input_payload["scope"] = scope
@@ -1522,7 +1523,7 @@ async def get_transcript(meeting_uuid: str) -> dict[str, Any]:
         meeting_uuid: UUID of the meeting.
     """
     tool_name = "get_transcript"
-    meeting_uuid = require_unpadded_str_tool(meeting_uuid, field_name="meeting_uuid", tool_name=tool_name)
+    meeting_uuid = validate_exact_string(meeting_uuid, field_name="meeting_uuid", tool_name=tool_name)
 
     data = await execute_graphql(
         "MeetingTranscript",
@@ -1610,7 +1611,7 @@ async def manage_recording_bot(
         for_all_future_instances: Apply to future recurring instances too (default: false).
     """
     tool_name = "manage_recording_bot"
-    meeting_uuid = require_unpadded_str_tool(meeting_uuid, field_name="meeting_uuid", tool_name=tool_name)
+    meeting_uuid = validate_exact_string(meeting_uuid, field_name="meeting_uuid", tool_name=tool_name)
     if action not in ("schedule", "remove"):
         raise ToolError(
             "action must be 'schedule' or 'remove'.",
@@ -1686,7 +1687,7 @@ async def edit_meeting_purpose(
         purpose_uuid: Purpose UUID. Provide purpose_name or purpose_uuid.
     """
     tool_name = "edit_meeting_purpose"
-    meeting_uuid = require_unpadded_str_tool(meeting_uuid, field_name="meeting_uuid", tool_name=tool_name)
+    meeting_uuid = validate_exact_string(meeting_uuid, field_name="meeting_uuid", tool_name=tool_name)
     if purpose_name is not None and purpose_uuid is not None:
         raise ToolError("Provide purpose_name or purpose_uuid, not both.", tool_name=tool_name)
 
@@ -1772,7 +1773,7 @@ async def get_meeting_note(meeting_uuid: str) -> dict[str, Any]:
         meeting_uuid: UUID of the meeting to get the note for.
     """
     tool_name = "get_meeting_note"
-    meeting_uuid = require_unpadded_str_tool(meeting_uuid, field_name="meeting_uuid", tool_name=tool_name)
+    meeting_uuid = validate_exact_string(meeting_uuid, field_name="meeting_uuid", tool_name=tool_name)
 
     data = await execute_graphql(
         "GetMeetingNote",
@@ -1843,7 +1844,7 @@ async def get_transcript_summary(meeting_uuid: str, force: bool = False) -> dict
         force: Regenerate the summary from the transcript even if a cached summary exists.
     """
     tool_name = "get_transcript_summary"
-    meeting_id = require_unpadded_str_tool(meeting_uuid, field_name="meeting_uuid", tool_name=tool_name)
+    meeting_id = validate_exact_string(meeting_uuid, field_name="meeting_uuid", tool_name=tool_name)
     return await _summarize_transcript_result_or_reason(meeting_id, force=force)
 
 
@@ -1875,9 +1876,9 @@ async def search_transcripts(
         days: Only search transcripts from the last N days (default 90).
     """
     tool_name = "search_transcripts"
-    query = require_unpadded_str_tool(query, field_name="query", tool_name=tool_name)
-    limit = require_int_range_tool(limit, field_name="limit", minimum=1, maximum=50, tool_name=tool_name)
-    days = require_int_range_tool(days, field_name="days", minimum=1, maximum=365, tool_name=tool_name)
+    query = validate_non_empty_string(query, field_name="query", tool_name=tool_name)
+    limit = validate_integer_range(limit, field_name="limit", minimum=1, maximum=50, tool_name=tool_name)
+    days = validate_integer_range(days, field_name="days", minimum=1, maximum=365, tool_name=tool_name)
 
     variables = {
         "input": {

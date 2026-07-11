@@ -1872,6 +1872,32 @@ async def test_create_custom_field_validation_rejects_options_contracts_before_m
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("kwargs", "message"),
+    [
+        ({"label": " Migration Tier "}, "label cannot contain surrounding whitespace"),
+        (
+            {"label": "Migration Tier", "options": [" Gold "]},
+            r"options\[0\] cannot contain surrounding whitespace",
+        ),
+        (
+            {"label": "Migration Tier", "description": " Help text "},
+            "description cannot contain surrounding whitespace",
+        ),
+    ],
+)
+async def test_create_custom_field_rejects_padded_persisted_values(kwargs, message):
+    mock_execute = AsyncMock(side_effect=AssertionError("GraphQL should not run for invalid field values"))
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match=message):
+        create_kwargs = {"object_type": "accounts", "field_type": "picklist", "options": ["Gold"]}
+        create_kwargs.update(kwargs)
+        await create_custom_field(**create_kwargs)
+
+    mock_execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_get_record_fields_enriches_builtin_fields_with_matching_mapping_options():
     mock_execute = AsyncMock(
         return_value={
@@ -2449,6 +2475,19 @@ async def test_list_custom_object_schemas_rejects_non_boolean_include_fields():
         await list_custom_object_schemas(include_fields="false")  # type: ignore[arg-type]
 
     assert mock_execute.await_count == 0
+
+
+@pytest.mark.asyncio
+async def test_list_custom_object_schemas_rejects_padded_parent_schema_uuid():
+    mock_execute = AsyncMock(side_effect=AssertionError("GraphQL should not run for an invalid schema UUID"))
+
+    with (
+        patch_graphql(mock_execute),
+        pytest.raises(ToolError, match="parent_schema_uuid cannot contain surrounding whitespace"),
+    ):
+        await list_custom_object_schemas(parent_schema_uuid=" schema-1 ")
+
+    mock_execute.assert_not_awaited()
 
 
 @pytest.mark.asyncio

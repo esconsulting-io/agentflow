@@ -38,6 +38,27 @@ def _stub_execute_graphql(monkeypatch, payload: object) -> dict:
     return captured
 
 
+@pytest.mark.parametrize(
+    ("value", "expected_message"),
+    [
+        (None, "uuid must be a string"),
+        ({"uuid": "task-1"}, "uuid must be a string"),
+        ("", "uuid is required"),
+        ("  ", "uuid is required"),
+        (" task-1 ", "uuid cannot contain surrounding whitespace"),
+        ("x" * (tasks_tools.MAX_TASK_ID_CHARS + 1), f"uuid cannot exceed {tasks_tools.MAX_TASK_ID_CHARS} characters"),
+    ],
+)
+def test_required_task_id_validator_messages(value, expected_message) -> None:
+    with pytest.raises(ToolError) as exc_info:
+        tasks_tools._require_id(value, field_name="uuid", tool_name="get_task")
+
+    assert exc_info.value.message == expected_message
+    assert exc_info.value.tool_name == "get_task"
+    assert exc_info.value.error_type == "VALIDATION_ERROR"
+    assert exc_info.value.is_retryable is False
+
+
 def test_task_tool_schemas_expose_bounds() -> None:
     list_schema = tasks_tools.list_tasks.get().input_schema_openai
     assert list_schema["properties"]["offset"]["minimum"] == 0

@@ -8,8 +8,8 @@ from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.graphql_helper import execute_graphql, extract_graphql_payload
 from framework.utils.validation import (
-    require_non_empty_str_tool as _require_non_empty_string,
-    require_unpadded_str_tool as _require_unpadded_string,
+    validate_exact_string,
+    validate_non_empty_string,
 )
 from tools._record_metadata import find_field_mapping_or_none, find_in_list_by_name, load_record_metadata
 from tools.records.field_mapping import (
@@ -340,15 +340,15 @@ def _field_name_from_filter(raw_filter: dict[str, Any], *, tool_name: str) -> st
     if isinstance(raw_field, dict):
         for key in ("name", "id"):
             value = raw_field.get(key)
-            if isinstance(value, str) and value.strip():
-                return value.strip()
+            if isinstance(value, str):
+                return validate_exact_string(value, field_name=f"field.{key}", tool_name=tool_name)
             if isinstance(value, int):
                 return str(value)
         raise ToolError("field must include a name or id", tool_name=tool_name)
 
     if isinstance(raw_field, int):
         return str(raw_field)
-    return _require_non_empty_string(raw_field, field_name="field", tool_name=tool_name)
+    return validate_exact_string(raw_field, field_name="field", tool_name=tool_name)
 
 
 def _field_kind_from_filter(raw_filter: dict[str, Any]) -> Any:
@@ -362,7 +362,7 @@ def _field_filter_to_dict(raw_filter: Any) -> Any:
 
 
 def _validate_filter_operator(raw_filter: dict[str, Any], *, tool_name: str) -> str:
-    operator = _require_unpadded_string(raw_filter.get("operator"), field_name="operator", tool_name=tool_name)
+    operator = validate_exact_string(raw_filter.get("operator"), field_name="operator", tool_name=tool_name)
     if operator not in FIELD_FILTER_OPERATORS:
         raise ToolError(
             f"Unsupported filter operator: {operator}. Valid operators: {FIELD_FILTER_VALID_OPERATORS_MESSAGE}",
@@ -496,7 +496,7 @@ def _translate_field_filter(
         return {"bool": {"must_not": [{"terms": {path: value}}]}}
 
     if operator == "contains":
-        text_value = _require_non_empty_string(value, field_name="value", tool_name=tool_name)
+        text_value = validate_non_empty_string(value, field_name="value", tool_name=tool_name)
         return {
             "wildcard": {
                 path: {
@@ -507,7 +507,7 @@ def _translate_field_filter(
         }
 
     if operator == "not_contains":
-        text_value = _require_non_empty_string(value, field_name="value", tool_name=tool_name)
+        text_value = validate_non_empty_string(value, field_name="value", tool_name=tool_name)
         return {
             "bool": {
                 "must_not": [
@@ -524,7 +524,7 @@ def _translate_field_filter(
         }
 
     if operator == "starts_with":
-        text_value = _require_non_empty_string(value, field_name="value", tool_name=tool_name)
+        text_value = validate_non_empty_string(value, field_name="value", tool_name=tool_name)
         return {
             "wildcard": {
                 path: {
@@ -535,7 +535,7 @@ def _translate_field_filter(
         }
 
     if operator == "ends_with":
-        text_value = _require_non_empty_string(value, field_name="value", tool_name=tool_name)
+        text_value = validate_non_empty_string(value, field_name="value", tool_name=tool_name)
         return {
             "wildcard": {
                 path: {
@@ -625,7 +625,7 @@ def _resolve_sorting_config(
 def _validate_sort_order(sort_order: str | None, *, tool_name: str) -> SortOrder:
     if sort_order is None:
         return "asc"
-    raw_value = _require_unpadded_string(sort_order, field_name="sort_order", tool_name=tool_name)
+    raw_value = validate_exact_string(sort_order, field_name="sort_order", tool_name=tool_name)
     if raw_value not in {"asc", "desc"}:
         raise ToolError(
             "sort_order must be 'asc' or 'desc'",
@@ -648,20 +648,20 @@ def _augment_search_object_definition(
         if not isinstance(raw_definition, dict):
             continue
         definition = dict(raw_definition)
-        normalized_name = _lower_string(definition.get("name"))
-        if normalized_name in local_by_name:
-            definition.update(local_by_name[normalized_name])
-        if normalized_name in aliases:
-            definition.update(aliases[normalized_name])
-        if normalized_name:
-            seen_names.add(normalized_name)
+        lookup_name = _lower_string(definition.get("name"))
+        if lookup_name in local_by_name:
+            definition.update(local_by_name[lookup_name])
+        if lookup_name in aliases:
+            definition.update(aliases[lookup_name])
+        if lookup_name:
+            seen_names.add(lookup_name)
         augmented.append(definition)
 
     for local_field in local_fields:
-        normalized_name = _lower_string(local_field.get("name"))
-        if normalized_name and normalized_name not in seen_names:
+        lookup_name = _lower_string(local_field.get("name"))
+        if lookup_name and lookup_name not in seen_names:
             augmented.append(dict(local_field))
-            seen_names.add(normalized_name)
+            seen_names.add(lookup_name)
 
     return augmented
 
@@ -687,12 +687,11 @@ async def _build_search_input(
     object_definition: list[dict[str, Any]] = []
 
     if query is not None:
-        normalized_query = _require_non_empty_string(query, field_name="query", tool_name=tool_name)
-        search_input["query"] = normalized_query
+        search_input["query"] = validate_non_empty_string(query, field_name="query", tool_name=tool_name)
 
-    normalized_rep_ids = _validate_rep_ids(rep_ids, tool_name=tool_name)
-    if normalized_rep_ids is not None:
-        search_input["repIds"] = normalized_rep_ids
+    rep_ids = _validate_rep_ids(rep_ids, tool_name=tool_name)
+    if rep_ids is not None:
+        search_input["repIds"] = rep_ids
 
     if field_filters is not None or sort_field is not None:
         raw_field_mappings, raw_object_definition = await load_record_metadata(
@@ -865,45 +864,45 @@ def _resolve_search_field(
     object_definition: list[dict[str, Any]],
     tool_name: str,
 ) -> tuple[str, FieldKind, dict[str, Any] | None]:
-    normalized_field_name = _require_non_empty_string(field_name, field_name="field_name", tool_name=tool_name)
+    field_name = validate_exact_string(field_name, field_name="field_name", tool_name=tool_name)
     explicit_kind = _validate_optional_field_kind(field_kind, tool_name=tool_name)
 
-    mapping = find_field_mapping_or_none(field_mappings, field_name=normalized_field_name)
-    builtin_field = _find_builtin_field_or_none(object_definition, field_name=normalized_field_name)
+    mapping = find_field_mapping_or_none(field_mappings, field_name=field_name)
+    builtin_field = _find_builtin_field_or_none(object_definition, field_name=field_name)
     if builtin_field is None:
-        alias_target = _search_builtin_name_aliases(object_type).get(normalized_field_name.lower())
+        alias_target = _search_builtin_name_aliases(object_type).get(field_name.lower())
         if alias_target:
             builtin_field = _find_builtin_field_or_none(object_definition, field_name=alias_target)
 
     if explicit_kind == "metric":
         if not mapping or not _is_metric_mapping(mapping):
             raise ToolError(
-                f"Field `{normalized_field_name}` is not a metric field",
+                f"Field `{field_name}` is not a metric field",
                 tool_name=tool_name,
             )
-        return str(mapping.get("name") or normalized_field_name), "metric", mapping
+        return str(mapping.get("name") or field_name), "metric", mapping
 
     if explicit_kind == "custom":
         if not mapping or _is_metric_mapping(mapping):
             raise ToolError(
-                f"Field `{normalized_field_name}` is not a custom field",
+                f"Field `{field_name}` is not a custom field",
                 tool_name=tool_name,
             )
-        return str(mapping.get("name") or normalized_field_name), "custom", mapping
+        return str(mapping.get("name") or field_name), "custom", mapping
 
     if explicit_kind == "builtin":
         return (
-            _builtin_search_name(builtin_field, normalized_field_name),
+            _builtin_search_name(builtin_field, field_name),
             "builtin",
             builtin_field,
         )
 
     if builtin_field:
-        return _builtin_search_name(builtin_field, normalized_field_name), "builtin", builtin_field
+        return _builtin_search_name(builtin_field, field_name), "builtin", builtin_field
 
     if mapping:
         inferred_kind: FieldKind = "metric" if _is_metric_mapping(mapping) else "custom"
-        return str(mapping.get("name") or normalized_field_name), inferred_kind, mapping
+        return str(mapping.get("name") or field_name), inferred_kind, mapping
 
     # Log diagnostic context so we can trace *why* resolution failed in Datadog.
     # The standard path (builtin via getSynclyObjectDefinition, mapping via
@@ -915,7 +914,7 @@ def _resolve_search_field(
     logger.warning(
         "Field resolution failed",
         data={
-            "field_name": normalized_field_name,
+            "field_name": field_name,
             "tool_name": tool_name,
             "field_mapping_count": len(field_mappings),
             "field_mapping_names": mapping_names[:10],
@@ -925,7 +924,7 @@ def _resolve_search_field(
     )
 
     raise ToolError(
-        f"No API field metadata found for `{normalized_field_name}`. "
+        f"No API field metadata found for `{field_name}`. "
         "Use get_record_fields() to inspect valid fields or pass field_kind explicitly.",
         tool_name=tool_name,
     )
@@ -959,12 +958,12 @@ async def _get_record_detail(
     *,
     tool_name: str,
 ) -> dict[str, Any]:
-    normalized_id = _require_unpadded_string(record_id, field_name="record_id", tool_name=tool_name)
+    record_id = validate_exact_string(record_id, field_name="record_id", tool_name=tool_name)
     variable_name = DETAIL_ID_VARIABLE_BY_OBJECT[object_type]
     response = await execute_graphql(
         DETAIL_OPERATION_BY_OBJECT[object_type],
         DETAIL_QUERY_BY_OBJECT[object_type],
-        {variable_name: normalized_id},
+        {variable_name: record_id},
         tool_name=tool_name,
     )
     detail = extract_graphql_payload(
@@ -974,7 +973,7 @@ async def _get_record_detail(
     )
     if detail is None:
         raise ToolError(
-            f"No {object_type[:-1]} found for id `{normalized_id}`",
+            f"No {object_type[:-1]} found for id `{record_id}`",
             tool_name=tool_name,
         )
     if not isinstance(detail, dict):
@@ -998,8 +997,8 @@ async def _list_records_impl(
     offset: int,
     tool_name: str,
 ) -> dict[str, Any]:
-    normalized_limit = _require_limit(limit, tool_name=tool_name)
-    normalized_offset = _require_offset(offset, tool_name=tool_name)
+    limit = _require_limit(limit, tool_name=tool_name)
+    offset = _require_offset(offset, tool_name=tool_name)
     result = await _search_object(
         object_type,
         query=query,
@@ -1008,8 +1007,8 @@ async def _list_records_impl(
         sort_field=sort_field,
         sort_field_kind=sort_field_kind,
         sort_order=sort_order,
-        limit=normalized_limit,
-        offset=normalized_offset,
+        limit=limit,
+        offset=offset,
         tool_name=tool_name,
     )
     pagination = result["pagination"]
