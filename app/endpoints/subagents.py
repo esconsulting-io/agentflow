@@ -31,7 +31,7 @@ from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY, validate_style, validate_verbosity, validate_voice
 from framework.registry import tool_registry
-from framework.services.subagent_service import SubAgentService
+from framework.services.subagent_service import InvalidToolAssignmentsError, SubAgentService
 from framework.services.tenant_config_service import (
     get_agent_display_name_override,
     get_agent_display_name_overrides,
@@ -420,6 +420,8 @@ async def create_sub_agent(
         )
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
+    except InvalidToolAssignmentsError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(
             status_code=status.HTTP_409_CONFLICT,
@@ -557,6 +559,8 @@ async def update_sub_agent(
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=str(e)) from e
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
+    except InvalidToolAssignmentsError as e:
+        raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(status_code=status.HTTP_409_CONFLICT, detail=str(e)) from e
 

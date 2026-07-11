@@ -396,6 +396,8 @@ async def test_delete_tool_soft_deletes_unassigned_user_tool(monkeypatch: pytest
     assert any(_EXPECTED_METADATA_OBJECT_SQL in sql for sql in sql_statements)
     assert all("COALESCE(extra_metadata, '{}'::jsonb)" not in sql for sql in sql_statements)
     assert any("UPDATE agent_tools" in sql for sql in sql_statements)
+    assignment_update_sql = next(sql for sql in sql_statements if "UPDATE agent_tools" in sql)
+    assert "assignment_source" not in assignment_update_sql
     tool_update_params = next(params for sql, params in fake_session.executions if "UPDATE tools" in sql)
     assert tool_update_params["inactive_reason"] == TOOL_INACTIVE_REASON_DELETED
     assert fake_session.commits == 1

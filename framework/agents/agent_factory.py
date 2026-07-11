@@ -205,20 +205,31 @@ class AgentFactory:
             agent._ensure_initialized()
             cls._apply_metadata_approval_config(agent_data, agent)
 
-            # Metadata stores selections; agent_tools.is_active is the runtime ceiling.
-            tool_assignments = agent_data.metadata.get("tool_assignments", []) if agent_data.metadata else []
-            enabled_tool_assignments = await cls._enabled_metadata_tool_assignments(db, agent_id, tool_assignments)
+            enabled_tool_assignments = await cls._active_tool_assignment_names(db, agent_id)
+            # Persisted ``agent_tools`` rows are authoritative for user agents
+            # too. ``_ensure_initialized`` registers decorator-visible code
+            # tools before the DB assignments are loaded, so remove those
+            # provisional registrations before re-adding the exact active
+            # assignment set below. Capability tools remain governed by their
+            # agent flags rather than by ``agent_tools``.
+            for registered_name in list(agent.tool_manager.tools):
+                if registered_name not in agent._capability_tool_names:
+                    agent.tool_manager.remove_tool(registered_name)
+
             if enabled_tool_assignments:
-                tenant_state = await tool_registry.get_tenant_state()
+                from framework.services.tool_service import ToolService, tool_runtime_from_data
+
                 for tool_name in enabled_tool_assignments:
                     tool = tool_registry.get_tool(tool_name)
-                    if not tool:
-                        tool = tenant_state.get_user_tool(tool_name)
-                    if tool:
-                        agent.register_tool(tool)
-                        logger.debug(f"Loaded tool '{tool_name}' for user agent '{agent.name}'")
-                    else:
-                        logger.warning(f"Tool '{tool_name}' not found in registry for user agent '{agent.name}'")
+                    if tool is None:
+                        persisted_tool = await ToolService.get_tool_by_name(tool_name)
+                        tool = tool_runtime_from_data(persisted_tool) if persisted_tool is not None else None
+                    if tool is None:
+                        raise ValueError(
+                            f"Active assignment for tool '{tool_name}' on agent '{agent.name}' has no catalog tool"
+                        )
+                    agent.register_tool(tool)
+                    logger.debug(f"Loaded tool '{tool_name}' for user agent '{agent.name}'")
 
             await cls._load_tool_catalog_approval_defaults(db, agent, agent_id)
             await cls._load_tool_config_overrides(db, agent, agent_id)
@@ -263,7 +274,7 @@ class AgentFactory:
         # 3. Add tenant-specific tools (DB assignments, user-created tools).
         effective_tools = [
             tool
-            for tool in await tool_registry.get_effective_tools_for_agent(agent.name, agent_role=agent.role)
+            for tool in await tool_registry.get_effective_tools_for_agent(agent.name)
             if not tool_registry.is_capability_tool(tool.name) or tool.name in agent._capability_tool_names
         ]
         allowed_tool_names = {t.name for t in effective_tools} | set(agent._capability_tool_names)
@@ -375,27 +386,25 @@ class AgentFactory:
                     f"Disabled tool '{tool_name}' for agent {agent_id} because its assignment config is invalid: {e}"
                 )
 
-    @classmethod
-    async def _enabled_metadata_tool_assignments(
-        cls,
+    @staticmethod
+    async def _active_tool_assignment_names(
         db: Any,
         agent_id: str,
-        tool_assignments: list[str],
     ) -> list[str]:
-        if not tool_assignments:
-            return []
-
         async with db.async_session_factory() as session:
             result = await session.execute(
-                text(
-                    "SELECT tool_name, is_active FROM agent_tools "
-                    "WHERE agent_id = :agent_id AND tool_name = ANY(:tool_names)"
-                ),
-                {"agent_id": agent_id, "tool_names": tool_assignments},
+                text("""
+                    SELECT at.tool_name
+                    FROM agent_tools at
+                    JOIN tools t ON t.name = at.tool_name
+                    WHERE at.agent_id = :agent_id
+                      AND at.is_active = true
+                      AND t.is_active = true
+                    ORDER BY at.tool_name
+                """),
+                {"agent_id": agent_id},
             )
-            assignment_states = {str(row[0]): bool(row[1]) for row in result.fetchall()}
-
-        return [tool_name for tool_name in tool_assignments if assignment_states.get(tool_name) is True]
+        return [str(row[0]) for row in result.fetchall()]
 
     @staticmethod
     def _apply_metadata_approval_config(agent_data: Any, agent: Agent) -> None:

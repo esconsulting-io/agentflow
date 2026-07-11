@@ -881,7 +881,7 @@ def _tool_data_from_assignment_row(row) -> ToolData:
     )
 
 
-async def _get_agent_tool_assignments(agent_id: str, agent_name: str) -> dict[str, ToolAssignmentState]:
+async def _get_agent_tool_assignments(agent_id: str) -> dict[str, ToolAssignmentState]:
     """Return persisted assignment rows for admin/settings tool views."""
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -902,11 +902,9 @@ async def _get_agent_tool_assignments(agent_id: str, agent_name: str) -> dict[st
                     t.tool_type,
                     t.created_at,
                     t.updated_at,
-                    t.extra_metadata AS metadata,
-                    a.is_system_agent AS agent_is_system_agent
+                    t.extra_metadata AS metadata
                 FROM agent_tools at
                 JOIN tools t ON t.name = at.tool_name
-                JOIN agents a ON a.id = at.agent_id
                 WHERE at.agent_id = :agent_id
             """),
             {"agent_id": agent_id},
@@ -914,10 +912,6 @@ async def _get_agent_tool_assignments(agent_id: str, agent_name: str) -> dict[st
         assignments: dict[str, ToolAssignmentState] = {}
         for row in rows.fetchall():
             tool_name = str(row.tool_name)
-            if row.is_system_tool and row.agent_is_system_agent:
-                decorator_targets = tool_registry.get_decorator_tool_target_agents(tool_name)
-                if decorator_targets and agent_name not in decorator_targets:
-                    continue
             if not isinstance(row.config, dict):
                 raise HTTPException(
                     status_code=500,
@@ -1023,11 +1017,14 @@ def _require_tool_assignment_scope(
     agent_id: str,
     tool_name: str,
     assignments: dict[str, ToolAssignmentState],
+    allow_active_catalog_tool: bool = False,
 ) -> None:
-    """Require PATCH enablement to target an existing or currently active assignment."""
+    """Require PATCH enablement to target an assignment or active catalog tool."""
     if tool_name in assignments:
         return
     if agent.tool_manager.get_tool(tool_name):
+        return
+    if allow_active_catalog_tool:
         return
     raise HTTPException(status_code=404, detail=f"Tool assignment '{tool_name}' not found for agent '{agent_id}'")
 
@@ -1352,7 +1349,7 @@ async def list_tools(
     agent = await get_agent_by_id(id)
     agent_id = _resolve_agent_db_id(agent, id)
     runtime_tools = list(agent.tool_manager.list_tools(format="objects"))
-    assignment_statuses = await _get_agent_tool_assignments(agent_id, agent.name)
+    assignment_statuses = await _get_agent_tool_assignments(agent_id)
     agent_config = getattr(agent, "config", None)
     requires_persisted_tool_assignment = (
         agent_config is not None and getattr(agent_config, "is_system_agent", True) is False
@@ -1434,7 +1431,7 @@ async def update_tool_approval(
 
     agent_id = _resolve_agent_db_id(agent, id)
     db = await get_database()
-    assignment_statuses = await _get_agent_tool_assignments(agent_id, agent.name)
+    assignment_statuses = await _get_agent_tool_assignments(agent_id)
     if tool.name not in assignment_statuses:
         raise HTTPException(status_code=404, detail=f"Tool assignment '{tool.name}' not found for agent '{agent_id}'")
 
@@ -1479,7 +1476,7 @@ async def update_tool_assignment_config(
 
     agent_id = _resolve_agent_db_id(agent, id)
     db = await get_database()
-    assignment_statuses = await _get_agent_tool_assignments(agent_id, agent.name)
+    assignment_statuses = await _get_agent_tool_assignments(agent_id)
     assignment = assignment_statuses.get(tool.name)
     if assignment is None:
         raise HTTPException(status_code=404, detail=f"Tool assignment '{tool.name}' not found for agent '{agent_id}'")
@@ -1501,7 +1498,7 @@ async def update_tool_assignment_config(
         raise HTTPException(status_code=404, detail=f"Tool assignment '{tool.name}' not found for agent '{agent_id}'")
 
     await _invalidate_agent_cache_after_committed_mutation(agent_id, "tool assignment config update")
-    refreshed_assignments = await _get_agent_tool_assignments(agent_id, agent.name)
+    refreshed_assignments = await _get_agent_tool_assignments(agent_id)
     refreshed_assignment = refreshed_assignments.get(tool.name, assignment)
     return await _build_tool_info(
         tool,
@@ -1530,13 +1527,7 @@ async def update_tool_enabled(
     _require_tool_entry(tool, tool_identifier)
     agent_id = _resolve_agent_db_id(agent, id)
     db = await get_database()
-    assignment_statuses = await _get_agent_tool_assignments(agent_id, agent.name)
-    _require_tool_assignment_scope(
-        agent=agent,
-        agent_id=agent_id,
-        tool_name=tool.name,
-        assignments=assignment_statuses,
-    )
+    assignment_statuses = await _get_agent_tool_assignments(agent_id)
     assignment = assignment_statuses.get(tool.name)
     if update.enabled:
         if assignment is not None and not assignment.tool_enabled:
@@ -1549,6 +1540,13 @@ async def update_tool_enabled(
                 status_code=409,
                 detail=f"Tool '{tool.name}' is disabled globally and cannot be enabled for an individual agent",
             )
+    _require_tool_assignment_scope(
+        agent=agent,
+        agent_id=agent_id,
+        tool_name=tool.name,
+        assignments=assignment_statuses,
+        allow_active_catalog_tool=bool(update.enabled and persisted is not None and persisted.is_active),
+    )
 
     if update.enabled:
         await db.assign_tool_to_agent(agent_id, tool.name)
@@ -1561,7 +1559,7 @@ async def update_tool_enabled(
     _invalidate_tool_registry_after_committed_mutation("tool enablement update")
     await _invalidate_agent_cache_after_committed_mutation(agent_id, "tool enablement update")
 
-    assignment_statuses = await _get_agent_tool_assignments(agent_id, agent.name)
+    assignment_statuses = await _get_agent_tool_assignments(agent_id)
     assignment = assignment_statuses.get(tool.name)
     return await _build_tool_info(
         tool,

@@ -12,7 +12,13 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS, DEFAULT_TOOL_LLM_CONFIG
 from framework.database.agent_mapping import agent_model_to_config
 from framework.database.connection import get_database
-from framework.database.migration_models import Agent as AgentModel, AgentSubagents, ArtifactModel, SkillModel
+from framework.database.migration_models import (
+    Agent as AgentModel,
+    AgentSubagents,
+    ArtifactModel,
+    SkillModel,
+    ToolModel,
+)
 from framework.llm.model_registry import normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
@@ -26,8 +32,8 @@ from framework.utils.datetime_utils import utc_now_naive
 logger = get_logger()
 
 
-def _dedupe_preserving_order(values: list[str] | None) -> list[str]:
-    return list(dict.fromkeys(values or []))
+class InvalidToolAssignmentsError(ValueError):
+    """Raised when tool assignments are malformed, duplicated, or outside the active catalog."""
 
 
 async def _validate_catalog_resource_ids(db: Any, raw_ids: list[str] | None, model: Any, label: str) -> list[str]:
@@ -74,6 +80,34 @@ async def validate_skill_ids(db: Any, skill_ids: list[str] | None) -> list[str]:
 
 async def validate_artifact_ids(db: Any, artifact_ids: list[str] | None) -> list[str]:
     return await _validate_catalog_resource_ids(db, artifact_ids, ArtifactModel, "artifact")
+
+
+async def validate_tool_names(db: Any, tool_names: list[str] | None) -> list[str]:
+    """Validate exact, unique, active catalog tool names before assignment."""
+    names = list(tool_names or [])
+    if not names:
+        return []
+
+    seen: set[str] = set()
+    for index, name in enumerate(names):
+        if not isinstance(name, str) or not name or not name.strip():
+            raise InvalidToolAssignmentsError(f"tool_assignments[{index}] must be a non-empty string")
+        if name != name.strip():
+            raise InvalidToolAssignmentsError(
+                f"tool_assignments[{index}] must match the catalog name exactly without surrounding whitespace"
+            )
+        if name in seen:
+            raise InvalidToolAssignmentsError(f"Duplicate tool assignment name at index {index}: {name!r}")
+        seen.add(name)
+
+    async with db.async_session_factory() as session:
+        rows = await session.execute(select(ToolModel.name).where(ToolModel.name.in_(names), ToolModel.is_active))
+        existing = set(rows.scalars().all())
+
+    missing = [name for name in names if name not in existing]
+    if missing:
+        raise InvalidToolAssignmentsError(f"Tools not found or inactive: {', '.join(missing)}")
+    return names
 
 
 async def reconcile_agent_skills(db: Any, agent_id: str, skill_ids: list[str]) -> None:
@@ -138,7 +172,7 @@ class SubAgentService:
         agent_id = str(uuid.uuid4())
         _created_at = utc_now_naive()
         agent_label = label if label else None
-        selected_tool_names = _dedupe_preserving_order(tool_assignments)
+        selected_tool_names = await validate_tool_names(db, tool_assignments)
         validated_kb_ids = await validate_knowledge_base_ids(db, knowledge_bases)
         validated_skill_ids = await validate_skill_ids(db, skill_ids)
         validated_artifact_ids = await validate_artifact_ids(db, artifact_ids)
@@ -278,7 +312,7 @@ class SubAgentService:
         if "tool_assignments" in updates:
             current_metadata = dict(updates.get("metadata") or original_metadata)
             original_tool_assignments = list(current_metadata.get("tool_assignments") or [])
-            new_tool_assignments = _dedupe_preserving_order(updates.pop("tool_assignments"))
+            new_tool_assignments = await validate_tool_names(db, updates.pop("tool_assignments"))
             current_metadata["tool_assignments"] = new_tool_assignments
             updates["metadata"] = current_metadata
             updates["tool_count"] = len(new_tool_assignments)
@@ -337,7 +371,6 @@ class SubAgentService:
                     db,
                     agent_id,
                     new_tool_assignments,
-                    previous_tool_names=original_tool_assignments,
                 )
         except Exception:
             if kb_reconciled and original_kb_ids is not None:
@@ -392,18 +425,8 @@ class SubAgentService:
         db: Any,
         agent_id: str,
         desired_tool_names: list[str],
-        *,
-        previous_tool_names: list[str] | None = None,
     ) -> None:
-        desired_names = list(dict.fromkeys(desired_tool_names))
-        for tool_name in desired_names:
-            await db.assign_tool_to_agent(agent_id, tool_name)
-
-        desired_name_set = set(desired_names)
-        active_name_set = set(await db.get_agent_tool_names(agent_id))
-        previous_name_set = set(previous_tool_names or [])
-        for tool_name in sorted((active_name_set | previous_name_set) - desired_name_set):
-            await db.unassign_tool_from_agent(agent_id, tool_name)
+        await db.replace_agent_tool_assignments(agent_id, desired_tool_names)
 
     @staticmethod
     async def delete_sub_agent(agent_id: str, parent_agent_id: str | None = None) -> bool:

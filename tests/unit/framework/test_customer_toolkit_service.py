@@ -55,6 +55,17 @@ class _ToolkitDbSessionMixin:
         return _NoopAsyncSession()
 
 
+class _SingleValueResult:
+    def __init__(self, value: str | None) -> None:
+        self.value = value
+
+    def fetchone(self):
+        return None if self.value is None else type("Row", (), {"id": self.value})()
+
+    def scalar_one_or_none(self) -> str | None:
+        return self.value
+
+
 @pytest.fixture(autouse=True)
 def _clear_customer_tool_deps() -> None:
     clear_customer_tool_integration_dependencies()
@@ -67,6 +78,50 @@ def test_preview_customer_toolkit_source_accepts_jsdoc_module() -> None:
     assert preview["module_name"] == "acme-tools"
     assert preview["tools"][0]["name"] == "customer_echo"
     assert preview["tools"][0]["network_allowlist"] == ["api.example.com"]
+
+
+@pytest.mark.asyncio
+async def test_resolve_target_agent_ids_rejects_inactive_agents(monkeypatch: pytest.MonkeyPatch) -> None:
+    executed_sql: list[str] = []
+
+    class _InactiveAgentSession(_NoopAsyncSession):
+        async def execute(self, statement, *_args, **_kwargs):
+            executed_sql.append(str(statement))
+            return _SingleValueResult(None)
+
+    class _InactiveAgentDb(_ToolkitDbSessionMixin):
+        def async_session_factory(self):
+            return _InactiveAgentSession()
+
+    async def fake_get_database():
+        return _InactiveAgentDb()
+
+    monkeypatch.setattr(module, "get_database", fake_get_database)
+
+    with pytest.raises(module.CustomerToolkitError, match="Active agent 'disabled-agent' not found"):
+        await module._resolve_target_agent_ids(["disabled-agent"])
+
+    assert "AND is_active = true" in executed_sql[0]
+
+
+@pytest.mark.asyncio
+async def test_assign_tool_to_agents_rechecks_active_agent_in_write_transaction() -> None:
+    executed_sql: list[str] = []
+
+    class _InactiveAgentSession(_NoopAsyncSession):
+        async def execute(self, statement, *_args, **_kwargs):
+            executed_sql.append(str(statement))
+            return _SingleValueResult(None)
+
+    with pytest.raises(module.CustomerToolkitError, match="Active agent 'disabled-agent' not found"):
+        await module._assign_tool_to_agents(
+            ["disabled-agent"],
+            "customer_echo",
+            session=_InactiveAgentSession(),
+        )
+
+    assert "a.is_active = true" in executed_sql[0]
+    assert "RETURNING tool_name" in executed_sql[0]
 
 
 @pytest.mark.asyncio
@@ -351,6 +406,8 @@ async def test_uninstall_customer_toolkit_marks_tools_deleted(monkeypatch: pytes
     assert any(
         params.get("inactive_reason") == "deleted" for statement, params in executed if "inactive_reason" in statement
     )
+    assignment_update_sql = next(statement for statement, _params in executed if "UPDATE agent_tools" in statement)
+    assert "assignment_source" not in assignment_update_sql
     assert get_tool_integration_dependencies("customer_echo") == ()
 
 
@@ -379,3 +436,4 @@ async def test_reactivate_tool_scopes_agent_assignments_to_target_agents() -> No
     _, params = agent_tool_updates[0]
     assert params["agent_ids"] == ["agent-a", "agent-b"]
     assert "agent_id = ANY(:agent_ids)" in agent_tool_updates[0][0]
+    assert "assignment_source" not in agent_tool_updates[0][0]

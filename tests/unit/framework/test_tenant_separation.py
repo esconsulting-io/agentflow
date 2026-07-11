@@ -7,6 +7,7 @@ registries are properly scoped per-tenant and never leak across tenants.
 No database required — all dependencies are mocked.
 """
 
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
 
@@ -242,38 +243,30 @@ class TestTenantToolState:
         tools_for_a = tool_state._resolve_effective_tools_for_agent(
             "AgentA",
             code_tools={},
-            decorator_targets_by_tool={},
         )
         tool_names = {t.name for t in tools_for_a}
         assert "tool_a" in tool_names
         assert "tool_b" not in tool_names
         assert "tool_unassigned" not in tool_names
 
-    def test_db_assignment_does_not_extend_decorator_targets(self, tool_state):
-        """System tool placement is code-owned; tenant rows can disable, not retarget."""
+    def test_active_db_assignment_grants_code_tool_outside_decorator_default(self, tool_state):
+        """Persisted assignment rows, not decorator defaults, govern runtime access."""
         tool_sf = _make_mock_tool("salesforce_query")
         code_tools = {"salesforce_query": tool_sf}
 
-        decorator_declared_targets = {"salesforce_query": {"RecordsAgent"}}
         tool_state._tenant_active_assignments["salesforce_query"] = {"MainAgent"}
 
         tools = tool_state._resolve_effective_tools_for_agent(
             "RecordsAgent",
             code_tools=code_tools,
-            decorator_targets_by_tool=decorator_declared_targets,
         )
+        assert not any(t.name == "salesforce_query" for t in tools)
+
+        tools = tool_state._resolve_effective_tools_for_agent("MainAgent", code_tools=code_tools)
         assert any(t.name == "salesforce_query" for t in tools)
 
-        for agent_name in ("MainAgent", "OtherAgent"):
-            tools = tool_state._resolve_effective_tools_for_agent(
-                agent_name,
-                code_tools=code_tools,
-                decorator_targets_by_tool=decorator_declared_targets,
-            )
-            assert not any(t.name == "salesforce_query" for t in tools)
-
-    def test_db_assignment_does_not_restrict_unscoped_system_tools(self, tool_state):
-        """A global system tool remains global unless an explicit inactive row disables it for an agent."""
+    def test_unscoped_system_tool_still_requires_persisted_assignment(self, tool_state):
+        """Unscoped decorators seed all agents but do not bypass persisted state."""
         tool = _make_mock_tool("global_search")
         code_tools = {"global_search": tool}
         tool_state._tenant_active_assignments["global_search"] = {"MainAgent"}
@@ -281,30 +274,18 @@ class TestTenantToolState:
         tools = tool_state._resolve_effective_tools_for_agent(
             "RecordsAgent",
             code_tools=code_tools,
-            decorator_targets_by_tool={},
         )
 
-        assert any(t.name == "global_search" for t in tools)
-
-        tool_state._tenant_disabled_assignments["global_search"] = {"RecordsAgent"}
-        tools = tool_state._resolve_effective_tools_for_agent(
-            "RecordsAgent",
-            code_tools=code_tools,
-            decorator_targets_by_tool={},
-        )
         assert not any(t.name == "global_search" for t in tools)
 
-    def test_disabled_db_assignment_overrides_decorator_target(self, tool_state):
-        """Explicitly disabled rows are a hard ceiling over decorator targets."""
+    def test_inactive_db_assignment_does_not_grant_decorator_target(self, tool_state):
+        """An inactive row is absent from the runtime's active assignment set."""
         tool_sf = _make_mock_tool("salesforce_query")
         code_tools = {"salesforce_query": tool_sf}
-        decorator_declared_targets = {"salesforce_query": {"RecordsAgent"}}
-        tool_state._tenant_disabled_assignments["salesforce_query"] = {"RecordsAgent"}
 
         tools = tool_state._resolve_effective_tools_for_agent(
             "RecordsAgent",
             code_tools=code_tools,
-            decorator_targets_by_tool=decorator_declared_targets,
         )
 
         assert not any(t.name == "salesforce_query" for t in tools)
@@ -319,7 +300,6 @@ class TestTenantToolState:
 
         assert tool_state._loaded is False
         assert len(tool_state._tenant_active_assignments) == 0
-        assert len(tool_state._tenant_disabled_assignments) == 0
         assert tool_state._active_system_tool_names is None
         assert len(tool_state._user_tools) == 0
 
@@ -407,11 +387,11 @@ class TestTenantToolState:
         active_tool = _make_mock_tool("active_tool")
         disabled_tool = _make_mock_tool("disabled_tool")
         tool_state._active_system_tool_names = {"active_tool"}
+        tool_state._tenant_active_assignments["active_tool"] = {"MainAgent"}
 
         tools = tool_state._resolve_effective_tools_for_agent(
             "MainAgent",
             code_tools={"active_tool": active_tool, "disabled_tool": disabled_tool},
-            decorator_targets_by_tool={"active_tool": {"MainAgent"}, "disabled_tool": {"MainAgent"}},
         )
 
         assert [tool.name for tool in tools] == ["active_tool"]
@@ -457,8 +437,8 @@ class TestTenantToolState:
                 tool_registry._decorator_declared_targets.update(original_targets)
 
     @pytest.mark.asyncio
-    async def test_decorator_sync_preserves_explicit_inactive_assignment(self, tool_state):
-        """Code-declared tool targets recover sync-pruned rows but preserve explicit inactive conflicts."""
+    async def test_decorator_sync_only_updates_system_default_assignments(self, tool_state):
+        """User-owned active or inactive rows remain authoritative during convergence."""
         from framework.registry import tool_registry
 
         class _Result:
@@ -529,15 +509,17 @@ class TestTenantToolState:
 
         agent_tool_inserts = [sql for sql, _ in db.session.executions if "INSERT INTO agent_tools" in sql]
         assert agent_tool_inserts
-        assert "VALUES (:agent_id, :tool_name, '{}'::jsonb, true)" in agent_tool_inserts[0]
+        assert "assignment_source" in agent_tool_inserts[0]
         assert "ON CONFLICT (agent_id, tool_name) DO UPDATE SET" in agent_tool_inserts[0]
-        assert "agent_tools.config->>'disabled_reason'" in agent_tool_inserts[0]
-        assert "IN ('moved_from_decorator_target', 'removed_from_code')" in agent_tool_inserts[0]
-        assert "ELSE agent_tools.is_active" in agent_tool_inserts[0]
-        tool_upserts = [sql for sql, _ in db.session.executions if "ON CONFLICT (name) DO UPDATE SET" in sql]
+        assert "WHERE agent_tools.assignment_source = :assignment_source" in agent_tool_inserts[0]
+        tool_upserts = [
+            (sql, params) for sql, params in db.session.executions if "ON CONFLICT (name) DO UPDATE SET" in sql
+        ]
         assert tool_upserts
-        assert "tools.configuration->>'disabled_reason' = 'removed_from_code'" in tool_upserts[0]
-        assert "ELSE tools.is_active" in tool_upserts[0]
+        tool_upsert_sql, tool_upsert_params = tool_upserts[0]
+        assert "tools.configuration->>'disabled_reason' = 'removed_from_code'" in tool_upsert_sql
+        assert "ELSE tools.is_active" in tool_upsert_sql
+        assert "target_agents" not in json.loads(tool_upsert_params["config"])
 
     @pytest.mark.asyncio
     async def test_decorator_sync_expands_role_targets_from_registered_and_db_sub_agents(self, tool_state, monkeypatch):
@@ -648,8 +630,8 @@ class TestTenantToolState:
         }
 
     @pytest.mark.asyncio
-    async def test_decorator_sync_does_not_prune_unscoped_system_tool_rows(self, tool_state):
-        """Unscoped system tools are global; active rows are not stale moved assignments."""
+    async def test_decorator_sync_prunes_only_defaults_outside_unscoped_agent_set(self, tool_state):
+        """Unscoped defaults cover all active agents while preserving user-owned rows."""
         from framework.registry import tool_registry
 
         class _Result:
@@ -717,14 +699,14 @@ class TestTenantToolState:
                 tool_registry._decorator_declared_targets.clear()
                 tool_registry._decorator_declared_targets.update(original_targets)
 
-        prune_statements = [
-            sql for sql in db.session.executions if "UPDATE agent_tools" in sql and "SET is_active = false" in sql
-        ]
-        assert prune_statements == []
+        prune_statements = [sql for sql in db.session.executions if "DELETE FROM agent_tools at" in sql]
+        assert len(prune_statements) == 1
+        assert "at.assignment_source = :assignment_source" in prune_statements[0]
+        assert "a.name = ANY" in prune_statements[0]
 
     @pytest.mark.asyncio
-    async def test_decorator_sync_reactivates_sync_disabled_global_tool_rows(self, tool_state):
-        """Unscoped tools recover rows disabled by earlier code-sync pruning."""
+    async def test_decorator_sync_materializes_unscoped_defaults_for_all_agents(self, tool_state):
+        """Unscoped decorators seed assignments instead of bypassing persistence at runtime."""
         from framework.registry import tool_registry
 
         class _Result:
@@ -748,11 +730,7 @@ class TestTenantToolState:
             async def execute(self, statement, params=None):
                 sql = str(statement)
                 self.executions.append((sql, params))
-                if (
-                    "UPDATE agent_tools" in sql
-                    and "SET is_active = true" in sql
-                    and "COALESCE(config, '{}'::jsonb)->>'disabled_reason'" in sql
-                ):
+                if "INSERT INTO agent_tools" in sql:
                     return _Result(rowcount=1)
                 if "SELECT name FROM tools" in sql and "AND name = ANY(:active_names)" in sql:
                     return _Result(rows=[SimpleNamespace(name="global_tool"), SimpleNamespace(name="scoped_tool")])
@@ -801,23 +779,14 @@ class TestTenantToolState:
                 tool_registry._decorator_declared_targets.clear()
                 tool_registry._decorator_declared_targets.update(original_targets)
 
-        reactivation_statements = [
-            (sql, params)
-            for sql, params in db.session.executions
-            if (
-                "UPDATE agent_tools" in sql
-                and "SET is_active = true" in sql
-                and "COALESCE(config, '{}'::jsonb)->>'disabled_reason'" in sql
-            )
+        assignment_inserts = [
+            (sql, params) for sql, params in db.session.executions if "INSERT INTO agent_tools" in sql
         ]
-        assert synced == 1
-        assert len(reactivation_statements) == 1
-        sql, params = reactivation_statements[0]
-        assert "SET is_active = true" in sql
-        assert "SELECT id FROM agents WHERE is_active = true" in sql
-        assert "COALESCE(config, '{}'::jsonb)->>'disabled_reason'" in sql
-        assert "IN ('moved_from_decorator_target', 'removed_from_code')" in sql
-        assert params == {"tool_names": ["global_tool"]}
+        assert synced == 2
+        assert len(assignment_inserts) == 2
+        assert all("WHERE agent_tools.assignment_source = :assignment_source" in sql for sql, _ in assignment_inserts)
+        assert {params["tool_name"] for _, params in assignment_inserts} == {"global_tool", "scoped_tool"}
+        assert all(params["agent_id"] == "agent-main" for _, params in assignment_inserts)
 
 
 class TestGlobalToolRegistryTenantState:
@@ -828,6 +797,10 @@ class TestGlobalToolRegistryTenantState:
         from framework.registry import GlobalToolRegistry
 
         return GlobalToolRegistry()
+
+    def test_registry_has_no_manual_database_load_alias(self, tool_registry):
+        """Tenant state loads only through the lazy tenant-state contract."""
+        assert not hasattr(tool_registry, "load_from_database")
 
     @pytest.mark.asyncio
     async def test_get_tenant_state_creates_per_tenant(self, tool_registry):

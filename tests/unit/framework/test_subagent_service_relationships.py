@@ -10,7 +10,7 @@ import pytest
 
 from config.settings import DEFAULT_TOOL_LLM_CONFIG
 from framework.models.agent_models import AgentConfig
-from framework.services.subagent_service import SubAgentService
+from framework.services.subagent_service import InvalidToolAssignmentsError, SubAgentService
 
 pytestmark = pytest.mark.unit
 
@@ -126,6 +126,9 @@ class _FakeSession:
             return _Result(
                 rows=[(artifact_id,) for artifact_id in self._requested_active_catalog_ids(bound_params, "artifact")]
             )
+        if "FROM tools" in sql:
+            requested = self._requested_values(bound_params)
+            return _Result(rows=[(name,) for name in sorted(requested & self.agents_db.active_tool_names)])
         if "JOIN agents" in sql and "agent_subagents" in sql:
             parent_id = bound_params.get("parent_id") or bound_params.get("parent_id_1")
             active_only = "agent_subagents.is_active IS true" in sql or "agent_subagents.is_active = true" in sql
@@ -181,12 +184,17 @@ class _FakeSession:
         return None
 
     def _requested_active_catalog_ids(self, params: dict[str, Any], resource: str) -> list[str]:
+        requested = self._requested_values(params)
+        active_ids = self.agents_db.active_skill_ids if resource == "skill" else self.agents_db.active_artifact_ids
+        return sorted(requested & active_ids)
+
+    @staticmethod
+    def _requested_values(params: dict[str, Any]) -> set[str]:
         requested: set[str] = set()
         for value in params.values():
             if isinstance(value, list | tuple):
                 requested.update(str(item) for item in value)
-        active_ids = self.agents_db.active_skill_ids if resource == "skill" else self.agents_db.active_artifact_ids
-        return sorted(requested & active_ids)
+        return requested
 
 
 class _SessionContext:
@@ -214,6 +222,8 @@ class _FakeDB:
         self.updates: list[tuple[str, dict[str, Any]]] = []
         self.deleted_agents: list[str] = []
         self.active_tools: dict[str, set[str]] = {}
+        self.active_tool_names: set[str] = {"kept_tool", "new_tool", "old_tool", "stale_db_tool"}
+        self.replaced_tool_assignments: list[tuple[str, list[str]]] = []
         self.active_knowledge_bases: dict[str, set[str]] = {}
         self.active_skill_ids: set[str] = set()
         self.active_artifact_ids: set[str] = set()
@@ -266,8 +276,12 @@ class _FakeDB:
         self.active_tools.setdefault(agent_id, set()).discard(tool_name)
         return True
 
-    async def get_agent_tool_names(self, agent_id: str):
-        return sorted(self.active_tools.get(agent_id, set()))
+    async def replace_agent_tool_assignments(self, agent_id: str, tool_names: list[str]):
+        if self.fail_assign_tool_name in tool_names:
+            raise RuntimeError(f"failed to assign {self.fail_assign_tool_name}")
+        desired_names = list(dict.fromkeys(tool_names))
+        self.replaced_tool_assignments.append((agent_id, desired_names))
+        self.active_tools[agent_id] = set(desired_names)
 
     async def assign_knowledge_base(self, agent_id: str, knowledge_base_id: str):
         self.assigned_knowledge_bases.append((agent_id, knowledge_base_id))
@@ -497,15 +511,14 @@ async def test_update_sub_agent_syncs_tool_assignment_rows(fake_database):
 
     await SubAgentService.update_sub_agent(
         "user_child",
-        {"label": "New Label", "tool_assignments": ["kept_tool", "new_tool", "new_tool"]},
+        {"label": "New Label", "tool_assignments": ["kept_tool", "new_tool"]},
     )
 
     _, updates = fake_database.updates[0]
     assert updates["metadata"]["tool_assignments"] == ["kept_tool", "new_tool"]
     assert updates["metadata"]["label"] == "New Label"
     assert updates["tool_count"] == 2
-    assert fake_database.assigned_tools == [("user_child", "kept_tool"), ("user_child", "new_tool")]
-    assert fake_database.unassigned_tools == [("user_child", "old_tool"), ("user_child", "stale_db_tool")]
+    assert fake_database.replaced_tool_assignments == [("user_child", ["kept_tool", "new_tool"])]
 
 
 async def test_update_sub_agent_syncs_skill_and_artifact_assignment_rows(fake_database):
@@ -543,7 +556,7 @@ async def test_update_sub_agent_syncs_skill_and_artifact_assignment_rows(fake_da
     assert updates["metadata"]["skill_ids"] == [new_skill_id]
     assert updates["metadata"]["artifact_ids"] == [new_artifact_id]
     assert updates["tool_count"] == 0
-    assert fake_database.unassigned_tools == [("user_child", "old_tool")]
+    assert fake_database.replaced_tool_assignments == [("user_child", [])]
     assert fake_database.assigned_skills == [("user_child", new_skill_id)]
     assert fake_database.unassigned_skills == [("user_child", old_skill_id)]
     assert fake_database.assigned_artifacts == [("user_child", new_artifact_id)]
@@ -601,7 +614,7 @@ async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_data
         description="Created by the UI",
         label="Research Helper",
         require_approval=True,
-        tool_assignments=["kept_tool", "kept_tool", "new_tool"],
+        tool_assignments=["kept_tool", "new_tool"],
     )
 
     assert created.name == "New Child"
@@ -609,7 +622,37 @@ async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_data
     assert created.metadata["tool_assignments"] == ["kept_tool", "new_tool"]
     assert created.metadata["label"] == "Research Helper"
     assert created.metadata["require_approval"] is True
-    assert fake_database.assigned_tools == [(created.id, "kept_tool"), (created.id, "new_tool")]
+    assert fake_database.replaced_tool_assignments == [(created.id, ["kept_tool", "new_tool"])]
+
+
+@pytest.mark.parametrize(
+    ("tool_names", "message"),
+    [
+        (["kept_tool", "kept_tool"], "Duplicate tool assignment name"),
+        ([""], "must be a non-empty string"),
+        (["   "], "must be a non-empty string"),
+        ([" kept_tool"], "must match the catalog name exactly"),
+        (["kept_tool "], "must match the catalog name exactly"),
+    ],
+)
+async def test_create_sub_agent_rejects_non_exact_tool_assignments_without_writes(
+    fake_database,
+    tool_names: list[str],
+    message: str,
+) -> None:
+    original_agent_ids = set(fake_database.agents)
+
+    with pytest.raises(InvalidToolAssignmentsError, match=message):
+        await SubAgentService.create_sub_agent(
+            parent_agent_id="parent",
+            user_id="user-1",
+            name="Invalid Tool Child",
+            description="Must fail before persistence.",
+            tool_assignments=tool_names,
+        )
+
+    assert set(fake_database.agents) == original_agent_ids
+    assert fake_database.replaced_tool_assignments == []
 
 
 @pytest.mark.asyncio
@@ -628,7 +671,7 @@ async def test_create_sub_agent_with_empty_resources_creates_no_assignment_rows(
     assert created.metadata["tool_assignments"] == []
     assert created.metadata["skill_ids"] == []
     assert created.metadata["artifact_ids"] == []
-    assert fake_database.assigned_tools == []
+    assert fake_database.replaced_tool_assignments == [(created.id, [])]
     assert fake_database.assigned_knowledge_bases == []
     assert fake_database.assigned_skills == []
     assert fake_database.assigned_artifacts == []

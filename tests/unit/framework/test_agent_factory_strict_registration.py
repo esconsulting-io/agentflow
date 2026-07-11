@@ -408,7 +408,7 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
 
         agent = await AgentFactory.create_from_db("agent_123")
 
-        scoped_lookup.assert_awaited_once_with("FactoryGateAgent", agent_role=agent.role)
+        scoped_lookup.assert_awaited_once_with("FactoryGateAgent")
         assert agent.tool_manager.get_tool("customer_lookup") is customer_tool
         assert customer_tool.secure_execution is True
         assert customer_tool.sandbox_mode == "deno"
@@ -418,3 +418,57 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
         AgentFactory.clear_registrations()
         for name, impl in original_implementations.items():
             AgentFactory.register_implementation(name, impl)
+
+
+@pytest.mark.asyncio
+async def test_create_from_db_user_agent_reloads_assigned_code_tool_without_duplicate_registration(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    """Persisted assignments replace provisional decorator registrations for user agents."""
+
+    assigned_tool = Tool(name="assigned_code_tool", description="Assigned code tool", func=lambda: None)
+    agent_data = AgentConfig(
+        id="agent_123",
+        name="UserConfiguredAgent",
+        is_system_agent=False,
+        enable_reflection=False,
+    )
+
+    class AssignmentRows:
+        @staticmethod
+        def fetchall():
+            return [(assigned_tool.name,)]
+
+    class AssignmentSession:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, exc_type, exc, tb):
+            return False
+
+        async def execute(self, *_args, **_kwargs):
+            return AssignmentRows()
+
+    mock_db = SimpleNamespace(
+        get_agent=AsyncMock(return_value=agent_data),
+        async_session_factory=lambda: AssignmentSession(),
+    )
+
+    monkeypatch.setattr("framework.agents.agent_factory.get_database", AsyncMock(return_value=mock_db))
+    monkeypatch.setattr("framework.agents.agent.tool_registry.get_capability_tools", lambda: {})
+    monkeypatch.setattr(
+        "framework.agents.agent.tool_registry.get_code_tools_for_agent",
+        lambda _agent_name, **_kwargs: [assigned_tool],
+    )
+    monkeypatch.setattr(
+        "framework.agents.agent_factory.tool_registry.get_tool",
+        lambda name: assigned_tool if name == assigned_tool.name else None,
+    )
+    monkeypatch.setattr(AgentFactory, "_load_tool_catalog_approval_defaults", AsyncMock(return_value=None))
+    monkeypatch.setattr(AgentFactory, "_load_tool_config_overrides", AsyncMock(return_value=None))
+    monkeypatch.setattr(AgentFactory, "_load_agent_knowledge_bases", AsyncMock(return_value=None))
+    monkeypatch.setattr(AgentFactory, "_load_sub_agents", AsyncMock(return_value=None))
+
+    agent = await AgentFactory.create_from_db("agent_123")
+
+    assert agent.tool_manager.get_tool("assigned_code_tool") is assigned_tool

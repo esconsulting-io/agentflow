@@ -135,7 +135,6 @@ def test_tenant_tool_state_requires_active_assignment_for_user_tools():
         state._resolve_effective_tools_for_agent(
             "MainAgent",
             code_tools={},
-            decorator_targets_by_tool={},
         )
         == []
     )
@@ -144,20 +143,17 @@ def test_tenant_tool_state_requires_active_assignment_for_user_tools():
     assert state._resolve_effective_tools_for_agent(
         "MainAgent",
         code_tools={},
-        decorator_targets_by_tool={},
     ) == [user_tool]
 
 
 def test_tenant_tool_state_explicit_inactive_assignment_hides_code_tool():
     state = TenantToolState()
     code_tool = Tool(name="code_tool", description="code", func=lambda: "ok")
-    state._tenant_disabled_assignments[code_tool.name].add("MainAgent")
 
     assert (
         state._resolve_effective_tools_for_agent(
             "MainAgent",
             code_tools={code_tool.name: code_tool},
-            decorator_targets_by_tool={},
         )
         == []
     )

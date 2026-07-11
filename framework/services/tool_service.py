@@ -1115,7 +1115,8 @@ class ToolService:
             await session.execute(
                 sa.text("""
                     UPDATE agent_tools
-                    SET is_active = false, updated_at = CURRENT_TIMESTAMP
+                    SET is_active = false,
+                        updated_at = CURRENT_TIMESTAMP
                     WHERE tool_name = :tool_name
                 """),
                 {"tool_name": tool.name},

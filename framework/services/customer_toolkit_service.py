@@ -19,6 +19,7 @@ from framework.services.tool_service import (
     ToolData,
     ToolService,
 )
+from framework.tools.assignment import USER_ASSIGNMENT_SOURCE
 from framework.tools.jsdoc_tool_parser import (
     JSDocToolParserError,
     ParsedSandboxTool,
@@ -401,7 +402,8 @@ async def _resolve_target_agent_ids(target_agent_ids: list[str] | None) -> list[
                     """
                     SELECT id
                     FROM agents
-                    WHERE id = :agent_ref OR lower(name) = lower(:agent_ref)
+                    WHERE (id = :agent_ref OR lower(name) = lower(:agent_ref))
+                      AND is_active = true
                     LIMIT 1
                     """
                 ),
@@ -409,7 +411,7 @@ async def _resolve_target_agent_ids(target_agent_ids: list[str] | None) -> list[
             )
             row = result.fetchone()
             if row is None:
-                raise CustomerToolkitError(f"Agent {agent_ref!r} not found")
+                raise CustomerToolkitError(f"Active agent {agent_ref!r} not found")
             resolved.append(str(row.id))
     return resolved
 
@@ -417,18 +419,28 @@ async def _resolve_target_agent_ids(target_agent_ids: list[str] | None) -> list[
 async def _assign_tool_to_agents(agent_ids: list[str], tool_name: str, *, session: AsyncSession) -> list[str]:
     assigned: list[str] = []
     for agent_id in agent_ids:
-        await session.execute(
+        result = await session.execute(
             sa.text(
                 """
-                INSERT INTO agent_tools (agent_id, tool_name, config, is_active)
-                VALUES (:agent_id, :tool_name, '{}'::jsonb, true)
+                INSERT INTO agent_tools (agent_id, tool_name, config, is_active, assignment_source)
+                SELECT a.id, :tool_name, '{}'::jsonb, true, :assignment_source
+                FROM agents a
+                WHERE a.id = :agent_id AND a.is_active = true
                 ON CONFLICT (agent_id, tool_name) DO UPDATE SET
                     is_active = true,
+                    assignment_source = :assignment_source,
                     updated_at = CURRENT_TIMESTAMP
+                RETURNING tool_name
                 """
             ),
-            {"agent_id": agent_id, "tool_name": tool_name},
+            {
+                "agent_id": agent_id,
+                "tool_name": tool_name,
+                "assignment_source": USER_ASSIGNMENT_SOURCE,
+            },
         )
+        if result.scalar_one_or_none() is None:
+            raise CustomerToolkitError(f"Active agent {agent_id!r} not found")
         assigned.append(agent_id)
     return assigned
 
@@ -458,7 +470,8 @@ async def _deactivate_tool(session: AsyncSession, tool_id: str, tool_name: str) 
         sa.text(
             """
             UPDATE agent_tools
-            SET is_active = false, updated_at = CURRENT_TIMESTAMP
+            SET is_active = false,
+                updated_at = CURRENT_TIMESTAMP
             WHERE tool_name = :tool_name
             """
         ),
@@ -491,12 +504,16 @@ async def _reactivate_tool(
         sa.text(
             """
             UPDATE agent_tools
-            SET is_active = true, updated_at = CURRENT_TIMESTAMP
+            SET is_active = true,
+                updated_at = CURRENT_TIMESTAMP
             WHERE tool_name = :tool_name
               AND agent_id = ANY(:agent_ids)
             """
         ),
-        {"tool_name": tool_name, "agent_ids": agent_ids},
+        {
+            "tool_name": tool_name,
+            "agent_ids": agent_ids,
+        },
     )
 
 

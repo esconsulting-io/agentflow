@@ -18,6 +18,7 @@ from framework.integrations.manifests import IntegrationManifest, get_integratio
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.snowflake_service import SnowflakeTenantClient
+from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE
 
 logger = get_logger()
 
@@ -321,8 +322,8 @@ class NativeIntegrationProvisioningService:
                 WITH requested(tool_name, agent_name) AS (
                     VALUES {values_sql}
                 )
-                INSERT INTO agent_tools (agent_id, tool_name, config, is_active)
-                SELECT a.id, requested.tool_name, '{{}}'::jsonb, true
+                INSERT INTO agent_tools (agent_id, tool_name, config, is_active, assignment_source)
+                SELECT a.id, requested.tool_name, '{{}}'::jsonb, true, :assignment_source
                 FROM requested
                 JOIN agents a
                     ON a.name = requested.agent_name
@@ -335,7 +336,7 @@ class NativeIntegrationProvisioningService:
                 ON CONFLICT (agent_id, tool_name) DO NOTHING
                 RETURNING agent_tools.tool_name
             """),
-            params,
+            {**params, "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE},
         )
         return [row.tool_name for row in result]
 

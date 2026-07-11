@@ -49,12 +49,7 @@ class _FakeSession:
         sql = str(statement)
         if "FROM agent_tools" in sql:
             agent_id = params["agent_id"]
-            tool_names = set(params["tool_names"])
-            rows = [
-                (tool_name, is_active)
-                for tool_name, is_active in self.tool_states.get(agent_id, {}).items()
-                if tool_name in tool_names
-            ]
+            rows = [(tool_name,) for tool_name, is_active in self.tool_states.get(agent_id, {}).items() if is_active]
             return _Result(rows=rows)
         if "FROM agent_subagents" in sql:
             return _Result(
@@ -216,7 +211,7 @@ async def test_user_created_sub_agent_metadata_require_approval_sets_dispatch_co
     assert child.approval_config.timeout_seconds == 300
 
 
-async def test_user_created_agent_metadata_tools_respect_disabled_assignment_rows(monkeypatch):
+async def test_user_created_agent_loads_only_active_persisted_tool_assignments(monkeypatch):
     from framework.registry import tool_registry
     from framework.tools.tool import Tool
 
@@ -225,7 +220,7 @@ async def test_user_created_agent_metadata_tools_respect_disabled_assignment_row
         id="tool_parent",
         name="ToolParent",
         is_system_agent=False,
-        metadata={"tool_assignments": ["enabled_tool", "disabled_tool", "missing_row_tool"]},
+        metadata={"tool_assignments": ["disabled_tool", "missing_row_tool"]},
     )
     db.session = _FakeSession(
         relationships={"tool_parent": []},
@@ -240,12 +235,8 @@ async def test_user_created_agent_metadata_tools_respect_disabled_assignment_row
     async def _get_database():
         return db
 
-    async def _get_tenant_state():
-        return type("_TenantState", (), {"get_user_tool": lambda _self, _name: None})()
-
     monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
     monkeypatch.setattr(tool_registry, "get_tool", lambda name: tools.get(name))
-    monkeypatch.setattr(tool_registry, "get_tenant_state", _get_tenant_state)
 
     parent = await AgentFactory.create_from_db("tool_parent")
 

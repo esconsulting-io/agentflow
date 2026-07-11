@@ -1652,13 +1652,23 @@ class AgentTools(Base):
     __tablename__ = "agent_tools"
 
     agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
-    tool_name = Column(String(255), primary_key=True)
-    config = Column(JSONB, server_default="{}")
+    tool_name = Column(
+        String(255),
+        ForeignKey("tools.name", ondelete="CASCADE", onupdate="CASCADE"),
+        primary_key=True,
+    )
+    config = Column(JSONB, server_default="{}", nullable=False)
     is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
+    assignment_source = Column(String(32), server_default="user", nullable=False)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), nullable=False)
 
     __table_args__ = (
+        CheckConstraint(
+            "assignment_source IN ('system_default', 'user')",
+            name="check_agent_tools_assignment_source",
+        ),
+        CheckConstraint("jsonb_typeof(config) = 'object'", name="check_agent_tools_config_object"),
         Index("idx_agent_tools_agent", "agent_id"),
         Index("idx_agent_tools_active", "is_active"),
     )

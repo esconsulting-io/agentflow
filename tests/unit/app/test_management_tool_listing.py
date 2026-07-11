@@ -541,7 +541,8 @@ async def test_list_tools_include_disabled_returns_inactive_assignment_with_conf
             return False
 
         async def execute(self, statement, *_args, **_kwargs):
-            assert "JOIN agents a ON a.id = at.agent_id" in str(statement)
+            assert "JOIN tools t ON t.name = at.tool_name" in str(statement)
+            assert "JOIN agents" not in str(statement)
             return FakeRows()
 
     class FakeDB:
@@ -629,7 +630,7 @@ async def test_get_agent_tool_assignments_keeps_user_agent_system_tool_rows(
     monkeypatch.setattr(management, "get_database", fake_get_database)
     monkeypatch.setattr(management, "tool_registry", FakeRegistry())
 
-    result = await management._get_agent_tool_assignments("user-sub-agent", "CustomerSubAgent")
+    result = await management._get_agent_tool_assignments("user-sub-agent")
 
     assert result["parent_tool"].enabled is False
     assert result["parent_tool"].tool_id == "parent-tool-id"
@@ -684,7 +685,7 @@ async def test_get_agent_tool_assignments_skips_deleted_persisted_tools(
     monkeypatch.setattr(management, "get_database", fake_get_database)
     monkeypatch.setattr(management, "tool_registry", FakeRegistry())
 
-    result = await management._get_agent_tool_assignments("agent-main", "MainAgent")
+    result = await management._get_agent_tool_assignments("agent-main")
 
     assert "deleted_tool" not in result
     assert result["disabled_tool"].tool_id == "disabled-tool-id"
@@ -1221,7 +1222,7 @@ async def test_update_tool_enabled_allows_capability_assignments(monkeypatch: py
     async def fake_resolve_tool_for_enablement(_agent, _tool_identifier: str):
         return capability_tool, None
 
-    async def fake_get_agent_tool_assignments(_agent_id: str, _agent_name: str):
+    async def fake_get_agent_tool_assignments(_agent_id: str):
         return {"planning": management.ToolAssignmentState(enabled=True, config={})}
 
     class FakeRegistry:
@@ -1255,6 +1256,107 @@ async def test_update_tool_enabled_allows_capability_assignments(monkeypatch: py
 
     assert fake_db.assigned == [("agent-main", "planning")]
     assert result.name == "planning"
+    assert result.enabled is True
+
+
+@pytest.mark.asyncio
+async def test_update_tool_enabled_allows_new_active_catalog_tool_for_customized_agent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    future_tool = _runtime_tool("future_tool", id="future-tool-id")
+    persisted_tool = ToolData(
+        id="future-tool-id",
+        name="future_tool",
+        description="Future tool.",
+        function_code="",
+        is_system_tool=True,
+        is_active=True,
+    )
+
+    class FakeToolManager:
+        @staticmethod
+        def get_tool(_name: str):
+            return None
+
+        @staticmethod
+        def get_effective_approval_config(_name: str):
+            return None
+
+    class FakeAgent:
+        name = "CustomizedAgent"
+        tool_manager = FakeToolManager()
+        registered: list[str] = []
+
+        @classmethod
+        def register_tool(cls, tool):
+            cls.registered.append(tool.name)
+
+    class FakeDB:
+        def __init__(self) -> None:
+            self.assigned: list[tuple[str, str]] = []
+
+        async def assign_tool_to_agent(self, agent_id: str, tool_name: str) -> bool:
+            self.assigned.append((agent_id, tool_name))
+            return True
+
+    fake_db = FakeDB()
+    assignment_reads = 0
+
+    async def fake_require_agent_control_plane_admin(_current_user):
+        return None
+
+    async def fake_get_agent_by_id(_agent_id: str):
+        return FakeAgent()
+
+    async def fake_get_database():
+        return fake_db
+
+    async def fake_resolve_tool_for_enablement(_agent, _tool_identifier: str):
+        return future_tool, persisted_tool
+
+    async def fake_get_agent_tool_assignments(_agent_id: str):
+        nonlocal assignment_reads
+        assignment_reads += 1
+        assignments = {
+            "existing_tool": management.ToolAssignmentState(enabled=False, config={}),
+        }
+        if assignment_reads > 1:
+            assignments["future_tool"] = management.ToolAssignmentState(
+                enabled=True,
+                config={},
+                persisted_tool=persisted_tool,
+            )
+        return assignments
+
+    class FakeRegistry:
+        @staticmethod
+        async def invalidate_cache(_agent_id: str):
+            return None
+
+    class FakeToolRegistry:
+        @staticmethod
+        def invalidate_tenant_state():
+            return None
+
+    FakeAgent.registered.clear()
+    monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
+    monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
+    monkeypatch.setattr(management, "get_database", fake_get_database)
+    monkeypatch.setattr(management, "_resolve_tool_for_enablement", fake_resolve_tool_for_enablement)
+    monkeypatch.setattr(management, "_get_agent_tool_assignments", fake_get_agent_tool_assignments)
+    monkeypatch.setattr(management, "get_agent_registry", lambda: FakeRegistry())
+    monkeypatch.setattr(management, "tool_registry", FakeToolRegistry())
+
+    result = await management.update_tool_enabled(
+        management.ToolAvailabilityUpdate(enabled=True),
+        id="customized-agent",
+        tool_identifier="future-tool-id",
+        current_user=_user_principal(),
+    )
+
+    assert fake_db.assigned == [("customized-agent", "future_tool")]
+    assert FakeAgent.registered == ["future_tool"]
+    assert result.name == "future_tool"
     assert result.enabled is True
 
 
@@ -1293,7 +1395,7 @@ async def test_update_tool_enabled_rejects_agent_enable_when_tool_is_globally_di
     async def fake_resolve_tool_for_enablement(_agent, _tool_identifier: str):
         return disabled_tool, None
 
-    async def fake_get_agent_tool_assignments(_agent_id: str, _agent_name: str):
+    async def fake_get_agent_tool_assignments(_agent_id: str):
         return {
             "search_web": management.ToolAssignmentState(
                 enabled=False,
@@ -1363,7 +1465,7 @@ async def test_update_tool_enabled_rejects_stale_agent_enable_when_persisted_too
     async def fake_resolve_tool_for_enablement(_agent, _tool_identifier: str):
         return disabled_tool, persisted_tool
 
-    async def fake_get_agent_tool_assignments(_agent_id: str, _agent_name: str):
+    async def fake_get_agent_tool_assignments(_agent_id: str):
         return {}
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
@@ -1413,7 +1515,7 @@ async def test_update_tool_enabled_rejects_unassigned_registry_tool(monkeypatch:
     async def fake_resolve_tool_for_enablement(_agent, _tool_identifier: str):
         return registry_tool, None
 
-    async def fake_get_agent_tool_assignments(_agent_id: str, _agent_name: str):
+    async def fake_get_agent_tool_assignments(_agent_id: str):
         return {}
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
@@ -1499,7 +1601,7 @@ async def test_update_tool_approval_rejects_unassigned_tool(monkeypatch: pytest.
     async def fake_resolve_tool_for_enablement(_agent, _tool_identifier: str):
         return runtime_tool, None
 
-    async def fake_get_agent_tool_assignments(_agent_id: str, _agent_name: str):
+    async def fake_get_agent_tool_assignments(_agent_id: str):
         return {}
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)

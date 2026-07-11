@@ -93,8 +93,11 @@ class ResearchAgent(SubAgent):         # Must inherit SubAgent, NOT Agent
 @sub_agent(name="DeepDigger", parents=["ResearchAgent"], ...)
 ```
 
-Tools do **not** cascade through the parent graph — each agent sees only tools explicitly targeted at it via
-`@tool(agent=...)`, `@tool(agent_role="agent")`, or `@tool(agent_role="sub_agent")`.
+Tools do **not** cascade through the parent graph. `@tool(agent=...)`, `@tool(agent_role="agent")`, and
+`@tool(agent_role="sub_agent")` define initial `system_default` assignments during tenant convergence. Runtime
+availability comes only from active `agent_tools` rows. Any user enable/disable, config update, or exact creation-time
+selection marks the agent's assignment state as user-owned, so later convergence must not add or replace defaults for
+that agent.
 
 Key parameters: `name`, `label`, `description`, `parents` (parent agent names), `system_prompt`, `llm_config`, `reasoning_effort`, `max_tokens`, `icon`, `icon_type`, `enable_reflection`, `require_approval`, `custom_instructions`, `additional_context_for_prompt`, `evictable` (defaults to `True`; see *Sub-Agent Output Eviction* below), plus `voice` and `style` defaults pulled from `framework/personalization.py` (persisted on the `agents.voice` / `agents.style` columns added in `0059_agent_voice_style_defaults.py`). Parent agents can override a sub-agent invocation's `voice` / `style` per call through the sub-agent tool schema. Planning is instruction-driven and exposed through normally registered tools. Retrieval is not an agent capability flag: request-scoped KB context comes from the `knowledge_bases` request field, and direct/model-callable retrieval is exposed through normally registered or assigned tools.
 

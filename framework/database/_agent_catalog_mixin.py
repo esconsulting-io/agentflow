@@ -15,6 +15,7 @@ from framework.database.migration_models import Agent
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
+from framework.tools.assignment import USER_ASSIGNMENT_SOURCE
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -321,7 +322,7 @@ class _AgentCatalogMixin:
             raise
 
     async def assign_tool_to_agent(self, agent_id: str, tool_name: str, config: dict[str, Any] | None = None) -> bool:
-        """Assign a tool to an agent in the agent_tools junction table.
+        """Persist a user-owned active tool assignment.
 
         Acquires the same transaction-scoped advisory lock that
         ``ToolService.delete_tool`` uses. Without it, a concurrent
@@ -340,25 +341,43 @@ class _AgentCatalogMixin:
                 # when callers are only re-asserting that a tool should be assigned.
                 config_json = json.dumps(config if config is not None else {})
                 preserve_existing_config = config is None
-                await session.execute(
+                result = await session.execute(
                     text("""
-                        INSERT INTO agent_tools (agent_id, tool_name, config, is_active)
-                        VALUES (:agent_id, :tool_name, CAST(:config AS jsonb), true)
+                        INSERT INTO agent_tools (
+                            agent_id, tool_name, config, is_active, assignment_source
+                        )
+                        SELECT
+                            a.id,
+                            t.name,
+                            CAST(:config AS jsonb),
+                            true,
+                            :assignment_source
+                        FROM agents a
+                        JOIN tools t ON t.name = :tool_name AND t.is_active = true
+                        WHERE a.id = :agent_id AND a.is_active = true
                         ON CONFLICT (agent_id, tool_name) DO UPDATE SET
                             config = CASE
-                                WHEN :preserve_existing_config THEN agent_tools.config
+                                WHEN :preserve_existing_config
+                                THEN agent_tools.config
                                 ELSE CAST(:config AS jsonb)
                             END,
                             is_active = true,
+                            assignment_source = :assignment_source,
                             updated_at = CURRENT_TIMESTAMP
+                        RETURNING tool_name
                     """),
                     {
                         "agent_id": agent_id,
                         "tool_name": tool_name,
                         "config": config_json,
                         "preserve_existing_config": preserve_existing_config,
+                        "assignment_source": USER_ASSIGNMENT_SOURCE,
                     },
                 )
+                if result.scalar_one_or_none() is None:
+                    raise ValueError(
+                        f"Cannot assign tool '{tool_name}' to agent '{agent_id}': active tool or agent not found"
+                    )
                 await session.commit()
                 logger.debug(f"Assigned tool '{tool_name}' to agent {agent_id}")
                 return True
@@ -367,37 +386,117 @@ class _AgentCatalogMixin:
             raise
 
     async def unassign_tool_from_agent(self, agent_id: str, tool_name: str) -> bool:
-        """Deactivate a tool assignment, creating an explicit inactive row when needed."""
+        """Persist a user-owned inactive tool assignment."""
         try:
             async with self.async_session_factory() as session:
                 result = await session.execute(
                     text("""
-                        INSERT INTO agent_tools (agent_id, tool_name, config, is_active)
-                        VALUES (:agent_id, :tool_name, '{}'::jsonb, false)
+                        INSERT INTO agent_tools (
+                            agent_id, tool_name, config, is_active, assignment_source
+                        )
+                        SELECT
+                            a.id,
+                            t.name,
+                            '{}'::jsonb,
+                            false,
+                            :assignment_source
+                        FROM agents a
+                        JOIN tools t ON t.name = :tool_name
+                        WHERE a.id = :agent_id AND a.is_active = true
                         ON CONFLICT (agent_id, tool_name) DO UPDATE SET
                             is_active = false,
+                            assignment_source = :assignment_source,
                             updated_at = CURRENT_TIMESTAMP
+                        RETURNING tool_name
                     """),
-                    {"agent_id": agent_id, "tool_name": tool_name},
+                    {
+                        "agent_id": agent_id,
+                        "tool_name": tool_name,
+                        "assignment_source": USER_ASSIGNMENT_SOURCE,
+                    },
                 )
+                if result.scalar_one_or_none() is None:
+                    raise ValueError(
+                        f"Cannot unassign tool '{tool_name}' from agent '{agent_id}': tool or active agent not found"
+                    )
                 await session.commit()
                 logger.debug(f"Unassigned tool '{tool_name}' from agent {agent_id}")
-                return result.rowcount > 0
+                return True
         except SQLAlchemyError as e:
             logger.error(f"Failed to unassign tool '{tool_name}' from agent {agent_id}: {e}")
             raise
 
-    async def get_agent_tool_names(self, agent_id: str) -> list[str]:
-        """Get all tool names assigned to an agent."""
+    async def replace_agent_tool_assignments(self, agent_id: str, tool_names: list[str]) -> None:
+        """Replace an agent's selection with an exact, user-owned catalog snapshot.
+
+        Every currently active catalog tool receives an explicit row. Selected
+        names are active; all others are inactive. This prevents a later seed
+        pass from filling omitted defaults back into a user-created selection.
+        """
+        desired_names = list(tool_names)
+        seen_names: set[str] = set()
+        for index, tool_name in enumerate(desired_names):
+            if not isinstance(tool_name, str) or not tool_name or tool_name != tool_name.strip():
+                raise ValueError(f"tool_names[{index}] must be a non-empty exact catalog name")
+            if tool_name in seen_names:
+                raise ValueError(f"Duplicate tool assignment name at index {index}: {tool_name!r}")
+            seen_names.add(tool_name)
         try:
             async with self.async_session_factory() as session:
-                result = await session.execute(
-                    text("SELECT tool_name FROM agent_tools WHERE agent_id = :agent_id AND is_active = true"),
+                for tool_name in sorted(desired_names):
+                    await session.execute(
+                        text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                        {"lock_key": f"tool:{tool_name}"},
+                    )
+                if desired_names:
+                    existing_result = await session.execute(
+                        text("""
+                            SELECT name
+                            FROM tools
+                            WHERE is_active = true
+                              AND name = ANY(CAST(:tool_names AS text[]))
+                        """),
+                        {"tool_names": desired_names},
+                    )
+                    existing_names = {str(name) for name in existing_result.scalars().all()}
+                    missing_names = [name for name in desired_names if name not in existing_names]
+                    if missing_names:
+                        raise ValueError(f"Tools not found or inactive: {', '.join(missing_names)}")
+
+                agent_result = await session.execute(
+                    text("SELECT id FROM agents WHERE id = :agent_id AND is_active = true"),
                     {"agent_id": agent_id},
                 )
-                return [row[0] for row in result.fetchall()]
+                if agent_result.scalar_one_or_none() is None:
+                    raise ValueError(f"Active agent '{agent_id}' not found")
+
+                await session.execute(
+                    text("""
+                        INSERT INTO agent_tools (
+                            agent_id, tool_name, config, is_active, assignment_source
+                        )
+                        SELECT
+                            :agent_id,
+                            t.name,
+                            '{}'::jsonb,
+                            t.name = ANY(CAST(:tool_names AS text[])),
+                            :assignment_source
+                        FROM tools t
+                        WHERE t.is_active = true
+                        ON CONFLICT (agent_id, tool_name) DO UPDATE SET
+                            is_active = EXCLUDED.is_active,
+                            assignment_source = EXCLUDED.assignment_source,
+                            updated_at = CURRENT_TIMESTAMP
+                    """),
+                    {
+                        "agent_id": agent_id,
+                        "tool_names": desired_names,
+                        "assignment_source": USER_ASSIGNMENT_SOURCE,
+                    },
+                )
+                await session.commit()
         except SQLAlchemyError as e:
-            logger.error(f"Failed to get tools for agent {agent_id}: {e}")
+            logger.error(f"Failed to replace tool assignments for agent {agent_id}: {e}")
             raise
 
     async def get_agent_tool_configs(self, agent_id: str) -> dict[str, dict[str, Any]]:
@@ -411,9 +510,9 @@ class _AgentCatalogMixin:
                 configs: dict[str, dict[str, Any]] = {}
                 for row in result.fetchall():
                     cfg = row[1]
-                    if isinstance(cfg, str):
-                        cfg = json.loads(cfg)
-                    configs[row[0]] = cfg or {}
+                    if not isinstance(cfg, dict):
+                        raise ValueError(f"agent_tools.config for tool '{row[0]}' must be a JSON object")
+                    configs[row[0]] = cfg
                 return configs
         except SQLAlchemyError as e:
             logger.error(f"Failed to get tool configs for agent {agent_id}: {e}")
@@ -427,11 +526,17 @@ class _AgentCatalogMixin:
                 result = await session.execute(
                     text("""
                         UPDATE agent_tools
-                        SET config = COALESCE(config, '{}'::jsonb) || CAST(:patch AS jsonb),
+                        SET config = config || CAST(:patch AS jsonb),
+                            assignment_source = :assignment_source,
                             updated_at = CURRENT_TIMESTAMP
                         WHERE agent_id = :agent_id AND tool_name = :tool_name
                     """),
-                    {"agent_id": agent_id, "tool_name": tool_name, "patch": patch_json},
+                    {
+                        "agent_id": agent_id,
+                        "tool_name": tool_name,
+                        "patch": patch_json,
+                        "assignment_source": USER_ASSIGNMENT_SOURCE,
+                    },
                 )
                 await session.commit()
                 return result.rowcount > 0
