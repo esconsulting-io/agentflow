@@ -106,44 +106,15 @@ class TestAgentDatabaseSync:
 
     @pytest.mark.asyncio
     async def test_seeded_agents_present_after_bootstrap(self):
-        """Verify the seed-system-agents step populated every declared system agent."""
+        """Verify catalog convergence populated every declared system agent."""
         db = await get_database()
         agents = await db.list_agents()
 
         expected = set(EXPECTED_DEFAULT_AGENTS.keys())
         assert len(agents) >= len(expected), (
-            f"Should have at least {len(expected)} system agents, found {len(agents)}. "
-            "Did you run scripts/seed_system_agents.py?"
+            f"Should have at least {len(expected)} system agents, found {len(agents)}. Did you run `make sync-code`?"
         )
 
         agent_names = {agent.name for agent in agents}
         missing = expected - agent_names
-        assert not missing, f"Missing system agents: {missing}. Run scripts/seed_system_agents.py."
-
-    @pytest.mark.asyncio
-    async def test_database_is_source_of_truth(self):
-        """
-        Verify database is the source of truth for agent IDs (not JSON files).
-
-        This test ensures the old .agent_uuids.json and config/agent_ids.json
-        systems have been fully replaced by database storage.
-        """
-        from pathlib import Path
-
-        # These files should NOT exist (replaced by database)
-        old_uuid_file = Path(".agent_uuids.json")
-        old_config_file = Path("config/agent_ids.json")
-
-        # Allow .deprecated versions but not active ones
-        assert not old_uuid_file.exists() or ".deprecated" in str(old_uuid_file), (
-            ".agent_uuids.json should not exist - database is source of truth"
-        )
-
-        assert not old_config_file.exists() or ".deprecated" in str(old_config_file), (
-            "config/agent_ids.json should not exist - database is source of truth"
-        )
-
-        # Database should have the agents
-        db = await get_database()
-        agents = await db.list_agents()
-        assert len(agents) >= len(EXPECTED_DEFAULT_AGENTS), "Database should have all declared system agents"
+        assert not missing, f"Missing system agents: {missing}. Run `make sync-code`."

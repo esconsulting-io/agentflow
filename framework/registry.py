@@ -13,7 +13,7 @@ Tool state is split into two layers:
 Decorators (@tool) are the source of truth for system tools. On first tenant
 access, TenantToolState auto-syncs tool metadata and agent assignments to the
 DB (tools + agent_tools tables) so the DB stays in sync with code without
-manual seed_system_tools.py runs.
+a separate tool-seeding implementation.
 """
 
 import asyncio

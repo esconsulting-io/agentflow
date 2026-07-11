@@ -137,11 +137,9 @@ make db-shell-local       # psql shell (local, non-Docker)
 make db-seed              # Seed development data
 make db-reset             # Reset database (DESTRUCTIVE)
 
-# Agent/Tool Seeding
-make seed-agents          # Seed system agents to DB
-make seed-tools           # Seed system tools to DB
-make seed-all             # Seed agents + tools
-make sync-code            # Sync code-defined agents/tools to tenant DB
+# System Catalog Convergence
+make sync-code            # Canonical sync for code-defined agents, tools, and related catalog data
+make sync-code-docker     # Canonical catalog sync inside Docker
 
 # Utilities
 make shell                # Container shell
