@@ -1070,22 +1070,22 @@ def test_sub_agent_emits_reasoning_only_final_turn():
 # ---------------------------------------------------------------------------
 
 
-def test_root_rebuild_strips_ui_only_artifact_fields_from_planning_tool_result():
-    """The live path strips ``artifact_id``/``artifact_type`` from planning-tool
+def test_root_rebuild_strips_ui_only_artifact_fields_from_model_council_tool_result():
+    """The live path strips ``artifact_id``/``artifact_type`` from model_council
     results before the LLM sees them, but persists the RAW result in
     ``output_data``. A resumed conversation must feed the model the same
     stripped shape — not the UI-only routing keys it never saw live."""
     raw_output = {
-        "plan": ["step one", "step two"],
+        "answer": "ship it",
         "artifact_id": "artifact_abc123",
-        "artifact_type": "plan",
+        "artifact_type": "model_council",
     }
     parts = [
-        _root_user_part(1, "make a plan"),
+        _root_user_part(1, "convene the council"),
         _root_agent_text_part(2, ""),
-        _root_tool_request_part(3, call_id="tc_1", tool_name="planning", args={"goal": "x"}),
-        _root_tool_response_part(4, call_id="tc_1", tool_name="planning", output=raw_output),
-        _root_agent_text_part(5, "here is the plan", final=True),
+        _root_tool_request_part(3, call_id="tc_1", tool_name="model_council", args={"goal": "x"}),
+        _root_tool_response_part(4, call_id="tc_1", tool_name="model_council", output=raw_output),
+        _root_agent_text_part(5, "here is the verdict", final=True),
     ]
     history = _rebuild_root(parts)
 
@@ -1093,7 +1093,25 @@ def test_root_rebuild_strips_ui_only_artifact_fields_from_planning_tool_result()
     parsed = json.loads(tool_msg["content"])
     assert "artifact_id" not in parsed
     assert "artifact_type" not in parsed
-    assert parsed["plan"] == ["step one", "step two"]
+    assert parsed["answer"] == "ship it"
+
+
+def test_root_rebuild_keeps_artifact_id_for_planning_tool_result():
+    """``planning``'s ``artifact_id`` is the plan's only handle and ``update_plan``
+    needs the model to pass it back, so plan tools are NOT stripped."""
+    raw_output = {"version": 1, "artifact_id": "art_plan1", "artifact_type": "draft_plan", "steps": []}
+    parts = [
+        _root_user_part(1, "make a plan"),
+        _root_agent_text_part(2, ""),
+        _root_tool_request_part(3, call_id="tc_1", tool_name="planning", args={"title": "x", "steps": ["a"]}),
+        _root_tool_response_part(4, call_id="tc_1", tool_name="planning", output=raw_output),
+        _root_agent_text_part(5, "here is the plan", final=True),
+    ]
+    history = _rebuild_root(parts)
+
+    tool_msg = next(m for m in history if m["role"] == "tool")
+    parsed = json.loads(tool_msg["content"])
+    assert parsed["artifact_id"] == "art_plan1"
 
 
 def test_root_rebuild_keeps_artifact_fields_for_non_ui_tool():
@@ -1200,12 +1218,12 @@ def test_sub_agent_rebuild_bounds_oversized_tool_result_like_live_path():
 
 
 def test_sub_agent_rebuild_strips_ui_only_fields_from_artifact_tool_result():
-    raw_output = {"plan": ["a"], "artifact_id": "art_1", "artifact_type": "plan"}
+    raw_output = {"answer": "a", "artifact_id": "art_1", "artifact_type": "model_council"}
     parts = [
-        _user_part(1, "plan it"),
+        _user_part(1, "convene it"),
         _agent_text_part(2, ""),
-        _tool_request_part(3, call_id="tc_1", tool_name="planning", args={}),
-        _tool_response_part(4, call_id="tc_1", tool_name="planning", output=raw_output),
+        _tool_request_part(3, call_id="tc_1", tool_name="model_council", args={}),
+        _tool_response_part(4, call_id="tc_1", tool_name="model_council", output=raw_output),
         _agent_text_part(5, "done", final=True),
     ]
     history = build_sub_agent_scoped_history(parts)
@@ -1213,7 +1231,7 @@ def test_sub_agent_rebuild_strips_ui_only_fields_from_artifact_tool_result():
     parsed = json.loads(tool_msg["content"])
     assert "artifact_id" not in parsed
     assert "artifact_type" not in parsed
-    assert parsed["plan"] == ["a"]
+    assert parsed["answer"] == "a"
 
 
 def test_root_rebuild_admits_tool_response_by_same_anchor_as_request():

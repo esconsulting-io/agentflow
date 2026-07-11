@@ -1154,12 +1154,12 @@ class TestLLMFacingResult:
         assert "artifact_id" in raw
         assert "artifact_type" in raw
 
-    def test_strips_for_planning_and_update_plan_too(self):
-        raw = {"artifact_id": "art_xyz", "plan_uuid": "uuid", "steps": []}
+    def test_planning_and_update_plan_keep_artifact_id(self):
+        # artifact_id is the plan's only handle and update_plan needs the model to
+        # pass it back, so plan tools are NOT stripped.
+        raw = {"artifact_id": "art_xyz", "version": 1, "steps": []}
         for name in ("planning", "update_plan"):
-            trimmed = llm_facing_result(raw, name)
-            assert "artifact_id" not in trimmed
-            assert trimmed["plan_uuid"] == "uuid"
+            assert llm_facing_result(raw, name) is raw
 
     def test_passes_through_for_unlisted_tools(self):
         raw = {"artifact_id": "art_abc", "answer": "ok"}

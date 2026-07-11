@@ -1041,11 +1041,10 @@ def _plan_step(step_id: str, content: str, status: str, order: int) -> dict[str,
     return {"id": step_id, "content": content, "status": status, "order": order}
 
 
-def _plan_content(steps: list[dict[str, Any]], *, original_query: str = "Research the account") -> dict[str, Any]:
+def _plan_content(steps: list[dict[str, Any]], *, title: str = "Research the account") -> dict[str, Any]:
     return {
-        "plan_uuid": "b1891c53",
         "version": 1,
-        "original_query": original_query,
+        "title": title,
         "steps": steps,
     }
 
@@ -1248,13 +1247,13 @@ async def test_two_user_plan_edits_write_two_distinct_parts(monkeypatch: pytest.
 
 async def test_user_plan_edit_without_step_change_writes_no_event(monkeypatch: pytest.MonkeyPatch) -> None:
     steps = [_plan_step("step_1", "Gather ARR", "pending", 0)]
-    db = _FakeContentDatabase(_content_artifact("draft_plan", _plan_content(steps, original_query="Old query")))
+    db = _FakeContentDatabase(_content_artifact("draft_plan", _plan_content(steps, title="Old title")))
     _patch_artifact_service_database(monkeypatch, db)
     _patch_plan_context_spec(monkeypatch)
 
     await ArtifactService.update_artifact_content_for_user(
         artifact_id="art_1",
-        content=_plan_content([dict(step) for step in steps], original_query="New query"),
+        content=_plan_content([dict(step) for step in steps], title="New title"),
         updated_by_part_id="user_1",
         user_id="user_1",
     )
@@ -1272,7 +1271,7 @@ async def test_user_plan_edit_rejects_non_list_steps(monkeypatch: pytest.MonkeyP
     with pytest.raises(ArtifactContentValidationError):
         await ArtifactService.update_artifact_content_for_user(
             artifact_id="art_1",
-            content={"plan_uuid": "b1891c53", "version": 2, "original_query": "Research the account"},
+            content={"version": 2, "title": "Research the account"},
             updated_by_part_id="user_1",
             user_id="user_1",
         )

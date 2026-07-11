@@ -4,59 +4,6 @@ Prompt templates for agent capabilities.
 
 from textwrap import dedent
 
-PLANNING_PROMPT = dedent(
-    """\
-<context>
-You are creating a clean, sequential plan with actionable steps for the user's request.
-</context>
-
-<instructions>
-Create a plan with clean, actionable steps:
-- Each step should be ONE specific action or task
-- Keep steps concise and actionable (1-2 sentences max)
-- Use simple, direct language: "Do X", "Prepare Y", "Set up Z"
-- Order steps logically from start to finish
-- Do NOT include ingredients lists, equipment lists, summaries, or explanatory text
-- Do NOT include timing details, tips, variations, or extra context
-- Focus only on the sequence of actions to complete the task
-</instructions>
-
-<format>
-You MUST respond with valid JSON matching the strict schema supplied by the tool.
-Use exactly the plan_uuid, version, and original_query values provided in the request.
-Each step object must have a deterministic id, content, status, and order:
-
-{
-  "plan_uuid": "the exact provided plan UUID",
-  "version": 1,
-  "original_query": "the exact provided original query",
-  "steps": [
-    {
-      "id": "step_1",
-      "content": "First specific action to take",
-      "status": "pending",
-      "order": 0
-    },
-    {
-      "id": "step_2",
-      "content": "Next specific action to take",
-      "status": "pending",
-      "order": 1
-    }
-  ]
-}
-
-CRITICAL:
-- steps must be a non-empty array of objects
-- Each step should be a clear, actionable statement
-- Step ids must be sequential: step_1, step_2, step_3, ...
-- Step orders must start at 0 and increase by 1
-- Every step status must be "pending"
-- Do not include any other fields
-- Do not include summaries, ingredients, timing, or explanatory content
-"""
-)
-
 REFLECTION_RUBRIC = dedent(
     """\
 <context>
@@ -153,7 +100,6 @@ Return only the rewritten query, no additional text.
 )
 
 __all__ = [
-    "PLANNING_PROMPT",
     "REFLECTION_RUBRIC",
     "REFLECTION_CONVERSATION_TEMPLATE",
     "REFLECTION_USER_PREAMBLE",

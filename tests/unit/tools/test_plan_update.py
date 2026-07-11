@@ -12,17 +12,16 @@ from tools.internal.plan_update import PlanStepNotFoundError, StepUpdate, UserSt
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
-_PLAN_UUID = "plan-uuid-001"
 _CONV_ID = "conv_test"
 _MSG_ID = "msg_test"
 _ART_ID = "art_test123"
 _KWARGS = {"conversation_id": _CONV_ID, "message_id": _MSG_ID}
 
-_patch_list = lambda rv: patch.object(  # noqa: E731
-    ArtifactService, "get_artifacts_by_conversation", new_callable=AsyncMock, return_value=rv
-)
 _patch_get = lambda rv: patch.object(  # noqa: E731
     ArtifactService, "get_artifact", new_callable=AsyncMock, return_value=rv
+)
+_patch_get_seq = lambda *rv: patch.object(  # noqa: E731
+    ArtifactService, "get_artifact", new_callable=AsyncMock, side_effect=list(rv)
 )
 _patch_update = lambda **kw: patch.object(  # noqa: E731
     ArtifactService, "update_artifact_content", new_callable=AsyncMock, **kw
@@ -40,7 +39,7 @@ def _make_plan(version: object, steps: list[dict] | None = None) -> ArtifactData
         id=_ART_ID,
         conversation_id=_CONV_ID,
         artifact_type="draft_plan",
-        content={"plan_uuid": _PLAN_UUID, "version": version, "steps": steps},
+        content={"version": version, "title": "Test plan", "steps": steps},
     )
 
 
@@ -62,11 +61,11 @@ async def test_complete_step():
     updated = _make_plan(version=4)
 
     with (
-        _patch_list([plan]),
+        _patch_get(plan),
         _patch_update(return_value=updated) as mock_update,
     ):
         results = await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "complete_step", "step_id": "step_2"}],
             **_KWARGS,
         )
@@ -87,11 +86,11 @@ async def test_update_plan_emits_live_artifact_delta_before_terminal_result():
     updated = _make_plan(version=2)
 
     with (
-        _patch_list([plan]),
+        _patch_get(plan),
         _patch_update(return_value=updated),
     ):
         results = await _collect_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "complete_step", "step_id": "step_1"}],
             **_KWARGS,
         )
@@ -114,11 +113,11 @@ async def test_add_step_computes_next_id():
     updated = _make_plan(version=2)
 
     with (
-        _patch_list([plan]),
+        _patch_get(plan),
         _patch_update(return_value=updated) as mock_update,
     ):
         results = await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "add_step", "step_content": "New step"}],
             **_KWARGS,
         )
@@ -136,11 +135,11 @@ async def test_remove_step_reindexes_order():
     updated = _make_plan(version=3)
 
     with (
-        _patch_list([plan]),
+        _patch_get(plan),
         _patch_update(return_value=updated) as mock_update,
     ):
         results = await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "remove_step", "step_id": "step_2"}],
             **_KWARGS,
         )
@@ -158,11 +157,11 @@ async def test_batch_complete_and_start():
     updated = _make_plan(version=2)
 
     with (
-        _patch_list([plan]),
+        _patch_get(plan),
         _patch_update(return_value=updated) as mock_update,
     ):
         results = await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[
                 {"operation": "complete_step", "step_id": "step_1"},
                 {"operation": "start_step", "step_id": "step_2"},
@@ -188,13 +187,13 @@ async def test_version_conflict_retries_and_succeeds():
 
     mock_update = AsyncMock(side_effect=[OptimisticLockError("version is 5, expected 4"), updated])
 
+    # Initial keyed lookup reads v4; the retry after the conflict re-reads v5.
     with (
-        _patch_list([plan_v4]),
-        _patch_get(plan_v5),
+        _patch_get_seq(plan_v4, plan_v5),
         patch.object(ArtifactService, "update_artifact_content", mock_update),
     ):
         results = await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "complete_step", "step_id": "step_1"}],
             **_KWARGS,
         )
@@ -213,13 +212,12 @@ async def test_version_conflict_exhausted_raises_tool_error():
     conflict = OptimisticLockError("version is 2, expected 1")
 
     with (
-        _patch_list([plan]),
         _patch_get(plan),
         _patch_update(side_effect=conflict),
         pytest.raises(ToolError, match="version is 2"),
     ):
         await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "complete_step", "step_id": "step_1"}],
             **_KWARGS,
         )
@@ -227,11 +225,11 @@ async def test_version_conflict_exhausted_raises_tool_error():
 
 async def test_plan_not_found_raises_tool_error():
     with (
-        _patch_list([]),
+        _patch_get(None),
         pytest.raises(ToolError, match="not found"),
     ):
         await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "complete_step", "step_id": "step_1"}],
             **_KWARGS,
         )
@@ -241,11 +239,11 @@ async def test_missing_step_id_raises_tool_error():
     plan = _make_plan(version=1)
 
     with (
-        _patch_list([plan]),
+        _patch_get(plan),
         pytest.raises(ToolError, match="step_id is required"),
     ):
         await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "complete_step"}],
             **_KWARGS,
         )
@@ -255,11 +253,11 @@ async def test_step_not_found_raises_tool_error():
     plan = _make_plan(version=1)
 
     with (
-        _patch_list([plan]),
+        _patch_get(plan),
         pytest.raises(ToolError, match="step_99 not found"),
     ):
         await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "complete_step", "step_id": "step_99"}],
             **_KWARGS,
         )
@@ -267,16 +265,16 @@ async def test_step_not_found_raises_tool_error():
 
 async def test_update_plan_rejects_too_many_updates_before_loading_artifacts():
     with (
-        _patch_list([]) as mock_list,
+        _patch_get(None) as mock_get,
         pytest.raises(ToolError, match="updates cannot include more than"),
     ):
         await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "complete_step", "step_id": "step_1"}] * (plan_update_module.MAX_PLAN_UPDATES + 1),
             **_KWARGS,
         )
 
-    mock_list.assert_not_awaited()
+    mock_get.assert_not_awaited()
 
 
 @pytest.mark.parametrize(
@@ -300,11 +298,11 @@ async def test_update_plan_rejects_invalid_plan_artifact_payload(steps):
     plan = _make_plan(version=1, steps=steps)
 
     with (
-        _patch_list([plan]),
+        _patch_get(plan),
         pytest.raises(ToolError, match="invalid steps payload"),
     ):
         await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "complete_step", "step_id": "step_1"}],
             **_KWARGS,
         )
@@ -315,11 +313,11 @@ async def test_update_plan_rejects_invalid_plan_version_payload(version):
     plan = _make_plan(version=version)
 
     with (
-        _patch_list([plan]),
+        _patch_get(plan),
         pytest.raises(ToolError, match="invalid version payload"),
     ):
         await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "complete_step", "step_id": "step_1"}],
             **_KWARGS,
         )
@@ -329,11 +327,11 @@ async def test_update_plan_rejects_blank_step_content():
     plan = _make_plan(version=1)
 
     with (
-        _patch_list([plan]),
+        _patch_get(plan),
         pytest.raises(ToolError, match="step_content is required"),
     ):
         await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "add_step", "step_content": "   "}],
             **_KWARGS,
         )
@@ -386,11 +384,11 @@ async def test_update_plan_rejects_set_status_operation():
     """set_status is the user-facing verb; the agent keeps start_step/complete_step."""
     plan = _make_plan(version=1)
     with (
-        _patch_list([plan]),
+        _patch_get(plan),
         pytest.raises(ToolError, match="updates payload is invalid"),
     ):
         await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "set_status", "step_id": "step_1", "status": "completed"}],
             **_KWARGS,
         )
@@ -413,44 +411,71 @@ async def test_update_plan_accepts_step_update_models_and_trims_content():
     )
 
     with (
-        _patch_list([plan]),
+        _patch_get(plan),
         _patch_update(return_value=updated) as mock_update,
     ):
-        await _run_update(plan_uuid=_PLAN_UUID, updates=[update], **_KWARGS)
+        await _run_update(artifact_id=_ART_ID, updates=[update], **_KWARGS)
 
     written_steps = mock_update.call_args.kwargs["content"]["steps"]
     assert written_steps[0]["content"] == "Revised step"
 
 
-async def test_update_plan_targets_newest_instance_for_duplicate_plan_uuid():
-    """When several artifacts share a plan_uuid, the newest (last in the
-    (created_at, id)-ascending list) is updated, not the oldest."""
-    oldest = ArtifactData(
-        id="art_oldest",
-        conversation_id=_CONV_ID,
-        artifact_type="draft_plan",
-        content={"plan_uuid": _PLAN_UUID, "version": 1, "steps": _make_plan(1).content["steps"]},
-    )
-    newest = ArtifactData(
-        id="art_newest",
-        conversation_id=_CONV_ID,
-        artifact_type="draft_plan",
-        content={"plan_uuid": _PLAN_UUID, "version": 7, "steps": _make_plan(7).content["steps"]},
-    )
+async def test_update_plan_keys_on_artifact_id():
+    """The artifact id is the plan's only handle: the write targets exactly it."""
+    plan = _make_plan(version=7)
     updated = _make_plan(version=8)
 
     with (
-        _patch_list([oldest, newest]),
+        _patch_get(plan) as mock_get,
         _patch_update(return_value=updated) as mock_update,
     ):
         await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "complete_step", "step_id": "step_1"}],
             **_KWARGS,
         )
 
-    assert mock_update.call_args.kwargs["artifact_id"] == "art_newest"
+    assert mock_get.await_args.args == (_ART_ID,)
+    assert mock_update.call_args.kwargs["artifact_id"] == _ART_ID
     assert mock_update.call_args.kwargs["expected_version"] == 7
+
+
+async def test_update_plan_rejects_wrong_conversation():
+    """A plan from another conversation is not addressable through this call."""
+    plan = ArtifactData(
+        id=_ART_ID,
+        conversation_id="conv_other",
+        artifact_type="draft_plan",
+        content=_make_plan(1).content,
+    )
+    with (
+        _patch_get(plan),
+        pytest.raises(ToolError, match="not found"),
+    ):
+        await _run_update(
+            artifact_id=_ART_ID,
+            updates=[{"operation": "complete_step", "step_id": "step_1"}],
+            **_KWARGS,
+        )
+
+
+async def test_update_plan_rejects_non_plan_artifact():
+    """A non-plan artifact id is rejected rather than mutated as a plan."""
+    other = ArtifactData(
+        id=_ART_ID,
+        conversation_id=_CONV_ID,
+        artifact_type="draft_email",
+        content={"subject": "hi"},
+    )
+    with (
+        _patch_get(other),
+        pytest.raises(ToolError, match="not found"),
+    ):
+        await _run_update(
+            artifact_id=_ART_ID,
+            updates=[{"operation": "complete_step", "step_id": "step_1"}],
+            **_KWARGS,
+        )
 
 
 def _mixed_status_steps() -> list[dict]:
@@ -475,11 +500,11 @@ async def test_move_step_reindexes_and_preserves_ids_and_statuses(new_index, exp
     updated = _make_plan(version=2)
 
     with (
-        _patch_list([plan]),
+        _patch_get(plan),
         _patch_update(return_value=updated) as mock_update,
     ):
         await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "move_step", "step_id": "step_3", "new_index": new_index}],
             **_KWARGS,
         )
@@ -496,11 +521,11 @@ async def test_move_step_without_new_index_raises_tool_error():
     plan = _make_plan(version=1)
 
     with (
-        _patch_list([plan]),
+        _patch_get(plan),
         pytest.raises(ToolError, match="new_index is required for move_step"),
     ):
         await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "move_step", "step_id": "step_2"}],
             **_KWARGS,
         )
@@ -510,11 +535,11 @@ async def test_move_step_missing_step_id_raises_tool_error():
     plan = _make_plan(version=1)
 
     with (
-        _patch_list([plan]),
+        _patch_get(plan),
         pytest.raises(ToolError, match="step_id is required for move_step"),
     ):
         await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "move_step", "new_index": 0}],
             **_KWARGS,
         )
@@ -525,11 +550,11 @@ async def test_add_step_with_new_index_inserts_mid_plan():
     updated = _make_plan(version=2)
 
     with (
-        _patch_list([plan]),
+        _patch_get(plan),
         _patch_update(return_value=updated) as mock_update,
     ):
         await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "add_step", "step_content": "Inserted", "new_index": 1}],
             **_KWARGS,
         )
@@ -547,11 +572,11 @@ async def test_new_index_rejected_on_non_positional_operation():
     plan = _make_plan(version=1)
 
     with (
-        _patch_list([plan]),
+        _patch_get(plan),
         pytest.raises(ToolError, match="new_index is not valid for complete_step"),
     ):
         await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "complete_step", "step_id": "step_1", "new_index": 0}],
             **_KWARGS,
         )
@@ -566,11 +591,11 @@ async def test_start_step_leaves_other_in_progress_steps_untouched():
     updated = _make_plan(version=2)
 
     with (
-        _patch_list([plan]),
+        _patch_get(plan),
         _patch_update(return_value=updated) as mock_update,
     ):
         await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "start_step", "step_id": "step_2"}],
             **_KWARGS,
         )
@@ -591,11 +616,11 @@ async def test_batch_two_start_steps_yields_multiple_in_progress():
     updated = _make_plan(version=2)
 
     with (
-        _patch_list([plan]),
+        _patch_get(plan),
         _patch_update(return_value=updated) as mock_update,
     ):
         await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[
                 {"operation": "start_step", "step_id": "step_1"},
                 {"operation": "start_step", "step_id": "step_2"},
@@ -612,13 +637,13 @@ async def test_batch_two_start_steps_yields_multiple_in_progress():
 
 async def test_update_plan_rejects_extra_step_update_fields_before_loading_artifacts():
     with (
-        _patch_list([]) as mock_list,
+        _patch_get(None) as mock_get,
         pytest.raises(ToolError, match="Extra inputs are not permitted"),
     ):
         await _run_update(
-            plan_uuid=_PLAN_UUID,
+            artifact_id=_ART_ID,
             updates=[{"operation": "complete_step", "step_id": "step_1", "unknown": True}],
             **_KWARGS,
         )
 
-    mock_list.assert_not_awaited()
+    mock_get.assert_not_awaited()

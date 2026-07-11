@@ -47,8 +47,8 @@ def test_internal_support_tool_schemas_are_bounded_and_explicit() -> None:
     assert _schema_branch(skill_schema, "query", "string")["maxLength"] == load_skill.MAX_SKILL_SEARCH_QUERY_CHARS
 
     plan_schema = _schema_for(plan_update.update_plan)
-    assert plan_schema["properties"]["plan_uuid"]["maxLength"] == plan_update.MAX_PLAN_UUID_CHARS
-    assert plan_schema["properties"]["plan_uuid"]["pattern"] == plan_update.PLAN_UUID_PATTERN
+    assert plan_schema["properties"]["artifact_id"]["maxLength"] == plan_update.MAX_ARTIFACT_ID_CHARS
+    assert plan_schema["properties"]["artifact_id"]["pattern"] == plan_update.ARTIFACT_ID_PATTERN
     assert plan_schema["properties"]["updates"]["maxItems"] == plan_update.MAX_PLAN_UPDATES
     update_item_schema = plan_schema["properties"]["updates"]["items"]
     assert update_item_schema["additionalProperties"] is False
@@ -57,7 +57,9 @@ def test_internal_support_tool_schemas_are_bounded_and_explicit() -> None:
     assert step_schema["step_content"]["anyOf"][0]["maxLength"] == plan_update.MAX_PLAN_STEP_CONTENT_CHARS
 
     planning_schema = _schema_for(planning.planning)
-    assert planning_schema["properties"]["query"]["maxLength"] == planning.MAX_PLANNING_QUERY_CHARS
+    assert planning_schema["properties"]["title"]["maxLength"] == planning.MAX_PLAN_TITLE_CHARS
+    assert planning_schema["properties"]["steps"]["maxItems"] == planning.MAX_PLAN_STEPS
+    assert planning_schema["properties"]["steps"]["items"]["maxLength"] == planning.MAX_PLAN_STEP_CONTENT_CHARS
 
     reflection_schema = _schema_for(reflection.reflection)
     assert reflection_schema["properties"]["response"]["maxLength"] == reflection.MAX_REFLECTION_RESPONSE_CHARS
@@ -104,22 +106,6 @@ def test_opencorporates_schema_exposes_structured_input_bounds_without_transport
     assert "timeout" not in schema["properties"]
 
 
-@pytest.mark.asyncio
-async def test_planning_rejects_oversized_query_before_llm(monkeypatch: pytest.MonkeyPatch) -> None:
-    def fake_get(*args, **kwargs):
-        raise AssertionError("LLM service should not load for invalid planning input")
-
-    monkeypatch.setattr(planning.ServiceRegistry, "get", fake_get)
-
-    with pytest.raises(ToolError, match="query must be a non-empty string"):
-        async for _item in planning.planning(
-            query="x" * (planning.MAX_PLANNING_QUERY_CHARS + 1),
-            conversation_id="conv-1",
-            message_id="msg-1",
-        ):
-            pass
-
-
 def test_planning_reference_context_ignores_failed_or_empty_plan_shells() -> None:
     plan_step = {"id": "step_1", "content": "Do the thing", "status": "pending", "order": 0}
     valid_plan = SimpleNamespace(
@@ -153,50 +139,6 @@ def test_planning_reference_context_ignores_failed_or_empty_plan_shells() -> Non
     assert planning._is_reference_plan_artifact(failed_shell) is False
     assert planning._is_reference_plan_artifact(cancelled_shell) is False
     assert planning._is_reference_plan_artifact(malformed_plan) is False
-
-
-def test_planning_response_schema_is_strict_step_contract() -> None:
-    response_format = planning._planning_response_format("plan-1", "Do the thing")
-    schema = response_format["json_schema"]["schema"]
-    steps = schema["properties"]["steps"]
-    step = steps["items"]
-
-    assert schema["additionalProperties"] is False
-    assert steps["minItems"] == 1
-    assert step["additionalProperties"] is False
-    assert step["required"] == ["id", "content", "status", "order"]
-    assert step["properties"]["id"]["pattern"] == r"^step_\d+$"
-    assert step["properties"]["content"]["minLength"] == 1
-    assert step["properties"]["status"]["enum"] == ["pending"]
-    assert step["properties"]["order"]["minimum"] == 0
-
-
-def test_planning_response_validator_rejects_unexpected_fields() -> None:
-    valid_step = {"id": "step_1", "content": "Review current UI", "status": "pending", "order": 0}
-    with pytest.raises(ToolError, match="unexpected fields"):
-        planning._validate_final_plan_payload(
-            {
-                "plan_uuid": "plan-1",
-                "version": 1,
-                "original_query": "Do the thing",
-                "steps": [valid_step],
-                "summary": "extra",
-            },
-            plan_uuid="plan-1",
-            query="Do the thing",
-        )
-
-    with pytest.raises(ToolError, match="unexpected fields"):
-        planning._validate_final_plan_payload(
-            {
-                "plan_uuid": "plan-1",
-                "version": 1,
-                "original_query": "Do the thing",
-                "steps": [{**valid_step, "notes": "extra"}],
-            },
-            plan_uuid="plan-1",
-            query="Do the thing",
-        )
 
 
 @pytest.mark.asyncio

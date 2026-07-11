@@ -1995,8 +1995,8 @@ class TestChunkBoundaryInvariants:
     async def test_random_chunk_boundaries_preserve_final_plan_marker(self, monkeypatch):
         content = (
             "Before "
-            '<draft_plan>{"plan_uuid":"plan-boundary","version":1,'
-            '"original_query":"Pipeline plan","steps":['
+            '<draft_plan>{"version":1,'
+            '"title":"Pipeline plan","steps":['
             '{"id":"step_1","content":"Step 1","status":"pending","order":0},'
             '{"id":"step_2","content":"Step 2","status":"pending","order":1}'
             "]}</draft_plan> "

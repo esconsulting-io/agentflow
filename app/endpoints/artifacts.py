@@ -210,7 +210,8 @@ class ArtifactContentUpdate(BaseModel):
 
     ``expected_version`` is the optimistic-lock token for the ``content`` path only. The
     ``ops`` path re-reads fresh state and re-applies, so it is not version-gated (a 409
-    surfaces only when an op targets a concurrently-removed step).
+    surfaces only when an op targets a concurrently-removed step); any ``expectedVersion``
+    sent alongside ``ops`` is ignored.
     """
 
     model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")

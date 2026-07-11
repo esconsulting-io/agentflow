@@ -423,6 +423,15 @@ class TestSummarizeDraftPlan:
             },
         )
         assert normalized["steps"][0]["status"] == "pending"
+        normalized_new = normalize_artifact_content(
+            "draft_plan",
+            {
+                "version": 1,
+                "title": "Research the account",
+                "steps": [{"id": "step_1", "content": "Gather ARR", "status": "pending", "order": 0}],
+            },
+        )
+        assert normalized_new["title"] == "Research the account"
         with pytest.raises(ArtifactContentValidationError):
             normalize_artifact_content(
                 "draft_plan",

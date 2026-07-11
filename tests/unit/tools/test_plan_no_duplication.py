@@ -6,7 +6,6 @@ prove a single ``draft_plan`` artifact is created and the *same* artifact is
 mutated in place (version bumped, step status changed) — never a second plan.
 """
 
-import json
 from types import SimpleNamespace
 
 import pytest
@@ -63,31 +62,6 @@ def test_selected_planning_tool_includes_update_plan_tool():
     }
 
     assert {"planning", "update_plan"} <= tool_names
-
-
-def _llm_stream_chunk(content: str) -> SimpleNamespace:
-    return SimpleNamespace(choices=[SimpleNamespace(delta=SimpleNamespace(content=content))])
-
-
-async def _llm_stream(*pieces: str):
-    for piece in pieces:
-        yield _llm_stream_chunk(piece)
-
-
-def _planning_response_payload(response_format: dict, steps: list[str]) -> str:
-    schema = response_format["json_schema"]["schema"]
-    properties = schema["properties"]
-    return json.dumps(
-        {
-            "plan_uuid": properties["plan_uuid"]["enum"][0],
-            "version": 1,
-            "original_query": properties["original_query"]["enum"][0],
-            "steps": [
-                {"id": f"step_{i + 1}", "content": step, "status": "pending", "order": i}
-                for i, step in enumerate(steps)
-            ],
-        }
-    )
 
 
 class _FakeArtifactStore:
@@ -161,51 +135,38 @@ def _install_store(monkeypatch: pytest.MonkeyPatch, store: _FakeArtifactStore) -
         monkeypatch.setattr(ArtifactService, name, getattr(store, name))
 
 
-class _PlanningLLM:
-    def __init__(self, steps: list[str]) -> None:
-        self._steps = steps
-
-    async def create_chat_completion(self, **kwargs):
-        payload = _planning_response_payload(kwargs["response_format"], self._steps)
-        # Split across chunks to exercise the streaming JSON assembler.
-        return _llm_stream(payload[:90], payload[90:200], payload[200:])
-
-
 @pytest.mark.asyncio
 async def test_create_then_update_mutates_a_single_plan(monkeypatch: pytest.MonkeyPatch) -> None:
     conversation_id = "conv-plan-dup"
     store = _FakeArtifactStore()
     _install_store(monkeypatch, store)
-    monkeypatch.setattr(
-        planning.ServiceRegistry,
-        "get",
-        lambda *_a, **_k: _PlanningLLM(["Gather requirements", "Draft outline"]),
-    )
 
-    # 1) User asks for a plan -> exactly one draft_plan artifact is created.
+    # 1) Agent authors a plan -> exactly one draft_plan artifact is created, no LLM call.
     plan_results = [
         item
         async for item in planning.planning(
-            query="Plan a launch",
+            title="Launch plan",
+            steps=["Gather requirements", "Draft outline"],
             conversation_id=conversation_id,
             message_id="msg-1",
         )
     ]
     tool_result = plan_results[-1]
-    plan_uuid = tool_result["plan_uuid"]
+    artifact_id = tool_result["artifact_id"]
 
+    assert "plan_uuid" not in tool_result, "artifact_id is the only plan identifier"
     assert len(store.create_calls) == 1, "asking for a plan must create exactly one artifact"
     assert len(store.artifacts) == 1
-    created = store.artifacts[next(iter(store.artifacts))]
-    created_version = created.content["version"]
-    assert created_version == 1
+    created = store.artifacts[artifact_id]
+    assert created.content["version"] == 1
+    assert created.content["title"] == "Launch plan"
     assert [s["status"] for s in created.content["steps"]] == ["pending", "pending"]
 
-    # 2) User asks to update that plan -> the SAME artifact is mutated, no new plan.
+    # 2) Update that plan by its artifact_id -> the SAME artifact is mutated, no new plan.
     update_results = [
         item
         async for item in plan_update.update_plan(
-            plan_uuid=plan_uuid,
+            artifact_id=artifact_id,
             updates=[{"operation": "complete_step", "step_id": "step_1"}],
             conversation_id=conversation_id,
             message_id="msg-2",
@@ -215,8 +176,8 @@ async def test_create_then_update_mutates_a_single_plan(monkeypatch: pytest.Monk
 
     assert len(store.create_calls) == 1, "updating a plan must NOT create a second artifact"
     assert len(store.artifacts) == 1, "still exactly one plan after the update"
-    assert updated["plan_uuid"] == plan_uuid, "update targets the same plan_uuid"
-    assert updated["artifact_id"] == created.id, "update targets the same artifact id"
+    assert "plan_uuid" not in updated, "update result carries no plan_uuid"
+    assert updated["artifact_id"] == artifact_id, "update targets the same artifact id"
     assert updated["version"] == 2, "the single plan's version is bumped in place"
     step_status = {s["id"]: s["status"] for s in updated["steps"]}
     assert step_status == {"step_1": "completed", "step_2": "pending"}

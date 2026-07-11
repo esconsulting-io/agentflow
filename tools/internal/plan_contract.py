@@ -12,6 +12,9 @@ PLAN_ARTIFACT_TYPE = "draft_plan"
 PLAN_VERSION = 1
 MAX_PLAN_STEP_ID_CHARS = 64
 MAX_PLAN_STEP_CONTENT_CHARS = 1000
+MAX_PLAN_TITLE_CHARS = 80
+MIN_PLAN_STEPS = 1
+MAX_PLAN_STEPS = 20
 PLAN_STEP_ID_PATTERN = r"^step_\d+$"
 PLAN_STEP_KEYS = frozenset({"id", "content", "status", "order"})
 
@@ -38,17 +41,20 @@ class DraftPlanStep(BaseModel):
 
 
 class DraftPlanContent(BaseModel):
-    """Strict persisted content contract for ``draft_plan`` artifacts."""
+    """Strict persisted content contract for new and legacy ``draft_plan`` artifacts."""
 
     model_config = ConfigDict(extra="forbid")
 
-    plan_uuid: str = Field(min_length=1)
     version: StrictInt = Field(ge=PLAN_VERSION)
-    original_query: str = Field(min_length=1)
+    title: str | None = Field(default=None, min_length=1, max_length=MAX_PLAN_TITLE_CHARS)
+    plan_uuid: str | None = Field(default=None, min_length=1)
+    original_query: str | None = Field(default=None, min_length=1)
     steps: list[DraftPlanStep]
 
     @model_validator(mode="after")
     def _validate_step_identity_and_order(self) -> DraftPlanContent:
+        if self.title is None and self.original_query is None:
+            raise ValueError("draft plan requires title or original_query")
         step_ids = [step.id for step in self.steps]
         if len(step_ids) != len(set(step_ids)):
             raise ValueError("plan step ids must be unique")
@@ -59,6 +65,28 @@ class DraftPlanContent(BaseModel):
 
 def plan_step_id(index: int) -> str:
     return f"step_{index + 1}"
+
+
+def build_plan_steps(contents: list[str]) -> list[dict[str, Any]]:
+    """Build the ordered ``draft_plan`` step objects from a list of step bodies.
+
+    Step ids are the deterministic ``step_N`` sequence (``update_plan`` targets them),
+    every step starts ``pending``, and ``order`` equals the list index per the contract.
+    """
+    return [
+        {"id": plan_step_id(index), "content": content, "status": StepStatus.PENDING.value, "order": index}
+        for index, content in enumerate(contents)
+    ]
+
+
+def build_plan_content(title: str, steps: list[dict[str, Any]]) -> dict[str, Any]:
+    """Assemble a fresh ``draft_plan`` content dict: version, title, and steps.
+
+    The artifact row id is the plan's only identifier (``update_plan`` keys on it), so
+    content carries no separate id. Legacy rows may also hold ``plan_uuid``/``original_query``;
+    readers tolerate those extra keys, but new plans do not write them.
+    """
+    return {"version": PLAN_VERSION, "title": title, "steps": steps}
 
 
 def is_plan_version(value: Any) -> bool:

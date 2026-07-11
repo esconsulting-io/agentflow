@@ -236,15 +236,6 @@ class Plan(BaseModel):
         self.version += 1
 
 
-class PlanUpdate(BaseModel):
-    """Update operation for an existing plan."""
-
-    plan_uuid: str
-    operation: PlanOperation
-    step_id: str | None = None  # For step-specific operations
-    step_content: str | None = None  # New content for step operations
-
-
 class LocationResult(BaseModel):
     """Model for user location detection results."""
 

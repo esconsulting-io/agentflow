@@ -38,9 +38,8 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
         "metadata": {"automation": {"source": {"type": "conversation", "id": "conv_123"}}},
     },
     "draft_plan": {
-        "plan_uuid": "plan_fixture",
         "version": 1,
-        "original_query": "My plan",
+        "title": "My plan",
         "steps": [{"id": "step_1", "content": "step 1", "status": "pending", "order": 0}],
     },
     "report": {"title": "Report title", "content": "# heading"},

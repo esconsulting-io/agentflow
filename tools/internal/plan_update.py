@@ -8,6 +8,7 @@ step complete and the next step in-progress atomically.
 
 from collections.abc import AsyncGenerator, Awaitable, Callable, Sequence
 from dataclasses import dataclass
+import re
 from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
@@ -19,6 +20,7 @@ from framework.exceptions import OptimisticLockError, ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import PlanOperation, StepStatus
 from framework.services.artifact_service import ArtifactService
+from tools.internal.cached_result import ARTIFACT_ID_PATTERN
 from tools.internal.plan_contract import (
     MAX_PLAN_STEP_CONTENT_CHARS,
     MAX_PLAN_STEP_ID_CHARS,
@@ -30,12 +32,12 @@ from tools.internal.plan_contract import (
 
 logger = get_logger()
 
-MAX_PLAN_UUID_CHARS = 64
+MAX_ARTIFACT_ID_CHARS = 132
 MAX_PLAN_UPDATES = 20
-PLAN_UUID_PATTERN = r"^\S+$"
 _MAX_VERSION_RETRIES = 3
 
-PlanUuid = Annotated[str, Field(min_length=1, max_length=MAX_PLAN_UUID_CHARS, pattern=PLAN_UUID_PATTERN)]
+ArtifactId = Annotated[str, Field(min_length=1, max_length=MAX_ARTIFACT_ID_CHARS, pattern=ARTIFACT_ID_PATTERN)]
+_ARTIFACT_ID_RE = re.compile(ARTIFACT_ID_PATTERN)
 
 # Agents keep start_step/complete_step; user edits express every status through set_status.
 USER_PLAN_OPERATIONS = frozenset(
@@ -121,21 +123,13 @@ class PlanApplyResult:
     next_steps: list[dict[str, Any]]
 
 
-def _validate_plan_uuid(plan_uuid: Any) -> str:
-    if (
-        not isinstance(plan_uuid, str)
-        or not plan_uuid
-        or len(plan_uuid) > MAX_PLAN_UUID_CHARS
-        or any(char.isspace() for char in plan_uuid)
-    ):
+def _validate_artifact_id(artifact_id: Any) -> str:
+    if not isinstance(artifact_id, str) or _ARTIFACT_ID_RE.fullmatch(artifact_id) is None:
         raise ToolError(
             tool_name="update_plan",
-            message=(
-                "plan_uuid must be a non-empty ID without whitespace "
-                f"and no longer than {MAX_PLAN_UUID_CHARS} characters"
-            ),
+            message="artifact_id must be the plan's art_ id as returned by the planning tool",
         )
-    return plan_uuid
+    return artifact_id
 
 
 def _validate_updates(raw_updates: Any) -> list[StepUpdate]:
@@ -341,13 +335,13 @@ async def apply_plan_step_updates(
     group="Plan Management",
     icon="pencil_square",
     description=(
-        "Modify existing plans using the exact plan_uuid from planning (not artifact_id). "
+        "Modify existing plans using the artifact_id returned by planning. "
         "Accepts a batch of updates (add/remove/edit/start/complete steps) in one call."
     ),
     show_in_timeline=False,
 )
 async def update_plan(
-    plan_uuid: PlanUuid,
+    artifact_id: ArtifactId,
     updates: PlanUpdates,
     **kwargs,
 ) -> AsyncGenerator[Any, None]:
@@ -358,8 +352,8 @@ async def update_plan(
     multiple operations to keep plan status current without extra round-trips.
 
     Args:
-        plan_uuid: REQUIRED. Use the exact `plan_uuid` returned by the `planning`
-            tool result for this conversation. Do NOT use `artifact_id`.
+        artifact_id: REQUIRED. The `artifact_id` (an `art_…` id) returned by the
+            `planning` tool result for this plan.
         updates: List of step updates to apply atomically. Each update has:
             - operation: "add_step", "update_step", "remove_step", "move_step",
               "start_step", or "complete_step"
@@ -376,7 +370,7 @@ async def update_plan(
     Examples:
         # Complete step 1 and start step 2 in one call
         update_plan(
-            "0f9ec8d1-cc4f-4f1b-8f67-8473f06f22b5",
+            "art_dc9698281377",
             updates=[
                 {"operation": "complete_step", "step_id": "step_1"},
                 {"operation": "start_step", "step_id": "step_2"},
@@ -385,7 +379,7 @@ async def update_plan(
 
         # Append a new step, or insert one at the front
         update_plan(
-            "0f9ec8d1-cc4f-4f1b-8f67-8473f06f22b5",
+            "art_dc9698281377",
             updates=[
                 {"operation": "add_step", "step_content": "Verify data quality"},
                 {"operation": "add_step", "step_content": "Confirm access", "new_index": 0},
@@ -394,12 +388,12 @@ async def update_plan(
 
         # Move an existing step to the second position (preserves its id and status)
         update_plan(
-            "0f9ec8d1-cc4f-4f1b-8f67-8473f06f22b5",
+            "art_dc9698281377",
             updates=[{"operation": "move_step", "step_id": "step_4", "new_index": 1}],
         )
     """
 
-    plan_uuid = _validate_plan_uuid(plan_uuid)
+    artifact_id = _validate_artifact_id(artifact_id)
     validated_updates = _validate_updates(updates)
 
     conversation_id = kwargs.get("conversation_id")
@@ -410,27 +404,17 @@ async def update_plan(
     if not message_id:
         raise ToolError(tool_name="update_plan", message="update_plan requires message_id")
 
-    # ``get_artifacts_by_conversation`` returns artifacts ordered by
-    # ``(created_at, id)`` ascending, so the last match for a ``plan_uuid`` is the
-    # newest instance. Select it deterministically rather than the first/oldest.
-    artifacts = await ArtifactService.get_artifacts_by_conversation(conversation_id)
-    plan_artifact = next(
-        (
-            artifact
-            for artifact in reversed(artifacts)
-            if artifact.artifact_type == PLAN_ARTIFACT_TYPE
-            and isinstance(artifact.content, dict)
-            and artifact.content.get("plan_uuid") == plan_uuid
-        ),
-        None,
-    )
-    if not plan_artifact:
+    # The artifact id is the plan's only handle: load it directly by primary key.
+    plan_artifact = await ArtifactService.get_artifact(artifact_id)
+    if (
+        not plan_artifact
+        or plan_artifact.artifact_type != PLAN_ARTIFACT_TYPE
+        or plan_artifact.conversation_id != conversation_id
+    ):
         raise ToolError(
             tool_name="update_plan",
-            message=f"Plan with UUID {plan_uuid} not found for conversation {conversation_id}",
+            message=f"Plan {artifact_id} not found for conversation {conversation_id}",
         )
-
-    artifact_id = plan_artifact.id
 
     async def _persist(target_id: str, updated_content: dict[str, Any], expected_version: int) -> ArtifactData | None:
         return await ArtifactService.update_artifact_content(
@@ -457,7 +441,6 @@ async def update_plan(
     yield {
         "artifact_id": artifact_id,
         "artifact_type": PLAN_ARTIFACT_TYPE,
-        "plan_uuid": plan_uuid,
         "version": result.updated_content["version"],
         "steps": result.next_steps,
     }
