@@ -42,16 +42,17 @@ from collections.abc import AsyncIterator, Awaitable, Callable, Iterator
 import contextlib
 import contextvars
 import copy
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from datetime import datetime, timezone
 import inspect
 import json
 import math
 import os
+import random
 import re
 import time
 from types import SimpleNamespace
-from typing import Any, TypedDict, cast
+from typing import Any, TypedDict, TypeGuard, cast
 from urllib.parse import urlparse
 import uuid
 import warnings
@@ -65,7 +66,6 @@ from config.settings import (
     DEFAULT_CHAT_REASONING_EFFORT,
     DEFAULT_ENABLE_SEMANTIC_CACHE,
     DEFAULT_LLM_CONCURRENCY_LIMIT,
-    LLM_BUDGET_PER_USER,
     LLM_BUDGET_RESERVATION_USD,
     LLM_RATE_LIMIT_RPM_PER_TENANT,
     LLM_RATE_LIMIT_RPM_PER_USER,
@@ -159,6 +159,11 @@ warnings.filterwarnings(
 )
 
 logger = get_logger()
+
+# Reservation counters are ephemeral coordination state, not billing data.
+# Bump this namespace when reservation semantics change so stale aggregate
+# counters from older deployments cannot block a new workspace.
+_BUDGET_RESERVATION_NAMESPACE = "v2"
 
 _RESPONSES_OUTPUT_TEXT_DELTA = "response.output_text.delta"
 _RESPONSES_REASONING_DELTA_TYPES = {
@@ -1172,6 +1177,30 @@ def _alert_inmemory_budget_fallback(*, operation: str, reason: str) -> None:
 class _BudgetReservation:
     key: str
     amount: float
+    reservation_id: str = field(default_factory=lambda: uuid.uuid4().hex)
+
+    @property
+    def lease_key(self) -> str:
+        return f"{self.key}:lease:{self.reservation_id}"
+
+
+@dataclass(frozen=True)
+class _BudgetReservationBundle:
+    tenant: _BudgetReservation | None = None
+    user: _BudgetReservation | None = None
+
+    @property
+    def has_reservations(self) -> bool:
+        return self.tenant is not None or self.user is not None
+
+    def all(self) -> tuple[_BudgetReservation, ...]:
+        return tuple(reservation for reservation in (self.tenant, self.user) if reservation is not None)
+
+
+@dataclass(frozen=True)
+class _GovernedCredentials:
+    credentials: Any
+    budget_reservations: _BudgetReservationBundle
 
 
 _LITELLM_CREDENTIAL_CACHE_ATTR = "_litellm_credentials_cache"
@@ -1185,6 +1214,7 @@ _user_budget_reservations: contextvars.ContextVar[tuple[_BudgetReservation, ...]
     "user_budget_reservations",
     default=(),
 )
+_budget_reservation_leases: dict[str, dict[str, float]] = {}
 
 
 def _get_budget_redis() -> Any:
@@ -1226,19 +1256,23 @@ def _llmobs_payloads_enabled() -> bool:
 
 
 def _budget_key(tenant_id: str) -> str:
-    return f"budget_reservation:{tenant_id}:{datetime.now(timezone.utc).strftime('%Y-%m')}"
+    month = datetime.now(timezone.utc).strftime("%Y-%m")
+    return f"budget_reservation:{_BUDGET_RESERVATION_NAMESPACE}:{tenant_id}:{month}"
 
 
 def _budget_key_prefix(tenant_id: str) -> str:
-    return f"budget_reservation:{tenant_id}:"
+    return f"budget_reservation:{_BUDGET_RESERVATION_NAMESPACE}:{tenant_id}:"
 
 
 def _user_budget_key(tenant_id: str, user_id: str) -> str:
-    return f"budget_reservation:user:{tenant_id}:{user_id}:{datetime.now(timezone.utc).strftime('%Y-%m')}"
+    return (
+        f"budget_reservation:{_BUDGET_RESERVATION_NAMESPACE}:user:{tenant_id}:{user_id}:"
+        f"{datetime.now(timezone.utc).strftime('%Y-%m')}"
+    )
 
 
 def _user_budget_key_prefix(tenant_id: str, user_id: str) -> str:
-    return f"budget_reservation:user:{tenant_id}:{user_id}:"
+    return f"budget_reservation:{_BUDGET_RESERVATION_NAMESPACE}:user:{tenant_id}:{user_id}:"
 
 
 def _budget_reservation_amount(cap: float, current: float) -> float:
@@ -1388,68 +1422,84 @@ def _budget_lock(key: str) -> asyncio.Lock:
     return lock
 
 
-async def _reserve_budget_amount(key: str, *, cap: float, recorded_spend: float) -> tuple[bool, float, float]:
-    """Atomically reserve the remaining preflight allowance for one request.
-
-    Returns ``(reserved, current_after_check, reserved_amount)``. The reserved
-    amount is intentionally capped to the remaining budget. ``current`` is
-    durable recorded spend plus outstanding reservations; the reservation store
-    itself never accumulates finalized spend.
-    """
+async def _reserve_budget_amount(
+    key: str,
+    *,
+    cap: float,
+    recorded_spend: float,
+    reservation_id: str | None = None,
+) -> tuple[bool, float, float]:
+    """Atomically reserve one request, retrying ambiguous Redis responses by lease ID."""
+    reservation_id = reservation_id or uuid.uuid4().hex
     r = _get_budget_redis()
     if r is not None:
-        try:
-            result = await r.eval(
-                """
-                local key = KEYS[1]
-                local recorded = tonumber(ARGV[1])
-                local cap = tonumber(ARGV[2])
-                local desired = tonumber(ARGV[3])
-                local ttl = tonumber(ARGV[4])
-                local reservation_current = tonumber(redis.call('GET', key) or '0')
-                local current = recorded + reservation_current
-                if current >= cap then
-                  return {0, tostring(current), '0'}
-                end
-                local remaining = cap - current
-                local amount = desired
-                if amount > remaining then
-                  amount = remaining
-                end
-                if amount < 0 then
-                  amount = 0
-                end
-                if amount > 0 then
-                  reservation_current = redis.call('INCRBYFLOAT', key, amount)
-                  redis.call('EXPIRE', key, ttl)
-                  current = recorded + reservation_current
-                end
-                return {1, tostring(current), tostring(amount)}
-                """,
-                1,
-                key,
-                max(recorded_spend, 0.0),
-                cap,
-                LLM_BUDGET_RESERVATION_USD,
-                _BUDGET_KEY_TTL,
-            )
-            reserved = bool(int(result[0]))
-            return reserved, float(result[1]), float(result[2])
-        except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
-            logger.error(
-                f"Redis budget reservation failed for key={key}; refusing in-memory fallback after "
-                f"an indeterminate Redis mutation: {e}",
-                event="budget.reservation.redis_failed",
-                data={"budget_key": key, "error": str(e)},
-            )
-            raise RuntimeError("Redis budget reservation failed") from e
+        last_exc: BaseException | None = None
+        for attempt in range(1, 4):
+            try:
+                result = await r.eval(
+                    """
+                    local key = KEYS[1]
+                    local recorded = tonumber(ARGV[1])
+                    local cap = tonumber(ARGV[2])
+                    local desired = tonumber(ARGV[3])
+                    local ttl = tonumber(ARGV[4])
+                    local lease_key = KEYS[2]
+                    local existing = redis.call('GET', lease_key)
+                    if existing then
+                      if existing == 'released' then
+                        return {0, tostring(recorded + tonumber(redis.call('GET', key) or '0')), '0'}
+                      end
+                      return {1, tostring(recorded + tonumber(redis.call('GET', key) or '0')), existing}
+                    end
+                    local reservation_current = tonumber(redis.call('GET', key) or '0')
+                    local current = recorded + reservation_current
+                    if current >= cap then
+                      return {0, tostring(current), '0'}
+                    end
+                    local amount = desired
+                    local remaining = cap - current
+                    if amount > remaining then amount = remaining end
+                    if amount < 0 then amount = 0 end
+                    if amount > 0 then
+                      redis.call('SET', lease_key, amount, 'EX', ttl)
+                      reservation_current = redis.call('INCRBYFLOAT', key, amount)
+                      redis.call('EXPIRE', key, ttl)
+                      current = recorded + reservation_current
+                    end
+                    return {1, tostring(current), tostring(amount)}
+                    """,
+                    2,
+                    key,
+                    f"{key}:lease:{reservation_id}",
+                    max(recorded_spend, 0.0),
+                    cap,
+                    LLM_BUDGET_RESERVATION_USD,
+                    _BUDGET_KEY_TTL,
+                )
+                return bool(int(result[0])), float(result[1]), float(result[2])
+            except Exception as exc:  # noqa: BLE001 - retry the same ID after an indeterminate mutation.
+                last_exc = exc
+                if attempt < 3:
+                    base_delay = 0.05 * attempt
+                    await asyncio.sleep(base_delay + random.uniform(0, base_delay))
+
+        logger.error(
+            f"Redis budget reservation failed for key={key}; the same lease ID failed after retries: {last_exc}",
+            event="budget.reservation.redis_failed",
+            data={"budget_key": key, "reservation_id": reservation_id, "error": str(last_exc)},
+        )
+        raise RuntimeError("Redis budget reservation failed") from last_exc
 
     _alert_inmemory_budget_fallback(
         operation="reserve_budget",
         reason=_budget_no_client_fallback_reason(),
     )
     async with _budget_lock(key):
+        leases = _budget_reservation_leases.setdefault(key, {})
+        existing = leases.get(reservation_id)
         reservation_current = _budget_reservation_balances.get(key, 0.0)
+        if existing is not None:
+            return True, max(recorded_spend, 0.0) + reservation_current, existing
         current = max(recorded_spend, 0.0) + reservation_current
         if current >= cap:
             return False, current, 0.0
@@ -1458,142 +1508,121 @@ async def _reserve_budget_amount(key: str, *, cap: float, recorded_spend: float)
             reservation_current += amount
             current += amount
         _budget_reservation_balances[key] = reservation_current
+        leases[reservation_id] = amount
         return True, current, amount
 
 
-async def _reserve_tenant_and_user_budget_amounts_redis(
-    *,
-    tenant_key: str,
-    tenant_cap: float,
-    tenant_recorded_spend: float,
-    user_key: str,
-    user_cap: float,
-    user_recorded_spend: float,
-) -> tuple[tuple[bool, float, float], tuple[bool, float, float]] | None:
-    r = _get_budget_redis()
-    if r is None:
-        return None
-    try:
-        result = await r.eval(
-            """
-            local tenant_key = KEYS[1]
-            local user_key = KEYS[2]
-            local tenant_recorded = tonumber(ARGV[1])
-            local tenant_cap = tonumber(ARGV[2])
-            local user_recorded = tonumber(ARGV[3])
-            local user_cap = tonumber(ARGV[4])
-            local desired = tonumber(ARGV[5])
-            local ttl = tonumber(ARGV[6])
-
-            local tenant_reservation_current = tonumber(redis.call('GET', tenant_key) or '0')
-            local user_reservation_current = tonumber(redis.call('GET', user_key) or '0')
-            local tenant_current = tenant_recorded + tenant_reservation_current
-            local user_current = user_recorded + user_reservation_current
-            if tenant_current >= tenant_cap then
-              return {0, tostring(tenant_current), '0', 1, tostring(user_current), '0'}
-            end
-            if user_current >= user_cap then
-              return {1, tostring(tenant_current), '0', 0, tostring(user_current), '0'}
-            end
-
-            local tenant_amount = desired
-            local tenant_remaining = tenant_cap - tenant_current
-            if tenant_amount > tenant_remaining then
-              tenant_amount = tenant_remaining
-            end
-            if tenant_amount < 0 then
-              tenant_amount = 0
-            end
-
-            local user_amount = desired
-            local user_remaining = user_cap - user_current
-            if user_amount > user_remaining then
-              user_amount = user_remaining
-            end
-            if user_amount < 0 then
-              user_amount = 0
-            end
-
-            if tenant_amount > 0 then
-              tenant_reservation_current = redis.call('INCRBYFLOAT', tenant_key, tenant_amount)
-              redis.call('EXPIRE', tenant_key, ttl)
-              tenant_current = tenant_recorded + tenant_reservation_current
-            end
-            if user_amount > 0 then
-              user_reservation_current = redis.call('INCRBYFLOAT', user_key, user_amount)
-              redis.call('EXPIRE', user_key, ttl)
-              user_current = user_recorded + user_reservation_current
-            end
-
-            return {
-              1, tostring(tenant_current), tostring(tenant_amount),
-              1, tostring(user_current), tostring(user_amount)
-            }
-            """,
-            2,
-            tenant_key,
-            user_key,
-            max(tenant_recorded_spend, 0.0),
-            tenant_cap,
-            max(user_recorded_spend, 0.0),
-            user_cap,
-            LLM_BUDGET_RESERVATION_USD,
-            _BUDGET_KEY_TTL,
-        )
-        return (
-            (bool(int(result[0])), float(result[1]), float(result[2])),
-            (bool(int(result[3])), float(result[4]), float(result[5])),
-        )
-    except Exception as e:  # noqa: BLE001 - Redis is optional, but a failed mutation is indeterminate.
-        logger.error(
-            f"Redis combined budget reservation failed for tenant key={tenant_key} user key={user_key}; "
-            f"refusing in-memory fallback after an indeterminate Redis mutation: {e}",
-            event="budget.reservation.combined_redis_failed",
-            data={"tenant_budget_key": tenant_key, "user_budget_key": user_key, "error": str(e)},
-        )
-        raise RuntimeError("Redis budget reservation failed") from e
-
-
-async def _adjust_budget_counter(key: str, delta: float) -> None:
-    if delta == 0:
-        return
+async def _release_budget_lease(reservation: _BudgetReservation) -> bool:
     r = _get_budget_redis()
     if r is not None:
         try:
-            await r.eval(
+            result = await r.eval(
                 """
                 local key = KEYS[1]
-                local delta = tonumber(ARGV[1])
-                local ttl = tonumber(ARGV[2])
-                local current = tonumber(redis.call('GET', key) or '0') + delta
-                if current < 0 then
-                  current = 0
+                local lease_key = KEYS[2]
+                local amount = redis.call('GET', lease_key)
+                if not amount then
+                  return 0
                 end
-                redis.call('SET', key, current)
-                redis.call('EXPIRE', key, ttl)
-                return tostring(current)
+                if amount == 'released' then
+                  return 1
+                end
+                local current = tonumber(redis.call('GET', key) or '0') - tonumber(amount)
+                if current <= 0 then
+                  redis.call('DEL', key)
+                else
+                  redis.call('SET', key, current, 'EX', tonumber(ARGV[1]))
+                end
+                redis.call('SET', lease_key, 'released', 'EX', tonumber(ARGV[1]))
+                return 1
                 """,
-                1,
-                key,
-                delta,
+                2,
+                reservation.key,
+                reservation.lease_key,
                 _BUDGET_KEY_TTL,
             )
-            return
+            return bool(int(result))
         except Exception as e:  # noqa: BLE001 - Redis is optional, fall back to in-memory
             logger.error(
-                f"Redis budget adjustment failed for key={key}; refusing in-memory fallback after "
+                f"Redis budget lease release failed for key={reservation.key}; refusing in-memory fallback after "
                 f"an indeterminate Redis mutation: {e}",
                 event="budget.adjustment.redis_failed",
-                data={"budget_key": key, "delta": delta, "error": str(e)},
+                data={
+                    "budget_key": reservation.key,
+                    "reservation_id": reservation.reservation_id,
+                    "error": str(e),
+                },
             )
-            raise RuntimeError("Redis budget adjustment failed") from e
+            raise RuntimeError("Redis budget lease release failed") from e
 
     _alert_inmemory_budget_fallback(
         operation="adjust_budget",
         reason=_budget_no_client_fallback_reason(),
     )
-    async with _budget_lock(key):
-        _budget_reservation_balances[key] = max(0.0, _budget_reservation_balances.get(key, 0.0) + delta)
+    async with _budget_lock(reservation.key):
+        leases = _budget_reservation_leases.setdefault(reservation.key, {})
+        amount = leases.pop(reservation.reservation_id, None)
+        if amount is None:
+            return False
+        if not leases:
+            _budget_reservation_leases.pop(reservation.key, None)
+        _budget_reservation_balances[reservation.key] = max(
+            0.0,
+            _budget_reservation_balances.get(reservation.key, 0.0) - amount,
+        )
+        return True
+
+
+async def _adjust_budget_counter_with_retry(
+    reservation: _BudgetReservation,
+    *,
+    model: str | None = None,
+    operation: str | None = None,
+    attempts: int = 3,
+) -> bool:
+    last_exc: BaseException | None = None
+    for attempt in range(1, attempts + 1):
+        try:
+            if await _release_budget_lease(reservation):
+                return True
+            last_exc = RuntimeError("Budget reservation lease is missing or expired")
+        except Exception as exc:  # noqa: BLE001 - bounded cleanup retry preserves provider responses.
+            last_exc = exc
+        if attempt < attempts:
+            base_delay = 0.05 * attempt
+            await asyncio.sleep(base_delay + random.uniform(0, base_delay))
+
+    logger.error(
+        f"Failed to release LLM budget reservation after {attempts} attempts; "
+        f"reservation may remain until TTL: {last_exc}",
+        event="llm.budget_reservation_release.retry_exhausted",
+        data={
+            "budget_key": reservation.key,
+            "amount": reservation.amount,
+            "model": model,
+            "operation": operation,
+            "attempts": attempts,
+        },
+    )
+    return False
+
+
+async def _adjust_budget_counter_with_retry_or_raise(
+    reservation: _BudgetReservation,
+    *,
+    model: str | None = None,
+    operation: str | None = None,
+    attempts: int = 3,
+) -> None:
+    """Fail-hard release path for pre-provider rollback and direct caller cleanup."""
+    released = await _adjust_budget_counter_with_retry(
+        reservation,
+        model=model,
+        operation=operation,
+        attempts=attempts,
+    )
+    if not released:
+        raise RuntimeError("Budget reservation release retry exhausted")
 
 
 def _push_reservation(
@@ -1626,17 +1655,121 @@ def _pop_reservation(
     return None
 
 
+def _pop_exact_reservation(
+    var: contextvars.ContextVar[tuple[_BudgetReservation, ...]],
+    reservation: _BudgetReservation,
+) -> bool:
+    """Pop only the exact reservation handle returned by preflight."""
+    reservations = list(var.get())
+    for index in reversed(range(len(reservations))):
+        current = reservations[index]
+        if current is reservation:
+            reservations.pop(index)
+            var.set(tuple(reservations))
+            return True
+    return False
+
+
+def _user_budget_cap_is_configured(cap: float | None) -> TypeGuard[float]:
+    """None means fail-open/no cap; 0.0 is a configured cap and must be enforced."""
+    return cap is not None
+
+
 async def _settle_budget_reservation(
     var: contextvars.ContextVar[tuple[_BudgetReservation, ...]],
     key: str,
     *,
     fallback_key_prefix: str | None = None,
+    model: str | None = None,
+    operation: str | None = None,
+    raise_on_exhaustion: bool = True,
 ) -> bool:
     reservation = _pop_reservation(var, key, fallback_key_prefix=fallback_key_prefix)
     if reservation is None:
         return False
-    await _adjust_budget_counter(reservation.key, -reservation.amount)
-    return True
+    if raise_on_exhaustion:
+        await _adjust_budget_counter_with_retry_or_raise(reservation, model=model, operation=operation)
+        return True
+    return await _adjust_budget_counter_with_retry(reservation, model=model, operation=operation)
+
+
+async def _release_budget_reservation_bundle(
+    reservations: _BudgetReservationBundle | None,
+    *,
+    model: str | None = None,
+    operation: str | None = None,
+    raise_on_exhaustion: bool = True,
+) -> bool:
+    if reservations is None:
+        return False
+    released = True
+    for reservation, var in (
+        (reservations.tenant, _tenant_budget_reservations),
+        (reservations.user, _user_budget_reservations),
+    ):
+        if reservation is None:
+            continue
+        if raise_on_exhaustion:
+            await _adjust_budget_counter_with_retry_or_raise(reservation, model=model, operation=operation)
+            reservation_released = True
+        else:
+            reservation_released = await _adjust_budget_counter_with_retry(
+                reservation,
+                model=model,
+                operation=operation,
+            )
+        released = released and reservation_released
+        if reservation_released:
+            _pop_exact_reservation(var, reservation)
+    return released
+
+
+async def _release_stream_open_budget_reservation(
+    reservations: _BudgetReservationBundle,
+    *,
+    tenant_id: str | None,
+    user_id: str | None,
+    model: str,
+    operation: str,
+) -> bool:
+    """Release unstarted stream reservations; False means budget release is incomplete, not stream close."""
+    try:
+        if not reservations.has_reservations:
+            return True
+        released = await _release_budget_reservation_bundle(
+            reservations,
+            model=model,
+            operation=operation,
+            raise_on_exhaustion=False,
+        )
+        if not released:
+            logger.error(
+                f"Budget reservation release retry exhausted while closing unstarted {operation} stream",
+                event="llm.stream_unstarted_close.budget_release_failed",
+                data={
+                    "operation": operation,
+                    "tenant_id": tenant_id,
+                    "has_user_id": bool(user_id),
+                    "reservation_may_remain_until_ttl": True,
+                    "stream_close_cleanup_preserved": True,
+                },
+            )
+        return released
+    except Exception as exc:  # noqa: BLE001 - unstarted stream close must still finish tracing cleanup.
+        logger.error(
+            f"Failed to release budget reservation while closing unstarted {operation} stream: {exc}",
+            event="llm.stream_unstarted_close.budget_release_failed",
+            data={
+                "operation": operation,
+                "tenant_id": tenant_id,
+                "has_user_id": bool(user_id),
+                "exception_type": type(exc).__name__,
+                "reservation_may_remain_until_ttl": True,
+                "stream_close_cleanup_preserved": True,
+            },
+            exc_info=True,
+        )
+        return False
 
 
 async def release_budget_reservation(tenant_id: str | None, user_id: str | None = None) -> None:
@@ -1653,22 +1786,6 @@ async def release_budget_reservation(tenant_id: str | None, user_id: str | None 
             _user_budget_reservations,
             _user_budget_key(tenant_id, user_id),
             fallback_key_prefix=_user_budget_key_prefix(tenant_id, user_id),
-        )
-
-
-async def _release_budget_reservation_for_unstarted_stream(
-    tenant_id: str | None,
-    user_id: str | None,
-    *,
-    operation: str,
-) -> None:
-    try:
-        await release_budget_reservation(tenant_id, user_id)
-    except Exception as exc:  # noqa: BLE001 - cleanup must continue to close tracing spans
-        logger.error(
-            f"Failed to release budget reservation while closing unstarted {operation} stream: {exc}",
-            event="llm.stream_unstarted_close.budget_release_failed",
-            data={"operation": operation, "tenant_id": tenant_id, "has_user_id": bool(user_id)},
         )
 
 
@@ -2016,6 +2133,16 @@ async def _effective_budget_cap(tenant_id: str) -> float:
 
 
 async def _effective_user_budget_cap(tenant_id: str, user_id: str) -> float | None:
+    """Return the configured per-user cap, or None to explicitly fail open/no-cap.
+
+    The fail-open behavior here is deliberately asymmetric with the tenant cap.
+    A tenant cap read-failure falls back to the env-default floor
+    (``LLM_BUDGET_PER_TENANT``), so tenant-wide enforcement always continues at
+    some cap. A user cap read-failure instead returns None, which skips per-user
+    enforcement for this call. That is safe because total spend stays bounded by
+    the tenant cap; only the finer-grained per-user ceiling is dropped, and the
+    drop is logged at ERROR / severity:high so operators can alert on it.
+    """
     from framework.database.connection import get_current_tenant, tenant_context
     from framework.services.user_budget_service import get_effective_user_monthly_budget
 
@@ -2036,34 +2163,36 @@ async def _effective_user_budget_cap(tenant_id: str, user_id: str) -> float | No
             async with tenant_context(tenant_id):
                 return await get_effective_user_monthly_budget(user_id)
         except Exception as e:  # noqa: BLE001 - DB failure must not block LLM calls
-            logger.warning(
+            logger.error(
                 f"User budget cap explicit tenant DB lookup failed for tenant {tenant_id} user {user_id}; "
-                f"falling back to env default ${LLM_BUDGET_PER_USER:.2f}: {e}",
-                event="user_budget.cap.explicit_tenant_fallback",
+                f"skipping per-user cap enforcement for this call: {e}",
+                event="user_budget.cap.explicit_tenant_fail_open",
                 data={
                     "tenant": tenant_id,
                     "user_id": user_id,
-                    "fallback_cap": LLM_BUDGET_PER_USER,
+                    "fallback_cap": None,
                     "error": str(e),
+                    "severity": "high",
                 },
             )
-            return LLM_BUDGET_PER_USER
+            return None
 
     try:
         return await get_effective_user_monthly_budget(user_id)
     except Exception as e:  # noqa: BLE001 - DB failure must not block LLM calls
-        logger.warning(
+        logger.error(
             f"User budget cap DB lookup failed for tenant {tenant_id} user {user_id}; "
-            f"falling back to env default ${LLM_BUDGET_PER_USER:.2f}: {e}",
-            event="user_budget.cap.db_fallback",
+            f"skipping per-user cap enforcement for this call: {e}",
+            event="user_budget.cap.db_fail_open",
             data={
                 "tenant": tenant_id,
                 "user_id": user_id,
-                "fallback_cap": LLM_BUDGET_PER_USER,
+                "fallback_cap": None,
                 "error": str(e),
+                "severity": "high",
             },
         )
-        return LLM_BUDGET_PER_USER
+        return None
 
 
 async def get_user_spend(tenant_id: str | None, user_id: str | None) -> float:
@@ -2087,11 +2216,17 @@ async def check_user_budget(tenant_id: str | None, user_id: str | None) -> None:
     if not tenant_id or not user_id:
         return
     cap = await _effective_user_budget_cap(tenant_id, user_id)
-    if cap is None:
+    if not _user_budget_cap_is_configured(cap):
         return
     key = _user_budget_key(tenant_id, user_id)
     recorded_spend = await _recorded_monthly_usage_spend(tenant_id, user_id)
-    reserved, current, amount = await _reserve_budget_amount(key, cap=cap, recorded_spend=recorded_spend)
+    reservation_id = uuid.uuid4().hex
+    reserved, current, amount = await _reserve_budget_amount(
+        key,
+        cap=cap,
+        recorded_spend=recorded_spend,
+        reservation_id=reservation_id,
+    )
     if not reserved:
         raise UserBudgetExceeded(
             tenant_id=tenant_id,
@@ -2100,12 +2235,39 @@ async def check_user_budget(tenant_id: str | None, user_id: str | None) -> None:
             limit=cap,
         )
     if amount > 0:
-        _push_reservation(_user_budget_reservations, _BudgetReservation(key=key, amount=amount))
+        _push_reservation(
+            _user_budget_reservations,
+            _BudgetReservation(key=key, amount=amount, reservation_id=reservation_id),
+        )
 
 
-async def _rollback_budget_reservation_amount(key: str | None, amount: float) -> None:
+async def _rollback_budget_reservation_amount(key: str | None, amount: float, reservation_id: str) -> None:
     if key is not None and amount > 0:
-        await _adjust_budget_counter(key, -amount)
+        await _release_budget_lease(_BudgetReservation(key=key, amount=amount, reservation_id=reservation_id))
+
+
+async def _release_unconfirmed_budget_lease(key: str | None, reservation_id: str) -> None:
+    """Best-effort release of a lease whose reserve attempt failed indeterminately.
+
+    A reserve that exhausted retries may still have committed server-side (the
+    mutation applied but every response was lost), leaving the counter
+    incremented and the lease active until TTL. Release is idempotent — a
+    missing lease is a no-op and a committed one is returned to the counter and
+    tombstoned — so releasing here can never over-release. Never raises: the
+    caller is already surfacing the reserve failure and the lease TTL remains
+    the backstop if this release also fails.
+    """
+    if key is None:
+        return
+    try:
+        await _release_budget_lease(_BudgetReservation(key=key, amount=0.0, reservation_id=reservation_id))
+    except Exception as e:  # noqa: BLE001 - best-effort rollback; TTL is the backstop
+        logger.warning(
+            f"Best-effort release of possibly-committed budget lease failed for key={key}; "
+            f"lease remains until TTL: {e}",
+            event="budget.reservation.unconfirmed_rollback_failed",
+            data={"budget_key": key, "reservation_id": reservation_id, "error": str(e)},
+        )
 
 
 async def _reserve_tenant_and_user_budget(
@@ -2113,7 +2275,7 @@ async def _reserve_tenant_and_user_budget(
     user_id: str | None,
     *,
     response_metadata: dict[str, Any] | None = None,
-) -> None:
+) -> _BudgetReservationBundle:
     tenant_key = _budget_key(tenant_id)
     policy_result: dict[str, Any] = {"has_user_id": bool(user_id)}
     with _diagnostic_span(
@@ -2159,7 +2321,11 @@ async def _reserve_tenant_and_user_budget(
         if policy_span is not None:
             policy_span["result"] = dict(policy_result)
 
-    user_key = _user_budget_key(tenant_id, user_id) if user_id is not None and user_cap is not None else None
+    user_key = (
+        _user_budget_key(tenant_id, user_id)
+        if user_id is not None and _user_budget_cap_is_configured(user_cap)
+        else None
+    )
     counter_result: dict[str, Any] = {
         "tenant_cap_configured": tenant_cap is not None,
         "user_cap_configured": user_cap is not None,
@@ -2171,51 +2337,25 @@ async def _reserve_tenant_and_user_budget(
         "Reserve budget counters",
         input_data=counter_result,
     ) as counter_span:
-        if user_key is not None and user_id is not None and user_cap is not None:
-            combined_result = await _reserve_tenant_and_user_budget_amounts_redis(
-                tenant_key=tenant_key,
-                tenant_cap=tenant_cap,
-                tenant_recorded_spend=tenant_recorded_spend,
-                user_key=user_key,
-                user_cap=user_cap,
-                user_recorded_spend=user_recorded_spend,
-            )
-            if combined_result is not None:
-                counter_result["counter_path"] = "combined_redis"
-                tenant_result, user_result = combined_result
-                tenant_reserved, tenant_current, tenant_amount = tenant_result
-                user_reserved, user_current, user_amount = user_result
-                if not tenant_reserved:
-                    raise TenantBudgetExceeded(
-                        tenant_id=tenant_id,
-                        current_spend=tenant_current,
-                        limit=tenant_cap,
-                    )
-                if not user_reserved:
-                    raise UserBudgetExceeded(
-                        tenant_id=tenant_id,
-                        user_id=user_id,
-                        current_spend=user_current,
-                        limit=user_cap,
-                    )
-                if tenant_amount > 0:
-                    _push_reservation(
-                        _tenant_budget_reservations,
-                        _BudgetReservation(key=tenant_key, amount=tenant_amount),
-                    )
-                if user_amount > 0:
-                    _push_reservation(_user_budget_reservations, _BudgetReservation(key=user_key, amount=user_amount))
-                counter_result["reserved"] = True
-                if counter_span is not None:
-                    counter_span["result"] = dict(counter_result)
-                return
-
         counter_result["counter_path"] = "individual"
+        reservation_id = uuid.uuid4().hex
         tenant_result_task = asyncio.create_task(
-            _reserve_budget_amount(tenant_key, cap=tenant_cap, recorded_spend=tenant_recorded_spend)
+            _reserve_budget_amount(
+                tenant_key,
+                cap=tenant_cap,
+                recorded_spend=tenant_recorded_spend,
+                reservation_id=reservation_id,
+            )
         )
         user_result_task = (
-            asyncio.create_task(_reserve_budget_amount(user_key, cap=user_cap, recorded_spend=user_recorded_spend))
+            asyncio.create_task(
+                _reserve_budget_amount(
+                    user_key,
+                    cap=user_cap,
+                    recorded_spend=user_recorded_spend,
+                    reservation_id=reservation_id,
+                )
+            )
             if user_key is not None and user_cap is not None
             else None
         )
@@ -2235,21 +2375,25 @@ async def _reserve_tenant_and_user_budget(
             _user_reserved, _user_current, user_amount = user_result
 
         if isinstance(tenant_result, BaseException):
-            await _rollback_budget_reservation_amount(user_key, user_amount)
+            await _rollback_budget_reservation_amount(user_key, user_amount, reservation_id)
+            if isinstance(user_result, BaseException):
+                await _release_unconfirmed_budget_lease(user_key, reservation_id)
+            await _release_unconfirmed_budget_lease(tenant_key, reservation_id)
             raise tenant_result
 
         tenant_reserved, tenant_current, tenant_amount = tenant_result
 
         if user_cap_error is not None:
-            await _rollback_budget_reservation_amount(tenant_key, tenant_amount)
+            await _rollback_budget_reservation_amount(tenant_key, tenant_amount, reservation_id)
             raise user_cap_error
 
         if isinstance(user_result, BaseException):
-            await _rollback_budget_reservation_amount(tenant_key, tenant_amount)
+            await _rollback_budget_reservation_amount(tenant_key, tenant_amount, reservation_id)
+            await _release_unconfirmed_budget_lease(user_key, reservation_id)
             raise user_result
 
         if not tenant_reserved:
-            await _rollback_budget_reservation_amount(user_key, user_amount)
+            await _rollback_budget_reservation_amount(user_key, user_amount, reservation_id)
             raise TenantBudgetExceeded(
                 tenant_id=tenant_id,
                 current_spend=tenant_current,
@@ -2261,21 +2405,34 @@ async def _reserve_tenant_and_user_budget(
                 raise RuntimeError("User budget reservation state is inconsistent")
             user_reserved, user_current, user_amount = user_result
             if not user_reserved:
-                await _rollback_budget_reservation_amount(tenant_key, tenant_amount)
+                await _rollback_budget_reservation_amount(tenant_key, tenant_amount, reservation_id)
                 raise UserBudgetExceeded(
                     tenant_id=tenant_id,
                     user_id=user_id,
                     current_spend=user_current,
                     limit=user_cap,
                 )
-            if user_amount > 0:
-                _push_reservation(_user_budget_reservations, _BudgetReservation(key=user_key, amount=user_amount))
+            user_reservation = (
+                _BudgetReservation(key=user_key, amount=user_amount, reservation_id=reservation_id)
+                if user_amount > 0
+                else None
+            )
+            if user_reservation is not None:
+                _push_reservation(_user_budget_reservations, user_reservation)
+        else:
+            user_reservation = None
 
-        if tenant_amount > 0:
-            _push_reservation(_tenant_budget_reservations, _BudgetReservation(key=tenant_key, amount=tenant_amount))
+        tenant_reservation = (
+            _BudgetReservation(key=tenant_key, amount=tenant_amount, reservation_id=reservation_id)
+            if tenant_amount > 0
+            else None
+        )
+        if tenant_reservation is not None:
+            _push_reservation(_tenant_budget_reservations, tenant_reservation)
         counter_result["reserved"] = True
         if counter_span is not None:
             counter_span["result"] = dict(counter_result)
+        return _BudgetReservationBundle(tenant=tenant_reservation, user=user_reservation)
 
 
 def _require_model_pricing(model_name: str, *, service_tier: str | None = None) -> None:
@@ -2654,6 +2811,7 @@ async def record_llm_usage_event(
     success: bool,
     error_type: str | None = None,
     metadata: dict[str, Any] | None = None,
+    budget_reservations: _BudgetReservationBundle | None = None,
 ) -> bool:
     if not tenant_id:
         return False
@@ -2682,7 +2840,15 @@ async def record_llm_usage_event(
     if not isinstance(success, bool):
         raise ValueError("LLM usage success must be a bool")
     if total_cost_usd <= 0:
-        await release_budget_reservation(tenant_id, resolve_usage_user_id(context))
+        if budget_reservations is not None and budget_reservations.has_reservations:
+            await _release_budget_reservation_bundle(
+                budget_reservations,
+                model=model,
+                operation=(metadata or {}).get("operation"),
+                raise_on_exhaustion=False,
+            )
+        else:
+            await release_budget_reservation(tenant_id, resolve_usage_user_id(context))
     if pricing_version is None:
         # No precomputed cost breakdown (failure paths, zero-token calls):
         # stamp the rate snapshot in effect when the row is written.
@@ -2717,10 +2883,21 @@ async def record_llm_usage_event(
         "error_type": error_type,
         "metadata": metadata if metadata is not None else {},
     }
-    return await _enqueue_llm_usage_event_payload(tenant_id=tenant_id, model=model, payload=payload)
+    return await _enqueue_llm_usage_event_payload(
+        tenant_id=tenant_id,
+        model=model,
+        payload=payload,
+        budget_reservations=budget_reservations,
+    )
 
 
-async def _enqueue_llm_usage_event_payload(*, tenant_id: str, model: str, payload: dict[str, Any]) -> bool:
+async def _enqueue_llm_usage_event_payload(
+    *,
+    tenant_id: str,
+    model: str,
+    payload: dict[str, Any],
+    budget_reservations: _BudgetReservationBundle | None = None,
+) -> bool:
     try:
         from framework.database.connection import tenant_context
 
@@ -2735,7 +2912,15 @@ async def _enqueue_llm_usage_event_payload(*, tenant_id: str, model: str, payloa
         )
         if float(payload["total_cost_usd"]) > 0:
             try:
-                await release_budget_reservation(tenant_id, payload.get("user_id"))
+                if budget_reservations is not None and budget_reservations.has_reservations:
+                    await _release_budget_reservation_bundle(
+                        budget_reservations,
+                        model=model,
+                        operation="usage_enqueue_failure",
+                        raise_on_exhaustion=False,
+                    )
+                else:
+                    await release_budget_reservation(tenant_id, payload.get("user_id"))
             except Exception as release_exc:  # noqa: BLE001 - preserve the provider response
                 logger.error(
                     f"Failed to release LLM budget reservation after usage enqueue failure: {release_exc}",
@@ -2751,7 +2936,7 @@ async def check_and_reserve_tenant_capacity(
     context: Any | None = None,
     *,
     response_metadata: dict[str, Any] | None = None,
-) -> None:
+) -> _BudgetReservationBundle:
     # Budget preflight reads durable month-to-date spend (usage rows plus
     # pending usage outbox rows), then reserves allowance for one in-flight
     # request before touching the provider. Completion releases the reservation;
@@ -2767,8 +2952,9 @@ async def check_and_reserve_tenant_capacity(
     # That divergence is surfaced as ``llm_budget.inmemory_fallback`` so ops can
     # alert on ``reason:redis_error``.
     if not tenant_id:
-        return
+        return _BudgetReservationBundle()
     user_id = _resolve_usage_user_id(context)
+    reservations = _BudgetReservationBundle()
     budget_result: dict[str, Any] = {"has_user_id": bool(user_id)}
     with _diagnostic_span(
         response_metadata,
@@ -2777,7 +2963,7 @@ async def check_and_reserve_tenant_capacity(
         "Budget reservation",
         input_data=budget_result,
     ) as budget_span:
-        await _reserve_tenant_and_user_budget(tenant_id, user_id, response_metadata=response_metadata)
+        reservations = await _reserve_tenant_and_user_budget(tenant_id, user_id, response_metadata=response_metadata)
         budget_result["reserved"] = True
         if budget_span is not None:
             budget_span["result"] = dict(budget_result)
@@ -2799,8 +2985,9 @@ async def check_and_reserve_tenant_capacity(
             if rate_limit_span is not None:
                 rate_limit_span["result"] = dict(rate_limit_result)
     except (asyncio.CancelledError, Exception):
-        await release_budget_reservation(tenant_id, user_id)
+        await _release_budget_reservation_bundle(reservations, operation="rate_limit_reservation")
         raise
+    return reservations
 
 
 async def _resolve_litellm_credentials_with_governance(
@@ -2809,7 +2996,7 @@ async def _resolve_litellm_credentials_with_governance(
     context: Any | None,
     target_model: str,
     response_metadata: dict[str, Any] | None = None,
-) -> Any:
+) -> _GovernedCredentials:
     async def _resolve_credentials() -> Any:
         cache = _litellm_credentials_cache(context)
         cache_key = (tenant_id, target_model)
@@ -2839,8 +3026,13 @@ async def _resolve_litellm_credentials_with_governance(
             return credentials
 
     credential_task = asyncio.create_task(_resolve_credentials())
+    budget_reservations = _BudgetReservationBundle()
     try:
-        await check_and_reserve_tenant_capacity(tenant_id, context=context, response_metadata=response_metadata)
+        budget_reservations = await check_and_reserve_tenant_capacity(
+            tenant_id,
+            context=context,
+            response_metadata=response_metadata,
+        )
     except (asyncio.CancelledError, Exception):
         if not credential_task.done():
             credential_task.cancel()
@@ -2848,9 +3040,12 @@ async def _resolve_litellm_credentials_with_governance(
         raise
 
     try:
-        return await credential_task
+        return _GovernedCredentials(await credential_task, budget_reservations)
     except (asyncio.CancelledError, Exception):
-        await release_budget_reservation(tenant_id, _resolve_usage_user_id(context))
+        if budget_reservations.has_reservations:
+            await _release_budget_reservation_bundle(budget_reservations, operation="credential_lookup")
+        else:
+            await release_budget_reservation(tenant_id, _resolve_usage_user_id(context))
         raise
 
 
@@ -2866,7 +3061,12 @@ def _litellm_credentials_cache(context: Any | None) -> dict[tuple[str | None, st
     return cache
 
 
-async def settle_tenant_budget_reservation(tenant_id: str | None) -> None:
+async def settle_tenant_budget_reservation(
+    tenant_id: str | None,
+    *,
+    model: str | None = None,
+    operation: str | None = None,
+) -> None:
     """Release the tenant budget reservation for a completed usage event."""
     if not tenant_id:
         return
@@ -2875,10 +3075,18 @@ async def settle_tenant_budget_reservation(tenant_id: str | None) -> None:
         _tenant_budget_reservations,
         key,
         fallback_key_prefix=_budget_key_prefix(tenant_id),
+        model=model,
+        operation=operation,
     )
 
 
-async def settle_user_budget_reservation(tenant_id: str | None, user_id: str | None) -> None:
+async def settle_user_budget_reservation(
+    tenant_id: str | None,
+    user_id: str | None,
+    *,
+    model: str | None = None,
+    operation: str | None = None,
+) -> None:
     """Release the user budget reservation for a completed usage event."""
     if not tenant_id or not user_id:
         return
@@ -2887,6 +3095,8 @@ async def settle_user_budget_reservation(tenant_id: str | None, user_id: str | N
         _user_budget_reservations,
         key,
         fallback_key_prefix=_user_budget_key_prefix(tenant_id, user_id),
+        model=model,
+        operation=operation,
     )
 
 
@@ -2897,16 +3107,31 @@ async def settle_budget_reservations_after_usage(
     cost: float | None,
     model: str,
     operation: str,
+    reservations: _BudgetReservationBundle | None = None,
 ) -> None:
     """Release budget reservations after durable usage is enqueued."""
     if cost is None:
+        return
+    if cost <= 0:
+        return
+    if not tenant_id and (reservations is None or not reservations.has_reservations):
         return
     try:
         # Keep these sequential: both helpers mutate ContextVar-backed reservations
         # that must be popped from the caller's context, not from child task copies
         # created by asyncio.gather/create_task.
-        await settle_tenant_budget_reservation(tenant_id)
-        await settle_user_budget_reservation(tenant_id, user_id)
+        if reservations is not None and reservations.has_reservations:
+            released = await _release_budget_reservation_bundle(
+                reservations,
+                model=model,
+                operation=operation,
+                raise_on_exhaustion=False,
+            )
+            if not released:
+                raise RuntimeError("Budget reservation release retry exhausted")
+        else:
+            await settle_tenant_budget_reservation(tenant_id)
+            await settle_user_budget_reservation(tenant_id, user_id)
     except Exception as exc:  # noqa: BLE001 - usage enqueue already started; preserve the provider response.
         logger.error(
             f"Failed to release LLM budget reservations for model '{model}' after usage event enqueue; "
@@ -3981,6 +4206,7 @@ class LiteLLMService:
         stream_start: float,
         first_token_time: float | None,
         usage_event_key: str | None = None,
+        budget_reservations: _BudgetReservationBundle | None = None,
     ) -> _StreamAccountingResult:
         usage_cost_span = _start_diagnostic_span(
             response_metadata,
@@ -4092,6 +4318,7 @@ class LiteLLMService:
                     "reasoning_effort": reasoning_effort,
                     **_provider_usage_metadata(provider_usage),
                 },
+                budget_reservations=budget_reservations,
             )
 
             if usage_recorded:
@@ -4101,6 +4328,7 @@ class LiteLLMService:
                     cost=total_cost,
                     model=model,
                     operation=llmobs_operation,
+                    reservations=budget_reservations,
                 )
 
             if completed and context is not None and hasattr(context, "add_llm_metrics"):
@@ -4140,6 +4368,21 @@ class LiteLLMService:
             if _supports_anthropic_prompt_cache(model):
                 _emit_anthropic_cache_metric(model, tokens.cache_read_tokens, tokens.cache_creation_tokens)
         except BaseException as accounting_exc:
+            if budget_reservations is not None and budget_reservations.has_reservations:
+                try:
+                    await _release_budget_reservation_bundle(
+                        budget_reservations,
+                        model=model,
+                        operation=f"{llmobs_operation}:stream_accounting_failure",
+                        raise_on_exhaustion=False,
+                    )
+                except Exception as release_exc:  # noqa: BLE001 - preserve the original accounting failure.
+                    logger.error(
+                        f"Failed to release stream budget lease after accounting failure: {release_exc}",
+                        event="llm.stream_accounting.budget_release_failed",
+                        data={"model": model, "operation": llmobs_operation},
+                        exc_info=True,
+                    )
             _finish_diagnostic_span(usage_cost_span, success=False, error=accounting_exc)
             raise
 
@@ -4278,6 +4521,7 @@ class LiteLLMService:
         expected_tool_names: set[str] | None = None,
         responses_event_heartbeat: _ResponsesEventHeartbeat | None = None,
         usage_event_key: str | None = None,
+        budget_reservations: _BudgetReservationBundle | None = None,
     ):
         """Wrap streaming response to calculate metrics after completion.
 
@@ -4651,6 +4895,7 @@ class LiteLLMService:
                 stream_start=stream_start,
                 first_token_time=first_token_time,
                 usage_event_key=usage_event_key,
+                budget_reservations=budget_reservations,
             )
 
             try:
@@ -5038,12 +5283,14 @@ class LiteLLMService:
             "credential_capacity_reservation",
             "Credential/capacity reservation",
         ) as governance_span:
-            credential_params = await _resolve_litellm_credentials_with_governance(
+            governance_result = await _resolve_litellm_credentials_with_governance(
                 tenant_id,
                 context=context,
                 target_model=target_model,
                 response_metadata=response_metadata,
             )
+            credential_params = governance_result.credentials
+            budget_reservations = governance_result.budget_reservations
             if governance_span is not None:
                 governance_span["result"] = {
                     "credential_param_count": len(getattr(credential_params, "params", {}) or {}),
@@ -5250,12 +5497,15 @@ class LiteLLMService:
                                 service_tier=effective_service_tier,
                                 expected_tool_names=expected_tool_names,
                                 usage_event_key=usage_event_key,
+                                budget_reservations=budget_reservations,
                             )
 
                             async def _cleanup_unstarted_chat_stream() -> None:
-                                await _release_budget_reservation_for_unstarted_stream(
-                                    tenant_id,
-                                    _resolve_usage_user_id(context),
+                                await _release_stream_open_budget_reservation(
+                                    budget_reservations,
+                                    tenant_id=tenant_id,
+                                    user_id=_resolve_usage_user_id(context),
+                                    model=target_model,
                                     operation="chat_completion",
                                 )
                                 with contextlib.suppress(Exception):
@@ -6767,12 +7017,14 @@ class LiteLLMService:
             "credential_capacity_reservation",
             "Credential/capacity reservation",
         ) as governance_span:
-            credential_params = await _resolve_litellm_credentials_with_governance(
+            governance_result = await _resolve_litellm_credentials_with_governance(
                 tenant_id,
                 context=context,
                 target_model=target_model,
                 response_metadata=response_metadata,
             )
+            credential_params = governance_result.credentials
+            budget_reservations = governance_result.budget_reservations
             if governance_span is not None:
                 governance_span["result"] = {
                     "credential_param_count": len(getattr(credential_params, "params", {}) or {}),
@@ -7250,13 +7502,16 @@ class LiteLLMService:
                             service_tier=effective_service_tier,
                             responses_event_heartbeat=responses_event_heartbeat,
                             usage_event_key=usage_event_key,
+                            budget_reservations=budget_reservations,
                         )
 
                         async def _cleanup_unstarted_responses_stream() -> None:
-                            await _release_budget_reservation_for_unstarted_stream(
-                                tenant_id,
-                                _resolve_usage_user_id(context),
-                                operation="responses",
+                            await _release_stream_open_budget_reservation(
+                                budget_reservations,
+                                tenant_id=tenant_id,
+                                user_id=_resolve_usage_user_id(context),
+                                model=target_model,
+                                operation="responses_api",
                             )
                             with contextlib.suppress(Exception):
                                 _resp_span_cm.__exit__(None, None, None)

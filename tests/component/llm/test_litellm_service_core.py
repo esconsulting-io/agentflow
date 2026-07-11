@@ -1560,13 +1560,18 @@ async def test_non_stream_completion_cost_uses_effective_service_tier_for_unsupp
 
 @pytest.mark.asyncio
 async def test_create_chat_completion_releases_budget_when_credential_resolution_fails(service):
+    from framework.llm.litellm_service import _BudgetReservationBundle
+
     context = SimpleNamespace(user_id="auth0|alice")
     with (
         patch(
             "framework.llm.litellm_service.resolve_tenant_model",
             new=AsyncMock(return_value=SimpleNamespace(model="openai/gpt-5.4")),
         ),
-        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch(
+            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            new=AsyncMock(return_value=_BudgetReservationBundle()),
+        ),
         patch(
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(side_effect=RuntimeError("key lookup failed")),
@@ -1803,6 +1808,55 @@ async def test_record_llm_usage_event_releases_zero_cost_budget_before_durable_e
 
 
 @pytest.mark.asyncio
+async def test_record_llm_usage_event_uses_explicit_zero_cost_reservations_once():
+    from framework.llm.litellm_service import _BudgetReservation, _BudgetReservationBundle, record_llm_usage_event
+
+    events: list[str] = []
+    reservations = _BudgetReservationBundle(
+        tenant=_BudgetReservation(key="tenant-reservation", amount=1.0),
+        user=_BudgetReservation(key="user-reservation", amount=1.0),
+    )
+
+    async def release_bundle(bundle, **_kwargs) -> bool:
+        assert bundle is reservations
+        events.append("bundle-release")
+        return True
+
+    async def release_context(_tenant_id: str, _user_id: str | None = None) -> None:
+        events.append("context-release")
+
+    @contextlib.asynccontextmanager
+    async def fake_tenant_context(_tenant_id: str):
+        yield
+
+    async def enqueue(_handler_name: str, _payload: dict) -> str:
+        events.append("enqueue")
+        return "outbox-1"
+
+    with (
+        patch("framework.llm.litellm_service._release_budget_reservation_bundle", new=release_bundle),
+        patch("framework.llm.litellm_service.release_budget_reservation", new=release_context),
+        patch("framework.database.connection.tenant_context", fake_tenant_context),
+        patch("framework.llm.litellm_service.enqueue_outbox", new=enqueue),
+    ):
+        recorded = await record_llm_usage_event(
+            tenant_id="tenant-a",
+            context=SimpleNamespace(user_id="auth0|alice"),
+            model="openai/gpt-5.4",
+            input_tokens=0,
+            output_tokens=0,
+            cached_tokens=0,
+            cache_write_tokens=0,
+            total_cost_usd=0.0,
+            success=False,
+            budget_reservations=reservations,
+        )
+
+    assert recorded is True
+    assert events == ["bundle-release", "enqueue"]
+
+
+@pytest.mark.asyncio
 async def test_effective_budget_cap_uses_explicit_tenant_scope_on_context_mismatch():
     from framework.llm.litellm_service import _effective_budget_cap
 
@@ -1857,6 +1911,29 @@ async def test_effective_user_budget_cap_uses_explicit_tenant_scope_on_context_m
 
     assert cap == pytest.approx(3.0)
     assert scoped_tenants == ["tenant-a"]
+
+
+@pytest.mark.asyncio
+async def test_effective_user_budget_cap_fail_opens_on_lookup_failure():
+    from framework.llm.litellm_service import _effective_user_budget_cap
+
+    async def fake_get_effective_user_monthly_budget(_user_id: str) -> float:
+        raise RuntimeError("tenant db unavailable")
+
+    with (
+        patch("framework.database.connection.get_current_tenant", return_value="tenant-a"),
+        patch(
+            "framework.services.user_budget_service.get_effective_user_monthly_budget",
+            fake_get_effective_user_monthly_budget,
+        ),
+        patch("framework.llm.litellm_service.logger.error") as log_error,
+    ):
+        cap = await _effective_user_budget_cap("tenant-a", "auth0|alice")
+
+    assert cap is None
+    log_error.assert_called_once()
+    assert log_error.call_args.kwargs["event"] == "user_budget.cap.db_fail_open"
+    assert log_error.call_args.kwargs["data"]["severity"] == "high"
 
 
 # ---------------------------------------------------------------------------

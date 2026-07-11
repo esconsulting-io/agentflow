@@ -206,7 +206,7 @@ async def test_non_stream_provider_failure_exits_tracing_span_with_redacted_exce
 
 
 async def test_stream_open_requests_usage_and_unstarted_close_releases_budget():
-    from framework.llm.litellm_service import LiteLLMService
+    from framework.llm.litellm_service import LiteLLMService, _BudgetReservation, _BudgetReservationBundle
 
     class FakeStream:
         def __init__(self):
@@ -242,6 +242,9 @@ async def test_stream_open_requests_usage_and_unstarted_close_releases_budget():
     raw_stream = FakeStream()
     span_context = FakeSpanContext()
     finish_span = MagicMock()
+    reservations = _BudgetReservationBundle(
+        tenant=_BudgetReservation(key="budget_reservation:tenant-a:2099-01", amount=1.0)
+    )
 
     with (
         patch(
@@ -252,7 +255,11 @@ async def test_stream_open_requests_usage_and_unstarted_close_releases_budget():
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=SimpleNamespace(params={})),
         ),
-        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch(
+            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            new=AsyncMock(return_value=reservations),
+        ),
+        patch("framework.llm.litellm_service._release_budget_reservation_bundle", new=AsyncMock()) as release_bundle,
         patch("framework.llm.litellm_service.release_budget_reservation", new=AsyncMock()) as release,
         patch("framework.llm.litellm_service.install_shared_http_client"),
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
@@ -279,14 +286,20 @@ async def test_stream_open_requests_usage_and_unstarted_close_releases_budget():
 
         await stream.aclose()
 
-    release.assert_awaited_once_with("tenant-a", None)
+    release_bundle.assert_awaited_once_with(
+        reservations,
+        model="openai/gpt-4o",
+        operation="chat_completion",
+        raise_on_exhaustion=False,
+    )
+    release.assert_not_awaited()
     assert raw_stream.closed is True
     assert span_context.exited is True
     finish_span.assert_called_once()
 
 
 async def test_chat_stream_unstarted_close_finishes_spans_when_budget_release_fails():
-    from framework.llm.litellm_service import LiteLLMService
+    from framework.llm.litellm_service import LiteLLMService, _BudgetReservation, _BudgetReservationBundle
 
     class FakeStream:
         def __init__(self):
@@ -322,6 +335,9 @@ async def test_chat_stream_unstarted_close_finishes_spans_when_budget_release_fa
     raw_stream = FakeStream()
     span_context = FakeSpanContext()
     finish_span = MagicMock()
+    reservations = _BudgetReservationBundle(
+        tenant=_BudgetReservation(key="budget_reservation:tenant-a:2099-01", amount=1.0)
+    )
 
     with (
         patch(
@@ -332,11 +348,15 @@ async def test_chat_stream_unstarted_close_finishes_spans_when_budget_release_fa
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=SimpleNamespace(params={})),
         ),
-        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
         patch(
-            "framework.llm.litellm_service.release_budget_reservation",
+            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            new=AsyncMock(return_value=reservations),
+        ),
+        patch(
+            "framework.llm.litellm_service._release_budget_reservation_bundle",
             new=AsyncMock(side_effect=RuntimeError("budget release failed")),
-        ) as release,
+        ) as release_bundle,
+        patch("framework.llm.litellm_service.release_budget_reservation", new=AsyncMock()) as release,
         patch("framework.llm.litellm_service.install_shared_http_client"),
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
         patch("framework.llm.litellm_service.build_prompt_metadata", return_value={}),
@@ -359,7 +379,13 @@ async def test_chat_stream_unstarted_close_finishes_spans_when_budget_release_fa
 
         await stream.aclose()
 
-    release.assert_awaited_once_with("tenant-a", None)
+    release_bundle.assert_awaited_once_with(
+        reservations,
+        model="openai/gpt-4o",
+        operation="chat_completion",
+        raise_on_exhaustion=False,
+    )
+    release.assert_not_awaited()
     assert raw_stream.closed is True
     assert span_context.exited is True
     finish_span.assert_called_once()
@@ -370,7 +396,7 @@ async def test_chat_stream_unstarted_close_finishes_spans_when_budget_release_fa
 
 
 async def test_responses_stream_unstarted_close_releases_budget_and_finishes_spans():
-    from framework.llm.litellm_service import LiteLLMService
+    from framework.llm.litellm_service import LiteLLMService, _BudgetReservation, _BudgetReservationBundle
 
     class FakeStream:
         def __init__(self):
@@ -406,6 +432,9 @@ async def test_responses_stream_unstarted_close_releases_budget_and_finishes_spa
     raw_stream = FakeStream()
     span_context = FakeSpanContext()
     finish_span = MagicMock()
+    reservations = _BudgetReservationBundle(
+        tenant=_BudgetReservation(key="budget_reservation:tenant-a:2099-01", amount=1.0)
+    )
 
     with (
         patch(
@@ -416,7 +445,11 @@ async def test_responses_stream_unstarted_close_releases_budget_and_finishes_spa
             "framework.llm.litellm_service.resolve_tenant_litellm_credentials",
             new=AsyncMock(return_value=SimpleNamespace(params={})),
         ),
-        patch("framework.llm.litellm_service.check_and_reserve_tenant_capacity", new=AsyncMock()),
+        patch(
+            "framework.llm.litellm_service.check_and_reserve_tenant_capacity",
+            new=AsyncMock(return_value=reservations),
+        ),
+        patch("framework.llm.litellm_service._release_budget_reservation_bundle", new=AsyncMock()) as release_bundle,
         patch("framework.llm.litellm_service.release_budget_reservation", new=AsyncMock()) as release,
         patch("framework.llm.litellm_service.install_shared_http_client"),
         patch("framework.llm.litellm_service.normalize_llm_parameters", side_effect=lambda _model, **params: params),
@@ -440,10 +473,32 @@ async def test_responses_stream_unstarted_close_releases_budget_and_finishes_spa
 
         await stream.aclose()
 
-    release.assert_awaited_once_with("tenant-a", None)
+    release_bundle.assert_awaited_once_with(
+        reservations,
+        model="openai/gpt-4o",
+        operation="responses_api",
+        raise_on_exhaustion=False,
+    )
+    release.assert_not_awaited()
     assert raw_stream.closed is True
     assert span_context.exited is True
     finish_span.assert_called_once()
+
+
+async def test_unstarted_close_empty_bundle_does_not_fall_back_to_contextvar_release():
+    from framework.llm import litellm_service
+
+    with patch("framework.llm.litellm_service.release_budget_reservation", new=AsyncMock()) as release:
+        released = await litellm_service._release_stream_open_budget_reservation(
+            litellm_service._BudgetReservationBundle(),
+            tenant_id="tenant-a",
+            user_id="auth0|alice",
+            model="openai/gpt-4o",
+            operation="chat_completion",
+        )
+
+    assert released is True
+    release.assert_not_awaited()
 
 
 async def test_managed_stream_logs_unstarted_close_failure():
@@ -959,13 +1014,14 @@ async def test_settle_budget_reservations_after_usage_settles_budget_reservation
     user_token = litellm_service._user_budget_reservations.set(
         (litellm_service._BudgetReservation(key=user_key, amount=1.0),)
     )
-    adjustments: list[tuple[str, float]] = []
+    releases: list[litellm_service._BudgetReservation] = []
 
-    async def _adjust_budget_counter(key: str, delta: float) -> None:
-        adjustments.append((key, delta))
+    async def _release_budget_lease(reservation) -> bool:
+        releases.append(reservation)
+        return True
 
     try:
-        with patch("framework.llm.litellm_service._adjust_budget_counter", new=_adjust_budget_counter):
+        with patch("framework.llm.litellm_service._release_budget_lease", new=_release_budget_lease):
             await litellm_service.settle_budget_reservations_after_usage(
                 tenant_id="tenant-a",
                 user_id="user-1",
@@ -976,8 +1032,7 @@ async def test_settle_budget_reservations_after_usage_settles_budget_reservation
 
         assert litellm_service._tenant_budget_reservations.get() == ()
         assert litellm_service._user_budget_reservations.get() == ()
-        assert adjustments[0] == (tenant_key, pytest.approx(-1.0))
-        assert adjustments[1] == (user_key, pytest.approx(-1.0))
+        assert [reservation.key for reservation in releases] == [tenant_key, user_key]
     finally:
         litellm_service._tenant_budget_reservations.reset(tenant_token)
         litellm_service._user_budget_reservations.reset(user_token)
