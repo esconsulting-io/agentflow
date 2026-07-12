@@ -304,6 +304,44 @@ async def test_process_async_job_uses_database_registry_for_parent_agent():
 
 
 @pytest.mark.asyncio
+async def test_process_async_job_preserves_empty_tool_assignment_snapshot():
+    tool_obj = _tool_entry()
+    agent = _FakeAgent(name="MainAgent", tools={"search_web": tool_obj}, sub_agents={})
+    agent._db_agent_id = "agent_db_1"
+    agent._tool_assignment_agent_id = "assignment_agent_1"
+    agent._active_tool_policy_fingerprints = {}
+    payload = {
+        "operation": "tool_async",
+        "agent_id": "agent_db_1",
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": "conv_1",
+        "tool_call_id": "tool_call_1",
+        "tool_name": "search_web",
+        "parent_call_id": "parent_1",
+        "raw_args": "{}",
+        "tool_auth": "service",
+        "tool_supports_async": True,
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
+        patch("framework.batch.processor.set_full_context"),
+        patch("framework.batch.processor.clear_context"),
+        patch("framework.batch.processor.process_tool_job", new=AsyncMock(return_value=None)) as process_tool_job_mock,
+    ):
+        await process_async_job(
+            job_id="job_tool_assignment_snapshot",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id=_USER_123,
+        )
+
+    kwargs = process_tool_job_mock.await_args.kwargs
+    assert kwargs["expected_tool_fingerprints"] == {}
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("registry_factory", "fallback_reason"),
     [

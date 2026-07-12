@@ -35,12 +35,12 @@ from framework.context.tool_context import (
     ensure_request_cache,
     get_agent_id,
     get_agent_name,
-    get_available_tool_names,
     get_tenant_id,
+    get_tools,
     get_user_id,
     set_agent_id,
     set_agent_name,
-    set_available_tool_names,
+    set_tools,
 )
 from framework.database.connection import get_database
 from framework.exceptions import ToolExecutionError
@@ -215,14 +215,14 @@ def _runner_agent_context(executable: Any) -> Iterator[None]:
 
     previous_agent_id = get_agent_id()
     previous_agent_name = get_agent_name()
-    previous_available_tool_names = get_available_tool_names()
+    previous_tools = get_tools()
     bind_agent_context()
     try:
         yield
     finally:
         set_agent_id(previous_agent_id)
         set_agent_name(previous_agent_name)
-        set_available_tool_names(previous_available_tool_names)
+        set_tools(previous_tools)
 
 
 def _should_persist_interaction_event(

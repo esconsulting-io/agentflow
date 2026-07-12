@@ -14,7 +14,7 @@ requires_tools:
 
 Create a durable `html_canvas` artifact when the user wants a small, self-contained visual surface in chat instead of a prose answer or a full report.
 
-Use `create_html_canvas(...)`. Do not emit raw HTML directly in the assistant response unless the user explicitly asks to see code. The tool validates and stores the artifact so the chat UI can render it consistently.
+Use `create_html_canvas(...)` when that tool is present. Otherwise, if `html_canvas` is in the artifact catalog and `load_artifact_spec` is present, load its spec and emit the exact artifact tag. If neither path is available, say the requested canvas is unavailable. Do not emit raw HTML directly in the assistant response unless the user explicitly asks to see code.
 
 ## When To Use
 
@@ -36,10 +36,10 @@ Do not use it for long documents, downloadable reports, editable drafts, or time
 3. Load `html-template-registry` when the user asks for something polished, beautiful, deck-like,
    presentation-like, editorial, template-based, or when the visual style is underspecified.
 4. Load `design-principles.md` when visual quality matters or the request is broad.
-5. Call `create_html_canvas` with a specific brief, compact source context, and optional style hint.
-6. After the tool completes, summarize what the artifact shows in one short sentence.
+5. Use the available creation path: call `create_html_canvas` with a specific brief, compact source context, and optional style hint, or load the `html_canvas` artifact spec and emit its exact tag.
+6. After the artifact is created, summarize what it shows in one short sentence.
 
-Example tool intent:
+When `create_html_canvas` is present, an example tool intent is:
 
 ```text
 create_html_canvas(

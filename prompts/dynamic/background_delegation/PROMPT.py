@@ -11,8 +11,12 @@ MainAgent turn where background work is impossible.
 from __future__ import annotations
 
 from framework.context.tool_context import get_tenant_id, get_user_id
-from framework.prompts.block_registry import PromptBlockEmpty, PromptContext, prompt_block
+from framework.prompts.block_registry import PromptBlockEmpty, PromptContext, SkipPromptBlockCache, prompt_block
+from framework.prompts.catalog_block import make_tool_scope_key, tools_enabled
 from framework.services.graphql_client import get_internal_api_token
+
+_DELEGATION_TOOL = "get_sub_agent_progress"
+
 
 _GUIDANCE = (
     "Sub-agent calls are blocking by default: you wait for the result inside your current turn, "
@@ -36,15 +40,17 @@ _GUIDANCE = (
 @prompt_block(
     category="core",
     description="How to dispatch and manage background sub-agents, shown only when background dispatch is available.",
+    scope_key=make_tool_scope_key(_DELEGATION_TOOL),
 )
 async def render(ctx: PromptContext | None = None) -> str:
     if not (get_tenant_id() and get_user_id() and get_internal_api_token()):
         raise PromptBlockEmpty()
-
     from framework.registry import tool_registry
 
     ctx = ctx or PromptContext.current(agent_name="MainAgent")
     effective_tool_names = {tool.name for tool in await tool_registry.get_effective_tools_for_agent(ctx.agent_name)}
-    if "get_sub_agent_progress" not in effective_tool_names:
+    if _DELEGATION_TOOL not in effective_tool_names:
         raise PromptBlockEmpty()
+    if not tools_enabled(_DELEGATION_TOOL):
+        raise SkipPromptBlockCache("", reason=f"{_DELEGATION_TOOL} unavailable")
     return _GUIDANCE

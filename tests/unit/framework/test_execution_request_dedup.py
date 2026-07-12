@@ -431,6 +431,7 @@ def _patch_direct_subagent_lock_dependencies(
         name = "TestSubAgent"
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
+
         available_tool_names: set[str] = {"send_slack_dm", "send_slack_message"}
 
         def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]:
@@ -772,6 +773,35 @@ async def test_machine_chat_binds_tool_approval_policies_for_enabled_tools(monke
 
 
 @pytest.mark.asyncio
+async def test_chat_binds_selected_tools_before_prompt_block_preload(monkeypatch):
+    from app.endpoints import execution as exec_mod
+    from framework.context.tool_context import clear_context, get_tools
+
+    fake_agent = _FakeAgent()
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, fake_agent=fake_agent)
+    observed_tool_sets: list[frozenset[str] | None] = []
+
+    async def _capture_prompt_preload(_agent_name, **_kwargs):
+        observed_tool_sets.append(get_tools())
+        return {}, []
+
+    monkeypatch.setattr(prep_mod, "build_registered_prompt_blocks", _capture_prompt_preload)
+
+    try:
+        await exec_mod.chat_with_agent(
+            _build_request(exec_mod, selected_tools=["send_slack_dm"]),
+            id="AnyAgent",
+            current_user=TEST_USER,
+            credentials=None,
+        )
+    finally:
+        clear_context()
+
+    assert observed_tool_sets
+    assert all(tool_names == frozenset({"send_slack_dm"}) for tool_names in observed_tool_sets)
+
+
+@pytest.mark.asyncio
 async def test_user_chat_cannot_set_tool_approval_policies(monkeypatch):
     from app.endpoints import execution as exec_mod
     from framework.context.tool_context import clear_context
@@ -860,6 +890,15 @@ def test_machine_chat_rejects_tool_approval_policies_for_unenabled_tools():
                 "always": {"tool_names": ["send_slack_message"]},
             },
         )
+
+
+def test_selected_tools_distinguishes_omitted_from_empty():
+    from app.endpoints import execution as exec_mod
+
+    agent = _FakeAgent()
+
+    assert exec_mod._resolve_selected_tools_for_request(agent, _build_request(exec_mod)) == agent.available_tool_names
+    assert exec_mod._resolve_selected_tools_for_request(agent, _build_request(exec_mod, selected_tools=[])) == set()
 
 
 @pytest.mark.asyncio

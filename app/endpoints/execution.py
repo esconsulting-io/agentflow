@@ -81,12 +81,12 @@ from framework.context.tool_context import (
     set_agent_id,
     set_agent_name,
     set_artifacts,
-    set_available_tool_names,
     set_knowledge_bases,
     set_memory_policy,
     set_personalization,
     set_skills,
     set_tool_approval_policies,
+    set_tools,
 )
 from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
@@ -442,8 +442,9 @@ class _ToolCatalogResolver(Protocol):
 def _resolve_selected_tools_for_request(tool_catalog: _ToolCatalogResolver, request: BaseAgentRequest) -> set[str]:
     """Resolve ``request.selected_tools`` to enabled tool names, raising 400 on unknowns.
 
-    ``None`` resolves to the agent's full enabled catalog; an explicit empty
-    list resolves to no tools.
+    ``None`` resolves to the agent's full enabled catalog; ``[]`` resolves to
+    no tools. The same exact set feeds prompt capability checks, ``tool_choice``,
+    and ``tool_approval_policies``.
     """
     try:
         return tool_catalog.resolve_selected_tool_names(request.selected_tools)
@@ -451,11 +452,11 @@ def _resolve_selected_tools_for_request(tool_catalog: _ToolCatalogResolver, requ
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-def _request_needs_tool_resolution(request: BaseAgentRequest) -> bool:
-    """Whether cross-field validation requires resolving the tool catalog.
+def _request_needs_tool_validation(request: BaseAgentRequest) -> bool:
+    """Whether any tool-selection field requires catalog-aware validation.
 
-    An explicit empty ``selected_tools`` list still reaches the agent runtime
-    and disables all tools; by itself, it needs no catalog lookup here.
+    Every request still resolves and binds its exact callable tool names before
+    prompt blocks render; this only skips the additional choice/policy checks.
     """
     return bool(
         request.selected_tools
@@ -471,14 +472,18 @@ def _resolve_and_validate_tools(
 ) -> str | dict[str, list[str]] | None:
     """Resolve and bind the turn's tool catalog, then run every tool-gate check.
 
+    Validates ``selected_tools``, ``tool_choice``, and binds
+    ``tool_approval_policies`` against a single catalog resolution, returning
+    the resolved approval-policy context (or ``None``). The exact callable set
+    is always bound before prompt blocks render.
     Prompt snapshots are built before ``Agent._prepare_run``, so the resolved
-    catalog must be bound here even when the request does not configure a tool
-    filter. Validation and approval-policy work still short-circuit when none
-    of those fields are present.
+    catalog is bound even when the request does not configure a tool filter.
+    Validation and approval-policy work still short-circuit when none of those
+    fields are present.
     """
     selected_tool_names = _resolve_selected_tools_for_request(tool_catalog, request)
-    set_available_tool_names(selected_tool_names)
-    if not _request_needs_tool_resolution(request):
+    set_tools(selected_tool_names)
+    if not _request_needs_tool_validation(request):
         return None
     _validate_tool_choice_for_request(tool_catalog, request, selected_tool_names)
     return _bind_tool_approval_policies(tool_catalog, request, current_user, selected_tool_names)

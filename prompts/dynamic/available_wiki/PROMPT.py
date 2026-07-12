@@ -5,10 +5,11 @@ from __future__ import annotations
 import asyncio
 from html import escape
 
-from framework.context.tool_context import get_agent_name, get_user_id
+from framework.context.tool_context import get_user_id
 from framework.database.base import WikiDirectorySummaryData, WikiPageSummaryData
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.block_registry import PromptBlockEmpty, PromptContext, SkipPromptBlockCache, prompt_block
+from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache, prompt_block
+from framework.prompts.catalog_block import make_tool_scope_key, tools_enabled
 from framework.wiki import count_wiki_pages, list_wiki_directory_summaries, list_wiki_page_summaries
 
 MAX_ROOT_PAGES = 20
@@ -86,18 +87,18 @@ def _render_xml(
     configurable=True,
     ttl=300,
     agent_cache_scope="shared",
+    scope_key=make_tool_scope_key("load_wiki"),
 )
-async def render(ctx: PromptContext | None = None) -> str:
-    ctx = ctx or PromptContext.current(agent_name=get_agent_name() or "MainAgent")
+async def render() -> str:
     user_id = get_user_id()
     if not user_id:
         raise PromptBlockEmpty()
+    if not tools_enabled("load_wiki"):
+        raise SkipPromptBlockCache("", reason="load_wiki unavailable")
     try:
         page_count = await count_wiki_pages(user_id)
         if page_count <= 0:
             raise PromptBlockEmpty()
-        if ctx.available_tool_names is not None and not ctx.has_tool("load_wiki"):
-            raise SkipPromptBlockCache("", reason="load_wiki unavailable")
         summaries, directories = await asyncio.gather(
             list_wiki_page_summaries(user_id, limit=MAX_ROOT_PAGE_QUERY_ROWS),
             list_wiki_directory_summaries(user_id, limit=MAX_TOP_LEVEL_DIRECTORY_QUERY_ROWS),

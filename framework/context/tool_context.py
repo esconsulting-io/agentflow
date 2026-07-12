@@ -33,8 +33,8 @@ current_is_tenant_admin: ContextVar[bool] = ContextVar("current_is_tenant_admin"
 current_request_cache: ContextVar[dict[str, Any] | None] = ContextVar("current_request_cache", default=None)
 current_personalization: ContextVar[dict[str, Any] | None] = ContextVar("current_personalization", default=None)
 current_memory_policy: ContextVar[dict[str, Any] | None] = ContextVar("current_memory_policy", default=None)
-current_available_tool_names: ContextVar[frozenset[str] | None] = ContextVar(
-    "current_available_tool_names",
+current_tools: ContextVar[frozenset[str] | None] = ContextVar(
+    "current_tools",
     default=None,
 )
 current_interactive_client: ContextVar[bool] = ContextVar("current_interactive_client", default=True)
@@ -542,16 +542,14 @@ def get_memory_policy() -> dict[str, Any] | None:
     return current_memory_policy.get()
 
 
-def set_available_tool_names(tool_names: set[str] | frozenset[str] | list[str] | tuple[str, ...] | None) -> None:
+def set_tools(tool_names: set[str] | frozenset[str] | list[str] | tuple[str, ...] | None) -> None:
     """Set the exact LLM-callable tool names available to this request."""
-    current_available_tool_names.set(
-        None if tool_names is None else _validate_context_string_set(tool_names, "available_tool_names")
-    )
+    current_tools.set(None if tool_names is None else _validate_context_string_set(tool_names, "tools"))
 
 
-def get_available_tool_names() -> frozenset[str] | None:
+def get_tools() -> frozenset[str] | None:
     """Return the exact LLM-callable tool names available to this request, if resolved."""
-    return current_available_tool_names.get()
+    return current_tools.get()
 
 
 def _clear_request_scoped_state() -> None:
@@ -563,7 +561,7 @@ def _clear_request_scoped_state() -> None:
     current_request_cache.set(None)
     current_personalization.set(None)
     current_memory_policy.set(None)
-    current_available_tool_names.set(None)
+    current_tools.set(None)
 
 
 def clear_context() -> None:

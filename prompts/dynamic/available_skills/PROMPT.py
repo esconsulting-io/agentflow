@@ -10,10 +10,18 @@ from __future__ import annotations
 from collections.abc import Sequence
 from html import escape
 
-from framework.context.tool_context import get_available_tool_names, get_skills
-from framework.prompts.block_registry import PromptContext, prompt_block
-from framework.prompts.catalog_block import make_scope_key, render_catalog_block
+from framework.context.tool_context import get_skills, get_tools
+from framework.prompts.block_registry import SkipPromptBlockCache, prompt_block
+from framework.prompts.catalog_block import make_scope_key, make_tool_scope_key, render_catalog_block, tools_enabled
 from framework.skills import Skill, filter_skills_for_available_tools, list_skills
+
+_skills_resource_scope_key = make_scope_key(get_skills, get_tools)
+# The skill catalog is only actionable through ``load_skill``.
+_load_skill_scope_key = make_tool_scope_key("load_skill")
+
+
+def _skills_scope_key() -> str:
+    return f"{_skills_resource_scope_key()}|{_load_skill_scope_key()}"
 
 
 def _render_xml(skills: Sequence[Skill]) -> str:
@@ -31,22 +39,20 @@ def _render_xml(skills: Sequence[Skill]) -> str:
 @prompt_block(
     name="available_skills",
     category="capabilities",
-    scope_key=make_scope_key(get_skills, get_available_tool_names),
+    scope_key=_skills_scope_key,
     configurable=True,
     cache_scope="tenant",
 )
-async def render(ctx: PromptContext | None = None) -> str:
-    ctx = ctx or PromptContext.current(agent_name="MainAgent")
+async def render() -> str:
+    if not tools_enabled("load_skill"):
+        raise SkipPromptBlockCache("", reason="load_skill unavailable")
 
     async def _list_available_skills(*, db, agent_id, scope):
         skills = await list_skills(db=db, agent_id=agent_id, scope=scope)
-        if ctx.available_tool_names is None:
+        available_tool_names = get_tools()
+        if available_tool_names is None:
             return skills
-        # A catalog without its loader is not actionable: exposing skill names
-        # would coach the model to call an unavailable load_skill capability.
-        if "load_skill" not in ctx.available_tool_names:
-            return []
-        return filter_skills_for_available_tools(skills, ctx.available_tool_names)
+        return filter_skills_for_available_tools(skills, available_tool_names)
 
     return await render_catalog_block(
         resource_label="skill",

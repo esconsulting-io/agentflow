@@ -6,6 +6,10 @@ the agent's resource catalog from the DB intersected with a per-call scope,
 guard against DB failure, and render an XML block. The differing parts —
 the contextvar getter, the ``list_<r>s`` query function, and the per-item
 XML — are passed in as callables.
+
+Also hosts the tool-availability gate shared by tool-gated prompt blocks:
+``tools_enabled`` and ``make_tool_scope_key`` both read the bound-tool
+contextvar, so a block's cache key and its render guard can never disagree.
 """
 
 from __future__ import annotations
@@ -14,13 +18,40 @@ from collections.abc import Callable, Sequence
 import hashlib
 from typing import Any
 
-from framework.context.tool_context import get_agent_id
+from framework.context.tool_context import get_agent_id, get_tools
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache
 
 logger = get_logger()
+
+
+def tools_enabled(*tool_names: str) -> bool:
+    """Whether every ``tool_name`` is callable for this turn.
+
+    Single source of truth for tool-gated prompt blocks: reads the
+    bound-tool contextvar directly (the same source ``PromptContext.current``
+    snapshots), never a caller-supplied copy. An unbound catalog (``None``)
+    means the agent's full catalog is available, so gating passes; a bound
+    catalog must contain every name.
+    """
+    available = get_tools()
+    return available is None or all(name in available for name in tool_names)
+
+
+def make_tool_scope_key(*tool_names: str) -> Callable[[], str]:
+    """Return a ``scope_key`` callable keyed by ``tools_enabled(*tool_names)``.
+
+    Pairs with a ``tools_enabled`` render guard on the same names so cached
+    content can never leak across availability states.
+    """
+    label = ",".join(tool_names)
+
+    def _key() -> str:
+        return f"{label}:enabled" if tools_enabled(*tool_names) else f"{label}:disabled"
+
+    return _key
 
 
 def make_scope_key(

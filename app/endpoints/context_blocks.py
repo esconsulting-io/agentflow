@@ -22,6 +22,7 @@ from framework.context.tool_context import (
     set_knowledge_bases,
     set_personalization,
     set_skills,
+    set_tools,
 )
 from framework.execution.request_preparation import _extract_personalization, _load_user_settings
 from framework.prompts.agent_targets import validate_agent_execution_role
@@ -224,6 +225,10 @@ async def _bind_context_block_runtime(
     if agent._db_agent_id:
         set_agent_id(agent._db_agent_id)
     set_agent_name(agent.name)
+    # Bind the agent's enabled tool catalog so tool-gated blocks render exactly
+    # as the live prompt does; the preview carries no per-request tool selection,
+    # so this mirrors the live ``selected_tools=None`` resolution.
+    set_tools(agent.resolve_selected_tool_names(None))
     if request.skills is not None:
         set_skills(request.skills)
     if request.artifacts is not None:

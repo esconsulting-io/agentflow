@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_available_tool_names, set_skills
+from framework.context.tool_context import clear_context, set_skills, set_tools
 from framework.exceptions import ToolError
 from framework.skills import Skill
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -31,7 +31,7 @@ def _bind_agent_context():
         user_id=canonical_test_user_id("u1"),
         agent_id="agent-main",
     )
-    set_available_tool_names({"load_skill"})
+    set_tools({"load_skill"})
     yield
     clear_context()
 
@@ -82,7 +82,7 @@ async def test_load_skill_rejects_skill_when_required_tool_is_deselected():
         name="podcast-production",
         required_tools=frozenset({"create_podcast_episode"}),
     )
-    set_available_tool_names({"load_skill"})
+    set_tools({"load_skill"})
 
     async def _list_skills(*, db, agent_id, scope=None):
         return [bound]
@@ -97,7 +97,7 @@ async def test_load_skill_rejects_skill_when_required_tool_is_deselected():
 
 async def test_load_skill_rejects_missing_runtime_tool_catalog():
     bound = _skill(id="skill", name="account-magazine")
-    set_available_tool_names(None)
+    set_tools(None)
 
     with (
         patch.object(load_skill_module, "list_skills", new=AsyncMock(return_value=[bound])),
@@ -120,7 +120,7 @@ async def test_load_skill_returns_required_skill_when_tool_is_selected():
         body="podcast playbook",
         required_tools=bound.required_tools,
     )
-    set_available_tool_names({"load_skill", "create_podcast_episode"})
+    set_tools({"load_skill", "create_podcast_episode"})
 
     async def _list_skills(*, db, agent_id, scope=None):
         return [bound]
@@ -171,7 +171,7 @@ async def test_load_skill_coaches_model_when_any_tool_set_is_partially_available
         body="Coordinate the available customer systems.",
         required_any_tools=required_any_tools,
     )
-    set_available_tool_names({"load_skill", "RecordsAgent"})
+    set_tools({"load_skill", "RecordsAgent"})
 
     with (
         patch.object(load_skill_module, "list_skills", new=AsyncMock(return_value=[bound])),
@@ -201,7 +201,7 @@ async def test_load_skill_omits_capability_notice_when_all_any_tools_are_availab
         body="Choose a visual template.",
         required_any_tools=required_any_tools,
     )
-    set_available_tool_names({"load_skill", *required_any_tools})
+    set_tools({"load_skill", *required_any_tools})
 
     with (
         patch.object(load_skill_module, "list_skills", new=AsyncMock(return_value=[bound])),

@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_agent_name, set_available_tool_names
+from framework.context.tool_context import clear_context, set_tools
 from framework.database.base import WikiDirectorySummaryData, WikiPageSummaryData
 from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import PromptBlockEmpty
@@ -34,9 +34,12 @@ def _directory(name: str, page_count: int) -> WikiDirectorySummaryData:
 def _context():
     clear_context()
     set_full_context_fixture(
-        bearer_token=None, tenant_id="t1", user_id=canonical_test_user_id("u1"), agent_id="agent-main"
+        bearer_token=None,
+        tenant_id="t1",
+        user_id=canonical_test_user_id("u1"),
+        agent_id="agent-main",
     )
-    set_available_tool_names(["load_wiki"])
+    set_tools(["load_wiki"])
     yield
     clear_context()
 
@@ -52,35 +55,71 @@ async def test_available_wiki_is_default_dynamic_prompt_block() -> None:
 
 
 async def test_available_wiki_skips_cache_when_load_wiki_unavailable() -> None:
-    set_available_tool_names([])
+    set_tools([])
+    count_pages = AsyncMock(side_effect=AssertionError("disabled wiki must not query storage"))
     with (
-        patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=1)),
+        patch.object(available_wiki_prompt, "count_wiki_pages", new=count_pages),
         pytest.raises(available_wiki_prompt.SkipPromptBlockCache),
     ):
         await available_wiki_prompt.render()
+    count_pages.assert_not_awaited()
 
 
-async def test_available_wiki_fallback_context_uses_runtime_agent_name() -> None:
-    set_agent_name("WikiPreviewAgent")
-    captured_agent_name = None
+async def test_available_wiki_warm_enabled_cache_does_not_leak_when_tool_is_disabled(monkeypatch) -> None:
+    from framework.prompts.block_registry import PromptBlockRegistry, prompt_block_registry
 
-    def _current(*, agent_name: str, role: ExecutionType | str | None = None):
-        nonlocal captured_agent_name
-        captured_agent_name = agent_name
-        return available_wiki_prompt.PromptContext(
-            agent_name=agent_name,
-            role=role,
-            available_tool_names=frozenset({"load_wiki"}),
-        )
-
+    registration = prompt_block_registry.get_block("available_wiki")
+    assert registration is not None
+    registry = PromptBlockRegistry()
+    registry._register(registration)
+    registered_builder = registration.builder
+    assert registered_builder is not None
+    count_pages = AsyncMock(return_value=1)
+    monkeypatch.setitem(registered_builder.__globals__, "count_wiki_pages", count_pages)
+    monkeypatch.setitem(registered_builder.__globals__, "list_wiki_page_summaries", AsyncMock(return_value=[]))
+    monkeypatch.setitem(registered_builder.__globals__, "list_wiki_directory_summaries", AsyncMock(return_value=[]))
     with (
-        patch.object(available_wiki_prompt.PromptContext, "current", side_effect=_current),
-        patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=0)),
-        pytest.raises(PromptBlockEmpty),
+        patch.object(
+            registry,
+            "_distributed_cache_keys",
+            new=AsyncMock(side_effect=lambda cache_keys: cache_keys),
+        ),
     ):
+        set_tools(None)
+        preloaded = await registry.build_blocks("MainAgent", role=ExecutionType.AGENT, names=["available_wiki"])
+        set_tools(["load_wiki"])
+        enabled = await registry.build_blocks("MainAgent", role=ExecutionType.AGENT, names=["available_wiki"])
+        set_tools([])
+        disabled = await registry.build_blocks("MainAgent", role=ExecutionType.AGENT, names=["available_wiki"])
+
+    assert preloaded == enabled
+    count_pages.assert_awaited_once()
+    assert "available_wiki" in enabled
+    assert disabled == {}
+
+
+async def test_available_wiki_scope_key_agrees_with_render_guard() -> None:
+    """The cache key and the render guard read the same contextvar, so an
+    enabled key must always pair with a render and a disabled key with a skip."""
+    from framework.prompts.block_registry import prompt_block_registry
+
+    reg = prompt_block_registry.get_block("available_wiki")
+    assert reg is not None
+    assert reg.scope_key is not None
+
+    set_tools([])
+    assert reg.scope_key() == "load_wiki:disabled"
+    with pytest.raises(available_wiki_prompt.SkipPromptBlockCache):
         await available_wiki_prompt.render()
 
-    assert captured_agent_name == "WikiPreviewAgent"
+    set_tools(["load_wiki"])
+    assert reg.scope_key() == "load_wiki:enabled"
+    with (
+        patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=1)),
+        patch.object(available_wiki_prompt, "list_wiki_page_summaries", new=AsyncMock(return_value=[])),
+        patch.object(available_wiki_prompt, "list_wiki_directory_summaries", new=AsyncMock(return_value=[])),
+    ):
+        assert "<available_wiki>" in await available_wiki_prompt.render()
 
 
 async def test_available_wiki_raises_empty_when_no_pages() -> None:
@@ -139,7 +178,8 @@ async def test_available_wiki_renders_directories_and_root_pages_only() -> None:
         rendered = await available_wiki_prompt.render()
 
     mock_pages.assert_awaited_once_with(
-        canonical_test_user_id("u1"), limit=available_wiki_prompt.MAX_ROOT_PAGE_QUERY_ROWS
+        canonical_test_user_id("u1"),
+        limit=available_wiki_prompt.MAX_ROOT_PAGE_QUERY_ROWS,
     )
     mock_directories.assert_awaited_once_with(
         canonical_test_user_id("u1"),

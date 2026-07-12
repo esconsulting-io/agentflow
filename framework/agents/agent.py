@@ -66,7 +66,7 @@ from framework.context.tool_context import (
     get_tenant_id,
     set_agent_id,
     set_agent_name,
-    set_available_tool_names,
+    set_tools,
 )
 from framework.context_usage import attach_context_usage_snapshot, build_context_usage_snapshot
 from framework.database.connection import get_database
@@ -2682,12 +2682,13 @@ class Agent(PromptMixin, Executable):
             result=request_context_result,
         ):
             cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
-            set_available_tool_names(self._tool_names_from_definitions(cached_tools))
+            allowed_tool_names = self._tool_names_from_definitions(cached_tools)
+            set_tools(allowed_tool_names)
             request_context = await self._prepare_request_context(request_context, context)
             request_context_result["context_blocks_injected"] = request_context.context_blocks_injected
             cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
             allowed_tool_names = self._tool_names_from_definitions(cached_tools)
-            set_available_tool_names(allowed_tool_names)
+            set_tools(allowed_tool_names)
         _record_request_context_custom_metrics(context, request_context)
 
         # Root-only DB rebuild; ToolExecutor supplies sub-agent scoped history.

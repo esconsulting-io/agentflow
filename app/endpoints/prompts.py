@@ -48,6 +48,7 @@ from framework.context.tool_context import (
     set_memory_policy,
     set_personalization,
     set_skills,
+    set_tools,
 )
 from framework.database.base import ConversationRecallMatch
 from framework.execution.attachments import build_user_content
@@ -476,6 +477,7 @@ async def get_prompt_preview(
     set_agent_name(agent.name)
     if agent._db_agent_id:
         set_agent_id(agent._db_agent_id)
+    set_tools(agent.resolve_selected_tool_names(None))
     return await _build_prompt_preview(agent.name, request, role=_role(agent))
 
 
@@ -506,6 +508,10 @@ async def preview_system_prompt(
         if agent._db_agent_id:
             set_agent_id(agent._db_agent_id)
         set_agent_name(agent.name)
+        # Bind the agent's enabled tool catalog so tool-gated blocks render
+        # exactly as the live prompt does; the preview carries no per-request
+        # tool selection, so this mirrors the live ``selected_tools=None`` path.
+        set_tools(agent.resolve_selected_tool_names(None))
         agent_db_id = _resolve_agent_db_id(agent, id)
 
         allowed_kb_ids = await resolve_requested_agent_knowledge_base_scope(
@@ -919,4 +925,5 @@ async def get_subagent_prompt_preview(
     set_agent_name(sub_agent.name)
     if sub_agent_id := getattr(sub_agent, "_db_agent_id", None):
         set_agent_id(sub_agent_id)
+    set_tools(sub_agent.resolve_selected_tool_names(None))
     return await _build_prompt_preview(sub_agent.name, request, role=_role(sub_agent))

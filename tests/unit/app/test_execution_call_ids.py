@@ -5,7 +5,7 @@ import pytest
 from app.endpoints.direct_runs import _direct_tool_idempotency_key, _direct_tool_runtime_context
 from app.endpoints.execution import _error_info, _http_exception_message, _resolve_and_validate_tools
 from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
-from framework.context.tool_context import clear_context, get_available_tool_names
+from framework.context.tool_context import clear_context, get_tools
 from framework.exceptions import ToolError
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -89,7 +89,7 @@ def test_request_tool_resolution_binds_catalog_before_prompt_snapshot_build():
         result = _resolve_and_validate_tools(tool_catalog, request, current_user=object())
 
         assert result is None
-        assert get_available_tool_names() == frozenset({"load_skill", "search_web"})
+        assert get_tools() == frozenset({"load_skill", "search_web"})
     finally:
         clear_context()
 

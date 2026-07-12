@@ -48,7 +48,7 @@ Skip it when:
    only when you need to understand navigation or slide structure; never copy it
    into an artifact.
 6. Convert the selected source template into a compact `style_hint`.
-7. Call `create_html_canvas` for static visuals or `create_motion_html_canvas` for timed frame decks.
+7. Use `create_html_canvas` or `create_motion_html_canvas` when the matching creator tool is present. Otherwise load the matching `html_canvas` or `motion_html_canvas` artifact spec and emit its exact tag.
 
 The `style_hint` should include:
 - selected template name and slug

@@ -7,7 +7,7 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from framework import tool
-from framework.context.tool_context import get_agent_id, get_available_tool_names, get_skills
+from framework.context.tool_context import get_agent_id, get_skills, get_tools
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.skills import Skill, get_skill, list_skills
@@ -174,7 +174,7 @@ async def load_skill(
             inputs=inputs,
         )
 
-    available_tool_names = get_available_tool_names()
+    available_tool_names = get_tools()
     if available_tool_names is None:
         raise ToolError(
             message="load_skill requires a resolved runtime tool catalog.",

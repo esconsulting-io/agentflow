@@ -79,6 +79,9 @@ class FakeAgent:
         self.sub_agents: dict[str, FakeAgent] = {}
         self.system_message_requests: list[RuntimeContext] = []
 
+    def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]:
+        return set()
+
     def _build_system_messages(self, request_context: RuntimeContext) -> list[dict[str, str]]:
         self.system_message_requests.append(request_context.copy())
         personalization = request_context.personalization or {}

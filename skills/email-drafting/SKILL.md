@@ -32,7 +32,7 @@ Gather the context you need before drafting. If any of it is already provided in
 6. **Identify other thread participants (replies)** — call `get_thread_participants(thread_id=..., sender_email=..., primary_recipient_email=...)` for names, titles, and accounts of other external participants in the thread.
 7. **Check for recent meeting context** — if the recipient/account data shows a recent meeting, call `get_transcript_summary(meetingId=...)` for decisions, action items, and risks.
 8. **Search for recent emails with this contact/account** — scope results to conversations the user is part of by filtering with the current user's email address (the `Email:` line in the `<current_user>` context block). `sender_email` matches emails the user sent; `recipient_email` matches emails where the user is in to/cc. Call `emails(account_id=..., sender_email=<current user's email>, days=30, limit=5)` for outbound correspondence, and add an `emails(account_id=..., recipient_email=<current user's email>, days=30, limit=5)` call when inbound replies matter too. Always include one of these filters.
-9. **Search knowledge bases** — if the email involves product or process details, call `retrieval(query=...)`.
+9. **Search knowledge bases** — if the email involves product or process details and `retrieval` is available, call `retrieval(query=...)`. When `retrieval` is unavailable, omit unverified product or process claims rather than inventing them.
 
 ## Tool Reference
 

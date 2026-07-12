@@ -65,6 +65,8 @@ Use the narrowest durable tool that matches what changed:
 - `complete_goal`: finish only when completion-grade evidence proves the objective and criteria are done.
 - `cancel_wait`: stop an active durable wait when new user input or external evidence makes that wait moot, then checkpoint the now-current state.
 
+Only use a state tool that is present in your toolset. If the tool that matches what changed (for example `update_goal` or `update_goal_criteria`) is unavailable, report that limitation in your status instead of claiming a state change you could not persist.
+
 Do not use `checkpoint_goal` to fake a wait. Real-world waits must be backed by `delay`, `wait_until`, `wait_for_any`, or `wait_for_artifact_response` so the goal can wake up later.
 
 A blocked goal is still active. If new user input, tool output, or external evidence resolves the blocker, recover and persist the new state.

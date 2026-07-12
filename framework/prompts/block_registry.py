@@ -99,10 +99,10 @@ class PromptContext:
     def current(cls, *, agent_name: str, role: ExecutionType | str | None = None) -> PromptContext:
         from framework.context.tool_context import (
             get_agent_id,
-            get_available_tool_names,
             get_memory_policy,
             get_personalization,
             get_tenant_id,
+            get_tools,
             get_user_id,
         )
 
@@ -114,7 +114,7 @@ class PromptContext:
             agent_id=get_agent_id(),
             personalization=get_personalization(),
             memory_policy=get_memory_policy(),
-            available_tool_names=get_available_tool_names(),
+            available_tool_names=get_tools(),
         )
 
     def has_tool(self, tool_name: str) -> bool:

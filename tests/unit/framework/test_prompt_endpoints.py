@@ -59,6 +59,7 @@ class TestPromptConfigurationEndpoints:
         agent.role = ExecutionType.AGENT
         agent._db_agent_id = "agent123"
         agent.get_sub_agent.return_value = None
+        agent.resolve_selected_tool_names = Mock(return_value=set())
         return agent
 
     @pytest.fixture
@@ -67,6 +68,7 @@ class TestPromptConfigurationEndpoints:
         sub_agent.name = "TestSubAgent"
         sub_agent.role = ExecutionType.SUB_AGENT
         sub_agent._db_agent_id = "subagent123"
+        sub_agent.resolve_selected_tool_names = Mock(return_value=set())
         return sub_agent
 
     @pytest.fixture
@@ -457,6 +459,25 @@ class TestPromptConfigurationEndpoints:
                 "user_prefix": [],
                 "user_reminder": [],
             }
+
+    @pytest.mark.asyncio
+    async def test_get_prompt_preview_binds_tools_without_database_agent_id(
+        self, mock_agent, sample_configuration_request
+    ):
+        mock_agent._db_agent_id = None
+        with (
+            patch("app.endpoints.prompts.get_agent_by_id", return_value=mock_agent),
+            patch("app.endpoints.prompts.set_tools") as mock_set_tools,
+            patch(
+                "app.endpoints.prompts._build_prompt_preview",
+                new_callable=AsyncMock,
+                return_value={"preview": "Preview text..."},
+            ),
+        ):
+            result = await get_prompt_preview("agent123", sample_configuration_request)
+
+        mock_set_tools.assert_called_once_with(set())
+        assert result == {"preview": "Preview text..."}
 
     @pytest.mark.asyncio
     async def test_get_prompt_preview_keeps_user_dynamic_blocks_out_of_system_prompt(

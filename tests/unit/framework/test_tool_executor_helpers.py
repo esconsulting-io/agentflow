@@ -43,10 +43,10 @@ from framework.context.tool_context import (
     clear_context,
     get_agent_id,
     get_agent_name,
-    get_available_tool_names,
+    get_tools,
     set_agent_id,
     set_agent_name,
-    set_available_tool_names,
+    set_tools,
 )
 from framework.exceptions import ToolExecutionError
 from framework.models.enums import ExecutionType, MessageRole
@@ -80,16 +80,16 @@ def test_runner_agent_context_restores_parent_tool_catalog() -> None:
     clear_context()
     set_agent_id("parent-id")
     set_agent_name("ParentAgent")
-    set_available_tool_names({"parent_tool"})
+    set_tools({"parent_tool"})
     try:
         with _runner_agent_context(ChildExecutable()):
-            set_available_tool_names({"child_tool"})
+            set_tools({"child_tool"})
             assert get_agent_id() == "child-id"
             assert get_agent_name() == "ChildAgent"
 
         assert get_agent_id() == "parent-id"
         assert get_agent_name() == "ParentAgent"
-        assert get_available_tool_names() == frozenset({"parent_tool"})
+        assert get_tools() == frozenset({"parent_tool"})
     finally:
         clear_context()
 
