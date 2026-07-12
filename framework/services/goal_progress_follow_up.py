@@ -7,7 +7,7 @@ from typing import Any
 
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import redact_text, redact_value
+from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services.agent_chat_runtime import finish_conversation_run_best_effort, start_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run_result
@@ -93,7 +93,7 @@ async def run_goal_progress_follow_up(
                 run_user_id=current.goal.created_by_user_id,
             )
         except Exception as exc:  # noqa: BLE001 - goal progress failures should become visible goal state
-            error = _error_payload_from_exception(exc)
+            error = error_payload_from_exception(exc)
             logger.warning(
                 f"Goal progress follow-up failed for goal_id={current.goal.id}: {redact_text(str(exc))}",
                 exc_info=True,
@@ -285,13 +285,6 @@ async def _record_blocked_checkpoint(
             exc_info=True,
         )
         return None
-
-
-def _error_payload_from_exception(exc: Exception) -> dict[str, str]:
-    return {
-        "error_type": redact_text(type(exc).__name__, max_chars=256),
-        "error_message": redact_text(str(exc)),
-    }
 
 
 __all__ = [

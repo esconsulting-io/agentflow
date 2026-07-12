@@ -8,7 +8,7 @@ from typing import Any
 from framework.goals.models import GOAL_ACTIVE_STATUSES, GoalCheckpoint, GoalSnapshot
 from framework.goals.prompt_json import json_for_goal_prompt
 from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import redact_text, redact_value
+from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services.agent_chat_runtime import finish_conversation_run_best_effort, start_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_background_run_guard import ensure_goal_background_run_slot
@@ -82,7 +82,7 @@ async def run_goal_continuation_follow_up(record: GoalContinuationRequestRecord)
             run_user_id=context.snapshot.goal.created_by_user_id,
         )
     except Exception as exc:
-        error = _error_payload_from_exception(exc)
+        error = error_payload_from_exception(exc)
         await finish_conversation_run_best_effort(
             run_id=conversation_run_id,
             status="failed",
@@ -375,13 +375,6 @@ def _trigger_link_from_metadata(metadata: dict[str, Any] | None) -> dict[str, st
 
 def _is_safe_user_link(value: str) -> bool:
     return value.startswith("https://") or value.startswith("http://")
-
-
-def _error_payload_from_exception(exc: Exception) -> dict[str, str]:
-    return {
-        "error_type": redact_text(type(exc).__name__, max_chars=256),
-        "error_message": redact_text(str(exc)),
-    }
 
 
 async def _record_follow_up_failure(

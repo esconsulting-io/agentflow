@@ -24,6 +24,7 @@ from framework.services.goal_workflow_primitives import (
 )
 from framework.utils.datetime_utils import utc_now_naive
 from framework.utils.graphql_helper import execute_graphql
+from tools.goals._tool_helpers import _runtime_id, _tool_error
 
 DurationUnit = Literal["seconds", "minutes", "hours", "days"]
 WaitType = Literal["timer", "date", "event"]
@@ -195,16 +196,6 @@ WaitBranchList = Annotated[
     list[WaitBranchInput],
     Field(min_length=2, max_length=_MAX_WAIT_BRANCHES),
 ]
-
-
-def _tool_error(tool_name: str, message: str) -> ToolError:
-    return ToolError(message, tool_name=tool_name, is_retryable=False, error_type="VALIDATION_ERROR")
-
-
-def _runtime_id(value: Any, field_name: str, tool_name: str) -> str:
-    if not isinstance(value, str) or not value or value.strip() != value:
-        raise _tool_error(tool_name, f"{field_name} is required")
-    return value
 
 
 def _optional_exact_string(value: str | None, field_name: str, tool_name: str) -> str | None:

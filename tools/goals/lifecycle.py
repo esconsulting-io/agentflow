@@ -9,7 +9,6 @@ from pydantic import BaseModel, ConfigDict, Field
 
 from framework.context.tool_context import get_tenant_id
 from framework.decorators.tool import tool
-from framework.exceptions import ToolError
 from framework.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
 from framework.goals.models import (
     CRITERION_TITLE_MAX_CHARS,
@@ -29,6 +28,7 @@ from framework.goals.models import (
     StrictBool,
 )
 from framework.services.goal_service import ActiveGoalConflictError, GoalNotFoundError, GoalService, GoalServiceError
+from tools.goals._tool_helpers import _runtime_id, _tool_error
 
 ObjectiveInput = Annotated[str, Field(min_length=1, max_length=OBJECTIVE_MAX_CHARS)]
 OptionalObjectiveInput = Annotated[str | None, Field(default=None, min_length=1, max_length=OBJECTIVE_MAX_CHARS)]
@@ -83,16 +83,6 @@ class GoalCriterionCheckpointUpdate(BaseModel):
     note: str | None = Field(default=None, min_length=1, max_length=SUMMARY_MAX_CHARS)
     evidence: list[GoalEvidenceInput] = Field(default_factory=list, max_length=20)
     metadata: dict[str, Any] = Field(default_factory=dict)
-
-
-def _tool_error(tool_name: str, message: str) -> ToolError:
-    return ToolError(message, tool_name=tool_name, is_retryable=False, error_type="VALIDATION_ERROR")
-
-
-def _runtime_id(value: Any, field_name: str, tool_name: str) -> str:
-    if not isinstance(value, str) or not value or value.strip() != value:
-        raise _tool_error(tool_name, f"{field_name} is required")
-    return value
 
 
 def _require_goal_feature(tool_name: str) -> None:

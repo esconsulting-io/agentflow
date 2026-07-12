@@ -41,6 +41,7 @@ from framework.services.automation_artifacts import (
 )
 from framework.services.goal_service import GoalService
 from tools.automation.event_guidance import EVENT_TRIGGER_GUIDANCE
+from tools.goals._tool_helpers import _runtime_id, _tool_error
 
 logger = get_logger()
 
@@ -74,16 +75,6 @@ GOAL_WAIT_AUTOMATION_MESSAGE = (
 
 def _any_provided(*values: Any) -> bool:
     return any(value is not None for value in values)
-
-
-def _tool_error(tool_name: str, message: str) -> ToolError:
-    return ToolError(message, tool_name=tool_name, is_retryable=False, error_type="VALIDATION_ERROR")
-
-
-def _require_runtime_id(value: Any, field_name: str, tool_name: str) -> str:
-    if not isinstance(value, str) or not value or value.strip() != value:
-        raise _tool_error(tool_name, f"{field_name} is required")
-    return value
 
 
 async def _reject_active_goal_wait_fallback(conversation_id: str, request_context: Any, *, tool_name: str) -> None:
@@ -553,8 +544,8 @@ async def create_automation(
         Automation creation result with the automation artifact id and backend automation snapshot.
     """
     tool_name = "create_automation"
-    conversation_id = _require_runtime_id(kwargs.get("conversation_id"), "conversation_id", tool_name)
-    call_id = _require_runtime_id(kwargs.get("call_id"), "call_id", tool_name)
+    conversation_id = _runtime_id(kwargs.get("conversation_id"), "conversation_id", tool_name)
+    call_id = _runtime_id(kwargs.get("call_id"), "call_id", tool_name)
     await _reject_active_goal_wait_fallback(conversation_id, kwargs.get("request_context"), tool_name=tool_name)
     artifact_id = automation_artifact_id_for_call(conversation_id, call_id)
     existing_artifact = await get_automation_artifact(artifact_id)
@@ -754,8 +745,8 @@ async def update_automation(
         Automation update result with the refreshed artifact id, when available, and backend automation snapshot.
     """
     tool_name = "update_automation"
-    conversation_id = _require_runtime_id(kwargs.get("conversation_id"), "conversation_id", tool_name)
-    call_id = _require_runtime_id(kwargs.get("call_id"), "call_id", tool_name)
+    conversation_id = _runtime_id(kwargs.get("conversation_id"), "conversation_id", tool_name)
+    call_id = _runtime_id(kwargs.get("call_id"), "call_id", tool_name)
     _validate_update_shape(
         tool_name=tool_name,
         trigger_kind=trigger_kind,
@@ -1055,7 +1046,7 @@ async def launch_automation(
     Args:
         journey_uuid: Exact journey_uuid from list_automations, or from create_automation in the same conversation.
     """
-    call_id = _require_runtime_id(kwargs.get("call_id"), "call_id", "launch_automation")
+    call_id = _runtime_id(kwargs.get("call_id"), "call_id", "launch_automation")
     return await _automation_lifecycle_tool(
         tool_name="launch_automation",
         journey_uuid=journey_uuid,
@@ -1085,7 +1076,7 @@ async def pause_automation(
     Args:
         journey_uuid: Exact journey_uuid from list_automations, or from create_automation in the same conversation.
     """
-    call_id = _require_runtime_id(kwargs.get("call_id"), "call_id", "pause_automation")
+    call_id = _runtime_id(kwargs.get("call_id"), "call_id", "pause_automation")
     return await _automation_lifecycle_tool(
         tool_name="pause_automation",
         journey_uuid=journey_uuid,
@@ -1115,7 +1106,7 @@ async def resume_automation(
     Args:
         journey_uuid: Exact journey_uuid from list_automations, or from create_automation in the same conversation.
     """
-    call_id = _require_runtime_id(kwargs.get("call_id"), "call_id", "resume_automation")
+    call_id = _runtime_id(kwargs.get("call_id"), "call_id", "resume_automation")
     return await _automation_lifecycle_tool(
         tool_name="resume_automation",
         journey_uuid=journey_uuid,
@@ -1148,7 +1139,7 @@ async def delete_automation(
     Args:
         journey_uuid: Exact journey_uuid from list_automations, or from create_automation in the same conversation.
     """
-    call_id = _require_runtime_id(kwargs.get("call_id"), "call_id", "delete_automation")
+    call_id = _runtime_id(kwargs.get("call_id"), "call_id", "delete_automation")
     return await _automation_lifecycle_tool(
         tool_name="delete_automation",
         journey_uuid=journey_uuid,
@@ -1180,7 +1171,7 @@ async def run_automation_now(
         journey_uuid: Exact journey_uuid from list_automations, or from create_automation in the same conversation.
     """
     tool_name = "run_automation_now"
-    call_id = _require_runtime_id(kwargs.get("call_id"), "call_id", tool_name)
+    call_id = _runtime_id(kwargs.get("call_id"), "call_id", tool_name)
     result = await run_automation_now_via_api(
         _exact_string(journey_uuid, "journey_uuid", tool_name),
         trigger_key=_optional_exact_string(trigger_key, "trigger_key", tool_name),

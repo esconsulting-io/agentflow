@@ -233,3 +233,14 @@ def test_redact_text_masks_query_param_credentials():
         redacted = redact_text(raw)
         assert expected_fragment in redacted, f"{raw!r} -> {redacted!r}"
         assert secret not in redacted, f"{secret!r} leaked from {raw!r}"
+
+
+def test_error_payload_from_exception_redacts_exception_messages():
+    from framework.security.redaction import error_payload_from_exception
+
+    payload = error_payload_from_exception(RuntimeError('request failed with api_key="secret-value"'))
+
+    assert payload == {
+        "error_type": "RuntimeError",
+        "error_message": "request failed with api_key=[REDACTED]",
+    }

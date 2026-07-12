@@ -8,10 +8,10 @@ from typing import Annotated, Any
 from pydantic import Field
 
 from framework.decorators.tool import tool
-from framework.exceptions import ToolError
 from framework.goals.models import SUMMARY_MAX_CHARS, GoalCheckpoint
 from framework.services.artifact_service import ArtifactService
 from framework.services.goal_service import GoalService
+from tools.goals._tool_helpers import _runtime_id, _tool_error
 
 _TOOL_NAME = "wait_for_artifact_response"
 _OPEN_TOOL_STATUSES = frozenset({"in_progress", "waiting"})
@@ -51,20 +51,10 @@ ArtifactResponseSummary = Annotated[
 ]
 
 
-def _tool_error(message: str) -> ToolError:
-    return ToolError(message, tool_name=_TOOL_NAME, is_retryable=False, error_type="VALIDATION_ERROR")
-
-
-def _runtime_id(value: Any, field_name: str) -> str:
-    if not isinstance(value, str) or not value or value.strip() != value:
-        raise _tool_error(f"{field_name} is required")
-    return value
-
-
 def _optional_runtime_id(value: Any, field_name: str) -> str | None:
     if value is None:
         return None
-    return _runtime_id(value, field_name)
+    return _runtime_id(value, field_name, _TOOL_NAME)
 
 
 def _idempotency_key(*, goal_id: str, call_id: str) -> str:
@@ -76,11 +66,11 @@ async def _resolve_artifact(*, conversation_id: str, artifact_id: str | None, ar
     if artifact_id is not None:
         artifact = await ArtifactService.get_artifact(artifact_id)
         if artifact is None or artifact.conversation_id != conversation_id:
-            raise _tool_error(f"Artifact {artifact_id!r} was not found in this conversation")
+            raise _tool_error(_TOOL_NAME, f"Artifact {artifact_id!r} was not found in this conversation")
         return artifact
 
     if artifact_type is None:
-        raise _tool_error("artifact_id or artifact_type is required")
+        raise _tool_error(_TOOL_NAME, "artifact_id or artifact_type is required")
     artifacts = [
         artifact
         for artifact in await ArtifactService.get_artifacts_by_conversation(conversation_id)
@@ -88,7 +78,7 @@ async def _resolve_artifact(*, conversation_id: str, artifact_id: str | None, ar
         and not ArtifactService.is_internal_artifact_type(artifact.artifact_type)
     ]
     if not artifacts:
-        raise _tool_error(f"No artifact of type {artifact_type!r} was found in this conversation")
+        raise _tool_error(_TOOL_NAME, f"No artifact of type {artifact_type!r} was found in this conversation")
     return max(artifacts, key=_artifact_sort_key)
 
 
@@ -122,14 +112,16 @@ async def wait_for_artifact_response(
     **kwargs: Any,
 ) -> dict[str, Any]:
     """Ask the user for an artifact decision before the active goal continues."""
-    conversation_id = _runtime_id(kwargs.get("conversation_id"), "conversation_id")
-    call_id = _runtime_id(kwargs.get("call_id"), "call_id")
+    conversation_id = _runtime_id(kwargs.get("conversation_id"), "conversation_id", _TOOL_NAME)
+    call_id = _runtime_id(kwargs.get("call_id"), "call_id", _TOOL_NAME)
 
     snapshot = await GoalService.get_active_goal(conversation_id)
     if snapshot is None:
-        raise _tool_error("wait_for_artifact_response requires an active goal in this conversation")
+        raise _tool_error(_TOOL_NAME, "wait_for_artifact_response requires an active goal in this conversation")
     if snapshot.goal.status not in _OPEN_TOOL_STATUSES:
-        raise _tool_error(f"Cannot wait for an artifact response while the active goal is {snapshot.goal.status!r}")
+        raise _tool_error(
+            _TOOL_NAME, f"Cannot wait for an artifact response while the active goal is {snapshot.goal.status!r}"
+        )
 
     artifact_id_value = _optional_runtime_id(artifact_id, "artifact_id")
     artifact_type_value = _optional_runtime_id(artifact_type, "artifact_type")
@@ -139,7 +131,7 @@ async def wait_for_artifact_response(
         artifact_type=artifact_type_value,
     )
     if ArtifactService.is_internal_artifact_type(artifact.artifact_type):
-        raise _tool_error(f"Artifact {artifact.id!r} cannot be used as a goal response point")
+        raise _tool_error(_TOOL_NAME, f"Artifact {artifact.id!r} cannot be used as a goal response point")
 
     result = await GoalService.record_checkpoint(
         snapshot.goal.id,

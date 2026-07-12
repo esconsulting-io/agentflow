@@ -107,6 +107,14 @@ def redact_text(value: str, *, max_chars: int = 4096) -> str:
     return text
 
 
+def error_payload_from_exception(exc: Exception) -> dict[str, str]:
+    """Build a redacted, bounded error payload for persisted diagnostics."""
+    return {
+        "error_type": redact_text(type(exc).__name__, max_chars=256),
+        "error_message": redact_text(str(exc)),
+    }
+
+
 def redact_value(
     value: Any,
     *,

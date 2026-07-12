@@ -16,7 +16,7 @@ from framework.batch.job_store import JobMetadata, create_job
 from framework.database.connection import get_current_tenant
 from framework.goals.models import GoalCheckpoint, GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import redact_text, redact_value
+from framework.security.redaction import error_payload_from_exception, redact_text, redact_value
 from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run_result
 from framework.services.goal_follow_up_context import GoalFollowUpContext, load_goal_follow_up_context
 from framework.services.goal_progress_follow_up import run_goal_progress_follow_up
@@ -249,7 +249,7 @@ async def trigger_artifact_action_follow_up(
             await _record_goal_follow_up_failure(
                 goal_context.snapshot,
                 artifact_action_part_id=artifact_action_part_id,
-                error=_error_payload_from_exception(exc),
+                error=error_payload_from_exception(exc),
             )
         raise
     if result.failed:
@@ -311,7 +311,7 @@ async def trigger_goal_progress_after_artifact_action(*, conversation_id: str, a
         await _record_goal_follow_up_failure(
             snapshot,
             artifact_action_part_id=artifact_action_part_id,
-            error=_error_payload_from_exception(exc),
+            error=error_payload_from_exception(exc),
         )
         raise
     if updated_snapshot is None:
@@ -422,13 +422,6 @@ async def _record_goal_follow_up_failure_or_raise(
     if recorded is None:
         raise RuntimeError(f"Failed to record blocked goal state after {failure_context}.")
     return recorded
-
-
-def _error_payload_from_exception(exc: Exception) -> dict[str, str]:
-    return {
-        "error_type": redact_text(type(exc).__name__, max_chars=256),
-        "error_message": redact_text(str(exc)),
-    }
 
 
 __all__ = [

@@ -8,7 +8,7 @@ from typing import Any
 from framework.database.base import ConversationRunData
 from framework.goals.models import GoalSnapshot
 from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import redact_text, redact_value
+from framework.security.redaction import error_payload_from_exception, redact_value
 from framework.services.agent_chat_runtime import finish_conversation_run_best_effort, start_conversation_run
 from framework.services.conversation_service import ConversationService
 from framework.services.goal_checkpoint_controller import checkpoint_active_goal_after_completed_run_result
@@ -111,7 +111,7 @@ async def run_goal_start_follow_up(
             run_user_id=context.snapshot.goal.created_by_user_id,
         )
     except Exception as exc:  # noqa: BLE001 - goal startup failures should become visible goal state
-        error = _error_payload_from_exception(exc)
+        error = error_payload_from_exception(exc)
         await finish_conversation_run_best_effort(
             run_id=conversation_run_id,
             status="failed",
@@ -221,13 +221,6 @@ async def record_goal_start_follow_up_failure(
     error: dict[str, Any] | None,
 ) -> GoalSnapshot | None:
     return await _record_follow_up_failure(snapshot, error)
-
-
-def _error_payload_from_exception(exc: Exception) -> dict[str, str]:
-    return {
-        "error_type": redact_text(type(exc).__name__, max_chars=256),
-        "error_message": redact_text(str(exc)),
-    }
 
 
 __all__ = [
