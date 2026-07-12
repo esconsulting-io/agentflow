@@ -87,10 +87,6 @@ def _tool_runtime_visibility(tool: Tool) -> str:
     return visibility
 
 
-def _is_runtime_visible_tool(tool: Tool) -> bool:
-    return _tool_runtime_visibility(tool) != TOOL_RUNTIME_VISIBILITY_ALWAYS
-
-
 def _tool_implementation_key(tool: Tool) -> tuple[str, str] | None:
     """Return a stable implementation key for duplicate-registration checks."""
     func = getattr(tool, "func", None)
@@ -171,6 +167,10 @@ class TenantToolState:
         self._tenant_active_assignments: dict[str, set[str]] = defaultdict(set)  # tool_name -> {agent_names}
         self._user_tools: dict[str, Tool] = {}  # tool_name -> Tool
         self._loaded: bool = False
+        # ``sync_decorator_targets_to_db`` refreshes assignments as part of its
+        # convergence contract. Keep that result so startup bootstrap does not
+        # immediately repeat the same full sync when lazy state loading begins.
+        self._decorator_sync_complete: bool = False
         self._load_lock = asyncio.Lock()
 
     async def _load_tool_assignments_from_db(self, db: Any) -> int:
@@ -205,9 +205,10 @@ class TenantToolState:
                 logger.warning("Database not available for loading tenant tool state")
                 return
 
-            await self.sync_decorator_targets_to_db(db, raise_on_error=True)
+            if not self._decorator_sync_complete:
+                await self.sync_decorator_targets_to_db(db, raise_on_error=True)
             try:
-                assignment_count = await self._load_tool_assignments_from_db(db)
+                assignment_count = self.active_tool_assignment_count()
                 logger.debug(f"Loaded {assignment_count} tool-agent assignments for tenant")
             except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
                 logger.error(f"Failed to load tool assignments: {e}")
@@ -247,7 +248,7 @@ class TenantToolState:
             self._loaded = True
 
     async def sync_decorator_targets_to_db(self, db: Any, *, raise_on_error: bool = True) -> int:
-        """Explicitly sync decorator-defined system tools into this tenant DB."""
+        """Sync decorator-defined tools and refresh this state's assignments."""
         return await self._sync_decorator_targets_to_db(db, raise_on_error=raise_on_error)
 
     async def _sync_decorator_targets_to_db(self, db: Any, *, raise_on_error: bool = True) -> int:
@@ -277,9 +278,6 @@ class TenantToolState:
             return 0
 
         all_tools, all_targets, all_role_targets = tool_registry._code_tool_snapshot()
-
-        if not all_tools:
-            return 0
 
         try:
             import json
@@ -522,6 +520,7 @@ class TenantToolState:
                 await session.commit()
 
             await self._load_tool_assignments_from_db(db)
+            self._decorator_sync_complete = True
             sync_count = tools_synced + assignments_synced + tools_pruned + assignments_pruned + reassignments_pruned
 
             parts = []
@@ -588,6 +587,7 @@ class TenantToolState:
     def invalidate(self) -> None:
         """Mark state as stale so it reloads on next access."""
         self._loaded = False
+        self._decorator_sync_complete = False
         self._tenant_active_assignments.clear()
         self._user_tools.clear()
 

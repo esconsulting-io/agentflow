@@ -53,7 +53,12 @@ async def check_relationships():
     try:
         async with db.async_session_factory() as session, session.begin():
             result = await session.execute(
-                text("SELECT agent_id, tool_name, is_active FROM agent_tools ORDER BY agent_id")
+                text(
+                    "SELECT at.agent_id, tools.name, at.is_active "
+                    "FROM agent_tools at "
+                    "JOIN tools ON tools.id = at.tool_id "
+                    "ORDER BY at.agent_id, tools.name"
+                )
             )
             tool_assignments = result.fetchall()
 

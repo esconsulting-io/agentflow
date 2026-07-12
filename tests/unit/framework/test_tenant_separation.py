@@ -308,12 +308,14 @@ class TestTenantToolState:
     def test_invalidate_resets_loaded_flag(self, tool_state):
         """invalidate() resets _loaded so ensure_loaded() re-reads from DB."""
         tool_state._loaded = True
+        tool_state._decorator_sync_complete = True
         tool_state._tenant_active_assignments["tool_x"] = {"AgentA"}
         tool_state._user_tools["user_tool"] = _make_mock_tool("user_tool")
 
         tool_state.invalidate()
 
         assert tool_state._loaded is False
+        assert tool_state._decorator_sync_complete is False
         assert len(tool_state._tenant_active_assignments) == 0
         assert len(tool_state._user_tools) == 0
 
@@ -360,9 +362,6 @@ class TestTenantToolState:
             nonlocal sync_calls
             assert raise_on_error is True
             sync_calls += 1
-            return 1
-
-        async def fake_assignment_load(_db):
             tool_state._tenant_active_assignments["synced_tool"].add("MainAgent")
             return 1
 
@@ -371,7 +370,6 @@ class TestTenantToolState:
 
         monkeypatch.setattr("framework.database.connection.get_database", fake_get_database)
         monkeypatch.setattr(tool_state, "sync_decorator_targets_to_db", fake_sync)
-        monkeypatch.setattr(tool_state, "_load_tool_assignments_from_db", fake_assignment_load)
 
         from framework.services.tool_service import ToolService
 
@@ -382,6 +380,116 @@ class TestTenantToolState:
         assert sync_calls == 1
         assert tool_state._loaded is True
         assert tool_state._tenant_active_assignments == {"synced_tool": {"MainAgent"}}
+
+    @pytest.mark.asyncio
+    async def test_ensure_loaded_skips_completed_decorator_sync(self, tool_state, monkeypatch):
+        """Bootstrap convergence is not repeated when lazy loading follows it."""
+        tool_state._decorator_sync_complete = True
+        tool_state._tenant_active_assignments["synced_tool"].add("MainAgent")
+
+        class _Db:
+            async_session_factory = object()
+
+        async def fake_get_database():
+            return _Db()
+
+        async def unexpected_sync(*_args, **_kwargs):
+            raise AssertionError("completed decorator sync must not run twice")
+
+        async def fake_list_tools(**_kwargs):
+            return []
+
+        monkeypatch.setattr("framework.database.connection.get_database", fake_get_database)
+        monkeypatch.setattr(tool_state, "sync_decorator_targets_to_db", unexpected_sync)
+
+        from framework.services.tool_service import ToolService
+
+        monkeypatch.setattr(ToolService, "list_tools", fake_list_tools)
+
+        await tool_state.ensure_loaded()
+
+        assert tool_state._loaded is True
+        assert tool_state._tenant_active_assignments == {"synced_tool": {"MainAgent"}}
+
+    @pytest.mark.asyncio
+    async def test_decorator_sync_prunes_removed_system_tools_when_code_snapshot_is_empty(self, tool_state):
+        """An empty successful code snapshot still deactivates stale system tools."""
+        from framework.registry import tool_registry
+
+        class _Result:
+            def __init__(self, rows=None, rowcount=0):
+                self._rows = rows or []
+                self.rowcount = rowcount
+
+            def fetchall(self):
+                return self._rows
+
+        class _Session:
+            def __init__(self):
+                self.executions: list[tuple[str, dict | None]] = []
+
+            async def __aenter__(self):
+                return self
+
+            async def __aexit__(self, exc_type, exc, tb):
+                return False
+
+            async def execute(self, statement, params=None):
+                sql = str(statement)
+                self.executions.append((sql, params))
+                if "SELECT id, name FROM agents" in sql:
+                    return _Result(rows=[])
+                if "FROM agent_subagents rel" in sql:
+                    return _Result(rows=[])
+                if "SELECT id::text, name FROM tools" in sql:
+                    return _Result(rows=[])
+                if "SELECT DISTINCT a.name" in sql:
+                    return _Result(rows=[])
+                if "SELECT name FROM tools" in sql and "NOT (name = ANY" in sql:
+                    return _Result(rows=[SimpleNamespace(name="removed_system_tool")])
+                if "FROM agents a" in sql and "LEFT JOIN agent_tools" in sql:
+                    return _Result(rows=[])
+                return _Result(rowcount=1)
+
+            async def commit(self):
+                return None
+
+        class _Db:
+            def __init__(self):
+                self.session = _Session()
+
+            def async_session_factory(self):
+                return self.session
+
+        db = _Db()
+        with tool_registry._lock:
+            original_tools = dict(tool_registry._tools_by_name)
+            original_targets = {
+                name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()
+            }
+            original_role_targets = {
+                name: set(targets) for name, targets in tool_registry._decorator_declared_role_targets.items()
+            }
+            tool_registry._tools_by_name.clear()
+            tool_registry._decorator_declared_targets.clear()
+            tool_registry._decorator_declared_role_targets.clear()
+
+        try:
+            synced = await tool_state.sync_decorator_targets_to_db(db)
+        finally:
+            with tool_registry._lock:
+                tool_registry._tools_by_name.clear()
+                tool_registry._tools_by_name.update(original_tools)
+                tool_registry._decorator_declared_targets.clear()
+                tool_registry._decorator_declared_targets.update(original_targets)
+                tool_registry._decorator_declared_role_targets.clear()
+                tool_registry._decorator_declared_role_targets.update(original_role_targets)
+
+        assert synced == 2
+        stale_update = next(sql for sql, _params in db.session.executions if "UPDATE tools" in sql)
+        assert "name = ANY(:stale_names)" in stale_update
+        stale_delete = next(sql for sql, _params in db.session.executions if "DELETE FROM agent_tools" in sql)
+        assert "assignment_source = :assignment_source" in stale_delete
 
     def test_resolve_effective_tools_for_agent_respects_global_system_tool_disable(self, tool_state):
         """A disabled tools row is the runtime ceiling even when decorators target an agent."""

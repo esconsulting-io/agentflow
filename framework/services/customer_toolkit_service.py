@@ -13,7 +13,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.database.connection import get_database
 from framework.integrations.tool_dependencies import register_customer_tool_integration_dependencies
 from framework.logging.enhanced_logger import get_logger
-from framework.services.execution_guard import acquire_locks, tool_lock_key
+from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
 from framework.services.s3_service import get_s3_service
 from framework.services.tool_service import (
     TOOL_INACTIVE_REASON_DELETED,
@@ -421,6 +421,10 @@ async def _resolve_target_agent_ids(target_agent_ids: list[str] | None) -> list[
 async def _assign_tool_to_agents(agent_ids: list[str], tool_id: str, *, session: AsyncSession) -> list[str]:
     assigned: list[str] = []
     for agent_id in agent_ids:
+        # Exact agent-tool replacement uses the same agent lock. Holding it
+        # across the write keeps toolkit assignment from racing a user's
+        # authoritative snapshot update.
+        await acquire_locks(session, [agent_lock_key(agent_id), tool_lock_key(tool_id)])
         result = await session.execute(
             sa.text(
                 """
@@ -487,6 +491,7 @@ async def _reactivate_tool(
     tool_id: str,
     agent_ids: list[str],
 ) -> None:
+    await acquire_locks(session, [agent_lock_key(agent_id) for agent_id in agent_ids])
     await session.execute(
         sa.text(
             """

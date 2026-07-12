@@ -10,8 +10,14 @@ from framework.integrations.tool_dependencies import (
 )
 from framework.services import customer_toolkit_service as module
 from framework.services.tool_service import ToolData, tool_runtime_from_data
+from framework.tools.sandbox.deno_argv import deno_executable_ready
 
 pytestmark = pytest.mark.unit
+
+requires_deno = pytest.mark.skipif(
+    not deno_executable_ready(),
+    reason="Deno executable not installed; sandbox tool discovery requires the bundled Deno binary.",
+)
 
 _SAMPLE_SOURCE = """
 /**
@@ -71,6 +77,7 @@ def _clear_customer_tool_deps() -> None:
     clear_customer_tool_integration_dependencies()
 
 
+@requires_deno
 def test_preview_customer_toolkit_source_accepts_jsdoc_module() -> None:
     preview = module.preview_customer_toolkit_source(_SAMPLE_SOURCE, module_name="acme-tools")
 
@@ -120,8 +127,10 @@ async def test_assign_tool_to_agents_rechecks_active_agent_in_write_transaction(
             session=_InactiveAgentSession(),
         )
 
-    assert "a.is_active = true" in executed_sql[0]
-    assert "RETURNING tool_id" in executed_sql[0]
+    assignment_sql = next(sql for sql in executed_sql if "INSERT INTO agent_tools" in sql)
+    assert "a.is_active = true" in assignment_sql
+    assert "RETURNING tool_id" in assignment_sql
+    assert any("pg_advisory_xact_lock" in sql for sql in executed_sql)
 
 
 @pytest.mark.asyncio
@@ -170,6 +179,7 @@ async def test_list_customer_toolkits_groups_by_module_name(monkeypatch: pytest.
 
 
 @pytest.mark.asyncio
+@requires_deno
 async def test_import_customer_toolkit_persists_deno_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     created_kwargs: dict[str, Any] = {}
     archived: dict[str, Any] = {}
@@ -265,6 +275,7 @@ def test_tool_runtime_from_data_registers_customer_integration_dependencies() ->
 
 
 @pytest.mark.asyncio
+@requires_deno
 async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pytest.MonkeyPatch) -> None:
     inactive_tool = ToolData(
         id="tool-1",
@@ -435,3 +446,4 @@ async def test_reactivate_tool_scopes_agent_assignments_to_target_agents() -> No
     assert params["agent_ids"] == ["agent-a", "agent-b"]
     assert "agent_id = ANY(:agent_ids)" in agent_tool_updates[0][0]
     assert "assignment_source" not in agent_tool_updates[0][0]
+    assert sum("pg_advisory_xact_lock" in statement for statement, _params in executed) == 2
