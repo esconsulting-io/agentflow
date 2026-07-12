@@ -34,6 +34,10 @@ legacy facts: `AGENTFLOW_LEGACY_PRINCIPAL_PROVIDER`,
 principal-bearing JSONB state, updates only inventoried identity paths (never
 arbitrary matching JSON strings), rejects unmapped or malformed IDs, rejects
 ambiguous/colliding canonical targets before updates, and is a no-op on rerun.
+The exact and homogeneous forms are mutually exclusive. An explicitly empty
+exact-map value is invalid rather than equivalent to an unset variable, and
+each identity object must contain exactly `provider`, `issuer`, `subject`, and
+`kind`.
 The homogeneous form is appropriate only when every historical ID in that
 installation came from the same verified issuer and principal kind.
 

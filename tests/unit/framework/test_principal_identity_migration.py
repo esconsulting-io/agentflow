@@ -62,6 +62,50 @@ def test_principal_migration_rejects_ambiguous_targets(monkeypatch: pytest.Monke
         migration._resolved_mapping({"legacy-a", "legacy-b"})
 
 
+def test_principal_migration_rejects_exact_and_homogeneous_mapping_mix(monkeypatch: pytest.MonkeyPatch) -> None:
+    migration = _migration()
+    monkeypatch.setenv(
+        migration._MAPPING_ENV,
+        '{"auth0|alice":{"provider":"auth0","issuer":"https://issuer","subject":"auth0|alice","kind":"human"}}',
+    )
+    monkeypatch.setenv(migration._DEFAULT_PROVIDER_ENV, "auth0")
+
+    with pytest.raises(RuntimeError, match="cannot be combined"):
+        migration._mapping_config()
+
+
+def test_principal_migration_rejects_empty_exact_mapping_value(monkeypatch: pytest.MonkeyPatch) -> None:
+    migration = _migration()
+    monkeypatch.setenv(migration._MAPPING_ENV, "")
+
+    with pytest.raises(RuntimeError, match="valid JSON object"):
+        migration._mapping_config()
+
+
+def test_principal_migration_rejects_non_exact_identity_object(monkeypatch: pytest.MonkeyPatch) -> None:
+    migration = _migration()
+    monkeypatch.setenv(
+        migration._MAPPING_ENV,
+        '{"unused":{"provider":"auth0","issuer":"https://issuer","subject":"alice","kind":"human",'
+        '"display_name":"Alice"}}',
+    )
+
+    with pytest.raises(RuntimeError, match="must contain exactly"):
+        migration._mapping_config()
+
+
+def test_principal_migration_rejects_invalid_homogeneous_facts_without_legacy_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    migration = _migration()
+    monkeypatch.setenv(migration._DEFAULT_PROVIDER_ENV, "")
+    monkeypatch.setenv(migration._DEFAULT_ISSUER_ENV, "https://issuer")
+    monkeypatch.setenv(migration._DEFAULT_KIND_ENV, "human")
+
+    with pytest.raises(RuntimeError, match="non-empty exact strings"):
+        migration._mapping_config()
+
+
 def test_principal_migration_rejects_empty_normalized_issuer() -> None:
     migration = _migration()
 

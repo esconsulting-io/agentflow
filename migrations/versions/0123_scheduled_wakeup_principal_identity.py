@@ -15,7 +15,7 @@ from __future__ import annotations
 from base64 import urlsafe_b64decode, urlsafe_b64encode
 import json
 import os
-from typing import Any
+from typing import Any, cast
 
 from alembic import op
 import sqlalchemy as sa
@@ -31,6 +31,7 @@ _DEFAULT_PROVIDER_ENV = "AGENTFLOW_LEGACY_PRINCIPAL_PROVIDER"
 _DEFAULT_ISSUER_ENV = "AGENTFLOW_LEGACY_PRINCIPAL_ISSUER"
 _DEFAULT_KIND_ENV = "AGENTFLOW_LEGACY_PRINCIPAL_KIND"
 _KINDS = {"human", "service", "system"}
+_IDENTITY_FACT_KEYS = ("provider", "issuer", "subject", "kind")
 
 # External-system IDs such as slack_user_id and slack_user_links.auth0_user_id
 # are intentionally excluded. This list contains AgentFlow principal keys only.
@@ -133,27 +134,47 @@ def _validate_canonical_id(value: str) -> None:
 
 def _mapping_config() -> tuple[dict[str, dict[str, str]], dict[str, str] | None]:
     raw_mapping = os.environ.get(_MAPPING_ENV)
-    mapping: dict[str, dict[str, str]] = {}
-    if raw_mapping:
-        parsed = json.loads(raw_mapping)
-        if not isinstance(parsed, dict):
-            raise RuntimeError(f"{_MAPPING_ENV} must be a JSON object")
-        for legacy_id, facts in parsed.items():
-            if not isinstance(legacy_id, str) or not isinstance(facts, dict):
-                raise RuntimeError(f"{_MAPPING_ENV} entries must map exact legacy IDs to identity objects")
-            mapping[legacy_id] = {key: facts.get(key) for key in ("provider", "issuer", "subject", "kind")}
-
     default_values = {
         "provider": os.environ.get(_DEFAULT_PROVIDER_ENV),
         "issuer": os.environ.get(_DEFAULT_ISSUER_ENV),
         "kind": os.environ.get(_DEFAULT_KIND_ENV),
     }
     configured = [value is not None for value in default_values.values()]
+    if raw_mapping is not None and any(configured):
+        raise RuntimeError(
+            f"{_MAPPING_ENV} cannot be combined with {_DEFAULT_PROVIDER_ENV}, "
+            f"{_DEFAULT_ISSUER_ENV}, or {_DEFAULT_KIND_ENV}"
+        )
     if any(configured) and not all(configured):
         raise RuntimeError(
             f"{_DEFAULT_PROVIDER_ENV}, {_DEFAULT_ISSUER_ENV}, and {_DEFAULT_KIND_ENV} must be configured together"
         )
-    default = {key: str(value) for key, value in default_values.items()} if all(configured) else None
+
+    mapping: dict[str, dict[str, str]] = {}
+    if raw_mapping is not None:
+        try:
+            parsed = json.loads(raw_mapping)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"{_MAPPING_ENV} must be a valid JSON object") from exc
+        if not isinstance(parsed, dict):
+            raise RuntimeError(f"{_MAPPING_ENV} must be a JSON object")
+        for legacy_id, facts in parsed.items():
+            if (
+                not isinstance(legacy_id, str)
+                or not legacy_id
+                or legacy_id != legacy_id.strip()
+                or not isinstance(facts, dict)
+            ):
+                raise RuntimeError(f"{_MAPPING_ENV} entries must map exact legacy IDs to identity objects")
+            if set(facts) != set(_IDENTITY_FACT_KEYS):
+                raise RuntimeError(f"{_MAPPING_ENV} identity objects must contain exactly {_IDENTITY_FACT_KEYS}")
+            validated_facts = {key: facts[key] for key in _IDENTITY_FACT_KEYS}
+            _canonical_id(**validated_facts)
+            mapping[legacy_id] = validated_facts
+
+    default = cast(dict[str, str], default_values) if all(configured) else None
+    if default is not None:
+        _canonical_id(subject="legacy-principal", **default)
     return mapping, default
 
 
