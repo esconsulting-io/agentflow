@@ -79,7 +79,7 @@ class FakeAgent:
         self.sub_agents: dict[str, FakeAgent] = {}
         self.system_message_requests: list[RuntimeContext] = []
 
-    def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]:
+    def resolve_selected_tool_names(self, selected_tools: list[str] | None, **_kwargs) -> set[str]:
         return set()
 
     def _build_system_messages(self, request_context: RuntimeContext) -> list[dict[str, str]]:

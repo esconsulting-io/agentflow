@@ -21,7 +21,9 @@ from app.endpoints.chat_preparation import (
     _build_prompt_block_sources_for_agent,
     _cancel_and_drain_tasks,
     _load_child_sub_agents,
+    _prepare_active_goal_checkpoint_target,
     _prepare_agent_chat_run,
+    _PreparedActiveGoal,
     _with_required_timeout,
     refresh_active_goal_runtime_prompt_block,
 )
@@ -436,18 +438,30 @@ def _managed_access_grant_sources_for_request(request: Any) -> frozenset[str] | 
 
 
 class _ToolCatalogResolver(Protocol):
-    def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]: ...
+    def resolve_selected_tool_names(
+        self,
+        selected_tools: list[str] | None,
+        *,
+        request_context: RuntimeContext | None = None,
+    ) -> set[str]: ...
 
 
-def _resolve_selected_tools_for_request(tool_catalog: _ToolCatalogResolver, request: BaseAgentRequest) -> set[str]:
+def _resolve_selected_tools_for_request(
+    tool_catalog: _ToolCatalogResolver,
+    request: BaseAgentRequest,
+    *,
+    request_context: RuntimeContext | None = None,
+) -> set[str]:
     """Resolve ``request.selected_tools`` to enabled tool names, raising 400 on unknowns.
 
-    ``None`` resolves to the agent's full enabled catalog; ``[]`` resolves to
-    no tools. The same exact set feeds prompt capability checks, ``tool_choice``,
-    and ``tool_approval_policies``.
+    ``None`` resolves to the full assigned catalog, an empty list resolves to
+    no tools, and a non-empty list resolves to the requested assigned subset.
+    Selecting ``planning`` also resolves its assigned ``update_plan`` lifecycle
+    companion. ``tool_choice`` and ``tool_approval_policies`` validate against
+    that same resolved set.
     """
     try:
-        return tool_catalog.resolve_selected_tool_names(request.selected_tools)
+        return tool_catalog.resolve_selected_tool_names(request.selected_tools, request_context=request_context)
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
@@ -459,16 +473,30 @@ def _request_needs_tool_validation(request: BaseAgentRequest) -> bool:
     prompt blocks render; this only skips the additional choice/policy checks.
     """
     return bool(
-        request.selected_tools
+        request.selected_tools is not None
         or (request.tool_choice is not None and request.tool_choice != "auto")
         or request.tool_approval_policies is not None
     )
+
+
+def _request_needs_conversation_turn_serialization(
+    request: BaseAgentRequest,
+    *,
+    is_new_conversation: bool,
+    origin_id: str | None,
+) -> bool:
+    """Whether this submit can race another writer for the resolved conversation."""
+    if request.regenerate_after_user_part_id:
+        return False
+    return not is_new_conversation or origin_id is not None
 
 
 def _resolve_and_validate_tools(
     tool_catalog: _ToolCatalogResolver,
     request: BaseAgentRequest,
     current_user: AuthenticatedPrincipal,
+    *,
+    request_context: RuntimeContext | None = None,
 ) -> str | dict[str, list[str]] | None:
     """Resolve and bind the turn's tool catalog, then run every tool-gate check.
 
@@ -481,12 +509,27 @@ def _resolve_and_validate_tools(
     Validation and approval-policy work still short-circuit when none of those
     fields are present.
     """
-    selected_tool_names = _resolve_selected_tools_for_request(tool_catalog, request)
+    selected_tool_names = _resolve_selected_tools_for_request(
+        tool_catalog,
+        request,
+        request_context=request_context,
+    )
     set_tools(selected_tool_names)
     if not _request_needs_tool_validation(request):
         return None
-    _validate_tool_choice_for_request(tool_catalog, request, selected_tool_names)
-    return _bind_tool_approval_policies(tool_catalog, request, current_user, selected_tool_names)
+    _validate_tool_choice_for_request(
+        tool_catalog,
+        request,
+        selected_tool_names,
+        request_context=request_context,
+    )
+    return _bind_tool_approval_policies(
+        tool_catalog,
+        request,
+        current_user,
+        selected_tool_names,
+        request_context=request_context,
+    )
 
 
 def _tool_choice_function_name(tool_choice: str | dict[str, Any] | None) -> str | None:
@@ -503,6 +546,8 @@ def _validate_tool_choice_for_request(
     tool_catalog: _ToolCatalogResolver,
     request: BaseAgentRequest,
     available_tool_names: set[str],
+    *,
+    request_context: RuntimeContext | None = None,
 ) -> None:
     if request.tool_choice is None or request.tool_choice == "auto":
         return
@@ -515,7 +560,10 @@ def _validate_tool_choice_for_request(
     if function_name is None:
         raise HTTPException(status_code=422, detail="tool_choice function choice is malformed")
     try:
-        resolved_tool_names = tool_catalog.resolve_selected_tool_names([function_name])
+        resolved_tool_names = tool_catalog.resolve_selected_tool_names(
+            [function_name],
+            request_context=request_context,
+        )
     except ValueError:
         resolved_tool_names = set()
     if not resolved_tool_names:
@@ -528,13 +576,17 @@ def _validate_tool_choice_for_request(
 
 
 def _resolve_policy_tool_names(
-    tool_catalog: _ToolCatalogResolver, tool_names: list[str], *, field_name: str
+    tool_catalog: _ToolCatalogResolver,
+    tool_names: list[str],
+    *,
+    field_name: str,
+    request_context: RuntimeContext | None = None,
 ) -> set[str]:
     resolved: set[str] = set()
     unresolved: list[str] = []
     for tool_name in tool_names:
         try:
-            names = tool_catalog.resolve_selected_tool_names([tool_name])
+            names = tool_catalog.resolve_selected_tool_names([tool_name], request_context=request_context)
         except ValueError:
             names = set()
         if not names:
@@ -550,6 +602,8 @@ def _bind_tool_approval_policies(
     request: BaseAgentRequest,
     current_user: AuthenticatedPrincipal,
     selected_tool_names: set[str],
+    *,
+    request_context: RuntimeContext | None = None,
 ) -> str | dict[str, list[str]] | None:
     policy = request.tool_approval_policies
     if policy is None:
@@ -567,11 +621,13 @@ def _bind_tool_approval_policies(
         tool_catalog,
         policy.always.tool_names if policy.always else [],
         field_name="tool_approval_policies.always.tool_names",
+        request_context=request_context,
     )
     never_require_approval = _resolve_policy_tool_names(
         tool_catalog,
         policy.never.tool_names if policy.never else [],
         field_name="tool_approval_policies.never.tool_names",
+        request_context=request_context,
     )
     conflict = always_require_approval & never_require_approval
     if conflict:
@@ -608,6 +664,91 @@ def _conversation_needs_auto_title(conversation: Any) -> bool:
 class ConversationResolveResult(NamedTuple):
     was_created: bool
     conversation: ConversationData
+
+
+async def _require_existing_origin_conversation_access(
+    conversation: ConversationData,
+    *,
+    current_user: AuthenticatedPrincipal,
+    agent_id: str,
+) -> None:
+    await require_conversation_access(
+        conversation.id,
+        current_user.user_id,
+        required_access_level="editor",
+    )
+    require_conversation_agent_scope(conversation, agent_id)
+
+
+async def _sync_existing_origin_conversation(
+    conversation: ConversationData,
+    *,
+    access_grants: list[dict[str, Any]] | None,
+    context_refs: list[dict[str, Any]] | None,
+    managed_access_grant_sources: frozenset[str] | None,
+) -> None:
+    if managed_access_grant_sources:
+        await ConversationService.sync_managed_access_grants(
+            conversation_id=conversation.id,
+            access_grants=access_grants,
+            managed_sources=managed_access_grant_sources,
+        )
+    if context_refs is not None:
+        await ConversationService.sync_context_refs(
+            conversation_id=conversation.id,
+            context_refs=context_refs,
+        )
+
+
+async def _resolve_origin_conversation_before_sync(
+    *,
+    current_user: AuthenticatedPrincipal,
+    agent_id: str,
+    title: str,
+    metadata: dict[str, Any] | None,
+    origin_type: str,
+    origin_id: str,
+    origin_metadata: dict[str, Any] | None,
+    access_grants: list[dict[str, Any]] | None,
+    context_refs: list[dict[str, Any]] | None,
+    before_origin_create: Callable[[], Awaitable[None]] | None = None,
+) -> ConversationResolveResult:
+    """Resolve an origin row without mutating an existing conversation before staged sync."""
+    if origin_type == AGENT_LAB_ORIGIN_TYPE:
+        raise HTTPException(status_code=400, detail="Agent Lab conversations must be created through Agent Lab")
+    existing = await ConversationService.find_conversation_by_origin(
+        owner_user_id=current_user.user_id,
+        origin_type=origin_type,
+        origin_id=origin_id,
+    )
+    if existing is not None:
+        await _require_existing_origin_conversation_access(
+            existing,
+            current_user=current_user,
+            agent_id=agent_id,
+        )
+        return ConversationResolveResult(was_created=False, conversation=existing)
+
+    if before_origin_create is not None:
+        await before_origin_create()
+    conversation, was_created = await ConversationService.get_or_create_conversation_by_origin(
+        owner_user_id=current_user.user_id,
+        origin_type=origin_type,
+        origin_id=origin_id,
+        title=title,
+        agent_id=agent_id,
+        metadata=metadata,
+        origin_metadata=origin_metadata,
+        access_grants=access_grants,
+        context_refs=context_refs,
+    )
+    if not was_created:
+        await _require_existing_origin_conversation_access(
+            conversation,
+            current_user=current_user,
+            agent_id=agent_id,
+        )
+    return ConversationResolveResult(was_created=was_created, conversation=conversation)
 
 
 async def _resolve_or_create_conversation(
@@ -664,19 +805,17 @@ async def _resolve_or_create_conversation(
             context_refs=context_refs,
         )
         if not was_created:
-            await require_conversation_access(conv.id, current_user.user_id, required_access_level="editor")
-            require_conversation_agent_scope(conv, agent_id)
-            if managed_access_grant_sources:
-                await ConversationService.sync_managed_access_grants(
-                    conversation_id=conv.id,
-                    access_grants=access_grants,
-                    managed_sources=managed_access_grant_sources,
-                )
-            if context_refs is not None:
-                await ConversationService.sync_context_refs(
-                    conversation_id=conv.id,
-                    context_refs=context_refs,
-                )
+            await _require_existing_origin_conversation_access(
+                conv,
+                current_user=current_user,
+                agent_id=agent_id,
+            )
+            await _sync_existing_origin_conversation(
+                conv,
+                access_grants=access_grants,
+                context_refs=context_refs,
+                managed_access_grant_sources=managed_access_grant_sources,
+            )
         return ConversationResolveResult(was_created=was_created, conversation=conv)
 
     conv = await ConversationService.create_conversation(
@@ -768,8 +907,9 @@ async def _guard_conversation_turn_serialization(
     a fast-follow legitimate turn never waits it out.
 
     This guard is skipped for regenerate, which intentionally supersedes any
-    in-flight run (it cancels them before cascading), and for brand-new
-    conversations, which cannot yet have a concurrent turn.
+    in-flight run (it cancels them before cascading), and for non-origin fresh
+    conversations. Origin-keyed creators serialize because a unique-key race
+    can resolve multiple nominally new requests onto the same conversation.
     """
     acquired = await try_acquire_request_lock(
         tenant_id=current_user.tenant_name,
@@ -967,6 +1107,83 @@ class _ExecutionLifecycle:
                 error_info=error_info,
             )
             self.run_finalized = True
+
+
+@dataclass(slots=True)
+class _ToolPreflightState:
+    approval_policy_context: str | dict[str, list[str]] | None = None
+    prepared_active_goal: _PreparedActiveGoal | None = None
+
+
+async def _prepare_tool_preflight(
+    conversation: ConversationData | None,
+    *,
+    state: _ToolPreflightState,
+    tool_catalog: _ToolCatalogResolver,
+    request: BaseAgentRequest,
+    current_user: AuthenticatedPrincipal,
+    surface: str,
+) -> None:
+    """Resolve tool controls against the runtime visibility for this turn."""
+    if conversation is None:
+        state.prepared_active_goal = _PreparedActiveGoal(snapshot=None, duration_ms=None)
+    else:
+        state.prepared_active_goal = await _prepare_active_goal_checkpoint_target(
+            conversation,
+            conversation_id=conversation.id,
+            surface=surface,
+        )
+    state.approval_policy_context = _resolve_and_validate_tools(
+        tool_catalog,
+        request,
+        current_user,
+        request_context=RuntimeContext(goal_mode_active=state.prepared_active_goal.snapshot is not None),
+    )
+
+
+def _stage_existing_origin_sync(
+    resolve_result: ConversationResolveResult,
+    *,
+    state: _ToolPreflightState,
+) -> bool:
+    if resolve_result.was_created:
+        return False
+    # A unique-key race may replace the fresh miss with an existing,
+    # goal-bearing row. Reload exact state after replay + serialization.
+    state.prepared_active_goal = None
+    state.approval_policy_context = None
+    return True
+
+
+async def _complete_tool_preflight_and_origin_sync(
+    conversation: ConversationData,
+    *,
+    state: _ToolPreflightState,
+    tool_catalog: _ToolCatalogResolver,
+    request: BaseAgentRequest,
+    current_user: AuthenticatedPrincipal,
+    surface: str,
+    origin_sync_pending: bool,
+    access_grants: list[dict[str, Any]] | None,
+    context_refs: list[dict[str, Any]] | None,
+    managed_access_grant_sources: frozenset[str] | None,
+) -> None:
+    if state.prepared_active_goal is None and _request_needs_tool_validation(request):
+        await _prepare_tool_preflight(
+            conversation,
+            state=state,
+            tool_catalog=tool_catalog,
+            request=request,
+            current_user=current_user,
+            surface=surface,
+        )
+    if origin_sync_pending:
+        await _sync_existing_origin_conversation(
+            conversation,
+            access_grants=access_grants,
+            context_refs=context_refs,
+            managed_access_grant_sources=managed_access_grant_sources,
+        )
 
 
 @dataclass(slots=True)
@@ -1710,7 +1927,6 @@ async def _chat_with_agent_impl(
             set_skills(request.skills)
         if request.artifacts is not None:
             set_artifacts(request.artifacts)
-        tool_approval_policy_context = _resolve_and_validate_tools(agent, request, current_user)
 
         async def _resolve_allowed_kb_ids() -> Any:
             return await resolve_requested_agent_knowledge_base_scope(
@@ -1751,19 +1967,66 @@ async def _chat_with_agent_impl(
             default_origin_type="user_chat",
             default_surface="playground",
         )
-        resolve_result = await _resolve_or_create_conversation(
-            requested_conversation_id=requested_conversation_id,
-            current_user=current_user,
-            agent_id=agent_db_id,
-            title=request.title or "New Conversation",
-            metadata=conv_metadata,
-            origin_type=origin_type,
-            origin_id=origin_id,
-            origin_metadata=origin_metadata,
-            access_grants=access_grants,
-            context_refs=context_refs,
-            managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
-        )
+        tool_preflight = _ToolPreflightState()
+        # A fresh thread cannot have a goal, so reject invalid tool controls before creating it.
+        # Continuations wait for the serialized goal snapshot below.
+        if requested_conversation_id is None and origin_id is None and _request_needs_tool_validation(request):
+            await _prepare_tool_preflight(
+                None,
+                state=tool_preflight,
+                tool_catalog=agent,
+                request=request,
+                current_user=current_user,
+                surface="chat",
+            )
+
+        origin_sync_pending = False
+        if requested_conversation_id is None and origin_id is not None:
+            before_origin_create: Callable[[], Awaitable[None]] | None = None
+            if _request_needs_tool_validation(request):
+
+                async def prepare_before_origin_create() -> None:
+                    await _prepare_tool_preflight(
+                        None,
+                        state=tool_preflight,
+                        tool_catalog=agent,
+                        request=request,
+                        current_user=current_user,
+                        surface="chat",
+                    )
+
+                before_origin_create = prepare_before_origin_create
+
+            resolve_result = await _resolve_origin_conversation_before_sync(
+                current_user=current_user,
+                agent_id=agent_db_id,
+                title=request.title or "New Conversation",
+                metadata=conv_metadata,
+                origin_type=origin_type,
+                origin_id=origin_id,
+                origin_metadata=origin_metadata,
+                access_grants=access_grants,
+                context_refs=context_refs,
+                before_origin_create=before_origin_create,
+            )
+            origin_sync_pending = _stage_existing_origin_sync(
+                resolve_result,
+                state=tool_preflight,
+            )
+        else:
+            resolve_result = await _resolve_or_create_conversation(
+                requested_conversation_id=requested_conversation_id,
+                current_user=current_user,
+                agent_id=agent_db_id,
+                title=request.title or "New Conversation",
+                metadata=conv_metadata,
+                origin_type=origin_type,
+                origin_id=origin_id,
+                origin_metadata=origin_metadata,
+                access_grants=access_grants,
+                context_refs=context_refs,
+                managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
+            )
         is_new_conversation = resolve_result.was_created
         conversation = resolve_result.conversation
         conversation_id = conversation.id
@@ -1794,16 +2057,35 @@ async def _chat_with_agent_impl(
                 lifecycle.hand_off()
                 return response
 
-        # Serialize turns on an existing conversation. Regenerate is exempt — it
-        # deliberately supersedes any in-flight run — and brand-new
-        # conversations cannot have a concurrent turn yet.
-        if not request.regenerate_after_user_part_id and not is_new_conversation:
+        # Existing conversations serialize normally. Origin-keyed creators also
+        # serialize because a unique-key race can resolve two fresh requests to
+        # the same row; only non-origin fresh conversations skip this guard.
+        if _request_needs_conversation_turn_serialization(
+            request,
+            is_new_conversation=is_new_conversation,
+            origin_id=origin_id,
+        ):
             await _guard_conversation_turn_serialization(
                 lifecycle=lifecycle,
                 current_user=current_user,
                 conversation_id=conversation_id,
                 lock_ttl_sec=request_lock_ttl_sec,
             )
+
+        # Only tool-control requests need goal visibility before stream acceptance.
+        # Ordinary turns keep the goal read on the detached preparation path.
+        await _complete_tool_preflight_and_origin_sync(
+            conversation,
+            state=tool_preflight,
+            tool_catalog=agent,
+            request=request,
+            current_user=current_user,
+            surface="chat",
+            origin_sync_pending=origin_sync_pending,
+            access_grants=access_grants,
+            context_refs=context_refs,
+            managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
+        )
 
         if not request.knowledge_bases and not request.stream:
             allowed_kb_ids = await allowed_kb_ids_task
@@ -1861,6 +2143,7 @@ async def _chat_with_agent_impl(
                         allowed_kb_ids=background_allowed_kb_ids,
                         conversation=conversation,
                         conversation_id=conversation_id,
+                        prepared_active_goal=tool_preflight.prepared_active_goal,
                         message_id=message_id,
                         is_new_conversation=is_new_conversation,
                         origin_type=origin_type,
@@ -1870,8 +2153,8 @@ async def _chat_with_agent_impl(
                         preflight_started_at=preflight_started_at,
                     )
                     await artifact_types_task
-                    if tool_approval_policy_context is not None:
-                        prepared_run.request_context.tool_approval_policies = tool_approval_policy_context
+                    if tool_preflight.approval_policy_context is not None:
+                        prepared_run.request_context.tool_approval_policies = tool_preflight.approval_policy_context
                     if prepared_run.should_auto_title and _conversation_needs_auto_title(conversation):
                         fire_and_forget(
                             _generate_title_background(conversation_id, prepared_run.capability_query),
@@ -2082,6 +2365,7 @@ async def _chat_with_agent_impl(
                 allowed_kb_ids=allowed_kb_ids,
                 conversation=conversation,
                 conversation_id=conversation_id,
+                prepared_active_goal=tool_preflight.prepared_active_goal,
                 message_id=message_id,
                 is_new_conversation=is_new_conversation,
                 origin_type=origin_type,
@@ -2117,8 +2401,8 @@ async def _chat_with_agent_impl(
             await _assign_non_stream_run_id_after_preflight_failure(exc)
             raise
         await artifact_types_task
-        if tool_approval_policy_context is not None:
-            prepared_run.request_context.tool_approval_policies = tool_approval_policy_context
+        if tool_preflight.approval_policy_context is not None:
+            prepared_run.request_context.tool_approval_policies = tool_preflight.approval_policy_context
         _persisted_conversation_id = conversation_id
 
         kwargs = _build_runtime_kwargs(

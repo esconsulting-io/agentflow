@@ -126,6 +126,7 @@ class SettingsService:
             logger.debug(f"Settings cache HIT for {user_id}")
             return cached
 
+        tenant = self._require_tenant_context("get_settings")
         try:
             db = await get_database()
             user_settings = await db.get_user_settings(user_id)

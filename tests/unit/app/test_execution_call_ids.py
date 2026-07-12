@@ -80,7 +80,7 @@ def test_request_tool_resolution_binds_catalog_before_prompt_snapshot_build():
 
     class ToolCatalog:
         @staticmethod
-        def resolve_selected_tool_names(_selected_tools):
+        def resolve_selected_tool_names(_selected_tools, **_kwargs):
             return {"load_skill", "search_web"}
 
     tool_catalog = ToolCatalog()

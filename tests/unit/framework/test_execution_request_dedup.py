@@ -79,7 +79,7 @@ class _FakeAgent:
         self.run_kwargs: list[dict] = []
         self.available_tool_names: set[str] = {"send_slack_dm", "send_slack_message"}
 
-    def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]:
+    def resolve_selected_tool_names(self, selected_tools: list[str] | None, *, request_context=None) -> set[str]:
         if selected_tools is None:
             return set(self.available_tool_names)
         unresolved = [tool_name for tool_name in selected_tools if tool_name not in self.available_tool_names]
@@ -316,7 +316,12 @@ def _patch_common_chat_dependencies(
         resolved_id = kwargs.get("requested_conversation_id") or "conv_test"
         return exec_mod.ConversationResolveResult(
             was_created=True,
-            conversation=SimpleNamespace(id=resolved_id, origin_type=kwargs.get("origin_type"), metadata={}),
+            conversation=SimpleNamespace(
+                id=resolved_id,
+                agent_id=kwargs.get("agent_id"),
+                origin_type=kwargs.get("origin_type"),
+                metadata={},
+            ),
         )
 
     async def _fake_fetch_user_profile():
@@ -364,7 +369,19 @@ def _patch_common_chat_dependencies(
     auto_skip_mock = AsyncMock(return_value=None)
 
     monkeypatch.setattr(exec_mod, "_init_authenticated_request", _fake_init_authenticated_request)
+    monkeypatch.setattr(exec_mod, "require_conversation_access", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
+    monkeypatch.setattr(exec_mod.ConversationService, "find_conversation_by_origin", AsyncMock(return_value=None))
+
+    async def _fake_get_or_create_by_origin(**kwargs):
+        resolved = await _fake_resolve_or_create_conversation(requested_conversation_id=None, **kwargs)
+        return resolved.conversation, resolved.was_created
+
+    monkeypatch.setattr(
+        exec_mod.ConversationService,
+        "get_or_create_conversation_by_origin",
+        _fake_get_or_create_by_origin,
+    )
     monkeypatch.setattr(prep_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(prep_mod, "_load_prompt_configs", _fake_load_prompt_configs)
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
@@ -434,7 +451,7 @@ def _patch_direct_subagent_lock_dependencies(
 
         available_tool_names: set[str] = {"send_slack_dm", "send_slack_message"}
 
-        def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]:
+        def resolve_selected_tool_names(self, selected_tools: list[str] | None, *, request_context=None) -> set[str]:
             if selected_tools is None:
                 return set(self.available_tool_names)
             unresolved = [tool_name for tool_name in selected_tools if tool_name not in self.available_tool_names]
@@ -463,6 +480,7 @@ def _patch_direct_subagent_lock_dependencies(
     monkeypatch.setattr(direct_run_mod, "_init_authenticated_request", _fake_init_authenticated_request)
     monkeypatch.setattr(direct_run_mod, "require_sub_agent", _fake_require_sub_agent)
     monkeypatch.setattr(direct_run_mod, "_resolve_or_create_conversation", resolve_mock)
+    monkeypatch.setattr(direct_run_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", try_lock_mock)
     monkeypatch.setattr(request_dedup_module, "release_request_lock", release_lock_mock)
 
@@ -773,7 +791,11 @@ async def test_machine_chat_binds_tool_approval_policies_for_enabled_tools(monke
 
 
 @pytest.mark.asyncio
-async def test_chat_binds_selected_tools_before_prompt_block_preload(monkeypatch):
+@pytest.mark.parametrize(
+    ("selected_tools", "expected_tools"),
+    [(["send_slack_dm"], {"send_slack_dm"}), ([], set())],
+)
+async def test_chat_binds_selected_tools_before_prompt_block_preload(monkeypatch, selected_tools, expected_tools):
     from app.endpoints import execution as exec_mod
     from framework.context.tool_context import clear_context, get_tools
 
@@ -789,7 +811,7 @@ async def test_chat_binds_selected_tools_before_prompt_block_preload(monkeypatch
 
     try:
         await exec_mod.chat_with_agent(
-            _build_request(exec_mod, selected_tools=["send_slack_dm"]),
+            _build_request(exec_mod, selected_tools=selected_tools),
             id="AnyAgent",
             current_user=TEST_USER,
             credentials=None,
@@ -798,7 +820,7 @@ async def test_chat_binds_selected_tools_before_prompt_block_preload(monkeypatch
         clear_context()
 
     assert observed_tool_sets
-    assert all(tool_names == frozenset({"send_slack_dm"}) for tool_names in observed_tool_sets)
+    assert all(tool_names == frozenset(expected_tools) for tool_names in observed_tool_sets)
 
 
 @pytest.mark.asyncio
@@ -1009,7 +1031,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
 
-        def resolve_selected_tool_names(self, selected_tools):  # noqa: ANN001
+        def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
 
         def execute_as_tool(self, **_kwargs):  # noqa: ANN001
@@ -1118,7 +1140,7 @@ async def test_direct_subagent_cancels_started_pre_llm_tasks_when_prompt_configs
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
 
-        def resolve_selected_tool_names(self, selected_tools):  # noqa: ANN001
+        def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
@@ -1136,6 +1158,7 @@ async def test_direct_subagent_cancels_started_pre_llm_tasks_when_prompt_configs
     monkeypatch.setattr(direct_run_mod, "_init_authenticated_request", _fake_init_authenticated_request)
     monkeypatch.setattr(direct_run_mod, "require_sub_agent", _fake_require_sub_agent)
     monkeypatch.setattr(direct_run_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
+    monkeypatch.setattr(direct_run_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     monkeypatch.setattr(direct_run_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
     monkeypatch.setattr(prep_mod, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
     monkeypatch.setattr(prep_mod, "recall_conversations_for_memory_policy", AsyncMock(return_value=None))
@@ -1976,7 +1999,12 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
         lock_acquired=True,
         ensure_conversation_result=exec_mod.ConversationResolveResult(
             was_created=False,
-            conversation=SimpleNamespace(id="conv_test", origin_type="user_chat", metadata={}),
+            conversation=SimpleNamespace(
+                id="conv_test",
+                agent_id="AnyAgent",
+                origin_type="user_chat",
+                metadata={},
+            ),
         ),
     )
     duplicate_error = exec_mod.conflict_error(
@@ -3915,7 +3943,7 @@ async def test_direct_subagent_second_turn_with_different_message_id_gets_turn_i
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
 
-        def resolve_selected_tool_names(self, selected_tools):  # noqa: ANN001
+        def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
@@ -3934,6 +3962,7 @@ async def test_direct_subagent_second_turn_with_different_message_id_gets_turn_i
     monkeypatch.setattr(direct_run_mod, "_init_authenticated_request", _fake_init_authenticated_request)
     monkeypatch.setattr(direct_run_mod, "require_sub_agent", _fake_require_sub_agent)
     monkeypatch.setattr(direct_run_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
+    monkeypatch.setattr(direct_run_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     monkeypatch.setattr(exec_mod, "try_acquire_request_lock", AsyncMock(return_value=True))
     monkeypatch.setattr(request_dedup_module, "release_request_lock", AsyncMock(return_value=None))
     # An in-flight run already exists on the conversation → second turn rejected.
@@ -3976,7 +4005,7 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
 
-        def resolve_selected_tool_names(self, selected_tools):  # noqa: ANN001
+        def resolve_selected_tool_names(self, selected_tools, **_kwargs):  # noqa: ANN001
             return set(selected_tools or [])
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
@@ -3994,6 +4023,7 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
     monkeypatch.setattr(direct_run_mod, "_init_authenticated_request", _fake_init_authenticated_request)
     monkeypatch.setattr(direct_run_mod, "require_sub_agent", _fake_require_sub_agent)
     monkeypatch.setattr(direct_run_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
+    monkeypatch.setattr(direct_run_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     # No in-flight run row yet (the race window) → the lock is the only guard.
     monkeypatch.setattr(exec_mod, "_active_conversation_run", AsyncMock(return_value=None))
     monkeypatch.setattr(request_dedup_module, "release_request_lock", AsyncMock(return_value=None))
@@ -4061,7 +4091,7 @@ def _patch_direct_subagent_execution_deps(
         role = ExecutionType.SUB_AGENT
         _db_agent_id = "sub-agent-db-id"
 
-        def resolve_selected_tool_names(self, selected_tools):  # noqa: ANN001
+        def resolve_selected_tool_names(self, selected_tools, *, request_context=None):  # noqa: ANN001
             return set(selected_tools or [])
 
         def execute_as_tool(self, **_kwargs):  # noqa: ANN003
@@ -4110,6 +4140,7 @@ def _patch_direct_subagent_execution_deps(
     monkeypatch.setattr(direct_run_mod, "_init_authenticated_request", _fake_init_authenticated_request)
     monkeypatch.setattr(direct_run_mod, "require_sub_agent", _fake_require_sub_agent)
     monkeypatch.setattr(direct_run_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
+    monkeypatch.setattr(direct_run_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     # The conversation resolves to an existing thread (was_created=False), so the
     # turn-serialization guard runs — report no in-flight run so it proceeds.
     monkeypatch.setattr(exec_mod, "_active_conversation_run", AsyncMock(return_value=None))
@@ -4198,6 +4229,46 @@ async def test_direct_subagent_duplicate_retry_returns_replay_payload(monkeypatc
     # Existing conversation → the turn-serialization guard also releases its
     # conversation-scoped lease, so the per-turn request lock release is one of two.
     release_lock_mock.assert_any_await("syncly", "conv-subagent", "msg-dup", owner_token=None)
+
+
+@pytest.mark.asyncio
+async def test_direct_subagent_completed_retry_replays_before_guard_preflight_or_sync(monkeypatch):
+    """A completed retry returns before any existing-conversation mutation path."""
+    from app.endpoints import execution as exec_mod
+
+    _patch_direct_subagent_execution_deps(monkeypatch, exec_mod)
+    replay_payload = {
+        "success": True,
+        "events": [],
+        "conversation_id": "conv-subagent",
+        "message_id": "msg-completed",
+        "already_processed": True,
+        "in_progress": False,
+        "run_status": "completed",
+    }
+    guard = AsyncMock()
+    complete_preflight = AsyncMock()
+    monkeypatch.setattr(direct_run_mod, "_existing_chat_response_payload", AsyncMock(return_value=replay_payload))
+    monkeypatch.setattr(direct_run_mod, "_guard_conversation_turn_serialization", guard)
+    monkeypatch.setattr(direct_run_mod, "_complete_tool_preflight_and_origin_sync", complete_preflight)
+
+    response = await direct_run_mod.run_sub_agent_directly(
+        direct_run_mod.SubAgentCallRequest(
+            message="hi",
+            conversation_id="conv-subagent",
+            message_id="msg-completed",
+            stream=False,
+        ),
+        id="ParentAgent",
+        subagent_id="TestSubAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    assert response == replay_payload
+    guard.assert_not_awaited()
+    complete_preflight.assert_not_awaited()
+    assert _patch_direct_subagent_execution_deps.last_prepare_kwargs == {}
 
 
 @pytest.mark.asyncio

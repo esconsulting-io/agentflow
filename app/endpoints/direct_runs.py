@@ -1,7 +1,7 @@
 """Direct tool and sub-agent execution endpoints."""
 
 import asyncio
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 import uuid
 
@@ -17,6 +17,7 @@ from app.endpoints.execution import (
     _acquire_request_lock_and_slot,
     _apply_direct_sub_agent_setting_defaults,
     _build_runtime_kwargs,
+    _complete_tool_preflight_and_origin_sync,
     _conversation_creation_payload_from_request,
     _ensure_runtime_call_id_available,
     _error_info,
@@ -28,10 +29,15 @@ from app.endpoints.execution import (
     _init_authenticated_request,
     _is_duplicate_user_message_error,
     _managed_access_grant_sources_for_request,
+    _prepare_tool_preflight,
+    _request_needs_conversation_turn_serialization,
+    _request_needs_tool_validation,
     _require_stream_conversation_run,
-    _resolve_and_validate_tools,
     _resolve_or_create_conversation,
+    _resolve_origin_conversation_before_sync,
     _runtime_call_id,
+    _stage_existing_origin_sync,
+    _ToolPreflightState,
     router,
 )
 from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
@@ -640,8 +646,6 @@ async def run_sub_agent_directly(
             )
         except InactiveSubAgentRelationshipError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
-        tool_approval_policy_context = _resolve_and_validate_tools(sub_agent, request, current_user)
-
         requested_conversation_id, message_id = extract_client_continuation_ids(request)
         request_lock_ttl_sec = DEFAULT_SSE_CONNECTION_TIMEOUT if request.stream else 30
         lifecycle = await _acquire_request_lock_and_slot(
@@ -688,18 +692,65 @@ async def run_sub_agent_directly(
                 "sub_agent_id": subagent_id,
             },
         )
-        resolve_result = await _resolve_or_create_conversation(
-            requested_conversation_id=requested_conversation_id,
-            current_user=current_user,
-            agent_id=sub_agent_db_id,
-            metadata=conv_metadata,
-            origin_type=origin_type,
-            origin_id=origin_id,
-            origin_metadata=origin_metadata,
-            access_grants=access_grants,
-            context_refs=context_refs,
-            managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
-        )
+        tool_preflight = _ToolPreflightState()
+        # A fresh thread cannot have a goal, so reject invalid tool controls before creating it.
+        # Continuations wait for the serialized goal snapshot below.
+        if requested_conversation_id is None and origin_id is None and _request_needs_tool_validation(request):
+            await _prepare_tool_preflight(
+                None,
+                state=tool_preflight,
+                tool_catalog=sub_agent,
+                request=request,
+                current_user=current_user,
+                surface="direct_sub_agent",
+            )
+
+        origin_sync_pending = False
+        if requested_conversation_id is None and origin_id is not None:
+            before_origin_create: Callable[[], Awaitable[None]] | None = None
+            if _request_needs_tool_validation(request):
+
+                async def prepare_before_origin_create() -> None:
+                    await _prepare_tool_preflight(
+                        None,
+                        state=tool_preflight,
+                        tool_catalog=sub_agent,
+                        request=request,
+                        current_user=current_user,
+                        surface="direct_sub_agent",
+                    )
+
+                before_origin_create = prepare_before_origin_create
+
+            resolve_result = await _resolve_origin_conversation_before_sync(
+                current_user=current_user,
+                agent_id=sub_agent_db_id,
+                title="New Conversation",
+                metadata=conv_metadata,
+                origin_type=origin_type,
+                origin_id=origin_id,
+                origin_metadata=origin_metadata,
+                access_grants=access_grants,
+                context_refs=context_refs,
+                before_origin_create=before_origin_create,
+            )
+            origin_sync_pending = _stage_existing_origin_sync(
+                resolve_result,
+                state=tool_preflight,
+            )
+        else:
+            resolve_result = await _resolve_or_create_conversation(
+                requested_conversation_id=requested_conversation_id,
+                current_user=current_user,
+                agent_id=sub_agent_db_id,
+                metadata=conv_metadata,
+                origin_type=origin_type,
+                origin_id=origin_id,
+                origin_metadata=origin_metadata,
+                access_grants=access_grants,
+                context_refs=context_refs,
+                managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
+            )
         is_new_conversation = resolve_result.was_created
         conversation = resolve_result.conversation
         conversation_id = conversation.id
@@ -709,20 +760,50 @@ async def run_sub_agent_directly(
         request_debug_capture.set(persist_trace_phases)
         tag_span("conversation_id", conversation_id)
 
+        if not is_new_conversation and not request.regenerate_after_user_part_id:
+            existing_response = await _existing_chat_response_payload(conversation_id, message_id)
+            if existing_response is not None:
+                response = await _existing_chat_turn_response(
+                    existing_response=existing_response,
+                    stream=request.stream,
+                    lock_lease=lifecycle.lock_lease,
+                )
+                lifecycle.hand_off()
+                return response
+
         # Serialize turns on an existing conversation. This endpoint persists
         # into the same conversation tables as chat, so without the guard two
         # concurrent submits with DIFFERENT message_ids to one conversation
         # both pass the per-turn request lock and stream two interleaved
         # assistant answers into the same thread. Regenerate supersedes the
-        # previous turn through the shared preparation path, and brand-new
-        # conversations cannot yet have a concurrent turn.
-        if not request.regenerate_after_user_part_id and not is_new_conversation:
+        # previous turn through the shared preparation path. Origin-keyed
+        # creators also serialize because unique-key races can converge on one
+        # row; only non-origin fresh conversations skip this guard.
+        if _request_needs_conversation_turn_serialization(
+            request,
+            is_new_conversation=is_new_conversation,
+            origin_id=origin_id,
+        ):
             await _guard_conversation_turn_serialization(
                 lifecycle=lifecycle,
                 current_user=current_user,
                 conversation_id=conversation_id,
                 lock_ttl_sec=request_lock_ttl_sec,
             )
+
+        # Direct runs have no accepted-event split, but use the same serialized snapshot contract as chat.
+        await _complete_tool_preflight_and_origin_sync(
+            conversation,
+            state=tool_preflight,
+            tool_catalog=sub_agent,
+            request=request,
+            current_user=current_user,
+            surface="direct_sub_agent",
+            origin_sync_pending=origin_sync_pending,
+            access_grants=access_grants,
+            context_refs=context_refs,
+            managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
+        )
 
         _apply_direct_sub_agent_setting_defaults(request, user_settings)
 
@@ -757,6 +838,7 @@ async def run_sub_agent_directly(
                 allowed_kb_ids=allowed_kb_ids,
                 conversation=conversation,
                 conversation_id=conversation_id,
+                prepared_active_goal=tool_preflight.prepared_active_goal,
                 message_id=message_id,
                 is_new_conversation=is_new_conversation,
                 origin_type=origin_type,
@@ -782,8 +864,8 @@ async def run_sub_agent_directly(
             )
             lifecycle.hand_off()
             return response
-        if tool_approval_policy_context is not None:
-            prepared_run.request_context.tool_approval_policies = tool_approval_policy_context
+        if tool_preflight.approval_policy_context is not None:
+            prepared_run.request_context.tool_approval_policies = tool_preflight.approval_policy_context
         kwargs = _build_runtime_kwargs(
             request,
             # Pass through capability overrides so the

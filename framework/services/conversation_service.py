@@ -292,6 +292,23 @@ class ConversationService:
         return dedupe_conversation_context_refs(prepared)
 
     @staticmethod
+    async def find_conversation_by_origin(
+        *,
+        owner_user_id: str,
+        origin_type: str,
+        origin_id: str,
+    ) -> ConversationData | None:
+        """Read an origin-keyed conversation without creating or updating it."""
+        if origin_type not in CONVERSATION_ORIGIN_TYPES:
+            raise ValueError(f"Unsupported conversation origin_type: {origin_type}")
+        db = await get_database()
+        return await db.find_conversation_by_origin(
+            owner_user_id=owner_user_id,
+            origin_type=origin_type,
+            origin_id=origin_id,
+        )
+
+    @staticmethod
     async def get_or_create_conversation_by_origin(
         *,
         owner_user_id: str,
@@ -308,8 +325,7 @@ class ConversationService:
         if origin_type not in CONVERSATION_ORIGIN_TYPES:
             raise ValueError(f"Unsupported conversation origin_type: {origin_type}")
         if origin_id is not None:
-            db = await get_database()
-            existing = await db.find_conversation_by_origin(
+            existing = await ConversationService.find_conversation_by_origin(
                 owner_user_id=owner_user_id,
                 origin_type=origin_type,
                 origin_id=origin_id,
@@ -333,8 +349,7 @@ class ConversationService:
         except IntegrityError:
             if origin_id is None:
                 raise
-            db = await get_database()
-            existing = await db.find_conversation_by_origin(
+            existing = await ConversationService.find_conversation_by_origin(
                 owner_user_id=owner_user_id,
                 origin_type=origin_type,
                 origin_id=origin_id,

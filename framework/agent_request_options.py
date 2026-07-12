@@ -15,6 +15,13 @@ AGENT_REQUEST_TOOL_APPROVAL_POLICIES_MAX_BYTES = 20_000
 AGENT_REQUEST_FIELD_MAX_CHARS = 255
 AGENT_REQUEST_MESSAGE_MAX_CHARS = 32_000
 AGENT_REQUEST_REASONING_EFFORT_VALUES = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
+SELECTED_TOOLS_FIELD_DESCRIPTION = (
+    "Run-scoped callable selection. Omit or set null to use the agent's full runtime catalog of registered tools and "
+    "related sub-agents; pass an empty list to disable every callable for this run; "
+    "pass a non-empty list of exact callable names or IDs to request that catalog subset. Selecting planning also "
+    "includes its update_plan lifecycle companion when visible for the run. Unknown or catalog-absent entries are "
+    "rejected; context-limited callables remain subject to runtime visibility."
+)
 
 
 def validate_optional_id_list(
@@ -39,6 +46,23 @@ def validate_optional_id_list(
             raise ValueError(f"'{field_name}' entries cannot exceed {AGENT_REQUEST_FIELD_MAX_CHARS} characters")
         validated.append(raw)
     return validated
+
+
+def validate_selected_tools(value: list[str] | None, field_name: str = "selected_tools") -> list[str] | None:
+    """Validate the exact three-state per-run tool-selection contract."""
+    selected_tools = validate_optional_id_list(
+        value,
+        field_name,
+        max_items=AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
+    )
+    if selected_tools is None:
+        return None
+    seen: set[str] = set()
+    for tool_name in selected_tools:
+        if tool_name in seen:
+            raise ValueError(f"'{field_name}' contains duplicate value {tool_name!r}")
+        seen.add(tool_name)
+    return selected_tools
 
 
 def validate_exact_non_empty_string(value: str | None, field_name: str, *, required: bool) -> str | None:
@@ -166,7 +190,11 @@ class AgentRequestOptions(BaseModel):
 
     instructions: str | None = Field(default=None, max_length=AGENT_REQUEST_MESSAGE_MAX_CHARS)
     title: str | None = Field(default=None, max_length=255)
-    selected_tools: list[str] | None = Field(default=None, alias="selectedTools")
+    selected_tools: list[str] | None = Field(
+        default=None,
+        alias="selectedTools",
+        description=SELECTED_TOOLS_FIELD_DESCRIPTION,
+    )
     tool_approval_policies: ToolApprovalPoliciesRequest | None = Field(default=None, alias="toolApprovalPolicies")
     knowledge_bases: list[str] | None = Field(default=None, alias="knowledgeBases")
     skills: list[str] | None = None
@@ -192,11 +220,7 @@ class AgentRequestOptions(BaseModel):
     @field_validator("selected_tools")
     @classmethod
     def validate_agent_request_selected_tools(cls, value: list[str] | None, info):
-        return validate_optional_id_list(
-            value,
-            info.field_name,
-            max_items=AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
-        )
+        return validate_selected_tools(value, info.field_name)
 
     @field_validator("temperature", mode="before")
     @classmethod
@@ -240,12 +264,14 @@ class AgentRequestOptions(BaseModel):
 
 __all__ = [
     "AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS",
+    "SELECTED_TOOLS_FIELD_DESCRIPTION",
     "AgentRequestOptions",
     "ToolApprovalPolicies",
     "ToolApprovalPoliciesRequest",
     "validate_exact_non_empty_string",
     "validate_optional_id_list",
     "validate_reasoning_effort_override",
+    "validate_selected_tools",
     "validate_tool_approval_policy_selection",
     "validate_tool_approval_policy_size",
 ]

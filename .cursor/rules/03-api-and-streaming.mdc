@@ -244,12 +244,13 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   bubbling as `500`.
 
 ## Request Caps
-- `app/endpoints/shared.py` exposes two list-size guards on `BaseAgentRequest`-shaped models:
-  `REQUEST_ID_LIST_MAX_ITEMS = 50` (the default for `attachment_ids`, `knowledge_bases`, `skills`,
-  `artifacts`, etc.) and `SELECTED_TOOLS_MAX_ITEMS = 1000` (just for `selected_tools`, sized for
-  MainAgent's full tool + sub-agent surface plus headroom).
-- The journey webhook normalizer in `framework/utils/tool_selection.py` enforces the same
-  `SELECTED_TOOLS_MAX_ITEMS` cap so the webhook path can't bypass it.
+- `app/endpoints/shared.py` uses `REQUEST_ID_LIST_MAX_ITEMS = 50` for `attachment_ids`, `knowledge_bases`, `skills`,
+  `artifacts`, and other bounded resource lists.
+- `framework/agent_request_options.py` owns the shared `selected_tools` validator and its
+  `AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS = 1000` cap. Both chat requests and workflow Agent Request options preserve
+  the same three states: omitted or `null` uses the full assigned catalog, `[]` disables tools for that run, and a
+  non-empty list requests an assigned subset. Selecting `planning` also includes its assigned `update_plan` lifecycle
+  companion; this is the only framework-added tool in an explicit selection.
 
 ## LLM Budget & Usage Admin APIs
 - `/api/v1/admin/budget` returns and updates the tenant monthly LLM budget override; `null` means inherit `LLM_BUDGET_PER_TENANT`.

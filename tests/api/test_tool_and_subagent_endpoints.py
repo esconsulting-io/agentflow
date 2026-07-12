@@ -1143,6 +1143,11 @@ async def test_subagent_run_direct_handles_conversation_create_race(test_registr
         "get_or_create_conversation_by_origin",
         _mock_get_or_create,
     )
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "find_conversation_by_origin",
+        AsyncMock(return_value=None),
+    )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints.ConversationService, "add_user_message_part", _mock_add_user_message_part)
     monkeypatch.setattr(
@@ -2705,6 +2710,11 @@ async def test_chat_handles_conversation_create_race(test_registry, monkeypatch)
         execution_endpoints.ConversationService,
         "get_or_create_conversation_by_origin",
         _mock_get_or_create,
+    )
+    monkeypatch.setattr(
+        execution_endpoints.ConversationService,
+        "find_conversation_by_origin",
+        AsyncMock(return_value=None),
     )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
     monkeypatch.setattr(execution_endpoints, "_generate_title_background", _mock_generate_title_background)

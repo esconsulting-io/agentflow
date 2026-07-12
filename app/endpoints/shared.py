@@ -32,8 +32,10 @@ from config.settings import REFLECTION_ATTEMPTS_CEILING
 
 # Import framework components
 from framework.agent_request_options import (
+    SELECTED_TOOLS_FIELD_DESCRIPTION,
     ToolApprovalPoliciesRequest,
     validate_reasoning_effort_override as _validate_reasoning_effort_override,
+    validate_selected_tools as _validate_selected_tools,
     validate_tool_approval_policy_selection as _validate_tool_approval_policy_selection,
     validate_tool_approval_policy_size as _validate_tool_approval_policy_size,
 )
@@ -134,8 +136,6 @@ def conflict_error(
 
 
 REQUEST_ID_LIST_MAX_ITEMS = 50
-# Tools + sub-agents in an agent's surface; generous DoS-prevention bound, well beyond realistic agent sizes.
-SELECTED_TOOLS_MAX_ITEMS = 1000
 AGENT_MENTION_TYPE_KEYS_METADATA_KEY = "mention_type_keys"
 MENTION_TYPE_KEYS_MAX_ITEMS = 100
 MENTION_KEY_RE = re.compile(MENTION_KEY_PATTERN)
@@ -1168,8 +1168,7 @@ class BaseAgentRequest(BaseModel):
     reasoning_summary: str | None = None  # "auto", "concise", "detailed"
     tool_choice: Literal["auto", "required"] | dict[str, Any] | None = None
 
-    # Tool selection (for UI-based tool filtering)
-    selected_tools: list[str] | None = None  # List of enabled tool names/IDs
+    selected_tools: list[str] | None = Field(default=None, description=SELECTED_TOOLS_FIELD_DESCRIPTION)
     tool_approval_policies: ToolApprovalPoliciesRequest | None = None
 
     # Client context
@@ -1250,7 +1249,7 @@ class BaseAgentRequest(BaseModel):
     @field_validator("selected_tools")
     @classmethod
     def validate_tool_filter_lists(cls, v: list[str] | None, info):
-        return _validate_optional_id_list(v, info.field_name, max_items=SELECTED_TOOLS_MAX_ITEMS)
+        return _validate_selected_tools(v, info.field_name)
 
     @field_validator("tool_approval_policies")
     @classmethod

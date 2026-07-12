@@ -281,6 +281,30 @@ class TestAgentSelectedToolResolution:
 
         assert "wait_until" in self.agent._tool_names_from_definitions(tools)
 
+    def test_selected_goal_mode_tool_still_obeys_runtime_visibility(self):
+        self._register_goal_mode_tool()
+
+        hidden = self.agent._resolve_selected_tool_definitions(["wait_until"])
+        visible = self.agent._resolve_selected_tool_definitions(
+            ["wait_until"],
+            request_context=RuntimeContext(goal_mode_active=True),
+        )
+
+        assert "wait_until" not in self.agent._tool_names_from_definitions(hidden)
+        assert "wait_until" in self.agent._tool_names_from_definitions(visible)
+
+    def test_resolves_selected_goal_mode_tool_with_goal_runtime_context(self):
+        self._register_goal_mode_tool()
+
+        hidden = self.agent.resolve_selected_tool_names(["wait_until"])
+        visible = self.agent.resolve_selected_tool_names(
+            ["wait_until"],
+            request_context=RuntimeContext(goal_mode_active=True),
+        )
+
+        assert hidden == set()
+        assert visible == {"wait_until"}
+
     def test_resolves_selected_tool_ids_to_runtime_names(self):
         resolved_names = self.agent.resolve_selected_tool_names(["send-slack-456", "list_tasks"])
 
@@ -316,6 +340,10 @@ class TestAgentSelectedToolResolution:
     def test_rejects_unknown_selected_tool_entries(self):
         with pytest.raises(ValueError, match="Unknown selected_tools entries for agent 'TestAgent': missing-tool"):
             self.agent.resolve_selected_tool_names(["send-slack-456", "missing-tool"])
+
+    def test_rejects_duplicate_selected_tool_entries(self):
+        with pytest.raises(ValueError, match="duplicate value 'send_slack_message'"):
+            self.agent.resolve_selected_tool_names(["send_slack_message", "send_slack_message"])
 
     def test_selected_tools_does_not_support_all_sentinel(self):
         with pytest.raises(ValueError, match="Unknown selected_tools entries for agent 'TestAgent': all"):

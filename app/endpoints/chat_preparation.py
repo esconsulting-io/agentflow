@@ -958,9 +958,25 @@ def _clear_goal_runtime_prompt_blocks(request_context: RuntimeContext) -> None:
     request_context.goal_mode_active = False
 
 
-async def _load_active_goal_checkpoint_target(conversation_id: str) -> GoalSnapshot | None:
-    """Fetch only the active goal row needed for routing and checkpoint targets."""
-    return await GoalService.get_active_goal(conversation_id)
+class _PreparedActiveGoal(NamedTuple):
+    snapshot: GoalSnapshot | None
+    duration_ms: float | None
+
+
+async def _prepare_active_goal_checkpoint_target(
+    conversation: ConversationData,
+    *,
+    conversation_id: str,
+    surface: str,
+) -> _PreparedActiveGoal:
+    """Prepare the goal snapshot that controls tool visibility and checkpointing."""
+    if not _conversation_has_active_goal_projection(conversation):
+        return _PreparedActiveGoal(snapshot=None, duration_ms=None)
+    started_at = time.perf_counter()
+    snapshot = await GoalService.get_active_goal(conversation_id)
+    duration_ms = round((time.perf_counter() - started_at) * 1000, 1)
+    _emit_preparation_timing("active_goal", duration_ms, surface=surface)
+    return _PreparedActiveGoal(snapshot=snapshot, duration_ms=duration_ms)
 
 
 async def _mark_goal_reminder_if_due(
@@ -1192,6 +1208,7 @@ async def _prepare_agent_chat_run(
     allowed_kb_ids: Any,
     conversation: ConversationData,
     conversation_id: str,
+    prepared_active_goal: _PreparedActiveGoal | None,
     message_id: str,
     is_new_conversation: bool,
     origin_type: str,
@@ -1633,12 +1650,16 @@ async def _prepare_agent_chat_run(
     if memory_reminder_blocks:
         runtime_prompt_groups.add_reminders(memory_reminder_blocks, name_prefix="memory_reminder")
     add_prompt_block_groups_to_request_context(request_context, runtime_prompt_groups)
-    active_goal_snapshot = None
-    if _conversation_has_active_goal_projection(conversation):
-        step_start = time.perf_counter()
-        active_goal_snapshot = await _load_active_goal_checkpoint_target(conversation_id)
-        request_context.goal_mode_active = active_goal_snapshot is not None
-        record_preparation_timing("active_goal", step_start)
+    if prepared_active_goal is None:
+        prepared_active_goal = await _prepare_active_goal_checkpoint_target(
+            conversation,
+            conversation_id=conversation_id,
+            surface=gather_label,
+        )
+    if prepared_active_goal.duration_ms is not None:
+        preparation_timings_ms["active_goal"] = prepared_active_goal.duration_ms
+    active_goal_snapshot = prepared_active_goal.snapshot
+    request_context.goal_mode_active = active_goal_snapshot is not None
     persisted_turn_input = _build_persisted_turn_input(
         agent_input,
         request_context=request_context,

@@ -27,6 +27,7 @@ from config.settings import (
     REFLECTION_TRIVIAL_DRAFT_MAX_CHARS,
     TURN_BUDGET_WARNING_REMAINING_TURNS,
 )
+from framework.agent_request_options import validate_selected_tools
 from framework.agents._models import (
     ChatTurnPayload,
     ChatTurnResult,
@@ -1052,9 +1053,10 @@ class Agent(PromptMixin, Executable):
         return self._filter_tool_definitions_for_runtime(tools, request_context=request_context)
 
     def _validate_selected_tool_filter_entries(self, selected_tools: list[str] | None) -> None:
-        if selected_tools is None or not selected_tools:
+        validated_selected_tools = validate_selected_tools(selected_tools)
+        if not validated_selected_tools:
             return
-        unresolved = self.tool_manager.unresolved_tool_filter_entries(selected_tools)
+        unresolved = self.tool_manager.unresolved_tool_filter_entries(validated_selected_tools)
         if unresolved:
             raise ValueError(f"Unknown selected_tools entries for agent '{self.name}': {', '.join(unresolved)}")
 
@@ -1091,10 +1093,17 @@ class Agent(PromptMixin, Executable):
                 names.add(self.tool_manager.resolve_tool_name(name))
         return names
 
-    def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]:
+    def resolve_selected_tool_names(
+        self,
+        selected_tools: list[str] | None,
+        *,
+        request_context: RuntimeContext | None = None,
+    ) -> set[str]:
         """Resolve selected tool names/IDs to registered runtime tool names."""
         self._ensure_initialized()
-        return self._tool_names_from_definitions(self._resolve_selected_tool_definitions(selected_tools))
+        return self._tool_names_from_definitions(
+            self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
+        )
 
     def _tool_choice_for_llm_request(
         self,

@@ -534,8 +534,9 @@ async def create_automation(
         launch: Whether to launch the automation immediately after creation. Defaults to true. Set false to create it
             without launching, then use launch_automation later when ready.
         title: Optional title for the generated agent request/playbook, for example "Renewal risk review".
-        selected_tools: Optional list of exact tool identifiers the automation agent may use, for example
-            ["search_web", "send_email"].
+        selected_tools: Optional run-scoped callable selection. Omit it to use the full runtime callable catalog,
+            pass [] to disable every callable, or pass a catalog subset such as ["search_web", "send_email"].
+            Context-limited callables still depend on the run; "planning" includes "update_plan" when it is visible.
         tool_approval_policies: Optional approval policy overrides for tools used by the automation agent.
         knowledge_bases: Optional list of exact knowledge base identifiers available to the automation agent.
         skills: Optional list of exact skill identifiers available to the automation agent.
@@ -731,8 +732,9 @@ async def update_automation(
             "eventType", for example {"source":"slack","eventType":"message_posted"}.
         object_type: Optional exact backend object type to set when the caller knows the workflow-owned object category.
         title: Optional replacement title for the automation agent request/playbook, for example "Renewal risk review".
-        selected_tools: Optional replacement list of exact tool identifiers the automation agent may use, for example
-            ["search_web", "send_email"].
+        selected_tools: Optional replacement run-scoped callable selection. Omit it to leave the current selection
+            unchanged, pass [] to disable every callable, or pass a catalog subset such as ["search_web", "send_email"].
+            Context-limited callables still depend on the run; "planning" includes "update_plan" when it is visible.
         tool_approval_policies: Optional replacement approval policy overrides for tools used by the automation agent.
         knowledge_bases: Optional replacement list of exact knowledge base identifiers available to the automation
             agent.

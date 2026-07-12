@@ -97,7 +97,7 @@ class _StubAgent(SimpleNamespace):
     _db_agent_id = "agent-db-id"
     config_as_json = {}
 
-    def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]:
+    def resolve_selected_tool_names(self, selected_tools: list[str] | None, **_kwargs) -> set[str]:
         return set(selected_tools or [])
 
 
