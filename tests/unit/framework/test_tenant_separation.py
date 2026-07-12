@@ -13,6 +13,8 @@ from unittest.mock import AsyncMock, Mock, patch
 
 import pytest
 
+from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
+
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 
@@ -193,6 +195,19 @@ class TestDatabaseBackedRegistryTenantIsolation:
         assert "AgentB" in registry._name_to_id_cache["tenant_b"]
 
     @pytest.mark.asyncio
+    async def test_invalidate_agent_cache_drops_tenant_name_index(self, registry):
+        agent_mock = _make_mock_agent("X", "x-id")
+        registry._cache["tenant_a"] = {"x-id": agent_mock, "other-id": agent_mock}
+        registry._name_to_id_cache["tenant_a"] = {"AgentA": "x-id", "OtherAgent": "other-id"}
+
+        with patch("framework.agents.database_registry.get_current_tenant", return_value="tenant_a"):
+            await registry.invalidate_cache("x-id")
+
+        assert "x-id" not in registry._cache["tenant_a"]
+        assert "other-id" in registry._cache["tenant_a"]
+        assert "tenant_a" not in registry._name_to_id_cache
+
+    @pytest.mark.asyncio
     async def test_invalidate_cache_global(self, registry):
         """invalidate_cache(global_invalidation=True) clears ALL tenants."""
 
@@ -300,39 +315,28 @@ class TestTenantToolState:
 
         assert tool_state._loaded is False
         assert len(tool_state._tenant_active_assignments) == 0
-        assert tool_state._active_system_tool_names is None
         assert len(tool_state._user_tools) == 0
 
     @pytest.mark.asyncio
-    async def test_load_tool_assignments_from_db_replaces_stale_targets(self, tool_state):
+    async def test_load_tool_assignments_from_db_replaces_stale_targets(self, tool_state, monkeypatch):
         """Reloading assignments rebuilds the map instead of retaining pruned rows."""
 
-        class _Result:
-            def __init__(self, rows):
-                self._rows = rows
-
-            def fetchall(self):
-                return self._rows
-
-        class _Session:
-            def __init__(self):
-                self.calls = 0
-
-            async def __aenter__(self):
-                return self
-
-            async def __aexit__(self, exc_type, exc, tb):
-                return False
-
-            async def execute(self, *_args, **_kwargs):
-                self.calls += 1
-                if self.calls == 1:
-                    return _Result([SimpleNamespace(name="tool_x")])
-                return _Result([SimpleNamespace(tool_name="tool_x", agent_name="AgentB", is_active=True)])
-
         class _Db:
-            def async_session_factory(self):
-                return _Session()
+            pass
+
+        async def fake_get_active_agent_tool_assignments(_db):
+            return {
+                "agent-b": ActiveAgentToolAssignments(
+                    agent_id="agent-b",
+                    agent_name="AgentB",
+                    tool_fingerprints=(("tool_x", ""),),
+                )
+            }
+
+        monkeypatch.setattr(
+            "framework.registry.get_active_agent_tool_assignments",
+            fake_get_active_agent_tool_assignments,
+        )
 
         tool_state._tenant_active_assignments["tool_x"] = {"AgentA"}
 
@@ -340,7 +344,6 @@ class TestTenantToolState:
 
         assert count == 1
         assert tool_state._tenant_active_assignments == {"tool_x": {"AgentB"}}
-        assert tool_state._active_system_tool_names == {"tool_x"}
 
     @pytest.mark.asyncio
     async def test_ensure_loaded_uses_sync_populated_assignments(self, tool_state, monkeypatch):
@@ -357,19 +360,18 @@ class TestTenantToolState:
             nonlocal sync_calls
             assert raise_on_error is True
             sync_calls += 1
-            tool_state._active_system_tool_names = {"synced_tool"}
-            tool_state._tenant_active_assignments["synced_tool"].add("MainAgent")
             return 1
 
-        async def fail_assignment_load(_db):
-            raise AssertionError("assignment load should be handled by sync")
+        async def fake_assignment_load(_db):
+            tool_state._tenant_active_assignments["synced_tool"].add("MainAgent")
+            return 1
 
         async def fake_list_tools(**_kwargs):
             return []
 
         monkeypatch.setattr("framework.database.connection.get_database", fake_get_database)
         monkeypatch.setattr(tool_state, "sync_decorator_targets_to_db", fake_sync)
-        monkeypatch.setattr(tool_state, "_load_tool_assignments_from_db", fail_assignment_load)
+        monkeypatch.setattr(tool_state, "_load_tool_assignments_from_db", fake_assignment_load)
 
         from framework.services.tool_service import ToolService
 
@@ -379,14 +381,12 @@ class TestTenantToolState:
 
         assert sync_calls == 1
         assert tool_state._loaded is True
-        assert tool_state._active_system_tool_names == {"synced_tool"}
         assert tool_state._tenant_active_assignments == {"synced_tool": {"MainAgent"}}
 
     def test_resolve_effective_tools_for_agent_respects_global_system_tool_disable(self, tool_state):
         """A disabled tools row is the runtime ceiling even when decorators target an agent."""
         active_tool = _make_mock_tool("active_tool")
         disabled_tool = _make_mock_tool("disabled_tool")
-        tool_state._active_system_tool_names = {"active_tool"}
         tool_state._tenant_active_assignments["active_tool"] = {"MainAgent"}
 
         tools = tool_state._resolve_effective_tools_for_agent(
@@ -462,8 +462,8 @@ class TestTenantToolState:
             async def execute(self, statement, params=None):
                 sql = str(statement)
                 self.executions.append((sql, params))
-                if "SELECT name FROM tools" in sql and "NOT (name = ANY" not in sql:
-                    return _Result(rows=[SimpleNamespace(name="sync_tool")])
+                if "SELECT id::text, name FROM tools" in sql:
+                    return _Result(rows=[SimpleNamespace(id="sync-tool-id", name="sync_tool")])
                 if "SELECT id, name FROM agents" in sql:
                     return _Result(rows=[SimpleNamespace(id="agent-main", name="MainAgent")])
                 if "SELECT at.tool_name" in sql:
@@ -510,7 +510,7 @@ class TestTenantToolState:
         agent_tool_inserts = [sql for sql, _ in db.session.executions if "INSERT INTO agent_tools" in sql]
         assert agent_tool_inserts
         assert "assignment_source" in agent_tool_inserts[0]
-        assert "ON CONFLICT (agent_id, tool_name) DO UPDATE SET" in agent_tool_inserts[0]
+        assert "ON CONFLICT (agent_id, tool_id) DO UPDATE SET" in agent_tool_inserts[0]
         assert "WHERE agent_tools.assignment_source = :assignment_source" in agent_tool_inserts[0]
         tool_upserts = [
             (sql, params) for sql, params in db.session.executions if "ON CONFLICT (name) DO UPDATE SET" in sql
@@ -562,8 +562,13 @@ class TestTenantToolState:
                     return _Result(rows=[SimpleNamespace(name="DbSubAgent")])
                 if "SELECT name FROM tools" in sql and "NOT (name = ANY" in sql:
                     return _Result(rows=[])
-                if "SELECT name FROM tools" in sql:
-                    return _Result(rows=[SimpleNamespace(name="root_role_tool"), SimpleNamespace(name="sub_role_tool")])
+                if "SELECT id::text, name FROM tools" in sql:
+                    return _Result(
+                        rows=[
+                            SimpleNamespace(id="root-tool-id", name="root_role_tool"),
+                            SimpleNamespace(id="sub-tool-id", name="sub_role_tool"),
+                        ]
+                    )
                 if "INSERT INTO agent_tools" in sql:
                     self.agent_tool_inserts.append(params or {})
                 if "SELECT at.tool_name" in sql:
@@ -620,9 +625,10 @@ class TestTenantToolState:
                 tool_registry._decorator_declared_role_targets.clear()
                 tool_registry._decorator_declared_role_targets.update(original_role_targets)
 
+        tool_names_by_id = {"root-tool-id": "root_role_tool", "sub-tool-id": "sub_role_tool"}
         inserted_agent_ids_by_tool = {}
         for params in db.session.agent_tool_inserts:
-            inserted_agent_ids_by_tool.setdefault(params["tool_name"], set()).add(params["agent_id"])
+            inserted_agent_ids_by_tool.setdefault(tool_names_by_id[params["tool_id"]], set()).add(params["agent_id"])
 
         assert inserted_agent_ids_by_tool == {
             "root_role_tool": {"agent-main", "agent-tenant-root"},
@@ -655,8 +661,8 @@ class TestTenantToolState:
             async def execute(self, statement, params=None):
                 sql = str(statement)
                 self.executions.append(sql)
-                if "SELECT name FROM tools" in sql and "NOT (name = ANY" not in sql:
-                    return _Result(rows=[SimpleNamespace(name="global_tool")])
+                if "SELECT id::text, name FROM tools" in sql:
+                    return _Result(rows=[SimpleNamespace(id="global-tool-id", name="global_tool")])
                 if "SELECT id, name FROM agents" in sql:
                     return _Result(rows=[SimpleNamespace(id="agent-main", name="MainAgent")])
                 if "SELECT at.tool_name" in sql:
@@ -732,8 +738,13 @@ class TestTenantToolState:
                 self.executions.append((sql, params))
                 if "INSERT INTO agent_tools" in sql:
                     return _Result(rowcount=1)
-                if "SELECT name FROM tools" in sql and "AND name = ANY(:active_names)" in sql:
-                    return _Result(rows=[SimpleNamespace(name="global_tool"), SimpleNamespace(name="scoped_tool")])
+                if "SELECT id::text, name FROM tools" in sql:
+                    return _Result(
+                        rows=[
+                            SimpleNamespace(id="global-tool-id", name="global_tool"),
+                            SimpleNamespace(id="scoped-tool-id", name="scoped_tool"),
+                        ]
+                    )
                 if "SELECT id, name FROM agents" in sql:
                     return _Result(rows=[SimpleNamespace(id="agent-main", name="MainAgent")])
                 if "SELECT at.tool_name" in sql:
@@ -785,7 +796,7 @@ class TestTenantToolState:
         assert synced == 2
         assert len(assignment_inserts) == 2
         assert all("WHERE agent_tools.assignment_source = :assignment_source" in sql for sql, _ in assignment_inserts)
-        assert {params["tool_name"] for _, params in assignment_inserts} == {"global_tool", "scoped_tool"}
+        assert {params["tool_id"] for _, params in assignment_inserts} == {"global-tool-id", "scoped-tool-id"}
         assert all(params["agent_id"] == "agent-main" for _, params in assignment_inserts)
 
 
@@ -857,6 +868,20 @@ class TestGlobalToolRegistryTenantState:
         tool_registry.register_tool(global_tool, None)
 
         assert tool_registry._decorator_declared_targets["scoped_tool"] == {"RecordsAgent"}
+
+    def test_flag_only_capability_is_not_assignable_code_tool(self, tool_registry):
+        from framework.tools.tool import Tool
+
+        reflection = Tool(name="reflection", description="Internal reflection", func=lambda: None)
+        tool_registry.register_tool(reflection, ["MainAgent"])
+
+        tools, targets, role_targets = tool_registry._code_tool_snapshot()
+
+        assert tool_registry.get_capability_tools() == {"reflection": reflection}
+        assert tool_registry.get_code_tools_for_agent("MainAgent") == []
+        assert tools == {}
+        assert targets == {}
+        assert role_targets == {}
 
 
 # ===========================================================================

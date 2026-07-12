@@ -10,6 +10,9 @@ tags:
 
 # Report Preparation Playbook
 
+Use only tools present in the current tool catalog. Treat every named research, data, and artifact tool below as
+conditional; omit unavailable sources or output formats and disclose material evidence gaps.
+
 Create a well-structured, data-backed report the user can review, edit, and download as PDF or DOCX. Every claim must come from tools or provided context. Follow three stages in order: Gather, Plan, Draft.
 
 > [!IMPORTANT]

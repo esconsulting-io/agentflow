@@ -33,7 +33,6 @@ def _build_test_agent_config(name_prefix: str = "TestIntegrationAgent") -> Agent
         name=f"{name_prefix}-{suffix}",
         description="Agent for integration testing",
         icon="test",
-        tool_count=0,
         sub_agent_count=0,
         llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.7},
         created_at=_utc_now_naive(),
@@ -85,11 +84,10 @@ class TestPostgreSQLIntegration:
         assert retrieved_by_name.id == test_agent.id
 
         # Test update
-        updates = {"description": "Updated description", "tool_count": 5}
+        updates = {"description": "Updated description"}
         updated_agent = await db.update_agent(test_agent.id, updates)
         assert updated_agent is not None
         assert updated_agent.description == "Updated description"
-        assert updated_agent.tool_count == 5
 
         # Cleanup
         await db.delete_agent(test_agent.id)

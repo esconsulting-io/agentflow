@@ -9,6 +9,7 @@ from fastapi import APIRouter, Depends, HTTPException, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
+from app.endpoints.shared import invalidate_agent_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal
 from config.settings import MAIN_AGENT_NAME, settings
 from framework.database.migration_models import SlackInstallation, SlackUserLink
@@ -272,6 +273,7 @@ async def save_slack_settings(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await invalidate_agent_runtime_cache("Slack app settings update", raise_on_failure=False)
     return _settings_response(request, current_user.tenant_name, app_settings)
 
 
@@ -402,6 +404,7 @@ async def exchange_slack_oauth_code(
             auth0_email=current_user.email,
             display_name=current_user.name,
         )
+    await invalidate_agent_runtime_cache("Slack OAuth installation", raise_on_failure=False)
     return _installation_response(installation)
 
 
@@ -443,6 +446,7 @@ async def save_slack_installation(
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    await invalidate_agent_runtime_cache("Slack installation update", raise_on_failure=False)
     return _installation_response(installation)
 
 
@@ -460,6 +464,7 @@ async def set_slack_installation_status(
         )
     except SlackInstallationNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    await invalidate_agent_runtime_cache("Slack installation status update", raise_on_failure=False)
     return _installation_response(installation)
 
 
@@ -475,6 +480,7 @@ async def revoke_slack_installation(
         )
     except SlackInstallationNotFoundError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
+    await invalidate_agent_runtime_cache("Slack installation revoke", raise_on_failure=False)
 
 
 @router.get("/installations/{slack_team_id}", response_model=SlackInstallationResponse)

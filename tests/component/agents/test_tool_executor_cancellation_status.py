@@ -1,4 +1,5 @@
 import asyncio
+import contextlib
 import json
 from unittest.mock import AsyncMock, patch
 
@@ -1206,3 +1207,34 @@ async def test_verbose_sub_agent_terminal_error_is_not_rewritten_by_later_cancel
     assert len(terminal_errors) == 1
     assert terminal_errors[0].content["error_type"] == "SubAgentFailed"
     assert terminal_ends == []
+
+
+class _RecheckSession:
+    async def __aenter__(self) -> "_RecheckSession":
+        return self
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+
+@contextlib.asynccontextmanager
+async def _noop_execution_guard(**_kwargs):
+    yield
+
+
+class _RecheckDb:
+    """The pre-dispatch authority recheck opens one shared session on the DB."""
+
+    def async_session_factory(self) -> _RecheckSession:
+        return _RecheckSession()
+
+
+@pytest.fixture(autouse=True)
+def _active_tool_assignment_authority(monkeypatch):
+    monkeypatch.setattr("framework.agents.tool_executor.get_database", AsyncMock(return_value=_RecheckDb()))
+    monkeypatch.setattr("framework.agents.tool_executor.execution_guard", _noop_execution_guard)
+    monkeypatch.setattr("framework.agents.tool_executor.require_active_agent_tools", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.require_active_sub_agent_relationships",
+        AsyncMock(return_value=None),
+    )

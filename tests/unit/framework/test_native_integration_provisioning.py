@@ -252,7 +252,8 @@ async def test_insert_missing_tool_assignments_batches_manifest_bindings() -> No
     statement, params = session.calls[0]
     sql = str(statement)
     assert "WITH requested(tool_name, agent_name) AS" in sql
-    assert "RETURNING agent_tools.tool_name" in sql
+    assert "RETURNING agent_tools.tool_id" in sql
+    assert "JOIN tools ON tools.id = inserted.tool_id" in sql
     assert params["tool_name_0"] == "list_schemas"
     assert params["agent_name_0"] == "SnowflakeAgent"
     assert params["tool_name_4"] == "execute_sql"
@@ -279,6 +280,9 @@ async def test_install_rolls_back_manifest_binding_transaction_on_relationship_f
     class FakeSession:
         def __init__(self) -> None:
             self.transaction = FakeTransaction()
+
+        async def execute(self, _statement, _params):
+            return SimpleNamespace(fetchall=lambda: [])
 
         def begin(self) -> FakeTransaction:
             return self.transaction

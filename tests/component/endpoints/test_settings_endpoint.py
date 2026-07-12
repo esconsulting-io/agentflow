@@ -159,37 +159,7 @@ def test_update_settings_allows_null_nullable_model_settings():
     }
 
 
-def test_update_settings_accepts_exact_tool_settings():
-    app = _build_test_app(_test_user)
-    client = TestClient(app)
-
-    merged = {
-        "tools": {
-            "selectedTools": ["calculator"],
-            "hasExplicitToolSelection": True,
-        }
-    }
-    mock_svc = AsyncMock()
-    mock_svc.update_user_settings = AsyncMock(return_value=merged)
-
-    with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
-        response = client.patch(
-            "/settings",
-            json={
-                "settings": {
-                    "tools": {
-                        "selectedTools": ["calculator"],
-                        "hasExplicitToolSelection": True,
-                    }
-                }
-            },
-        )
-
-    assert response.status_code == 200
-    assert mock_svc.update_user_settings.await_args.kwargs["settings"] == merged
-
-
-def test_update_settings_rejects_tool_settings_without_intent_flag():
+def test_update_settings_rejects_removed_tool_settings():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
@@ -202,7 +172,7 @@ def test_update_settings_rejects_tool_settings_without_intent_flag():
         )
 
     assert response.status_code == 422
-    assert "settings.tools.hasExplicitToolSelection is required" in response.text
+    assert "settings.tools' is no longer supported" in response.text
     mock_svc.update_user_settings.assert_not_called()
 
 

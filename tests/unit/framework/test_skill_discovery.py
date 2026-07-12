@@ -30,13 +30,32 @@ def _write_skill(dir_path: Path, folder_name: str, description: str, body: str =
 
 def _spy_on_warnings(monkeypatch, module) -> list[str]:
     captured: list[str] = []
-    original = module.logger.warning
+    original_warning = module.logger.warning
+    original_error = module.logger.error
+
+    def spy(msg, *args, **kwargs):
+        captured.append(msg)
+        return original_warning(msg, *args, **kwargs)
+
+    monkeypatch.setattr(module.logger, "warning", spy)
+
+    def error_spy(msg, *args, **kwargs):
+        captured.append(msg)
+        return original_error(msg, *args, **kwargs)
+
+    monkeypatch.setattr(module.logger, "error", error_spy)
+    return captured
+
+
+def _spy_on_errors(monkeypatch, module) -> list[str]:
+    captured: list[str] = []
+    original = module.logger.error
 
     def spy(msg, *args, **kwargs):
         captured.append(msg)
         return original(msg, *args, **kwargs)
 
-    monkeypatch.setattr(module.logger, "warning", spy)
+    monkeypatch.setattr(module.logger, "error", spy)
     return captured
 
 
@@ -65,6 +84,47 @@ class TestExplicitRoot:
 
         skills = load_skill_defaults(root=tmp_path)
         assert [s.name for s in skills] == ["ordered-skill"]
+
+    def test_requires_tools_metadata_is_persisted_in_defaults(self, tmp_path: Path):
+        skill_dir = tmp_path / "audio-skill"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\ndescription: Audio guidance\nrequires_tools:\n  - create_podcast_episode\n---\nBody.\n",
+            encoding="utf-8",
+        )
+
+        from framework.skills.defaults import load_skill_defaults
+
+        [skill] = load_skill_defaults(root=tmp_path, strict=True)
+        assert skill.required_tools == ["create_podcast_episode"]
+
+    def test_requires_any_tools_metadata_is_persisted_in_defaults(self, tmp_path: Path):
+        skill_dir = tmp_path / "visual-skill"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\ndescription: Visual guidance\nrequires_any_tools:\n"
+            "  - create_html_canvas\n  - create_motion_html_canvas\n---\nBody.\n",
+            encoding="utf-8",
+        )
+
+        from framework.skills.defaults import load_skill_defaults
+
+        [skill] = load_skill_defaults(root=tmp_path, strict=True)
+        assert skill.required_any_tools == ["create_html_canvas", "create_motion_html_canvas"]
+
+    def test_tool_cannot_be_required_in_both_all_and_any_sets(self, tmp_path: Path):
+        skill_dir = tmp_path / "invalid-skill"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\ndescription: Invalid guidance\nrequires_tools: [search]\n"
+            "requires_any_tools: [search, browse]\n---\nBody.\n",
+            encoding="utf-8",
+        )
+
+        from framework.skills.defaults import load_skill_defaults
+
+        with pytest.raises(ValueError, match="same tool cannot appear"):
+            load_skill_defaults(root=tmp_path, strict=True)
 
     def test_folder_name_is_nfkc_normalized(self, tmp_path: Path):
         # A filesystem can hand us a decomposed form (``e`` + combining acute)
@@ -185,6 +245,15 @@ def test_goal_management_skill_is_shipped_for_main_agent():
         "examples/user-review-and-approval.md",
         "examples/research-and-delivery.md",
     } <= set(skill.files)
+
+
+def test_podcast_skill_requires_podcast_tool():
+    from framework.skills import defaults as skill_defaults_module
+    from framework.skills.defaults import load_skill_defaults
+
+    skills = {skill.name: skill for skill in load_skill_defaults(root=skill_defaults_module._default_skills_root())}
+
+    assert skills["podcast-production"].required_tools == ["create_podcast_episode"]
 
 
 class TestContentRoots:
@@ -334,7 +403,7 @@ class TestContentRoots:
     ],
     ids=["uppercase-folder", "frontmatter-name-rejected", "missing-description"],
 )
-def test_invalid_skill_is_skipped_with_warning(
+def test_invalid_skill_is_skipped_with_error(
     monkeypatch, tmp_path: Path, folder_name: str, frontmatter: str, body: str
 ):
     skill_dir = tmp_path / folder_name
@@ -344,11 +413,11 @@ def test_invalid_skill_is_skipped_with_warning(
     from framework.skills import defaults as skill_defaults_module
     from framework.skills.defaults import load_skill_defaults
 
-    warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
+    errors = _spy_on_errors(monkeypatch, skill_defaults_module)
     skills = load_skill_defaults(root=tmp_path)
 
     assert skills == []
-    assert any("Skipping invalid skill default" in m for m in warnings)
+    assert any("Skipping invalid skill default" in m for m in errors)
 
 
 def _write_skill_with_frontmatter(dir_path: Path, folder_name: str, frontmatter_body: str) -> None:

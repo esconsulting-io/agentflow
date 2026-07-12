@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.services import settings_service as settings_service_module
-from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService, ToolSettingsContractError
+from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -123,130 +123,33 @@ async def test_update_user_settings_writes_through_cache(monkeypatch, _isolate_s
     fresh = await svc.get_settings("user-1")
     assert fresh["personalization"]["aboutUser"] == "new"
     # get_settings after update must have served from the cache (no extra get_calls)
-    assert stub_db.get_calls == 2  # one for update's existing lookup, none for final read
+    assert stub_db.get_calls == 1
     assert invalidations == [{"tenant_id": "tenant-a", "user_id": "user-1"}]
 
 
-def test_default_tool_settings_are_default_all_tools():
+def test_default_settings_omit_removed_tool_selection():
     svc = SettingsService()
 
     defaults = svc.get_default_settings()
 
-    assert defaults["tools"] == {
-        "selectedTools": [],
-        "hasExplicitToolSelection": False,
-    }
+    assert "tools" not in defaults
 
 
 @pytest.mark.asyncio
-async def test_stored_tool_selection_without_intent_flag_fails_fast(monkeypatch, _isolate_settings_cache):
-    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
-
-    svc, _stub_db = await _make_service(monkeypatch, override={"tools": {"selectedTools": []}})
-
-    with pytest.raises(ToolSettingsContractError, match="settings.tools.hasExplicitToolSelection is required"):
-        await svc.get_settings("user-1")
-
-
-@pytest.mark.asyncio
-async def test_stored_explicit_tool_selection_requires_intent_flag(monkeypatch, _isolate_settings_cache):
-    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
-
-    svc, _stub_db = await _make_service(monkeypatch, override={"tools": {"selectedTools": ["calculator"]}})
-
-    with pytest.raises(ToolSettingsContractError, match="settings.tools.hasExplicitToolSelection is required"):
-        await svc.get_settings("user-1")
-
-
-@pytest.mark.asyncio
-async def test_update_user_settings_persists_tool_selection_intent(monkeypatch, _isolate_settings_cache):
+async def test_update_user_settings_rejects_removed_tool_selection(monkeypatch, _isolate_settings_cache):
     monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **_: None)
 
     svc, stub_db = await _make_service(monkeypatch, override={})
 
-    await svc.update_user_settings(
-        "user-1",
-        {
-            "tools": {
-                "selectedTools": ["calculator"],
-                "hasExplicitToolSelection": True,
-            }
-        },
-    )
-
-    assert stub_db.upserts == [
-        (
-            "user-1",
-            {
-                "tools": {
-                    "selectedTools": ["calculator"],
-                    "hasExplicitToolSelection": True,
-                }
-            },
-        )
-    ]
-
-
-@pytest.mark.asyncio
-async def test_update_user_settings_requires_tool_selection_intent(monkeypatch, _isolate_settings_cache):
-    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **_: None)
-
-    svc, stub_db = await _make_service(monkeypatch, override={})
-
-    with pytest.raises(ValueError, match="settings.tools.hasExplicitToolSelection is required"):
-        await svc.update_user_settings("user-1", {"tools": {"selectedTools": ["calculator"]}})
-
-    assert stub_db.upserts == []
-
-
-@pytest.mark.asyncio
-async def test_update_user_settings_rejects_inconsistent_implicit_tool_selection(monkeypatch, _isolate_settings_cache):
-    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **_: None)
-
-    svc, stub_db = await _make_service(monkeypatch, override={})
-
-    with pytest.raises(ValueError, match="must be empty when hasExplicitToolSelection is false"):
-        await svc.update_user_settings(
-            "user-1",
-            {"tools": {"selectedTools": ["calculator"], "hasExplicitToolSelection": False}},
-        )
-
-    assert stub_db.upserts == []
-
-
-@pytest.mark.asyncio
-async def test_update_user_settings_rejects_malformed_tool_settings(monkeypatch, _isolate_settings_cache):
-    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **_: None)
-
-    svc, stub_db = await _make_service(monkeypatch, override={})
-
-    with pytest.raises(ValueError, match="settings.tools.selectedTools\\[0\\] cannot include"):
+    with pytest.raises(ValueError, match="settings.tools is no longer supported"):
         await svc.update_user_settings(
             "user-1",
             {
-                "tools": {
-                    "selectedTools": [" calculator "],
-                    "hasExplicitToolSelection": True,
-                }
+                "tools": {"selectedTools": ["calculator"], "hasExplicitToolSelection": True},
+                "personalization": {"aboutUser": "Ada"},
             },
         )
-
-    assert stub_db.upserts == []
-
-
-@pytest.mark.asyncio
-async def test_update_user_settings_rejects_malformed_stored_tool_settings(monkeypatch, _isolate_settings_cache):
-    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
-    monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **_: None)
-
-    svc, stub_db = await _make_service(monkeypatch, override={"tools": {"selectedTools": []}})
-
-    with pytest.raises(ToolSettingsContractError, match="settings.tools.hasExplicitToolSelection is required"):
-        await svc.update_user_settings("user-1", {"personalization": {"aboutUser": "new"}})
 
     assert stub_db.upserts == []
 

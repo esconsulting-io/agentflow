@@ -162,6 +162,8 @@ def test_question_capable_agents_receive_ask_policy_block() -> None:
     assert reg is not None
     assert reg.content is not None
     assert "state the assumption in one clause" in reg.content
+    assert "`ask_question` when it is present, or plainly when it is absent" in reg.content
+    assert "unless a required capability is unavailable" in reg.content
 
     ask_question_tool_name = ask_question_module.ask_question.get().name
     explicit_agent_names = tool_registry.get_decorator_tool_target_agents(ask_question_tool_name)
@@ -265,22 +267,4 @@ def test_throwaway_registered_sub_agent_gets_context_and_parent_message_tool() -
             AgentFactory.register_implementation(name, implementation)
 
     assert "<sub_agent_context>" in prompt
-    assert "message_parent" in tools
-
-
-def test_db_created_sub_role_gets_context_and_parent_message_tool() -> None:
-    from framework.agents.sub_agent import SubAgent as RuntimeSubAgent
-    from framework.models.agent_models import AgentConfig
-    from tools.internal import background_sub_agents  # noqa: F401
-
-    agent = RuntimeSubAgent(
-        config=AgentConfig(
-            name="TenantBuiltSubAgent",
-            description="Tenant-created background worker",
-            is_system_agent=False,
-        )
-    )
-    tools = {tool.name for tool in agent.get_tools()}
-
-    assert "<sub_agent_context>" in agent.system_prompt
     assert "message_parent" in tools

@@ -102,7 +102,6 @@ async def main():
                 name="TestValidationAgent",
                 description="Test agent for validation",
                 icon="test",
-                tool_count=0,
                 sub_agent_count=0,
                 created_at=datetime.now(timezone.utc),
                 updated_at=datetime.now(timezone.utc),

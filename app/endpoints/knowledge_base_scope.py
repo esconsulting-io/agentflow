@@ -11,12 +11,6 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.database.connection import get_database
 
 
-def _dedupe_requested_kb_ids(requested_kb_ids: list[str] | None) -> list[str] | None:
-    if requested_kb_ids is None:
-        return None
-    return list(dict.fromkeys(requested_kb_ids))
-
-
 async def resolve_requested_agent_knowledge_base_scope(
     *,
     db: Any | None = None,
@@ -29,7 +23,7 @@ async def resolve_requested_agent_knowledge_base_scope(
 
     None means "use all assigned KBs"; [] means "disable KBs for this run".
     """
-    requested = _dedupe_requested_kb_ids(requested_kb_ids)
+    requested = requested_kb_ids
     if requested is None:
         return None
     if not requested:
@@ -52,11 +46,13 @@ async def resolve_agent_knowledge_base_scope(
     current_user: AuthenticatedPrincipal,
 ) -> list[str] | None:
     """Return requested KB IDs after verifying assignment and caller read access."""
-    requested = _dedupe_requested_kb_ids(requested_kb_ids)
+    requested = requested_kb_ids
     if requested is None:
         return None
     if not requested:
         return []
+    if len(requested) != len(set(requested)):
+        raise HTTPException(status_code=400, detail="knowledge_bases cannot contain duplicate values")
 
     if not agent_db_id:
         logger.warning(f"Run-scoped KB search denied because agent '{agent_name}' has no database id")

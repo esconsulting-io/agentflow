@@ -3,8 +3,9 @@ from pydantic import ValidationError
 import pytest
 
 from app.endpoints.direct_runs import _direct_tool_idempotency_key, _direct_tool_runtime_context
-from app.endpoints.execution import _error_info, _http_exception_message
+from app.endpoints.execution import _error_info, _http_exception_message, _resolve_and_validate_tools
 from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
+from framework.context.tool_context import clear_context, get_available_tool_names
 from framework.exceptions import ToolError
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -72,6 +73,25 @@ def test_direct_tool_runtime_context_flattens_request_approval_policies():
     context = _direct_tool_runtime_context(request, origin_type="manual", origin_metadata=None)
 
     assert context.tool_approval_policies == {"never": ["create_record"]}
+
+
+def test_request_tool_resolution_binds_catalog_before_prompt_snapshot_build():
+    request = _base_agent_request()
+
+    class ToolCatalog:
+        @staticmethod
+        def resolve_selected_tool_names(_selected_tools):
+            return {"load_skill", "search_web"}
+
+    tool_catalog = ToolCatalog()
+    clear_context()
+    try:
+        result = _resolve_and_validate_tools(tool_catalog, request, current_user=object())
+
+        assert result is None
+        assert get_available_tool_names() == frozenset({"load_skill", "search_web"})
+    finally:
+        clear_context()
 
 
 def test_http_exception_message_preserves_explicit_empty_detail():

@@ -1567,6 +1567,7 @@ class Tool(Executable):
         validated_args: dict[str, Any],
         context: ExecutionContext,
         approval_config_override: "ApprovalConfig | None | _Sentinel" = _UNSET,
+        on_approved: "Callable[[], Awaitable[None]] | None" = None,
     ) -> AsyncIterator[Event]:
         """Handle approval request/response cycle if configured.
 
@@ -1574,6 +1575,8 @@ class Tool(Executable):
             approval_config_override: Per-agent approval config from the
                 agent_tools junction table. When provided (including None),
                 it takes priority over self.approval_config.
+            on_approved: Optional post-approval execution-permission recheck; raising from
+                it aborts execution through the standard tool-error path.
         """
         effective_config = self._effective_approval_config(approval_config_override)
         if not (effective_config and effective_config.enabled):
@@ -1599,6 +1602,7 @@ class Tool(Executable):
             agent_name=None,
             display_metadata=self.get_display_metadata(),
             validate_modified_arguments=_validate_modified_arguments,
+            on_approved=on_approved,
         ):
             yield event
 
@@ -1837,10 +1841,15 @@ class Tool(Executable):
         # 2. Handle approval if required (per-agent override takes priority)
         approval_override = kwargs.pop("approval_config_override", _UNSET)
         execution_timeout_override = kwargs.pop("execution_timeout_override", _UNSET)
+        on_approved = kwargs.pop("on_approved", None)
+        execution_guard = cast(contextlib.AbstractAsyncContextManager[Any] | None, kwargs.pop("execution_guard", None))
         approval_terminal_payload = None
         approval_terminal_metadata = None
         async for event in self._handle_approval_workflow(
-            validated_args, context, approval_config_override=approval_override
+            validated_args,
+            context,
+            approval_config_override=approval_override,
+            on_approved=on_approved,
         ):
             yield event
             approval_terminal_payload = approval_terminal_payload_from_event(event)
@@ -1866,13 +1875,16 @@ class Tool(Executable):
         # synchronously from ``_execute_with_retry`` and only do work when
         # consumed — so the emitter must stay alive through that consumption,
         # not stop the moment the retry coroutine returns.
-        async for event in self._drive_with_progress_emission(
-            validated_args,
-            context,
-            kwargs,
-            execution_timeout_override=execution_timeout_override,
-        ):
-            yield event
+        async with contextlib.AsyncExitStack() as execution_stack:
+            if execution_guard is not None:
+                await execution_stack.enter_async_context(execution_guard)
+            async for event in self._drive_with_progress_emission(
+                validated_args,
+                context,
+                kwargs,
+                execution_timeout_override=execution_timeout_override,
+            ):
+                yield event
 
     async def _drive_with_progress_emission(
         self,

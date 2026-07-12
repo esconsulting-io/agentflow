@@ -82,15 +82,8 @@ class RealTestDataFactory:
 
             return f"File content ({len(content)} chars): {content[:100]}..."
 
-        # Create unique tool copies to avoid ID conflicts
-        from tests.conftest import create_unique_tool_copy
-
-        calculator_tool = create_unique_tool_copy(calculator)
-        file_reader_tool = create_unique_tool_copy(file_reader)
-
-        # Register tools with agent
-        agent.register_tool(calculator_tool)
-        agent.register_tool(file_reader_tool)
+        agent.register_tool(calculator._tool)
+        agent.register_tool(file_reader._tool)
 
         logger.info(f"Created real test agent '{agent_name}' with working tools")
         return agent

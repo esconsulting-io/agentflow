@@ -15,12 +15,23 @@ from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 
-from config.settings import MAIN_AGENT_NAME
+from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED, MAIN_AGENT_NAME
 from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory, AgentNotFoundError
+from framework.agents.identity import is_main_agent
 from framework.agents.registry_errors import AgentRegistryUnavailable, TenantRegistryUnavailable
 from framework.database.connection import get_current_tenant, get_database
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_relationship_authority_service import (
+    ActiveSubAgentRelationship,
+    get_active_sub_agent_relationships,
+)
+from framework.services.agent_tool_assignment_service import (
+    ActiveAgentToolAssignments,
+    active_tool_authority,
+    get_active_agent_tool_assignments,
+    session_scope,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -42,6 +53,73 @@ def _cached_agent_id(agent: Any) -> str | None:
     return None
 
 
+def _cached_agent_tree(root: Agent) -> dict[str, Agent]:
+    """Return already-built root/child runtimes keyed by their DB IDs."""
+    tree: dict[str, Agent] = {}
+    pending = [root]
+    while pending:
+        agent = pending.pop()
+        agent_id = _cached_agent_id(agent)
+        if agent_id is None or agent_id in tree:
+            continue
+        tree[agent_id] = agent
+        pending.extend(agent.sub_agents.values())
+    return tree
+
+
+def _cached_agent_authority_is_current(
+    agent: Agent,
+    live_assignment: ActiveAgentToolAssignments | None,
+    live_relationships: tuple[ActiveSubAgentRelationship, ...],
+) -> bool:
+    """True when a cached runtime still matches the live DB authority snapshot."""
+    if live_assignment is None:
+        return False
+    if getattr(agent, "_active_agent_updated_at", None) != live_assignment.agent_updated_at:
+        return False
+    names, fingerprints = active_tool_authority(live_assignment)
+    return (
+        agent._active_tool_assignment_names == names
+        and agent._active_tool_policy_fingerprints == fingerprints
+        and agent._active_sub_agent_fingerprints
+        == {relationship.child_id: relationship.fingerprint for relationship in live_relationships}
+    )
+
+
+async def _cached_agent_integration_availability_is_current(
+    agent: Agent,
+    live_assignment: ActiveAgentToolAssignments | None,
+    live_relationships: tuple[ActiveSubAgentRelationship, ...],
+) -> bool:
+    """Validate live integration-gated surfaces on a cache hit.
+
+    Local invalidation is only an optimization. This small live check keeps a
+    cache on another API replica from retaining a tool or child agent after an
+    integration credential is revoked elsewhere.
+    """
+    if not AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED or live_assignment is None:
+        return True
+
+    dependent_tool_names = getattr(agent, "_integration_dependent_tool_names", frozenset())
+    cached_available_tool_names = getattr(agent, "_active_available_tool_names", frozenset())
+    if dependent_tool_names:
+        names, _fingerprints = active_tool_authority(live_assignment)
+        available_tools = await AgentFactory._resolve_assignment_tools(agent, sorted(names))
+        current_available = frozenset(tool.name for tool in available_tools)
+        if current_available & dependent_tool_names != (cached_available_tool_names & dependent_tool_names):
+            return False
+
+    available_relationships = await AgentFactory._filter_available_sub_agents(
+        agent,
+        [(relationship.child_id, relationship.child_name) for relationship in live_relationships],
+    )
+    return frozenset(child_id for child_id, _child_name in available_relationships) == getattr(
+        agent,
+        "_active_available_sub_agent_ids",
+        frozenset(),
+    )
+
+
 class DatabaseBackedRegistry:
     """
     Registry that loads agents from database on-demand.
@@ -49,16 +127,17 @@ class DatabaseBackedRegistry:
     Key differences from old registry:
     1. No in-memory storage of agents (except cache)
     2. All lookups go to database
-    3. Explicit-invalidation cache: cached agents are reused until an API,
-       bootstrap, or admin write invalidates them
+    3. DB-validated construction cache: cached agents are reused only while
+       their root/child agent versions, active-tool assignments, and
+       parent-child relationships still match the DB
     4. No registration method (agents are created via migrations/API)
     5. Caches are tenant-scoped to prevent cross-tenant leakage
 
     Caching can be disabled entirely with ``cache_enabled=False``.
 
-    A cache hit does not touch the database. All write paths that mutate
-    agent graph state must call ``invalidate_cache`` for the affected tenant
-    or agent before the next read should observe the change.
+    Local invalidation accelerates convergence after writes, but cache hits
+    validate tool policy and parent-child execution authority against the DB
+    so correctness never depends on which replica handled the mutation.
     """
 
     def __init__(self, cache_enabled: bool = True, llm_service: Any = None):
@@ -71,7 +150,8 @@ class DatabaseBackedRegistry:
             llm_service: Optional LLM service to inject into created agents
         """
         # Tenant-keyed LRU caches: {tenant_key: {agent_id: Agent}}.
-        # Freshness is explicit: mutation paths call ``invalidate_cache``.
+        # Local invalidation is an accelerator; cache hits revalidate the
+        # construction inputs that affect execution and agent configuration.
         self._cache: dict[str, OrderedDict[str, Agent]] = {}
         self._cache_max_per_tenant = 100
         self._cache_enabled = cache_enabled
@@ -235,13 +315,48 @@ class DatabaseBackedRegistry:
             if use_cache and self._cache_enabled and agent_id in tenant_cache:
                 cached_agent = tenant_cache[agent_id]
                 if _cached_agent_id(cached_agent) == agent_id:
-                    tenant_cache.move_to_end(agent_id)
-                    return cached_agent
-                logger.warning(
-                    f"Dropping stale agent cache entry for tenant '{tenant_key}': "
-                    f"key '{agent_id}' held agent id '{_cached_agent_id(cached_agent)}'"
-                )
-                tenant_cache.pop(agent_id, None)
+                    db = await self._require_database(
+                        operation="validate_cached_agent_tools",
+                        message="Agent registry could not validate the requested agent's tool assignments.",
+                        agent_id=agent_id,
+                    )
+                    cached_tree = _cached_agent_tree(cached_agent)
+                    async with session_scope(db, None) as authority_session:
+                        live_tools = await get_active_agent_tool_assignments(
+                            db, cached_tree.keys(), session=authority_session
+                        )
+                        live_relationships = await get_active_sub_agent_relationships(
+                            db, cached_tree.keys(), session=authority_session
+                        )
+
+                    cache_is_current = True
+                    for child_id, child in cached_tree.items():
+                        live_assignment = live_tools.get(child_id)
+                        live_child_relationships = live_relationships.get(child_id, ())
+                        if not _cached_agent_authority_is_current(
+                            child,
+                            live_assignment,
+                            live_child_relationships,
+                        ) or not await _cached_agent_integration_availability_is_current(
+                            child,
+                            live_assignment,
+                            live_child_relationships,
+                        ):
+                            cache_is_current = False
+                            break
+                    if cache_is_current:
+                        tenant_cache.move_to_end(agent_id)
+                        return cached_agent
+                    tenant_cache.pop(agent_id, None)
+                    logger.debug(
+                        f"Rebuilding cached agent {agent_id} because runtime authority changed (tenant: {tenant_key})"
+                    )
+                else:
+                    logger.warning(
+                        f"Dropping stale agent cache entry for tenant '{tenant_key}': "
+                        f"key '{agent_id}' held agent id '{_cached_agent_id(cached_agent)}'"
+                    )
+                    tenant_cache.pop(agent_id, None)
 
             await self._ensure_tenant_initialized()
             await self._require_database(
@@ -306,14 +421,6 @@ class DatabaseBackedRegistry:
 
         tenant_key = self._tenant_key()
         tenant_name_cache = self._name_to_id_cache.get(tenant_key, {})
-        tenant_cache = self._cache.get(tenant_key)
-        cached_agent_id = tenant_name_cache.get(name)
-        if use_cache and self._cache_enabled and cached_agent_id and tenant_cache and cached_agent_id in tenant_cache:
-            cached_agent = tenant_cache[cached_agent_id]
-            if getattr(cached_agent, "name", None) == name:
-                tenant_cache.move_to_end(cached_agent_id)
-                return cached_agent
-            tenant_name_cache.pop(name, None)
 
         await self._ensure_tenant_initialized()
         tenant_name_cache = self._name_to_id_cache.get(tenant_key, {})
@@ -399,7 +506,7 @@ class DatabaseBackedRegistry:
             ) from exc
 
         if include_system_agents:
-            if not any(getattr(agent, "name", None) == MAIN_AGENT_NAME for agent in all_agents):
+            if not any(is_main_agent(agent) for agent in all_agents):
                 raise AgentRegistryUnavailable(
                     f"Invariant violation: required system agent '{MAIN_AGENT_NAME}' is missing or inactive."
                     f" Tenant '{self._tenant_key()}' is not ready.",
@@ -434,44 +541,12 @@ class DatabaseBackedRegistry:
 
         if agent_id:
             tenant_cache.pop(agent_id, None)
-            if tenant_key in self._name_to_id_cache:
-                await self.refresh_name_cache()
+            self._name_to_id_cache.pop(tenant_key, None)
             logger.debug(f"Invalidated cache for agent {agent_id} (tenant: {tenant_key})")
         else:
             self._cache.pop(tenant_key, None)
             self._name_to_id_cache.pop(tenant_key, None)
             logger.info(f"Invalidated entire agent cache for tenant '{tenant_key}'")
-
-    async def refresh_name_cache(self) -> None:
-        """
-        Refresh the name->id mapping cache from database for the current tenant.
-
-        This should be called after agents are created, updated, or deleted.
-
-        Raises:
-            AgentRegistryUnavailable: If registry infrastructure cannot refresh the cache
-        """
-        tenant_key = self._tenant_key()
-        db = await self._require_database(
-            operation="refresh_name_cache",
-            message="Agent registry could not refresh the agent name cache.",
-        )
-
-        try:
-            agents = await db.list_agents(limit=None)
-            self._name_to_id_cache[tenant_key] = {}
-            for agent in agents:
-                self._cache_agent_name(tenant_key, agent)
-            logger.info(
-                f"Refreshed name cache for tenant '{tenant_key}' with {len(self._name_to_id_cache[tenant_key])} agents"
-            )
-        except _DATABASE_UNAVAILABLE_ERRORS as exc:
-            logger.error(f"Error refreshing name cache: {exc}")
-            raise AgentRegistryUnavailable(
-                "Agent registry could not refresh the agent name cache.",
-                tenant_key=tenant_key,
-                operation="refresh_name_cache",
-            ) from exc
 
     async def get_agent_count(self) -> int:
         """

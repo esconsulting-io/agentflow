@@ -160,7 +160,6 @@ class TestAgentSelectedToolResolution:
             description="Test agent",
             enable_reflection=False,
         )
-        self.agent._register_agent_specific_tools = Mock()
         for name, tool_id in (
             ("search_web", "search-web-123"),
             ("send_slack_message", "send-slack-456"),
@@ -286,6 +285,9 @@ class TestAgentSelectedToolResolution:
         resolved_names = self.agent.resolve_selected_tool_names(["send-slack-456", "list_tasks"])
 
         assert resolved_names == {"send_slack_message", "list_tasks"}
+
+    def test_explicit_empty_selection_disables_all_tools(self):
+        assert self.agent.resolve_selected_tool_names([]) == set()
 
     def test_planning_selection_includes_update_plan_pair(self):
         self._register_tool("planning", "planning-tool-id")

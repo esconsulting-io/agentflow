@@ -113,7 +113,7 @@ Durable conversation events use a `<system_events>` envelope with named inner bl
 Guidance:
 - For display-only requests: emit the artifact + a brief response.
 - For analytical follow-ups: reason over the summary without extra tool calls.
-- For deep analysis beyond what the summary provides: call `get_cached_result` with the `artifact_id` from the summary.
+- For deep analysis beyond what the summary provides: call `get_cached_result` with the `artifact_id` from the summary when that tool is present; otherwise state that the complete rows are unavailable.
 - Do not emit `<system_context>`, `<system_events>`, `<artifact_summary>`, or `<artifact_action>` tags.
   These are runtime-provided only.
 </ui>

@@ -16,7 +16,7 @@ from __future__ import annotations
 from collections.abc import Sequence
 from html import escape
 
-from framework.artifacts import Artifact, list_artifacts
+from framework.artifacts import NON_LLM_AUTHORED_ARTIFACT_TYPES, Artifact, list_artifacts
 from framework.context.tool_context import get_artifacts
 from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
 from framework.prompts.catalog_block import make_scope_key, render_catalog_block
@@ -31,20 +31,10 @@ _CATALOG_INSTRUCTION = (
     "types, need no spec load — their summary plus your cached-results instructions already cover them; "
     "still call load_artifact_spec if you are genuinely unsure of a tag's schema."
 )
-# These remain normal registered artifacts for tool outputs/spec loading; they
-# are hidden only from the LLM-authored artifact catalog because the model
-# should not emit them directly.
-_HIDDEN_LLM_CATALOG_ARTIFACTS = frozenset(
-    {
-        "model_council",
-        "model_election",
-        "python_execution_result",
-    }
-)
 
 
 def _render_xml(specs: Sequence[Artifact]) -> str:
-    visible_specs = [spec for spec in specs if spec.name not in _HIDDEN_LLM_CATALOG_ARTIFACTS]
+    visible_specs = [spec for spec in specs if spec.name not in NON_LLM_AUTHORED_ARTIFACT_TYPES]
     if not visible_specs:
         raise PromptBlockEmpty()
     lines = ["<available_artifacts>", f"  <instructions>{escape(_CATALOG_INSTRUCTION)}</instructions>"]

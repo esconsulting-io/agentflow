@@ -13,8 +13,8 @@ from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge
 from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import get_agent_by_id, logger
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
-from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
+from framework.agents.identity import is_main_agent
 from framework.context.tool_context import (
     set_agent_id,
     set_agent_name,
@@ -217,7 +217,7 @@ async def _bind_context_block_runtime(
 ) -> None:
     await set_request_tool_context(current_user=current_user, credentials=credentials)
     user_settings = await _load_user_settings(current_user.user_id)
-    personalization_data = _extract_personalization(user_settings) if agent.name == MAIN_AGENT_NAME else None
+    personalization_data = _extract_personalization(user_settings) if is_main_agent(agent) else None
     if personalization_data is not None:
         set_personalization(personalization_data)
 

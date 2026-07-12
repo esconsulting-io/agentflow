@@ -6,6 +6,8 @@ tags:
   - research
   - web
   - research-guidance
+requires_tools:
+  - search_web
 ---
 
 # Research Agent Guidance

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, Mock, patch
+from unittest.mock import AsyncMock, patch
 
 import pytest
 
@@ -53,7 +53,6 @@ async def test_background_completion_follow_up_keeps_parent_tool_catalog_enabled
         description="Probe agent",
         enable_reflection=False,
     )
-    probe_agent._register_agent_specific_tools = Mock()
     probe_agent.tool_manager.register_tool(
         Tool(
             name="create_report_artifact",

@@ -50,6 +50,8 @@ class _FakeSession:
     async def execute(self, statement, params: dict[str, object] | None = None) -> _FakeResult:  # noqa: ANN001
         sql = str(statement)
         self.executions.append((sql, dict(params or {})))
+        if "SELECT name FROM tools WHERE id = :tool_id" in sql:
+            return _FakeResult(row=SimpleNamespace(name="custom_lookup"))
         if "SELECT * FROM tools WHERE id = :tool_id" in sql:
             return _FakeResult(row=self.select_row)
         if "COUNT(*) FROM agent_tools" in sql:
@@ -221,7 +223,9 @@ async def test_update_tool_encrypts_credentials_and_checks_expected_version(
 
     assert result == updated
     assert fake_session.commits == 1
-    sql, params = fake_session.executions[0]
+    sql, params = next(
+        (sql, params) for sql, params in fake_session.executions if "COALESCE((extra_metadata->>'version')::int" in sql
+    )
     assert "COALESCE((extra_metadata->>'version')::int, 1) = :expected_version" in sql
     assert params["expected_version"] == 3
     assert params["description"] is None
@@ -247,7 +251,9 @@ async def test_update_tool_persists_integration_dependencies(monkeypatch: pytest
     )
 
     assert result == updated
-    _, params = fake_session.executions[0]
+    _, params = next(
+        (sql, params) for sql, params in fake_session.executions if "COALESCE((extra_metadata->>'version')::int" in sql
+    )
     assert json.loads(params["configuration"])["integration_dependencies"] == [
         {
             "provider_id": "openweather",
@@ -306,7 +312,7 @@ async def test_set_tool_active_marks_reversible_global_disabled_state(monkeypatc
 
     assert await ToolService.set_tool_active("tool-1", False) is None
 
-    sql, params = fake_session.executions[0]
+    sql, params = next((sql, params) for sql, params in fake_session.executions if "jsonb_set" in sql)
     assert "jsonb_set" in sql
     assert _EXPECTED_METADATA_OBJECT_SQL in sql
     assert "COALESCE(extra_metadata, '{}'::jsonb)" not in sql
@@ -325,7 +331,7 @@ async def test_set_tool_active_clears_reversible_global_disabled_state(monkeypat
 
     assert await ToolService.set_tool_active("tool-1", True) is None
 
-    sql, params = fake_session.executions[0]
+    sql, params = next((sql, params) for sql, params in fake_session.executions if "UPDATE tools" in sql)
     assert f"({_EXPECTED_METADATA_OBJECT_SQL}) - 'inactive_reason'" in sql
     assert "COALESCE(extra_metadata, '{}'::jsonb)" not in sql
     assert params["deleted_reason"] == TOOL_INACTIVE_REASON_DELETED
@@ -367,8 +373,10 @@ async def test_set_tool_approval_config_updates_catalog_configuration(monkeypatc
         "approval_timeout": 180,
     }
     assert fake_session.commits == 1
-    select_sql, select_params = fake_session.executions[0]
-    update_sql, update_params = fake_session.executions[1]
+    select_sql, select_params = next(
+        (sql, params) for sql, params in fake_session.executions if "SELECT * FROM tools WHERE id = :tool_id" in sql
+    )
+    update_sql, update_params = next((sql, params) for sql, params in fake_session.executions if "UPDATE tools" in sql)
     assert "SELECT * FROM tools WHERE id = :tool_id" in select_sql
     assert select_params["tool_id"] == "tool-1"
     assert "UPDATE tools" in update_sql

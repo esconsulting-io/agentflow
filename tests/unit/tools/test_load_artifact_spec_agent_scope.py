@@ -77,6 +77,23 @@ async def test_rejects_type_outside_agent_catalog():
     assert "not found in this agent's catalog" in str(exc_info.value)
 
 
+@pytest.mark.parametrize("artifact_type", sorted(load_artifact_spec_module.NON_LLM_AUTHORED_ARTIFACT_TYPES))
+async def test_rejects_non_llm_authored_type_before_catalog_lookup(artifact_type: str):
+    with (
+        patch.object(
+            load_artifact_spec_module,
+            "list_artifacts",
+            side_effect=AssertionError("non-authored artifacts must not reach catalog lookup"),
+        ),
+        patch.object(load_artifact_spec_module, "get_database", new=AsyncMock(return_value=object())),
+        pytest.raises(ToolError) as exc_info,
+    ):
+        await load_artifact_spec_module.load_artifact_spec(artifact_type)
+
+    assert exc_info.value.error_type == "ARTIFACT_SPEC_LOAD_ERROR"
+    assert "not found in this agent's authored artifact catalog" in str(exc_info.value)
+
+
 async def test_respects_empty_run_scope():
     async def _list_artifacts(*, db, agent_id, scope=None):
         assert scope == []

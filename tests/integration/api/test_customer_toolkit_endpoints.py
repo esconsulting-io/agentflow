@@ -259,8 +259,8 @@ async def _delete_module_rows(*, prefix: str) -> None:
             sa.text(
                 """
                 DELETE FROM agent_tools
-                WHERE tool_name IN (
-                    SELECT name FROM tools
+                WHERE tool_id IN (
+                    SELECT id FROM tools
                     WHERE is_system_tool = false
                       AND extra_metadata->>'module_name' LIKE :prefix
                 )
@@ -327,9 +327,10 @@ async def _agent_tool_rows(tool_name: str) -> list[dict[str, Any]]:
         result = await session.execute(
             sa.text(
                 """
-                SELECT agent_id, is_active
+                SELECT agent_tools.agent_id, agent_tools.is_active
                 FROM agent_tools
-                WHERE tool_name = :tool_name
+                JOIN tools ON tools.id = agent_tools.tool_id
+                WHERE tools.name = :tool_name
                 """
             ),
             {"tool_name": tool_name},

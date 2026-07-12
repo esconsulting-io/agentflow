@@ -44,7 +44,7 @@ async def render(ctx: PromptContext | None = None) -> str:
     from framework.registry import tool_registry
 
     ctx = ctx or PromptContext.current(agent_name="MainAgent")
-    target_agents = tool_registry.get_decorator_tool_target_agents("get_sub_agent_progress")
-    if target_agents and ctx.agent_name not in target_agents:
+    effective_tool_names = {tool.name for tool in await tool_registry.get_effective_tools_for_agent(ctx.agent_name)}
+    if "get_sub_agent_progress" not in effective_tool_names:
         raise PromptBlockEmpty()
     return _GUIDANCE

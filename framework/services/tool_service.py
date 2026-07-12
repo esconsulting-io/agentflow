@@ -14,6 +14,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import validate_approval_timeout_seconds
+from framework.services.execution_guard import acquire_locks, tool_lock_key
 from framework.tools.auth import validate_tool_execution_policy
 from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,
@@ -620,6 +621,7 @@ class ToolService:
         }
 
         async def execute_replace(write_session: AsyncSession) -> None:
+            await acquire_locks(write_session, [tool_lock_key(name)])
             await write_session.execute(
                 sa.text(
                     """
@@ -748,12 +750,14 @@ class ToolService:
     async def _save_tool(tool: ToolData, *, session: AsyncSession | None = None) -> bool:
         """Insert a tool row. Agent assignments live in ``agent_tools``."""
         if session is not None:
+            await acquire_locks(session, [tool_lock_key(tool.name)])
             await ToolService._insert_tool_row(session, tool)
             return True
 
         db = await get_database()
         async with db.async_session_factory() as raw_session:
             db_session = cast(AsyncSession, raw_session)
+            await acquire_locks(db_session, [tool_lock_key(tool.name)])
             await ToolService._insert_tool_row(db_session, tool)
             await db_session.commit()
         return True
@@ -875,6 +879,14 @@ class ToolService:
     async def set_tool_active(tool_id: str, enabled: bool) -> ToolData | None:
         """Update the tenant-global enabled flag for a tool row."""
         async with (await get_database()).async_session_factory() as session:
+            name_result = await session.execute(
+                sa.text("SELECT name FROM tools WHERE id = :tool_id"),
+                {"tool_id": tool_id},
+            )
+            name_row = name_result.fetchone()
+            if name_row is None:
+                return None
+            await acquire_locks(session, [tool_lock_key(str(name_row.name))])
             result = await session.execute(
                 sa.text(f"""
                     UPDATE tools
@@ -927,6 +939,7 @@ class ToolService:
                 return None
             if not isinstance(tool.configuration, dict):
                 raise ValueError("tools.configuration must be a JSON object")
+            await acquire_locks(session, [tool_lock_key(tool.name)])
 
             updated_configuration = {
                 **tool.configuration,
@@ -1033,8 +1046,12 @@ class ToolService:
             "id = :tool_id",
             "COALESCE((extra_metadata->>'version')::int, 1) = :expected_version",
         ]
+        if tool.updated_at is not None:
+            where_parts.append("updated_at = :expected_updated_at")
+            params["expected_updated_at"] = tool.updated_at
 
         async def execute_update(write_session: AsyncSession) -> None:
+            await acquire_locks(write_session, [tool_lock_key(tool.name)])
             result = await write_session.execute(
                 sa.text(f"UPDATE tools SET {', '.join(set_parts)} WHERE {' AND '.join(where_parts)}"),
                 params,
@@ -1063,8 +1080,8 @@ class ToolService:
     async def delete_tool(tool_id: str) -> bool:
         """Delete a tool (database isolation ensures tenant ownership).
 
-        Acquires a transaction-scoped advisory lock keyed on the tool name
-        so a concurrent ``assign_tool_to_agent`` against the same tool can't
+        Acquires transaction-scoped advisory locks keyed on the tool name and
+        ID so concurrent imports and assignments against the same tool can't
         slip a fresh ``agent_tools`` row in between this operation's count
         check (the caller's `count_active_assignments`) and the cascade
         below — which would otherwise wipe the brand-new assignment. The
@@ -1077,16 +1094,16 @@ class ToolService:
             raise PermissionError("Cannot delete system tools")
 
         async with (await get_database()).async_session_factory() as session:
-            await session.execute(
-                sa.text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                {"lock_key": f"tool:{tool.name}"},
+            await acquire_locks(
+                session,
+                [tool_lock_key(tool.name), tool_lock_key(tool_id)],
             )
             # Re-check active assignments under the lock; if a concurrent
             # assign committed before we acquired it, abort the delete and
             # surface the change to the caller.
             active = await session.execute(
-                sa.text("SELECT COUNT(*) FROM agent_tools WHERE tool_name = :tool_name AND is_active = true"),
-                {"tool_name": tool.name},
+                sa.text("SELECT COUNT(*) FROM agent_tools WHERE tool_id = CAST(:tool_id AS uuid) AND is_active = true"),
+                {"tool_id": tool_id},
             )
             if int(active.scalar() or 0) > 0:
                 await session.commit()
@@ -1117,21 +1134,21 @@ class ToolService:
                     UPDATE agent_tools
                     SET is_active = false,
                         updated_at = CURRENT_TIMESTAMP
-                    WHERE tool_name = :tool_name
+                    WHERE tool_id = CAST(:tool_id AS uuid)
                 """),
-                {"tool_name": tool.name},
+                {"tool_id": tool_id},
             )
             await session.commit()
         logger.info(f"Soft-deleted tool '{tool.name}'")
         return True
 
     @staticmethod
-    async def count_active_assignments(tool_name: str) -> int:
-        """Count active agent assignments for a tool name."""
+    async def count_active_assignments(tool_id: str) -> int:
+        """Count active agent assignments for a tool ID."""
         async with (await get_database()).async_session_factory() as session:
             result = await session.execute(
-                sa.text("SELECT COUNT(*) FROM agent_tools WHERE tool_name = :tool_name AND is_active = true"),
-                {"tool_name": tool_name},
+                sa.text("SELECT COUNT(*) FROM agent_tools WHERE tool_id = CAST(:tool_id AS uuid) AND is_active = true"),
+                {"tool_id": tool_id},
             )
             return int(result.scalar() or 0)
 

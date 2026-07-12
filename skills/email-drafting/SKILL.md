@@ -10,6 +10,9 @@ tags:
 
 # Email Drafting Playbook
 
+Use only tools present in the current tool catalog. The named lookup tools below are optional evidence sources, not
+promises of availability; skip unavailable lookups and draft only from the context you can actually access.
+
 Produce a review-ready email the sender can send without edits. Every claim, name, time, and action item must come from tools or provided context.
 
 > [!IMPORTANT]

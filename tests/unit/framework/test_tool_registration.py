@@ -1526,15 +1526,17 @@ class TestAgentToolRegistration:
         agent = Agent(name="ListingTestAgent")
 
         # Register multiple tools
-        agent.register_tool(create_unique_tool_copy(listable_function_1))
-        agent.register_tool(create_unique_tool_copy(listable_function_2))
+        tool_1 = create_unique_tool_copy(listable_function_1)
+        tool_2 = create_unique_tool_copy(listable_function_2)
+        agent.register_tool(tool_1)
+        agent.register_tool(tool_2)
 
         # List tools - Fix: Use correct method return format
         agent_tools = agent.list_tools()
 
         # The list_tools method returns tool names
-        assert "listable_tool_1" in agent_tools
-        assert "listable_tool_2" in agent_tools
+        assert tool_1.name in agent_tools
+        assert tool_2.name in agent_tools
 
     def test_agent_tool_execution(self, full_test_environment):  # noqa: ARG002
         """Test executing tools through an agent."""
@@ -1552,7 +1554,7 @@ class TestAgentToolRegistration:
         @pytest.mark.asyncio
         async def test_agent_execution():
             events = []
-            async for event in execute_agent_tool(agent, "executable_agent_tool", {"input_value": "test"}):
+            async for event in execute_agent_tool(agent, tool_instance.name, {"input_value": "test"}):
                 events.append(event)
             return events
 
@@ -1576,7 +1578,7 @@ class TestAgentToolRegistration:
         # Test get_tools method (returns tool objects)
         tool_objects = agent.get_tools()
         tool_names_from_objects = [t.name for t in tool_objects if hasattr(t, "name")]
-        assert "accessible_tool" in tool_names_from_objects
+        assert tool_instance.name in tool_names_from_objects
 
 
 class TestToolCapabilityRegistration:

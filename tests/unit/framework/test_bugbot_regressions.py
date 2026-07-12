@@ -2,6 +2,7 @@ import asyncio
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+import uuid
 
 import pytest
 
@@ -258,6 +259,7 @@ async def test_register_tool_rejects_missing_target_agent_before_create(monkeypa
             self.kwargs = kwargs
             self.auth = None
             self.supports_async = False
+            self.role = ExecutionType.TOOL
 
         @property
         def id(self) -> str:
@@ -379,6 +381,7 @@ async def test_register_tool_registers_all_valid_targets(monkeypatch: pytest.Mon
             self.kwargs = kwargs
             self.auth = None
             self.supports_async = False
+            self.role = ExecutionType.TOOL
 
         @property
         def id(self) -> str:
@@ -507,9 +510,9 @@ async def test_register_tool_registers_all_valid_targets(monkeypatch: pytest.Mon
 
     assert result["persisted"] is True
     assert db.assign_calls == [
-        ("primary-agent", "hello_tool"),
-        ("target-first", "hello_tool"),
-        ("target-last", "hello_tool"),
+        ("primary-agent", "tool_123"),
+        ("target-first", "tool_123"),
+        ("target-last", "tool_123"),
     ]
     assert primary_agent.registered_tools == ["hello_tool"]
     assert target_first.registered_tools == ["hello_tool"]
@@ -629,6 +632,7 @@ async def test_register_tool_threads_evictable_to_runtime_tool(monkeypatch: pyte
             self.evictable = bool(kwargs.get("evictable", False))
             self.auth = None
             self.supports_async = False
+            self.role = ExecutionType.TOOL
             created_tool_kwargs.append(kwargs)
 
         @property
@@ -751,7 +755,10 @@ async def test_agent_config_rejects_invalid_knowledge_base_ids_before_scalar_upd
     management = importlib.import_module("app.endpoints.management")
     shared = importlib.import_module("app.endpoints.shared")
 
-    db = SimpleNamespace(update_agent=AsyncMock(), get_knowledge_bases=AsyncMock(return_value=[]))
+    db = SimpleNamespace(
+        get_agent=AsyncMock(return_value=SimpleNamespace(metadata={}, is_system_agent=False, name="agent-1")),
+        update_agent_configuration=AsyncMock(),
+    )
     monkeypatch.setattr(management, "get_database", AsyncMock(return_value=db))
 
     async def _reject(_db, _kb_ids):  # noqa: ANN001
@@ -762,11 +769,11 @@ async def test_agent_config_rejects_invalid_knowledge_base_ids_before_scalar_upd
     with pytest.raises(management.HTTPException) as exc:
         await management._apply_agent_config_updates(
             "agent-1",
-            shared.AgentConfigUpdate(system_prompt="new prompt", knowledge_bases=["not-a-kb"]),
+            shared.AgentConfigUpdate(system_prompt="new prompt", kb_ids=[str(uuid.uuid4())]),
         )
 
     assert exc.value.status_code == 422
-    db.update_agent.assert_not_awaited()
+    db.update_agent_configuration.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -782,12 +789,21 @@ async def test_agent_config_update_persists_icon_color_in_metadata(monkeypatch: 
     management = importlib.import_module("app.endpoints.management")
     shared = importlib.import_module("app.endpoints.shared")
 
+    tool_id, kb_id, skill_id, artifact_id = (str(uuid.uuid4()) for _ in range(4))
     db = SimpleNamespace(
-        get_agent=AsyncMock(return_value=SimpleNamespace(metadata={"existing": "value"})),
-        update_agent=AsyncMock(return_value=SimpleNamespace(id="agent-1")),
-        get_knowledge_bases=AsyncMock(return_value=[]),
+        get_agent=AsyncMock(
+            return_value=SimpleNamespace(metadata={"existing": "value"}, is_system_agent=True, name="MainAgent")
+        ),
+        update_agent_configuration=AsyncMock(return_value=SimpleNamespace(id="agent-1")),
+        get_knowledge_bases=AsyncMock(return_value=[kb_id]),
+        get_skills=AsyncMock(return_value=[skill_id]),
+        get_artifacts=AsyncMock(return_value=[artifact_id]),
     )
     monkeypatch.setattr(management, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(management, "validate_tool_ids", AsyncMock(return_value=[tool_id]))
+    monkeypatch.setattr(management, "validate_knowledge_base_ids", AsyncMock(return_value=[kb_id]))
+    monkeypatch.setattr(management, "validate_skill_ids", AsyncMock(return_value=[skill_id]))
+    monkeypatch.setattr(management, "validate_artifact_ids", AsyncMock(return_value=[artifact_id]))
     monkeypatch.setattr(
         management,
         "get_agent_registry",
@@ -815,6 +831,19 @@ async def test_agent_config_update_persists_icon_color_in_metadata(monkeypatch: 
         list_sub_agents=lambda: [],
     )
     monkeypatch.setattr(management, "get_agent_by_id", AsyncMock(return_value=runtime_agent))
+    monkeypatch.setattr(
+        management,
+        "get_active_agent_tool_assignments",
+        AsyncMock(
+            return_value={
+                "agent-1": management.ActiveAgentToolAssignments(
+                    agent_id="agent-1",
+                    agent_name="MainAgent",
+                    tool_fingerprints=(),
+                )
+            }
+        ),
+    )
 
     response = await management._apply_agent_config_updates(
         "agent-1",
@@ -822,14 +851,25 @@ async def test_agent_config_update_persists_icon_color_in_metadata(monkeypatch: 
             description="Updated description",
             icon="cpu_chip",
             icon_color="green",
+            tool_ids=[tool_id],
+            kb_ids=[kb_id],
+            skill_ids=[skill_id],
+            artifact_ids=[artifact_id],
         ),
     )
 
-    update_payload = db.update_agent.await_args.args[1]
+    update_payload = db.update_agent_configuration.await_args.args[1]
     assert update_payload["description"] == "Updated description"
     assert update_payload["icon"] == "cpu_chip"
     assert update_payload["metadata"] == {"existing": "value", "icon_color": "green"}
     assert "icon_color" not in update_payload
+    assert db.update_agent_configuration.await_args.kwargs == {
+        "tool_ids": [tool_id],
+        "kb_ids": [kb_id],
+        "skill_ids": [skill_id],
+        "artifact_ids": [artifact_id],
+        "tool_approval_overrides": None,
+    }
     assert response.icon_color == "green"
 
 

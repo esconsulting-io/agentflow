@@ -94,6 +94,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     terminal_outcome_from_metadata,
 )
+from framework.services.execution_guard import execution_guard
 from framework.services.execution_service import ExecutionService
 from framework.services.goal_background_run_guard import GoalBackgroundRunInFlightError
 from framework.services.graphql_client import get_internal_api_token
@@ -1296,6 +1297,12 @@ async def process_async_job(
 
         parent_agent = await _load_async_job_parent_agent(resolved_agent_id)
         set_agent_name(parent_agent.name)
+        tool_assignment_agent_id = getattr(parent_agent, "_tool_assignment_agent_id", None) or getattr(
+            parent_agent, "_db_agent_id", None
+        )
+        expected_tool_fingerprints = getattr(parent_agent, "_active_tool_policy_fingerprints", None)
+        parent_agent_id = getattr(parent_agent, "_db_agent_id", None)
+        expected_relationship_fingerprints = getattr(parent_agent, "_active_sub_agent_fingerprints", None)
         tool_call_id = require_non_empty_str(request_payload.get("tool_call_id"), "tool_call_id")
         tool_name = require_non_empty_str(request_payload.get("tool_name"), "tool_name")
         raw_args = _normalize_async_job_raw_args(request_payload.get("raw_args"), operation=operation)
@@ -1318,6 +1325,12 @@ async def process_async_job(
                 scoped_history = []
             if not isinstance(scoped_history, list):
                 raise ValueError("scoped_history must be a list when provided")
+            sub_agent_guard_kwargs: dict[str, Any] = {}
+            if parent_agent_id is not None:
+                sub_agent_guard_kwargs = {
+                    "parent_agent_id": parent_agent_id,
+                    "expected_relationship_fingerprints": expected_relationship_fingerprints,
+                }
             await process_sub_agent_job(
                 job_id=job_id,
                 sub_agent=sub_agent,
@@ -1355,6 +1368,7 @@ async def process_async_job(
                 request_context=request_context,
                 approval_config=approval_config,
                 timeout_seconds=timeout_seconds,
+                **sub_agent_guard_kwargs,
             )
             return
 
@@ -1364,6 +1378,12 @@ async def process_async_job(
                 raise ValueError(f"Tool '{tool_name}' not found on parent agent '{parent_agent.name}'")
             _require_async_tool_policy(request_payload=request_payload, tool_obj=tool_obj, tool_name=tool_name)
             has_approval_override = parent_agent.tool_manager.has_approval_override(tool_name)
+            tool_guard_kwargs: dict[str, Any] = {}
+            if tool_assignment_agent_id is not None:
+                tool_guard_kwargs = {
+                    "tool_assignment_agent_id": tool_assignment_agent_id,
+                    "expected_tool_fingerprints": expected_tool_fingerprints,
+                }
             await process_tool_job(
                 job_id=job_id,
                 tool_obj=tool_obj,
@@ -1395,6 +1415,7 @@ async def process_async_job(
                 ),
                 has_approval_config_override=has_approval_override,
                 timeout_seconds=timeout_seconds,
+                **tool_guard_kwargs,
             )
             return
 
@@ -2418,9 +2439,11 @@ async def _consume_background_runner_events(
     background_result: Any = None
     status = "completed"
     async for event in runner:
-        if conversation_id and event.type in USER_INTERACTION_EVENT_TYPES:
+        event_type = getattr(event, "type", None)
+        event_call_id = getattr(event, "call_id", None)
+        if conversation_id and event_type in USER_INTERACTION_EVENT_TYPES:
             try:
-                if role == "sub-agent" and event.call_id != tool_call_id:
+                if role == "sub-agent" and event_call_id != tool_call_id:
                     await _sync_background_interaction_marker(
                         conversation_id=conversation_id,
                         root_call_id=root_call_id,
@@ -2439,11 +2462,11 @@ async def _consume_background_runner_events(
             except Exception as exc:  # noqa: BLE001 — interaction projection is best-effort
                 logger.error(
                     f"Failed to project background {role} interaction event",
-                    data={"job_id": job_id, "event_type": event.type.value, "error": str(exc)},
+                    data={"job_id": job_id, "event_type": getattr(event_type, "value", event_type), "error": str(exc)},
                 )
-        if event.call_id != tool_call_id:
+        if event_call_id not in {tool_call_id, root_call_id}:
             continue
-        if event.type == EventType.END and isinstance(event.content, dict):
+        if (event_type == EventType.END or event_type == EventType.END.value) and isinstance(event.content, dict):
             background_result = event.content.get("result")
             _, metadata_status = terminal_outcome_from_metadata(
                 event.metadata.additional_data if event.metadata else None
@@ -2453,7 +2476,7 @@ async def _consume_background_runner_events(
                 if isinstance(background_result, dict) and background_result.get("success") is False
                 else "completed"
             )
-        elif event.type == EventType.ERROR:
+        elif event_type == EventType.ERROR or event_type == EventType.ERROR.value:
             background_result = event.content
             status = "failed"
     return background_result, status
@@ -2509,6 +2532,8 @@ async def _approved_sub_agent_runner(
     root_call_id: str | None,
     cancellation_token: asyncio.Event,
     runner_kwargs: dict[str, Any],
+    parent_agent_id: str | None = None,
+    expected_relationship_fingerprints: dict[str, str] | None = None,
 ) -> AsyncIterator[Event]:
     tool_args = parse_tool_input_to_args(tool_name=tool_name, raw_input=raw_args)
     tool_args = _validate_sub_agent_approval_arguments(sub_agent, tool_name=tool_name, arguments=tool_args)
@@ -2554,8 +2579,25 @@ async def _approved_sub_agent_runner(
     if "blocking" in getattr(sub_agent, "control_field_names", frozenset()):
         tool_args["blocking"] = False
     approved_raw_args = json.dumps(tool_args, ensure_ascii=False)
-    async for event in _sub_agent_runner(sub_agent, message=approved_raw_args, **runner_kwargs):
-        yield event
+    child_id = getattr(sub_agent, "_db_agent_id", None) or getattr(sub_agent, "id", None)
+    if parent_agent_id is not None and child_id is None:
+        raise RuntimeError(f"Sub-agent '{tool_name}' has no resolvable agent id")
+    execution_guard_context = (
+        execution_guard(
+            parent_agent_id=parent_agent_id,
+            child_agent_ids={str(child_id)},
+            expected_relationship_fingerprints=expected_relationship_fingerprints,
+        )
+        if parent_agent_id is not None and child_id is not None
+        else None
+    )
+    if execution_guard_context is None:
+        async for event in _sub_agent_runner(sub_agent, message=approved_raw_args, **runner_kwargs):
+            yield event
+        return
+    async with execution_guard_context:
+        async for event in _sub_agent_runner(sub_agent, message=approved_raw_args, **runner_kwargs):
+            yield event
 
 
 async def _await_background_runner_result(
@@ -2993,6 +3035,8 @@ async def process_sub_agent_job(
     request_context: RuntimeContext | None = None,
     approval_config: ApprovalConfig | None = None,
     timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
+    parent_agent_id: str | None = None,
+    expected_relationship_fingerprints: dict[str, str] | None = None,
 ) -> None:
     """Execute a queued background sub-agent job and persist terminal state."""
     cancellation_token = await register_call(tool_call_id)
@@ -3050,6 +3094,8 @@ async def process_sub_agent_job(
                 root_call_id=root_call_id,
                 cancellation_token=cancellation_token,
                 runner_kwargs=runner_kwargs,
+                parent_agent_id=parent_agent_id,
+                expected_relationship_fingerprints=expected_relationship_fingerprints,
             )
         else:
             runner = _sub_agent_runner(
@@ -3057,6 +3103,22 @@ async def process_sub_agent_job(
                 message=raw_args,
                 **runner_kwargs,
             )
+            if parent_agent_id is not None:
+                child_id = getattr(sub_agent, "_db_agent_id", None) or getattr(sub_agent, "id", None)
+                if child_id is None:
+                    raise RuntimeError(f"Sub-agent '{tool_name}' has no resolvable agent id")
+                unguarded_runner = runner
+
+                async def _guarded_runner() -> AsyncIterator[Event]:
+                    async with execution_guard(
+                        parent_agent_id=parent_agent_id,
+                        child_agent_ids={str(child_id)},
+                        expected_relationship_fingerprints=expected_relationship_fingerprints,
+                    ):
+                        async for event in unguarded_runner:
+                            yield event
+
+                runner = _guarded_runner()
     except Exception:
         await deregister_call(tool_call_id)
         raise
@@ -3097,6 +3159,8 @@ async def process_tool_job(
     has_approval_config_override: bool = False,
     persist_trace_phases: bool = False,
     timeout_seconds: float = BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
+    tool_assignment_agent_id: str | None = None,
+    expected_tool_fingerprints: dict[str, str] | None = None,
 ) -> None:
     """Execute a queued background tool job and persist terminal state."""
     cancellation_token = await register_call(tool_call_id)
@@ -3130,6 +3194,12 @@ async def process_tool_job(
             run_kwargs["mcp_use_user_credential"] = True
         if has_approval_config_override:
             run_kwargs["approval_config_override"] = approval_config_override
+        if tool_assignment_agent_id is not None:
+            run_kwargs["execution_guard"] = execution_guard(
+                agent_id=tool_assignment_agent_id,
+                tool_names={tool_name},
+                expected_tool_fingerprints=expected_tool_fingerprints,
+            )
         effective_approval_config = (
             approval_config_override if has_approval_config_override else getattr(tool_obj, "approval_config", None)
         )

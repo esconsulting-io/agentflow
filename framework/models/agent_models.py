@@ -21,6 +21,10 @@ from framework.llm.model_registry import normalize_llm_config
 from framework.models.core_models import BaseAgentInfo
 from framework.personalization import DEFAULT_PERSONALIZATION, normalize_style, normalize_verbosity, normalize_voice
 
+AGENT_TOOL_COUNT_DESCRIPTION = (
+    "Number of active direct agent_tools assignments; excludes flag-only capabilities and related sub-agents."
+)
+
 
 class StepStatus(str, Enum):
     """Enumeration of possible step statuses."""
@@ -269,6 +273,6 @@ class AgentInfo(BaseModel):
     icon_url: str | None = None
     icon_display: str | None = None
     icon_color: str | None = None
-    tool_count: int = 0
+    tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
     sub_agent_count: int = 0
     capabilities: dict[str, bool] = Field(default_factory=dict)

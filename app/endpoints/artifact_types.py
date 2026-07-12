@@ -22,6 +22,7 @@ from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.shared import MessageResponse, ResourceAvailabilityUpdate, _resolve_agent_db_id, get_agent_by_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import MAIN_AGENT_NAME
+from framework.agents.identity import is_main_agent
 from framework.artifacts import Artifact, get_all_schemas, get_artifact, get_event_actions, list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.defaults import get_artifact_runtime_config
@@ -171,12 +172,8 @@ async def _spec_with_agents(db, spec: Artifact, *, include_body: bool = False) -
     return _spec_to_dict(spec, agents=agents_map.get(spec.id, []), include_body=include_body)
 
 
-def _is_main_agent(agent) -> bool:
-    return getattr(agent, "name", None) == MAIN_AGENT_NAME
-
-
 def _guard_main_agent_artifact_assignment(agent) -> None:
-    if _is_main_agent(agent):
+    if is_main_agent(agent):
         raise HTTPException(
             status_code=409,
             detail=f"Artifact types must remain registered to {MAIN_AGENT_NAME}.",

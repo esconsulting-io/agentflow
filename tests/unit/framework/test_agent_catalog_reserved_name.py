@@ -59,7 +59,6 @@ def _config(name: str) -> AgentConfig:
         description="probe",
         icon="users",
         is_system_agent=False,
-        tool_count=0,
         sub_agent_count=0,
         created_at=now,
         updated_at=now,

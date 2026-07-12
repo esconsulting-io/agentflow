@@ -2,11 +2,136 @@ from types import SimpleNamespace
 import uuid
 
 from fastapi import HTTPException, status
+from pydantic import ValidationError
 import pytest
 
 from app.endpoints import subagents
 from framework.models.enums import ExecutionType
 from framework.services.subagent_service import InvalidToolAssignmentsError
+
+
+def test_sub_agent_mutation_requests_reject_unknown_fields() -> None:
+    with pytest.raises(ValidationError, match="prompt_block_ids"):
+        subagents.SubAgentCreateRequest(
+            name="Research helper",
+            description="Researches an account",
+            prompt_block_ids=["stale-field"],
+        )
+
+    with pytest.raises(ValidationError, match="prompt_block_ids"):
+        subagents.SubAgentUpdateRequest(prompt_block_ids=["stale-field"])
+
+
+@pytest.mark.parametrize(
+    ("request_model", "kwargs"),
+    [
+        (
+            subagents.SubAgentCreateRequest,
+            {
+                "name": " Research helper",
+                "description": "Researches an account",
+            },
+        ),
+        (subagents.SubAgentUpdateRequest, {"name": "Research helper "}),
+    ],
+)
+def test_sub_agent_mutation_requests_reject_noncanonical_names(request_model, kwargs) -> None:
+    with pytest.raises(ValidationError, match="leading or trailing whitespace"):
+        request_model(**kwargs)
+
+
+def test_tool_assignment_request_rejects_noncanonical_identifier() -> None:
+    with pytest.raises(ValidationError, match="leading or trailing whitespace"):
+        subagents.ToolAssignmentRequest(tool_identifier=" tool-id")
+
+
+@pytest.mark.parametrize("request_model", [subagents.SubAgentCreateRequest, subagents.SubAgentUpdateRequest])
+def test_sub_agent_mutation_requests_reject_coerced_reflection_flag(request_model) -> None:
+    kwargs = {"enable_reflection": "true"}
+    if request_model is subagents.SubAgentCreateRequest:
+        kwargs.update(name="Research helper", description="Researches an account")
+
+    with pytest.raises(ValidationError, match="enable_reflection"):
+        request_model(**kwargs)
+
+
+@pytest.mark.parametrize("request_model", [subagents.SubAgentCreateRequest, subagents.SubAgentUpdateRequest])
+def test_sub_agent_mutation_requests_reject_duplicate_resource_assignments(request_model) -> None:
+    resource_id = str(uuid.uuid4())
+    kwargs = {"kb_ids": [resource_id, resource_id]}
+    if request_model is subagents.SubAgentCreateRequest:
+        kwargs.update(name="Research helper", description="Researches an account")
+
+    with pytest.raises(ValidationError, match="cannot contain duplicate values"):
+        request_model(**kwargs)
+
+
+@pytest.mark.parametrize("request_model", [subagents.SubAgentCreateRequest, subagents.SubAgentUpdateRequest])
+@pytest.mark.parametrize("field", ["tool_ids", "kb_ids", "skill_ids", "artifact_ids", "parent_ids"])
+def test_sub_agent_mutation_requests_reject_null_assignment_lists(request_model, field: str) -> None:
+    kwargs = {field: None}
+    if request_model is subagents.SubAgentCreateRequest:
+        kwargs.update(name="Research helper", description="Researches an account")
+
+    with pytest.raises(ValidationError, match="cannot be null"):
+        request_model(**kwargs)
+
+
+@pytest.mark.parametrize("request_model", [subagents.SubAgentCreateRequest, subagents.SubAgentUpdateRequest])
+def test_sub_agent_mutation_requests_require_at_least_one_parent(request_model) -> None:
+    kwargs = {"parent_ids": []}
+    if request_model is subagents.SubAgentCreateRequest:
+        kwargs.update(name="Research helper", description="Researches an account")
+
+    with pytest.raises(ValidationError, match="at least one parent"):
+        request_model(**kwargs)
+
+
+@pytest.mark.parametrize("request_model", [subagents.SubAgentCreateRequest, subagents.SubAgentUpdateRequest])
+def test_sub_agent_mutation_requests_reject_noncanonical_resource_uuids(request_model) -> None:
+    kwargs = {"kb_ids": ["123E4567-E89B-12D3-A456-426614174000"]}
+    if request_model is subagents.SubAgentCreateRequest:
+        kwargs.update(name="Research helper", description="Researches an account")
+
+    with pytest.raises(ValidationError, match="canonical UUIDs"):
+        request_model(**kwargs)
+
+
+@pytest.mark.asyncio
+async def test_list_sub_agents_does_not_invent_empty_kb_assignments(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def noop_check(_current_user):
+        return None
+
+    async def noop_parent_lookup(_parent_id: str):
+        return SimpleNamespace()
+
+    async def fail_kb_lookup(_agent_id: str):
+        raise ConnectionError("knowledge base assignments unavailable")
+
+    async def empty_assignments(_agent_id: str):
+        return []
+
+    async def fake_database():
+        return SimpleNamespace(
+            get_knowledge_bases=fail_kb_lookup,
+            get_skills=empty_assignments,
+            get_artifacts=empty_assignments,
+        )
+
+    async def fake_relationships(**_kwargs):
+        return [(SimpleNamespace(id=str(uuid.uuid4())), True)]
+
+    async def fake_tool_assignments(_db, _agent_ids):
+        return {}
+
+    monkeypatch.setattr(subagents, "_require_user_or_sub_agent_control_plane_admin", noop_check)
+    monkeypatch.setattr(subagents, "get_agent_by_id", noop_parent_lookup)
+    monkeypatch.setattr(subagents, "get_database", fake_database)
+    monkeypatch.setattr(subagents, "get_active_agent_tool_assignments", fake_tool_assignments)
+    monkeypatch.setattr(subagents.SubAgentService, "list_sub_agent_relationships", fake_relationships)
+
+    with pytest.raises(ConnectionError, match="knowledge base assignments unavailable"):
+        await subagents.list_sub_agents(id=str(uuid.uuid4()), current_user=SimpleNamespace())
 
 
 @pytest.mark.asyncio
@@ -44,12 +169,12 @@ async def test_assign_tool_to_subagent_rejects_sub_agent_entries(monkeypatch: py
 
 
 @pytest.mark.asyncio
-async def test_create_subagent_returns_422_for_unknown_tool_names(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_create_subagent_returns_422_for_unknown_tool_ids(monkeypatch: pytest.MonkeyPatch) -> None:
     async def noop_admin_check(_current_user):
         return None
 
     async def reject_unknown_tools(**_kwargs):
-        raise InvalidToolAssignmentsError("Tools not found or inactive: ghost_tool")
+        raise InvalidToolAssignmentsError("Tool ids not found or inactive: missing-id")
 
     monkeypatch.setattr(subagents, "_require_sub_agent_control_plane_admin", noop_admin_check)
     monkeypatch.setattr(subagents.SubAgentService, "create_sub_agent", reject_unknown_tools)
@@ -59,88 +184,38 @@ async def test_create_subagent_returns_422_for_unknown_tool_names(monkeypatch: p
             subagents.SubAgentCreateRequest(
                 name="Catalog Exactness Probe",
                 description="Rejects unknown tool names before persistence.",
-                tool_assignments=["ghost_tool"],
+                tool_ids=[str(uuid.uuid4())],
             ),
             id=str(uuid.uuid4()),
             current_user=SimpleNamespace(user_id="auth0|assignment-probe"),
         )
 
     assert exc_info.value.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert exc_info.value.detail == "Tools not found or inactive: ghost_tool"
+    assert exc_info.value.detail == "Tool ids not found or inactive: missing-id"
 
 
 @pytest.mark.asyncio
-async def test_update_subagent_returns_422_for_unknown_tool_names(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_update_subagent_returns_422_for_unknown_tool_ids(monkeypatch: pytest.MonkeyPatch) -> None:
     async def noop_admin_check(_current_user):
         return None
 
     async def reject_unknown_tools(**_kwargs):
-        raise InvalidToolAssignmentsError("Tools not found or inactive: inactive_tool")
+        raise InvalidToolAssignmentsError("Tool ids not found or inactive: missing-id")
+
+    async def fake_parent_ids(_subagent_id: str):
+        return ["parent"]
 
     monkeypatch.setattr(subagents, "_require_sub_agent_control_plane_admin", noop_admin_check)
     monkeypatch.setattr(subagents.SubAgentService, "update_sub_agent", reject_unknown_tools)
+    monkeypatch.setattr(subagents.SubAgentService, "list_parent_agent_ids", fake_parent_ids)
 
     with pytest.raises(HTTPException) as exc_info:
         await subagents.update_sub_agent(
-            subagents.SubAgentUpdateRequest(tool_assignments=["inactive_tool"]),
+            subagents.SubAgentUpdateRequest(tool_ids=[str(uuid.uuid4())]),
             id=str(uuid.uuid4()),
             subagent_id=str(uuid.uuid4()),
             current_user=SimpleNamespace(),
         )
 
     assert exc_info.value.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert exc_info.value.detail == "Tools not found or inactive: inactive_tool"
-
-
-@pytest.mark.asyncio
-async def test_create_subagent_returns_422_for_duplicate_tool_names(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def noop_admin_check(_current_user):
-        return None
-
-    async def reject_duplicate_tools(**_kwargs):
-        raise InvalidToolAssignmentsError("Duplicate tool assignment name at index 1: 'search_web'")
-
-    monkeypatch.setattr(subagents, "_require_sub_agent_control_plane_admin", noop_admin_check)
-    monkeypatch.setattr(subagents.SubAgentService, "create_sub_agent", reject_duplicate_tools)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await subagents.create_sub_agent(
-            subagents.SubAgentCreateRequest(
-                name="Duplicate Assignment Probe",
-                description="Rejects duplicate persisted assignments.",
-                tool_assignments=["search_web", "search_web"],
-            ),
-            id=str(uuid.uuid4()),
-            current_user=SimpleNamespace(user_id="auth0|assignment-probe"),
-        )
-
-    assert exc_info.value.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert exc_info.value.detail == "Duplicate tool assignment name at index 1: 'search_web'"
-
-
-@pytest.mark.asyncio
-async def test_update_subagent_returns_422_for_non_exact_tool_name(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def noop_admin_check(_current_user):
-        return None
-
-    async def reject_non_exact_tool(**_kwargs):
-        raise InvalidToolAssignmentsError(
-            "tool_assignments[0] must match the catalog name exactly without surrounding whitespace"
-        )
-
-    monkeypatch.setattr(subagents, "_require_sub_agent_control_plane_admin", noop_admin_check)
-    monkeypatch.setattr(subagents.SubAgentService, "update_sub_agent", reject_non_exact_tool)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await subagents.update_sub_agent(
-            subagents.SubAgentUpdateRequest(tool_assignments=[" search_web"]),
-            id=str(uuid.uuid4()),
-            subagent_id=str(uuid.uuid4()),
-            current_user=SimpleNamespace(),
-        )
-
-    assert exc_info.value.status_code == status.HTTP_422_UNPROCESSABLE_CONTENT
-    assert (
-        exc_info.value.detail
-        == "tool_assignments[0] must match the catalog name exactly without surrounding whitespace"
-    )
+    assert exc_info.value.detail == "Tool ids not found or inactive: missing-id"

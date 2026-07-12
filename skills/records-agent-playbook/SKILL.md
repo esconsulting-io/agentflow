@@ -6,6 +6,8 @@ tags:
   - records
   - crm
   - agent-playbook
+requires_tools:
+  - search_records
 ---
 
 # Records Agent Playbook

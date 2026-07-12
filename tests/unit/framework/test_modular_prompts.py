@@ -147,6 +147,10 @@ class TestBuildPrompt:
         tool_guidance = prompt_block_registry.get_block("tool_guidance")
         assert tool_guidance is not None
         assert "ask-vs-proceed policy in your instructions" in tool_guidance.content
+        assert "only the current tool catalog is authoritative" in tool_guidance.content
+        assert "only call `load_skill` for a skill listed in the current `<available_skills>` catalog" in (
+            tool_guidance.content
+        )
         for phrase in ASK_POLICY_TOOL_GUIDANCE_BANNED_PHRASES:
             assert phrase not in tool_guidance.content
 

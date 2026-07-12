@@ -18,8 +18,34 @@ from framework.integrations.availability import (
 )
 from framework.models.agent_models import AgentConfig
 from framework.registry import tool_registry
+from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.fixture(autouse=True)
+def _canonical_assignment_reader(monkeypatch):
+    async def _get_active_agent_tool_assignments(db, agent_ids=None):
+        requested_ids = set(agent_ids) if agent_ids is not None else set(db.agents)
+        return {
+            agent_id: ActiveAgentToolAssignments(
+                agent_id=agent_id,
+                agent_name=agent.name,
+                tool_fingerprints=tuple(
+                    (tool_name, "")
+                    for tool_name in sorted(
+                        tool_name for tool_name, active in db.session.tool_states.get(agent_id, {}).items() if active
+                    )
+                ),
+            )
+            for agent_id, agent in db.agents.items()
+            if agent_id in requested_ids and agent.is_active
+        }
+
+    monkeypatch.setattr(
+        "framework.agents.agent_factory.get_active_agent_tool_assignments",
+        _get_active_agent_tool_assignments,
+    )
 
 
 class _Result:
@@ -52,10 +78,12 @@ class _FakeSession:
             rows = [(tool_name,) for tool_name, is_active in self.tool_states.get(agent_id, {}).items() if is_active]
             return _Result(rows=rows)
         if "FROM agent_subagents" in sql:
+            parent_ids = params["parent_ids"]
             return _Result(
                 rows=[
-                    (child_id, self.child_names.get(child_id, child_id))
-                    for child_id in self.relationships.get(params["parent_id"], [])
+                    (parent_id, child_id, self.child_names.get(child_id, child_id), {}, "v1", {})
+                    for parent_id in parent_ids
+                    for child_id in self.relationships.get(parent_id, [])
                 ]
             )
         return _Result(rows=[])
@@ -88,6 +116,7 @@ class _FakeDB:
                 metadata={},
             ),
         }
+        self.knowledge_bases: dict[str, list[str]] = {}
         self.session = _FakeSession(relationships={"parent": ["child"], "child": []})
 
     def async_session_factory(self):
@@ -98,6 +127,9 @@ class _FakeDB:
 
     async def get_agent_tool_configs(self, agent_id: str):
         return {}
+
+    async def get_knowledge_bases(self, agent_id: str):
+        return self.knowledge_bases.get(agent_id, [])
 
 
 async def test_user_created_agent_loads_child_sub_agents_and_reuses_eager_instance(monkeypatch):
@@ -220,16 +252,18 @@ async def test_user_created_agent_loads_only_active_persisted_tool_assignments(m
         id="tool_parent",
         name="ToolParent",
         is_system_agent=False,
-        metadata={"tool_assignments": ["disabled_tool", "missing_row_tool"]},
+        enable_reflection=True,
+        metadata={},
     )
     db.session = _FakeSession(
         relationships={"tool_parent": []},
-        tool_states={"tool_parent": {"enabled_tool": True, "disabled_tool": False}},
+        tool_states={"tool_parent": {"enabled_tool": True, "disabled_tool": False, "reflection": True}},
     )
     tools = {
         "enabled_tool": Tool(name="enabled_tool", description="Enabled", func=lambda: {"ok": True}),
         "disabled_tool": Tool(name="disabled_tool", description="Disabled", func=lambda: {"ok": True}),
         "missing_row_tool": Tool(name="missing_row_tool", description="Missing row", func=lambda: {"ok": True}),
+        "reflection": Tool(name="reflection", description="Internal reflection", func=lambda: {"ok": True}),
     }
 
     async def _get_database():
@@ -243,15 +277,42 @@ async def test_user_created_agent_loads_only_active_persisted_tool_assignments(m
     assert parent.tool_manager.get_tool("enabled_tool") is not None
     assert parent.tool_manager.get_tool("disabled_tool") is None
     assert parent.tool_manager.get_tool("missing_row_tool") is None
+    assert parent.tool_manager.get_tool("reflection") is None
+    assert parent.get_capabilities()["reflection"] is True
 
 
-async def test_failed_sub_agent_load_does_not_skip_siblings(monkeypatch):
-    """One failing sub-agent load must not abort registration of the rest.
+async def test_user_created_agent_loads_assigned_knowledge_bases(monkeypatch):
+    db = _FakeDB()
+    db.session = _FakeSession(relationships={"child": []})
+    db.knowledge_bases["child"] = ["kb-account-research", "kb-product-docs"]
 
-    Regression for the bug where the gather() result loop re-raised on the
-    first exception, leaving the parent agent without any of its other
-    successfully-loaded children.
-    """
+    async def _get_database():
+        return db
+
+    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+
+    child = await AgentFactory.create_from_db("child")
+
+    assert child._registered_knowledge_bases == ["kb-account-research", "kb-product-docs"]
+
+
+async def test_user_created_agent_fails_when_knowledge_base_assignments_cannot_load(monkeypatch):
+    db = _FakeDB()
+
+    async def _get_database():
+        return db
+
+    async def fail_knowledge_base_lookup(_agent_id: str):
+        raise ConnectionError("knowledge base assignment lookup failed")
+
+    db.get_knowledge_bases = fail_knowledge_base_lookup
+    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
+
+    with pytest.raises(ConnectionError, match="knowledge base assignment lookup failed"):
+        await AgentFactory.create_from_db("child")
+
+
+async def test_failed_sub_agent_load_aborts_parent_graph(monkeypatch):
     db = _FakeDB()
     db.agents["good_child"] = AgentConfig(
         id="good_child",
@@ -287,13 +348,8 @@ async def test_failed_sub_agent_load_does_not_skip_siblings(monkeypatch):
 
     monkeypatch.setattr(AgentFactory, "create_from_db", staticmethod(_patched_create_from_db))
 
-    # Loading ``parent`` triggers ``_load_sub_agents`` which gathers the two children.
-    parent = await original_create_from_db("parent")
-
-    # The good child must be registered; the bad child is logged and skipped.
-    assert parent.tool_manager.get_tool_by_id("good_child") is not None
-    assert parent.tool_manager.get_tool_by_id("bad_child") is None
-    assert "good_child" in parent.list_sub_agent_ids()
+    with pytest.raises(RuntimeError, match="simulated load failure"):
+        await original_create_from_db("parent")
 
 
 async def test_manifest_bound_sub_agent_stays_registered_until_integration_gating_enabled(monkeypatch):
@@ -365,15 +421,7 @@ async def test_unavailable_manifest_bound_sub_agent_is_not_registered(monkeypatc
     assert parent.list_sub_agent_ids() == []
 
 
-async def test_name_colliding_sub_agent_is_skipped_not_aborting_parent_build(monkeypatch):
-    """A second child sharing a name must be skipped, not abort the whole build.
-
-    Regression for the bug where the dedup guard was keyed by id
-    (``has_tool_id``) while ``register_sub_agent`` raises on NAME collision.
-    A distinct-id child with a duplicate name passed the id guard, then the
-    ValueError escaped the per-child loop into the broad ``except`` and
-    re-raised — failing the entire parent build on one bad child.
-    """
+async def test_name_colliding_sub_agent_aborts_parent_graph(monkeypatch):
     db = _FakeDB()
     db.agents["child_one"] = AgentConfig(
         id="child_one",
@@ -400,13 +448,8 @@ async def test_name_colliding_sub_agent_is_skipped_not_aborting_parent_build(mon
 
     monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
 
-    parent = await AgentFactory.create_from_db("parent")
-
-    # The parent build succeeds; the first child registers, the name-colliding
-    # second child is skipped with a warning rather than aborting the build.
-    assert parent.tool_manager.get_tool_by_id("child_one") is not None
-    assert parent.tool_manager.get_tool_by_id("child_two") is None
-    assert parent.list_sub_agents() == ["DupName"]
+    with pytest.raises(ValueError, match="Name 'DupName' is already registered"):
+        await AgentFactory.create_from_db("parent")
 
 
 async def test_shared_sub_agent_built_once_per_tree(monkeypatch):

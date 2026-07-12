@@ -36,12 +36,21 @@ from framework.logging.enhanced_logger import get_logger
 from framework.skills.validation import (
     MAX_DESCRIPTION_LENGTH,
     MAX_SKILL_NAME_LENGTH,
+    validate_skill_required_any_tools,
+    validate_skill_required_tools,
     validate_skill_tags,
 )
 
 logger = get_logger()
 
-ALLOWED_FRONTMATTER_FIELDS = {"description", "agents", "tags", "enabled_env"}
+ALLOWED_FRONTMATTER_FIELDS = {
+    "description",
+    "agents",
+    "tags",
+    "enabled_env",
+    "requires_tools",
+    "requires_any_tools",
+}
 GZIP_SUPPORT_FILE_SUFFIX = ".gz"
 BASE64_GZIP_SUPPORT_FILE_SUFFIX = ".gz.b64"
 _ENV_NAME_PATTERN = re.compile(r"^[A-Z][A-Z0-9_]*$")
@@ -64,6 +73,8 @@ class SkillDefault:
     body: str
     default_agents: list[str]  # agent class names that should auto-receive this skill
     tags: list[str] = field(default_factory=list)  # kebab-case labels for filtering / grouping
+    required_tools: list[str] = field(default_factory=list)  # callable tools required before this skill is exposed
+    required_any_tools: list[str] = field(default_factory=list)  # at least one must be callable
     enabled_env: str | None = None  # optional env var that must equal "1" for discovery
     files: dict[str, str] = field(default_factory=dict)  # path → content
     is_templated: bool = False  # True when body + files are Jinja templates rendered per-tenant at bootstrap
@@ -171,7 +182,7 @@ def _scan_skill_root(base: Path, *, strict: bool = False) -> list[SkillDefault]:
         except (ValueError, TypeError) as e:
             if strict:
                 raise
-            logger.warning(f"Skipping invalid skill default at {skill_dir}: {e}")
+            logger.error(f"Skipping invalid skill default at {skill_dir}: {e}")
     return out
 
 
@@ -191,6 +202,8 @@ def _load_one(skill_dir: Path, *, strict: bool = False) -> SkillDefault:
     description = str(metadata["description"])
     default_agents = _validate_default_agents(metadata.get("agents"))
     tags = validate_skill_tags(metadata.get("tags"))
+    required_tools = validate_skill_required_tools(metadata.get("requires_tools"))
+    required_any_tools = validate_skill_required_any_tools(metadata.get("requires_any_tools"))
     enabled_env = _validated_enabled_env(metadata.get("enabled_env"))
 
     files: dict[str, str] = {}
@@ -218,6 +231,8 @@ def _load_one(skill_dir: Path, *, strict: bool = False) -> SkillDefault:
         body=raw_body.strip(),
         default_agents=default_agents,
         tags=tags,
+        required_tools=required_tools,
+        required_any_tools=required_any_tools,
         enabled_env=enabled_env,
         files=files,
         is_templated=is_templated,
@@ -286,6 +301,28 @@ def _validate(metadata: dict, folder_name: str) -> list[str]:
         validate_skill_tags(tags)
     except ValueError as exc:
         errors.append(str(exc))
+
+    requires_tools = metadata.get("requires_tools")
+    try:
+        validate_skill_required_tools(requires_tools)
+    except ValueError as exc:
+        errors.append(str(exc))
+
+    requires_any_tools = metadata.get("requires_any_tools")
+    try:
+        validate_skill_required_any_tools(requires_any_tools)
+    except ValueError as exc:
+        errors.append(str(exc))
+
+    if isinstance(requires_tools, list) and isinstance(requires_any_tools, list):
+        overlap = {item for item in requires_tools if isinstance(item, str)} & {
+            item for item in requires_any_tools if isinstance(item, str)
+        }
+        if overlap:
+            errors.append(
+                "The same tool cannot appear in both requires_tools and requires_any_tools: "
+                f"{', '.join(sorted(overlap))}"
+            )
 
     enabled_env = metadata.get("enabled_env")
     if enabled_env is not None:

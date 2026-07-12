@@ -725,6 +725,9 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
         config_as_json = None
         _db_agent_id: str | None = None
 
+        def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]:
+            return set(selected_tools or ())
+
         async def run(
             self,
             input: str,

@@ -115,8 +115,10 @@ class _FakeRelationshipSyncSession:
     async def __aexit__(self, exc_type, exc, tb):
         return False
 
-    async def execute(self, stmt, params):
+    async def execute(self, stmt, params=None):
         sql = str(stmt)
+        if "pg_advisory_xact_lock" in sql:
+            return _FakeRowsResult([])
         if "SELECT name, id FROM agents" in sql:
             self.select_params.append(params)
             return _FakeRowsResult(
@@ -174,7 +176,9 @@ class _FakeExistingAgentSession:
     async def __aexit__(self, exc_type, exc, tb):
         return False
 
-    async def execute(self, _stmt):
+    async def execute(self, stmt, params=None):
+        if "pg_advisory_xact_lock" in str(stmt):
+            return _FakeRowsResult([])
         return _FakeRowsResult([self.row])
 
     async def commit(self):
@@ -603,7 +607,7 @@ async def test_bootstrap_tenant_records_prompt_default_sync_errors_as_warnings()
         patch("framework.bootstrap.tenant_bootstrap._sync_relationships", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_tenant_tools", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
-        patch("framework.bootstrap.tenant_bootstrap._sync_counts", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_sub_agent_counts", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", _boom),
         patch("framework.bootstrap.tenant_bootstrap._seed_scheduled_jobs", _ok_int),
         # bootstrap_tenant resolves tenant-scoped KB specs before catalog sync.
@@ -650,7 +654,7 @@ async def test_bootstrap_tenant_raises_on_agent_upsert_errors():
         patch("framework.bootstrap.tenant_bootstrap._sync_relationships", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_tenant_tools", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
-        patch("framework.bootstrap.tenant_bootstrap._sync_counts", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_sub_agent_counts", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._seed_scheduled_jobs", _ok_int),
         patch("framework.bootstrap.seed_kbs.load_seed_kb_kwargs", new=AsyncMock(return_value=[])),
@@ -691,7 +695,7 @@ async def test_bootstrap_tenant_treats_scheduled_job_seed_runtime_error_as_hard_
         patch("framework.bootstrap.tenant_bootstrap._sync_relationships", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_tenant_tools", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
-        patch("framework.bootstrap.tenant_bootstrap._sync_counts", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_sub_agent_counts", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._seed_scheduled_jobs", _seed_boom),
         patch("framework.bootstrap.seed_kbs.load_seed_kb_kwargs", new=AsyncMock(return_value=[])),
@@ -733,7 +737,7 @@ async def test_bootstrap_tenant_treats_scheduled_job_seed_infra_error_as_warning
         patch("framework.bootstrap.tenant_bootstrap._sync_relationships", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_tenant_tools", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
-        patch("framework.bootstrap.tenant_bootstrap._sync_counts", _ok_int),
+        patch("framework.bootstrap.tenant_bootstrap._sync_sub_agent_counts", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", _ok_int),
         patch("framework.bootstrap.tenant_bootstrap._seed_scheduled_jobs", _seed_infra_boom),
         patch("framework.bootstrap.seed_kbs.load_seed_kb_kwargs", new=AsyncMock(return_value=[])),
@@ -774,7 +778,10 @@ async def test_bootstrap_tenant_syncs_tools_before_counts():
         patch("framework.bootstrap.tenant_bootstrap._sync_relationships", lambda *_a, **_k: _ok_int("rels", 1)),
         patch("framework.bootstrap.tenant_bootstrap._sync_tenant_tools", lambda *_a, **_k: _ok_int("tools", 7)),
         patch("framework.bootstrap.tenant_bootstrap._sync_resource_catalog", _ok_pair),
-        patch("framework.bootstrap.tenant_bootstrap._sync_counts", lambda *_a, **_k: _ok_int("counts", 1)),
+        patch(
+            "framework.bootstrap.tenant_bootstrap._sync_sub_agent_counts",
+            lambda *_a, **_k: _ok_int("counts", 1),
+        ),
         patch("framework.bootstrap.tenant_bootstrap._sync_prompt_defaults", lambda *_a, **_k: _ok_int("prompts", 1)),
         patch(
             "framework.bootstrap.tenant_bootstrap._seed_scheduled_jobs",
@@ -843,6 +850,8 @@ async def test_sync_resource_catalog_agent_lookup_pins_current_tenant_database(m
         body="Do the thing",
         files=[],
         tags=["revenue"],
+        required_tools=[],
+        required_any_tools=[],
         default_agents=["MainAgent"],
         # Match the real ``SkillDefault`` shape since
         # ``_sync_resource_catalog`` filters on this flag before rendering.
@@ -930,6 +939,8 @@ async def test_sync_resource_catalog_skips_name_collisions_without_granting_defa
             body="Do the thing",
             files=[],
             tags=["revenue"],
+            required_tools=[],
+            required_any_tools=[],
             default_agents=["MainAgent"],
             is_templated=False,
         ),
@@ -940,6 +951,8 @@ async def test_sync_resource_catalog_skips_name_collisions_without_granting_defa
             body="Do something else",
             files=[],
             tags=[],
+            required_tools=[],
+            required_any_tools=[],
             default_agents=["MainAgent"],
             is_templated=False,
         ),

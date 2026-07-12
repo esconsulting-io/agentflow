@@ -71,18 +71,17 @@ from app.endpoints.sse_event_shapes import stream_accepted_event, stream_progres
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user, security
 
 # Third-party / framework imports
-from config.settings import (
-    MAIN_AGENT_NAME,
-)
 from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,
 )
+from framework.agents.identity import is_main_agent
 from framework.cancellation import is_call_active
 from framework.context.tool_context import (
     get_tenant_id,
     set_agent_id,
     set_agent_name,
     set_artifacts,
+    set_available_tool_names,
     set_knowledge_bases,
     set_memory_policy,
     set_personalization,
@@ -443,9 +442,8 @@ class _ToolCatalogResolver(Protocol):
 def _resolve_selected_tools_for_request(tool_catalog: _ToolCatalogResolver, request: BaseAgentRequest) -> set[str]:
     """Resolve ``request.selected_tools`` to enabled tool names, raising 400 on unknowns.
 
-    A ``None``/empty selection resolves to the agent's full enabled catalog —
-    the same set ``tool_choice`` and ``tool_approval_policies`` validate
-    against.
+    ``None`` resolves to the agent's full enabled catalog; an explicit empty
+    list resolves to no tools.
     """
     try:
         return tool_catalog.resolve_selected_tool_names(request.selected_tools)
@@ -454,12 +452,10 @@ def _resolve_selected_tools_for_request(tool_catalog: _ToolCatalogResolver, requ
 
 
 def _request_needs_tool_resolution(request: BaseAgentRequest) -> bool:
-    """Whether any tool-selection field requires resolving the catalog.
+    """Whether cross-field validation requires resolving the tool catalog.
 
-    When the request carries no ``selected_tools``, a non-auto ``tool_choice``,
-    or ``tool_approval_policies``, there is nothing to validate against the
-    catalog — skip the resolution entirely so an unconfigured turn never
-    touches the catalog.
+    An explicit empty ``selected_tools`` list still reaches the agent runtime
+    and disables all tools; by itself, it needs no catalog lookup here.
     """
     return bool(
         request.selected_tools
@@ -473,16 +469,17 @@ def _resolve_and_validate_tools(
     request: BaseAgentRequest,
     current_user: AuthenticatedPrincipal,
 ) -> str | dict[str, list[str]] | None:
-    """Resolve the selected-tool catalog once and run every tool-gate check.
+    """Resolve and bind the turn's tool catalog, then run every tool-gate check.
 
-    Validates ``selected_tools``, ``tool_choice``, and binds
-    ``tool_approval_policies`` against a single catalog resolution, returning
-    the resolved approval-policy context (or ``None``). Resolution is skipped
-    when the request configures none of those fields.
+    Prompt snapshots are built before ``Agent._prepare_run``, so the resolved
+    catalog must be bound here even when the request does not configure a tool
+    filter. Validation and approval-policy work still short-circuit when none
+    of those fields are present.
     """
+    selected_tool_names = _resolve_selected_tools_for_request(tool_catalog, request)
+    set_available_tool_names(selected_tool_names)
     if not _request_needs_tool_resolution(request):
         return None
-    selected_tool_names = _resolve_selected_tools_for_request(tool_catalog, request)
     _validate_tool_choice_for_request(tool_catalog, request, selected_tool_names)
     return _bind_tool_approval_policies(tool_catalog, request, current_user, selected_tool_names)
 
@@ -1685,7 +1682,7 @@ async def _chat_with_agent_impl(
 
         # Personalization needs to be set before the parallel gather below
         # — dynamic blocks read it during prompt assembly.
-        personalization_data = _extract_personalization(user_settings) if agent.name == MAIN_AGENT_NAME else None
+        personalization_data = _extract_personalization(user_settings) if is_main_agent(agent) else None
         personalization_data = _apply_main_agent_personalization(request, personalization_data)
         if personalization_data is not None:
             set_personalization(personalization_data)

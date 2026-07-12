@@ -79,7 +79,6 @@ class Agent(Base):
     created_by_user_id = Column(String(255), nullable=True)  # Auth0 user ID string
     # System agents are code-defined; non-system agents are UI/API-created.
     is_system_agent = Column(Boolean, default=True, nullable=False)
-    tool_count = Column(Integer, default=0, nullable=False)
     sub_agent_count = Column(Integer, default=0, nullable=False)
     llm_config = Column(JSON)
     system_prompt = Column(Text)
@@ -1088,6 +1087,8 @@ class SkillModel(Base):
     name = Column(String(64), unique=True, nullable=False)
     description = Column(String(1024), nullable=False)
     body = Column(Text, nullable=False, server_default="")
+    required_tools = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    required_any_tools = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     created_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
@@ -1652,11 +1653,7 @@ class AgentTools(Base):
     __tablename__ = "agent_tools"
 
     agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
-    tool_name = Column(
-        String(255),
-        ForeignKey("tools.name", ondelete="CASCADE", onupdate="CASCADE"),
-        primary_key=True,
-    )
+    tool_id = Column(postgresql.UUID(as_uuid=True), ForeignKey("tools.id", ondelete="CASCADE"), primary_key=True)
     config = Column(JSONB, server_default="{}", nullable=False)
     is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
     assignment_source = Column(String(32), server_default="user", nullable=False)
@@ -1670,6 +1667,7 @@ class AgentTools(Base):
         ),
         CheckConstraint("jsonb_typeof(config) = 'object'", name="check_agent_tools_config_object"),
         Index("idx_agent_tools_agent", "agent_id"),
+        Index("idx_agent_tools_tool", "tool_id"),
         Index("idx_agent_tools_active", "is_active"),
     )
 

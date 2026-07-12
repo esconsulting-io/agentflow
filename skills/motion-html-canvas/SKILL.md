@@ -7,6 +7,8 @@ tags:
   - html
   - motion
   - design
+requires_tools:
+  - create_motion_html_canvas
 ---
 
 # Motion HTML Canvas Playbook

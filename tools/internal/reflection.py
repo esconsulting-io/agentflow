@@ -141,7 +141,6 @@ def _build_original_request_content(
 
 
 @tool(
-    agent=["MainAgent"],
     label="Evaluate Response",
     tags=["reflection", "evaluation"],
     group="Agent Capabilities",

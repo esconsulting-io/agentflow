@@ -28,6 +28,15 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.services.agent_relationship_authority_service import (
+    ActiveSubAgentRelationship,
+    InactiveSubAgentRelationshipError,
+    require_active_sub_agent_relationships,
+)
+from framework.services.agent_tool_assignment_service import (
+    AgentToolAuthorityError,
+    require_active_agent_tools,
+)
 from framework.services.approval_manager import get_approval_manager
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
@@ -1151,3 +1160,259 @@ async def test_json_valued_delegated_message_survives_single_extraction():
 
     # The exact JSON string, not a re-serialized "Structured input:" wrapper.
     assert sub.do_input == json_message
+
+
+@contextlib.asynccontextmanager
+async def _noop_execution_guard(**_kwargs):
+    yield
+
+
+@pytest.fixture(autouse=True)
+def _active_tool_assignment_authority(monkeypatch):
+    # The recheck opens one shared session before calling the (here stubbed)
+    # require_* functions, so the fake DB must satisfy session acquisition.
+    monkeypatch.setattr("framework.agents.tool_executor.get_database", AsyncMock(return_value=_RecheckDb()))
+    monkeypatch.setattr("framework.agents.tool_executor.execution_guard", _noop_execution_guard)
+    monkeypatch.setattr("framework.agents.tool_executor.require_active_agent_tools", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.require_active_sub_agent_relationships",
+        AsyncMock(return_value=None),
+    )
+
+
+# ===========================================================================
+# Dispatch recheck exercised with the REAL authority functions (only the DB
+# row fetch under them is patched). These override the module autouse stub so
+# the enforcement seam actually runs.
+# ===========================================================================
+
+
+class _RecheckSession:
+    async def __aenter__(self) -> _RecheckSession:
+        return self
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+
+class _RecheckDb:
+    def async_session_factory(self) -> _RecheckSession:
+        return _RecheckSession()
+
+
+def _use_real_authority(monkeypatch, *, tool_snapshot=None, relationship_snapshot=None):
+    """Restore the real require_* seam and patch only the DB row fetch beneath it."""
+    monkeypatch.setattr("framework.agents.tool_executor.get_database", AsyncMock(return_value=_RecheckDb()))
+    monkeypatch.setattr("framework.agents.tool_executor.require_active_agent_tools", require_active_agent_tools)
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.require_active_sub_agent_relationships",
+        require_active_sub_agent_relationships,
+    )
+    if tool_snapshot is not None:
+        monkeypatch.setattr(
+            "framework.services.agent_tool_assignment_service.get_active_agent_tool_assignments",
+            tool_snapshot,
+        )
+    if relationship_snapshot is not None:
+        monkeypatch.setattr(
+            "framework.services.agent_relationship_authority_service.get_active_sub_agent_relationships",
+            relationship_snapshot,
+        )
+
+
+@pytest.mark.asyncio
+async def test_dispatch_recheck_allows_active_sub_agent(monkeypatch):
+    master = Agent(name="RecheckActiveMaster", description="t")
+    master._db_agent_id = "parent-id"
+    sub = _EchoSubAgent(name="RecheckActiveSub")
+    sub._db_agent_id = "child-id"
+    master.register_sub_agent(sub)
+
+    async def relationships(_db, parent_ids, *, session=None):
+        return {
+            parent_id: (
+                (ActiveSubAgentRelationship(child_id="child-id", child_name="RecheckActiveSub", fingerprint="fp"),)
+                if parent_id == "parent-id"
+                else ()
+            )
+            for parent_id in parent_ids
+        }
+
+    _use_real_authority(monkeypatch, relationship_snapshot=relationships)
+
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+        agent_id="parent-id",
+    )
+    tool_calls = [
+        {
+            "id": "tc_recheck_active",
+            "type": "function",
+            "function": {"name": "RecheckActiveSub", "arguments": json.dumps({"message": "go"})},
+        }
+    ]
+    context = ExecutionContext(
+        call_id=build_call_id("recheck_active_parent"), stream=True, verbose=True, conversation_history=[]
+    )
+
+    events = [event async for event in executor.execute(tool_calls=tool_calls, context=context, content="")]
+    assert any(event.type == EventType.END and event.call_id == "tc_recheck_active" for event in events)
+
+
+@pytest.mark.asyncio
+async def test_dispatch_recheck_blocks_disabled_tool(monkeypatch):
+    master = Agent(name="RecheckDisabledToolMaster", description="t")
+    master._db_agent_id = "parent-id"
+    master.register_tool(Tool(name="live_tool", description="t", func=lambda: "ok"))
+
+    async def empty_tool_snapshot(_db, agent_ids, *, session=None):
+        # Tool no longer active: its assignment vanished mid-turn.
+        return {}
+
+    _use_real_authority(monkeypatch, tool_snapshot=empty_tool_snapshot)
+
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+        agent_id="parent-id",
+    )
+    tool_calls = [
+        {
+            "id": "tc_recheck_disabled_tool",
+            "type": "function",
+            "function": {"name": "live_tool", "arguments": "{}"},
+        }
+    ]
+    context = ExecutionContext(
+        call_id=build_call_id("recheck_disabled_parent"), stream=True, verbose=True, conversation_history=[]
+    )
+
+    with pytest.raises(AgentToolAuthorityError):
+        async for _ in executor.execute(tool_calls=tool_calls, context=context, content=""):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_dispatch_recheck_blocks_deactivated_relationship(monkeypatch):
+    master = Agent(name="RecheckDeactivatedMaster", description="t")
+    master._db_agent_id = "parent-id"
+    sub = _EchoSubAgent(name="RecheckDeactivatedSub")
+    sub._db_agent_id = "child-id"
+    master.register_sub_agent(sub)
+
+    async def no_relationships(_db, parent_ids, *, session=None):
+        return dict.fromkeys(parent_ids, ())
+
+    _use_real_authority(monkeypatch, relationship_snapshot=no_relationships)
+
+    executor = ToolExecutor(
+        tool_manager=master.tool_manager,
+        memory_manager=master.memory_manager,
+        agent_name=master.name,
+        agent_id="parent-id",
+    )
+    tool_calls = [
+        {
+            "id": "tc_recheck_deactivated",
+            "type": "function",
+            "function": {"name": "RecheckDeactivatedSub", "arguments": json.dumps({"message": "go"})},
+        }
+    ]
+    context = ExecutionContext(
+        call_id=build_call_id("recheck_deactivated_parent"), stream=True, verbose=True, conversation_history=[]
+    )
+
+    with pytest.raises(InactiveSubAgentRelationshipError):
+        async for _ in executor.execute(tool_calls=tool_calls, context=context, content=""):
+            pass
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_disabled_during_approval_wait_blocks_execution(monkeypatch):
+    """A sub-agent detached mid-approval-wait must not dispatch after approval:
+    the post-approval recheck raises a loud authority error and the child never runs."""
+    get_approval_manager.cache_clear()
+    try:
+        master = Agent(name="ApprovalRaceMaster", description="t")
+        master._db_agent_id = "parent-id"
+        sub = _CaptureRunKwargsSubAgent(name="ApprovalRaceSub")
+        sub._db_agent_id = "child-id"
+        sub.approval_config = ApprovalConfig(timeout_seconds=30)
+        master.register_sub_agent(sub)
+
+        reads = {"n": 0}
+
+        async def relationships(_db, parent_ids, *, session=None):
+            reads["n"] += 1
+            # The pre-dispatch recheck sees the active edge; the post-approval
+            # recheck (second read) sees it removed.
+            active = reads["n"] == 1
+            return {
+                parent_id: (
+                    (ActiveSubAgentRelationship(child_id="child-id", child_name="ApprovalRaceSub", fingerprint="fp"),)
+                    if active and parent_id == "parent-id"
+                    else ()
+                )
+                for parent_id in parent_ids
+            }
+
+        _use_real_authority(monkeypatch, relationship_snapshot=relationships)
+
+        executor = ToolExecutor(
+            tool_manager=master.tool_manager,
+            memory_manager=master.memory_manager,
+            agent_name=master.name,
+            agent_id="parent-id",
+        )
+        tool_calls = [
+            {
+                "id": "tc_approval_race",
+                "type": "function",
+                "function": {"name": "ApprovalRaceSub", "arguments": json.dumps({"message": "go"})},
+            }
+        ]
+        context = ExecutionContext(
+            call_id=build_call_id("approval_race_parent"),
+            stream=True,
+            verbose=True,
+            conversation_history=[],
+            user_id="auth0|approval-user",
+        )
+
+        events: list[Event] = []
+
+        async def _drain() -> None:
+            async for event in executor.execute(tool_calls=tool_calls, context=context, content=""):
+                events.append(event)
+
+        task = asyncio.create_task(_drain())
+        try:
+            for _ in range(200):
+                required = [event for event in events if event.type == EventType.APPROVAL_REQUIRED]
+                if required:
+                    break
+                await asyncio.sleep(0.01)
+            assert required, "sub-agent dispatch must gate on approval before executing"
+            await get_approval_manager().respond_to_approval(
+                required[0].content["id"],
+                ApprovalStatus.APPROVED,
+                "auth0|approval-user",
+            )
+            await task
+        finally:
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+
+        # The child never ran, and no APPROVAL_APPROVED was emitted (the recheck
+        # fired before the approval event and aborted dispatch).
+        assert sub.run_kwargs == {}
+        assert not any(event.type == EventType.APPROVAL_APPROVED for event in events)
+        assert reads["n"] >= 2, "the post-approval recheck must issue a second authority read"
+        assert not any(event.type == EventType.END and event.call_id == "tc_approval_race" for event in events)
+    finally:
+        get_approval_manager.cache_clear()

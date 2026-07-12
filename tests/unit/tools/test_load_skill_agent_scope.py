@@ -14,7 +14,7 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_skills
+from framework.context.tool_context import clear_context, set_available_tool_names, set_skills
 from framework.exceptions import ToolError
 from framework.skills import Skill
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -26,14 +26,32 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 @pytest.fixture(autouse=True)
 def _bind_agent_context():
     set_full_context_fixture(
-        bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-main"
+        bearer_token=None,
+        tenant_id="t",
+        user_id=canonical_test_user_id("u1"),
+        agent_id="agent-main",
     )
+    set_available_tool_names({"load_skill"})
     yield
     clear_context()
 
 
-def _skill(*, id: str, name: str, body: str = "playbook body") -> Skill:
-    return Skill(id=id, name=name, description=f"{name} description", body=body)
+def _skill(
+    *,
+    id: str,
+    name: str,
+    body: str = "playbook body",
+    required_tools: frozenset[str] = frozenset(),
+    required_any_tools: frozenset[str] = frozenset(),
+) -> Skill:
+    return Skill(
+        id=id,
+        name=name,
+        description=f"{name} description",
+        body=body,
+        required_tools=required_tools,
+        required_any_tools=required_any_tools,
+    )
 
 
 async def test_load_skill_returns_body_for_bound_skill():
@@ -56,6 +74,144 @@ async def test_load_skill_returns_body_for_bound_skill():
         result = await load_skill_module.load_skill("account-magazine")
 
     assert result == "playbook body"
+
+
+async def test_load_skill_rejects_skill_when_required_tool_is_deselected():
+    bound = _skill(
+        id="podcast-skill",
+        name="podcast-production",
+        required_tools=frozenset({"create_podcast_episode"}),
+    )
+    set_available_tool_names({"load_skill"})
+
+    async def _list_skills(*, db, agent_id, scope=None):
+        return [bound]
+
+    with (
+        patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        pytest.raises(ToolError, match="required tools are not enabled"),
+    ):
+        await load_skill_module.load_skill("podcast-production")
+
+
+async def test_load_skill_rejects_missing_runtime_tool_catalog():
+    bound = _skill(id="skill", name="account-magazine")
+    set_available_tool_names(None)
+
+    with (
+        patch.object(load_skill_module, "list_skills", new=AsyncMock(return_value=[bound])),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        pytest.raises(ToolError, match="requires a resolved runtime tool catalog"),
+    ):
+        await load_skill_module.load_skill("account-magazine")
+
+
+async def test_load_skill_returns_required_skill_when_tool_is_selected():
+    bound = _skill(
+        id="podcast-skill",
+        name="podcast-production",
+        body="",
+        required_tools=frozenset({"create_podcast_episode"}),
+    )
+    hydrated = _skill(
+        id=bound.id,
+        name=bound.name,
+        body="podcast playbook",
+        required_tools=bound.required_tools,
+    )
+    set_available_tool_names({"load_skill", "create_podcast_episode"})
+
+    async def _list_skills(*, db, agent_id, scope=None):
+        return [bound]
+
+    async def _load_content(self, db, file_path=None):
+        return self.body
+
+    with (
+        patch.object(load_skill_module, "list_skills", side_effect=_list_skills),
+        patch.object(load_skill_module, "get_skill", new=AsyncMock(return_value=hydrated)),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        patch.object(Skill, "load_content", _load_content),
+    ):
+        result = await load_skill_module.load_skill("podcast-production")
+
+    assert result == "podcast playbook"
+
+
+async def test_load_skill_rechecks_requirements_after_hydrating_body():
+    bound = _skill(id="changing-skill", name="changing-skill", body="")
+    hydrated = _skill(
+        id=bound.id,
+        name=bound.name,
+        body="new body",
+        required_tools=frozenset({"newly_required_tool"}),
+    )
+
+    with (
+        patch.object(load_skill_module, "list_skills", new=AsyncMock(return_value=[bound])),
+        patch.object(load_skill_module, "get_skill", new=AsyncMock(return_value=hydrated)),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        pytest.raises(ToolError, match="requirements changed and are not available"),
+    ):
+        await load_skill_module.load_skill("changing-skill")
+
+
+async def test_load_skill_coaches_model_when_any_tool_set_is_partially_available():
+    required_any_tools = frozenset({"RecordsAgent", "MeetingsAgent", "EmailsAgent"})
+    bound = _skill(
+        id="communications-skill",
+        name="customer-communications-playbook",
+        body="",
+        required_any_tools=required_any_tools,
+    )
+    hydrated = _skill(
+        id=bound.id,
+        name=bound.name,
+        body="Coordinate the available customer systems.",
+        required_any_tools=required_any_tools,
+    )
+    set_available_tool_names({"load_skill", "RecordsAgent"})
+
+    with (
+        patch.object(load_skill_module, "list_skills", new=AsyncMock(return_value=[bound])),
+        patch.object(load_skill_module, "get_skill", new=AsyncMock(return_value=hydrated)),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        patch.object(Skill, "load_content", new=AsyncMock(return_value=hydrated.body)),
+    ):
+        result = await load_skill_module.load_skill("customer-communications-playbook")
+
+    assert "Available from this skill's optional capability set: RecordsAgent" in result
+    assert "Unavailable in this run: EmailsAgent, MeetingsAgent" in result
+    assert "Names mentioned in this skill are references" in result
+    assert result.endswith(hydrated.body)
+
+
+async def test_load_skill_omits_capability_notice_when_all_any_tools_are_available():
+    required_any_tools = frozenset({"create_html_canvas", "create_motion_html_canvas"})
+    bound = _skill(
+        id="template-skill",
+        name="html-template-registry",
+        body="",
+        required_any_tools=required_any_tools,
+    )
+    hydrated = _skill(
+        id=bound.id,
+        name=bound.name,
+        body="Choose a visual template.",
+        required_any_tools=required_any_tools,
+    )
+    set_available_tool_names({"load_skill", *required_any_tools})
+
+    with (
+        patch.object(load_skill_module, "list_skills", new=AsyncMock(return_value=[bound])),
+        patch.object(load_skill_module, "get_skill", new=AsyncMock(return_value=hydrated)),
+        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
+        patch.object(Skill, "load_content", new=AsyncMock(return_value=hydrated.body)),
+    ):
+        result = await load_skill_module.load_skill("html-template-registry")
+
+    assert result == hydrated.body
 
 
 async def test_load_skill_respects_empty_run_scope():
@@ -122,7 +278,11 @@ async def test_load_skill_refuses_when_no_agent_in_context():
     a caller bug we must surface as an error rather than silently leaking
     every tenant skill via an unscoped fallback."""
     clear_context()
-    set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))  # no agent_id
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="t",
+        user_id=canonical_test_user_id("u1"),
+    )  # no agent_id
 
     with pytest.raises(ToolError) as exc_info:
         await load_skill_module.load_skill("any-skill")

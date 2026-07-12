@@ -13,6 +13,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.database.connection import get_database
 from framework.integrations.tool_dependencies import register_customer_tool_integration_dependencies
 from framework.logging.enhanced_logger import get_logger
+from framework.services.execution_guard import acquire_locks, tool_lock_key
 from framework.services.s3_service import get_s3_service
 from framework.services.tool_service import (
     TOOL_INACTIVE_REASON_DELETED,
@@ -109,6 +110,11 @@ async def import_customer_toolkit(
     async with db.async_session_factory() as session, session.begin():
         await _lock_tool_names_for_import(session, [tool.name for tool in discovered])
         existing_by_name = await _load_existing_module_tools(session, module_name)
+        for tool_id in sorted(tool.id for tool in existing_by_name.values()):
+            await session.execute(
+                sa.text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
+                {"lock_key": f"tool:{tool_id}"},
+            )
         discovered_names = {tool.name for tool in discovered}
 
         for tool_spec in discovered:
@@ -134,7 +140,7 @@ async def import_customer_toolkit(
                 if tool_data is None:
                     raise CustomerToolkitError(f"Tool disappeared during update: {tool_spec.name}")
                 if not existing.is_active:
-                    await _reactivate_tool(session, existing.id, tool_spec.name, agent_ids)
+                    await _reactivate_tool(session, existing.id, agent_ids)
                     tool_data = await ToolService.get_tool(existing.id, session=session)
                     if tool_data is None:
                         raise CustomerToolkitError(f"Tool disappeared during reactivation: {tool_spec.name}")
@@ -173,7 +179,7 @@ async def import_customer_toolkit(
                 )
                 status = "created"
             register_customer_tool_integration_dependencies(tool_spec.name, configuration["integration_dependencies"])
-            assigned_agent_ids = await _assign_tool_to_agents(agent_ids, tool_spec.name, session=session)
+            assigned_agent_ids = await _assign_tool_to_agents(agent_ids, tool_data.id, session=session)
             imported.append(
                 ImportedToolkitTool(
                     name=tool_data.name,
@@ -260,11 +266,7 @@ async def uninstall_customer_toolkit(module_name: str) -> CustomerToolkitUninsta
         tools = await _load_module_tools(module_name, session=session)
         if not tools:
             raise CustomerToolkitError(f"Module '{module_name}' is not installed")
-        for tool in tools:
-            await session.execute(
-                sa.text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-                {"lock_key": f"tool:{tool.name}"},
-            )
+        await _lock_tool_names_for_import(session, [tool.name for tool in tools])
         removed: list[str] = []
         for tool in tools:
             await _deactivate_tool(session, tool.id, tool.name)
@@ -416,26 +418,26 @@ async def _resolve_target_agent_ids(target_agent_ids: list[str] | None) -> list[
     return resolved
 
 
-async def _assign_tool_to_agents(agent_ids: list[str], tool_name: str, *, session: AsyncSession) -> list[str]:
+async def _assign_tool_to_agents(agent_ids: list[str], tool_id: str, *, session: AsyncSession) -> list[str]:
     assigned: list[str] = []
     for agent_id in agent_ids:
         result = await session.execute(
             sa.text(
                 """
-                INSERT INTO agent_tools (agent_id, tool_name, config, is_active, assignment_source)
-                SELECT a.id, :tool_name, '{}'::jsonb, true, :assignment_source
+                INSERT INTO agent_tools (agent_id, tool_id, config, is_active, assignment_source)
+                SELECT a.id, CAST(:tool_id AS uuid), '{}'::jsonb, true, :assignment_source
                 FROM agents a
                 WHERE a.id = :agent_id AND a.is_active = true
-                ON CONFLICT (agent_id, tool_name) DO UPDATE SET
+                ON CONFLICT (agent_id, tool_id) DO UPDATE SET
                     is_active = true,
                     assignment_source = :assignment_source,
                     updated_at = CURRENT_TIMESTAMP
-                RETURNING tool_name
+                RETURNING tool_id
                 """
             ),
             {
                 "agent_id": agent_id,
-                "tool_name": tool_name,
+                "tool_id": tool_id,
                 "assignment_source": USER_ASSIGNMENT_SOURCE,
             },
         )
@@ -472,10 +474,10 @@ async def _deactivate_tool(session: AsyncSession, tool_id: str, tool_name: str) 
             UPDATE agent_tools
             SET is_active = false,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE tool_name = :tool_name
+            WHERE tool_id = CAST(:tool_id AS uuid)
             """
         ),
-        {"tool_name": tool_name},
+        {"tool_id": tool_id},
     )
     register_customer_tool_integration_dependencies(tool_name, [])
 
@@ -483,7 +485,6 @@ async def _deactivate_tool(session: AsyncSession, tool_id: str, tool_name: str) 
 async def _reactivate_tool(
     session: AsyncSession,
     tool_id: str,
-    tool_name: str,
     agent_ids: list[str],
 ) -> None:
     await session.execute(
@@ -506,23 +507,19 @@ async def _reactivate_tool(
             UPDATE agent_tools
             SET is_active = true,
                 updated_at = CURRENT_TIMESTAMP
-            WHERE tool_name = :tool_name
+            WHERE tool_id = CAST(:tool_id AS uuid)
               AND agent_id = ANY(:agent_ids)
             """
         ),
         {
-            "tool_name": tool_name,
+            "tool_id": tool_id,
             "agent_ids": agent_ids,
         },
     )
 
 
 async def _lock_tool_names_for_import(session: AsyncSession, tool_names: list[str]) -> None:
-    for tool_name in sorted(set(tool_names)):
-        await session.execute(
-            sa.text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-            {"lock_key": f"tool:{tool_name}"},
-        )
+    await acquire_locks(session, [tool_lock_key(tool_name) for tool_name in tool_names])
 
 
 async def _load_existing_module_tools(session: AsyncSession, module_name: str) -> dict[str, ToolData]:

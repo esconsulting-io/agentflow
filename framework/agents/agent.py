@@ -58,7 +58,7 @@ from framework.agents.trace_phases import (
     persist_trace_phase_completion,
     trace_phase_events_from_exception,
 )
-from framework.artifacts import Artifact, list_artifacts
+from framework.artifacts import NON_LLM_AUTHORED_ARTIFACT_TYPES, Artifact, list_artifacts
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
     get_agent_id,
@@ -699,8 +699,18 @@ class Agent(PromptMixin, Executable):
         # tools (discriminated by ``entry.role == ExecutionType.SUB_AGENT``).
         # There is no parallel ``_sub_agents`` dict — ``sub_agents`` is a
         # property view projected over the tool manager.
-        self._capability_tool_names: set[str] = set()
         self._db_agent_id: str | None = None
+        self._tool_assignment_agent_id: str | None = None
+        self._tool_assignment_policy_fingerprints: dict[str, str] | None = None
+        # Exact active DB assignment names captured when this runtime was built.
+        # Registry cache hits compare this snapshot with the live DB before reuse.
+        self._active_tool_assignment_names: frozenset[str] = frozenset()
+        self._active_tool_policy_fingerprints: dict[str, str] | None = None
+        self._active_agent_updated_at: str | None = None
+        self._active_sub_agent_fingerprints: dict[str, str] | None = None
+        self._active_available_tool_names: frozenset[str] = frozenset()
+        self._integration_dependent_tool_names: frozenset[str] = frozenset()
+        self._active_available_sub_agent_ids: frozenset[str] = frozenset()
         self._sub_agent_ids: list[str] = []
         self._sub_agents_cache: OrderedDict[str, Agent] = OrderedDict()
         self._sub_agent_load_locks: dict[str, asyncio.Lock] = {}
@@ -727,7 +737,6 @@ class Agent(PromptMixin, Executable):
         if not self._initialized:
             # Force construction of the ``tool_manager`` cached_property.
             _ = self.tool_manager
-            self._register_capability_tools()
             self._initialized = True
 
     def _agent_context_id(self) -> str | None:
@@ -755,28 +764,6 @@ class Agent(PromptMixin, Executable):
             set_agent_id(previous_agent_id)
             set_agent_name(previous_agent_name)
 
-    def _register_capability_tools(self) -> None:
-        """Register built-in capability tools when their flags are set.
-
-        Raises on registration failure: a tool registry that can't hand us the
-        capability tools, or a ``ToolManager`` that rejects them, points at a
-        programming or import-order bug — not a runtime condition the agent can
-        recover from. Fail loud so initialization surfaces the root cause.
-        """
-        enabled: set[str] = set()
-        if self.config.enable_reflection:
-            enabled.add("reflection")
-        capability_tools = tool_registry.get_capability_tools()
-
-        if not capability_tools:
-            import_internal_capability_modules()
-            capability_tools = tool_registry.get_capability_tools()
-
-        to_register = [tool for name, tool in capability_tools.items() if name in enabled]
-        self._register_tools(to_register)
-        self._capability_tool_names = {t.name for t in to_register}
-        self._register_agent_specific_tools()
-
     def _register_tools(self, tools: list[Tool]) -> int:
         """Register tools into the agent's ToolManager; returns count of newly registered tools."""
         tools_registered = 0
@@ -785,29 +772,6 @@ class Agent(PromptMixin, Executable):
                 self.tool_manager.register_tool(tool)
                 tools_registered += 1
         return tools_registered
-
-    def _register_agent_specific_tools(self) -> None:
-        """Register agent-specific tools from the global registry.
-
-        Raises on registration failure for the same reason as
-        ``_register_capability_tools``.
-        """
-        agent_tools = [
-            tool
-            for tool in tool_registry.get_code_tools_for_agent(self.name, agent_role=self.role)
-            if not tool_registry.is_capability_tool(tool.name)
-        ]
-        tools_registered = self._register_tools(agent_tools)
-        if tools_registered > 0:
-            logger.debug(f"Registered {tools_registered} tools for '{self.name}'")
-
-    def reload_tools_from_registry(self) -> int:
-        """Reload agent-specific tools from global registry. Returns count of new tools.
-
-        Raises on registration failure rather than returning ``0`` — callers
-        cannot otherwise distinguish "no new tools" from a failed reload.
-        """
-        return self._register_tools(tool_registry.get_code_tools_for_agent(self.name, agent_role=self.role))
 
     @cached_property
     def tool_manager(self) -> ToolManager:
@@ -928,7 +892,13 @@ class Agent(PromptMixin, Executable):
         return await list_artifacts(db=await get_database(), agent_id=self._db_agent_id)
 
     async def _resolve_allowed_artifact_types(self, request_context: RuntimeContext) -> frozenset[str] | None:
-        """Return artifact type names this agent may emit for the current request scope."""
+        """Return artifact type names this agent may hand-author in prose for the current request scope.
+
+        Non-LLM-authored types are excluded: they are produced by their owning
+        tool through ``force_streaming_artifact_types`` and must never be parsed
+        out of model-authored prose, which would let the model fabricate their
+        bodies.
+        """
         if not self._db_agent_id:
             return None
         artifacts = await list_artifacts(
@@ -936,7 +906,11 @@ class Agent(PromptMixin, Executable):
             agent_id=self._db_agent_id,
             scope=request_context.artifacts,
         )
-        return frozenset(artifact.name for artifact in artifacts if artifact.is_available)
+        return frozenset(
+            artifact.name
+            for artifact in artifacts
+            if artifact.is_available and artifact.name not in NON_LLM_AUTHORED_ARTIFACT_TYPES
+        )
 
     async def list_knowledge_bases(self) -> list[KnowledgeBase]:
         """KBs assigned to this agent via the agent_knowledge_bases junction."""
@@ -2707,6 +2681,8 @@ class Agent(PromptMixin, Executable):
             "Prepare request context",
             result=request_context_result,
         ):
+            cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
+            set_available_tool_names(self._tool_names_from_definitions(cached_tools))
             request_context = await self._prepare_request_context(request_context, context)
             request_context_result["context_blocks_injected"] = request_context.context_blocks_injected
             cached_tools = self._resolve_selected_tool_definitions(selected_tools, request_context=request_context)
@@ -2951,7 +2927,14 @@ class Agent(PromptMixin, Executable):
             tool_manager=self.tool_manager,
             memory_manager=self.memory_manager,
             agent_name=self.name,
-            agent_id=self._db_agent_id,
+            agent_id=self._tool_assignment_agent_id or self._db_agent_id,
+            sub_agent_parent_id=self._db_agent_id,
+            expected_tool_fingerprints=(
+                self._tool_assignment_policy_fingerprints
+                if self._tool_assignment_policy_fingerprints is not None
+                else self._active_tool_policy_fingerprints
+            ),
+            expected_sub_agent_fingerprints=self._active_sub_agent_fingerprints,
             agent_state_scope_key=scoped_state_key,
             allowed_tool_names=allowed_tool_names,
         )
@@ -4952,7 +4935,6 @@ class Agent(PromptMixin, Executable):
         """Convert agent to dictionary."""
         return {
             **super().to_dict(),
-            "tool_count": len(self.list_tools()),
             "sub_agent_count": len(self.list_sub_agents()),
             "knowledge_base_count": len(self._registered_knowledge_bases),
             "capabilities": self.get_capabilities(),

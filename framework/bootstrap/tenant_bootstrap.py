@@ -27,6 +27,7 @@ from framework.agents.sub_agent import SubAgent as SubAgentBase
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
+from framework.services.execution_guard import acquire_locks, agent_lock_key
 
 logger = get_logger()
 
@@ -259,6 +260,11 @@ async def _sync_relationships(db: Any) -> int:
                 if child_id:
                     desired_edges.add((parent_id, child_id))
 
+        await acquire_locks(
+            session,
+            [agent_lock_key(str(agent_id)) for agent_id in name_to_id.values()],
+        )
+
         # Insert missing edges (idempotent).
         for parent_id, child_id in desired_edges:
             result = await session.execute(
@@ -298,16 +304,12 @@ async def _sync_relationships(db: Any) -> int:
     return synced
 
 
-async def _sync_counts(db: Any) -> int:
-    """Recompute denormalized tool_count and sub_agent_count on system agents."""
+async def _sync_sub_agent_counts(db: Any) -> int:
+    """Recompute denormalized sub-agent relationship counts on system agents."""
     async with db.async_session_factory() as session:
         result = await session.execute(
             text(
-                "UPDATE agents SET "
-                "tool_count = (SELECT COUNT(*) FROM agent_tools"
-                " WHERE agent_tools.agent_id = agents.id"
-                " AND agent_tools.is_active = true), "
-                "sub_agent_count = (SELECT COUNT(*) FROM agent_subagents"
+                "UPDATE agents SET sub_agent_count = (SELECT COUNT(*) FROM agent_subagents"
                 " WHERE agent_subagents.parent_id = agents.id"
                 " AND agent_subagents.is_active = true) "
                 "WHERE is_system_agent = true"
@@ -514,6 +516,8 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
                 description=default.description,
                 body=rendered_overrides.get(default.id, (default.body, default.files))[0],
                 tags=default.tags,
+                required_tools=default.required_tools,
+                required_any_tools=default.required_any_tools,
                 files=rendered_overrides.get(default.id, (default.body, default.files))[1],
                 is_system_skill=True,
             )
@@ -702,10 +706,10 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         logger.warning(f"Tenant bootstrap: resource catalog sync failed: {e}")
 
     try:
-        result.counts_updated = await _sync_counts(db)
+        result.counts_updated = await _sync_sub_agent_counts(db)
     except (RuntimeError, ValueError, OSError) as e:
-        result.warnings.append(f"Count sync failed: {e}")
-        logger.warning(f"Tenant bootstrap: count sync failed: {e}")
+        result.warnings.append(f"Sub-agent count sync failed: {e}")
+        logger.warning(f"Tenant bootstrap: sub-agent count sync failed: {e}")
 
     try:
         result.prompt_defaults_seeded = await _sync_prompt_defaults(db)

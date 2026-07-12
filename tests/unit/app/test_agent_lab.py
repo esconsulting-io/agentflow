@@ -41,8 +41,35 @@ from framework.services.agent_lab_conversations import (
     is_agent_lab_child_conversation,
     is_agent_lab_session_conversation,
 )
+from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 
 agent_lab_origin_migration = importlib.import_module("migrations.versions.0104_agent_lab_origin_types")
+
+
+def _assignment_snapshots(**counts: int) -> dict[str, ActiveAgentToolAssignments]:
+    return {
+        agent_id: ActiveAgentToolAssignments(
+            agent_id=agent_id,
+            agent_name=agent_id,
+            tool_fingerprints=tuple((f"tool-{index}", "") for index in range(count)),
+        )
+        for agent_id, count in counts.items()
+    }
+
+
+@pytest.fixture(autouse=True)
+def _canonical_assignment_reader(monkeypatch):
+    async def fake_get_database():
+        return SimpleNamespace()
+
+    async def fake_get_active_agent_tool_assignments(_db, agent_ids=None):
+        return _assignment_snapshots(**dict.fromkeys(agent_ids or [], 0))
+
+    monkeypatch.setattr("app.endpoints.agent_lab.get_database", fake_get_database)
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.get_active_agent_tool_assignments",
+        fake_get_active_agent_tool_assignments,
+    )
 
 
 def _agent_lab_metadata(record_type: str, **payload):
@@ -222,7 +249,6 @@ def test_conversation_to_session_reads_agent_lab_metadata():
                             "name": "MainAgent",
                             "display_name": "Main Agent",
                             "description": "",
-                            "tool_count": 3,
                         },
                         {
                             "id": "agent-research",
@@ -232,7 +258,6 @@ def test_conversation_to_session_reads_agent_lab_metadata():
                             "name": "ResearchAgent",
                             "display_name": "Research",
                             "description": "",
-                            "tool_count": 4,
                         },
                     ],
                     "lanes": [
@@ -250,7 +275,8 @@ def test_conversation_to_session_reads_agent_lab_metadata():
             created_at=now,
             updated_at=now,
             is_active=True,
-        )
+        ),
+        _assignment_snapshots(**{"agent-main": 3, "agent-research": 4}),
     )
 
     assert session.id == "conv_lab"
@@ -274,7 +300,8 @@ def test_conversation_to_session_logs_invalid_agent_lab_metadata(monkeypatch):
             created_at=now,
             updated_at=now,
             is_active=True,
-        )
+        ),
+        {},
     )
 
     assert session.targets == []
@@ -392,6 +419,7 @@ async def test_create_session_cleans_up_created_conversations_when_lane_creation
             agent_id="agent-main",
             name="MainAgent",
             display_name="Main Agent",
+            tool_count=0,
         ),
         AgentLabTarget(
             id="agent-research",
@@ -400,6 +428,7 @@ async def test_create_session_cleans_up_created_conversations_when_lane_creation
             parent_agent_id="agent-main",
             name="ResearchAgent",
             display_name="Research",
+            tool_count=0,
         ),
         AgentLabTarget(
             id="agent-renewals",
@@ -408,6 +437,7 @@ async def test_create_session_cleans_up_created_conversations_when_lane_creation
             parent_agent_id="agent-main",
             name="RenewalsAgent",
             display_name="Renewals",
+            tool_count=0,
         ),
     ]
     lane_ids = {
@@ -480,6 +510,7 @@ async def test_create_session_logs_success(monkeypatch):
             agent_id="agent-main",
             name="MainAgent",
             display_name="Main Agent",
+            tool_count=0,
         ),
         AgentLabTarget(
             id="agent-research",
@@ -488,6 +519,7 @@ async def test_create_session_logs_success(monkeypatch):
             parent_agent_id="agent-main",
             name="ResearchAgent",
             display_name="Research",
+            tool_count=0,
         ),
     ]
     now = datetime.utcnow()
@@ -569,6 +601,7 @@ async def test_create_session_preserves_explicit_title(monkeypatch):
             agent_id="agent-main",
             name="MainAgent",
             display_name="Main Agent",
+            tool_count=0,
         ),
         AgentLabTarget(
             id="agent-research",
@@ -577,6 +610,7 @@ async def test_create_session_preserves_explicit_title(monkeypatch):
             parent_agent_id="agent-main",
             name="ResearchAgent",
             display_name="Research",
+            tool_count=0,
         ),
     ]
     now = datetime.utcnow()
@@ -645,6 +679,7 @@ async def test_create_session_cleans_up_when_metadata_update_returns_none(monkey
             agent_id="agent-main",
             name="MainAgent",
             display_name="Main Agent",
+            tool_count=0,
         ),
         AgentLabTarget(
             id="agent-research",
@@ -653,6 +688,7 @@ async def test_create_session_cleans_up_when_metadata_update_returns_none(monkey
             parent_agent_id="agent-main",
             name="ResearchAgent",
             display_name="Research",
+            tool_count=0,
         ),
     ]
     lane_ids = {
@@ -1417,14 +1453,14 @@ async def test_agent_lab_targets_include_all_visible_agents_and_sub_agents(monke
         display_name="Fresh Customer Sub Agent",
         description="Created as a child",
         is_system_agent=False,
-        metadata={"parent_agent_id": "agent-main"},
+        metadata={"ui_created": True},
     )
     disabled_sub_agent = AgentConfig(
         id="agent-disabled-sub",
         name="Disabled Sub Agent",
         display_name="Disabled Sub Agent",
         is_system_agent=False,
-        metadata={"parent_agent_id": "agent-main"},
+        metadata={"ui_created": True},
     )
     council_agent = AgentConfig(
         id="agent-council",
@@ -1454,16 +1490,18 @@ async def test_agent_lab_targets_include_all_visible_agents_and_sub_agents(monke
     async def fake_display_name_overrides():
         return {"Fresh Customer Agent": "Fresh Customer Agent Override"}
 
-    async def fake_relationships(*, parent_agent_id: str, include_system_agents: bool, include_disabled: bool):
-        assert include_system_agents is True
-        assert include_disabled is False
+    async def fake_parent_ids_by_child(_child_ids=None):
         return {
-            "agent-main": [(research_agent, True), (custom_sub_agent, True)],
-        }.get(parent_agent_id, [])
+            "agent-research": ["agent-main", "agent-slack"],
+            "agent-custom-sub": ["agent-main"],
+        }
 
     monkeypatch.setattr("app.endpoints.agent_lab.get_database", fake_get_database)
     monkeypatch.setattr("app.endpoints.agent_lab.get_agent_display_name_overrides", fake_display_name_overrides)
-    monkeypatch.setattr("app.endpoints.agent_lab.SubAgentService.list_sub_agent_relationships", fake_relationships)
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.SubAgentService.list_active_parent_ids_by_child",
+        fake_parent_ids_by_child,
+    )
     monkeypatch.setattr("app.endpoints.agent_lab._internal_system_sub_agent_names", lambda: {"ModelCouncilAgent"})
 
     targets = await _agent_lab_targets()
@@ -1497,6 +1535,7 @@ async def test_list_agent_lab_targets_returns_target_response(monkeypatch):
             agent_id="agent-main",
             name="MainAgent",
             display_name="Main Agent",
+            tool_count=0,
         )
     ]
 
@@ -1562,3 +1601,49 @@ async def test_list_agent_lab_sessions_applies_pagination(monkeypatch):
         "metadata_contains": _agent_lab_metadata(AGENT_LAB_SESSION_RECORD_TYPE),
         "viewer_user_id": "auth0|user",
     }
+
+
+@pytest.mark.asyncio
+async def test_list_agent_lab_sessions_keeps_deleted_target_with_zero_tool_count(monkeypatch):
+    now = datetime.utcnow()
+    conversation = ConversationData(
+        id="conv_historical",
+        owner_user_id="auth0|user",
+        title="Historical Agent Lab",
+        agent_id="agent-deleted",
+        origin_type=AGENT_LAB_ORIGIN_TYPE,
+        metadata=_agent_lab_metadata(
+            AGENT_LAB_SESSION_RECORD_TYPE,
+            targets=[
+                {
+                    "id": "agent-deleted",
+                    "kind": "agent",
+                    "agent_id": "agent-deleted",
+                    "name": "DeletedAgent",
+                    "display_name": "Deleted Agent",
+                }
+            ],
+            lanes=[],
+        ),
+        created_at=now,
+        updated_at=now,
+        is_active=True,
+    )
+
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.list_conversations",
+        AsyncMock(return_value=[conversation]),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.ConversationService.count_conversations",
+        AsyncMock(return_value=1),
+    )
+    monkeypatch.setattr(
+        "app.endpoints.agent_lab.get_active_agent_tool_assignments",
+        AsyncMock(return_value={}),
+    )
+
+    response = await list_agent_lab_sessions(SimpleNamespace(user_id="auth0|user"), limit=25, offset=0)
+
+    assert response.sessions[0].targets[0].agent_id == "agent-deleted"
+    assert response.sessions[0].targets[0].tool_count == 0

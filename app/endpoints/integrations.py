@@ -26,7 +26,7 @@ from pydantic import BaseModel
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import set_request_tool_context
-from app.endpoints.shared import SuccessResponse, get_agent_registry
+from app.endpoints.shared import SuccessResponse, get_agent_registry, invalidate_agent_runtime_cache
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from framework.integrations.availability import IntegrationAvailability, get_integration_availability
 from framework.integrations.credential_resolver import get_credential_resolver
@@ -500,7 +500,7 @@ async def _test_managed_oauth_integration(
 async def _invalidate_native_integration_caches(operation: str) -> None:
     try:
         tool_registry.invalidate_tenant_state()
-        await get_agent_registry().invalidate_cache()
+        await invalidate_agent_runtime_cache(operation, registry_factory=get_agent_registry)
     except Exception as exc:
         logger.error(
             f"Native integration mutation committed but cache invalidation failed after {operation}: "
@@ -623,6 +623,11 @@ async def save_integration(
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=redact_text(str(exc))) from exc
 
+    await invalidate_agent_runtime_cache(
+        "integration credential save",
+        registry_factory=get_agent_registry,
+        raise_on_failure=False,
+    )
     status = await _integration_status_or_404(current_user.tenant_name, integration_id)
     return _integration_response(status)
 
@@ -789,11 +794,17 @@ async def delete_integration(
     await require_tenant_admin_principal(current_user, detail="This endpoint requires a tenant admin principal.")
     _require_external_api_key_integration(integration_id)
     try:
-        await get_tenant_external_api_key_service().delete_integration(
+        deleted = await get_tenant_external_api_key_service().delete_integration(
             tenant_id=current_user.tenant_name,
             integration_id=integration_id,
             user_id=current_user.user_id,
         )
     except ValueError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from exc
+    if deleted:
+        await invalidate_agent_runtime_cache(
+            "integration credential delete",
+            registry_factory=get_agent_registry,
+            raise_on_failure=False,
+        )
     return SuccessResponse(success=True)

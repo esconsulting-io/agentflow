@@ -41,6 +41,7 @@ from framework.mcp.models import (
     validate_uuid_string,
 )
 from framework.security.redaction import redact_text
+from framework.services.execution_guard import acquire_locks, tool_lock_key
 from framework.services.tool_service import TOOL_INACTIVE_REASON_DELETED, ToolService
 from framework.utils.datetime_utils import utc_now_naive
 
@@ -476,13 +477,17 @@ class McpService:
                 include_deleted=True,
                 session=write_session,
             )
+            await acquire_locks(
+                write_session,
+                [tool_lock_key(tool.name) for tool in imported_tools],
+            )
             for tool in imported_tools:
                 await write_session.execute(
                     sa.text("""
                         DELETE FROM agent_tools
-                        WHERE tool_name = :tool_name
+                        WHERE tool_id = CAST(:tool_id AS uuid)
                     """),
-                    {"tool_name": tool.name},
+                    {"tool_id": tool.id},
                 )
                 await write_session.execute(
                     sa.text("""
@@ -558,14 +563,19 @@ class McpService:
         async def update(write_session: AsyncSession) -> None:
             rows = await write_session.execute(
                 sa.text("""
-                    SELECT id, configuration
+                    SELECT id, name, configuration
                     FROM tools
                     WHERE tool_type = 'mcp'
                       AND configuration->'mcp'->>'server_id' = :server_id
                 """),
                 {"server_id": server_uuid},
             )
-            for row in rows.fetchall():
+            catalog_rows = rows.fetchall()
+            await acquire_locks(
+                write_session,
+                [tool_lock_key(str(row.name)) for row in catalog_rows],
+            )
+            for row in catalog_rows:
                 configuration = row.configuration
                 if not isinstance(configuration, dict):
                     raise McpServiceError(f"Imported MCP tool '{row.id}' has non-object configuration")
@@ -1064,14 +1074,19 @@ class McpService:
             )
             rows = await write_session.execute(
                 sa.text("""
-                    SELECT id, configuration
+                    SELECT id, name, configuration
                     FROM tools
                     WHERE tool_type = 'mcp'
                       AND configuration->'mcp'->>'server_id' = :server_id
                 """),
                 {"server_id": server_uuid},
             )
-            for row in rows.fetchall():
+            catalog_rows = rows.fetchall()
+            await acquire_locks(
+                write_session,
+                [tool_lock_key(str(row.name)) for row in catalog_rows],
+            )
+            for row in catalog_rows:
                 configuration = row.configuration
                 if not isinstance(configuration, dict):
                     raise McpServiceError(f"Imported MCP tool '{row.id}' has non-object configuration")
@@ -1232,7 +1247,7 @@ class McpService:
             # fails to enable/assign is logged for manual follow-up; the rest still land.
             try:
                 await ToolService.set_tool_active(tool_data.id, True)
-                await database.assign_tool_to_agent(agent.id, tool_data.name)
+                await database.assign_tool_to_agent(agent.id, tool_data.id)
             except Exception as exc:  # noqa: BLE001 - one tool must not abort provisioning the rest
                 logger.warning(
                     f"MCP auto-provision imported '{tool_data.name}' but could not enable/assign it: "

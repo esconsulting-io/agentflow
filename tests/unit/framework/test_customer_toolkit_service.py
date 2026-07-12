@@ -10,14 +10,8 @@ from framework.integrations.tool_dependencies import (
 )
 from framework.services import customer_toolkit_service as module
 from framework.services.tool_service import ToolData, tool_runtime_from_data
-from framework.tools.sandbox.deno_argv import deno_executable_ready
 
 pytestmark = pytest.mark.unit
-
-requires_deno = pytest.mark.skipif(
-    not deno_executable_ready(),
-    reason="Deno executable not installed; sandbox tool discovery requires the bundled Deno binary.",
-)
 
 _SAMPLE_SOURCE = """
 /**
@@ -77,7 +71,6 @@ def _clear_customer_tool_deps() -> None:
     clear_customer_tool_integration_dependencies()
 
 
-@requires_deno
 def test_preview_customer_toolkit_source_accepts_jsdoc_module() -> None:
     preview = module.preview_customer_toolkit_source(_SAMPLE_SOURCE, module_name="acme-tools")
 
@@ -123,12 +116,12 @@ async def test_assign_tool_to_agents_rechecks_active_agent_in_write_transaction(
     with pytest.raises(module.CustomerToolkitError, match="Active agent 'disabled-agent' not found"):
         await module._assign_tool_to_agents(
             ["disabled-agent"],
-            "customer_echo",
+            "11111111-1111-1111-1111-111111111111",
             session=_InactiveAgentSession(),
         )
 
     assert "a.is_active = true" in executed_sql[0]
-    assert "RETURNING tool_name" in executed_sql[0]
+    assert "RETURNING tool_id" in executed_sql[0]
 
 
 @pytest.mark.asyncio
@@ -177,7 +170,6 @@ async def test_list_customer_toolkits_groups_by_module_name(monkeypatch: pytest.
 
 
 @pytest.mark.asyncio
-@requires_deno
 async def test_import_customer_toolkit_persists_deno_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     created_kwargs: dict[str, Any] = {}
     archived: dict[str, Any] = {}
@@ -273,7 +265,6 @@ def test_tool_runtime_from_data_registers_customer_integration_dependencies() ->
 
 
 @pytest.mark.asyncio
-@requires_deno
 async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pytest.MonkeyPatch) -> None:
     inactive_tool = ToolData(
         id="tool-1",
@@ -330,11 +321,10 @@ async def test_import_customer_toolkit_revives_uninstalled_tool(monkeypatch: pyt
             metadata={"origin": "customer_toolkit", "module_name": "acme-tools", "version": 3},
         )
 
-    async def fake_reactivate_tool(_session, tool_id, tool_name, agent_ids):
+    async def fake_reactivate_tool(_session, tool_id, agent_ids):
         nonlocal reactivate_called
         reactivate_called = True
         assert tool_id == "tool-1"
-        assert tool_name == "customer_echo"
         assert agent_ids == ["MainAgent"]
 
     async def fake_create_tool(**_kwargs):
@@ -432,14 +422,13 @@ async def test_reactivate_tool_scopes_agent_assignments_to_target_agents() -> No
     await module._reactivate_tool(
         _RecordingSession(),
         "tool-1",
-        "customer_echo",
         ["agent-a", "agent-b"],
     )
 
     agent_tool_updates = [
         (statement, params)
         for statement, params in executed
-        if "UPDATE agent_tools" in statement and params.get("tool_name") == "customer_echo"
+        if "UPDATE agent_tools" in statement and params.get("tool_id") == "tool-1"
     ]
     assert len(agent_tool_updates) == 1
     _, params = agent_tool_updates[0]

@@ -221,6 +221,9 @@ class FakeChatAgent:
     def __init__(self) -> None:
         self.run_calls = 0
 
+    def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]:
+        return set()
+
     def run(self, **_kwargs):
         self.run_calls += 1
 

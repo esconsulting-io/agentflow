@@ -17,6 +17,7 @@ from framework.database.connection import get_database
 from framework.integrations.manifests import IntegrationManifest, get_integration_manifest
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
 from framework.services.snowflake_service import SnowflakeTenantClient
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE
 
@@ -182,6 +183,27 @@ class NativeIntegrationProvisioningService:
         manifest = _require_native_manifest(provider_id)
         database = await get_database()
         async with database.async_session_factory() as session, session.begin():
+            agent_names = {
+                binding.agent_name
+                for binding in (*manifest.tool_bindings, *manifest.agent_bindings)
+                if binding.agent_name is not None
+            }
+            agent_names.update(
+                binding.parent_agent_name
+                for binding in manifest.agent_bindings
+                if binding.parent_agent_name is not None
+            )
+            agent_rows = await session.execute(
+                text("SELECT id FROM agents WHERE name = ANY(:agent_names)"),
+                {"agent_names": sorted(agent_names)},
+            )
+            await acquire_locks(
+                session,
+                [
+                    *(agent_lock_key(str(row.id)) for row in agent_rows.fetchall()),
+                    *(tool_lock_key(binding.tool_name) for binding in manifest.tool_bindings),
+                ],
+            )
             provisioned_tool_names = await self._insert_missing_tool_assignments(session, manifest)
             provisioned_agent_names = await self._insert_missing_agent_relationships(session, manifest)
         state = await self.get_state(provider_id, tenant_id)
@@ -241,7 +263,7 @@ class NativeIntegrationProvisioningService:
                             SELECT
                                 t.name AS tool_name,
                                 t.is_active AS tool_enabled,
-                                at.tool_name IS NOT NULL AS assignment_exists,
+                                at.tool_id IS NOT NULL AS assignment_exists,
                                 COALESCE(at.is_active, false) AS assignment_enabled
                             FROM (SELECT :tool_name AS name) requested
                             LEFT JOIN tools t
@@ -252,7 +274,7 @@ class NativeIntegrationProvisioningService:
                                 AND a.is_system_agent = true
                             LEFT JOIN agent_tools at
                                 ON at.agent_id = a.id
-                                AND at.tool_name = requested.name
+                                AND at.tool_id = t.id
                         """),
                         {"tool_name": binding.tool_name, "agent_name": binding.agent_name},
                     )
@@ -322,19 +344,24 @@ class NativeIntegrationProvisioningService:
                 WITH requested(tool_name, agent_name) AS (
                     VALUES {values_sql}
                 )
-                INSERT INTO agent_tools (agent_id, tool_name, config, is_active, assignment_source)
-                SELECT a.id, requested.tool_name, '{{}}'::jsonb, true, :assignment_source
-                FROM requested
-                JOIN agents a
-                    ON a.name = requested.agent_name
-                    AND a.is_system_agent = true
-                    AND a.is_active = true
-                JOIN tools t
-                    ON t.name = requested.tool_name
-                    AND t.is_system_tool = true
-                    AND t.is_active = true
-                ON CONFLICT (agent_id, tool_name) DO NOTHING
-                RETURNING agent_tools.tool_name
+                , inserted AS (
+                    INSERT INTO agent_tools (agent_id, tool_id, config, is_active, assignment_source)
+                    SELECT a.id, t.id, '{{}}'::jsonb, true, :assignment_source
+                    FROM requested
+                    JOIN agents a
+                        ON a.name = requested.agent_name
+                        AND a.is_system_agent = true
+                        AND a.is_active = true
+                    JOIN tools t
+                        ON t.name = requested.tool_name
+                        AND t.is_system_tool = true
+                        AND t.is_active = true
+                    ON CONFLICT (agent_id, tool_id) DO NOTHING
+                    RETURNING agent_tools.tool_id
+                )
+                SELECT tools.name AS tool_name
+                FROM inserted
+                JOIN tools ON tools.id = inserted.tool_id
             """),
             {**params, "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE},
         )

@@ -1801,7 +1801,7 @@ async def test_provision_catalog_tools_imports_enables_and_assigns_new_tools(
 
     assert provisioned == ["mcp__return_policy"]
     assert enabled == ["tool-return_policy"]  # globally enabled
-    assert assigned == [("agent-main", "mcp__return_policy")]  # assigned to MainAgent
+    assert assigned == [("agent-main", "tool-return_policy")]  # assigned to MainAgent by immutable catalog ID
 
 
 async def test_provision_catalog_tools_skips_already_imported(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1885,10 +1885,10 @@ async def test_provision_catalog_tools_continues_when_one_tool_fails_to_assign(
         async def get_agent_by_name(self, name: str) -> Any:
             return SimpleNamespace(id="agent-main", name=name)
 
-        async def assign_tool_to_agent(self, agent_id: str, tool_name: str, config: Any = None) -> bool:
-            if tool_name == "mcp__alpha":
+        async def assign_tool_to_agent(self, agent_id: str, tool_id: str, config: Any = None) -> bool:
+            if tool_id == "tool-alpha":
                 raise RuntimeError("agent_tools constraint violation")
-            assigned.append((agent_id, tool_name))
+            assigned.append((agent_id, tool_id))
             return True
 
     async def _get_database() -> _FailingAssignDb:
@@ -1921,4 +1921,4 @@ async def test_provision_catalog_tools_continues_when_one_tool_fails_to_assign(
     # must not be reported as provisioned, and 'beta' must still land.
     assert provisioned == ["mcp__beta"]
     assert enabled == ["tool-alpha", "tool-beta"]
-    assert assigned == [("agent-main", "mcp__beta")]
+    assert assigned == [("agent-main", "tool-beta")]

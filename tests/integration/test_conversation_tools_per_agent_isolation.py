@@ -56,7 +56,6 @@ def _agent_config(agent_id: str, name: str) -> AgentConfig:
         name=name,
         description=f"{name} integration test agent",
         icon="test",
-        tool_count=0,
         sub_agent_count=0,
         llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.0},
         created_at=now,

@@ -28,6 +28,8 @@ from sqlalchemy.exc import SQLAlchemyError
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
+from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
+from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_ALWAYS, TOOL_RUNTIME_VISIBILITY_VALUES, Tool
@@ -36,12 +38,57 @@ logger = get_logger()
 
 ToolRegistrationHook = Callable[[Tool], None]
 
+# The proposed configuration for a system-tool convergence: the decorator config
+# merged with the two operator-owned approval overrides preserved from the DB row.
+# Shared by the SET clause and the change-detection guard so a no-op convergence
+# leaves ``updated_at`` untouched (unconditional bumps busted every cached
+# agent-tree fingerprint on every startup).
+_SYSTEM_TOOL_MERGED_CONFIGURATION_SQL = """
+    EXCLUDED.configuration
+        || CASE
+            WHEN tools.configuration ? 'require_approval'
+            THEN jsonb_build_object('require_approval', tools.configuration->'require_approval')
+            ELSE '{}'::jsonb
+        END
+        || CASE
+            WHEN tools.configuration ? 'approval_timeout'
+            THEN jsonb_build_object('approval_timeout', tools.configuration->'approval_timeout')
+            ELSE '{}'::jsonb
+        END
+"""
+_SYSTEM_TOOL_IS_ACTIVE_SQL = """
+    CASE
+        WHEN :runtime_visible_tool THEN true
+        WHEN tools.configuration->>'disabled_reason' = 'removed_from_code' THEN true
+        ELSE tools.is_active
+    END
+"""
+_SYSTEM_TOOL_UPSERT_SQL = f"""
+    INSERT INTO tools (id, name, description, configuration, is_system_tool, is_active)
+    VALUES (gen_random_uuid(), :name, :description, CAST(:config AS jsonb), true, true)
+    ON CONFLICT (name) DO UPDATE SET
+        description = EXCLUDED.description,
+        configuration = {_SYSTEM_TOOL_MERGED_CONFIGURATION_SQL},
+        is_active = {_SYSTEM_TOOL_IS_ACTIVE_SQL},
+        updated_at = CURRENT_TIMESTAMP
+    WHERE tools.is_system_tool = true
+      AND (
+        tools.description IS DISTINCT FROM EXCLUDED.description
+        OR tools.configuration IS DISTINCT FROM ({_SYSTEM_TOOL_MERGED_CONFIGURATION_SQL})
+        OR tools.is_active IS DISTINCT FROM ({_SYSTEM_TOOL_IS_ACTIVE_SQL})
+      )
+"""
+
 
 def _tool_runtime_visibility(tool: Tool) -> str:
     visibility = getattr(tool, "runtime_visibility", TOOL_RUNTIME_VISIBILITY_ALWAYS)
     if not isinstance(visibility, str) or visibility not in TOOL_RUNTIME_VISIBILITY_VALUES:
         return TOOL_RUNTIME_VISIBILITY_ALWAYS
     return visibility
+
+
+def _is_runtime_visible_tool(tool: Tool) -> bool:
+    return _tool_runtime_visibility(tool) != TOOL_RUNTIME_VISIBILITY_ALWAYS
 
 
 def _tool_implementation_key(tool: Tool) -> tuple[str, str] | None:
@@ -122,7 +169,6 @@ class TenantToolState:
 
     def __init__(self):
         self._tenant_active_assignments: dict[str, set[str]] = defaultdict(set)  # tool_name -> {agent_names}
-        self._active_system_tool_names: set[str] | None = None
         self._user_tools: dict[str, Tool] = {}  # tool_name -> Tool
         self._loaded: bool = False
         self._load_lock = asyncio.Lock()
@@ -133,32 +179,16 @@ class TenantToolState:
         Inactive rows are intentionally absent: runtime needs only the active
         assignment set, while admin APIs read the full table directly.
         """
-        from sqlalchemy import text
+        assignments_by_agent_id = await get_active_agent_tool_assignments(db)
 
-        async with db.async_session_factory() as session:
-            system_tool_rows = await session.execute(
-                text("SELECT name FROM tools WHERE is_system_tool = true AND is_active = true")
-            )
-            assignment_rows = await session.execute(
-                text("""
-                    SELECT at.tool_name, at.is_active, a.name as agent_name
-                    FROM agent_tools at
-                    JOIN agents a ON at.agent_id = a.id
-                    JOIN tools t ON t.name = at.tool_name
-                    WHERE a.is_active = true
-                      AND t.is_active = true
-                      AND at.is_active = true
-                """)
-            )
-            active_system_tool_names = {row.name for row in system_tool_rows.fetchall()}
-            assignments = assignment_rows.fetchall()
-
-        self._active_system_tool_names = active_system_tool_names
         self._tenant_active_assignments.clear()
-        for row in assignments:
-            self._tenant_active_assignments[row.tool_name].add(row.agent_name)
+        assignment_count = 0
+        for assignments in assignments_by_agent_id.values():
+            for tool_name in assignments.tool_names:
+                self._tenant_active_assignments[tool_name].add(assignments.agent_name)
+                assignment_count += 1
 
-        return len(assignments)
+        return assignment_count
 
     async def ensure_loaded(self) -> None:
         """Load tool-agent assignments and user-created tools from the current tenant's DB."""
@@ -176,13 +206,12 @@ class TenantToolState:
                 return
 
             await self.sync_decorator_targets_to_db(db, raise_on_error=True)
-            if self._active_system_tool_names is None:
-                try:
-                    assignment_count = await self._load_tool_assignments_from_db(db)
-                    logger.debug(f"Loaded {assignment_count} tool-agent assignments for tenant")
-                except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
-                    logger.error(f"Failed to load tool assignments: {e}")
-                    raise
+            try:
+                assignment_count = await self._load_tool_assignments_from_db(db)
+                logger.debug(f"Loaded {assignment_count} tool-agent assignments for tenant")
+            except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
+                logger.error(f"Failed to load tool assignments: {e}")
+                raise
 
             # Load user-created tools from tools table
             try:
@@ -295,6 +324,14 @@ class TenantToolState:
                         targets.update(agent_name_to_id)
                     expanded_targets[tool_name] = targets
 
+                await acquire_locks(
+                    session,
+                    [
+                        *(agent_lock_key(agent_id) for agent_id in agent_name_to_id.values()),
+                        *(tool_lock_key(tool_name) for tool_name in all_tools),
+                    ],
+                )
+
                 # --- Upsert tool metadata ---
                 tools_synced = 0
                 for tool_name, tool in all_tools.items():
@@ -338,38 +375,7 @@ class TenantToolState:
                     }
                     config = json.dumps(config_payload, default=str)
                     result = await session.execute(
-                        text("""
-                            INSERT INTO tools (id, name, description, configuration, is_system_tool, is_active)
-                            VALUES (gen_random_uuid(), :name, :description, CAST(:config AS jsonb), true, true)
-                            ON CONFLICT (name) DO UPDATE SET
-                                description = EXCLUDED.description,
-                                configuration = EXCLUDED.configuration
-                                    || CASE
-                                        WHEN tools.configuration ? 'require_approval'
-                                        THEN jsonb_build_object(
-                                            'require_approval',
-                                            tools.configuration->'require_approval'
-                                        )
-                                        ELSE '{}'::jsonb
-                                    END
-                                    || CASE
-                                        WHEN tools.configuration ? 'approval_timeout'
-                                        THEN jsonb_build_object(
-                                            'approval_timeout',
-                                            tools.configuration->'approval_timeout'
-                                        )
-                                        ELSE '{}'::jsonb
-                                    END,
-                                is_active = CASE
-                                    WHEN :runtime_visible_tool
-                                    THEN true
-                                    WHEN tools.configuration->>'disabled_reason' = 'removed_from_code'
-                                    THEN true
-                                    ELSE tools.is_active
-                                END,
-                                updated_at = CURRENT_TIMESTAMP
-                            WHERE tools.is_system_tool = true
-                        """),
+                        text(_SYSTEM_TOOL_UPSERT_SQL),
                         {
                             "name": tool_name,
                             "description": tool.description or f"Tool: {tool_name}",
@@ -381,14 +387,15 @@ class TenantToolState:
 
                 system_tool_rows = await session.execute(
                     text("""
-                        SELECT name FROM tools
+                        SELECT id::text, name FROM tools
                         WHERE is_system_tool = true
                           AND is_active = true
                           AND name = ANY(:active_names)
                     """),
                     {"active_names": list(active_tool_names)},
                 )
-                active_system_tool_names = {row.name for row in system_tool_rows.fetchall()}
+                active_system_tools = {row.name: row.id for row in system_tool_rows.fetchall()}
+                active_system_tool_names = set(active_system_tools)
 
                 customized_agent_rows = await session.execute(
                     text("""
@@ -419,19 +426,20 @@ class TenantToolState:
                         result = await session.execute(
                             text("""
                                 INSERT INTO agent_tools (
-                                    agent_id, tool_name, config, is_active, assignment_source
+                                    agent_id, tool_id, config, is_active, assignment_source
                                 )
                                 VALUES (
-                                    :agent_id, :tool_name, '{}'::jsonb, true, :assignment_source
+                                    :agent_id, CAST(:tool_id AS uuid), '{}'::jsonb, true, :assignment_source
                                 )
-                                ON CONFLICT (agent_id, tool_name) DO UPDATE SET
+                                ON CONFLICT (agent_id, tool_id) DO UPDATE SET
+                                    config = COALESCE(agent_tools.config, '{}'::jsonb) - 'disabled_reason',
                                     is_active = true,
                                     updated_at = CURRENT_TIMESTAMP
                                 WHERE agent_tools.assignment_source = :assignment_source
                             """),
                             {
                                 "agent_id": agent_id,
-                                "tool_name": tool_name,
+                                "tool_id": active_system_tools[tool_name],
                                 "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
                             },
                         )
@@ -446,9 +454,10 @@ class TenantToolState:
                     result = await session.execute(
                         text("""
                             DELETE FROM agent_tools at
-                            USING agents a
+                            USING agents a, tools t
                             WHERE at.agent_id = a.id
-                              AND at.tool_name = :tool_name
+                              AND at.tool_id = t.id
+                              AND t.name = :tool_name
                               AND at.assignment_source = :assignment_source
                               AND NOT (a.name = ANY(CAST(:valid_agent_names AS text[])))
                         """),
@@ -474,6 +483,10 @@ class TenantToolState:
                 stale_names = [row.name for row in stale_rows.fetchall()]
 
                 if stale_names:
+                    await acquire_locks(
+                        session,
+                        [tool_lock_key(tool_name) for tool_name in stale_names],
+                    )
                     result = await session.execute(
                         text("""
                             UPDATE tools
@@ -496,7 +509,7 @@ class TenantToolState:
                     result = await session.execute(
                         text("""
                             DELETE FROM agent_tools
-                            WHERE tool_name = ANY(:stale_names)
+                            WHERE tool_id IN (SELECT id FROM tools WHERE name = ANY(:stale_names))
                               AND assignment_source = :assignment_source
                         """),
                         {
@@ -546,10 +559,9 @@ class TenantToolState:
         """
         available_tools = []
 
-        # Code tools require both an active catalog row and an active assignment.
+        # The assignment snapshot already joins active catalog rows, so an
+        # active assignment is the complete runtime authority for code tools.
         for tool_name, tool in code_tools.items():
-            if self._active_system_tool_names is not None and tool_name not in self._active_system_tool_names:
-                continue
             if agent_name in self._tenant_active_assignments.get(tool_name, set()):
                 available_tools.append(tool)
 
@@ -577,7 +589,6 @@ class TenantToolState:
         """Mark state as stale so it reloads on next access."""
         self._loaded = False
         self._tenant_active_assignments.clear()
-        self._active_system_tool_names = None
         self._user_tools.clear()
 
 
@@ -798,6 +809,8 @@ class GlobalToolRegistry:
             available_tools = []
 
             for tool_name, tool in self._tools_by_name.items():
+                if tool_name in self._capability_tools:
+                    continue
                 # Check if tool is targeted to this agent or has no specific target
                 target_agents = self._decorator_declared_targets.get(tool_name, set())
                 target_roles = self._decorator_declared_role_targets.get(tool_name, set())
@@ -813,12 +826,17 @@ class GlobalToolRegistry:
             return available_tools
 
     def _code_tool_snapshot(self) -> tuple[dict[str, Tool], dict[str, set[str]], dict[str, set[str]]]:
-        """Return copied code-tool state for tenant-aware resolution."""
+        """Return copied assignable code-tool state for tenant-aware resolution."""
         with self._lock:
+            tools = {name: tool for name, tool in self._tools_by_name.items() if name not in self._capability_tools}
             return (
-                dict(self._tools_by_name),
-                {name: set(targets) for name, targets in self._decorator_declared_targets.items()},
-                {name: set(targets) for name, targets in self._decorator_declared_role_targets.items()},
+                tools,
+                {name: set(targets) for name, targets in self._decorator_declared_targets.items() if name in tools},
+                {
+                    name: set(targets)
+                    for name, targets in self._decorator_declared_role_targets.items()
+                    if name in tools
+                },
             )
 
     async def get_tenant_state(self) -> TenantToolState:
@@ -899,6 +917,18 @@ class GlobalToolRegistry:
         """Get all registered code-based tools."""
         with self._lock:
             return list(self._tools_by_name.values())
+
+    async def list_tenant_tools(self) -> list[Tool]:
+        """Get the current tenant's catalog tools, including user-created tools."""
+        tenant_state = await self.get_tenant_state()
+        with self._lock:
+            all_tools = list(self._tools_by_name.values())
+        # Add user tools that aren't already in code tools
+        code_names = {t.name for t in all_tools}
+        for tool in tenant_state.list_user_tools():
+            if tool.name not in code_names:
+                all_tools.append(tool)
+        return all_tools
 
     def is_capability_tool(self, tool_name: str) -> bool:
         """Check if a tool is a capability tool."""

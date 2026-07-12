@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 import types
 from typing import Any
 from unittest.mock import ANY, AsyncMock, Mock
@@ -14,9 +15,8 @@ from app.endpoints import (
     direct_runs as direct_run_endpoints,
     execution as execution_endpoints,
 )
-from app.endpoints.principal_guards import MACHINE_AGENT_CHAT_SCOPE
 from app.endpoints.shared import set_agent_registry
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
+from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.agents import _prompt_mixin as prompt_mixin_module
 from framework.agents.agent import Agent
 from framework.agents.message_seq import SEQ_KEY
@@ -24,7 +24,6 @@ from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.execution import request_preparation as request_preparation_module
 from framework.execution.runtime_context import RuntimeContext
-from framework.identity.principal import PrincipalRef
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
 from framework.utils import request_dedup as request_dedup_module
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -32,12 +31,10 @@ from tests.fixtures.principals import authenticated_principal_fixture, canonical
 # Mark all tests in this module as API tests
 pytestmark = [pytest.mark.api, pytest.mark.sub_agents, pytest.mark.streaming]
 
-_DIRECT_MACHINE_IDENTITY = PrincipalRef(
-    provider="auth0",
-    issuer="https://tenant.auth0.test",
-    subject="syncly-api-client@clients",
-    kind="service",
-)
+
+@asynccontextmanager
+async def _noop_execution_guard(**_kwargs):
+    yield
 
 
 class InMemoryAgentRegistry:
@@ -194,6 +191,14 @@ def test_registry(monkeypatch):
     )
     monkeypatch.setattr(direct_run_endpoints.ExecutionService, "start_execution_part", AsyncMock(return_value=None))
     monkeypatch.setattr(direct_run_endpoints, "enqueue_outbox", AsyncMock(return_value="outbox_row"))
+    monkeypatch.setattr(direct_run_endpoints, "get_database", AsyncMock(return_value=object()))
+    monkeypatch.setattr(direct_run_endpoints, "execution_guard", _noop_execution_guard)
+    monkeypatch.setattr(direct_run_endpoints, "require_active_agent_tools", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        direct_run_endpoints,
+        "require_active_sub_agent_relationships",
+        AsyncMock(return_value=None),
+    )
     try:
         yield registry
     finally:
@@ -1714,90 +1719,139 @@ async def test_tool_run_aggregated_events_returns_events_key(test_registry, monk
 
 
 @pytest.mark.asyncio
-async def test_tool_run_direct_rejects_unscoped_machine_principal(test_registry):
+async def test_tool_run_rejects_tool_disabled_after_cached_lookup(test_registry, monkeypatch):
+    from framework.services.agent_tool_assignment_service import AgentToolAuthorityError
     from framework.tools.tool import Tool
 
-    async def _unscoped_machine_principal() -> AuthenticatedPrincipal:
-        return authenticated_principal_fixture(
-            identity=_DIRECT_MACHINE_IDENTITY,
-            credential_identity=_DIRECT_MACHINE_IDENTITY,
-            email="syncly-api",
-            tenant_name="test-tenant",
-            auth0_client_id="syncly-api-client",
-            token_scopes=[],
-        )
+    ran = False
 
-    master = Agent(name="MainAgent", description="direct machine scope guard")
-    master.register_tool(Tool(name="machine_scope_tool", description="d", func=lambda: {"ok": True}))
+    def stale_tool() -> dict:
+        nonlocal ran
+        ran = True
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="stale direct tool")
+    master._db_agent_id = "db-agent-tool-race"
+    master.register_tool(Tool(name="stale_tool", description="stale", func=stale_tool))
     agent_id = test_registry.register(master)
-    app.dependency_overrides[get_current_user] = _unscoped_machine_principal
-    app.dependency_overrides[get_current_principal] = _unscoped_machine_principal
+    monkeypatch.setattr(
+        direct_run_endpoints,
+        "require_active_agent_tools",
+        AsyncMock(side_effect=AgentToolAuthorityError(["stale_tool"])),
+    )
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        response = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/machine_scope_tool/run",
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/stale_tool/run",
             json={
                 "arguments": {},
-                "conversation_id": "conv_machine_scope",
-                "message_id": "msg_machine_scope",
+                "conversation_id": "c_tool_race",
+                "message_id": "m_tool_race",
                 "stream": False,
             },
-            headers={"Authorization": "Bearer machine-token"},
+            headers={"Authorization": "Bearer test-token"},
         )
 
-    assert response.status_code == 403
-    assert response.json() == {"detail": "Machine token is missing required scope for direct tool execution."}
+    assert resp.status_code == 409
+    assert "no longer available" in resp.json()["detail"]
+    assert ran is False
 
 
 @pytest.mark.asyncio
-async def test_tool_run_direct_accepts_scoped_machine_principal_without_forwarding_bearer(test_registry):
-    from framework.context.tool_context import get_bearer_token, get_tenant_id, get_user_id
+async def test_tool_run_direct_fails_closed_when_tool_missing_from_fingerprint_snapshot(test_registry, monkeypatch):
+    """Fail-closed pin: a requested tool absent from the runtime's own fingerprint
+    snapshot must 409 even when the live DB row is active. Factory-built runtimes
+    always fingerprint every hydrated tool, so a missing entry means the runtime is
+    stale relative to its construction snapshot — the policy comparison must run
+    against an empty expected map (mismatch -> 409), never be skipped via None."""
+    from framework.services.agent_tool_assignment_service import (
+        ActiveAgentToolAssignments,
+        require_active_agent_tools,
+    )
     from framework.tools.tool import Tool
 
-    async def _scoped_machine_principal() -> AuthenticatedPrincipal:
-        return authenticated_principal_fixture(
-            identity=_DIRECT_MACHINE_IDENTITY,
-            credential_identity=_DIRECT_MACHINE_IDENTITY,
-            email="syncly-api",
-            tenant_name="test-tenant",
-            auth0_client_id="syncly-api-client",
-            token_scopes=[MACHINE_AGENT_CHAT_SCOPE],
-        )
+    ran = False
 
-    def machine_context_tool() -> dict[str, str | None]:
-        return {
-            "tenant": get_tenant_id(),
-            "user_id": get_user_id(),
-            "bearer_token": get_bearer_token(),
-        }
+    def orphan_tool() -> dict:
+        nonlocal ran
+        ran = True
+        return {"ok": True}
 
-    master = Agent(name="MainAgent", description="direct scoped machine execution")
-    master.register_tool(Tool(name="machine_context_tool", description="d", func=machine_context_tool))
+    master = Agent(name="MainAgent", description="snapshot pin")
+    master._db_agent_id = "db-agent-snapshot-pin"
+    master.register_tool(Tool(name="orphan_tool", description="d", func=orphan_tool))
+    master._active_tool_policy_fingerprints = {}
     agent_id = test_registry.register(master)
-    app.dependency_overrides[get_current_user] = _scoped_machine_principal
-    app.dependency_overrides[get_current_principal] = _scoped_machine_principal
+
+    # Real authority check; only the DB row fetch underneath is patched. The
+    # live side reports the tool active with a fingerprint the runtime never saw.
+    monkeypatch.setattr(direct_run_endpoints, "require_active_agent_tools", require_active_agent_tools)
+    live = {
+        "db-agent-snapshot-pin": ActiveAgentToolAssignments(
+            agent_id="db-agent-snapshot-pin",
+            agent_name="MainAgent",
+            tool_fingerprints=(("orphan_tool", "fp-live"),),
+        )
+    }
+    monkeypatch.setattr(
+        "framework.services.agent_tool_assignment_service.get_active_agent_tool_assignments",
+        AsyncMock(return_value=live),
+    )
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:
-        response = await ac.post(
-            f"/api/v1/agent/{agent_id}/tools/machine_context_tool/run",
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/orphan_tool/run",
             json={
                 "arguments": {},
-                "conversation_id": "conv_machine_context",
-                "message_id": "msg_machine_context",
+                "conversation_id": "c_snapshot_pin",
+                "message_id": "m_snapshot_pin",
                 "stream": False,
             },
-            headers={"Authorization": "Bearer machine-token"},
+            headers={"Authorization": "Bearer test-token"},
         )
 
-    assert response.status_code == 200
-    end_event = next(event for event in response.json()["events"] if event["type"] == "end")
-    assert end_event["content"]["result"] == {
-        "tenant": "test-tenant",
-        "user_id": _DIRECT_MACHINE_IDENTITY.user_id,
-        "bearer_token": None,
-    }
+    assert resp.status_code == 409
+    assert "orphan_tool" in resp.json()["detail"]
+    assert ran is False
+
+
+@pytest.mark.asyncio
+async def test_subagent_run_rejects_relationship_disabled_after_cached_lookup(test_registry, monkeypatch):
+    from framework.services.agent_relationship_authority_service import InactiveSubAgentRelationshipError
+
+    master = Agent(name="MainAgent", description="stale direct sub-agent")
+    sub_agent = MinimalSubAgent()
+    master.register_sub_agent(sub_agent)
+    agent_id = test_registry.register(master)
+
+    async def _get_conversation(conversation_id: str, **_kwargs):
+        return _conversation_stub(conversation_id, agent_id=sub_agent.id)
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _get_conversation)
+    monkeypatch.setattr(
+        direct_run_endpoints,
+        "require_active_sub_agent_relationships",
+        AsyncMock(side_effect=InactiveSubAgentRelationshipError([sub_agent.id])),
+    )
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/subagents/{sub_agent.id}/run",
+            json={
+                "message": "run",
+                "conversation_id": "c_relationship_race",
+                "message_id": "m_relationship_race",
+                "stream": False,
+                "verbose": False,
+            },
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 409
+    assert "no longer available" in resp.json()["detail"]
 
 
 @pytest.mark.asyncio
@@ -2161,6 +2215,75 @@ async def test_tool_run_direct_honors_agent_approval_override(test_registry, mon
     assert fake_manager.config is not None and fake_manager.config.enabled is True
     assert any(event.get("type") == "approval_required" for event in events)
     assert any(event.get("type") == "approval_denied" for event in events)
+    assert not executed
+
+
+@pytest.mark.asyncio
+async def test_tool_run_direct_blocks_tool_disabled_during_approval_wait(test_registry, monkeypatch):
+    """A tool disabled mid-approval-wait must not execute after approval: the
+    on_approved recheck raises the authority error through the tool-error path."""
+    from framework.models.approval_models import ApprovalConfig, ApprovalResponse, ApprovalStatus
+    from framework.services import executable_approval as approval_module
+    from framework.services.agent_tool_assignment_service import AgentToolAuthorityError
+    from framework.tools.tool import Tool
+
+    class _FakeApprovalManager:
+        async def register_pending_request(self, request, config):
+            future = asyncio.get_running_loop().create_future()
+            future.set_result(
+                ApprovalResponse(
+                    request_id=request.id,
+                    status=ApprovalStatus.APPROVED,
+                    approver="tester",
+                )
+            )
+            return future
+
+    monkeypatch.setattr(approval_module, "get_approval_manager", lambda: _FakeApprovalManager())
+
+    executed = False
+
+    def gated_tool() -> dict:
+        nonlocal executed
+        executed = True
+        return {"ok": True}
+
+    master = Agent(name="MainAgent", description="direct approval race")
+    master.register_tool(Tool(name="gated_tool", description="d", func=gated_tool))
+    master.tool_manager.set_approval_override(
+        "gated_tool",
+        ApprovalConfig(enabled=True, timeout_seconds=30),
+    )
+    agent_id = test_registry.register(master)
+
+    # The pre-run check sees the tool active; the post-approval recheck sees it disabled.
+    authority_check = AsyncMock(side_effect=[None, AgentToolAuthorityError(["gated_tool"])])
+    monkeypatch.setattr(direct_run_endpoints, "require_active_agent_tools", authority_check)
+
+    async def _mock_create_conversation(**kwargs):
+        return _conversation_stub(
+            "conv_gated_race_test",
+            agent_id=kwargs.get("agent_id", agent_id),
+            origin_type=kwargs.get("origin_type"),
+        )
+
+    monkeypatch.setattr(execution_endpoints.ConversationService, "create_conversation", _mock_create_conversation)
+
+    transport = ASGITransport(app=app)
+    async with AsyncClient(transport=transport, base_url="http://test") as ac:
+        resp = await ac.post(
+            f"/api/v1/agent/{agent_id}/tools/gated_tool/run",
+            json={"arguments": {}, "stream": False},
+            headers={"Authorization": "Bearer test-token"},
+        )
+
+    assert resp.status_code == 200
+    events = resp.json()["events"]
+    assert any(event.get("type") == "approval_required" for event in events)
+    error_events = [event for event in events if event.get("type") == "error"]
+    assert error_events, "the post-approval authority failure must surface as a tool error"
+    assert any("gated_tool" in str(event.get("content")) for event in error_events)
+    assert authority_check.await_count == 2
     assert not executed
 
 

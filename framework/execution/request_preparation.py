@@ -3,7 +3,7 @@ from __future__ import annotations
 from html import escape
 from typing import Any
 
-from config.settings import MAIN_AGENT_NAME
+from framework.agents.identity import is_main_agent_name
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
@@ -94,7 +94,7 @@ def _build_request_context(
         if user_profile.get("is_manager"):
             request_context.user_is_manager = True
 
-    personalization_data = _extract_personalization(user_settings) if agent_name == MAIN_AGENT_NAME else None
+    personalization_data = _extract_personalization(user_settings) if is_main_agent_name(agent_name) else None
     if personalization_data is not None:
         request_context.personalization = personalization_data
 

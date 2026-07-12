@@ -9,7 +9,7 @@ import asyncio
 import json
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 from pydantic import BaseModel
 import pytest
@@ -34,9 +34,19 @@ from framework.agents.tool_executor import (
     _record_context_error,
     _remember_failed_tool_call,
     _response_part_type_for_dispatch_role,
+    _runner_agent_context,
     _should_persist_interaction_event,
     _tool_result_retrieval_source_or_none,
     _ToolCallBatch,
+)
+from framework.context.tool_context import (
+    clear_context,
+    get_agent_id,
+    get_agent_name,
+    get_available_tool_names,
+    set_agent_id,
+    set_agent_name,
+    set_available_tool_names,
 )
 from framework.exceptions import ToolExecutionError
 from framework.models.enums import ExecutionType, MessageRole
@@ -58,6 +68,30 @@ from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 from framework.tools.ui_only_fields import llm_facing_result
 
 pytestmark = [pytest.mark.unit]
+
+
+def test_runner_agent_context_restores_parent_tool_catalog() -> None:
+    class ChildExecutable:
+        @staticmethod
+        def _bind_agent_context() -> None:
+            set_agent_id("child-id")
+            set_agent_name("ChildAgent")
+
+    clear_context()
+    set_agent_id("parent-id")
+    set_agent_name("ParentAgent")
+    set_available_tool_names({"parent_tool"})
+    try:
+        with _runner_agent_context(ChildExecutable()):
+            set_available_tool_names({"child_tool"})
+            assert get_agent_id() == "child-id"
+            assert get_agent_name() == "ChildAgent"
+
+        assert get_agent_id() == "parent-id"
+        assert get_agent_name() == "ParentAgent"
+        assert get_available_tool_names() == frozenset({"parent_tool"})
+    finally:
+        clear_context()
 
 
 # ---------------------------------------------------------------------------
@@ -960,6 +994,117 @@ async def test_normal_tool_run_receives_conversation_history():
         pass
 
     assert captured_kwargs["conversation_history"] is history
+
+
+class _RecheckSession:
+    async def __aenter__(self) -> "_RecheckSession":
+        return self
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+
+class _RecheckDb:
+    """The pre-dispatch recheck shares one session across both authority reads."""
+
+    def async_session_factory(self) -> _RecheckSession:
+        return _RecheckSession()
+
+
+@pytest.mark.asyncio
+async def test_tool_batch_rechecks_database_authority_before_dispatch(monkeypatch):
+    class _RaceTool:
+        id = "tool_race"
+        name = "disabled_during_turn"
+        role = ExecutionType.TOOL
+
+        def run(self, **_kwargs):
+            raise AssertionError("a tool disabled after the LLM response must not run")
+
+    class _RaceToolManager(_StubToolManager):
+        tool = _RaceTool()
+
+        def get_tool(self, _name: str):
+            return self.tool
+
+    db = _RecheckDb()
+    authority_check = AsyncMock(side_effect=RuntimeError("disabled during turn"))
+    monkeypatch.setattr("framework.agents.tool_executor.get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr("framework.agents.tool_executor.require_active_agent_tools", authority_check)
+    executor = ToolExecutor(
+        tool_manager=_RaceToolManager(),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+        agent_id="agent-id",
+        expected_tool_fingerprints={"disabled_during_turn": "policy-v1"},
+    )
+    ctx = _make_context()
+
+    with pytest.raises(RuntimeError, match="disabled during turn"):
+        async for _ in executor.execute(
+            tool_calls=[_tool_call("disabled_during_turn", call_id="call-race")],
+            context=ctx,
+        ):
+            pass
+
+    authority_check.assert_awaited_once_with(
+        db,
+        "agent-id",
+        {"disabled_during_turn"},
+        {"disabled_during_turn": "policy-v1"},
+        session=ANY,
+    )
+    assert ctx.conversation_history == []
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_batch_rechecks_relationship_authority_before_dispatch(monkeypatch):
+    class _RaceSubAgent:
+        id = "child-id"
+        _db_agent_id = "child-id"
+        name = "RemovedChild"
+        role = ExecutionType.SUB_AGENT
+
+        def run(self, **_kwargs):
+            raise AssertionError("a detached child must not run")
+
+    class _RaceToolManager(_StubToolManager):
+        sub_agent = _RaceSubAgent()
+
+        def get_tool(self, _name: str):
+            return self.sub_agent
+
+    db = _RecheckDb()
+    relationship_check = AsyncMock(side_effect=RuntimeError("relationship disabled during turn"))
+    monkeypatch.setattr("framework.agents.tool_executor.get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.require_active_sub_agent_relationships",
+        relationship_check,
+    )
+    executor = ToolExecutor(
+        tool_manager=_RaceToolManager(),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+        agent_id="parent-id",
+        expected_sub_agent_fingerprints={"child-id": "approval-v1"},
+    )
+    ctx = _make_context()
+
+    with pytest.raises(RuntimeError, match="relationship disabled during turn"):
+        async for _ in executor.execute(
+            tool_calls=[_tool_call("RemovedChild", call_id="call-child-race")],
+            context=ctx,
+        ):
+            pass
+
+    relationship_check.assert_awaited_once_with(
+        db,
+        "parent-id",
+        {"child-id"},
+        {"child-id": "approval-v1"},
+        session=ANY,
+    )
+    assert ctx.conversation_history == []
 
 
 @pytest.mark.asyncio

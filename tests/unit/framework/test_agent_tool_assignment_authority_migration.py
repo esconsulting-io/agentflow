@@ -111,7 +111,7 @@ def test_agent_tool_assignment_authority_upgrade_and_downgrade_contract() -> Non
 
 def test_agent_tool_assignment_model_matches_authority_contract() -> None:
     source_column = AgentTools.__table__.c.assignment_source
-    tool_name_column = AgentTools.__table__.c.tool_name
+    tool_id_column = AgentTools.__table__.c.tool_id
     config_column = AgentTools.__table__.c.config
     constraints = {
         constraint.name: str(constraint.sqltext)
@@ -124,4 +124,4 @@ def test_agent_tool_assignment_model_matches_authority_contract() -> None:
     assert config_column.nullable is False
     assert constraints["check_agent_tools_assignment_source"] == ("assignment_source IN ('system_default', 'user')")
     assert constraints["check_agent_tools_config_object"] == "jsonb_typeof(config) = 'object'"
-    assert {foreign_key.target_fullname for foreign_key in tool_name_column.foreign_keys} == {"tools.name"}
+    assert {foreign_key.target_fullname for foreign_key in tool_id_column.foreign_keys} == {"tools.id"}

@@ -233,6 +233,7 @@ async def handle_executable_approval_workflow(
     agent_name: str | None,
     display_metadata: dict[str, Any] | None = None,
     validate_modified_arguments: Callable[[dict[str, Any]], dict[str, Any]] | None = None,
+    on_approved: Callable[[], Awaitable[None]] | None = None,
     call_id: str | None = None,
     parent_call_id: str | None = None,
     root_call_id: str | None = None,
@@ -241,6 +242,12 @@ async def handle_executable_approval_workflow(
 
     ``arguments`` is mutated in place when an approver supplies modified
     arguments.
+
+    ``on_approved`` runs after an approving response and before control returns
+    to the caller — the last chance to revalidate execution permission that may have
+    changed during the (up to timeout-long) approval wait. Raising from it
+    aborts dispatch through the standard tool-error path.
+
     """
     effective_config = apply_tool_approval_policy(tool_name, approval_config)
     if not (effective_config and effective_config.enabled):
@@ -468,6 +475,8 @@ async def handle_executable_approval_workflow(
         arguments.clear()
         arguments.update(updated_args)
 
+    if on_approved is not None:
+        await on_approved()
     yield Event(
         type=EventType.APPROVAL_APPROVED,
         call_id=event_call_id,

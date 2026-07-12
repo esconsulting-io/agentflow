@@ -6,6 +6,8 @@ tags:
   - artifact
   - html
   - design
+requires_tools:
+  - create_html_canvas
 ---
 
 # HTML Canvas Playbook

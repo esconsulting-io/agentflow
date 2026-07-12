@@ -2,7 +2,7 @@
 """ToolExecutor — concurrent tool execution + event streaming for Agent."""
 
 import asyncio
-from collections.abc import Callable, Iterator
+from collections.abc import Awaitable, Callable, Iterator
 import contextlib
 import dataclasses
 import json
@@ -35,11 +35,14 @@ from framework.context.tool_context import (
     ensure_request_cache,
     get_agent_id,
     get_agent_name,
+    get_available_tool_names,
     get_tenant_id,
     get_user_id,
     set_agent_id,
     set_agent_name,
+    set_available_tool_names,
 )
+from framework.database.connection import get_database
 from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
 from framework.execution.workflow_simulation import (
@@ -69,6 +72,8 @@ from framework.observability.llmobs import (
     start_llmobs_span,
 )
 from framework.security.redaction import redact_text, redact_value
+from framework.services.agent_relationship_authority_service import require_active_sub_agent_relationships
+from framework.services.agent_tool_assignment_service import require_active_agent_tools, session_scope
 from framework.services.executable_approval import (
     approval_terminal_event_from_event,
     handle_executable_approval_workflow,
@@ -81,6 +86,7 @@ from framework.services.execution_contract import (
     response_part_type_for_kind,
     terminal_outcome_from_metadata,
 )
+from framework.services.execution_guard import execution_guard
 from framework.services.execution_service import ExecutionService
 from framework.services.graphql_client import get_internal_api_token
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
@@ -209,12 +215,14 @@ def _runner_agent_context(executable: Any) -> Iterator[None]:
 
     previous_agent_id = get_agent_id()
     previous_agent_name = get_agent_name()
+    previous_available_tool_names = get_available_tool_names()
     bind_agent_context()
     try:
         yield
     finally:
         set_agent_id(previous_agent_id)
         set_agent_name(previous_agent_name)
+        set_available_tool_names(previous_available_tool_names)
 
 
 def _should_persist_interaction_event(
@@ -907,19 +915,87 @@ class ToolExecutor:
         memory_manager: "ConversationMemoryManager",
         agent_name: str,
         agent_id: str | None = None,
+        sub_agent_parent_id: str | None = None,
+        expected_tool_fingerprints: dict[str, str] | None = None,
+        expected_sub_agent_fingerprints: dict[str, str] | None = None,
         agent_state_scope_key: str | None = None,
         allowed_tool_names: set[str] | None = None,
     ):
         self.tool_manager = tool_manager
         self.memory_manager = memory_manager
         self.agent_name = agent_name
+        # ``agent_id`` is the agent whose tool assignments are checked (a
+        # tool-inheriting scoped sub-agent points it at its parent).
+        # ``sub_agent_parent_id`` is the relationship parent id — always this
+        # runtime's own DB id — so a
+        # scoped agent dispatching its own children queries its own edges, not
+        # its parent's.
         self.agent_id = agent_id
+        self.sub_agent_parent_id = sub_agent_parent_id if sub_agent_parent_id is not None else agent_id
+        self.expected_tool_fingerprints = expected_tool_fingerprints
+        self.expected_sub_agent_fingerprints = expected_sub_agent_fingerprints
         self.agent_state_scope_key = agent_state_scope_key
         self.allowed_tool_names = allowed_tool_names
         # Agent._prepare_run creates one ToolExecutor for one _do() run. Keep
         # failed-call memory across execute() calls in that run so the model's
         # next loop iteration cannot pay for the same failed call again.
         self._failed_tool_call_results: dict[tuple[str, str], dict[str, Any]] = {}
+
+    @staticmethod
+    def _require_sub_agent_id(tool_obj: Any, tool_name: str) -> str:
+        """Resolve a sub-agent tool's DB id, failing closed when it has none."""
+        child_id = getattr(tool_obj, "_db_agent_id", None) or getattr(tool_obj, "id", None)
+        if child_id is None:
+            raise RuntimeError(
+                f"Sub-agent tool '{tool_name}' has no resolvable agent id; cannot revalidate its dispatch permission."
+            )
+        return str(child_id)
+
+    def _build_tool_execution_recheck(self, tool_name: str) -> "Callable[[], Awaitable[None]] | None":
+        """Callback that revalidates one plain tool after an approval wait."""
+        if self.agent_id is None:
+            return None
+        agent_id = self.agent_id
+        expected = self.expected_tool_fingerprints
+
+        async def _recheck() -> None:
+            db = await get_database()
+            await require_active_agent_tools(db, agent_id, {tool_name}, expected)
+
+        return _recheck
+
+    def _build_sub_agent_execution_recheck(self, child_id: str) -> "Callable[[], Awaitable[None]] | None":
+        """Callback that revalidates one sub-agent relationship after approval."""
+        if self.sub_agent_parent_id is None:
+            return None
+        parent_id = self.sub_agent_parent_id
+        expected = self.expected_sub_agent_fingerprints
+
+        async def _recheck() -> None:
+            db = await get_database()
+            await require_active_sub_agent_relationships(db, parent_id, {child_id}, expected)
+
+        return _recheck
+
+    def _build_tool_execution_guard(self, tool_name: str) -> Any | None:
+        """Build the guard Tool enters after its approval workflow returns."""
+        if self.agent_id is None:
+            return None
+        return execution_guard(
+            agent_id=self.agent_id,
+            tool_names={tool_name},
+            expected_tool_fingerprints=self.expected_tool_fingerprints,
+        )
+
+    def _build_sub_agent_execution_guard(self, child_id: str) -> Any | None:
+        """Build the guard for the entire child-agent execution."""
+        if self.sub_agent_parent_id is None:
+            return None
+        return execution_guard(
+            parent_agent_id=self.sub_agent_parent_id,
+            child_agent_ids={child_id},
+            expected_relationship_fingerprints=self.expected_sub_agent_fingerprints,
+        )
 
     def _resolve_tool_call_for_execution(
         self,
@@ -988,6 +1064,49 @@ class ToolExecutor:
         tool_calls = well_formed
         if not tool_calls:
             return
+
+        # Cached Agent objects are construction accelerators, never execution
+        # permission. Recheck the whole plain-tool batch against the active DB
+        # assignment snapshot immediately before creating any runners. Plain
+        # tools validate assignment/config identity; sub-agents validate the
+        # active parent-child relationship.
+        requested_tool_names: set[str] = set()
+        requested_sub_agent_ids: set[str] = set()
+        for tool_call in tool_calls:
+            name = _tool_call_function_name(tool_call)
+            if name is None:
+                continue
+            tool_obj = self.tool_manager.get_tool(name)
+            if tool_obj is None:
+                # Unknown tool names are left for the dispatch loop, which fails
+                # them with tool-not-found; there is no assignment to recheck.
+                continue
+            if tool_obj.role == ExecutionType.SUB_AGENT:
+                requested_sub_agent_ids.add(self._require_sub_agent_id(tool_obj, name))
+            else:
+                requested_tool_names.add(tool_obj.name)
+
+        recheck_tools = self.agent_id is not None and bool(requested_tool_names)
+        recheck_relationships = self.sub_agent_parent_id is not None and bool(requested_sub_agent_ids)
+        if recheck_tools or recheck_relationships:
+            db = await get_database()
+            async with session_scope(db, None) as recheck_session:
+                if recheck_tools:
+                    await require_active_agent_tools(
+                        db,
+                        self.agent_id,
+                        requested_tool_names,
+                        self.expected_tool_fingerprints,
+                        session=recheck_session,
+                    )
+                if recheck_relationships:
+                    await require_active_sub_agent_relationships(
+                        db,
+                        self.sub_agent_parent_id,
+                        requested_sub_agent_ids,
+                        self.expected_sub_agent_fingerprints,
+                        session=recheck_session,
+                    )
 
         turn_params = dataclasses.replace(
             params,
@@ -2047,6 +2166,12 @@ class ToolExecutor:
             run_kwargs["execution_timeout_override"] = self.tool_manager.get_execution_timeout_override(tool_name)
         if batch.mcp_use_user_credential:
             run_kwargs["mcp_use_user_credential"] = True
+        on_approved = self._build_tool_execution_recheck(tool_name)
+        if on_approved is not None:
+            run_kwargs["on_approved"] = on_approved
+        execution_guard_context = self._build_tool_execution_guard(tool_name)
+        if execution_guard_context is not None:
+            run_kwargs["execution_guard"] = execution_guard_context
         dispatch_extra_config = {
             "tool_auth": tool_obj.auth,
             "tool_supports_async": tool_obj.supports_async,
@@ -2142,6 +2267,7 @@ class ToolExecutor:
                     tool_name,
                     updated,
                 ),
+                on_approved=self._build_sub_agent_execution_recheck(self._require_sub_agent_id(tool_obj, tool_name)),
                 call_id=tool_call_id,
                 parent_call_id=context.call_id,
                 root_call_id=context.root_call_id,
@@ -2439,19 +2565,29 @@ class ToolExecutor:
                     tool_obj,
                     is_sub_agent=is_sub_agent,
                 )
-                runner_consumption_result = await _consume_runner_events(
-                    runner=runner,
-                    context=context,
-                    event_queue=batch.event_queue,
-                    tool_obj=tool_obj,
-                    tool_name=tool_name,
-                    tool_call_id=tool_call_id,
-                    is_sub_agent=is_sub_agent,
-                    display_metadata=display_metadata,
-                    emit_synthetic_progress=emit_synthetic_progress,
-                    event_timeout=_event_timeout,
-                    persist_foreground_interaction=self._persist_foreground_interaction,
-                )
+                consume_kwargs = {
+                    "runner": runner,
+                    "context": context,
+                    "event_queue": batch.event_queue,
+                    "tool_obj": tool_obj,
+                    "tool_name": tool_name,
+                    "tool_call_id": tool_call_id,
+                    "is_sub_agent": is_sub_agent,
+                    "display_metadata": display_metadata,
+                    "emit_synthetic_progress": emit_synthetic_progress,
+                    "event_timeout": _event_timeout,
+                    "persist_foreground_interaction": self._persist_foreground_interaction,
+                }
+                if is_sub_agent:
+                    child_id = self._require_sub_agent_id(tool_obj, tool_name)
+                    execution_guard_context = self._build_sub_agent_execution_guard(child_id)
+                    if execution_guard_context is None:
+                        runner_consumption_result = await _consume_runner_events(**consume_kwargs)
+                    else:
+                        async with execution_guard_context:
+                            runner_consumption_result = await _consume_runner_events(**consume_kwargs)
+                else:
+                    runner_consumption_result = await _consume_runner_events(**consume_kwargs)
                 final_result = runner_consumption_result.final_result
                 terminal_part_seq = runner_consumption_result.terminal_part_seq
                 terminal_event_seen = runner_consumption_result.terminal_event_seen

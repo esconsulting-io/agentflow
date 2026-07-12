@@ -17,7 +17,6 @@ def agent_model_to_config(db_agent: AgentModel) -> AgentConfig:
         icon_type=getattr(db_agent, "icon_type", "heroicon"),
         created_by_user_id=db_agent.created_by_user_id,
         is_system_agent=db_agent.is_system_agent,
-        tool_count=db_agent.tool_count,
         sub_agent_count=db_agent.sub_agent_count,
         llm_config=db_agent.llm_config or {},
         system_prompt=db_agent.system_prompt,

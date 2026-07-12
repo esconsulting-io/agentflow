@@ -355,6 +355,77 @@ class TestMiddlewareBasics:
             _unregister_test_artifact("restricted_artifact")
 
     @pytest.mark.asyncio
+    async def test_model_authored_non_llm_type_passes_through(self, monkeypatch):
+        """A non-LLM-authored type the model hand-writes in prose is never parsed.
+
+        ``Agent._resolve_allowed_artifact_types`` strips
+        ``NON_LLM_AUTHORED_ARTIFACT_TYPES`` (podcast_episode, model_council, ...)
+        from the allowed set, so such a type is a known artifact yet absent from
+        ``allowed_artifact_types``. A fabricated body the model emits in prose
+        must pass through as plain text rather than becoming a rendered artifact.
+        This fixture stands in for one of those types.
+        """
+        _register_test_artifact("non_llm_authored_fixture", supports_streaming=False)
+        try:
+
+            async def fail_create_artifact(**_kwargs):
+                raise AssertionError("create_artifact should not be called for model-authored non-LLM types")
+
+            monkeypatch.setattr(
+                "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+                fail_create_artifact,
+            )
+            middleware = ArtifactMiddleware(
+                conversation_id="conv_test_123",
+                message_id="msg_test_456",
+                allowed_artifact_types=frozenset({"draft_email"}),
+            )
+
+            xml = "<non_llm_authored_fixture><verdict>fabricated deliberation</verdict></non_llm_authored_fixture>"
+            result = await middleware.process_chunk(xml)
+
+            assert result == xml
+            assert middleware.in_tag is False
+            assert middleware.streamed_artifact_ids == []
+        finally:
+            _unregister_test_artifact("non_llm_authored_fixture")
+
+    @pytest.mark.asyncio
+    async def test_tool_produced_non_llm_type_still_renders_via_force_streaming(self, monkeypatch):
+        """The owning tool's ``force_streaming_artifact_types`` still renders the type.
+
+        Even with ``allowed_artifact_types`` excluding it (matching the resolver),
+        the tool-produced artifact must render — the gate only closes the
+        model-authored prose path, not the tool output path.
+        """
+        _register_test_artifact("non_llm_authored_fixture", supports_streaming=False)
+        try:
+            created: list[dict] = []
+
+            async def fake_create_artifact(**kwargs):
+                created.append(kwargs)
+                return SimpleNamespace(id="art_forced_123", content=kwargs["content"], state=kwargs.get("state") or {})
+
+            monkeypatch.setattr(
+                "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+                fake_create_artifact,
+            )
+            middleware = ArtifactMiddleware(
+                conversation_id="conv_test_123",
+                message_id="msg_test_456",
+                allowed_artifact_types=frozenset({"draft_email"}),
+                force_streaming_artifact_types={"non_llm_authored_fixture"},
+            )
+
+            xml = "<non_llm_authored_fixture><title>OK</title></non_llm_authored_fixture>"
+            result = await middleware.process_chunk(xml)
+
+            assert created and created[0]["artifact_type"] == "non_llm_authored_fixture"
+            assert artifact_marker("non_llm_authored_fixture", "art_forced_123", "complete", True) in result
+        finally:
+            _unregister_test_artifact("non_llm_authored_fixture")
+
+    @pytest.mark.asyncio
     async def test_literal_artifact_tag_inside_inline_code_passthrough(
         self,
         middleware,

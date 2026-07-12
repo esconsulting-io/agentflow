@@ -6,6 +6,8 @@ tags:
   - audio
   - podcast
   - briefing
+requires_tools:
+  - create_podcast_episode
 ---
 
 # Podcast Production

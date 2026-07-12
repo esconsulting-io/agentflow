@@ -10,6 +10,9 @@ tags:
 
 # Account Magazine
 
+Use only tools present in the current tool catalog. Treat every named data or artifact tool below as conditional;
+skip unavailable sources and say which evidence could not be gathered instead of implying that capability exists.
+
 Create a roughly 10-page horizontal-swipe editorial magazine as a single self-contained HTML file. Renders in an isolated iframe — Google Fonts, viewport units, horizontal scroll-snap all work.
 
 > [!IMPORTANT]

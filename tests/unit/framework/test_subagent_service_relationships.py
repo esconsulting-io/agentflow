@@ -56,7 +56,6 @@ class _DbAgent:
     icon_type: str = "heroicon"
     created_by_user_id: str | None = None
     is_system_agent: bool = True
-    tool_count: int = 0
     sub_agent_count: int = 0
     llm_config: dict[str, Any] | None = None
     system_prompt: str | None = None
@@ -86,7 +85,6 @@ class _DbAgent:
             icon_type=agent.icon_type,
             created_by_user_id=agent.created_by_user_id,
             is_system_agent=agent.is_system_agent,
-            tool_count=agent.tool_count,
             sub_agent_count=agent.sub_agent_count,
             llm_config=agent.llm_config,
             system_prompt=agent.system_prompt,
@@ -128,22 +126,67 @@ class _FakeSession:
             )
         if "FROM tools" in sql:
             requested = self._requested_values(bound_params)
-            return _Result(rows=[(name,) for name in sorted(requested & self.agents_db.active_tool_names)])
+            return _Result(rows=[(tool_id,) for tool_id in sorted(requested & self.agents_db.active_tool_ids)])
+        if "FROM agents" in sql and "agents.id IN" in sql:
+            requested_ids = {
+                str(agent_id)
+                for value in bound_params.values()
+                for agent_id in (value if isinstance(value, list | tuple) else [value])
+            }
+            active_only = "agents.is_active IS true" in sql or "agents.is_active = true" in sql
+            return _Result(
+                rows=[
+                    (agent_id,)
+                    for agent_id in requested_ids
+                    if agent_id in self.agents and (not active_only or self.agents[agent_id].is_active)
+                ]
+            )
+        if sql.lstrip().startswith("SELECT agent_subagents.parent_id"):
+            child_id = next(
+                (str(value) for key, value in bound_params.items() if "child_id" in key),
+                None,
+            )
+            return _Result(
+                rows=[
+                    (parent_id,)
+                    for (parent_id, edge_child_id), enabled in self.edges.items()
+                    if edge_child_id == child_id and enabled
+                ]
+            )
         if "JOIN agents" in sql and "agent_subagents" in sql:
             parent_id = bound_params.get("parent_id") or bound_params.get("parent_id_1")
             active_only = "agent_subagents.is_active IS true" in sql or "agent_subagents.is_active = true" in sql
+            active_agents_only = "agents.is_active IS true" in sql or "agents.is_active = true" in sql
             exclude_system = "agents.is_system_agent IS false" in sql or "agents.is_system_agent = false" in sql
             rows = []
             for (parent, child_id), enabled in self.edges.items():
                 if parent != parent_id or (active_only and not enabled):
                     continue
                 child = self.agents.get(child_id)
-                if child is None or (exclude_system and child.is_system_agent):
+                if (
+                    child is None
+                    or (active_agents_only and not child.is_active)
+                    or (exclude_system and child.is_system_agent)
+                ):
                     continue
                 rows.append((_DbAgent.from_config(child), enabled))
             return _Result(rows=rows)
         if "SELECT parent_id, child_id FROM agent_subagents" in sql:
             return _Result(rows=[edge for edge, enabled in self.edges.items() if enabled])
+        if "agent_subagents.child_id, agent_subagents.parent_id" in sql:
+            requested_child_ids = {
+                str(child_id)
+                for value in bound_params.values()
+                if isinstance(value, list | tuple)
+                for child_id in value
+            }
+            return _Result(
+                rows=sorted(
+                    (child_id, parent_id)
+                    for (parent_id, child_id), enabled in self.edges.items()
+                    if enabled and (not requested_child_ids or child_id in requested_child_ids)
+                )
+            )
         if "SELECT child_id, is_active FROM agent_subagents" in sql:
             parent_id = params["parent_id"]
             active_only = "is_active = true" in sql
@@ -164,6 +207,10 @@ class _FakeSession:
             if edge not in self.edges:
                 return _Result()
             return _Result(rows=[(self.edges[edge],)])
+        if "SELECT parent_id FROM agent_subagents" in sql:
+            child_id = params["child_id"]
+            rows = [(parent_id,) for (parent_id, child), enabled in self.edges.items() if child == child_id and enabled]
+            return _Result(rows=rows)
         if "INSERT INTO agent_subagents" in sql:
             edge = (params["parent_id"], params["child_id"])
             self.inserted_edges.append(edge)
@@ -173,14 +220,25 @@ class _FakeSession:
             edge = (params["parent_id"], params["child_id"])
             if edge not in self.edges:
                 return _Result(rowcount=0)
-            self.edges[edge] = bool(params["enabled"])
+            self.edges[edge] = bool(params.get("is_active", False))
             return _Result(rowcount=1)
         if "UPDATE agents SET sub_agent_count" in sql:
             self.count_refreshes.append(params["parent_id"])
             return _Result(rowcount=1)
+        if "DELETE FROM agents" in sql:
+            agent_id = next((str(value) for key, value in bound_params.items() if "id" in key), None)
+            if agent_id is None or agent_id not in self.agents:
+                return _Result(rowcount=0)
+            self.agents.pop(agent_id)
+            self.edges = {edge: enabled for edge, enabled in self.edges.items() if agent_id not in edge}
+            self.agents_db.deleted_agents.append(agent_id)
+            return _Result(rowcount=1)
         return _Result()
 
     async def commit(self):
+        return None
+
+    async def flush(self):
         return None
 
     def _requested_active_catalog_ids(self, params: dict[str, Any], resource: str) -> list[str]:
@@ -221,23 +279,25 @@ class _FakeDB:
         self.session.agents_db = self
         self.updates: list[tuple[str, dict[str, Any]]] = []
         self.deleted_agents: list[str] = []
-        self.active_tools: dict[str, set[str]] = {}
-        self.active_tool_names: set[str] = {"kept_tool", "new_tool", "old_tool", "stale_db_tool"}
+        self.tool_ids = {
+            name: str(uuid.uuid5(uuid.NAMESPACE_URL, f"https://agentflow.test/tools/{name}"))
+            for name in ("kept_tool", "new_tool", "old_tool", "stale_db_tool")
+        }
+        self.active_tool_ids: set[str] = set(self.tool_ids.values())
         self.replaced_tool_assignments: list[tuple[str, list[str]]] = []
         self.active_knowledge_bases: dict[str, set[str]] = {}
         self.active_skill_ids: set[str] = set()
         self.active_artifact_ids: set[str] = set()
         self.active_skills: dict[str, set[str]] = {}
         self.active_artifacts: dict[str, set[str]] = {}
-        self.assigned_tools: list[tuple[str, str]] = []
-        self.unassigned_tools: list[tuple[str, str]] = []
         self.assigned_knowledge_bases: list[tuple[str, str]] = []
         self.unassigned_knowledge_bases: list[tuple[str, str]] = []
         self.assigned_skills: list[tuple[str, str]] = []
         self.unassigned_skills: list[tuple[str, str]] = []
         self.assigned_artifacts: list[tuple[str, str]] = []
         self.unassigned_artifacts: list[tuple[str, str]] = []
-        self.fail_assign_tool_name: str | None = None
+        self.fail_assign_tool_id: str | None = None
+        self.tool_approval_overrides: dict[str, bool] = {}
         self.get_agent_calls: list[str] = []
 
     def async_session_factory(self):
@@ -254,9 +314,71 @@ class _FakeDB:
             return None
         return agent.model_copy(update=updates)
 
+    async def update_agent_configuration_in_session(
+        self,
+        _session: _FakeSession,
+        agent_id: str,
+        updates: dict[str, Any],
+        *,
+        tool_ids: list[str] | None = None,
+        kb_ids: list[str] | None = None,
+        skill_ids: list[str] | None = None,
+        artifact_ids: list[str] | None = None,
+        tool_approval_overrides: dict[str, bool] | None = None,
+    ):
+        if tool_ids is not None and self.fail_assign_tool_id in tool_ids:
+            raise RuntimeError(f"failed to assign {self.fail_assign_tool_id}")
+        agent = self.agents.get(agent_id)
+        if agent is None:
+            return None
+        updated = await self.update_agent(agent_id, updates) if updates else agent
+        await self.replace_agent_assignments_in_session(
+            _session,
+            agent_id,
+            tool_ids=tool_ids,
+            kb_ids=kb_ids,
+            skill_ids=skill_ids,
+            artifact_ids=artifact_ids,
+            tool_approval_overrides=tool_approval_overrides,
+        )
+        return updated
+
     async def create_agent(self, agent_config: AgentConfig):
         self.agents[agent_config.id] = agent_config
         return agent_config
+
+    async def create_agent_in_session(self, _session: _FakeSession, agent_config: AgentConfig):
+        self.agents[agent_config.id] = agent_config
+        return agent_config
+
+    async def replace_agent_assignments_in_session(
+        self,
+        _session: _FakeSession,
+        agent_id: str,
+        *,
+        tool_ids: list[str] | None = None,
+        kb_ids: list[str] | None = None,
+        skill_ids: list[str] | None = None,
+        artifact_ids: list[str] | None = None,
+        tool_approval_overrides: dict[str, bool] | None = None,
+    ):
+        if tool_ids is not None:
+            await self.replace_agent_tool_assignments(agent_id, tool_ids)
+        resources = (
+            (kb_ids, self.active_knowledge_bases, self.assigned_knowledge_bases, self.unassigned_knowledge_bases),
+            (skill_ids, self.active_skills, self.assigned_skills, self.unassigned_skills),
+            (artifact_ids, self.active_artifacts, self.assigned_artifacts, self.unassigned_artifacts),
+        )
+        for resource_ids, active_by_agent, assigned, unassigned in resources:
+            if resource_ids is None:
+                continue
+            current_ids = active_by_agent.setdefault(agent_id, set())
+            desired_ids = set(resource_ids)
+            assigned.extend((agent_id, resource_id) for resource_id in desired_ids - current_ids)
+            unassigned.extend((agent_id, resource_id) for resource_id in current_ids - desired_ids)
+            active_by_agent[agent_id] = desired_ids
+        if tool_approval_overrides is not None:
+            self.tool_approval_overrides = dict(tool_approval_overrides)
 
     async def delete_agent(self, agent_id: str):
         self.deleted_agents.append(agent_id)
@@ -264,24 +386,11 @@ class _FakeDB:
         self.session.edges = {edge: enabled for edge, enabled in self.session.edges.items() if agent_id not in edge}
         return existed
 
-    async def assign_tool_to_agent(self, agent_id: str, tool_name: str):
-        if tool_name == self.fail_assign_tool_name:
-            raise RuntimeError(f"failed to assign {tool_name}")
-        self.assigned_tools.append((agent_id, tool_name))
-        self.active_tools.setdefault(agent_id, set()).add(tool_name)
-        return True
-
-    async def unassign_tool_from_agent(self, agent_id: str, tool_name: str):
-        self.unassigned_tools.append((agent_id, tool_name))
-        self.active_tools.setdefault(agent_id, set()).discard(tool_name)
-        return True
-
-    async def replace_agent_tool_assignments(self, agent_id: str, tool_names: list[str]):
-        if self.fail_assign_tool_name in tool_names:
-            raise RuntimeError(f"failed to assign {self.fail_assign_tool_name}")
-        desired_names = list(dict.fromkeys(tool_names))
-        self.replaced_tool_assignments.append((agent_id, desired_names))
-        self.active_tools[agent_id] = set(desired_names)
+    async def replace_agent_tool_assignments(self, agent_id: str, tool_ids: list[str]):
+        if self.fail_assign_tool_id in tool_ids:
+            raise RuntimeError(f"failed to assign {self.fail_assign_tool_id}")
+        desired_ids = list(tool_ids)
+        self.replaced_tool_assignments.append((agent_id, desired_ids))
 
     async def assign_knowledge_base(self, agent_id: str, knowledge_base_id: str):
         self.assigned_knowledge_bases.append((agent_id, knowledge_base_id))
@@ -386,46 +495,60 @@ async def test_list_sub_agent_relationships_can_include_disabled(fake_database):
     assert all("JOIN agents" in sql for sql in fake_database.session.executed_sql)
 
 
+async def test_list_sub_agent_relationships_always_excludes_inactive_agents(fake_database):
+    fake_database.agents["child"].is_active = False
+
+    relationships = await SubAgentService.list_sub_agent_relationships("parent", include_disabled=True)
+
+    assert [(agent.id, enabled) for agent, enabled in relationships] == [("user_child", True)]
+    assert "agents.is_active IS true" in fake_database.session.executed_sql[-1]
+
+
 async def test_would_create_cycle_detects_descendant_path(fake_database):
     assert await SubAgentService.would_create_cycle("a", "b") is True
     assert await SubAgentService.would_create_cycle("parent", "parent") is True
     assert await SubAgentService.would_create_cycle("parent", "a") is False
 
 
-async def test_create_agent_relationship_rejects_cycles(fake_database):
+async def test_enable_relationship_rejects_cycles(fake_database):
+    fake_database.session.edges[("a", "b")] = False
+
     with pytest.raises(ValueError, match="cycle"):
-        await SubAgentService._create_agent_relationship("a", "b")
+        await SubAgentService.set_relationship_enabled("a", "b", True)
 
     assert ("a", "b") not in fake_database.session.inserted_edges
 
 
-async def test_create_agent_relationship_locks_before_cycle_check(fake_database):
+async def test_enable_relationship_locks_before_cycle_check(fake_database):
     """The advisory lock must be taken before the graph is read, so concurrent
     opposing inserts serialize and the second observes the first's edge."""
-    await SubAgentService._create_agent_relationship("parent", "a")
+    fake_database.session.edges[("parent", "a")] = False
+    await SubAgentService.set_relationship_enabled("parent", "a", True)
 
     executed = fake_database.session.executed_sql
     lock_index = next(i for i, sql in enumerate(executed) if "pg_advisory_xact_lock" in sql)
     read_index = next(i for i, sql in enumerate(executed) if "SELECT parent_id, child_id FROM agent_subagents" in sql)
-    insert_index = next(i for i, sql in enumerate(executed) if "INSERT INTO agent_subagents" in sql)
-    assert lock_index < read_index < insert_index
+    update_index = next(i for i, sql in enumerate(executed) if "UPDATE agent_subagents" in sql)
+    assert lock_index < read_index < update_index
 
 
-async def test_create_agent_relationship_uses_order_independent_lock_key(fake_database):
-    """A->B and B->A must hash to the same advisory-lock key to serialize."""
-    assert SubAgentService._cycle_lock_key("a", "b") == SubAgentService._cycle_lock_key("b", "a")
+async def test_enable_relationship_uses_graph_wide_lock_key(fake_database):
+    """Every graph mutation shares one lock so longer concurrent cycles serialize."""
+    assert SubAgentService._cycle_lock_key() == "subagent-relationship-graph"
 
 
-async def test_create_agent_relationship_rejects_cycle_from_concurrent_edge(fake_database):
+async def test_enable_relationship_rejects_cycle_from_concurrent_edge(fake_database):
     """Second inserter observing the first's edge (within the locked transaction)
     must reject the opposing edge as a cycle rather than persist it."""
-    await SubAgentService._create_agent_relationship("parent", "a")
-    assert ("parent", "a") in fake_database.session.inserted_edges
+    fake_database.session.edges[("parent", "a")] = False
+    fake_database.session.edges[("a", "parent")] = False
+    await SubAgentService.set_relationship_enabled("parent", "a", True)
+    assert fake_database.session.edges[("parent", "a")] is True
 
     with pytest.raises(ValueError, match="cycle"):
-        await SubAgentService._create_agent_relationship("a", "parent")
+        await SubAgentService.set_relationship_enabled("a", "parent", True)
 
-    assert ("a", "parent") not in fake_database.session.inserted_edges
+    assert fake_database.session.edges[("a", "parent")] is False
 
 
 async def test_set_relationship_enabled_filters_relationship_after_disable(fake_database):
@@ -435,13 +558,112 @@ async def test_set_relationship_enabled_filters_relationship_after_disable(fake_
     assert await SubAgentService.relationship_exists("parent", "child", include_disabled=True) is True
     assert await SubAgentService.get_relationship_enabled("parent", "child") is False
     assert fake_database.session.count_refreshes == ["parent"]
+    assert any("pg_advisory_xact_lock" in sql for sql in fake_database.session.executed_sql)
+
+
+async def test_set_relationship_enabled_returns_false_for_missing_relationship(fake_database):
+    assert ("parent", "a") not in fake_database.session.edges
+
+    assert await SubAgentService.set_relationship_enabled("parent", "a", True) is False
+
+    assert ("parent", "a") not in fake_database.session.edges
+    assert fake_database.session.inserted_edges == []
+    assert fake_database.session.count_refreshes == []
+
+
+async def test_list_parent_agent_ids_returns_all_active_parents(fake_database):
+    fake_database.session.edges[("a", "child")] = True
+    fake_database.session.edges[("b", "child")] = False
+
+    assert await SubAgentService.list_parent_agent_ids("child") == ["a", "parent"]
+
+
+async def test_set_parent_agent_ids_replaces_the_active_parent_set(fake_database):
+    assert await SubAgentService.set_parent_agent_ids("child", ["a", "b"]) == ["a", "b"]
+
+    assert fake_database.session.edges[("parent", "child")] is False
+    assert fake_database.session.edges[("a", "child")] is True
+    assert fake_database.session.edges[("b", "child")] is True
+    assert set(fake_database.session.count_refreshes) == {"parent", "a", "b"}
+
+
+async def test_set_parent_agent_ids_rejects_a_cycle_without_changing_edges(fake_database):
+    original_edges = dict(fake_database.session.edges)
+
+    with pytest.raises(ValueError, match="cycle"):
+        await SubAgentService.set_parent_agent_ids("b", ["a"])
+
+    assert fake_database.session.edges == original_edges
+
+
+async def test_set_parent_agent_ids_rejects_missing_parents(fake_database):
+    with pytest.raises(LookupError, match="missing"):
+        await SubAgentService.set_parent_agent_ids("child", ["missing"])
+
+
+async def test_set_parent_agent_ids_rejects_inactive_parents(fake_database):
+    fake_database.agents["b"] = fake_database.agents["b"].model_copy(update={"is_active": False})
+
+    with pytest.raises(LookupError, match="b"):
+        await SubAgentService.set_parent_agent_ids("child", ["b"])
+
+
+async def test_update_sub_agent_can_attach_an_unrelated_route_parent(fake_database):
+    await SubAgentService.update_sub_agent(
+        "user_child",
+        {"parent_ids": ["a"]},
+        parent_agent_id="a",
+    )
+
+    assert fake_database.session.edges[("parent", "user_child")] is False
+    assert fake_database.session.edges[("a", "user_child")] is True
+
+
+async def test_update_sub_agent_rejects_an_unrelated_route_without_attachment(fake_database):
+    with pytest.raises(LookupError, match="not assigned"):
+        await SubAgentService.update_sub_agent(
+            "user_child",
+            {"description": "Unscoped update"},
+            parent_agent_id="a",
+        )
+
+
+async def test_update_system_sub_agent_allows_only_parent_assignments(fake_database):
+    updated = await SubAgentService.update_sub_agent(
+        "child",
+        {"parent_ids": ["a"]},
+        parent_agent_id="parent",
+    )
+
+    assert updated is fake_database.agents["child"]
+    assert fake_database.updates == []
+    assert fake_database.session.edges[("parent", "child")] is False
+    assert fake_database.session.edges[("a", "child")] is True
+
+    with pytest.raises(PermissionError, match="configuration"):
+        await SubAgentService.update_sub_agent(
+            "child",
+            {"description": "Not editable"},
+            parent_agent_id="a",
+        )
 
 
 async def test_delete_sub_agent_refreshes_parent_count(fake_database):
+    fake_database.session.edges[("a", "user_child")] = True
+
     assert await SubAgentService.delete_sub_agent("user_child", parent_agent_id="parent") is True
 
     assert fake_database.deleted_agents == ["user_child"]
-    assert fake_database.session.count_refreshes == ["parent"]
+    assert set(fake_database.session.count_refreshes) == {"a", "parent"}
+
+
+async def test_delete_sub_agent_rejects_main_agent_even_when_not_marked_system(fake_database):
+    fake_database.agents["child"] = fake_database.agents["child"].model_copy(
+        update={"name": "MainAgent", "is_system_agent": False}
+    )
+
+    with pytest.raises(PermissionError, match="Cannot delete system agents"):
+        await SubAgentService.delete_sub_agent("child", parent_agent_id="parent")
 
 
 async def test_update_sub_agent_rejects_invalid_llm_config(fake_database):
@@ -501,24 +723,25 @@ async def test_update_sub_agent_rejects_invalid_llm_config_max_tokens(fake_datab
 
 
 async def test_update_sub_agent_syncs_tool_assignment_rows(fake_database):
-    fake_database.active_tools["user_child"] = {"kept_tool", "old_tool", "stale_db_tool"}
+    kept_tool_id = fake_database.tool_ids["kept_tool"]
+    new_tool_id = fake_database.tool_ids["new_tool"]
     fake_database.agents["user_child"] = AgentConfig(
         id="user_child",
         name="UserChild",
         is_system_agent=False,
-        metadata={"tool_assignments": ["kept_tool", "old_tool"], "label": "Old Label"},
+        metadata={"label": "Old Label"},
     )
 
     await SubAgentService.update_sub_agent(
         "user_child",
-        {"label": "New Label", "tool_assignments": ["kept_tool", "new_tool"]},
+        {"label": "New Label", "tool_ids": [kept_tool_id, new_tool_id]},
     )
 
     _, updates = fake_database.updates[0]
-    assert updates["metadata"]["tool_assignments"] == ["kept_tool", "new_tool"]
     assert updates["metadata"]["label"] == "New Label"
-    assert updates["tool_count"] == 2
-    assert fake_database.replaced_tool_assignments == [("user_child", ["kept_tool", "new_tool"])]
+    assert "tool_assignments" not in updates["metadata"]
+    assert "tool_count" not in updates
+    assert fake_database.replaced_tool_assignments == [("user_child", [kept_tool_id, new_tool_id])]
 
 
 async def test_update_sub_agent_syncs_skill_and_artifact_assignment_rows(fake_database):
@@ -528,7 +751,6 @@ async def test_update_sub_agent_syncs_skill_and_artifact_assignment_rows(fake_da
     new_artifact_id = str(uuid.uuid4())
     fake_database.active_skill_ids.add(new_skill_id)
     fake_database.active_artifact_ids.add(new_artifact_id)
-    fake_database.active_tools["user_child"] = {"old_tool"}
     fake_database.active_skills["user_child"] = {old_skill_id}
     fake_database.active_artifacts["user_child"] = {old_artifact_id}
     fake_database.agents["user_child"] = AgentConfig(
@@ -536,7 +758,6 @@ async def test_update_sub_agent_syncs_skill_and_artifact_assignment_rows(fake_da
         name="UserChild",
         is_system_agent=False,
         metadata={
-            "tool_assignments": ["old_tool"],
             "skill_ids": [old_skill_id],
             "artifact_ids": [old_artifact_id],
         },
@@ -545,17 +766,13 @@ async def test_update_sub_agent_syncs_skill_and_artifact_assignment_rows(fake_da
     await SubAgentService.update_sub_agent(
         "user_child",
         {
-            "tool_assignments": [],
+            "tool_ids": [],
             "skill_ids": [new_skill_id],
             "artifact_ids": [new_artifact_id],
         },
     )
 
-    _, updates = fake_database.updates[0]
-    assert updates["metadata"]["tool_assignments"] == []
-    assert updates["metadata"]["skill_ids"] == [new_skill_id]
-    assert updates["metadata"]["artifact_ids"] == [new_artifact_id]
-    assert updates["tool_count"] == 0
+    assert fake_database.updates == []
     assert fake_database.replaced_tool_assignments == [("user_child", [])]
     assert fake_database.assigned_skills == [("user_child", new_skill_id)]
     assert fake_database.unassigned_skills == [("user_child", old_skill_id)]
@@ -568,45 +785,39 @@ async def test_update_sub_agent_persists_dispatch_approval_in_metadata(fake_data
         id="user_child",
         name="UserChild",
         is_system_agent=False,
-        metadata={"tool_assignments": ["kept_tool"], "color": "blue", "label": "Old Label"},
+        metadata={"color": "blue", "label": "Old Label"},
     )
 
     await SubAgentService.update_sub_agent("user_child", {"label": "", "require_approval": True})
 
     _, updates = fake_database.updates[0]
     assert updates["metadata"] == {
-        "tool_assignments": ["kept_tool"],
         "color": "blue",
         "require_approval": True,
     }
 
 
-async def test_update_sub_agent_restores_metadata_when_tool_row_sync_fails(fake_database):
-    fake_database.fail_assign_tool_name = "new_tool"
-    fake_database.active_tools["user_child"] = {"kept_tool", "old_tool"}
+async def test_update_sub_agent_does_not_write_duplicate_metadata_when_tool_row_sync_fails(fake_database):
+    kept_tool_id = fake_database.tool_ids["kept_tool"]
+    new_tool_id = fake_database.tool_ids["new_tool"]
+    fake_database.fail_assign_tool_id = new_tool_id
     fake_database.agents["user_child"] = AgentConfig(
         id="user_child",
         name="UserChild",
         is_system_agent=False,
-        metadata={"tool_assignments": ["kept_tool", "old_tool"], "color": "blue"},
+        metadata={"color": "blue"},
     )
 
-    with pytest.raises(RuntimeError, match="failed to assign new_tool"):
-        await SubAgentService.update_sub_agent("user_child", {"tool_assignments": ["kept_tool", "new_tool"]})
+    with pytest.raises(RuntimeError, match=new_tool_id):
+        await SubAgentService.update_sub_agent("user_child", {"tool_ids": [kept_tool_id, new_tool_id]})
 
-    assert fake_database.updates[0][1]["metadata"] == {
-        "tool_assignments": ["kept_tool", "new_tool"],
-        "color": "blue",
-    }
-    assert fake_database.updates[1][1]["metadata"] == {
-        "tool_assignments": ["kept_tool", "old_tool"],
-        "color": "blue",
-    }
-    assert fake_database.updates[1][1]["tool_count"] == 2
+    assert fake_database.updates == []
 
 
 @pytest.mark.asyncio
 async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_database):
+    kept_tool_id = fake_database.tool_ids["kept_tool"]
+    new_tool_id = fake_database.tool_ids["new_tool"]
     created = await SubAgentService.create_sub_agent(
         parent_agent_id="parent",
         user_id="user-1",
@@ -614,41 +825,52 @@ async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_data
         description="Created by the UI",
         label="Research Helper",
         require_approval=True,
-        tool_assignments=["kept_tool", "new_tool"],
+        tool_ids=[kept_tool_id, new_tool_id],
+        tool_approval_overrides={kept_tool_id: True},
+        parent_ids=["parent", "a"],
     )
 
     assert created.name == "New Child"
     assert created.label == "Research Helper"
-    assert created.metadata["tool_assignments"] == ["kept_tool", "new_tool"]
+    assert "tool_assignments" not in created.metadata
     assert created.metadata["label"] == "Research Helper"
     assert created.metadata["require_approval"] is True
-    assert fake_database.replaced_tool_assignments == [(created.id, ["kept_tool", "new_tool"])]
+    assert fake_database.replaced_tool_assignments == [(created.id, [kept_tool_id, new_tool_id])]
+    assert fake_database.tool_approval_overrides == {kept_tool_id: True}
+    assert "parent_agent_id" not in created.metadata
+    assert fake_database.session.edges[("parent", created.id)] is True
+    assert fake_database.session.edges[("a", created.id)] is True
 
 
-@pytest.mark.parametrize(
-    ("tool_names", "message"),
-    [
-        (["kept_tool", "kept_tool"], "Duplicate tool assignment name"),
-        ([""], "must be a non-empty string"),
-        (["   "], "must be a non-empty string"),
-        ([" kept_tool"], "must match the catalog name exactly"),
-        (["kept_tool "], "must match the catalog name exactly"),
-    ],
-)
-async def test_create_sub_agent_rejects_non_exact_tool_assignments_without_writes(
+async def test_create_sub_agent_rejects_approval_override_for_unselected_tool(fake_database):
+    kept_tool_id = fake_database.tool_ids["kept_tool"]
+    new_tool_id = fake_database.tool_ids["new_tool"]
+
+    with pytest.raises(InvalidToolAssignmentsError, match="references unselected tool id"):
+        await SubAgentService.create_sub_agent(
+            parent_agent_id="parent",
+            user_id="user-1",
+            name="Invalid Approval Child",
+            description="Must fail before persistence.",
+            tool_ids=[kept_tool_id],
+            tool_approval_overrides={new_tool_id: True},
+        )
+
+
+@pytest.mark.parametrize("tool_ids", [["not-a-uuid"], ["123E4567-E89B-12D3-A456-426614174000"]])
+async def test_create_sub_agent_rejects_noncanonical_tool_ids_without_writes(
     fake_database,
-    tool_names: list[str],
-    message: str,
+    tool_ids: list[str],
 ) -> None:
     original_agent_ids = set(fake_database.agents)
 
-    with pytest.raises(InvalidToolAssignmentsError, match=message):
+    with pytest.raises(InvalidToolAssignmentsError, match="canonical UUID"):
         await SubAgentService.create_sub_agent(
             parent_agent_id="parent",
             user_id="user-1",
             name="Invalid Tool Child",
             description="Must fail before persistence.",
-            tool_assignments=tool_names,
+            tool_ids=tool_ids,
         )
 
     assert set(fake_database.agents) == original_agent_ids
@@ -656,21 +878,34 @@ async def test_create_sub_agent_rejects_non_exact_tool_assignments_without_write
 
 
 @pytest.mark.asyncio
-async def test_create_sub_agent_with_empty_resources_creates_no_assignment_rows(fake_database):
+async def test_create_sub_agent_with_omitted_tools_writes_empty_snapshot(fake_database):
+    created = await SubAgentService.create_sub_agent(
+        parent_agent_id="parent",
+        user_id="user-1",
+        name="Seeded Child",
+        description="Created without a tool selection",
+    )
+
+    assert created.id in fake_database.agents
+    assert fake_database.replaced_tool_assignments == [(created.id, [])]
+
+
+@pytest.mark.asyncio
+async def test_create_sub_agent_with_explicit_empty_tools_writes_exact_empty_snapshot(fake_database):
     created = await SubAgentService.create_sub_agent(
         parent_agent_id="parent",
         user_id="user-1",
         name="Empty Child",
         description="Created by the UI with default settings",
-        tool_assignments=[],
-        knowledge_bases=[],
+        tool_ids=[],
+        kb_ids=[],
         skill_ids=[],
         artifact_ids=[],
     )
 
-    assert created.metadata["tool_assignments"] == []
-    assert created.metadata["skill_ids"] == []
-    assert created.metadata["artifact_ids"] == []
+    assert "tool_assignments" not in created.metadata
+    assert "skill_ids" not in created.metadata
+    assert "artifact_ids" not in created.metadata
     assert fake_database.replaced_tool_assignments == [(created.id, [])]
     assert fake_database.assigned_knowledge_bases == []
     assert fake_database.assigned_skills == []
@@ -689,11 +924,11 @@ async def test_create_sub_agent_assigns_selected_skills_and_artifacts(fake_datab
         user_id="user-1",
         name="Resource Child",
         description="Created by the UI with selected resources",
-        skill_ids=[skill_id, skill_id],
-        artifact_ids=[artifact_id, artifact_id],
+        skill_ids=[skill_id],
+        artifact_ids=[artifact_id],
     )
 
-    assert created.metadata["skill_ids"] == [skill_id]
-    assert created.metadata["artifact_ids"] == [artifact_id]
+    assert "skill_ids" not in created.metadata
+    assert "artifact_ids" not in created.metadata
     assert fake_database.assigned_skills == [(created.id, skill_id)]
     assert fake_database.assigned_artifacts == [(created.id, artifact_id)]

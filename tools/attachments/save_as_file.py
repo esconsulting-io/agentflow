@@ -117,10 +117,9 @@ class SavedFileResult(BaseModel):
     name=_TOOL_NAME,
     label="Save As File",
     description=(
-        "Convert a self-generated artifact (art_xxx for report/magazine/html canvas/podcast) or a cached query result "
-        "(cr_xxx) into a downloadable file_id. Use this immediately before drafting an outbound "
-        "message when you want to attach your own report (docx or pdf), HTML artifact, magazine, podcast, or query "
-        "result. Reuse an existing art_xxx from the conversation rather than regenerating the artifact. "
+        "Convert an existing artifact (art_xxx) or cached query result (cr_xxx) into a downloadable file_id. "
+        "Use this immediately before drafting an outbound message when you want to attach an existing result. "
+        "Use the export format shown for that reference in conversation context. "
         "The returned {file_id, name} drops straight into <draft_email attachments=[...]>."
     ),
     tags=["attachment", "export"],
@@ -137,13 +136,7 @@ async def save_as_file(
 
     Args:
         ref: ``art_xxx`` (artifact) or ``cr_xxx`` (cached query result).
-        format: Output format. Valid pairings:
-            - report + docx | pdf
-            - magazine + html
-            - html_canvas + html
-            - motion_html_canvas + html
-            - podcast_episode + mp3
-            - warehouse_query_result + csv | xlsx (via art_ or cr_)
+        format: Output format supported by the referenced artifact or cached result.
 
     Returns:
         ``{file_id, name, size, content_type}``.

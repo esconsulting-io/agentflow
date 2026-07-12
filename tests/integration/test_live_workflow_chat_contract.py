@@ -95,7 +95,6 @@ async def _seeded_agent(_fresh_db_instance):
                 name=_AGENT_ID,
                 description="Live workflow-chat contract test agent",
                 icon="test",
-                tool_count=0,
                 sub_agent_count=0,
                 llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.0},
                 created_at=now,

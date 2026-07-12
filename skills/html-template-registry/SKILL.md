@@ -7,6 +7,9 @@ tags:
   - html
   - design
   - template
+requires_any_tools:
+  - create_html_canvas
+  - create_motion_html_canvas
 ---
 
 # HTML Template Registry

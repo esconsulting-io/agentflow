@@ -14,6 +14,7 @@ from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, ToolModel
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.registry import TenantToolState, tool_registry
+from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.customer_toolkit_service import _deactivate_tool, _reactivate_tool
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 from framework.tools.tool import Tool
@@ -25,10 +26,138 @@ pytestmark = [
 ]
 
 
+async def test_canonical_reader_counts_only_active_direct_catalog_assignments() -> None:
+    database = await _make_database()
+    suffix = uuid4().hex
+    agent_id = f"assignment-reader-{suffix}"
+    agent_name = f"AssignmentReader{suffix}"
+    active_catalog_tool_id = uuid4()
+    deactivated_catalog_tool_id = uuid4()
+    active_catalog_tool_name = f"assignment_reader_active_{suffix}"
+    deactivated_catalog_tool_name = f"assignment_reader_inactive_{suffix}"
+
+    async with database.async_session_factory() as session:
+        session.add_all(
+            [
+                Agent(id=agent_id, name=agent_name, is_system_agent=False),
+                ToolModel(
+                    id=active_catalog_tool_id,
+                    name=active_catalog_tool_name,
+                    description="Active reader probe",
+                    is_system_tool=False,
+                    is_active=True,
+                ),
+                ToolModel(
+                    id=deactivated_catalog_tool_id,
+                    name=deactivated_catalog_tool_name,
+                    description="Inactive reader probe",
+                    is_system_tool=False,
+                    is_active=True,
+                ),
+            ]
+        )
+        await session.commit()
+
+    try:
+        await database.replace_agent_tool_assignments(
+            agent_id,
+            [str(active_catalog_tool_id), str(deactivated_catalog_tool_id)],
+        )
+        async with database.async_session_factory() as session:
+            await session.execute(
+                text("UPDATE tools SET is_active = false WHERE name = :tool_name"),
+                {"tool_name": deactivated_catalog_tool_name},
+            )
+            await session.commit()
+
+        snapshots = await get_active_agent_tool_assignments(database, [agent_id])
+
+        assert snapshots[agent_id].agent_name == agent_name
+        assert snapshots[agent_id].tool_names == (active_catalog_tool_name,)
+        assert snapshots[agent_id].tool_count == 1
+    finally:
+        async with database.async_session_factory() as session:
+            await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
+            await session.execute(
+                text("DELETE FROM tools WHERE name = ANY(CAST(:tool_names AS text[]))"),
+                {"tool_names": [active_catalog_tool_name, deactivated_catalog_tool_name]},
+            )
+            await session.commit()
+        await database.close()
+
+
 async def _make_database() -> PostgreSQLDatabase:
     database = PostgreSQLDatabase(parse_database_url(os.environ["DATABASE_URL"]))
     await database.initialize()
     return database
+
+
+async def _tool_updated_at(database: PostgreSQLDatabase, tool_name: str):
+    async with database.async_session_factory() as session:
+        row = (
+            await session.execute(
+                text("SELECT updated_at FROM tools WHERE name = :name"),
+                {"name": tool_name},
+            )
+        ).first()
+    return row.updated_at if row is not None else None
+
+
+async def test_noop_system_tool_convergence_leaves_updated_at_stable(monkeypatch: pytest.MonkeyPatch) -> None:
+    """A repeated no-op tool sync must not bump ``tools.updated_at``.
+
+    ``updated_at`` feeds ``_tool_authority_fingerprint``; an unconditional bump on
+    every startup would bust every cached agent-tree fingerprint fleet-wide and
+    force full rebuilds. Only a real description/config/active change may advance it.
+    """
+    database = await _make_database()
+    suffix = uuid4().hex
+    tool_name = f"noop_convergence_probe_{suffix}"
+    runtime_tool = Tool(name=tool_name, description="Convergence probe v1", func=lambda: {"ok": True})
+    state = TenantToolState()
+
+    monkeypatch.setattr(
+        "framework.tools.discovery.import_tool_modules",
+        lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
+    )
+
+    with tool_registry._lock:
+        original_tools = dict(tool_registry._tools_by_name)
+        original_ids = dict(tool_registry._tools_by_id)
+        original_targets = {name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()}
+        original_role_targets = {
+            name: set(targets) for name, targets in tool_registry._decorator_declared_role_targets.items()
+        }
+        tool_registry._tools_by_name = {tool_name: runtime_tool}
+        tool_registry._tools_by_id = {runtime_tool.id: runtime_tool}
+        tool_registry._decorator_declared_targets.clear()
+        tool_registry._decorator_declared_role_targets.clear()
+
+    try:
+        await state.sync_decorator_targets_to_db(database)
+        first_updated_at = await _tool_updated_at(database, tool_name)
+        assert first_updated_at is not None
+
+        # No-op convergence: identical description/config/active must not touch updated_at.
+        await state.sync_decorator_targets_to_db(database)
+        assert await _tool_updated_at(database, tool_name) == first_updated_at
+
+        # A real change still advances updated_at (each sync runs its own transaction).
+        runtime_tool.description = "Convergence probe v2"
+        await state.sync_decorator_targets_to_db(database)
+        assert await _tool_updated_at(database, tool_name) > first_updated_at
+    finally:
+        with tool_registry._lock:
+            tool_registry._tools_by_name = original_tools
+            tool_registry._tools_by_id = original_ids
+            tool_registry._decorator_declared_targets.clear()
+            tool_registry._decorator_declared_targets.update(original_targets)
+            tool_registry._decorator_declared_role_targets.clear()
+            tool_registry._decorator_declared_role_targets.update(original_role_targets)
+        async with database.async_session_factory() as session:
+            await session.execute(text("DELETE FROM tools WHERE name = :tool_name"), {"tool_name": tool_name})
+            await session.commit()
+        await database.close()
 
 
 async def _assignment(database: PostgreSQLDatabase, agent_id: str, tool_name: str) -> tuple[bool, str] | None:
@@ -36,14 +165,25 @@ async def _assignment(database: PostgreSQLDatabase, agent_id: str, tool_name: st
         row = (
             await session.execute(
                 text("""
-                    SELECT is_active, assignment_source
-                    FROM agent_tools
-                    WHERE agent_id = :agent_id AND tool_name = :tool_name
+                    SELECT at.is_active, at.assignment_source
+                    FROM agent_tools at
+                    JOIN tools t ON t.id = at.tool_id
+                    WHERE at.agent_id = :agent_id AND t.name = :tool_name
                 """),
                 {"agent_id": agent_id, "tool_name": tool_name},
             )
         ).first()
     return (bool(row.is_active), str(row.assignment_source)) if row is not None else None
+
+
+async def _tool_id(database: PostgreSQLDatabase, tool_name: str) -> str:
+    async with database.async_session_factory() as session:
+        value = await session.scalar(
+            text("SELECT id::text FROM tools WHERE name = :tool_name"),
+            {"tool_name": tool_name},
+        )
+    assert value is not None
+    return str(value)
 
 
 async def test_user_add_and_remove_override_seed_default_through_later_convergence(
@@ -82,13 +222,14 @@ async def test_user_add_and_remove_override_seed_default_through_later_convergen
     try:
         await state.sync_decorator_targets_to_db(database)
         assert await _assignment(database, agent_id, tool_name) == (True, SYSTEM_DEFAULT_ASSIGNMENT_SOURCE)
+        tool_id = await _tool_id(database, tool_name)
 
-        await database.unassign_tool_from_agent(agent_id, tool_name)
+        await database.unassign_tool_from_agent(agent_id, tool_id)
         assert await _assignment(database, agent_id, tool_name) == (False, USER_ASSIGNMENT_SOURCE)
         await state.sync_decorator_targets_to_db(database)
         assert await _assignment(database, agent_id, tool_name) == (False, USER_ASSIGNMENT_SOURCE)
 
-        await database.assign_tool_to_agent(agent_id, tool_name)
+        await database.assign_tool_to_agent(agent_id, tool_id)
         assert await _assignment(database, agent_id, tool_name) == (True, USER_ASSIGNMENT_SOURCE)
         await state.sync_decorator_targets_to_db(database)
         assert await _assignment(database, agent_id, tool_name) == (True, USER_ASSIGNMENT_SOURCE)
@@ -120,8 +261,10 @@ async def test_user_snapshot_blocks_future_defaults_but_unmodified_agent_receive
     full_agent_name = f"AssignmentFull{suffix}"
     control_agent_id = f"assignment-control-{suffix}"
     control_agent_name = f"AssignmentControl{suffix}"
-    selected_tool_name = f"assignment_selected_{suffix}"
+    assigned_tool_name = f"assignment_selected_{suffix}"
     omitted_tool_name = f"assignment_omitted_{suffix}"
+    assigned_tool_id = uuid4()
+    omitted_tool_id = uuid4()
     future_tool_name = f"assignment_future_{suffix}"
     future_tool = Tool(name=future_tool_name, description="Future default probe", func=lambda: {"ok": True})
     state = TenantToolState()
@@ -134,14 +277,14 @@ async def test_user_snapshot_blocks_future_defaults_but_unmodified_agent_receive
                 Agent(id=full_agent_id, name=full_agent_name, is_system_agent=False),
                 Agent(id=control_agent_id, name=control_agent_name, is_system_agent=False),
                 ToolModel(
-                    id=uuid4(),
-                    name=selected_tool_name,
+                    id=assigned_tool_id,
+                    name=assigned_tool_name,
                     description="Selected snapshot probe",
                     is_system_tool=False,
                     is_active=True,
                 ),
                 ToolModel(
-                    id=uuid4(),
+                    id=omitted_tool_id,
                     name=omitted_tool_name,
                     description="Omitted snapshot probe",
                     is_system_tool=False,
@@ -152,8 +295,8 @@ async def test_user_snapshot_blocks_future_defaults_but_unmodified_agent_receive
         await session.commit()
 
     await database.replace_agent_tool_assignments(empty_agent_id, [])
-    await database.replace_agent_tool_assignments(partial_agent_id, [selected_tool_name])
-    await database.replace_agent_tool_assignments(full_agent_id, [selected_tool_name, omitted_tool_name])
+    await database.replace_agent_tool_assignments(partial_agent_id, [str(assigned_tool_id)])
+    await database.replace_agent_tool_assignments(full_agent_id, [str(assigned_tool_id), str(omitted_tool_id)])
 
     monkeypatch.setattr(
         "framework.tools.discovery.import_tool_modules",
@@ -203,7 +346,7 @@ async def test_user_snapshot_blocks_future_defaults_but_unmodified_agent_receive
             )
             await session.execute(
                 text("DELETE FROM tools WHERE name = ANY(CAST(:tool_names AS text[]))"),
-                {"tool_names": [selected_tool_name, omitted_tool_name, future_tool_name]},
+                {"tool_names": [assigned_tool_name, omitted_tool_name, future_tool_name]},
             )
             await session.commit()
         await database.close()
@@ -237,15 +380,15 @@ async def test_global_tool_delete_and_reactivate_preserve_default_provenance(
         await session.execute(
             text("""
                 INSERT INTO agent_tools (
-                    agent_id, tool_name, config, is_active, assignment_source
+                    agent_id, tool_id, config, is_active, assignment_source
                 )
                 VALUES (
-                    :agent_id, :tool_name, '{}'::jsonb, true, :assignment_source
+                    :agent_id, CAST(:tool_id AS uuid), '{}'::jsonb, true, :assignment_source
                 )
             """),
             {
                 "agent_id": agent_id,
-                "tool_name": customer_tool_name,
+                "tool_id": str(customer_tool_id),
                 "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
             },
         )
@@ -260,7 +403,7 @@ async def test_global_tool_delete_and_reactivate_preserve_default_provenance(
     )
 
     async with database.async_session_factory() as session:
-        await _reactivate_tool(session, str(customer_tool_id), customer_tool_name, [agent_id])
+        await _reactivate_tool(session, str(customer_tool_id), [agent_id])
         await session.commit()
     assert await _assignment(database, agent_id, customer_tool_name) == (
         True,
@@ -313,10 +456,13 @@ async def test_exact_empty_selection_and_invalid_names_are_atomic() -> None:
     database = await _make_database()
     suffix = uuid4().hex
     agent_id = f"assignment-replace-{suffix}"
-    active_tool_name = f"assignment_active_{suffix}"
-    other_tool_name = f"assignment_other_{suffix}"
-    inactive_tool_name = f"assignment_inactive_{suffix}"
-    missing_tool_name = f"assignment_missing_{suffix}"
+    assigned_tool_name = f"assignment_active_{suffix}"
+    unselected_tool_name = f"assignment_other_{suffix}"
+    inactive_catalog_tool_name = f"assignment_inactive_{suffix}"
+    assigned_tool_id = uuid4()
+    unselected_tool_id = uuid4()
+    inactive_catalog_tool_id = uuid4()
+    missing_tool_id = uuid4()
 
     try:
         async with database.async_session_factory() as session:
@@ -324,22 +470,22 @@ async def test_exact_empty_selection_and_invalid_names_are_atomic() -> None:
             session.add_all(
                 [
                     ToolModel(
-                        id=uuid4(),
-                        name=active_tool_name,
+                        id=assigned_tool_id,
+                        name=assigned_tool_name,
                         description="active assignment probe",
                         is_system_tool=False,
                         is_active=True,
                     ),
                     ToolModel(
-                        id=uuid4(),
-                        name=other_tool_name,
+                        id=unselected_tool_id,
+                        name=unselected_tool_name,
                         description="other assignment probe",
                         is_system_tool=False,
                         is_active=True,
                     ),
                     ToolModel(
-                        id=uuid4(),
-                        name=inactive_tool_name,
+                        id=inactive_catalog_tool_id,
+                        name=inactive_catalog_tool_name,
                         description="inactive assignment probe",
                         is_system_tool=False,
                         is_active=False,
@@ -349,24 +495,27 @@ async def test_exact_empty_selection_and_invalid_names_are_atomic() -> None:
             await session.commit()
 
         await database.replace_agent_tool_assignments(agent_id, [])
-        assert await _assignment(database, agent_id, active_tool_name) == (False, USER_ASSIGNMENT_SOURCE)
-        assert await _assignment(database, agent_id, other_tool_name) == (False, USER_ASSIGNMENT_SOURCE)
+        assert await _assignment(database, agent_id, assigned_tool_name) == (False, USER_ASSIGNMENT_SOURCE)
+        assert await _assignment(database, agent_id, unselected_tool_name) == (False, USER_ASSIGNMENT_SOURCE)
 
-        await database.replace_agent_tool_assignments(agent_id, [active_tool_name])
-        assert await _assignment(database, agent_id, active_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
+        await database.replace_agent_tool_assignments(agent_id, [str(assigned_tool_id)])
+        assert await _assignment(database, agent_id, assigned_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
 
-        with pytest.raises(ValueError, match="Duplicate tool assignment name"):
-            await database.replace_agent_tool_assignments(agent_id, [active_tool_name, active_tool_name])
-        assert await _assignment(database, agent_id, active_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
+        with pytest.raises(ValueError, match="Duplicate tool id"):
+            await database.replace_agent_tool_assignments(agent_id, [str(assigned_tool_id), str(assigned_tool_id)])
+        assert await _assignment(database, agent_id, assigned_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
 
-        for invalid_name in (missing_tool_name, inactive_tool_name):
+        for invalid_id, invalid_name in (
+            (missing_tool_id, f"assignment_missing_{suffix}"),
+            (inactive_catalog_tool_id, inactive_catalog_tool_name),
+        ):
             with pytest.raises(ValueError, match="not found or inactive"):
-                await database.replace_agent_tool_assignments(agent_id, [active_tool_name, invalid_name])
-            assert await _assignment(database, agent_id, active_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
+                await database.replace_agent_tool_assignments(agent_id, [str(assigned_tool_id), str(invalid_id)])
+            assert await _assignment(database, agent_id, assigned_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
             assert await _assignment(database, agent_id, invalid_name) is None
 
             with pytest.raises(ValueError, match="active tool or agent not found"):
-                await database.assign_tool_to_agent(agent_id, invalid_name)
+                await database.assign_tool_to_agent(agent_id, str(invalid_id))
             assert await _assignment(database, agent_id, invalid_name) is None
 
         async with database.async_session_factory() as session:
@@ -374,11 +523,11 @@ async def test_exact_empty_selection_and_invalid_names_are_atomic() -> None:
                 await session.execute(
                     text("""
                         INSERT INTO agent_tools (
-                            agent_id, tool_name, config, is_active, assignment_source
+                            agent_id, tool_id, config, is_active, assignment_source
                         )
-                        VALUES (:agent_id, :tool_name, '{}'::jsonb, true, 'user')
+                        VALUES (:agent_id, CAST(:tool_id AS uuid), '{}'::jsonb, true, 'user')
                     """),
-                    {"agent_id": agent_id, "tool_name": missing_tool_name},
+                    {"agent_id": agent_id, "tool_id": str(missing_tool_id)},
                 )
                 await session.commit()
             await session.rollback()
@@ -387,7 +536,50 @@ async def test_exact_empty_selection_and_invalid_names_are_atomic() -> None:
             await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
             await session.execute(
                 text("DELETE FROM tools WHERE name = ANY(CAST(:tool_names AS text[]))"),
-                {"tool_names": [active_tool_name, other_tool_name, inactive_tool_name]},
+                {"tool_names": [assigned_tool_name, unselected_tool_name, inactive_catalog_tool_name]},
             )
+            await session.commit()
+        await database.close()
+
+
+async def test_full_agent_configuration_failure_rolls_back_every_assignment() -> None:
+    database = await _make_database()
+    suffix = uuid4().hex
+    agent_id = f"configuration-update-atomic-{suffix}"
+    tool_id = uuid4()
+    tool_name = f"configuration_update_tool_{suffix}"
+
+    try:
+        async with database.async_session_factory() as session:
+            session.add(Agent(id=agent_id, name=f"ConfigurationUpdateAtomic{suffix}", description="Original"))
+            session.add(
+                ToolModel(
+                    id=tool_id,
+                    name=tool_name,
+                    description="configuration transaction probe",
+                    is_system_tool=False,
+                    is_active=True,
+                )
+            )
+            await session.commit()
+
+        await database.replace_agent_tool_assignments(agent_id, [str(tool_id)])
+
+        with pytest.raises(IntegrityError):
+            await database.update_agent_configuration(
+                agent_id,
+                {"description": "Must roll back"},
+                tool_ids=[],
+                artifact_ids=[str(uuid4())],
+            )
+
+        persisted_agent = await database.get_agent(agent_id)
+        assert persisted_agent is not None
+        assert persisted_agent.description == "Original"
+        assert await _assignment(database, agent_id, tool_name) == (True, USER_ASSIGNMENT_SOURCE)
+    finally:
+        async with database.async_session_factory() as session:
+            await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
+            await session.execute(text("DELETE FROM tools WHERE id = :tool_id"), {"tool_id": tool_id})
             await session.commit()
         await database.close()

@@ -33,7 +33,7 @@ async def test_agent_kb_scope_requires_caller_read_access(monkeypatch):
             agent_db_id="agent-db-id",
             agent_name="MainAgent",
             requested_kb_ids=["private-kb"],
-            current_user=_user(canonical_test_user_id("auth0|not-owner")),
+            current_user=_user("auth0|not-owner"),
         )
 
     assert exc_info.value.status_code == 404
@@ -120,27 +120,19 @@ async def test_agent_kb_scope_authorizes_requested_kbs_concurrently(monkeypatch)
 
 
 @pytest.mark.asyncio
-async def test_agent_kb_scope_dedupes_before_authorization(monkeypatch):
+async def test_agent_kb_scope_rejects_duplicate_ids_before_database_access():
     class MultiKbDb:
         async def get_knowledge_bases(self, agent_id: str) -> list[str]:
-            assert agent_id == "agent-db-id"
-            return ["kb-1", "kb-2"]
+            pytest.fail(f"database accessed for duplicate KB scope on {agent_id}")
 
-    authorized: list[str] = []
+    with pytest.raises(HTTPException) as exc_info:
+        await knowledge_base_scope.resolve_agent_knowledge_base_scope(
+            db=MultiKbDb(),
+            agent_db_id="agent-db-id",
+            agent_name="MainAgent",
+            requested_kb_ids=["kb-1", "kb-1", "kb-2"],
+            current_user=_user(),
+        )
 
-    async def allow_public_kb(kb_id: str, _current_user: AuthenticatedPrincipal):
-        authorized.append(kb_id)
-        return None
-
-    monkeypatch.setattr(knowledge_base_scope, "get_authorized_kb_from_database", allow_public_kb)
-
-    result = await knowledge_base_scope.resolve_agent_knowledge_base_scope(
-        db=MultiKbDb(),
-        agent_db_id="agent-db-id",
-        agent_name="MainAgent",
-        requested_kb_ids=["kb-1", "kb-1", "kb-2"],
-        current_user=_user(),
-    )
-
-    assert result == ["kb-1", "kb-2"]
-    assert authorized == ["kb-1", "kb-2"]
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "knowledge_bases cannot contain duplicate values"

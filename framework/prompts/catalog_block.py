@@ -23,13 +23,18 @@ from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCa
 logger = get_logger()
 
 
-def make_scope_key(scope_getter: Callable[[], list[str] | None]) -> Callable[[], str]:
+def make_scope_key(
+    scope_getter: Callable[[], list[str] | None],
+    extra_scope_getter: Callable[[], object] | None = None,
+) -> Callable[[], str]:
     """Return a ``scope_key`` callable for ``@prompt_block(scope_key=...)``.
 
     Hashes the current scope contextvar value so the block's cache key
     separates calls that pass different per-request allowlists. Returns
     ``""`` when scope is unset (meaning "all agent-assigned resources"),
-    which keeps the unscoped cache entry shared across callers.
+    which keeps the unscoped cache entry shared across callers. An optional
+    second getter adds another request-scoped dimension, such as the exact
+    callable tool set required by a capability catalog.
 
     The hash is 16 hex chars (64-bit) — per-tenant collision risk is
     effectively zero; adding the extra bytes over 32-bit costs nothing on
@@ -39,15 +44,24 @@ def make_scope_key(scope_getter: Callable[[], list[str] | None]) -> Callable[[],
     def _key() -> str:
         agent_token = get_agent_id() or "_"
         scope = scope_getter()
-        if scope is None:
+        if extra_scope_getter is None and scope is None:
             return f"agent:{agent_token}:scope:all"
-        # Stable order so the same scope-set always maps to the same key
-        # regardless of ordering on the way in.
-        token = "|".join(sorted(str(s) for s in scope))
-        scope_token = hashlib.blake2b(token.encode("utf-8"), digest_size=8).hexdigest()
+        scope_token = _scope_token(scope)
+        if extra_scope_getter is not None:
+            scope_token = f"{scope_token}:{_scope_token(extra_scope_getter())}"
         return f"agent:{agent_token}:scope:{scope_token}"
 
     return _key
+
+
+def _scope_token(scope: object) -> str:
+    if scope is None:
+        token = "all"
+    elif isinstance(scope, (frozenset, set, list, tuple)):
+        token = "|".join(sorted(str(item) for item in scope))
+    else:
+        token = str(scope)
+    return hashlib.blake2b(token.encode("utf-8"), digest_size=8).hexdigest()
 
 
 async def render_catalog_block(

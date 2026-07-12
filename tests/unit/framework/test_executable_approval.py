@@ -1,4 +1,5 @@
 import asyncio
+from contextlib import asynccontextmanager
 from types import SimpleNamespace
 
 import pytest
@@ -48,7 +49,7 @@ class _SimultaneousEscalationApprovalManager:
         return None
 
 
-class _ImmediateApprovalManager:
+class _ApprovedApprovalManager:
     async def register_pending_request(self, _request, _config):
         future = asyncio.get_running_loop().create_future()
         future.set_result(
@@ -120,7 +121,7 @@ async def test_approval_workflow_emits_escalation_when_response_completes_same_t
 async def test_noninteractive_workflow_emits_approval_request(monkeypatch):
     monkeypatch.setattr(
         "framework.services.executable_approval.get_approval_manager",
-        lambda: _ImmediateApprovalManager(),
+        lambda: _ApprovedApprovalManager(),
     )
     tool = Tool(
         name="headless_approval_probe",
@@ -139,36 +140,6 @@ async def test_noninteractive_workflow_emits_approval_request(monkeypatch):
     ]
 
     assert any(event.type == EventType.APPROVAL_REQUIRED for event in events)
-
-
-@pytest.mark.asyncio
-async def test_automated_workflow_chat_emits_approval_request(monkeypatch):
-    monkeypatch.setattr(
-        "framework.services.executable_approval.get_approval_manager",
-        lambda: _ImmediateApprovalManager(),
-    )
-    tool = Tool(
-        name="workflow_approval_probe",
-        description="approval probe",
-        func=lambda: {"ok": True},
-        approval_config=ApprovalConfig(timeout_seconds=30),
-    )
-
-    workflow = tool.run(
-        input="{}",
-        call_id="approval_call",
-        conversation_id="conversation_1",
-        request_context=RuntimeContext(
-            automated=True,
-            origin_type="workflow_chat",
-        ),
-    )
-
-    events = [event async for event in workflow]
-
-    approval_event = next((event for event in events if event.type == EventType.APPROVAL_REQUIRED), None)
-    assert approval_event is not None, [event.type for event in events]
-    await workflow.aclose()
 
 
 @pytest.mark.asyncio
@@ -194,6 +165,74 @@ async def test_automated_workflow_allows_explicit_never_approval_policy():
     ]
 
     assert any(event.type == EventType.END for event in events)
+
+
+@pytest.mark.asyncio
+async def test_tool_enters_execution_guard_for_side_effect() -> None:
+    lifecycle: list[str] = []
+
+    @asynccontextmanager
+    async def authority_context():
+        lifecycle.append("entered")
+        try:
+            yield
+        finally:
+            lifecycle.append("exited")
+
+    tool = Tool(
+        name="leased_tool",
+        description="leased tool",
+        func=lambda: lifecycle.append("side_effect") or {"ok": True},
+    )
+    events = [
+        event
+        async for event in tool.run(
+            input="{}",
+            call_id="leased_call",
+            execution_guard=authority_context(),
+        )
+    ]
+
+    assert any(event.type == EventType.END for event in events)
+    assert lifecycle == ["entered", "side_effect", "exited"]
+
+
+@pytest.mark.asyncio
+async def test_tool_enters_execution_guard_after_approval(monkeypatch: pytest.MonkeyPatch) -> None:
+    lifecycle: list[str] = []
+
+    @asynccontextmanager
+    async def authority_context():
+        lifecycle.append("entered")
+        try:
+            yield
+        finally:
+            lifecycle.append("exited")
+
+    monkeypatch.setattr(
+        "framework.services.executable_approval.get_approval_manager",
+        lambda: _ApprovedApprovalManager(),
+    )
+    monkeypatch.setattr("framework.tools.tool.is_interactive_client", lambda: True)
+    tool = Tool(
+        name="approved_leased_tool",
+        description="approved leased tool",
+        func=lambda: lifecycle.append("side_effect") or {"ok": True},
+        approval_config=ApprovalConfig(timeout_seconds=30),
+    )
+
+    events = [
+        event
+        async for event in tool.run(
+            input="{}",
+            call_id="approved_leased_call",
+            execution_guard=authority_context(),
+        )
+    ]
+
+    assert any(event.type == EventType.APPROVAL_APPROVED for event in events)
+    assert any(event.type == EventType.END for event in events)
+    assert lifecycle == ["entered", "side_effect", "exited"]
 
 
 @pytest.mark.asyncio

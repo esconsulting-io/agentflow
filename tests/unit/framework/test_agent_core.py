@@ -143,7 +143,7 @@ class TestAgentToolManagement:
         # Test tool listing
         tools = agent.list_tools()
         assert len(tools) > 0
-        assert "listable_tool" in tools
+        assert tool_instance.name in tools
 
 
 class TestAgentSubAgentManagement:
@@ -185,14 +185,17 @@ class TestAgentCapabilities:
     """Test agent capability management."""
 
     def test_reflection_capability(self, full_test_environment):  # noqa: ARG002
-        """Test enabling the reflection capability."""
+        """Reflection stays flag-gated and internal instead of becoming an LLM tool."""
         agent = Agent(
             name="TestAgent",
             enable_reflection=True,
         )
+        agent._ensure_initialized()
 
         capabilities = agent.get_capabilities()
         assert capabilities["reflection"] is True
+        assert agent.tool_manager.get_tool("reflection") is None
+        assert all(tool["function"]["name"] != "reflection" for tool in agent.tool_definitions)
 
 
 class TestAgentErrorHandling:
@@ -293,58 +296,3 @@ class TestAgentConfiguration:
         agent = Agent(name="TestAgent", system_prompt=custom_prompt)
 
         assert agent.config.system_prompt == custom_prompt
-
-
-class TestToolRegistrationPropagatesErrors:
-    """Pin the W3.1b contract: tool registration failures raise, they don't warn-and-continue."""
-
-    def test_register_capability_tools_raises_when_registry_rejects(
-        self,
-        full_test_environment,  # noqa: ARG002
-        monkeypatch,
-    ):
-        """``_register_capability_tools`` must propagate registry errors."""
-        from framework.registry import tool_registry
-
-        def _boom() -> dict:
-            raise RuntimeError("registry down")
-
-        monkeypatch.setattr(tool_registry, "get_capability_tools", _boom)
-
-        agent = Agent(name="CapRaiseAgent")
-        with pytest.raises(RuntimeError, match="registry down"):
-            agent._register_capability_tools()
-
-    def test_register_agent_specific_tools_raises_when_registry_rejects(
-        self,
-        full_test_environment,  # noqa: ARG002
-        monkeypatch,
-    ):
-        """``_register_agent_specific_tools`` must propagate registry errors."""
-        from framework.registry import tool_registry
-
-        def _boom(_name: str, **_kwargs) -> list:
-            raise RuntimeError("registry down")
-
-        monkeypatch.setattr(tool_registry, "get_code_tools_for_agent", _boom)
-
-        agent = Agent(name="SpecificRaiseAgent")
-        with pytest.raises(RuntimeError, match="registry down"):
-            agent._register_agent_specific_tools()
-
-    def test_reload_tools_from_registry_raises_instead_of_returning_zero(
-        self,
-        full_test_environment,  # noqa: ARG002
-        monkeypatch,
-    ):
-        """``reload_tools_from_registry`` must raise, not return 0, on registry failure."""
-        from framework.registry import tool_registry
-
-        def _boom(_name: str, **_kwargs) -> list:
-            raise RuntimeError("registry down")
-
-        monkeypatch.setattr(tool_registry, "get_code_tools_for_agent", _boom)
-
-        agent = Agent(name="ReloadRaiseAgent")
-        with pytest.raises(RuntimeError, match="registry down"):
-            agent.reload_tools_from_registry()

@@ -97,6 +97,9 @@ class _StubAgent(SimpleNamespace):
     _db_agent_id = "agent-db-id"
     config_as_json = {}
 
+    def resolve_selected_tool_names(self, selected_tools: list[str] | None) -> set[str]:
+        return set(selected_tools or [])
+
 
 @pytest.fixture
 def regenerate_client(monkeypatch: pytest.MonkeyPatch):

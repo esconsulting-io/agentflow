@@ -18,19 +18,6 @@ from tools.internal import plan_update, planning
 pytestmark = [pytest.mark.unit]
 
 
-def test_planning_tool_registered_on_target_agents():
-    """The planning tool attaches to its decorator-targeted agents via the normal
-    registration path, and is not exposed to agents that are not targeted."""
-    main = Agent(name="MainAgent", llm_service=None, enable_reflection=False)
-    main._ensure_initialized()
-    assert "planning" in main.tool_manager.tools
-    assert "update_plan" in main.tool_manager.tools
-
-    other = Agent(name="UnrelatedAgent", llm_service=None)
-    other._ensure_initialized()
-    assert "planning" not in other.tool_manager.tools
-
-
 def test_planning_and_update_plan_share_agent_scope():
     """`planning` and `update_plan` are a pair: an agent that can create a plan must
     also be able to advance it. Their decorator-declared agent scopes must stay
@@ -55,7 +42,8 @@ def test_planning_is_a_normal_tool_not_a_capability():
 def test_selected_planning_tool_includes_update_plan_tool():
     """Selecting planning also exposes update_plan so the model can revise a draft."""
     agent = Agent(name="MainAgent", llm_service=None, enable_reflection=False)
-    agent._ensure_initialized()
+    agent.register_tool(planning.planning._tool)
+    agent.register_tool(plan_update.update_plan._tool)
 
     tool_names = {
         definition["function"]["name"] for definition in agent._resolve_selected_tool_definitions(["planning"])

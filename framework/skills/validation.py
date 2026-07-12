@@ -8,6 +8,7 @@ MAX_SKILL_NAME_LENGTH = 64
 MAX_DESCRIPTION_LENGTH = 1024
 MAX_TAG_LENGTH = 64
 MAX_TAGS_PER_SKILL = 10
+MAX_REQUIRED_TOOLS_PER_SKILL = 20
 SKILL_NAME_PATTERN_TEXT = r"^[a-z0-9]+(-[a-z0-9]+)*$"
 SKILL_NAME_PATTERN = re.compile(SKILL_NAME_PATTERN_TEXT)
 
@@ -43,3 +44,40 @@ def validate_skill_tags(value: object, *, allow_none: bool = False) -> list[str]
     if len(validated) > MAX_TAGS_PER_SKILL:
         raise ValueError(f"At most {MAX_TAGS_PER_SKILL} tags allowed (got {len(validated)})")
     return validated
+
+
+def _validate_skill_tool_requirements(value: object, *, field_name: str) -> list[str]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError(f"Field '{field_name}' must be a list")
+
+    validated: list[str] = []
+    seen: set[str] = set()
+    for tool_name in value:
+        if not isinstance(tool_name, str) or not tool_name:
+            raise ValueError(f"Field '{field_name}' must contain only non-empty strings")
+        if tool_name != tool_name.strip():
+            raise ValueError(f"Required tool '{tool_name}' cannot contain surrounding whitespace")
+        if len(tool_name) > 128:
+            raise ValueError(f"Required tool '{tool_name}' exceeds 128 chars")
+        if any(char.isspace() for char in tool_name):
+            raise ValueError(f"Required tool '{tool_name}' cannot contain whitespace")
+        if tool_name in seen:
+            raise ValueError(f"Duplicate required tool '{tool_name}'")
+        validated.append(tool_name)
+        seen.add(tool_name)
+
+    if len(validated) > MAX_REQUIRED_TOOLS_PER_SKILL:
+        raise ValueError(f"At most {MAX_REQUIRED_TOOLS_PER_SKILL} required tools allowed")
+    return validated
+
+
+def validate_skill_required_tools(value: object) -> list[str]:
+    """Validate exact runtime tool names that must all be available."""
+    return _validate_skill_tool_requirements(value, field_name="requires_tools")
+
+
+def validate_skill_required_any_tools(value: object) -> list[str]:
+    """Validate exact runtime tool names where at least one must be available."""
+    return _validate_skill_tool_requirements(value, field_name="requires_any_tools")

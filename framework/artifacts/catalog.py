@@ -15,10 +15,21 @@ from typing import Any
 
 from sqlalchemy import text as sa_text
 
+NON_LLM_AUTHORED_ARTIFACT_TYPES = frozenset(
+    {
+        "automation",
+        "draft_plan",
+        "model_council",
+        "model_election",
+        "podcast_episode",
+        "python_execution_result",
+    }
+)
+
 
 @dataclass(slots=True, frozen=True)
 class Artifact:
-    """Artifact catalog entry (LLM-emitted artifact type)."""
+    """Artifact catalog entry."""
 
     id: str
     name: str

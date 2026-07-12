@@ -17,6 +17,7 @@ from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.sub_agent import SubAgent
+from framework.database.connection import get_database
 from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 from framework.goals.feature_policy import is_goal_feature_enabled
 from framework.llm.model_registry import (
@@ -27,6 +28,7 @@ from framework.llm.model_registry import (
     supports_vision,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.services.tenant_llm_service import get_tenant_llm_service
 
@@ -87,6 +89,11 @@ async def list_agents() -> list[dict]:
         *(registry.get_agent_by_id(cfg.id, use_cache=True) for cfg in agent_configs),
         return_exceptions=True,
     )
+    db = await get_database()
+    assignments_by_agent_id = await get_active_agent_tool_assignments(
+        db,
+        [cfg.id for cfg in agent_configs if cfg.id],
+    )
     # A single broken agent shouldn't 500 the whole listing — skip & log,
     # so the admin UI still renders the agents that did load. We use
     # BaseException (not Exception) to cover asyncio.CancelledError and
@@ -101,6 +108,10 @@ async def list_agents() -> list[dict]:
             continue
         if _is_hidden_sub_agent(agent):
             continue
+        tool_assignments = assignments_by_agent_id.get(cfg.id)
+        if tool_assignments is None:
+            logger.warning(f"Skipping agent '{cfg.id}' in /agents listing: active tool assignment snapshot missing")
+            continue
         try:
             agent_dict = agent.to_dict()
         except Exception as exc:  # noqa: BLE001 — one broken agent shouldn't 500 the whole listing
@@ -112,6 +123,7 @@ async def list_agents() -> list[dict]:
             tenant_override=overrides.get(agent.name),
         )
         agent_dict["id"] = cfg.id
+        agent_dict["tool_count"] = tool_assignments.tool_count
         agent_dict["status"] = "active"
         response_agents.append(agent_dict)
 

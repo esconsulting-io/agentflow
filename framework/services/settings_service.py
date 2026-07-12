@@ -38,10 +38,6 @@ _settings_cache = SharedCache(
 )
 
 
-class ToolSettingsContractError(ValueError):
-    """Raised when persisted or submitted tool settings violate the exact contract."""
-
-
 DEFAULT_SETTINGS = {
     "general": {
         "streamingEnabled": True,
@@ -67,7 +63,6 @@ DEFAULT_SETTINGS = {
         "subAgentModel": DEFAULT_TOOL_LLM_MODEL,
         "subAgentReasoningEffort": None,
     },
-    "tools": {"selectedTools": [], "hasExplicitToolSelection": False},
     "autocomplete": {"enabled": False, "triggerThreshold": 30, "debounceDelay": 1000},
 }
 
@@ -93,40 +88,6 @@ def normalize_model_settings(model_settings: dict[str, Any], *, strict: bool = F
                 raise
             normalized.pop(key, None)
     return normalized
-
-
-def validate_tool_settings(tool_settings: dict[str, Any]) -> dict[str, Any]:
-    """Validate the persisted chat tool-selection settings shape."""
-    validated = dict(tool_settings)
-    required_fields = ("selectedTools", "hasExplicitToolSelection")
-
-    missing = [field for field in required_fields if field not in validated]
-    if missing:
-        raise ToolSettingsContractError(f"settings.tools.{missing[0]} is required")
-
-    selected_tools = validated.get("selectedTools")
-    if not isinstance(selected_tools, list):
-        raise ToolSettingsContractError("settings.tools.selectedTools must be a list")
-    for index, tool_name in enumerate(selected_tools):
-        if not isinstance(tool_name, str):
-            raise ToolSettingsContractError(f"settings.tools.selectedTools[{index}] must be a string")
-        if not tool_name:
-            raise ToolSettingsContractError(f"settings.tools.selectedTools[{index}] cannot be empty")
-        if tool_name != tool_name.strip():
-            raise ToolSettingsContractError(
-                f"settings.tools.selectedTools[{index}] cannot include leading or trailing whitespace"
-            )
-
-    has_explicit_selection = validated.get("hasExplicitToolSelection")
-    if not isinstance(has_explicit_selection, bool):
-        raise ToolSettingsContractError("settings.tools.hasExplicitToolSelection must be a boolean")
-
-    if has_explicit_selection is False and selected_tools:
-        raise ToolSettingsContractError(
-            "settings.tools.selectedTools must be empty when hasExplicitToolSelection is false"
-        )
-
-    return validated
 
 
 class SettingsService:
@@ -165,20 +126,16 @@ class SettingsService:
             logger.debug(f"Settings cache HIT for {user_id}")
             return cached
 
-        tenant = self._require_tenant_context("get_settings")
         try:
             db = await get_database()
             user_settings = await db.get_user_settings(user_id)
-            stored_settings = self._validate_tool_settings_if_present(user_settings.settings if user_settings else {})
-            override = self._normalize_settings(stored_settings)
+            override = self._normalize_settings(user_settings.settings if user_settings else {})
             merged = self._deep_merge(DEFAULT_SETTINGS, override)
 
             await _settings_cache.set(cache_key, merged)
             logger.debug(f"Settings cache MISS for {user_id} (cached new result)")
 
             return merged
-        except ToolSettingsContractError:
-            raise
         except (ValueError, TypeError, RuntimeError) as e:
             logger.error(f"Error getting settings for user {user_id}: {e}")
             # Return a freshly owned copy rather than DEFAULT_SETTINGS directly
@@ -197,19 +154,15 @@ class SettingsService:
             Updated merged settings
         """
         tenant = self._require_tenant_context("update_user_settings")
-        validated_settings = self._validate_tool_settings_if_present(settings)
-        incoming_settings = self._normalize_settings(validated_settings, strict_model_settings=True)
+        if "tools" in settings:
+            raise ValueError("settings.tools is no longer supported; use per-run selected_tools")
+        incoming_settings = self._normalize_settings(settings, strict_model_settings=True)
         try:
             db = await get_database()
-            existing = await db.get_user_settings(user_id)
-            if existing is not None:
-                self._validate_tool_settings_if_present(existing.settings)
             updated = await db.upsert_user_settings(user_id, incoming_settings)
-            updated_settings = self._normalize_settings(self._validate_tool_settings_if_present(updated.settings))
+            updated_settings = self._normalize_settings(updated.settings)
             merged = self._deep_merge(DEFAULT_SETTINGS, updated_settings)
             await _settings_cache.set(f"{tenant}:{user_id}", merged)
-        except ToolSettingsContractError:
-            raise
         except Exception as e:
             # In dev mode, just return merged settings without persisting
             if app_settings.DEV_AUTH_BYPASS:
@@ -262,17 +215,6 @@ class SettingsService:
     def get_default_settings(self) -> dict[str, Any]:
         """Get default application settings (freshly owned copy)."""
         return self._deep_merge(DEFAULT_SETTINGS, {})
-
-    @staticmethod
-    def _validate_tool_settings_if_present(settings: dict[str, Any]) -> dict[str, Any]:
-        validated = SettingsService._deep_merge(settings, {})
-        tool_settings = validated.get("tools")
-        if tool_settings is None:
-            return validated
-        if not isinstance(tool_settings, dict):
-            raise ToolSettingsContractError("settings.tools must be an object")
-        validated["tools"] = validate_tool_settings(tool_settings)
-        return validated
 
     @staticmethod
     def _normalize_settings(settings: dict[str, Any], *, strict_model_settings: bool = False) -> dict[str, Any]:

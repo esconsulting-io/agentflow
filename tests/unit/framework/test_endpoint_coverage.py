@@ -40,6 +40,7 @@ from app.endpoints.shared import (
 )
 from app.endpoints.subagents import SubAgentCreateRequest, SubAgentUpdateRequest
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model
+from framework.models.enums import ExecutionType
 from framework.tools.tool import Tool
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
@@ -1155,6 +1156,7 @@ class TestToolInfoSerialization:
             icon_variant = None
             icon_color = None
             animation_type = None
+            role = ExecutionType.SUB_AGENT
             # ``tags``, ``auth``, and ``supports_async`` intentionally omitted:
             # ``_build_tool_info`` must supply ToolInfo-compatible defaults.
 
@@ -1173,6 +1175,7 @@ class TestToolInfoSerialization:
         assert info.tags == []
         assert info.auth is None
         assert info.supports_async is False
+        assert info.tool_type == "sub_agent"
         assert info.agent_id == "agent-123"
 
 

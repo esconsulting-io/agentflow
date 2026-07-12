@@ -1,10 +1,12 @@
 """Shared components for agent endpoints."""
 
 import asyncio
+from collections.abc import Callable
 from datetime import datetime, timezone
 import json
 import re
 from typing import Annotated, Any, Literal, cast
+import uuid
 
 from fastapi import HTTPException, status
 from pydantic import (
@@ -37,6 +39,7 @@ from framework.agent_request_options import (
 )
 from framework.agents import shared_registry as agent_registry_provider
 from framework.agents.agent import Agent
+from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.sub_agent import SubAgent
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
@@ -52,6 +55,7 @@ from framework.database.base import (
 from framework.llm.model_registry import SupportedModelId, normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.models import MENTION_KEY_PATTERN
+from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION
 from framework.personalization import validate_style, validate_verbosity, validate_voice
 from framework.prompts.block_registry import (
     default_prompt_block_message,
@@ -62,6 +66,7 @@ from framework.prompts.block_registry import (
     validate_prompt_tags,
 )
 from framework.prompts.configuration import validate_prompt_block_ids, validate_prompt_custom_instructions
+from framework.registry import GlobalToolRegistry
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
 from framework.services.agent_chat_runtime import terminal_error_response_flags
@@ -689,6 +694,7 @@ class ToolInfo(BaseModel):
     source_type: str | None = None
     show_in_timeline: bool = True
     show_in_panel: bool = False
+    runtime_visibility: Literal["always", "goal_mode"] = "always"
     examples: list[dict[str, Any]] = Field(default_factory=list)
     requires_approval: bool | None = None
     execution_timeout: float | None = None
@@ -709,6 +715,7 @@ class ToolInfo(BaseModel):
     mcp_server_id: str | None = None
     mcp_server_name: str | None = None
     persistent_tool_type: str | None = None
+    tool_type: Literal["regular", "sub_agent"]
     toolkit_id: str | None = None
     toolkit_version: str | None = None
     agent_id: str | None = None
@@ -1694,9 +1701,12 @@ class AgentConfigResponse(BaseModel):
     verbosity: str
     enable_reflection: bool
     max_reflection_attempts: int
-    knowledge_bases: list[str] | None
+    tool_ids: list[str]
+    kb_ids: list[str]
+    skill_ids: list[str]
+    artifact_ids: list[str]
     mention_type_keys: list[str] | None = None
-    tool_count: int
+    tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
     sub_agent_count: int
 
 
@@ -1719,8 +1729,27 @@ class AgentConfigUpdate(BaseModel):
     verbosity: str | None = None
     enable_reflection: bool | None = None
     max_reflection_attempts: int | None = None
-    knowledge_bases: list[str] | None = None
+    tool_ids: list[str] | None = None
+    kb_ids: list[str] | None = None
+    skill_ids: list[str] | None = None
+    artifact_ids: list[str] | None = None
+    tool_approval_overrides: dict[str, StrictBool] | None = None
     mention_type_keys: list[str] | None = None
+
+    @field_validator("tool_ids", "kb_ids", "skill_ids", "artifact_ids")
+    @classmethod
+    def validate_resource_ids(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
+        if value is None:
+            raise ValueError(f"'{info.field_name}' cannot be null; omit it or send a list")
+        validated = _validate_optional_id_list(value, info.field_name)
+        for resource_id in validated or []:
+            try:
+                parsed = uuid.UUID(resource_id)
+            except ValueError as exc:
+                raise ValueError(f"'{info.field_name}' entries must be canonical UUIDs") from exc
+            if resource_id != str(parsed):
+                raise ValueError(f"'{info.field_name}' entries must be canonical UUIDs")
+        return validated
 
     @field_validator("voice")
     @classmethod
@@ -1868,6 +1897,73 @@ def set_agent_registry(registry):
 def get_agent_registry():
     """Get the agent registry."""
     return agent_registry_provider.get_agent_registry()
+
+
+async def invalidate_runtime_caches_after_commit(
+    *agent_ids: str,
+    tools: bool,
+    operation: str,
+    tool_state: GlobalToolRegistry,
+    registry_factory: Callable[[], DatabaseBackedRegistry],
+) -> None:
+    """Best-effort cache invalidation after an irreversible database commit."""
+    unique_agent_ids = list(dict.fromkeys(agent_ids))
+
+    def warn(action: str, cache: str, exc: Exception, agent_id: str | None = None) -> None:
+        data = {"operation": operation, "agent_ids": unique_agent_ids, "cache": cache}
+        if agent_id is not None:
+            data["agent_id"] = agent_id
+        logger.warning(
+            f"Failed to {action} after committed {operation}: {redact_text(str(exc))}",
+            event="agent.cache_invalidation_failed",
+            data=data,
+        )
+
+    if tools:
+        try:
+            tool_state.invalidate_tenant_state()
+        except Exception as exc:  # noqa: BLE001 - the database mutation is already committed.
+            warn("invalidate tenant tool state", "tools", exc)
+
+    try:
+        registry = registry_factory()
+    except Exception as exc:  # noqa: BLE001 - the database mutation is already committed.
+        warn("acquire agent registry", "agent_registry", exc)
+        return
+
+    cache_ids: tuple[str | None, ...] = tuple(unique_agent_ids) or (None,)
+    for agent_id in cache_ids:
+        try:
+            await registry.invalidate_cache(agent_id)
+        except Exception as exc:  # noqa: BLE001 - the database mutation is already committed.
+            warn("invalidate agent cache", "agent", exc, agent_id)
+
+
+async def invalidate_agent_runtime_cache(
+    operation: str,
+    *,
+    registry_factory: Callable[[], Any] | None = None,
+    raise_on_failure: bool = True,
+) -> None:
+    """Invalidate cached agent trees after an integration mutation."""
+    try:
+        registry = (registry_factory or get_agent_registry)()
+        await registry.invalidate_cache()
+    except Exception as exc:  # noqa: BLE001 - the mutation already committed; expose a safe failure.
+        logger_method = logger.error if raise_on_failure else logger.warning
+        logger_method(
+            f"Integration mutation committed but agent cache invalidation failed after {operation}: "
+            f"{redact_text(str(exc), max_chars=500)}",
+            event="integration.agent_cache_invalidation_failed",
+            data={"operation": operation},
+            exc_info=True,
+        )
+        if not raise_on_failure:
+            return
+        raise HTTPException(
+            status_code=500,
+            detail="Integration mutation committed but agent cache invalidation failed",
+        ) from exc
 
 
 async def get_agent_by_id(agent_id: str) -> Agent:

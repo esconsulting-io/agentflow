@@ -1,13 +1,15 @@
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 from fastapi import HTTPException
 import pytest
 
 from app.endpoints import management as management_endpoints
 from app.endpoints.shared import ToolPersistenceRequest
-from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from framework.models.enums import ExecutionType
+from tests.fixtures.principals import authenticated_principal_fixture
 
 pytestmark = pytest.mark.unit
 
@@ -26,6 +28,46 @@ def test_tool_module_name_normalizes_default_from_tool_name() -> None:
     request = _tool_persistence_request(name="123 CRM: Query!")
 
     assert management_endpoints._tool_module_name(request) == "user_123_crm_query"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("role", "expected_type"),
+    [
+        (ExecutionType.TOOL, "regular"),
+        (ExecutionType.SUB_AGENT, "sub_agent"),
+    ],
+)
+async def test_tool_info_exposes_runtime_execution_type(
+    monkeypatch: pytest.MonkeyPatch,
+    role: ExecutionType,
+    expected_type: str,
+) -> None:
+    async def no_integration_availability(_tool):
+        return None
+
+    monkeypatch.setattr(
+        management_endpoints,
+        "_tool_integration_availability_for_response",
+        no_integration_availability,
+    )
+    tool = SimpleNamespace(
+        id="tool-1",
+        name="research",
+        label=None,
+        description="Researches an account",
+        role=role,
+        input_schema_openai={},
+        icon=None,
+    )
+
+    response = await management_endpoints._build_tool_info(
+        tool,
+        SimpleNamespace(name="MainAgent", tool_manager=None),
+        "agent-1",
+    )
+
+    assert response.tool_type == expected_type
 
 
 def test_tool_module_name_rejects_path_segments() -> None:
@@ -80,10 +122,10 @@ async def test_persist_tool_disabled_outside_non_production(monkeypatch: pytest.
     # The test exercises the prod-environment gate that runs *after* the admin
     # check, so the user has to clear admin-guard before that gate fires.
     current_user = authenticated_principal_fixture(
-        user_id=canonical_test_user_id("dev|local-dev-user"),
-        tenant_name="tenant-a",
-        principal_type="user",
-        token_scopes=["tools:write"],
+        user_id="dev|local-dev-user",
+        tenant_name="syncly",
+        token_scopes=("tools:write",),
+        raw_token=None,
     )
 
     with pytest.raises(HTTPException) as exc_info:

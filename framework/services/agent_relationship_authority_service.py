@@ -1,0 +1,118 @@
+"""Canonical reads for active parent/sub-agent execution relationships."""
+
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass
+import hashlib
+import json
+from typing import Any
+
+from sqlalchemy import text
+
+from framework.services.agent_tool_assignment_service import session_scope
+
+
+class InactiveSubAgentRelationshipError(RuntimeError):
+    """Raised when dispatch targets are no longer active children of a parent."""
+
+    def __init__(self, child_ids: Collection[str]):
+        self.child_ids = tuple(sorted(child_ids))
+        super().__init__(f"Sub-agents are no longer available for this agent: {', '.join(self.child_ids)}")
+
+
+@dataclass(frozen=True)
+class ActiveSubAgentRelationship:
+    """One active parent-child edge and its execution-policy identity."""
+
+    child_id: str
+    child_name: str
+    fingerprint: str
+
+
+def _relationship_fingerprint(row: Any) -> str:
+    child_metadata = {} if row[3] is None else row[3]
+    if not isinstance(child_metadata, dict):
+        raise ValueError(f"agents.extra_metadata for sub-agent '{row[1]}' must be an object or null")
+    payload = json.dumps(
+        {
+            "child_metadata": child_metadata,
+            "child_updated_at": str(row[4]),
+        },
+        ensure_ascii=False,
+        separators=(",", ":"),
+        sort_keys=True,
+    )
+    return hashlib.sha256(payload.encode()).hexdigest()
+
+
+async def get_active_sub_agent_relationships(
+    db: Any,
+    parent_ids: Collection[str],
+    *,
+    session: Any | None = None,
+) -> dict[str, tuple[ActiveSubAgentRelationship, ...]]:
+    """Return active child relationships for each requested parent ID.
+
+    ``session`` shares one caller-owned session so batched authority reads pay a
+    single connection checkout instead of one per query.
+    """
+    requested_ids = list(parent_ids)
+    if not requested_ids:
+        return {}
+
+    async with session_scope(db, session) as scoped_session:
+        result = await scoped_session.execute(
+            text("""
+                SELECT
+                    rel.parent_id,
+                    rel.child_id,
+                    child.name AS child_name,
+                    child.extra_metadata AS child_metadata,
+                    child.updated_at AS child_updated_at
+                FROM agent_subagents rel
+                JOIN agents parent ON parent.id = rel.parent_id AND parent.is_active = true
+                JOIN agents child ON child.id = rel.child_id AND child.is_active = true
+                WHERE rel.parent_id = ANY(CAST(:parent_ids AS text[]))
+                  AND rel.is_active = true
+                ORDER BY rel.parent_id, rel.child_id
+            """),
+            {"parent_ids": requested_ids},
+        )
+        rows = result.fetchall()
+
+    relationships: dict[str, list[ActiveSubAgentRelationship]] = {parent_id: [] for parent_id in requested_ids}
+    for row in rows:
+        parent_id = str(row[0])
+        child_id = str(row[1])
+        relationships.setdefault(parent_id, []).append(
+            ActiveSubAgentRelationship(
+                child_id=child_id,
+                child_name=str(row[2] or child_id),
+                fingerprint=_relationship_fingerprint(row),
+            )
+        )
+    return {parent_id: tuple(children) for parent_id, children in relationships.items()}
+
+
+async def require_active_sub_agent_relationships(
+    db: Any,
+    parent_id: str,
+    child_ids: Collection[str],
+    expected_fingerprints: Mapping[str, str] | None = None,
+    *,
+    session: Any | None = None,
+) -> None:
+    """Fail unless requested children retain their relationship and execution policy."""
+    requested = set(child_ids)
+    if not requested:
+        return
+    live = await get_active_sub_agent_relationships(db, [parent_id], session=session)
+    active_relationships = live.get(parent_id, ())
+    active = {relationship.child_id for relationship in active_relationships}
+    unavailable = requested - active
+    if expected_fingerprints is not None:
+        live_fingerprints = {relationship.child_id: relationship.fingerprint for relationship in active_relationships}
+        unavailable.update(
+            child_id for child_id in requested if expected_fingerprints.get(child_id) != live_fingerprints.get(child_id)
+        )
+    if unavailable:
+        raise InactiveSubAgentRelationshipError(unavailable)

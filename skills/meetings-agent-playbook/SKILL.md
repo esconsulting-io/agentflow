@@ -6,6 +6,8 @@ tags:
   - meetings
   - calendar
   - agent-playbook
+requires_tools:
+  - search_meetings
 ---
 
 # Meetings Agent Playbook

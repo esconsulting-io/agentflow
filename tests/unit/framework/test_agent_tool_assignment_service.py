@@ -1,0 +1,193 @@
+"""Tests for the canonical active agent-tool assignment reader."""
+
+from __future__ import annotations
+
+from types import SimpleNamespace
+
+import pytest
+
+from framework.services.agent_relationship_authority_service import (
+    InactiveSubAgentRelationshipError,
+    get_active_sub_agent_relationships,
+    require_active_sub_agent_relationships,
+)
+from framework.services.agent_tool_assignment_service import (
+    AgentToolAuthorityError,
+    get_active_agent_tool_assignments,
+    require_active_agent_tool_assignments,
+    require_active_agent_tools,
+)
+
+pytestmark = pytest.mark.unit
+
+
+class _Result:
+    """Result whose rows are only readable while the owning session is open.
+
+    Real asyncpg results are pre-buffered, so a read after the session scope
+    exits happens to work in production — this fake makes that ordering bug
+    fail loudly so both authority readers must materialize rows in-scope.
+    """
+
+    def __init__(self, rows, session):
+        self._rows = rows
+        self._session = session
+
+    def fetchall(self):
+        if self._session.closed:
+            raise AssertionError("rows must be materialized inside the session scope, not after it closes")
+        return self._rows
+
+
+class _Session:
+    def __init__(self, rows):
+        self.rows = rows
+        self.calls = []
+        self.closed = False
+
+    async def __aenter__(self):
+        self.closed = False
+        return self
+
+    async def __aexit__(self, exc_type, exc, tb):
+        self.closed = True
+        return False
+
+    async def execute(self, statement, params):
+        self.calls.append((str(statement), params))
+        return _Result(self.rows, self)
+
+
+class _Database:
+    def __init__(self, rows):
+        self.session = _Session(rows)
+
+    def async_session_factory(self):
+        return self.session
+
+
+def _row(agent_id: str, agent_name: str, tool_name: str | None, *, config: dict | None = None):
+    return SimpleNamespace(
+        agent_id=agent_id,
+        agent_name=agent_name,
+        agent_updated_at="agent-v1",
+        tool_id=f"{tool_name}-id" if tool_name is not None else None,
+        tool_name=tool_name,
+        assignment_config={} if tool_name is not None else None,
+        catalog_config=config if tool_name is not None else None,
+        tool_updated_at="v1" if tool_name is not None else None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_reader_batches_active_assignments_and_keeps_zero_tool_agents() -> None:
+    db = _Database(
+        [
+            SimpleNamespace(
+                agent_id="agent-a",
+                agent_name="AgentA",
+                agent_updated_at="agent-v1",
+                tool_id="tool-a",
+                tool_name="alpha",
+                assignment_config={},
+                catalog_config={},
+                tool_updated_at="v1",
+            ),
+            SimpleNamespace(
+                agent_id="agent-a",
+                agent_name="AgentA",
+                agent_updated_at="agent-v1",
+                tool_id="tool-z",
+                tool_name="zulu",
+                assignment_config={},
+                catalog_config={},
+                tool_updated_at="v1",
+            ),
+            SimpleNamespace(
+                agent_id="agent-b",
+                agent_name="AgentB",
+                agent_updated_at="agent-v1",
+                tool_id=None,
+                tool_name=None,
+                assignment_config=None,
+                catalog_config=None,
+                tool_updated_at=None,
+            ),
+        ]
+    )
+
+    snapshots = await get_active_agent_tool_assignments(db, ["agent-a", "agent-b"])
+
+    assert snapshots["agent-a"].tool_names == ("alpha", "zulu")
+    assert snapshots["agent-a"].tool_ids == ("tool-a", "tool-z")
+    assert snapshots["agent-a"].tool_count == 2
+    assert snapshots["agent-b"].tool_names == ()
+    assert snapshots["agent-b"].tool_count == 0
+    assert snapshots["agent-a"].agent_updated_at == "agent-v1"
+    assert len(db.session.calls) == 1
+    sql, params = db.session.calls[0]
+    assert "a.is_active = true" in sql
+    assert "at.is_active = true" in sql
+    assert "t.is_active = true" in sql
+    assert params == {"agent_ids": ["agent-a", "agent-b"]}
+
+
+@pytest.mark.asyncio
+async def test_reader_empty_filter_avoids_database_query() -> None:
+    db = _Database([])
+
+    assert await get_active_agent_tool_assignments(db, []) == {}
+    assert db.session.calls == []
+
+
+@pytest.mark.asyncio
+async def test_reader_rejects_falsey_non_object_catalog_configuration() -> None:
+    db = _Database([_row("agent-a", "AgentA", "alpha", config=[])])
+
+    with pytest.raises(ValueError, match="tools.configuration.*object or null"):
+        await get_active_agent_tool_assignments(db, ["agent-a"])
+
+
+def test_required_snapshot_fails_loudly_when_live_agent_is_missing() -> None:
+    with pytest.raises(RuntimeError, match="snapshot missing for agent 'agent-a'"):
+        require_active_agent_tool_assignments({}, "agent-a")
+
+
+@pytest.mark.asyncio
+async def test_dispatch_authority_requires_every_requested_tool_to_remain_active() -> None:
+    db = _Database([_row("agent-a", "AgentA", "still_active", config={})])
+
+    await require_active_agent_tools(db, "agent-a", ["still_active"])
+
+    with pytest.raises(AgentToolAuthorityError, match="disabled_during_turn"):
+        await require_active_agent_tools(db, "agent-a", ["still_active", "disabled_during_turn"])
+
+
+@pytest.mark.asyncio
+async def test_dispatch_authority_rejects_changed_approval_policy() -> None:
+    original_db = _Database([_row("agent-a", "AgentA", "send_email", config={"require_approval": False})])
+    original = (await get_active_agent_tool_assignments(original_db, ["agent-a"]))["agent-a"]
+    changed_db = _Database([_row("agent-a", "AgentA", "send_email", config={"require_approval": True})])
+
+    with pytest.raises(AgentToolAuthorityError, match="send_email"):
+        await require_active_agent_tools(
+            changed_db,
+            "agent-a",
+            ["send_email"],
+            dict(original.tool_fingerprints),
+        )
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_authority_rejects_changed_child_approval_policy() -> None:
+    original_db = _Database([("parent", "child", "Child", {"require_approval": False}, "v1", {})])
+    original = (await get_active_sub_agent_relationships(original_db, ["parent"]))["parent"]
+    changed_db = _Database([("parent", "child", "Child", {"require_approval": True}, "v1", {})])
+
+    with pytest.raises(InactiveSubAgentRelationshipError, match="child"):
+        await require_active_sub_agent_relationships(
+            changed_db,
+            "parent",
+            ["child"],
+            {relationship.child_id: relationship.fingerprint for relationship in original},
+        )

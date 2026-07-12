@@ -7,6 +7,7 @@ from framework.artifacts.action_specs import (
     StateAction as StateAction,
 )
 from framework.artifacts.catalog import (
+    NON_LLM_AUTHORED_ARTIFACT_TYPES as NON_LLM_AUTHORED_ARTIFACT_TYPES,
     Artifact as Artifact,
     derive_status as derive_status,
     get_artifact as get_artifact,

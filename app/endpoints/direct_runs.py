@@ -65,6 +65,7 @@ from framework.context.tool_context import (
     set_memory_policy,
     set_skills,
 )
+from framework.database.connection import get_database
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
@@ -73,11 +74,20 @@ from framework.observability.tracing import tag_span
 from framework.security.redaction import redact_text
 from framework.services import agent_chat_runtime
 from framework.services.agent_lab_conversations import is_agent_lab_child_conversation
+from framework.services.agent_relationship_authority_service import (
+    InactiveSubAgentRelationshipError,
+    require_active_sub_agent_relationships,
+)
+from framework.services.agent_tool_assignment_service import (
+    AgentToolAuthorityError,
+    require_active_agent_tools,
+)
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     terminal_outcome_from_metadata,
 )
+from framework.services.execution_guard import execution_guard
 from framework.services.execution_service import ExecutionService
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_service import enqueue_outbox
@@ -479,6 +489,33 @@ async def run_tool_directly(
                     origin_type=origin_type,
                 )
 
+            try:
+                tool_assignment_agent_id = tool_owner._tool_assignment_agent_id or tool_owner_db_id
+                expected_fingerprints = (
+                    tool_owner._tool_assignment_policy_fingerprints
+                    if tool_owner._tool_assignment_policy_fingerprints is not None
+                    else tool_owner._active_tool_policy_fingerprints
+                )
+                await require_active_agent_tools(
+                    await get_database(),
+                    tool_assignment_agent_id,
+                    [tool.name],
+                    expected_fingerprints,
+                )
+            except AgentToolAuthorityError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+            async def _revalidate_tool_assignment() -> None:
+                # Post-approval recheck: a tool disabled or policy-changed during
+                # the approval wait must not execute. Raising here aborts through
+                # the standard tool-error path.
+                await require_active_agent_tools(
+                    await get_database(),
+                    tool_assignment_agent_id,
+                    [tool.name],
+                    expected_fingerprints,
+                )
+
             tool_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
             execution_part_started = False
             await ExecutionService.start_execution_part(
@@ -511,6 +548,12 @@ async def run_tool_directly(
             }
             if tool_owner.tool_manager.has_approval_override(tool.name):
                 run_kwargs["approval_config_override"] = tool_owner.tool_manager.get_approval_override(tool.name)
+            run_kwargs["on_approved"] = _revalidate_tool_assignment
+            run_kwargs["execution_guard"] = execution_guard(
+                agent_id=tool_assignment_agent_id,
+                tool_names={tool.name},
+                expected_tool_fingerprints=expected_fingerprints,
+            )
             if request.mcp_use_user_credential:
                 run_kwargs["mcp_use_user_credential"] = True
 
@@ -582,12 +625,21 @@ async def run_sub_agent_directly(
             credentials=credentials,
             agent_id=id,
         )
-
+        parent_agent_db_id = _resolve_agent_db_id(agent, id)
         sub_agent = await require_sub_agent(agent, subagent_id)
         if sub_agent._db_agent_id:
             set_agent_id(sub_agent._db_agent_id)
         set_agent_name(sub_agent.name)
         sub_agent_db_id = _resolve_agent_db_id(sub_agent, subagent_id)
+        try:
+            await require_active_sub_agent_relationships(
+                await get_database(),
+                parent_agent_db_id,
+                [sub_agent_db_id],
+                agent._active_sub_agent_fingerprints,
+            )
+        except InactiveSubAgentRelationshipError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
         tool_approval_policy_context = _resolve_and_validate_tools(sub_agent, request, current_user)
 
         requested_conversation_id, message_id = extract_client_continuation_ids(request)
@@ -768,22 +820,36 @@ async def run_sub_agent_directly(
         # so drop the conversation-turn lock for the next legitimate turn
         # instead of holding it for the run (mirrors the chat endpoint).
         await lifecycle.release_conversation_turn_lock()
-        event_generator = sub_agent.execute_as_tool(
-            message=prepared_run.agent_input,
-            stream=request.stream,
-            verbose=request.verbose,
-            call_id=lifecycle.runtime_call_id,
-            root_call_id=lifecycle.runtime_call_id,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            conversation_history=prepared_run.conversation_history,
-            history_preloaded=True,
-            initial_seq=prepared_run.initial_seq,
-            user_turn_started_at=prepared_run.user_turn_started_at,
-            persist_trace_phases=persist_trace_phases,
-            request_context=prepared_run.request_context,
-            **kwargs,
-        )
+
+        async def _run_direct_sub_agent() -> AsyncIterator[Any]:
+            async for event in sub_agent.execute_as_tool(
+                message=prepared_run.agent_input,
+                stream=request.stream,
+                verbose=request.verbose,
+                call_id=lifecycle.runtime_call_id,
+                root_call_id=lifecycle.runtime_call_id,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                conversation_history=prepared_run.conversation_history,
+                history_preloaded=True,
+                initial_seq=prepared_run.initial_seq,
+                user_turn_started_at=prepared_run.user_turn_started_at,
+                persist_trace_phases=persist_trace_phases,
+                request_context=prepared_run.request_context,
+                **kwargs,
+            ):
+                yield event
+
+        async def _guarded_direct_sub_agent() -> AsyncIterator[Any]:
+            async with execution_guard(
+                parent_agent_id=parent_agent_db_id,
+                child_agent_ids={sub_agent_db_id},
+                expected_relationship_fingerprints=agent._active_sub_agent_fingerprints,
+            ):
+                async for event in _run_direct_sub_agent():
+                    yield event
+
+        event_generator = _guarded_direct_sub_agent()
 
         async def _build_direct_sub_agent_response(
             events: list[Any], _final_status: str, _error: dict[str, Any] | None

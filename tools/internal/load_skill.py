@@ -7,10 +7,10 @@ from typing import Annotated, Literal
 from pydantic import Field
 
 from framework import tool
-from framework.context.tool_context import get_agent_id, get_skills
+from framework.context.tool_context import get_agent_id, get_available_tool_names, get_skills
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
-from framework.skills import get_skill, list_skills
+from framework.skills import Skill, get_skill, list_skills
 
 SkillLoadAction = Literal["read", "list", "search"]
 SKILL_LOAD_ACTIONS: tuple[SkillLoadAction, ...] = ("read", "list", "search")
@@ -22,6 +22,26 @@ SKILL_NAME_PATTERN = r"^\S+$"
 SkillName = Annotated[str, Field(min_length=1, max_length=MAX_SKILL_NAME_CHARS, pattern=SKILL_NAME_PATTERN)]
 SkillFilePath = Annotated[str, Field(min_length=1, max_length=MAX_SKILL_FILE_PATH_CHARS)]
 SkillSearchQuery = Annotated[str, Field(min_length=1, max_length=MAX_SKILL_SEARCH_QUERY_CHARS)]
+
+
+def _runtime_capability_notice(skill: Skill, available_tool_names: frozenset[str]) -> str:
+    """Describe partial ``requires_any_tools`` availability without rewriting canonical skill content."""
+    if not skill.required_any_tools:
+        return ""
+
+    available = sorted(skill.required_any_tools & available_tool_names)
+    unavailable = sorted(skill.required_any_tools - available_tool_names)
+    if not available or not unavailable:
+        return ""
+
+    return (
+        "<skill_runtime_capabilities>\n"
+        f"Available from this skill's optional capability set: {', '.join(available)}\n"
+        f"Unavailable in this run: {', '.join(unavailable)}\n"
+        "Use only capabilities and skills present in the current catalogs. Names mentioned in this skill are "
+        "references, not proof that they are callable or loadable.\n"
+        "</skill_runtime_capabilities>\n\n"
+    )
 
 
 @tool(
@@ -154,6 +174,24 @@ async def load_skill(
             inputs=inputs,
         )
 
+    available_tool_names = get_available_tool_names()
+    if available_tool_names is None:
+        raise ToolError(
+            message="load_skill requires a resolved runtime tool catalog.",
+            tool_name="load_skill",
+            error_type="SKILL_LOAD_ERROR",
+            is_retryable=False,
+            inputs=inputs,
+        )
+    if "load_skill" not in available_tool_names or not skill.is_available_for_tools(available_tool_names):
+        raise ToolError(
+            message=f"Skill '{skill_name}' is unavailable because its required tools are not enabled.",
+            tool_name="load_skill",
+            error_type="SKILL_LOAD_ERROR",
+            is_retryable=False,
+            inputs=inputs,
+        )
+
     try:
         if action == "list":
             return await skill.list_files(db, directory=file_path)
@@ -164,7 +202,10 @@ async def load_skill(
             if hydrated_skill is None:
                 raise ValueError(f"Skill '{skill.name}' no longer exists")
             skill = hydrated_skill
-        return await skill.load_content(db, file_path=file_path)
+            if not skill.is_available_for_tools(available_tool_names):
+                raise ValueError(f"Skill '{skill_name}' requirements changed and are not available in this run")
+        content = await skill.load_content(db, file_path=file_path)
+        return f"{_runtime_capability_notice(skill, available_tool_names)}{content}"
     except ValueError as e:
         raise ToolError(
             message=str(e),
