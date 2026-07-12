@@ -586,7 +586,7 @@ class TestToolDecorator:
     async def test_retry_enabled_tool_preserves_structured_tool_error(self, isolated_service_registry):  # noqa: ARG002
         attempts = 0
 
-        async def misconfigured_function():
+        async def misconfigured_function(query: str):
             nonlocal attempts
             attempts += 1
             raise ToolError(
@@ -606,7 +606,7 @@ class TestToolDecorator:
         )
 
         events = []
-        async for event in tool_instance.run(input={}, stream=False, verbose=False):
+        async for event in tool_instance.run(input={"query": "status"}, stream=False, verbose=False):
             events.append(event)
 
         errors = [event for event in events if event.type == EventType.ERROR]
@@ -616,6 +616,7 @@ class TestToolDecorator:
         assert errors[0].content["error_category"] == "tool_configuration"
         assert errors[0].content["retryable"] is False
         assert errors[0].content["error_info"]["tool_name"] == "retry_preserves_tool_error"
+        assert "inputs" not in errors[0].content["error_info"]
 
     @pytest.mark.asyncio
     async def test_retry_enabled_tool_marks_exhausted_retryable_tool_error_non_retryable(
@@ -652,7 +653,7 @@ class TestToolDecorator:
         assert errors[0].content["error_type"] == "RATE_LIMITED"
         assert errors[0].content["error_category"] == "tool_rate_limit"
         assert errors[0].content["retryable"] is False
-        assert errors[0].content["error_info"]["retryable"] is False
+        assert "retryable" not in errors[0].content["error_info"]
 
     @pytest.mark.asyncio
     async def test_retry_enabled_tool_marks_exhausted_non_tool_error_non_retryable(self, isolated_service_registry):  # noqa: ARG002
@@ -681,7 +682,7 @@ class TestToolDecorator:
         assert len(errors) == 1
         assert errors[0].content["error_category"] == "tool_failure"
         assert errors[0].content["retryable"] is False
-        assert errors[0].content["error_info"]["retryable"] is False
+        assert "retryable" not in errors[0].content["error_info"]
 
     def test_tool_timeout_is_applied(self, isolated_service_registry):  # noqa: ARG002
         """Test timeout decorator kwarg reaches the Tool instance via Executable."""

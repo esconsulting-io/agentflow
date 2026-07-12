@@ -26,7 +26,11 @@ from framework.exceptions import FrameworkError
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.security.redaction import redact_text, redact_value
-from framework.services.agent_chat_error_classifier import classify_agent_chat_error
+from framework.services.agent_chat_error_classifier import (
+    STRUCTURED_ERROR_INFO_KEYS,
+    classify_agent_chat_error,
+    error_part_extra_metadata,
+)
 from framework.services.execution_contract import (
     TERMINAL_OUTCOME_USER_STOPPED,
     execution_status_for_terminal_outcome,
@@ -994,7 +998,15 @@ class Executable(ABC):
             explicit_error_type = getattr(e, "error_type", None)
             explicit_error_message = getattr(e, "error_message", None)
             terminal_error_type = str(explicit_error_type) if explicit_error_type else type(e).__name__
-            terminal_error_message = str(explicit_error_message) if explicit_error_message else str(e)
+            if explicit_error_message:
+                terminal_error_message = str(explicit_error_message)
+            elif isinstance(e, FrameworkError):
+                # ``str(e)`` for a ToolError prepends "Type(Tool: x): "; the tool
+                # identity and type are already structured fields, so surface the
+                # raw cause as the message rather than a wrapper prefix.
+                terminal_error_message = e.message
+            else:
+                terminal_error_message = str(e)
 
             try:
                 _obs_span_cm.__exit__(*sys.exc_info())
@@ -1033,11 +1045,14 @@ class Executable(ABC):
             classifier_user_message = error_classification.pop("user_message", None)
             if isinstance(classifier_user_message, str) and classifier_user_message:
                 safe_error_message = classifier_user_message
-            # ``safe_error_message`` is the message surfaced at the event's top
-            # level; keep ``error_info.error_message`` equal to it so a friendly
-            # classifier phrasing (e.g. context-window guidance) does not leave a
-            # raw provider string buried in the FrameworkError-derived info dict.
-            classified_error_info = {**base_error_info, **error_classification, "error_message": safe_error_message}
+            # ``error_info`` is the single structured home for the error's tool
+            # identity, inputs, and details. The message/type and the
+            # classification (error_source/error_category/retryable/request_id)
+            # each live once at the event's top level, so they are not repeated
+            # inside ``error_info``.
+            structured_error_info = {
+                key: base_error_info[key] for key in STRUCTURED_ERROR_INFO_KEYS if base_error_info.get(key)
+            }
 
             # Persist error as agent text part for root-level agent executions only.
             # This ensures errors are visible on page refresh.
@@ -1058,13 +1073,12 @@ class Executable(ABC):
                         root_call_id=call_id,
                         content=error_content,
                         seq=context.next_seq(),
-                        extra_metadata={
-                            "is_error": True,
-                            "error_type": safe_error_type,
-                            "error_message": safe_error_message,
-                            "error_info": classified_error_info,
-                            **error_classification,
-                        },
+                        extra_metadata=error_part_extra_metadata(
+                            error_type=safe_error_type,
+                            error_message=safe_error_message,
+                            classification=error_classification,
+                            structured_extras=structured_error_info,
+                        ),
                     )
                 except (ValueError, TypeError, RuntimeError) as persist_err:
                     logger.error(
@@ -1086,7 +1100,7 @@ class Executable(ABC):
                 content={
                     "error_message": safe_error_message,
                     "error_type": safe_error_type,
-                    "error_info": classified_error_info,
+                    "error_info": structured_error_info,
                     **error_classification,
                     "executable": {
                         "name": self.name,

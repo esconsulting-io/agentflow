@@ -22,6 +22,7 @@ ERROR_CLASSIFICATION_KEYS = (
     "retry_after_seconds",
     "request_id",
 )
+STRUCTURED_ERROR_INFO_KEYS = ("tool_name", "inputs", "details")
 
 # Error types whose root cause is "the request no longer fits the model's
 # context window." ``HistoryBudgetExceeded`` is the agent's own pre-flight
@@ -333,6 +334,37 @@ def classification_from_error_info(error_info: Mapping[str, Any] | None) -> dict
     if not isinstance(error_info, Mapping):
         return {}
     return {key: error_info[key] for key in ERROR_CLASSIFICATION_KEYS if key in error_info}
+
+
+def error_part_extra_metadata(
+    *,
+    error_type: str,
+    error_message: str,
+    classification: Mapping[str, Any],
+    structured_extras: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    """Extra metadata for a persisted error assistant segment.
+
+    Each diagnostic lives once at the top level (``error_type`` /
+    ``error_message`` plus the classification fields); ``error_info`` is
+    included only when it carries structured extras (tool identity, inputs,
+    details) beyond those top-level fields. The helper owns that filtering so
+    callers cannot accidentally reintroduce duplicated diagnostics.
+    """
+
+    metadata: dict[str, Any] = {
+        "is_error": True,
+        "error_type": error_type,
+        "error_message": error_message,
+    }
+    metadata.update({key: classification[key] for key in ERROR_CLASSIFICATION_KEYS if key in classification})
+    if structured_extras:
+        filtered_extras = {
+            key: structured_extras[key] for key in STRUCTURED_ERROR_INFO_KEYS if structured_extras.get(key)
+        }
+        if filtered_extras:
+            metadata["error_info"] = filtered_extras
+    return metadata
 
 
 def enrich_error_info(

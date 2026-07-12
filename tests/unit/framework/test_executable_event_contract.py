@@ -10,8 +10,9 @@ import pytest
 
 from framework.agents.agent import _trace_diagnostic_phase_events
 from framework.agents.trace_phases import TracePhase, completed_phase_events
-from framework.exceptions import ToolExecutionError
+from framework.exceptions import ToolError, ToolExecutionError
 from framework.models import executable as executable_module
+from framework.models.core_models import RetryStrategy
 from framework.models.enums import ExecutionType
 from framework.models.executable import (
     RESULT_SEGMENT_BOUNDARY_KEY,
@@ -283,9 +284,67 @@ async def test_executable_error_info_preserves_explicit_non_retryable_tool_error
 
     error_event = next(event for event in events if event.type == EventType.ERROR)
 
+    # Classification lives once at the event's top level; ``error_info`` is the
+    # structured home for tool identity/inputs and does not repeat it.
     assert error_event.content["retryable"] is False
-    assert error_event.content["error_info"]["retryable"] is False
-    assert error_event.content["error_info"]["error_category"] == "tool_approval"
+    assert error_event.content["error_category"] == "tool_approval"
+    error_info = error_event.content["error_info"]
+    assert "retryable" not in error_info
+    assert "error_category" not in error_info
+    assert error_info["tool_name"] == "calculator"
+
+
+@pytest.mark.asyncio
+async def test_tool_error_envelope_emits_each_diagnostic_once_and_unwraps_message():
+    from framework.tools.tool import Tool
+
+    def raise_provider_error(location: str) -> dict:
+        # A tool raising a base ``ToolError``; the retry path wraps it into a
+        # ``ToolExecutionError``. ``str(e)`` would carry a "ToolError(Tool: x): "
+        # prefix, so the surfaced message must be the raw cause, once.
+        raise ToolError(
+            "Invalid OpenWeatherMap API key.",
+            tool_name="get_current_weather",
+            error_type="CONFIGURATION_ERROR",
+            is_retryable=True,
+        )
+
+    tool = Tool(
+        name="get_current_weather",
+        description="Provider error probe",
+        func=raise_provider_error,
+        retry_strategy=RetryStrategy.EXPONENTIAL,
+        max_retries=1,
+        retry_delay=0.0,
+    )
+
+    events = [
+        event
+        async for event in tool.run(
+            input={"location": "Chicago"},
+            call_id="weather_call",
+            stream=False,
+        )
+    ]
+
+    content = next(event for event in events if event.type == EventType.ERROR).content
+
+    # Message is the root cause, not a wrapper prefix, and it is not doubled.
+    assert content["error_message"] == "Invalid OpenWeatherMap API key."
+
+    # Every diagnostic field appears exactly once, at the top level.
+    assert content["error_category"] == "tool_configuration"
+    assert content["error_source"] == "tool"
+    assert content["retryable"] is False
+    assert content["request_id"] == "weather_call"
+
+    # ``error_info`` is the structured home for inputs / tool identity and does
+    # not repeat any of the top-level diagnostic fields.
+    error_info = content["error_info"]
+    assert error_info["inputs"] == {"location": "Chicago"}
+    assert error_info["tool_name"] == "get_current_weather"
+    for duplicated in ("error_message", "error_type", "retryable", "error_source", "error_category", "request_id"):
+        assert duplicated not in error_info
 
 
 @pytest.mark.asyncio

@@ -1,5 +1,9 @@
 from framework.exceptions import ToolError, ToolExecutionError, ToolNotFoundError
-from framework.services.agent_chat_error_classifier import classify_agent_chat_error, enrich_error_info
+from framework.services.agent_chat_error_classifier import (
+    classify_agent_chat_error,
+    enrich_error_info,
+    error_part_extra_metadata,
+)
 
 
 def _exception_named(name: str, message: str) -> BaseException:
@@ -379,3 +383,46 @@ def test_enrich_error_info_folds_user_message_into_error_message_without_leaking
     assert result["error_message"] == _EXPECTED_CONTEXT_WINDOW_MESSAGE
     assert "user_message" not in result
     assert result["error_type"] == "ContextWindowExceededError"
+
+
+def test_error_part_extra_metadata_carries_each_diagnostic_once() -> None:
+    """Persisted error segments share one envelope: diagnostics live once at
+    the top level, and ``error_info`` appears only when there are structured
+    extras (tool identity/inputs/details) beyond them.
+    """
+    classification = {
+        "error_source": "tool",
+        "error_category": "tool_failure",
+        "retryable": False,
+        "request_id": "call_1",
+    }
+
+    with_extras = error_part_extra_metadata(
+        error_type="ToolExecutionError",
+        error_message="Invalid OpenWeatherMap API key.",
+        classification=classification,
+        structured_extras={
+            "tool_name": "get_current_weather",
+            "inputs": {"location": "Chicago"},
+            "error_type": "duplicate",
+            "error_message": "duplicate",
+            "retryable": True,
+        },
+    )
+    assert with_extras == {
+        "is_error": True,
+        "error_type": "ToolExecutionError",
+        "error_message": "Invalid OpenWeatherMap API key.",
+        "error_source": "tool",
+        "error_category": "tool_failure",
+        "retryable": False,
+        "request_id": "call_1",
+        "error_info": {"tool_name": "get_current_weather", "inputs": {"location": "Chicago"}},
+    }
+
+    without_extras = error_part_extra_metadata(
+        error_type="HTTPException",
+        error_message="Internal error",
+        classification=classification,
+    )
+    assert "error_info" not in without_extras

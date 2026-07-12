@@ -107,8 +107,10 @@ async def test_openai_schema_rejects_extra_arguments():
     assert isinstance(err.content, dict)
     assert err.content.get("error_type") == "ToolValidationError"
     assert isinstance(err.content.get("error_info"), dict)
-    assert "Unknown parameter 'typo'" in err.content["error_info"]["error_message"]
-    assert "x" in err.content["error_info"]["error_message"]
+    # ``error_message`` lives once at the event's top level; ``error_info`` is the
+    # structured home for tool identity/inputs.
+    assert "Unknown parameter 'typo'" in err.content["error_message"]
+    assert "x" in err.content["error_message"]
 
 
 def test_openai_schema_optional_containers_default_to_empty_values():
@@ -299,8 +301,10 @@ async def test_signature_schema_rejects_extra_arguments():
     assert isinstance(err.content, dict)
     assert err.content.get("error_type") == "ToolValidationError"
     assert isinstance(err.content.get("error_info"), dict)
-    assert "Unknown parameter 'typo'" in err.content["error_info"]["error_message"]
-    assert "x" in err.content["error_info"]["error_message"]
+    # ``error_message`` lives once at the event's top level; ``error_info`` is the
+    # structured home for tool identity/inputs.
+    assert "Unknown parameter 'typo'" in err.content["error_message"]
+    assert "x" in err.content["error_message"]
 
 
 def test_tool_registration_rejects_unresolvable_forward_ref_with_tool_name():

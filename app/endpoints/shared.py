@@ -68,7 +68,11 @@ from framework.prompts.block_registry import (
 from framework.prompts.configuration import validate_prompt_block_ids, validate_prompt_custom_instructions
 from framework.registry import GlobalToolRegistry
 from framework.security.redaction import redact_text
-from framework.services.agent_chat_error_classifier import classification_from_error_info, enrich_error_info
+from framework.services.agent_chat_error_classifier import (
+    classification_from_error_info,
+    enrich_error_info,
+    error_part_extra_metadata,
+)
 from framework.services.agent_chat_runtime import terminal_error_response_flags
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
@@ -2424,13 +2428,13 @@ async def _persist_error_assistant_message(
             root_call_id=root_call_id,
             content="**Error**: Agent run failed.",
             seq=error_seq,
-            extra_metadata={
-                "is_error": True,
-                "error_type": safe_error_type,
-                "error_message": safe_error_message,
-                "error_info": classified_error_info,
-                **classification_from_error_info(classified_error_info),
-            },
+            # Root endpoint failures carry no structured extras beyond the
+            # top-level diagnostics, so no nested ``error_info`` is persisted.
+            extra_metadata=error_part_extra_metadata(
+                error_type=safe_error_type,
+                error_message=safe_error_message,
+                classification=classification_from_error_info(classified_error_info),
+            ),
         )
     except Exception as e:  # noqa: BLE001 — must not mask original endpoint failure
         logger.error(f"Failed to persist error for conversation_id={conversation_id}: {e}")

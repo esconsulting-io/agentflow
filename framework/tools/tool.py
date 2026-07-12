@@ -1043,11 +1043,12 @@ class Tool(Executable):
                 # the final model-facing result must not ask for another retry.
                 if isinstance(e, ToolError):
                     if e.is_retryable:
+                        tool_error_inputs = e.inputs or redact_value(validated_args)
                         execution_error = ToolExecutionError(
                             message=e.message,
                             tool_name=e.tool_name or self.name,
                             details=e.details,
-                            inputs=e.inputs,
+                            inputs=tool_error_inputs,
                             execution_id=e.execution_id or f"execute_{self.name}",
                             is_retryable=False,
                             error_type=e.error_type,
