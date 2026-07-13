@@ -19,7 +19,15 @@ def test_openrouter_model_option_is_chat_only() -> None:
 
     assert option.provider == "openrouter"
     assert option.category == "chat"
+    assert option.supports_tools is True
     assert option.supported_reasoning_efforts is None
+
+
+def test_byo_model_option_openapi_contract_includes_tool_capability() -> None:
+    schema = llm_endpoint.BYOModelOption.model_json_schema()
+
+    assert schema["properties"]["supports_tools"]["type"] == "boolean"
+    assert "supports_tools" in schema["required"]
 
 
 def test_openrouter_key_probe_defaults_to_openrouter_chat_model() -> None:

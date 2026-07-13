@@ -30,7 +30,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import ExecutionType
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
-from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
+from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE
 from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_ALWAYS, TOOL_RUNTIME_VISIBILITY_VALUES, Tool
 
@@ -395,29 +395,12 @@ class TenantToolState:
                 active_system_tools = {row.name: row.id for row in system_tool_rows.fetchall()}
                 active_system_tool_names = set(active_system_tools)
 
-                customized_agent_rows = await session.execute(
-                    text("""
-                        SELECT DISTINCT a.name
-                        FROM agents a
-                        JOIN agent_tools at ON at.agent_id = a.id
-                        WHERE a.is_active = true
-                          AND at.assignment_source = :assignment_source
-                    """),
-                    {"assignment_source": USER_ASSIGNMENT_SOURCE},
-                )
-                customized_agent_names = {row.name for row in customized_agent_rows.fetchall()}
-
                 # --- Upsert agent_tools assignments ---
                 assignments_synced = 0
                 for tool_name, agent_names in expanded_targets.items():
                     if tool_name not in active_system_tool_names:
                         continue
                     for agent_name in agent_names:
-                        # Any user-owned row marks this agent's assignments as
-                        # customized. Existing user rows remain exact, and newly
-                        # introduced defaults must not expand that selection.
-                        if agent_name in customized_agent_names:
-                            continue
                         agent_id = agent_name_to_id.get(agent_name)
                         if not agent_id:
                             continue

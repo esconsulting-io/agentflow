@@ -55,8 +55,8 @@ EMAILS_ROLE = (
     agent_id="a8f3c521-9d4e-4f2a-b8c7-1e6d5a4b9f3c",
     parents=[MAIN_AGENT_NAME],
     description=(
-        "Delegate email work that needs thread review, multiple mailbox searches, attachment/detail lookup, grounded "
-        "reply drafting, or follow-up synthesis. Use direct email tools only for one bounded lookup or action."
+        "Delegate email work that needs mailbox/thread search, attachment review, drafting or sending, inbox triage, "
+        "or follow-up synthesis. Use direct email tools only for one bounded lookup or action."
     ),
     role=EMAILS_ROLE,
     enable_reflection=False,

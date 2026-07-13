@@ -70,9 +70,9 @@ Every extension point is a single decorator or function call, all evaluated at i
 Startup sequence: Phase 1 (tenant-agnostic) imports agent classes → tool modules → prompt/content modules → skills scan; Phase 2 (tenant-specific) runs `bootstrap_tenant()` to upsert agents / relationships / KBs into the tenant DB. Adding a new file under `tools/` or `prompts/` is auto-discovered — no manual import needed.
 
 Tool decorator scopes are initial assignment defaults, not permanent runtime eligibility. Tenant convergence owns only
-`agent_tools.assignment_source = 'system_default'`; any user-owned row marks that agent's assignment state as
-customized, so later seed/sync runs do not add or replace defaults for it. Runtime tool availability is read from
-active `agent_tools` rows. Flag-only internal capabilities such as reflection are not tool-catalog entries or
+`agent_tools.assignment_source = 'system_default'`. User choices are durable per tool, so later seed/sync runs preserve
+those rows while adding new defaults that have no user decision. Runtime tool availability is read from active
+`agent_tools` rows. Flag-only internal capabilities such as reflection are not tool-catalog entries or
 `agent_tools` assignments; they are resolved internally and gated only by their agent capability setting. API
 `tool_count` fields count active direct assignments only, excluding flag-only capabilities and related sub-agents.
 

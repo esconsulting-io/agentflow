@@ -22,6 +22,7 @@ from framework.llm.model_registry import (
     normalize_supported_model_id,
     set_catalog_model_specs,
     supports_json_schema_response_format,
+    supports_tools,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -128,6 +129,11 @@ def test_supported_models_have_iso_release_dates() -> None:
             invalid_model_ids.append(model_id)
 
     assert invalid_model_ids == []
+
+
+def test_every_curated_agent_model_declares_tool_support() -> None:
+    assert [model_id for model_id in get_supported_model_ids() if not supports_tools(model_id)] == []
+    assert supports_tools("openai/not-a-model") is False
 
 
 def test_text_verbosity_maps_only_for_supported_models() -> None:

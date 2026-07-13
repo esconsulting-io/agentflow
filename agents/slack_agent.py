@@ -21,8 +21,8 @@ SLACK_ROLE = (
     name="SlackAgent",
     parents=[MAIN_AGENT_NAME],
     description=(
-        "Delegate Slack work that needs thread interpretation, participant/context lookup, response drafting, or "
-        "follow-up extraction across messages. Use direct Slack tools only for one bounded lookup or send action."
+        "Delegate Slack work that needs channel/message search, thread interpretation, participant resolution, "
+        "drafting, sending, or follow-up extraction. Use direct Slack tools only for one bounded lookup or send action."
     ),
     role=SLACK_ROLE,
     llm_config=DEFAULT_AGENT_LLM_CONFIG,

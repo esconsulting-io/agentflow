@@ -158,6 +158,34 @@ async def test_resolve_model_fallback_uses_display_order_for_chat_models() -> No
 
 
 @pytest.mark.asyncio
+async def test_resolve_model_fallback_requires_tool_capability() -> None:
+    try:
+        non_tool_model = _install_catalog_discovered_model()
+        service = TenantLLMService()
+        service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={non_tool_model, "openai/gpt-5.4"}))
+
+        resolved = await service.resolve_model("tenant-a", non_tool_model, require_tools=True)
+
+        assert resolved.model == "openai/gpt-5.4"
+        assert resolved.was_remapped is True
+    finally:
+        clear_spec_overrides()
+
+
+@pytest.mark.asyncio
+async def test_resolve_model_rejects_policy_without_tool_capable_fallback() -> None:
+    try:
+        non_tool_model = _install_catalog_discovered_model()
+        service = TenantLLMService()
+        service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={non_tool_model}))
+
+        with pytest.raises(TenantModelPolicyError, match="no allowed chat model with tool calling support"):
+            await service.resolve_model("tenant-a", non_tool_model, require_tools=True)
+    finally:
+        clear_spec_overrides()
+
+
+@pytest.mark.asyncio
 async def test_resolve_model_does_not_remap_embedding_to_chat_model() -> None:
     service = TenantLLMService()
     service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={"anthropic/claude-haiku-4-5-20251001"}))

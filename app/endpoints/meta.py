@@ -149,6 +149,8 @@ async def list_available_models(current_user: AuthenticatedPrincipal = Depends(g
         provider = get_model_provider(model_str, default="unknown")
         if not spec or "/" not in model_str:
             continue
+        if not spec.supports_tools:
+            continue
         is_available = policy.is_model_enabled(model_str) and (
             not policy.uses_byo or model_str in policy.allowed_models
         )
@@ -165,7 +167,7 @@ async def list_available_models(current_user: AuthenticatedPrincipal = Depends(g
                 "contextWindow": spec.context_window,
                 "supportsVision": supports_vision(model_str),
                 "supportsStreaming": True,
-                "supportsTools": True,
+                "supportsTools": spec.supports_tools,
                 "supportsReasoning": spec.supported_reasoning_efforts is not None,
                 "supportsTextVerbosity": spec.supported_text_verbosity is not None,
             },

@@ -43,6 +43,7 @@ from framework.llm.model_registry import (
     get_model_spec,
     is_supported_model,
     sort_model_ids_for_display,
+    supports_tools,
     supports_vision,
 )
 from framework.llm.provider_ids import OPENROUTER_PROVIDER_ID
@@ -880,6 +881,7 @@ class BYOModelOption(BaseModel):
     enabled_by_default: bool = False
     catalog_source: str | None = None
     supports_vision: bool
+    supports_tools: bool
     cost_per_1k_tokens: dict[str, float] | None = None
     long_context_token_threshold: int | None = None
     long_context_cost_per_1k_tokens: dict[str, float] | None = None
@@ -1002,6 +1004,7 @@ def _model_option_from_id(model_id: str) -> BYOModelOption:
         enabled_by_default=is_supported_model(model_id),
         catalog_source=spec.catalog_source if spec else None,
         supports_vision=supports_vision(model_id),
+        supports_tools=supports_tools(model_id),
         cost_per_1k_tokens=spec.cost_per_1k_tokens if spec else None,
         long_context_token_threshold=spec.long_context_token_threshold if spec else None,
         long_context_cost_per_1k_tokens=spec.long_context_cost_per_1k_tokens if spec else None,

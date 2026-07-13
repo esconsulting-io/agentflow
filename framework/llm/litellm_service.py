@@ -42,6 +42,7 @@ import contextlib
 import copy
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
+import hashlib
 import inspect
 import json
 import math
@@ -487,6 +488,23 @@ def _tool_names_from_response_tools(tools: list[dict[str, Any]] | None) -> set[s
             if isinstance(function_name, str) and function_name:
                 names.add(function_name)
     return names
+
+
+def _tool_catalog_diagnostics(tools: list[dict[str, Any]] | None) -> dict[str, Any]:
+    """Return safe identity metrics for the effective tool catalog."""
+    tool_names = sorted(_tool_names_from_response_tools(tools))
+    diagnostics: dict[str, Any] = {
+        "tool_count": len(tools or []),
+        "tool_names": tool_names,
+        "tool_schema_bytes": None,
+        "tool_schema_sha256": None,
+    }
+    if not tools:
+        return diagnostics
+    encoded = json.dumps(tools, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    diagnostics["tool_schema_bytes"] = len(encoded)
+    diagnostics["tool_schema_sha256"] = hashlib.sha256(encoded).hexdigest()
+    return diagnostics
 
 
 def _extract_tool_call_protocol_target(text: str, enabled_tool_names: set[str]) -> str | None:
@@ -3084,6 +3102,14 @@ def _require_supported_response_format(response_format: dict[str, Any] | None, m
     )
 
 
+def _validate_tool_support(model_name: str, tools: list[dict[str, Any]] | None) -> None:
+    if not tools:
+        return
+    spec = get_model_spec(model_name)
+    if spec is None or not spec.supports_tools:
+        raise ValueError(f"Model '{model_name}' does not support tool calling")
+
+
 def _provider_tag_for_model(model_name: str) -> str:
     provider = get_model_provider(model_name, default=None) or extract_provider(model_name, default=None)
     return provider or "unknown"
@@ -4539,6 +4565,7 @@ class LiteLLMService:
                     target_model,
                     allow_fallback=allow_model_policy_fallback,
                     require_vision=require_vision_model,
+                    require_tools=bool(tools),
                 )
                 if model_policy_span is not None:
                     model_policy_span["result"] = {
@@ -4546,9 +4573,10 @@ class LiteLLMService:
                         "effective_model": resolved_model.model,
                         "model_remapped": resolved_model.model != requested_model,
                     }
-            target_model = resolved_model.model
         target_model = resolved_model.model
         target_spec = get_model_spec(target_model)
+        _validate_tool_support(target_model, tools)
+        tool_catalog_diagnostics = _tool_catalog_diagnostics(tools)
         if (
             target_spec is None
             and reasoning_effort not in (None, "none")
@@ -4838,7 +4866,15 @@ class LiteLLMService:
             f"Starting {operation_type} request to LiteLLM model '{target_model}' at {request_start:.3f}s "
             f"with temperature {litellm_params.get('temperature', 'default')}"
             f"{reasoning_info}{thinking_info}{sampling_info}{tools_info}{tool_choice_info}, "
-            f"timeout={effective_request_timeout:g}s"
+            f"timeout={effective_request_timeout:g}s",
+            event="llm.request.started",
+            data={
+                "model": target_model,
+                "provider": get_model_provider(target_model),
+                "operation": operation_type,
+                "tool_choice": litellm_params.get("tool_choice"),
+                **tool_catalog_diagnostics,
+            },
         )
 
         # Durable request-input snapshot, enqueued off the critical path (the
@@ -6262,6 +6298,7 @@ class LiteLLMService:
                     target_model,
                     allow_fallback=allow_model_policy_fallback,
                     require_vision=require_vision_model,
+                    require_tools=bool(tools),
                 )
                 if model_policy_span is not None:
                     model_policy_span["result"] = {
@@ -6330,6 +6367,9 @@ class LiteLLMService:
                 _model_pricing_checked=bool(self.enable_cost_tracking),
                 response_metadata=response_metadata,
             )
+
+        _validate_tool_support(target_model, tools)
+        tool_catalog_diagnostics = _tool_catalog_diagnostics(tools)
 
         # Heal stale shared httpx (cached AsyncOpenAI may carry a closed http_client).
         _install_shared_http_client_for_request(response_metadata)
@@ -6635,6 +6675,14 @@ class LiteLLMService:
             f"Starting responses-api request to '{target_model}' "
             f"(previous_response_id={'yes' if previous_response_id else 'no'}, "
             f"reasoning={reasoning_param})",
+            event="llm.request.started",
+            data={
+                "model": target_model,
+                "provider": get_model_provider(target_model),
+                "operation": "responses_api",
+                "tool_choice": params.get("tool_choice"),
+                **tool_catalog_diagnostics,
+            },
         )
 
         if not stream:

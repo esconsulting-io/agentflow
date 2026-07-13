@@ -619,6 +619,7 @@ def test_openrouter_source_updates_curated_and_discovers_new_catalog_models(monk
     assert spec.catalog_source == "openrouter"
     assert spec.provider == "openrouter"
     assert spec.supports_vision is True
+    assert spec.supports_tools is True
     assert spec.supports_json_schema_response_format is True
     assert spec.supported_text_verbosity == ("low", "medium", "high")
     assert spec.context_window == 12345
@@ -643,6 +644,7 @@ def test_litellm_source_discovers_new_direct_provider_models(monkeypatch):
         "max_input_tokens": 512000,
         "max_output_tokens": 65536,
         "supports_vision": True,
+        "supports_function_calling": True,
         "supports_response_schema": True,
         "supports_prompt_caching": True,
         "supports_reasoning": True,
@@ -666,6 +668,7 @@ def test_litellm_source_discovers_new_direct_provider_models(monkeypatch):
     assert spec.context_window == 512000
     assert spec.max_tokens == 65536
     assert spec.supports_vision is True
+    assert spec.supports_tools is True
     assert spec.supports_json_schema_response_format is True
     assert spec.supported_reasoning_efforts == ["none", "low", "medium", "high"]
     assert spec.supported_text_verbosity == ("low", "medium", "high")
@@ -675,6 +678,35 @@ def test_litellm_source_discovers_new_direct_provider_models(monkeypatch):
         "cached": 0.0009,
         "cache_write": 0.009,
     }
+
+
+def test_litellm_tool_capability_requires_explicit_function_calling_support(monkeypatch):
+    raw_map = dict(_LITELLM_MAP)
+    raw_map["gpt-no-tools"] = {
+        "litellm_provider": "openai",
+        "mode": "chat",
+        "input_cost_per_token": 0.000009,
+        "output_cost_per_token": 0.00003,
+        "max_input_tokens": 128000,
+        "supports_function_calling": False,
+        "supported_openai_params": ["tools"],
+    }
+    raw_map["gpt-unverified-tools"] = {
+        "litellm_provider": "openai",
+        "mode": "chat",
+        "input_cost_per_token": 0.000009,
+        "output_cost_per_token": 0.00003,
+        "max_input_tokens": 128000,
+        "supported_openai_params": ["tools"],
+    }
+    _patch_sources(monkeypatch, raw_map=raw_map, openrouter={})
+
+    _refresh(ModelCatalogService())
+
+    for model_id in ("openai/gpt-no-tools", "openai/gpt-unverified-tools"):
+        spec = get_model_spec(model_id)
+        assert spec is not None
+        assert spec.supports_tools is False
 
 
 def test_malformed_litellm_discovered_model_id_is_rejected_without_failing_refresh(monkeypatch):
@@ -742,6 +774,7 @@ def test_overlay_keeps_code_owned_fields(monkeypatch):
     effective = get_model_spec("openai/gpt-5.4-mini")
     assert effective.name == code_spec.name
     assert effective.supports_vision == code_spec.supports_vision
+    assert effective.supports_tools == code_spec.supports_tools
     assert effective.supported_reasoning_efforts == code_spec.supported_reasoning_efforts
     assert effective.default_temperature == code_spec.default_temperature
 
@@ -783,6 +816,7 @@ def test_refresh_persists_snapshot_and_startup_load_restores_it(monkeypatch):
     assert path.exists()
     assert snapshot.discovered
     payload = json.loads(path.read_text(encoding="utf-8"))
+    assert payload["schema_version"] == 2
     assert "discovered_provenance" not in payload["snapshot"]
     assert "thinking_mechanism" not in payload["snapshot"]["discovered"]["openrouter/not-curated/model"]
     assert service.status()["persisted_snapshot_path"] == str(path)
@@ -794,6 +828,7 @@ def test_refresh_persists_snapshot_and_startup_load_restores_it(monkeypatch):
     assert get_active_catalog_snapshot_id() == snapshot.snapshot_id
     assert "openrouter/not-curated/model" in get_catalog_model_ids()
     assert get_model_spec("openrouter/not-curated/model").context_window == 12345
+    assert get_model_spec("openrouter/not-curated/model").supports_tools is True
     status = restored.status()
     assert status["persisted_snapshot_loaded"] is True
     assert status["persisted_snapshot_last_error"] is None
@@ -931,6 +966,20 @@ def test_malformed_persisted_discovered_provider_is_rejected(monkeypatch):
     status = service.status()
     assert status["snapshot_active"] is False
     assert "invalid provider" in status["persisted_snapshot_last_error"]
+
+
+def test_persisted_discovered_spec_requires_exact_tool_capability(monkeypatch):
+    _patch_sources(monkeypatch, openrouter=_OPENROUTER_MODELS)
+    path = Path(config_settings.MODEL_CATALOG_SNAPSHOT_PATH)
+    _refresh(ModelCatalogService())
+    payload = json.loads(path.read_text(encoding="utf-8"))
+    del payload["snapshot"]["discovered"]["openrouter/not-curated/model"]["supports_tools"]
+    path.write_text(json.dumps(payload), encoding="utf-8")
+    clear_spec_overrides()
+    service = ModelCatalogService()
+
+    assert service.load_persisted_snapshot() is False
+    assert "missing supports_tools" in service.status()["persisted_snapshot_last_error"]
 
 
 def test_apply_failure_does_not_replace_active_snapshot(monkeypatch):

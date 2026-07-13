@@ -248,7 +248,7 @@ async def test_user_add_and_remove_override_seed_default_through_later_convergen
         await database.close()
 
 
-async def test_user_snapshot_blocks_future_defaults_but_unmodified_agent_receives_them(
+async def test_user_snapshot_preserves_existing_choices_and_receives_future_defaults(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     database = await _make_database()
@@ -324,13 +324,11 @@ async def test_user_snapshot_blocks_future_defaults_but_unmodified_agent_receive
     try:
         await state.sync_decorator_targets_to_db(database)
 
-        assert await _assignment(database, empty_agent_id, future_tool_name) is None
-        assert await _assignment(database, partial_agent_id, future_tool_name) is None
-        assert await _assignment(database, full_agent_id, future_tool_name) is None
-        assert await _assignment(database, control_agent_id, future_tool_name) == (
-            True,
-            SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
-        )
+        for agent_id in (empty_agent_id, partial_agent_id, full_agent_id, control_agent_id):
+            assert await _assignment(database, agent_id, future_tool_name) == (
+                True,
+                SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+            )
     finally:
         with tool_registry._lock:
             tool_registry._tools_by_name = original_tools

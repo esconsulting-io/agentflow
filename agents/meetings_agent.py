@@ -53,8 +53,9 @@ MEETINGS_ROLE = (
     agent_id="038f1be6-fe25-4fc2-af2b-6c9666705ec1",
     parents=[MAIN_AGENT_NAME],
     description=(
-        "Delegate meeting and calendar work that needs multiple lookups, availability reasoning, transcript review, "
-        "or schedule synthesis. Use direct meeting tools only for a single bounded lookup you can answer immediately."
+        "Delegate meeting and calendar work that needs availability reasoning, scheduling or updates, transcript "
+        "review, or adding/removing recording bots. Use direct meeting tools only for a single bounded lookup you can "
+        "answer immediately."
     ),
     role=MEETINGS_ROLE,
     enable_reflection=False,

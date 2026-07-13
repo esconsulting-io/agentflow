@@ -69,7 +69,7 @@ _XAI_PRICE_DIVISOR = 10_000_000
 # models.dev costs are USD per 1M tokens; $/1k = value / 1000.
 _MODELS_DEV_PRICE_DIVISOR = 1000
 _DISCOVERY_REJECTION_LIMIT = 100
-_PERSISTED_SNAPSHOT_SCHEMA_VERSION = 1
+_PERSISTED_SNAPSHOT_SCHEMA_VERSION = 2
 _PERSISTED_SNAPSHOT_MAX_BYTES = 10 * 1024 * 1024
 _RATE_BUCKET_KEYS = frozenset({"input", "output", "cached", "cache_write"})
 
@@ -357,6 +357,7 @@ def _validate_discovered_spec_from_payload(spec: ModelSpec, *, model_id: str) ->
         not isinstance(value, bool)
         for value in (
             spec.supports_vision,
+            spec.supports_tools,
             spec.supports_json_schema_response_format,
             spec.supports_prompt_caching,
             spec.supports_sampling_params,
@@ -402,6 +403,8 @@ def _validate_discovered_spec_from_payload(spec: ModelSpec, *, model_id: str) ->
 def _model_spec_from_payload(value: Any, *, model_id: str) -> ModelSpec:
     payload = _require_mapping(value, field_name=f"discovered.{model_id}")
     spec_payload = dict(payload)
+    if "supports_tools" not in spec_payload:
+        raise ModelCatalogSnapshotLoadError(f"Persisted model catalog spec for {model_id!r} is missing supports_tools")
     verbosity = spec_payload.get("supported_text_verbosity")
     if verbosity is not None:
         if not isinstance(verbosity, list) or any(not isinstance(item, str) for item in verbosity):
@@ -734,6 +737,7 @@ def _discover_litellm_models(
             min_temperature=min_temperature,
             max_temperature=max_temperature,
             supports_vision=raw_entry.get("supports_vision") is True,
+            supports_tools=raw_entry.get("supports_function_calling") is True,
             supports_json_schema_response_format=raw_entry.get("supports_response_schema") is True
             or "response_format" in params,
             supported_text_verbosity=_text_verbosity_for_params(params),
@@ -813,6 +817,7 @@ def _openrouter_discovered_spec(
             default_temperature=0.7,
             max_temperature=2.0,
             supports_vision="image" in input_modalities,
+            supports_tools="tools" in supported_params,
             supports_json_schema_response_format=bool(
                 {"structured_outputs", "response_format", "json_schema"} & supported_params
             ),

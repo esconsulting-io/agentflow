@@ -95,9 +95,9 @@ class ResearchAgent(SubAgent):         # Must inherit SubAgent, NOT Agent
 
 Tools do **not** cascade through the parent graph. `@tool(agent=...)`, `@tool(agent_role="agent")`, and
 `@tool(agent_role="sub_agent")` define initial `system_default` assignments during tenant convergence. Runtime
-availability comes only from active `agent_tools` rows. Any user enable/disable, config update, or exact creation-time
-selection marks the agent's assignment state as user-owned, so later convergence must not add or replace defaults for
-that agent. Flag-only internal capabilities such as reflection are not catalog tools or `agent_tools` assignments;
+availability comes only from active `agent_tools` rows. User enable/disable and exact-selection decisions are durable
+on the individual tool row, so convergence preserves those rows while adding newly introduced defaults that have no
+user decision. Flag-only internal capabilities such as reflection are not catalog tools or `agent_tools` assignments;
 their agent config flag is the sole gate. API `tool_count` fields count active direct assignments only, excluding
 flag-only capabilities and related sub-agents.
 
