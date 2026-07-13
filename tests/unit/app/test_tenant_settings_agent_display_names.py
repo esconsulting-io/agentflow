@@ -1,36 +1,35 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
+import uuid
 
 from fastapi import HTTPException
 import pytest
 
 from app.endpoints import tenant_settings
+from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = pytest.mark.unit
+
+MAIN_AGENT_ID = str(uuid.uuid4())
+RESEARCH_AGENT_ID = str(uuid.uuid4())
+INACTIVE_AGENT_ID = str(uuid.uuid4())
+ADMIN_USER_ID = canonical_test_user_id("auth0|admin")
 
 
 class _FakeRegistry:
     def __init__(self) -> None:
         self.configs = [
-            SimpleNamespace(id="agent-main", name="MainAgent"),
-            SimpleNamespace(id="agent-research", name="ResearchAgent"),
+            SimpleNamespace(id=MAIN_AGENT_ID, name="MainAgent", label="AI Agent"),
+            SimpleNamespace(id=RESEARCH_AGENT_ID, name="ResearchAgent", label="Research"),
         ]
-        self.agents = {
-            "agent-main": SimpleNamespace(name="MainAgent", label="AI Agent"),
-            "agent-research": SimpleNamespace(name="ResearchAgent", label="Research"),
-        }
 
     async def list_active_agents(self, include_system_agents: bool = True):  # noqa: FBT001, FBT002
         assert include_system_agents is True
         return self.configs
 
-    async def get_agent_by_id(self, agent_id: str, use_cache: bool = True):  # noqa: FBT001, FBT002
-        assert use_cache is True
-        return self.agents[agent_id]
-
 
 @pytest.mark.asyncio
-async def test_list_tenant_agent_display_name_settings_returns_defaults_and_overrides(monkeypatch) -> None:
+async def test_list_tenant_agent_display_name_settings_uses_configs_without_building_agents(monkeypatch) -> None:
     monkeypatch.setattr(tenant_settings, "get_agent_registry", lambda: _FakeRegistry())
     monkeypatch.setattr(
         tenant_settings,
@@ -43,13 +42,13 @@ async def test_list_tenant_agent_display_name_settings_returns_defaults_and_over
     assert response.model_dump() == {
         "agents": [
             {
-                "id": "agent-main",
+                "id": MAIN_AGENT_ID,
                 "name": "MainAgent",
                 "default_display_name": "AI Agent",
                 "override_display_name": "Acme Copilot",
             },
             {
-                "id": "agent-research",
+                "id": RESEARCH_AGENT_ID,
                 "name": "ResearchAgent",
                 "default_display_name": "Research Agent",
                 "override_display_name": None,
@@ -59,26 +58,55 @@ async def test_list_tenant_agent_display_name_settings_returns_defaults_and_over
 
 
 @pytest.mark.asyncio
+async def test_get_tenant_agent_display_name_setting_uses_active_config(monkeypatch) -> None:
+    monkeypatch.setattr(tenant_settings, "get_agent_registry", lambda: _FakeRegistry())
+    monkeypatch.setattr(
+        tenant_settings,
+        "get_agent_display_name_overrides",
+        AsyncMock(return_value={"MainAgent": "Acme Copilot"}),
+    )
+
+    response = await tenant_settings.get_tenant_agent_display_name_setting(id=MAIN_AGENT_ID)
+
+    assert response.model_dump() == {
+        "id": MAIN_AGENT_ID,
+        "name": "MainAgent",
+        "default_display_name": "AI Agent",
+        "override_display_name": "Acme Copilot",
+    }
+
+
+@pytest.mark.asyncio
+async def test_get_tenant_agent_display_name_setting_rejects_inactive_agent(monkeypatch) -> None:
+    monkeypatch.setattr(tenant_settings, "get_agent_registry", lambda: _FakeRegistry())
+
+    with pytest.raises(HTTPException) as exc_info:
+        await tenant_settings.get_tenant_agent_display_name_setting(id=INACTIVE_AGENT_ID)
+
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == f"Agent with ID '{INACTIVE_AGENT_ID}' not found"
+
+
+@pytest.mark.asyncio
 async def test_put_tenant_agent_display_name_setting_persists_by_resolved_agent(monkeypatch) -> None:
-    agent = SimpleNamespace(name="MainAgent", label="AI Agent")
     set_override = AsyncMock(return_value={"MainAgent": "Acme Copilot"})
-    monkeypatch.setattr(tenant_settings, "get_agent_by_id", AsyncMock(return_value=agent))
+    monkeypatch.setattr(tenant_settings, "get_agent_registry", lambda: _FakeRegistry())
     monkeypatch.setattr(tenant_settings, "set_agent_display_name_override", set_override)
     monkeypatch.setattr(tenant_settings, "require_tenant_admin_principal", AsyncMock())
 
     response = await tenant_settings.put_tenant_agent_display_name_setting(
         tenant_settings.TenantAgentDisplayNameUpdateRequest(display_name=" Acme Copilot "),
-        id="agent-main",
-        current_user=SimpleNamespace(user_id="auth0|admin"),
+        id=MAIN_AGENT_ID,
+        current_user=SimpleNamespace(user_id=ADMIN_USER_ID),
     )
 
     set_override.assert_awaited_once_with(
         "MainAgent",
         "Acme Copilot",
-        updated_by="auth0|admin",
+        updated_by=ADMIN_USER_ID,
     )
     assert response.model_dump() == {
-        "id": "agent-main",
+        "id": MAIN_AGENT_ID,
         "name": "MainAgent",
         "default_display_name": "AI Agent",
         "override_display_name": "Acme Copilot",
@@ -87,25 +115,24 @@ async def test_put_tenant_agent_display_name_setting_persists_by_resolved_agent(
 
 @pytest.mark.asyncio
 async def test_put_tenant_agent_display_name_setting_clears_blank_override(monkeypatch) -> None:
-    agent = SimpleNamespace(name="MainAgent", label="AI Agent")
     set_override = AsyncMock(return_value={})
-    monkeypatch.setattr(tenant_settings, "get_agent_by_id", AsyncMock(return_value=agent))
+    monkeypatch.setattr(tenant_settings, "get_agent_registry", lambda: _FakeRegistry())
     monkeypatch.setattr(tenant_settings, "set_agent_display_name_override", set_override)
     monkeypatch.setattr(tenant_settings, "require_tenant_admin_principal", AsyncMock())
 
     response = await tenant_settings.put_tenant_agent_display_name_setting(
         tenant_settings.TenantAgentDisplayNameUpdateRequest(display_name="   "),
-        id="agent-main",
-        current_user=SimpleNamespace(user_id="auth0|admin"),
+        id=MAIN_AGENT_ID,
+        current_user=SimpleNamespace(user_id=ADMIN_USER_ID),
     )
 
     set_override.assert_awaited_once_with(
         "MainAgent",
         None,
-        updated_by="auth0|admin",
+        updated_by=ADMIN_USER_ID,
     )
     assert response.model_dump() == {
-        "id": "agent-main",
+        "id": MAIN_AGENT_ID,
         "name": "MainAgent",
         "default_display_name": "AI Agent",
         "override_display_name": None,
@@ -207,7 +234,7 @@ async def test_put_tenant_guardrail_preserves_exact_fields(monkeypatch) -> None:
             enabled=False,
         ),
         guardrail_id="pii_detection",
-        current_user=SimpleNamespace(user_id="auth0|admin"),
+        current_user=SimpleNamespace(user_id=ADMIN_USER_ID),
     )
 
     set_setting.assert_awaited_once_with(
@@ -216,7 +243,7 @@ async def test_put_tenant_guardrail_preserves_exact_fields(monkeypatch) -> None:
         replacement_message="  Custom blocked message  ",
         model="openai/gpt-5.4-mini",
         enabled=False,
-        updated_by="auth0|admin",
+        updated_by=ADMIN_USER_ID,
     )
     assert response.model_dump()["policy"] == "  Custom policy  "
     assert response.model_dump()["model"] == "openai/gpt-5.4-mini"
@@ -254,7 +281,7 @@ async def test_put_tenant_guardrail_resets_when_fields_match_defaults(monkeypatc
             enabled=True,
         ),
         guardrail_id="adherence_detection",
-        current_user=SimpleNamespace(user_id="auth0|admin"),
+        current_user=SimpleNamespace(user_id=ADMIN_USER_ID),
     )
 
     set_setting.assert_awaited_once_with(
@@ -263,7 +290,7 @@ async def test_put_tenant_guardrail_resets_when_fields_match_defaults(monkeypatc
         replacement_message="Default blocked message",
         model="openai/gpt-5.4-mini",
         enabled=True,
-        updated_by="auth0|admin",
+        updated_by=ADMIN_USER_ID,
     )
     assert response.model_dump()["is_custom"] is False
 
@@ -280,7 +307,7 @@ async def test_put_tenant_guardrail_rejects_unknown_id(monkeypatch) -> None:
                 enabled=True,
             ),
             guardrail_id="unknown",
-            current_user=SimpleNamespace(user_id="auth0|admin"),
+            current_user=SimpleNamespace(user_id=ADMIN_USER_ID),
         )
 
     assert exc_info.value.status_code == 404

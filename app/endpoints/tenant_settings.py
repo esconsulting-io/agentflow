@@ -9,18 +9,18 @@ Exposes:
 
 from __future__ import annotations
 
-import asyncio
 from typing import Literal, Protocol
 
 from fastapi import APIRouter, Depends, HTTPException, Path
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.endpoints.shared import get_agent_by_id, get_agent_registry
+from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.agents.display_name import resolve_agent_display_name
 from framework.knowledge.sources.url_safety import UnsafeUrlError, normalize_user_url
 from framework.llm.service_tier import set_tenant_service_tier as bind_tenant_service_tier
+from framework.models.agent_models import AgentConfig
 from framework.services.tenant_config_service import (
     GUARDRAIL_IDS,
     GUARDRAIL_POLICY_MAX_LENGTH,
@@ -290,6 +290,14 @@ def _build_agent_display_name_setting(
     )
 
 
+async def _get_active_agent_config(agent_id: str) -> AgentConfig:
+    agent_configs = await get_agent_registry().list_active_agents(include_system_agents=True)
+    agent = next((config for config in agent_configs if config.id == agent_id), None)
+    if agent is None:
+        raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
+    return agent
+
+
 @router.get(
     "/tenant/agents/display-names",
     summary="Get per-agent display-name settings",
@@ -297,21 +305,16 @@ def _build_agent_display_name_setting(
     dependencies=[Depends(get_current_user)],
 )
 async def list_tenant_agent_display_name_settings() -> TenantAgentDisplayNameSettingsResponse:
-    registry = get_agent_registry()
-    agent_configs = await registry.list_active_agents(include_system_agents=True)
-    agent_ids = [config.id for config in agent_configs]
-    loaded_agents = await asyncio.gather(
-        *(registry.get_agent_by_id(agent_id, use_cache=True) for agent_id in agent_ids),
-    )
+    agent_configs = await get_agent_registry().list_active_agents(include_system_agents=True)
     overrides = await get_agent_display_name_overrides()
 
     settings: list[TenantAgentDisplayNameSetting] = []
-    for agent_id, agent in zip(agent_ids, loaded_agents, strict=True):
-        if agent is None:
-            raise HTTPException(status_code=500, detail=f"Active agent '{agent_id}' could not be loaded.")
+    for agent in agent_configs:
+        if agent.id is None:
+            raise HTTPException(status_code=500, detail=f"Active agent '{agent.name}' has no ID.")
         settings.append(
             _build_agent_display_name_setting(
-                agent_id=agent_id,
+                agent_id=agent.id,
                 agent=agent,
                 overrides=overrides,
             )
@@ -328,7 +331,7 @@ async def list_tenant_agent_display_name_settings() -> TenantAgentDisplayNameSet
 async def get_tenant_agent_display_name_setting(
     id: str = Path(..., min_length=1, max_length=255, description="Agent ID"),
 ) -> TenantAgentDisplayNameSetting:
-    agent = await get_agent_by_id(id)
+    agent = await _get_active_agent_config(id)
     overrides = await get_agent_display_name_overrides()
     return _build_agent_display_name_setting(
         agent_id=id,
@@ -350,7 +353,7 @@ async def put_tenant_agent_display_name_setting(
     await require_tenant_admin_principal(
         current_user, detail="Tenant admin permission required for agent display-name changes."
     )
-    agent = await get_agent_by_id(id)
+    agent = await _get_active_agent_config(id)
     try:
         updated = await set_agent_display_name_override(
             agent.name,
