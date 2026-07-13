@@ -17,7 +17,7 @@ from framework.plugins import (
     load_configured_plugins,
     plugin_registry,
 )
-from framework.plugins.defaults import register_default_providers
+from framework.plugins.defaults import SYNCLY_ADMIN_PROVIDER_ID, register_default_providers
 
 pytestmark = pytest.mark.unit
 
@@ -50,7 +50,7 @@ async def test_default_providers_keep_tenant_only_behavior_available():
 
     assert result.loaded_modules == ()
     assert registry.providers_by_kind() == {
-        "admin_auth": ("default", "noop"),
+        "admin_auth": ("default", "noop", "syncly"),
         "runtime_auth": ("default", "noop"),
         "scope_directory": ("default", "noop"),
         "scope_resolver": ("default", "noop"),
@@ -61,10 +61,24 @@ async def test_default_providers_keep_tenant_only_behavior_available():
     scope = ScopeRef(provider="agentflow", scope_type="tenant", scope_id="tenant_a")
 
     assert await registry.get_admin_auth_provider("default").authenticate(token=None) is None
+    assert await registry.get_admin_auth_provider(SYNCLY_ADMIN_PROVIDER_ID).authenticate(token=None) is None
     assert await registry.get_runtime_auth_provider("noop").authenticate(token="external-token") is None
     assert await registry.get_scope_directory_provider("default").list_scope_options(principal=principal) == ()
     assert await registry.get_scope_resolver("default").resolve_scope_path(principal=principal, scope=scope) is None
     assert await registry.get_tenant_mapping_provider("default").resolve_tenant_mapping(principal=principal) is None
+
+
+def test_syncly_admin_authority_is_a_valid_provider_selection():
+    registry = PluginRegistry()
+
+    load_configured_plugins(
+        module_names=[],
+        provider_selection=PluginProviderSelection(admin_auth_provider=SYNCLY_ADMIN_PROVIDER_ID),
+        registry=registry,
+        raise_on_failure=True,
+    )
+
+    assert registry.list_provider_ids("admin_auth") == ("default", "noop", "syncly")
 
 
 def test_registry_lists_provider_ids_deterministically_and_rejects_duplicates():

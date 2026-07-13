@@ -33,7 +33,7 @@ def _principal(
     *,
     principal_type: str = "user",
     scopes: list[str] | None = None,
-    auth0_user_id: str = canonical_test_user_id("auth0|test"),
+    auth0_user_id: str = "auth0|test",
     raw_token: str | None = "fake-jwt",
     token_use: str | None = None,
     tenant_name: str = "test-tenant",
@@ -84,11 +84,14 @@ def _clear_permission_cache(monkeypatch: pytest.MonkeyPatch):
 
 @pytest.mark.asyncio
 async def test_admin_user_via_core_api_permission_type():
+    current_principal = _principal()
+    assert current_principal.user_id != current_principal.identity.subject
     with patch(
         "app.endpoints.principal_guards.get_user_permission_type",
         new=AsyncMock(return_value="admin"),
-    ):
-        await require_tenant_admin_principal(_principal(), detail="Tenant admin required.")
+    ) as mock_lookup:
+        await require_tenant_admin_principal(current_principal, detail="Tenant admin required.")
+    mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="test-tenant")
 
 
 @pytest.mark.asyncio
@@ -156,7 +159,7 @@ async def test_auth_service_user_exchange_without_admin_scope_falls_back_to_core
             detail="Tenant admin required.",
         )
     assert exc_info.value.status_code == 403
-    mock_lookup.assert_awaited_once_with(auth0_user_id=canonical_test_user_id("auth0|test"), tenant_name="test-tenant")
+    mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="test-tenant")
 
 
 @pytest.mark.asyncio
@@ -197,7 +200,7 @@ async def test_user_without_raw_token_uses_core_permission_lookup():
             _principal(raw_token=None),
             detail="Tenant admin required.",
         )
-    mock_lookup.assert_awaited_once_with(auth0_user_id=canonical_test_user_id("auth0|test"), tenant_name="test-tenant")
+    mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="test-tenant")
 
 
 @pytest.mark.asyncio
@@ -213,7 +216,7 @@ async def test_scoped_user_uses_admin_tenant_for_core_permission_lookup():
             ),
             detail="Tenant admin required.",
         )
-    mock_lookup.assert_awaited_once_with(auth0_user_id=canonical_test_user_id("auth0|test"), tenant_name="xplor")
+    mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="xplor")
 
 
 @pytest.mark.asyncio

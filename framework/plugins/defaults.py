@@ -8,6 +8,8 @@ from typing import Any
 from framework.plugins.contracts import AuthPrincipal, ScopeOption, ScopePath, ScopeRef, TenantMapping
 from framework.plugins.registry import DEFAULT_PROVIDER_ID, NOOP_PROVIDER_ID, PluginRegistry, plugin_registry
 
+SYNCLY_ADMIN_PROVIDER_ID = "syncly"
+
 
 class NoopAdminAuthProvider:
     """Default admin-auth provider that does not authenticate external tokens."""
@@ -91,6 +93,10 @@ def register_default_providers(registry: PluginRegistry = plugin_registry) -> No
         registry.register_scope_directory_provider(provider_id, directory_provider, replace=True)
         registry.register_scope_resolver(provider_id, resolver, replace=True)
         registry.register_tenant_mapping_provider(provider_id, mapping_provider, replace=True)
+    # Syncly users are already authenticated by the Auth0 middleware. This
+    # provider selection declares that tenant-admin authorization comes from
+    # Syncly Core's user row; the endpoint guard performs that lookup.
+    registry.register_admin_auth_provider(SYNCLY_ADMIN_PROVIDER_ID, admin_provider, replace=True)
 
 
 __all__ = [
@@ -99,5 +105,6 @@ __all__ = [
     "NoopRuntimeAuthProvider",
     "NoopScopeResolver",
     "NoopTenantMappingProvider",
+    "SYNCLY_ADMIN_PROVIDER_ID",
     "register_default_providers",
 ]

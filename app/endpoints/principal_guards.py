@@ -18,6 +18,7 @@ from fastapi import HTTPException, status
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 import config.settings as config_settings
 from config.settings import settings
+from framework.plugins.defaults import SYNCLY_ADMIN_PROVIDER_ID
 from framework.services.syncly_user_service import get_user_permission_type
 
 MACHINE_CONVERSATIONS_SCOPE = "agentflow:conversations"
@@ -189,7 +190,7 @@ async def require_tenant_admin_principal(current_principal: AuthenticatedPrincip
     if is_dev_bypass_principal(current_principal):
         return
 
-    if config_settings.AGENTFLOW_ADMIN_AUTH_PROVIDER not in {"syncly", "syncly-core"}:
+    if config_settings.AGENTFLOW_ADMIN_AUTH_PROVIDER != SYNCLY_ADMIN_PROVIDER_ID:
         raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
     if current_principal.identity.provider != "auth0":
