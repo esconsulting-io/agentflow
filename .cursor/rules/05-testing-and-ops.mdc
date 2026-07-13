@@ -349,8 +349,9 @@ Run `python -m scripts.eval.tool_map` to see current tool-agent assignments.
 
 ## Eval Dashboard (REQUIRED)
 
-The evals dashboard source lives in `evals/dashboard/` (Cloudflare Worker + React + D1). Deploy via
-`.github/workflows/deploy-evals-dashboard.yml` on changes to that tree.
+The evals dashboard lives in a separate repo:
+[`esconsulting-io/agentflow-evals`](https://github.com/esconsulting-io/agentflow-evals)
+(Cloudflare Worker + React + D1). Deploy from that repo's `.github/workflows/deploy.yml`.
 
 All eval runs MUST be uploaded to the hosted evals dashboard at
 `https://agentflow-evals.syncly-prod.workers.dev/`. This happens

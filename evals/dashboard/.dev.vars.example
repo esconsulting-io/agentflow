@@ -1,4 +1,0 @@
-# Copy to .dev.vars for local wrangler dev (never commit .dev.vars).
-EVALS_API_TOKEN=local-dev-token
-# Optional: restrict browser CORS to the Vite dev server origin.
-EVALS_CORS_ORIGIN=http://localhost:5173
