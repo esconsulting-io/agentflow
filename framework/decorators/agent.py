@@ -81,6 +81,7 @@ def agent(
             resolved_system_prompt=resolved_system_prompt,
             icon=icon,
             icon_type=icon_type,
+            label=label,
             enable_reflection=enable_reflection,
             custom_instructions=custom_instructions,
             additional_context_for_prompt=additional_context_for_prompt,
@@ -93,7 +94,6 @@ def agent(
         )
 
         cls._agent_config = AgentConfig(**config_kwargs)
-        cls._agent_label = label
 
         return cls
 

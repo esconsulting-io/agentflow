@@ -67,6 +67,18 @@ def test_agent_bootstrap_persists_display_label_metadata():
     assert agent_data["metadata"]["icon_color"] == "blue"
 
 
+def test_registered_system_agent_decorator_labels_flow_through_bootstrap():
+    register_agent_implementations()
+
+    for name, cls in AgentFactory.list_implementations().items():
+        config = cls._agent_config
+        assert config.label is not None, name
+
+        agent_data = _build_agent_data(name, config.model_dump())
+
+        assert agent_data["metadata"]["label"] == config.label
+
+
 def test_agent_bootstrap_merges_display_metadata_without_dropping_existing_keys():
     class ExistingAgent:
         metadata = {

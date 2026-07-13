@@ -104,6 +104,7 @@ def sub_agent(
             resolved_system_prompt=resolved_system_prompt,
             icon=icon,
             icon_type=icon_type,
+            label=label,
             enable_reflection=enable_reflection,
             custom_instructions=custom_instructions,
             additional_context_for_prompt=additional_context_for_prompt,
@@ -122,7 +123,6 @@ def sub_agent(
 
         if label is not None:
             cls._sub_agent_tool_label = label
-            cls._agent_label = label
 
         if approval_config is not None:
             cls._approval_config = approval_config

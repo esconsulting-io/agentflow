@@ -58,6 +58,7 @@ def build_agent_config_kwargs(
     resolved_system_prompt: str | None,
     icon: str | None,
     icon_type: str | None,
+    label: str | None,
     enable_reflection: bool,
     custom_instructions: str | None,
     additional_context_for_prompt: dict[str, Any] | None,
@@ -92,6 +93,7 @@ def build_agent_config_kwargs(
         "style": style,
         "verbosity": verbosity,
         "id": agent_id,
+        "label": label,
     }
     for name, value in optional_values.items():
         if value is not None:

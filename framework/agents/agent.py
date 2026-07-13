@@ -681,11 +681,10 @@ class Agent(PromptMixin, Executable):
         self.config = AgentConfig.merge(class_config, config, **kwargs_config)
 
         # Initialize Executable with resolved config values
-        resolved_label = self.config.label or getattr(self.__class__, "_agent_label", None)
         super().__init__(
             name=self.config.name,
             description=self.config.description,
-            label=resolved_label,
+            label=self.config.label,
             icon=self.config.icon,
         )
 
