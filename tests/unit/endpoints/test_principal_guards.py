@@ -25,7 +25,6 @@ from app.endpoints.principal_guards import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.identity.principal import PrincipalRef
-from framework.services.syncly_user_service import invalidate_permission_cache
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -69,12 +68,8 @@ def _system_principal() -> AuthenticatedPrincipal:
 
 
 @pytest.fixture(autouse=True)
-def _clear_permission_cache(monkeypatch: pytest.MonkeyPatch):
-    """Drop the in-process cache between tests to avoid cross-test bleed."""
+def _configure_syncly_admin_provider(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(principal_guards.config_settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "syncly")
-    invalidate_permission_cache()
-    yield
-    invalidate_permission_cache()
 
 
 # ---------------------------------------------------------------------------

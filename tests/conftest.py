@@ -255,17 +255,12 @@ def clean_test_environment():
 
 
 def _reset_syncly_user_service_state() -> None:
-    """Drop the tenant-admin permission cache and any mocked Core-API client.
+    """Drop mocked Core-API state between tests.
 
-    ``syncly_user_service`` memoizes ``permissionType`` lookups in a
-    module-level cache and reuses a module-level ``httpx.AsyncClient``. A test
-    that resolves a principal as ``admin`` (or installs a mock client that
-    returns ``admin``) otherwise leaks that into a later test that builds a
-    same-keyed non-admin principal, so the admin guard order-dependently grants
-    access. Resetting both per test makes the guard tests deterministic without
-    relying on collection order. The client is dropped (not awaited) — it's
-    rebuilt lazily, and tests install in-memory ``MockTransport`` clients with
-    no sockets to drain.
+    ``syncly_user_service`` reuses a module-level ``httpx.AsyncClient``. The
+    client is dropped (not awaited) because tests install in-memory
+    ``MockTransport`` clients with no sockets to drain. Warning throttles are
+    reset so one test cannot suppress another test's log path.
 
     Imported lazily so loading this conftest doesn't pull the service (and its
     transitive ``httpx`` / graphql-client imports) into the process before the
@@ -273,8 +268,9 @@ def _reset_syncly_user_service_state() -> None:
     """
     from framework.services import syncly_user_service
 
-    syncly_user_service.invalidate_permission_cache()
     syncly_user_service._http_client = None
+    syncly_user_service._missing_endpoint_last_log = 0.0
+    syncly_user_service._missing_internal_token_last_log = 0.0
 
 
 async def _knowledge_base_record_exists(kb_id: str, tenant: str | None) -> bool | None:

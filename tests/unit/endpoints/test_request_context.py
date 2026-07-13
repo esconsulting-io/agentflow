@@ -8,7 +8,6 @@ from app.endpoints.request_context import set_request_tool_context
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.context.tool_context import clear_context, get_is_tenant_admin
 from framework.identity.principal import PrincipalRef
-from framework.services.syncly_user_service import invalidate_permission_cache
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
@@ -18,10 +17,8 @@ pytestmark = pytest.mark.unit
 def reset_tool_context(monkeypatch: pytest.MonkeyPatch):
     monkeypatch.setattr(principal_guards.config_settings, "AGENTFLOW_ADMIN_AUTH_PROVIDER", "syncly")
     clear_context()
-    invalidate_permission_cache()
     yield
     clear_context()
-    invalidate_permission_cache()
 
 
 def _principal(
