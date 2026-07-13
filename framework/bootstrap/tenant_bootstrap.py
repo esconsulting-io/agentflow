@@ -90,7 +90,7 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
     agent_data: dict[str, Any] = {
         "name": name,
         "description": config.get("description", f"System agent: {name}"),
-        "icon": config.get("icon") or "cog",
+        "icon": config.get("icon") or "cpu_chip",
         "icon_type": config.get("icon_type", "heroicon"),
         "system_prompt": config.get("system_prompt"),
         "custom_instructions": config.get("custom_instructions"),

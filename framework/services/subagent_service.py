@@ -217,7 +217,7 @@ class SubAgentService:
             name=name,
             label=agent_label,
             description=description,
-            icon=icon or "users",
+            icon=icon or "group",
             icon_type=icon_type or "heroicon",
             icon_color=icon_color,
             created_by_user_id=user_id,

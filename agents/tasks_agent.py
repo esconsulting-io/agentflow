@@ -43,7 +43,7 @@ TASKS_ROLE = (
     ),
     role=TASKS_ROLE,
     enable_reflection=False,
-    icon="clipboard-document-check",
+    icon="clipboard_document_check",
     icon_type="heroicon",
     label="Tasks",
     verbosity="low",

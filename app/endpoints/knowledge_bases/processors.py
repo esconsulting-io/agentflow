@@ -323,7 +323,7 @@ def create_kb_instance(
         # Basic config
         tags=tags_list,
         group=group,
-        icon=icon or "circle-stack",
+        icon=icon or "circle_stack",
         icon_color=icon_color or "blue",
         icon_variant="outline",
         animation_type=animation_type or "none",

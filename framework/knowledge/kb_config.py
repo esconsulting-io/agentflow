@@ -45,7 +45,7 @@ class KBConfig:
     # UI metadata
     tags: list[str] = field(default_factory=list)
     group: str = "Knowledge Bases"
-    icon: str = "circle-stack"
+    icon: str = "circle_stack"
     icon_variant: str = "outline"
     icon_color: str = "blue"
     animation_type: str = "none"

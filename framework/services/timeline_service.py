@@ -1264,7 +1264,7 @@ class TimelineBuilder:
             "root_call_id": ep.root_call_id or ep.call_id,
             "content": terminal_part.error_info,
             "display_config": {
-                "icon": "exclamation-circle",
+                "icon": "error",
                 "title": ep.tool_name,
                 "duration_ms": terminal_part.duration_ms,
             },

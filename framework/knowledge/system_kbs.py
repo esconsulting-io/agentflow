@@ -18,7 +18,7 @@ Usage:
         description="Internal playbook for customer success",
         agents=["MainAgent"],
         tags=["customer-success", "playbook"],
-        icon="book-open",
+        icon="book",
         icon_color="green",
     )
 """
@@ -93,7 +93,7 @@ def system_kb(
     is_public: bool = True,
     source_path: str | None = None,
     tags: list[str] | None = None,
-    icon: str = "circle-stack",
+    icon: str = "circle_stack",
     icon_color: str = "blue",
     **config_overrides: Any,
 ) -> None:

@@ -21,23 +21,6 @@ from framework.mentions.defaults import get_builtin_mention_definitions
 from framework.mentions.models import MentionDefinition, MentionSearchContext
 from framework.mentions.providers import MentionProviderError, get_provider, hydrate_mention_context, search_mentions
 
-SPA_SUPPORTED_MENTION_ICONS = {
-    "keyword-tag",
-    "database",
-    "description",
-    "building_office",
-    "paid",
-    "person",
-    "calendar_month",
-    "email",
-    "mark_email_unread",
-    "lock",
-    "chat",
-    "group",
-    "task",
-    "label-3",
-}
-
 
 class _MentionDb:
     async def get_db_mention_type(self, *, id: str | None = None, key: str | None = None):
@@ -761,14 +744,13 @@ def test_drawer_url_template_rejects_unsafe_urls():
         )
 
 
-def test_mention_type_create_default_icon_is_spa_supported():
+def test_mention_type_create_uses_keyword_tag_default_icon():
     request = MentionTypeCreateRequest(
         key="support_ticket",
         label="Support ticket",
     )
 
     assert request.icon == "keyword-tag"
-    assert request.icon in SPA_SUPPORTED_MENTION_ICONS
 
 
 def test_mention_type_validation_rejects_invalid_static_options():
@@ -800,16 +782,6 @@ async def test_http_provider_hydrate_rejects_malformed_hydrate_url_template():
 
     with pytest.raises(MentionProviderError, match="hydrate_url_template"):
         await hydrate_mention_context(definition, ref_id="TICK-1")
-
-
-def test_builtin_mention_icons_are_spa_supported():
-    _load_syncly_mention_pack()
-
-    unsupported_icons = sorted(
-        {definition.icon for definition in get_builtin_mention_definitions()} - SPA_SUPPORTED_MENTION_ICONS
-    )
-
-    assert unsupported_icons == []
 
 
 def test_builtin_mention_display_and_drawer_configs_are_structured():

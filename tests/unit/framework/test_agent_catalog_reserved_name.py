@@ -57,7 +57,7 @@ def _config(name: str) -> AgentConfig:
         name=name,
         display_name=name,
         description="probe",
-        icon="users",
+        icon="group",
         is_system_agent=False,
         sub_agent_count=0,
         created_at=now,

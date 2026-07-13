@@ -78,7 +78,7 @@ class McpTool(Tool):
         approval_timeout: int = 300,
         tags: list[str] | None = None,
         group: str | None = "MCP",
-        icon: str | None = "plug",
+        icon: str | None = "plug-2",
         icon_type: str | None = None,
         icon_color: str | None = None,
         icon_variant: str | None = None,

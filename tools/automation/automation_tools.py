@@ -665,7 +665,7 @@ async def create_automation(
     ),
     tags=["automation", "workflow"],
     group="Automation",
-    icon="pencil-square",
+    icon="pencil_square",
     progress_updates=(("updating_automation", "Updating the automation..."),),
 )
 async def update_automation(
@@ -958,7 +958,7 @@ async def _fetch_automation_trigger_lists(
     ),
     tags=["automation", "workflow"],
     group="Automation",
-    icon="list",
+    icon="list_bullet",
 )
 async def list_automations() -> dict[str, Any]:
     tool_name = "list_automations"

@@ -248,9 +248,11 @@ cover `crm` (`crm.py`), `slack` (`slack.py`), `emails` / `email_thread` (`emails
 XML-like attributes. The mention prompt blocks (`prompts/static/85-mentions/PROMPT.md`,
 `prompts/static/99-ui_core/PROMPT.md`) accept the corresponding mention `type` values
 `account`, `contact`, `opportunity`, `meeting`, `email`, `email_thread`, and `channel`.
-Mention type `icon` values are consumed by `snc-spa`'s `SIcon`; choose supported SPA icon keys only.
-Use `keyword-tag` as the generic/default mention icon instead of unsupported Material aliases like
-`alternate_email`, `business`, `mail`, or `forum`.
+All bundled UI `icon` values are exact wire-contract keys consumed by `snc-spa`'s `SIcon`. The approved
+producer vocabulary and source audit live in `tests/unit/framework/test_ui_icon_contract.py`. Never normalize
+icon names or add compatibility aliases; fix the producer to emit the canonical key. For a genuinely new
+bundled icon, first register the renderer key in the SPA, then update both repositories' contract tests. Use
+`keyword-tag` as the generic/default mention icon.
 
 ## KB.yaml / system_kb(...) — Knowledge Base Declaration
 
@@ -266,7 +268,7 @@ system_kb(
     description="Shared playbook content",
     agents=[MAIN_AGENT_NAME],
     source_path="data/playbook.pdf",   # optional auto-ingest on first boot
-    icon="book-open",
+    icon="book",
 )
 ```
 Tenant-specific code-managed KBs are loaded from `KB.yaml` templates by `framework/bootstrap/seed_kbs.py` (gated by tenant name). Dynamic template bindings such as `tenant.website_url` are recipes for onboarding/UI flows, not per-tenant YAML edits.

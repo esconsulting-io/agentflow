@@ -121,7 +121,7 @@ def _sub_agent_control_fields() -> dict[str, tuple[Any, Any]]:
 class SubAgent(Agent):
     """Sub-agent callable as a tool by parent agents."""
 
-    _default_icon = "users"
+    _default_icon = "group"
 
     # Display-surface parity with ``Tool`` so ``ToolManager._tool_to_api_dict``
     # (and the ``"internal"`` formatter) can use direct attribute access on

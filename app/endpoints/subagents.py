@@ -177,7 +177,7 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     description: str = Field(..., min_length=1, description="Sub-agent description")
     system_prompt: str | None = Field(None, description="Custom system prompt")
     llm_config: dict[str, Any] | None = Field(default=None, description="LLM configuration")
-    icon: str | None = Field(default="users", description="UI icon name")
+    icon: str | None = Field(default="group", description="UI icon name")
     icon_type: str | None = Field(default="heroicon", description="Icon type (heroicon, custom, provider, emoji, url)")
     icon_color: str | None = Field(default=None, description="Icon color (e.g., blue, red, green)")
     animation_type: str | None = Field(default=None, description="Icon animation type")

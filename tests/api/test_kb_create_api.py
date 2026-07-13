@@ -79,7 +79,7 @@ def test_create_kb_with_metadata_multi_vector_and_icons():
         "multi_vector_fields": json.dumps(["title", "summary"]),
         "default_title_alpha": "0.1",
         # Appearance
-        "icon": "book-open",
+        "icon": "book",
         "icon_color": "red",
         "animation_type": "pulse",
     }
@@ -95,7 +95,7 @@ def test_create_kb_with_metadata_multi_vector_and_icons():
     config = payload.get("configuration") or {}
     assert config.get("vector_db_type") == "pgvector"
     # Appearance persisted
-    assert config.get("icon") == "book-open"
+    assert config.get("icon") == "book"
     assert config.get("icon_color") == "red"
     assert config.get("animation_type") == "pulse"
     # Multi-vector exposed

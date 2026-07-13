@@ -83,7 +83,7 @@ def _db_config() -> dict:
         "tenant": "tenant-a",
         "tags": [],
         "group": "Knowledge Bases",
-        "icon": "circle-stack",
+        "icon": "circle_stack",
         "icon_variant": "outline",
         "icon_color": "blue",
         "animation_type": "none",

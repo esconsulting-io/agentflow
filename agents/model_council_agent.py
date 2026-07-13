@@ -44,7 +44,7 @@ Return only your contribution. No preamble, no name tag."""
         "model_council tool, never by MainAgent directly."
     ),
     role=COUNCIL_ROLE,
-    icon="user-circle",
+    icon="user_circle",
     icon_type="heroicon",
     label="Council Member",
     verbosity="low",

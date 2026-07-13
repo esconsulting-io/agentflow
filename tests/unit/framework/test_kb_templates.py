@@ -38,7 +38,7 @@ source:
   path: ../seed.txt
 defaults:
   tags: [seed]
-  icon: book-open
+  icon: book
 """,
         encoding="utf-8",
     )
@@ -50,6 +50,7 @@ defaults:
     assert kwargs["name"] == "Seed KB"
     assert kwargs["source_path"] == str(source_file.resolve())
     assert kwargs["tags"] == ["seed"]
+    assert kwargs["icon"] == "book"
     assert template.to_system_kb_kwargs("other") is None
 
 
