@@ -5,6 +5,7 @@ from unittest.mock import AsyncMock, Mock
 import pytest
 
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData
+from framework.execution.scoped_runtime import RuntimeModelPolicyOverlay
 from framework.guardrails import prompt_guardrails
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
@@ -15,6 +16,7 @@ from framework.guardrails.constants import (
     ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
 from framework.guardrails.types import GuardrailRuntimeSettings
+from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy, TenantModelPolicyError
 
 pytestmark = pytest.mark.unit
 
@@ -82,6 +84,7 @@ def _job(
     message_id: str = "user_1",
     target_user_seq: int = 0,
     target_assistant_seq: int = 1,
+    model_policy_overlay: RuntimeModelPolicyOverlay | None = None,
 ) -> prompt_guardrails.PromptGuardrailJob:
     return prompt_guardrails.PromptGuardrailJob(
         tenant="syncly",
@@ -93,6 +96,7 @@ def _job(
         user_text="hello",
         target_user_seq=target_user_seq,
         target_assistant_seq=target_assistant_seq,
+        model_policy_overlay=model_policy_overlay,
     )
 
 
@@ -302,6 +306,90 @@ def test_merge_verdicts_prefers_block_over_caution() -> None:
 
 
 @pytest.mark.asyncio
+async def test_guardrails_fall_back_to_one_structured_bedrock_evaluation(monkeypatch) -> None:
+    configured_model = "openai/gpt-5.4-mini"
+    policy_native_model = "openrouter/openai/gpt-oss-safeguard-20b"
+    bedrock_model = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    policy = TenantModelPolicy(
+        mode="byo",
+        configured_providers=frozenset({"bedrock"}),
+        allowed_models=frozenset({bedrock_model}),
+    )
+    resolve_calls: list[dict[str, object]] = []
+
+    async def resolve_model(tenant: str, model: str, **kwargs: object) -> ResolvedTenantModel:
+        resolve_calls.append({"tenant": tenant, "model": model, **kwargs})
+        if model == policy_native_model and kwargs["allow_fallback"] is False:
+            raise TenantModelPolicyError("model is not allowed")
+        return ResolvedTenantModel(model=bedrock_model, policy=policy, was_remapped=True)
+
+    structured_verdict = _verdict(state=GUARDRAIL_CLEAR_STATE, label="", evidence=None, triggered=())
+    structured_evaluate = AsyncMock(return_value=structured_verdict)
+    native_evaluate = AsyncMock()
+    metric = Mock()
+    monkeypatch.setattr(prompt_guardrails, "resolve_tenant_model", resolve_model)
+    monkeypatch.setattr(prompt_guardrails, "_evaluate_structured_guardrails", structured_evaluate)
+    monkeypatch.setattr(prompt_guardrails, "_evaluate_policy_native_guardrails", native_evaluate)
+    monkeypatch.setattr(prompt_guardrails, "safe_increment", metric)
+
+    settings = {
+        PII_GUARDRAIL_ID: GuardrailRuntimeSettings(
+            policy="PII policy",
+            replacement_message="PII blocked",
+            model=configured_model,
+        ),
+        ADHERENCE_GUARDRAIL_ID: GuardrailRuntimeSettings(
+            policy="Adherence policy",
+            replacement_message="Adherence blocked",
+            model=configured_model,
+        ),
+        ROOST_OPEN_SAFETY_GUARDRAIL_ID: GuardrailRuntimeSettings(
+            policy="ROOST policy",
+            replacement_message="ROOST blocked",
+            model=policy_native_model,
+        ),
+    }
+
+    verdict = await prompt_guardrails.evaluate_prompt_guardrails(
+        user_text="hello",
+        guardrail_settings=settings,
+        tenant="enterprise",
+        conversation_id="conv_1",
+        root_call_id="call_1",
+    )
+
+    assert verdict == structured_verdict
+    native_evaluate.assert_not_awaited()
+    structured_evaluate.assert_awaited_once()
+    assert structured_evaluate.await_args.kwargs["model"] == bedrock_model
+    assert set(structured_evaluate.await_args.kwargs["guardrail_settings"]) == set(settings)
+    assert resolve_calls == [
+        {
+            "tenant": "enterprise",
+            "model": configured_model,
+            "allow_fallback": True,
+            "require_json_schema": True,
+            "effective_policy": None,
+        },
+        {
+            "tenant": "enterprise",
+            "model": policy_native_model,
+            "allow_fallback": False,
+            "effective_policy": None,
+        },
+        {
+            "tenant": "enterprise",
+            "model": policy_native_model,
+            "allow_fallback": True,
+            "require_json_schema": True,
+            "effective_policy": None,
+        },
+    ]
+    assert metric.call_count == 2
+    metric.assert_called_with("prompt_guardrails.model_fallback")
+
+
+@pytest.mark.asyncio
 async def test_guardrail_ids_include_roost_and_adherence_only_for_first_visible_user_turn(monkeypatch) -> None:
     async def get_parts(*_args, **_kwargs):
         return [_user_part("user_1", 0), _user_part("user_2", 2)]
@@ -338,20 +426,38 @@ async def test_run_prompt_guardrails_records_caution_without_blocking(monkeypatc
             }
         ),
     )
+    evaluate = AsyncMock(return_value=_verdict(state=GUARDRAIL_CAUTION_STATE, label="NR"))
     monkeypatch.setattr(
         prompt_guardrails,
         "evaluate_prompt_guardrails",
-        AsyncMock(return_value=_verdict(state=GUARDRAIL_CAUTION_STATE, label="NR")),
+        evaluate,
     )
     monkeypatch.setattr(prompt_guardrails, "_merge_prompt_guardrail_metadata", merge_metadata)
     monkeypatch.setattr(prompt_guardrails, "apply_prompt_guardrail_block", apply_block)
     monkeypatch.setattr(prompt_guardrails, "tenant_context", lambda _tenant: _AsyncContext())
+    base_policy = TenantModelPolicy(
+        "byo",
+        frozenset({"bedrock"}),
+        frozenset({"bedrock/anthropic.claude-sonnet-4-20250514-v1:0"}),
+    )
+    tenant_llm_service = Mock()
+    tenant_llm_service.get_model_policy = AsyncMock(return_value=base_policy)
+    monkeypatch.setattr(prompt_guardrails, "get_tenant_llm_service", Mock(return_value=tenant_llm_service))
+    overlay = RuntimeModelPolicyOverlay(
+        allowed_models=frozenset({"bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"}),
+    )
 
-    await prompt_guardrails._run_prompt_guardrails(_job())
+    await prompt_guardrails._run_prompt_guardrails(_job(model_policy_overlay=overlay))
 
     apply_block.assert_not_awaited()
     assert merge_metadata.await_args_list[0].args[1]["status"] == "caution"
     assert "syncly" not in prompt_guardrails._failed_open_counts_by_tenant
+    tenant_llm_service.get_model_policy.assert_awaited_once_with("syncly")
+    assert evaluate.await_args.kwargs["model_policy"] == TenantModelPolicy(
+        "byo",
+        frozenset({"bedrock"}),
+        frozenset({"bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"}),
+    )
 
 
 @pytest.mark.asyncio

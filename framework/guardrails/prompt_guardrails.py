@@ -22,6 +22,10 @@ from framework.cancellation import cancel_call, is_call_active
 from framework.database.base import AGENT_TEXT_PART_TYPE, ConversationPartData, is_user_visible_part
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import ConversationPart, active_parts_filter, visible_root_message_part_filter
+from framework.execution.scoped_runtime import (
+    RuntimeModelPolicyOverlay,
+    apply_runtime_model_policy_overlay,
+)
 from framework.guardrails.constants import (
     ADHERENCE_GUARDRAIL_ID,
     GUARDRAIL_BLOCK_STATE,
@@ -44,6 +48,12 @@ from framework.security.redaction import redact_text
 from framework.services import ServiceRegistry
 from framework.services.conversation_service import ConversationService
 from framework.services.tenant_config_service import get_guardrail_runtime_settings
+from framework.services.tenant_llm_service import (
+    TenantModelPolicy,
+    TenantModelPolicyError,
+    get_tenant_llm_service,
+    resolve_tenant_model,
+)
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
@@ -69,6 +79,7 @@ class PromptGuardrailJob:
     user_text: str
     target_user_seq: int
     target_assistant_seq: int
+    model_policy_overlay: RuntimeModelPolicyOverlay | None = None
 
 
 @dataclass(frozen=True)
@@ -90,6 +101,7 @@ def schedule_prompt_guardrails(
     user_text: str,
     target_user_seq: int,
     target_assistant_seq: int,
+    model_policy_overlay: RuntimeModelPolicyOverlay | None = None,
 ) -> None:
     """Launch prompt guardrail evaluation without gating the chat response."""
     if not user_text.strip():
@@ -106,10 +118,19 @@ def schedule_prompt_guardrails(
                 user_text=user_text,
                 target_user_seq=target_user_seq,
                 target_assistant_seq=target_assistant_seq,
+                model_policy_overlay=model_policy_overlay,
             )
         ),
         description=f"prompt-guardrails:{conversation_id}:{root_call_id}",
     )
+
+
+async def _effective_guardrail_model_policy(job: PromptGuardrailJob) -> TenantModelPolicy | None:
+    """Rehydrate tenant policy and apply the request-scoped availability snapshot."""
+    if job.model_policy_overlay is None:
+        return None
+    tenant_policy = await get_tenant_llm_service().get_model_policy(job.tenant)
+    return apply_runtime_model_policy_overlay(tenant_policy, job.model_policy_overlay)
 
 
 async def _run_prompt_guardrails(job: PromptGuardrailJob) -> None:
@@ -124,12 +145,14 @@ async def _run_prompt_guardrails(job: PromptGuardrailJob) -> None:
 
         started = time.perf_counter()
         try:
+            effective_policy = await _effective_guardrail_model_policy(job)
             verdict = await evaluate_prompt_guardrails(
                 user_text=job.user_text,
                 guardrail_settings=guardrail_settings,
                 tenant=job.tenant,
                 conversation_id=job.conversation_id,
                 root_call_id=job.root_call_id,
+                model_policy=effective_policy,
             )
         except Exception as exc:  # noqa: BLE001 - background guardrail failure must fail open
             latency_ms = int((time.perf_counter() - started) * 1000)
@@ -206,6 +229,70 @@ def _group_guardrails_by_model(
     return grouped
 
 
+async def _resolve_guardrail_models(
+    guardrail_settings: dict[str, GuardrailRuntimeSettings],
+    *,
+    tenant: str,
+    model_policy: TenantModelPolicy | None = None,
+) -> dict[str, GuardrailRuntimeSettings]:
+    """Resolve configured guardrail models against the tenant's enabled model policy."""
+    effective_models: dict[str, str] = {}
+    resolved_settings: dict[str, GuardrailRuntimeSettings] = {}
+
+    for guardrail_id, settings in guardrail_settings.items():
+        configured_model = settings["model"]
+        effective_model = effective_models.get(configured_model)
+        if effective_model is None:
+            if configured_model in GUARDRAIL_POLICY_NATIVE_MODELS:
+                # Keep the specialized prompt protocol when its exact model is enabled. A remapped model must use
+                # the generic strict-schema evaluator selected later from the effective model.
+                try:
+                    resolved = await resolve_tenant_model(
+                        tenant,
+                        configured_model,
+                        allow_fallback=False,
+                        effective_policy=model_policy,
+                    )
+                except TenantModelPolicyError:
+                    resolved = await resolve_tenant_model(
+                        tenant,
+                        configured_model,
+                        allow_fallback=True,
+                        require_json_schema=True,
+                        effective_policy=model_policy,
+                    )
+            else:
+                resolved = await resolve_tenant_model(
+                    tenant,
+                    configured_model,
+                    allow_fallback=True,
+                    require_json_schema=True,
+                    effective_policy=model_policy,
+                )
+            effective_model = resolved.model
+            effective_models[configured_model] = effective_model
+            if resolved.was_remapped:
+                safe_increment("prompt_guardrails.model_fallback")
+                logger.info(
+                    f"Prompt guardrail model remapped for tenant={tenant} configured={configured_model} "
+                    f"effective={effective_model}",
+                    event="prompt_guardrails.model_fallback",
+                    data={
+                        "tenant": tenant,
+                        "configured_model": configured_model,
+                        "effective_model": effective_model,
+                    },
+                )
+
+        resolved_settings[guardrail_id] = GuardrailRuntimeSettings(
+            policy=settings["policy"],
+            replacement_message=settings["replacement_message"],
+            model=effective_model,
+        )
+
+    return resolved_settings
+
+
 async def evaluate_prompt_guardrails(
     *,
     user_text: str,
@@ -213,9 +300,15 @@ async def evaluate_prompt_guardrails(
     tenant: str,
     conversation_id: str,
     root_call_id: str,
+    model_policy: TenantModelPolicy | None = None,
 ) -> PromptGuardrailVerdict:
+    resolved_settings = await _resolve_guardrail_models(
+        guardrail_settings,
+        tenant=tenant,
+        model_policy=model_policy,
+    )
     verdicts: list[PromptGuardrailVerdict] = []
-    for model, settings_for_model in _group_guardrails_by_model(guardrail_settings).items():
+    for model, settings_for_model in _group_guardrails_by_model(resolved_settings).items():
         if model in GUARDRAIL_POLICY_NATIVE_MODELS:
             verdicts.append(
                 await _evaluate_policy_native_guardrails(

@@ -24,6 +24,7 @@ from framework.llm.model_registry import (
     get_model_provider,
     get_supported_model_ids,
     sort_model_ids_for_display,
+    supports_json_schema_response_format,
     supports_tools,
     supports_vision,
 )
@@ -847,15 +848,17 @@ class TenantLLMService:
         allow_fallback: bool = True,
         require_vision: bool = False,
         require_tools: bool = False,
+        require_json_schema: bool = False,
+        effective_policy: TenantModelPolicy | None = None,
     ) -> ResolvedTenantModel:
-        """Resolve the effective model under the tenant's model policy."""
+        """Resolve an effective model satisfying the tenant policy and requested capabilities."""
         if model != model.strip():
             raise TenantModelPolicyError("Model id cannot include leading or trailing whitespace.")
         requested = model
         if not tenant_id:
             return ResolvedTenantModel(model=requested, policy=TenantModelPolicy("platform", frozenset(), frozenset()))
 
-        policy = await self.get_model_policy(tenant_id)
+        policy = effective_policy if effective_policy is not None else await self.get_model_policy(tenant_id)
         supported_model_ids = set(get_supported_model_ids())
         if DEFAULT_EMBEDDING_MODEL:
             supported_model_ids.add(DEFAULT_EMBEDDING_MODEL)
@@ -869,7 +872,14 @@ class TenantLLMService:
         requested_enabled = policy.is_model_enabled(requested)
         requested_supports_vision = not require_vision or self._model_supports_policy_vision(requested)
         requested_supports_tools = not require_tools or supports_tools(requested)
-        if not policy.uses_byo and requested_enabled and requested_supports_vision and requested_supports_tools:
+        requested_supports_json_schema = not require_json_schema or supports_json_schema_response_format(requested)
+        if (
+            not policy.uses_byo
+            and requested_enabled
+            and requested_supports_vision
+            and requested_supports_tools
+            and requested_supports_json_schema
+        ):
             return ResolvedTenantModel(model=requested, policy=policy)
 
         requested_category = byo_model_category(requested)
@@ -879,6 +889,7 @@ class TenantLLMService:
             and requested in policy.allowed_models
             and requested_supports_vision
             and requested_supports_tools
+            and requested_supports_json_schema
         ):
             return ResolvedTenantModel(model=requested, policy=policy)
 
@@ -891,6 +902,8 @@ class TenantLLMService:
                 raise TenantModelPolicyError(f"Model '{requested}' does not support vision.")
             if not requested_supports_tools:
                 raise TenantModelPolicyError(f"Model '{requested}' does not support tool calling.")
+            if not requested_supports_json_schema:
+                raise TenantModelPolicyError(f"Model '{requested}' does not support strict JSON-schema responses.")
             raise TenantModelPolicyError(
                 f"Model '{requested}' is not allowed in tenant '{tenant_id}'. "
                 "Choose a model from the tenant BYO LLM policy."
@@ -908,6 +921,7 @@ class TenantLLMService:
                 policy.is_model_enabled(candidate)
                 and (not require_vision or self._model_supports_policy_vision(candidate))
                 and (not require_tools or supports_tools(candidate))
+                and (not require_json_schema or supports_json_schema_response_format(candidate))
             ):
                 logger.info(
                     f"Remapped tenant model for tenant={tenant_id} category={requested_category} "
@@ -917,7 +931,11 @@ class TenantLLMService:
 
         required_capabilities = [
             capability
-            for required, capability in ((require_vision, "vision"), (require_tools, "tool calling"))
+            for required, capability in (
+                (require_vision, "vision"),
+                (require_tools, "tool calling"),
+                (require_json_schema, "strict JSON-schema responses"),
+            )
             if required
         ]
         capability_hint = f" with {' and '.join(required_capabilities)} support" if required_capabilities else ""
@@ -1508,6 +1526,8 @@ async def resolve_tenant_model(
     allow_fallback: bool = True,
     require_vision: bool = False,
     require_tools: bool = False,
+    require_json_schema: bool = False,
+    effective_policy: TenantModelPolicy | None = None,
 ) -> ResolvedTenantModel:
     """Resolve the effective model under tenant BYO policy."""
     return await get_tenant_llm_service().resolve_model(
@@ -1516,4 +1536,6 @@ async def resolve_tenant_model(
         allow_fallback=allow_fallback,
         require_vision=require_vision,
         require_tools=require_tools,
+        require_json_schema=require_json_schema,
+        effective_policy=effective_policy,
     )

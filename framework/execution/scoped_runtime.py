@@ -43,6 +43,15 @@ class ScopedRuntimeResources:
     artifacts: list[str] | None = None
 
 
+@dataclass(frozen=True, slots=True)
+class RuntimeModelPolicyOverlay:
+    """Request-scoped model availability detached from the authenticated principal."""
+
+    allowed_models: frozenset[str] | None = None
+    disabled_providers: frozenset[str] | None = None
+    disabled_models: frozenset[str] | None = None
+
+
 def has_runtime_scope_context(principal: Any) -> bool:
     """Return whether an authenticated principal carries a resolved scope path."""
     runtime_context = getattr(principal, "runtime_context", None)
@@ -88,40 +97,50 @@ def merge_runtime_effective_model_policy(policy: TenantModelPolicy, principal: A
     camelCase availability fields. Treat those scoped fields as the final
     effective availability when present; otherwise keep the tenant policy.
     """
+    overlay = runtime_model_policy_overlay(principal)
+    return apply_runtime_model_policy_overlay(policy, overlay) if overlay is not None else policy
+
+
+def runtime_model_policy_overlay(principal: Any) -> RuntimeModelPolicyOverlay | None:
+    """Snapshot request-scoped model availability without retaining principal credentials."""
     if not has_runtime_scope_context(principal):
-        return policy
+        return None
 
     effective_config = getattr(principal, "runtime_effective_config", None)
     if not isinstance(effective_config, dict) or not effective_config:
-        return policy
+        return None
 
     model_access = _model_access_document(effective_config)
     if not model_access:
-        return policy
+        return None
 
-    disabled_providers = _string_set_field(
-        model_access,
-        "disabled_providers",
-        "disabledProviders",
-    )
-    disabled_models = _string_set_field(
-        model_access,
-        "disabled_models",
-        "disabledModels",
-    )
+    disabled_providers = _string_set_field(model_access, "disabled_providers", "disabledProviders")
+    disabled_models = _string_set_field(model_access, "disabled_models", "disabledModels")
     allowed_models = _string_set_field(model_access, "allowed_models", "allowedModels")
-
     if disabled_providers is None and disabled_models is None and allowed_models is None:
-        return policy
+        return None
+
+    return RuntimeModelPolicyOverlay(
+        allowed_models=frozenset(allowed_models) if allowed_models is not None else None,
+        disabled_providers=frozenset(disabled_providers) if disabled_providers is not None else None,
+        disabled_models=frozenset(disabled_models) if disabled_models is not None else None,
+    )
+
+
+def apply_runtime_model_policy_overlay(
+    policy: TenantModelPolicy,
+    overlay: RuntimeModelPolicyOverlay,
+) -> TenantModelPolicy:
+    """Apply a previously authenticated runtime model-policy snapshot."""
 
     return TenantModelPolicy(
         mode=policy.mode,
         configured_providers=policy.configured_providers,
-        allowed_models=frozenset(allowed_models) if allowed_models is not None else policy.allowed_models,
-        disabled_providers=frozenset(disabled_providers)
-        if disabled_providers is not None
-        else policy.disabled_providers,
-        disabled_models=frozenset(disabled_models) if disabled_models is not None else policy.disabled_models,
+        allowed_models=overlay.allowed_models if overlay.allowed_models is not None else policy.allowed_models,
+        disabled_providers=(
+            overlay.disabled_providers if overlay.disabled_providers is not None else policy.disabled_providers
+        ),
+        disabled_models=overlay.disabled_models if overlay.disabled_models is not None else policy.disabled_models,
     )
 
 

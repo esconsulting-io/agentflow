@@ -106,6 +106,7 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.execution.scoped_runtime import (
     apply_runtime_effective_resources_to_request,
     merge_runtime_effective_settings,
+    runtime_model_policy_overlay,
 )
 from framework.guardrails.prompt_guardrails import schedule_prompt_guardrails
 from framework.llm.model_registry import normalize_supported_model_id
@@ -2170,6 +2171,7 @@ async def _chat_with_agent_impl(
                         user_text=request.message,
                         target_user_seq=prepared_run.initial_seq - 1,
                         target_assistant_seq=prepared_run.initial_seq,
+                        model_policy_overlay=runtime_model_policy_overlay(current_user),
                     )
                     dispatch_ms = _record_agent_run_dispatch_latency(
                         prepared_run.request_context,
@@ -2402,6 +2404,7 @@ async def _chat_with_agent_impl(
             user_text=request.message,
             target_user_seq=prepared_run.initial_seq - 1,
             target_assistant_seq=prepared_run.initial_seq,
+            model_policy_overlay=runtime_model_policy_overlay(current_user),
         )
         dispatch_ms = _record_agent_run_dispatch_latency(
             prepared_run.request_context,

@@ -54,6 +54,25 @@ def _install_catalog_discovered_model() -> str:
     return _CATALOG_DISCOVERED_MODEL_ID
 
 
+def _install_non_json_openai_model() -> str:
+    model_id = "openai/example/non-json-model"
+    set_catalog_model_specs(
+        overrides={},
+        discovered={
+            model_id: ModelSpec(
+                "Example Non-JSON Model",
+                131072,
+                "openai",
+                cost_per_1k_tokens={"input": 0.001, "output": 0.002, "cached": 0.001, "cache_write": 0.001},
+                released_at="2026-07-05",
+                catalog_source="openai",
+            )
+        },
+        snapshot_id="test:non-json-discovered",
+    )
+    return model_id
+
+
 @pytest.mark.asyncio
 async def test_resolve_model_allows_explicit_byo_model() -> None:
     service = TenantLLMService()
@@ -158,6 +177,26 @@ async def test_resolve_model_fallback_uses_display_order_for_chat_models() -> No
 
 
 @pytest.mark.asyncio
+async def test_resolve_model_uses_request_scoped_effective_policy() -> None:
+    service = TenantLLMService()
+    bedrock_model = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+    effective_policy = _byo_policy(allowed={bedrock_model})
+    service.get_model_policy = AsyncMock(side_effect=AssertionError("persisted policy should not be reloaded"))
+
+    resolved = await service.resolve_model(
+        "xplor",
+        "openai/gpt-5.4-mini",
+        require_json_schema=True,
+        effective_policy=effective_policy,
+    )
+
+    assert resolved.model == bedrock_model
+    assert resolved.policy is effective_policy
+    assert resolved.was_remapped is True
+    service.get_model_policy.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_resolve_model_fallback_requires_tool_capability() -> None:
     try:
         non_tool_model = _install_catalog_discovered_model()
@@ -181,6 +220,43 @@ async def test_resolve_model_rejects_policy_without_tool_capable_fallback() -> N
 
         with pytest.raises(TenantModelPolicyError, match="no allowed chat model with tool calling support"):
             await service.resolve_model("tenant-a", non_tool_model, require_tools=True)
+    finally:
+        clear_spec_overrides()
+
+
+@pytest.mark.asyncio
+async def test_resolve_model_fallback_requires_json_schema_capability() -> None:
+    try:
+        non_json_model = _install_non_json_openai_model()
+        bedrock_model = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+        service = TenantLLMService()
+        service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={non_json_model, bedrock_model}))
+
+        resolved = await service.resolve_model(
+            "tenant-a",
+            non_json_model,
+            require_json_schema=True,
+        )
+
+        assert resolved.model == bedrock_model
+        assert resolved.was_remapped is True
+    finally:
+        clear_spec_overrides()
+
+
+@pytest.mark.asyncio
+async def test_resolve_model_rejects_policy_without_json_schema_fallback() -> None:
+    try:
+        non_json_model = _install_non_json_openai_model()
+        service = TenantLLMService()
+        service.get_model_policy = AsyncMock(return_value=_byo_policy(allowed={non_json_model}))
+
+        with pytest.raises(TenantModelPolicyError, match="strict JSON-schema responses"):
+            await service.resolve_model(
+                "tenant-a",
+                non_json_model,
+                require_json_schema=True,
+            )
     finally:
         clear_spec_overrides()
 
