@@ -10,7 +10,7 @@ from datetime import datetime
 import os
 from typing import Annotated, Any, Literal, TypeAlias, TypedDict
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from framework.models.enums import ExecutionType
 
@@ -736,6 +736,11 @@ class WikiPageData(BaseModel):
     updated_at: datetime
 
 
+WikiPageMoveStatus = Literal["moved", "not_found", "conflict", "collision"]
+WikiPageWriteStatus = Literal["saved", "not_found", "conflict", "exists"]
+WikiPageDeleteStatus = Literal["deleted", "not_found", "conflict"]
+
+
 class WikiPageSummaryData(BaseModel):
     """Lightweight wiki page metadata used for prompt maps and listings."""
 
@@ -753,15 +758,32 @@ class WikiDirectorySummaryData(BaseModel):
     page_count: int
 
 
-class WikiTreeEntryData(BaseModel):
-    """Immediate child directory or page in the user-owned wiki tree."""
+class WikiDirectoryTreeEntryData(BaseModel):
+    """Immediate child directory in the user-owned wiki tree."""
 
-    kind: str
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["directory"] = "directory"
     path: str
-    page_count: int | None = None
-    size_chars: int | None = None
-    created_at: datetime | None = None
-    updated_at: datetime | None = None
+    page_count: int
+
+
+class WikiPageTreeEntryData(BaseModel):
+    """Immediate child page in the user-owned wiki tree."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["page"] = "page"
+    path: str
+    size_chars: int
+    created_at: datetime
+    updated_at: datetime
+
+
+WikiTreeEntryData = Annotated[
+    WikiDirectoryTreeEntryData | WikiPageTreeEntryData,
+    Field(discriminator="kind"),
+]
 
 
 class ArtifactData(BaseModel):

@@ -92,6 +92,12 @@ MIN_NEW_PARTS = 2
 # separate concern, and write-time dedup backstops the add-a-duplicate risk.
 ARCHIVAL_CANDIDATE_LIMIT = 40
 
+# The sleep-time LLM sees a token-budgeted transcript rather than arbitrary
+# per-message character prefixes. This is intentionally shared by memory and
+# Wiki curation so both background maintainers reason over the same decisions.
+SLEEP_TIME_TRANSCRIPT_TOKEN_BUDGET = 12_000
+_TRANSCRIPT_OMISSION_MARKER = "\n...[middle omitted to fit sleep-time token budget]...\n"
+
 _CREATION_PROMPT = """\
 You are maintaining a persistent memory profile for a user of an AI assistant.
 This memory carries across all conversations. Review the conversation below and
@@ -399,9 +405,15 @@ def schedule_memory_creation(
     local_gen = _schedule_counter.get(conversation_id, 0) + 1
     _lru_touch(_schedule_counter, conversation_id, local_gen)
 
-    def _outcome(name: str, level: int = logging.INFO, scope_tag: str | None = None, **fields: Any) -> None:
+    def _record_outcome(
+        metric_name: str,
+        name: str,
+        level: int = logging.INFO,
+        scope_tag: str | None = None,
+        **fields: Any,
+    ) -> None:
         extra = " ".join(f"{k}={v}" for k, v in fields.items())
-        msg = f"sleep_time_memory outcome={name} conversation={conversation_id} user={user_id} {extra}".rstrip()
+        msg = f"{metric_name} outcome={name} conversation={conversation_id} user={user_id} {extra}".rstrip()
         logger.log(level, msg)
         # Operators alert on failure outcomes (skipped_malformed,
         # skipped_oversize, skipped_invariant, error). Only tag with
@@ -412,17 +424,31 @@ def schedule_memory_creation(
             tags.append(f"tenant:{tenant_id}")
         if scope_tag:
             tags.append(scope_tag)
-        safe_increment("sleep_time_memory", tags=tags)
+        safe_increment(metric_name, tags=tags)
+
+    def _memory_outcome(name: str, level: int = logging.INFO, scope_tag: str | None = None, **fields: Any) -> None:
+        _record_outcome("sleep_time_memory", name, level, scope_tag, **fields)
+
+    def _wiki_outcome(name: str, level: int = logging.INFO, scope_tag: str | None = None, **fields: Any) -> None:
+        _record_outcome("sleep_time_wiki_curation", name, level, scope_tag, **fields)
 
     async def _create():
         my_generation = await _sync_generation_to_redis(conversation_id, local_gen)
         await asyncio.sleep(CREATION_DELAY_SECONDS)
 
         if await _read_generation(conversation_id) != my_generation:
-            _outcome("skipped_superseded")
+            _memory_outcome("skipped_superseded")
+            _wiki_outcome("wiki_skipped_superseded")
             return
 
-        memory_suppressed = await _consume_memory_suppression(conversation_id)
+        memory_suppressed: bool | None = None
+        memory_preparation_error: Exception | None = None
+        memory_preparation_phase: str | None = None
+        try:
+            memory_suppressed = await _consume_memory_suppression(conversation_id)
+        except Exception as e:  # noqa: BLE001 — this operation must not suppress independent Wiki curation
+            memory_preparation_error = e
+            memory_preparation_phase = "suppression"
 
         try:
             from framework.context.tool_context import build_internal_proxy_principal, set_full_context
@@ -439,7 +465,8 @@ def schedule_memory_creation(
             db = await get_database()
             parts = await db.get_conversation_parts(conversation_id)
             if not parts:
-                _outcome("skipped_no_parts")
+                _memory_outcome("skipped_no_parts")
+                _wiki_outcome("wiki_skipped_no_parts")
                 return
 
             substantive_count = sum(
@@ -449,43 +476,73 @@ def schedule_memory_creation(
                 and getattr(p, "status", None) not in _FILTERED_PART_STATUSES
                 and p.content
             )
-            last_count = await _get_last_creation_count(conversation_id)
-            if substantive_count - last_count < MIN_NEW_PARTS:
-                _outcome("skipped_min_parts", new_parts=substantive_count - last_count)
-                return
-
             conversation_text = _format_parts(parts)
+        except Exception as e:  # noqa: BLE001 — shared transcript preparation must report both operation outcomes
+            error = repr(str(e))
+            _memory_outcome("error", level=logging.WARNING, phase="transcript_preparation", error=error)
+            _wiki_outcome("wiki_error", level=logging.WARNING, phase="transcript_preparation", error=error)
+            return
 
-            if memory_suppressed:
-                await _set_last_creation_count(conversation_id, substantive_count)
-                _outcome("skipped_suppressed")
-            elif agent_id:
-                await _create_with_agent_scope(
-                    conversation_id=conversation_id,
-                    user_id=user_id,
-                    agent_id=agent_id,
-                    db=db,
-                    conversation_text=conversation_text,
-                    substantive_count=substantive_count,
-                    outcome=_outcome,
-                )
-            else:
-                await _create_user_only(
-                    conversation_id=conversation_id,
-                    user_id=user_id,
-                    conversation_text=conversation_text,
-                    substantive_count=substantive_count,
-                    outcome=_outcome,
-                )
+        has_min_parts = True
+        try:
+            last_count = await _get_last_creation_count(conversation_id)
+        except Exception as e:  # noqa: BLE001 — memory checkpoint failure must not suppress Wiki curation
+            if memory_preparation_error is None:
+                memory_preparation_error = e
+                memory_preparation_phase = "checkpoint"
+        else:
+            if substantive_count - last_count < MIN_NEW_PARTS:
+                has_min_parts = False
 
+        if memory_preparation_error is not None:
+            _memory_outcome(
+                "error",
+                level=logging.WARNING,
+                phase=memory_preparation_phase,
+                error=repr(str(memory_preparation_error)),
+            )
+        elif not has_min_parts:
+            _memory_outcome("skipped_min_parts", new_parts=substantive_count - last_count)
+
+        if not has_min_parts:
+            _wiki_outcome("wiki_skipped_min_parts", new_parts=substantive_count - last_count)
+            return
+
+        if memory_preparation_error is None:
+            try:
+                if memory_suppressed:
+                    await _set_last_creation_count(conversation_id, substantive_count)
+                    _memory_outcome("skipped_suppressed")
+                elif agent_id:
+                    await _create_with_agent_scope(
+                        conversation_id=conversation_id,
+                        user_id=user_id,
+                        agent_id=agent_id,
+                        db=db,
+                        conversation_text=conversation_text,
+                        substantive_count=substantive_count,
+                        outcome=_memory_outcome,
+                    )
+                else:
+                    await _create_user_only(
+                        conversation_id=conversation_id,
+                        user_id=user_id,
+                        conversation_text=conversation_text,
+                        substantive_count=substantive_count,
+                        outcome=_memory_outcome,
+                    )
+            except Exception as e:  # noqa: BLE001 — memory failure must not suppress independent Wiki curation
+                _memory_outcome("error", level=logging.WARNING, error=repr(str(e)))
+
+        try:
             await _run_wiki_curation(
                 conversation_id=conversation_id,
                 user_id=user_id,
                 conversation_text=conversation_text,
-                outcome=_outcome,
+                outcome=_wiki_outcome,
             )
-        except Exception as e:  # noqa: BLE001 — isolated background task must emit the error metric for any failure
-            _outcome("error", level=logging.WARNING, error=repr(str(e)))
+        except Exception as e:  # noqa: BLE001 — Wiki failure must not alter completed memory work
+            _wiki_outcome("wiki_error", level=logging.WARNING, error=repr(str(e)))
 
     fire_and_forget(_create(), description="sleep-time memory creation")
 
@@ -736,6 +793,37 @@ async def _create_with_agent_scope(
     )
 
 
+def _count_transcript_tokens(text: str) -> int:
+    from framework.llm.litellm_service import _litellm_token_counter
+
+    count = _litellm_token_counter(model=DEFAULT_TOOL_LLM_MODEL, text=text)
+    if count <= 0:
+        raise RuntimeError("sleep-time transcript token counting is unavailable")
+    return count
+
+
+def _truncate_transcript_line(text: str, token_budget: int) -> str:
+    if _count_transcript_tokens(text) <= token_budget:
+        return text
+    if token_budget <= _count_transcript_tokens(_TRANSCRIPT_OMISSION_MARKER):
+        return ""
+
+    low = 0
+    high = len(text)
+    best = ""
+    while low <= high:
+        kept_chars = (low + high) // 2
+        head_chars = (kept_chars + 1) // 2
+        tail_chars = kept_chars // 2
+        candidate = f"{text[:head_chars]}{_TRANSCRIPT_OMISSION_MARKER}{text[len(text) - tail_chars :]}"
+        if _count_transcript_tokens(candidate) <= token_budget:
+            best = candidate
+            low = kept_chars + 1
+        else:
+            high = kept_chars - 1
+    return best
+
+
 def _format_parts(parts: list[Any]) -> str:
     lines: list[str] = []
     for part in parts:
@@ -750,5 +838,25 @@ def _format_parts(parts: list[Any]) -> str:
         if isinstance(started_at, datetime):
             started_at = started_at.isoformat()
         label = f"{display_type} [{started_at}]" if isinstance(started_at, str) and started_at else display_type
-        lines.append(f"{label}: {part.content[:500]}")
-    return "\n".join(lines[-20:])
+        lines.append(f"{label}: {part.content}")
+
+    selected_reversed: list[str] = []
+    remaining_tokens = SLEEP_TIME_TRANSCRIPT_TOKEN_BUDGET
+    for line in reversed(lines):
+        separator_tokens = _count_transcript_tokens("\n") if selected_reversed else 0
+        available_tokens = remaining_tokens - separator_tokens
+        if available_tokens <= 0:
+            break
+        line_tokens = _count_transcript_tokens(line)
+        if line_tokens <= available_tokens:
+            selected_reversed.append(line)
+            remaining_tokens = available_tokens - line_tokens
+            continue
+        truncated = _truncate_transcript_line(line, available_tokens)
+        if truncated:
+            selected_reversed.append(truncated)
+        break
+    transcript = "\n".join(reversed(selected_reversed))
+    if not transcript:
+        return ""
+    return _truncate_transcript_line(transcript, SLEEP_TIME_TRANSCRIPT_TOKEN_BUDGET)

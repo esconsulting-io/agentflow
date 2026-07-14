@@ -1,13 +1,24 @@
 from __future__ import annotations
 
+import base64
 from datetime import datetime, timedelta
 import importlib
+import json
 from typing import Any, cast
 from unittest.mock import patch
 
 import pytest
 
-from framework.database.base import WikiDirectorySummaryData, WikiPageData, WikiPageSummaryData, WikiTreeEntryData
+from framework.database.base import (
+    WikiDirectorySummaryData,
+    WikiDirectoryTreeEntryData,
+    WikiPageData,
+    WikiPageDeleteStatus,
+    WikiPageSummaryData,
+    WikiPageTreeEntryData,
+    WikiPageWriteStatus,
+    WikiTreeEntryData,
+)
 from framework.database.migration_models import WikiPage
 from framework.wiki import wiki_service
 
@@ -22,6 +33,7 @@ class FakeWikiDB:
     def __init__(self) -> None:
         self.pages: dict[tuple[str, str], WikiPageData] = {}
         self._clock = _dt()
+        self.search_calls: list[dict[str, object]] = []
 
     def _next_timestamp(self) -> datetime:
         self._clock += timedelta(seconds=1)
@@ -37,7 +49,8 @@ class FakeWikiDB:
         self,
         owner_user_id: str,
         *,
-        prefix: str | None = None,
+        prefix: str = "",
+        after_path: str | None = None,
         limit: int,
     ) -> list[WikiPageSummaryData]:
         rows = [
@@ -51,8 +64,34 @@ class FakeWikiDB:
             for (user_id, path), page in self.pages.items()
             if user_id == owner_user_id and (not prefix or path.startswith(prefix))
         ]
-        rows.sort(key=lambda row: row.path)
+        rows.sort(key=lambda row: ("/" in row.path, row.path))
+        if after_path is not None:
+            after_key = ("/" in after_path, after_path)
+            rows = [row for row in rows if ("/" in row.path, row.path) > after_key]
         return rows[:limit]
+
+    async def list_relevant_wiki_page_summaries(
+        self,
+        owner_user_id: str,
+        *,
+        terms: list[str],
+        limit: int,
+    ) -> list[WikiPageSummaryData]:
+        rows = await self.list_wiki_page_summaries(owner_user_id, limit=len(self.pages) or 1)
+        scored = [
+            (
+                sum(
+                    (4 if term in row.path.lower() else 0)
+                    + (1 if term in self.pages[(owner_user_id, row.path)].content.lower() else 0)
+                    for term in terms
+                ),
+                row,
+            )
+            for row in rows
+        ]
+        scored = [(score, row) for score, row in scored if score]
+        scored.sort(key=lambda item: (-item[0], -item[1].updated_at.timestamp(), item[1].path))
+        return [row for _, row in scored[:limit]]
 
     async def list_wiki_directory_summaries(
         self,
@@ -75,7 +114,9 @@ class FakeWikiDB:
         self,
         owner_user_id: str,
         *,
-        prefix: str | None = None,
+        prefix: str = "",
+        after_kind: str | None = None,
+        after_path: str | None = None,
         limit: int,
     ) -> list[WikiTreeEntryData]:
         prefix = prefix or ""
@@ -90,8 +131,7 @@ class FakeWikiDB:
                 directories[f"{prefix}{child}"] = directories.get(f"{prefix}{child}", 0) + 1
                 continue
             pages.append(
-                WikiTreeEntryData(
-                    kind="page",
+                WikiPageTreeEntryData(
                     path=path,
                     size_chars=len(page.content),
                     created_at=page.created_at,
@@ -99,11 +139,13 @@ class FakeWikiDB:
                 )
             )
         entries = [
-            WikiTreeEntryData(kind="directory", path=path, page_count=page_count)
-            for path, page_count in directories.items()
+            WikiDirectoryTreeEntryData(path=path, page_count=page_count) for path, page_count in directories.items()
         ]
         entries.extend(pages)
         entries.sort(key=lambda entry: (entry.kind != "directory", entry.path))
+        if after_kind is not None and after_path is not None:
+            after_key = (after_kind != "directory", after_path)
+            entries = [entry for entry in entries if (entry.kind != "directory", entry.path) > after_key]
         return entries[:limit]
 
     async def search_wiki_page_candidates(
@@ -111,15 +153,26 @@ class FakeWikiDB:
         owner_user_id: str,
         query: str,
         *,
-        prefix: str | None = None,
+        prefix: str = "",
+        after_path: str | None = None,
         limit: int,
     ) -> list[WikiPageData]:
+        self.search_calls.append(
+            {
+                "owner_user_id": owner_user_id,
+                "query": query,
+                "prefix": prefix,
+                "after_path": after_path,
+                "limit": limit,
+            }
+        )
         query_lower = query.lower()
         rows = [
             page
             for (user_id, path), page in self.pages.items()
             if user_id == owner_user_id
             and (not prefix or path.startswith(prefix))
+            and (not after_path or path >= after_path)
             and (query_lower in path.lower() or query_lower in page.content.lower())
         ]
         rows.sort(key=lambda page: page.path)
@@ -133,15 +186,16 @@ class FakeWikiDB:
         *,
         expected_updated_at: datetime | None = None,
         check_cas: bool = False,
-    ) -> WikiPageData | None:
+    ) -> tuple[WikiPageWriteStatus, WikiPageData | None]:
         key = (owner_user_id, path)
         existing = self.pages.get(key)
         if check_cas:
-            expected_present = expected_updated_at is not None
-            if (existing is not None) != expected_present:
-                return None
+            if existing is None and expected_updated_at is not None:
+                return "not_found", None
+            if existing is not None and expected_updated_at is None:
+                return "exists", None
             if existing is not None and existing.updated_at != expected_updated_at:
-                return None
+                return "conflict", None
         now = self._next_timestamp()
         page = WikiPageData(
             owner_user_id=owner_user_id,
@@ -151,7 +205,7 @@ class FakeWikiDB:
             updated_at=now,
         )
         self.pages[key] = page
-        return page
+        return "saved", page
 
     async def delete_wiki_page(
         self,
@@ -159,15 +213,43 @@ class FakeWikiDB:
         path: str,
         *,
         expected_updated_at: datetime,
-    ) -> bool | None:
+    ) -> WikiPageDeleteStatus:
         key = (owner_user_id, path)
         existing = self.pages.get(key)
         if existing is None:
-            return False
+            return "not_found"
         if existing.updated_at != expected_updated_at:
-            return None
+            return "conflict"
         del self.pages[key]
-        return True
+        return "deleted"
+
+    async def move_wiki_page(
+        self,
+        owner_user_id: str,
+        source_path: str,
+        destination_path: str,
+        *,
+        expected_updated_at: datetime,
+    ) -> tuple[str, WikiPageData | None]:
+        source_key = (owner_user_id, source_path)
+        destination_key = (owner_user_id, destination_path)
+        source = self.pages.get(source_key)
+        if source is None:
+            return "not_found", None
+        if destination_key in self.pages:
+            return "collision", None
+        if source.updated_at != expected_updated_at:
+            return "conflict", None
+        moved = WikiPageData(
+            owner_user_id=owner_user_id,
+            path=destination_path,
+            content=source.content,
+            created_at=source.created_at,
+            updated_at=self._next_timestamp(),
+        )
+        del self.pages[source_key]
+        self.pages[destination_key] = moved
+        return "moved", moved
 
 
 @pytest.fixture
@@ -190,6 +272,7 @@ def fake_db() -> FakeWikiDB:
         "projects\\home.md",
         "projects/ac me.md",
         "projects/acme.md/notes.md",
+        "projects/acme\x00.md",
     ],
 )
 async def test_validate_wiki_page_path_rejects_unsafe_paths(path: str) -> None:
@@ -212,11 +295,14 @@ async def test_validate_wiki_directory_prefix_rejects_invalid_paths() -> None:
         wiki_service.validate_wiki_directory_prefix("/")
     with pytest.raises(ValueError):
         wiki_service.validate_wiki_directory_prefix("projects//")
+    with pytest.raises(ValueError, match="cannot end"):
+        wiki_service.validate_wiki_directory_prefix("projects/")
+    with pytest.raises(ValueError, match="cannot be empty"):
+        wiki_service.validate_wiki_directory_prefix("")
 
 
 async def test_validate_wiki_directory_prefix_accepts_nested_directory() -> None:
     assert wiki_service.validate_wiki_directory_prefix("projects/acme") == "projects/acme/"
-    assert wiki_service.validate_wiki_directory_prefix("projects/acme/") == "projects/acme/"
     assert wiki_service.validate_wiki_directory_prefix(None) == ""
 
 
@@ -225,25 +311,105 @@ async def test_validate_wiki_search_limit_rejects_over_max() -> None:
         wiki_service.validate_wiki_search_limit(wiki_service.MAX_WIKI_SEARCH_MATCHES + 1)
 
 
-async def test_list_wiki_tree_entries_returns_immediate_children_only(fake_db: FakeWikiDB) -> None:
+async def test_wiki_tree_cursor_enumerates_more_than_tool_page_limit(fake_db: FakeWikiDB) -> None:
     with patch.object(wiki_service, "get_database", return_value=fake_db):
-        await wiki_service.upsert_wiki_page("u1", "home.md", "# Home")
-        await wiki_service.upsert_wiki_page("u1", "projects/acme.md", "# Acme")
-        await wiki_service.upsert_wiki_page("u1", "projects/acme/launch.md", "# Launch")
-        await wiki_service.upsert_wiki_page("u1", "topics/memory.md", "# Memory")
+        for index in range(75):
+            await wiki_service.upsert_wiki_page("u1", f"page-{index:03}.md", f"# Page {index}")
 
-        root_entries = await wiki_service.list_wiki_tree_entries("u1", limit=10)
-        project_entries = await wiki_service.list_wiki_tree_entries("u1", directory="projects", limit=10)
+        first = await wiki_service.list_wiki_tree_page("u1", limit=50)
+        second = await wiki_service.list_wiki_tree_page("u1", cursor=first.next_cursor, limit=50)
 
-    assert [(entry.kind, entry.path) for entry in root_entries] == [
-        ("directory", "projects"),
-        ("directory", "topics"),
-        ("page", "home.md"),
-    ]
-    assert [(entry.kind, entry.path) for entry in project_entries] == [
-        ("directory", "projects/acme"),
-        ("page", "projects/acme.md"),
-    ]
+    assert len(first.entries) == 50
+    assert first.has_more is True
+    assert first.next_cursor is not None
+    assert len(second.entries) == 25
+    assert second.has_more is False
+    assert second.next_cursor is None
+    assert [entry.path for entry in first.entries + second.entries] == [f"page-{index:03}.md" for index in range(75)]
+
+
+async def test_wiki_page_summary_cursor_enumerates_more_than_rest_page_limit(fake_db: FakeWikiDB) -> None:
+    with patch.object(wiki_service, "get_database", return_value=fake_db):
+        for index in range(225):
+            await wiki_service.upsert_wiki_page("u1", f"page-{index:03}.md", f"# Page {index}")
+
+        first = await wiki_service.list_wiki_page_summary_page("u1", limit=200)
+        second = await wiki_service.list_wiki_page_summary_page("u1", cursor=first.next_cursor, limit=200)
+
+    assert len(first.entries) == 200
+    assert first.has_more is True
+    assert len(second.entries) == 25
+    assert second.has_more is False
+    assert [entry.path for entry in first.entries + second.entries] == [f"page-{index:03}.md" for index in range(225)]
+
+
+async def test_wiki_tree_cursor_is_stable_when_entries_are_inserted_between_pages(fake_db: FakeWikiDB) -> None:
+    with patch.object(wiki_service, "get_database", return_value=fake_db):
+        for path in ("b.md", "d.md", "f.md"):
+            await wiki_service.upsert_wiki_page("u1", path, f"# {path}")
+
+        first = await wiki_service.list_wiki_tree_page("u1", limit=2)
+        await wiki_service.upsert_wiki_page("u1", "a.md", "# Before cursor")
+        await wiki_service.upsert_wiki_page("u1", "e.md", "# After cursor")
+        second = await wiki_service.list_wiki_tree_page("u1", cursor=first.next_cursor, limit=10)
+
+    assert [entry.path for entry in first.entries] == ["b.md", "d.md"]
+    assert [entry.path for entry in second.entries] == ["e.md", "f.md"]
+
+
+async def test_wiki_tree_cursor_rejects_a_different_directory(fake_db: FakeWikiDB) -> None:
+    with patch.object(wiki_service, "get_database", return_value=fake_db):
+        await wiki_service.upsert_wiki_page("u1", "projects/a.md", "# A")
+        await wiki_service.upsert_wiki_page("u1", "projects/b.md", "# B")
+        first = await wiki_service.list_wiki_tree_page("u1", directory="projects", limit=1)
+
+        with pytest.raises(ValueError, match="outside the requested directory"):
+            await wiki_service.list_wiki_tree_page("u1", directory="topics", cursor=first.next_cursor, limit=1)
+
+
+async def test_wiki_curation_relevance_finds_page_beyond_alphabetic_first_40(fake_db: FakeWikiDB) -> None:
+    with patch.object(wiki_service, "get_database", return_value=fake_db):
+        for index in range(50):
+            await wiki_service.upsert_wiki_page("u1", f"archive/page-{index:02}.md", "# Archived topic")
+        await wiki_service.upsert_wiki_page(
+            "u1",
+            "projects/zeta-launch.md",
+            "# Zeta launch\n\nThe launch policy requires a security review.",
+        )
+
+        pages = await wiki_service.list_relevant_wiki_page_summaries(
+            "u1",
+            "We decided the Zeta launch policy requires security approval.",
+            limit=40,
+        )
+
+    assert pages[0].path == "projects/zeta-launch.md"
+    assert all(page.path != "archive/page-00.md" for page in pages)
+
+
+async def test_wiki_curation_relevance_returns_no_arbitrary_pages_without_query_terms(fake_db: FakeWikiDB) -> None:
+    with patch.object(wiki_service, "get_database", return_value=fake_db):
+        await wiki_service.upsert_wiki_page("u1", "alpha.md", "# Alpha")
+        await wiki_service.upsert_wiki_page("u1", "beta.md", "# Beta")
+        await wiki_service.upsert_wiki_page("u1", "gamma.md", "# Gamma")
+
+        pages = await wiki_service.list_relevant_wiki_page_summaries("u1", "--- !!!", limit=2)
+
+    assert pages == []
+
+
+async def test_wiki_curation_relevance_supports_non_english_terms_without_fallback(fake_db: FakeWikiDB) -> None:
+    with patch.object(wiki_service, "get_database", return_value=fake_db):
+        await wiki_service.upsert_wiki_page("u1", "archive/unrelated.md", "# Unrelated")
+        await wiki_service.upsert_wiki_page("u1", "projects/release.md", "# 发布流程\n\n需要安全审批。")
+
+        pages = await wiki_service.list_relevant_wiki_page_summaries(
+            "u1",
+            "发布流程，发布流程已经确定。",
+            limit=2,
+        )
+
+    assert [page.path for page in pages] == ["projects/release.md"]
 
 
 async def test_validate_wiki_page_content_rejects_blank() -> None:
@@ -251,6 +417,8 @@ async def test_validate_wiki_page_content_rejects_blank() -> None:
         wiki_service.validate_wiki_page_content("")
     with pytest.raises(ValueError, match="content is required"):
         wiki_service.validate_wiki_page_content(" \n ")
+    with pytest.raises(ValueError, match="NUL"):
+        wiki_service.validate_wiki_page_content("content\x00")
 
 
 async def test_wiki_model_and_migration_shape() -> None:
@@ -297,6 +465,20 @@ async def test_upsert_rejects_stale_expected_updated_at(fake_db: FakeWikiDB) -> 
             await wiki_service.upsert_wiki_page("u1", "home.md", "# Stale", expected_updated_at=created.updated_at)
 
 
+async def test_upsert_distinguishes_concurrent_deletion_from_stale_update(fake_db: FakeWikiDB) -> None:
+    with patch.object(wiki_service, "get_database", return_value=fake_db):
+        created = await wiki_service.upsert_wiki_page("u1", "home.md", "# Home")
+        del fake_db.pages[("u1", "home.md")]
+
+        with pytest.raises(wiki_service.WikiPageNotFound):
+            await wiki_service.upsert_wiki_page(
+                "u1",
+                "home.md",
+                "# Draft",
+                expected_updated_at=created.updated_at,
+            )
+
+
 async def test_edit_replaces_exact_text_with_cas(fake_db: FakeWikiDB) -> None:
     with patch.object(wiki_service, "get_database", return_value=fake_db):
         created = await wiki_service.upsert_wiki_page("u1", "projects/acme.md", "Alpha\nBeta\nGamma")
@@ -332,6 +514,98 @@ async def test_edit_rejects_missing_and_ambiguous_old_text(fake_db: FakeWikiDB) 
             )
 
 
+async def test_move_wiki_page_preserves_page_and_advances_cas(fake_db: FakeWikiDB) -> None:
+    with (
+        patch.object(wiki_service, "get_database", return_value=fake_db),
+        patch.object(wiki_service, "_invalidate_prompt_cache") as mock_invalidate,
+    ):
+        created = await wiki_service.upsert_wiki_page("u1", "projects/acme.md", "# Acme")
+        moved = await wiki_service.move_wiki_page(
+            "u1",
+            "projects/acme.md",
+            "archive/acme.md",
+            expected_updated_at=created.updated_at,
+        )
+
+    assert moved.path == "archive/acme.md"
+    assert moved.content == created.content
+    assert moved.created_at == created.created_at
+    assert moved.updated_at > created.updated_at
+    assert await fake_db.get_wiki_page("u1", "projects/acme.md") is None
+    assert await fake_db.get_wiki_page("u1", "archive/acme.md") == moved
+    assert mock_invalidate.call_count == 2
+
+
+async def test_move_wiki_page_rejects_collision_and_stale_source(fake_db: FakeWikiDB) -> None:
+    with patch.object(wiki_service, "get_database", return_value=fake_db):
+        source = await wiki_service.upsert_wiki_page("u1", "source.md", "# Source")
+        await wiki_service.upsert_wiki_page("u1", "destination.md", "# Destination")
+        with pytest.raises(wiki_service.WikiPageMoveCollision, match="already exists"):
+            await wiki_service.move_wiki_page(
+                "u1",
+                "source.md",
+                "destination.md",
+                expected_updated_at=source.updated_at,
+            )
+
+        current = await wiki_service.upsert_wiki_page(
+            "u1", "source.md", "# Current", expected_updated_at=source.updated_at
+        )
+        with pytest.raises(wiki_service.WikiPageConflict, match="modified concurrently"):
+            await wiki_service.move_wiki_page(
+                "u1",
+                "source.md",
+                "available.md",
+                expected_updated_at=source.updated_at,
+            )
+
+    assert (await fake_db.get_wiki_page("u1", "source.md")).updated_at == current.updated_at
+    assert (await fake_db.get_wiki_page("u1", "destination.md")).content == "# Destination"
+
+
+async def test_move_wiki_page_is_owner_scoped_and_rejects_invalid_destination(fake_db: FakeWikiDB) -> None:
+    with patch.object(wiki_service, "get_database", return_value=fake_db):
+        source = await wiki_service.upsert_wiki_page("u1", "source.md", "# U1")
+        other_user_page = await wiki_service.upsert_wiki_page("u2", "archive/source.md", "# U2")
+        moved = await wiki_service.move_wiki_page(
+            "u1",
+            "source.md",
+            "archive/source.md",
+            expected_updated_at=source.updated_at,
+        )
+
+        with pytest.raises(ValueError, match="must end with .md"):
+            await wiki_service.move_wiki_page(
+                "u1",
+                "archive/source.md",
+                "archive/source.txt",
+                expected_updated_at=moved.updated_at,
+            )
+        with pytest.raises(ValueError, match="must differ"):
+            await wiki_service.move_wiki_page(
+                "u1",
+                "archive/source.md",
+                "archive/source.md",
+                expected_updated_at=moved.updated_at,
+            )
+
+    assert (await fake_db.get_wiki_page("u1", "archive/source.md")).content == "# U1"
+    assert await fake_db.get_wiki_page("u2", "archive/source.md") == other_user_page
+
+
+async def test_move_wiki_page_rejects_maximum_cas_before_database_access(fake_db: FakeWikiDB) -> None:
+    with (
+        patch.object(wiki_service, "get_database", return_value=fake_db),
+        pytest.raises(ValueError, match="earlier than the maximum"),
+    ):
+        await wiki_service.move_wiki_page(
+            "u1",
+            "source.md",
+            "archive/source.md",
+            expected_updated_at=datetime.max,
+        )
+
+
 async def test_delete_wiki_page_requires_cas_and_invalidates_cache(fake_db: FakeWikiDB) -> None:
     with (
         patch.object(wiki_service, "get_database", return_value=fake_db),
@@ -359,22 +633,145 @@ async def test_search_wiki_matches_paths_and_content_with_bounds(fake_db: FakeWi
     with patch.object(wiki_service, "get_database", return_value=fake_db):
         await wiki_service.upsert_wiki_page("u1", "projects/needle.md", "No content hit")
         await wiki_service.upsert_wiki_page("u1", "topics/search.md", f"First\n  needle indented\n{long_line}")
-        matches = await wiki_service.search_wiki("u1", "needle", limit=5)
+        search_page = await wiki_service.search_wiki("u1", "needle", limit=5)
 
-    rendered = [match.render() for match in matches]
-    assert rendered[0] == "projects/needle.md:0: [path] projects/needle.md"
+    rendered = [match.render() for match in search_page.matches]
+    assert rendered[0] == "projects/needle.md:0: projects/needle.md"
     assert rendered[1] == "topics/search.md:2:   needle indented"
     assert rendered[2].startswith("topics/search.md:3: needle ")
     assert len(rendered[2]) < 360
+    assert [match.match_type for match in search_page.matches] == ["path", "content", "content"]
+    assert search_page.next_cursor is None
+    assert search_page.has_more is False
 
 
 async def test_search_wiki_passes_prefix_and_limit_to_database(fake_db: FakeWikiDB) -> None:
     with patch.object(wiki_service, "get_database", return_value=fake_db):
         await wiki_service.upsert_wiki_page("u1", "projects/acme.md", "needle")
         await wiki_service.upsert_wiki_page("u1", "topics/acme.md", "needle")
-        matches = await wiki_service.search_wiki("u1", "needle", directory="projects", limit=1)
+        search_page = await wiki_service.search_wiki("u1", "needle", directory="projects", limit=1)
 
-    assert [match.path for match in matches] == ["projects/acme.md"]
+    assert [match.path for match in search_page.matches] == ["projects/acme.md"]
+    assert fake_db.search_calls[-1] == {
+        "owner_user_id": "u1",
+        "query": "needle",
+        "prefix": "projects/",
+        "after_path": None,
+        "limit": 3,
+    }
+
+
+async def test_search_wiki_paginates_without_duplicates(fake_db: FakeWikiDB) -> None:
+    with patch.object(wiki_service, "get_database", return_value=fake_db):
+        await wiki_service.upsert_wiki_page("u1", "a.md", "needle one\nneedle two")
+        await wiki_service.upsert_wiki_page("u1", "b-needle.md", "needle three")
+
+        first_page = await wiki_service.search_wiki("u1", "needle", limit=2)
+        second_page = await wiki_service.search_wiki("u1", "needle", limit=2, cursor=first_page.next_cursor)
+
+    assert [(match.path, match.line_number) for match in first_page.matches] == [("a.md", 1), ("a.md", 2)]
+    assert first_page.has_more is True
+    assert first_page.next_cursor is not None
+    assert [(match.path, match.line_number) for match in second_page.matches] == [
+        ("b-needle.md", 0),
+        ("b-needle.md", 1),
+    ]
+    assert second_page.has_more is False
+    assert second_page.next_cursor is None
+    assert fake_db.search_calls[-1]["after_path"] == "a.md"
+
+
+async def test_search_contract_rejects_duplicate_coordinates_and_impossible_pagination() -> None:
+    duplicate = wiki_service.WikiSearchMatch(
+        path="home.md",
+        line_number=1,
+        snippet="needle",
+        match_type="content",
+    )
+    with pytest.raises(ValueError, match="unique"):
+        wiki_service.WikiSearchPage(matches=[duplicate, duplicate], next_cursor=None, has_more=False)
+    with pytest.raises(ValueError, match="non-empty"):
+        wiki_service.WikiSearchPage(matches=[], next_cursor=None, has_more=True)
+    with pytest.raises(ValueError, match="must be null"):
+        wiki_service.WikiSearchPage(matches=[], next_cursor="cursor", has_more=False)
+
+
+async def test_search_match_contract_rejects_invalid_coordinates() -> None:
+    with pytest.raises(ValueError, match="line_number 0"):
+        wiki_service.WikiSearchMatch(path="home.md", line_number=1, snippet="home.md", match_type="path")
+    with pytest.raises(ValueError, match="positive"):
+        wiki_service.WikiSearchMatch(path="home.md", line_number=0, snippet="needle", match_type="content")
+    with pytest.raises(ValueError, match="must end with .md"):
+        wiki_service.WikiSearchMatch(path="home.txt", line_number=1, snippet="needle", match_type="content")
+
+
+async def test_search_wiki_cursor_is_bound_to_search(fake_db: FakeWikiDB) -> None:
+    with patch.object(wiki_service, "get_database", return_value=fake_db):
+        await wiki_service.upsert_wiki_page("u1", "a.md", "needle one\nneedle two")
+        first_page = await wiki_service.search_wiki("u1", "needle", limit=1)
+
+        with pytest.raises(ValueError, match="does not match"):
+            await wiki_service.search_wiki("u1", "other", limit=1, cursor=first_page.next_cursor)
+        with pytest.raises(ValueError, match="invalid"):
+            await wiki_service.search_wiki("u1", "needle", limit=1, cursor="not-a-canonical-cursor")
+
+
+async def test_search_wiki_cursor_is_bound_to_owner(fake_db: FakeWikiDB) -> None:
+    with patch.object(wiki_service, "get_database", return_value=fake_db):
+        await wiki_service.upsert_wiki_page("u1", "a.md", "needle one\nneedle two")
+        await wiki_service.upsert_wiki_page("u2", "z.md", "needle three")
+        first_page = await wiki_service.search_wiki("u1", "needle", limit=1)
+
+        with pytest.raises(ValueError, match="does not match"):
+            await wiki_service.search_wiki("u2", "needle", limit=1, cursor=first_page.next_cursor)
+
+
+async def test_search_wiki_cursor_rejects_boolean_version(fake_db: FakeWikiDB) -> None:
+    malformed_cursor = (
+        base64.urlsafe_b64encode(
+            json.dumps(
+                {
+                    "v": True,
+                    "scope": wiki_service._search_cursor_scope("u1", "needle", ""),
+                    "path": "a.md",
+                    "line_number": 1,
+                },
+                separators=(",", ":"),
+            ).encode("utf-8")
+        )
+        .decode("ascii")
+        .rstrip("=")
+    )
+
+    with (
+        patch.object(wiki_service, "get_database", return_value=fake_db),
+        pytest.raises(ValueError, match="invalid"),
+    ):
+        await wiki_service.search_wiki("u1", "needle", limit=1, cursor=malformed_cursor)
+
+
+async def test_search_wiki_cursor_bounds_cover_valid_unicode_inputs() -> None:
+    query = "🚀" * wiki_service.MAX_WIKI_SEARCH_QUERY_CHARS
+    path = ("🚀" * (wiki_service.MAX_WIKI_PATH_CHARS - len(".md"))) + ".md"
+    encoded = wiki_service._encode_search_cursor(
+        wiki_service._WikiSearchCursor(
+            scope=wiki_service._search_cursor_scope("u1", query, ""),
+            path=path,
+            line_number=1,
+        )
+    )
+
+    assert len(encoded) <= wiki_service.MAX_WIKI_SEARCH_CURSOR_CHARS
+    assert wiki_service._decode_search_cursor(encoded, user_id="u1", query=query, directory_prefix="").path == path
+
+
+async def test_search_wiki_isolates_results_by_owner(fake_db: FakeWikiDB) -> None:
+    with patch.object(wiki_service, "get_database", return_value=fake_db):
+        await wiki_service.upsert_wiki_page("u1", "mine.md", "needle one")
+        await wiki_service.upsert_wiki_page("u2", "secret.md", "needle two")
+        search_page = await wiki_service.search_wiki("u1", "needle")
+
+    assert [match.path for match in search_page.matches] == ["mine.md"]
 
 
 async def test_search_wiki_rejects_multiline_query(fake_db: FakeWikiDB) -> None:
@@ -383,6 +780,8 @@ async def test_search_wiki_rejects_multiline_query(fake_db: FakeWikiDB) -> None:
             await wiki_service.search_wiki("u1", " needle")
         with pytest.raises(ValueError, match="single line"):
             await wiki_service.search_wiki("u1", "needle\nother")
+        with pytest.raises(ValueError, match="NUL"):
+            await wiki_service.search_wiki("u1", "needle\x00")
         with pytest.raises(ValueError, match="cannot exceed"):
             await wiki_service.search_wiki("u1", "x" * (wiki_service.MAX_WIKI_SEARCH_QUERY_CHARS + 1))
 

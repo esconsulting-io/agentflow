@@ -42,8 +42,9 @@ def _render_xml(
         "Wiki pages are durable, synthesized markdown notes organized like a folder tree. This block shows only "
         "root pages and top-level directories. load_wiki follows the same action pattern as load_skill: "
         "action='read' reads a page (home.md when path is omitted), action='list' explores one directory, and "
-        "action='search' greps relevant pages. Use attachments, search_attachments, and read_file for raw evidence; "
-        "citations are optional."
+        "action='search' greps relevant pages. When a list returns has_more=true, call it again with the same path "
+        "and limit and pass next_cursor as cursor. Use attachments, search_attachments, and read_file for raw "
+        "evidence; citations are optional."
         "</guidance>"
     )
     if visible_directories:
@@ -68,13 +69,13 @@ def _render_xml(
     if root_pages_truncated:
         lines.append(
             "  <root_pages_truncation_notice>"
-            "Use load_wiki(action='list') to inspect root pages."
+            "Use load_wiki(action='list') to inspect root pages, following next_cursor while has_more is true."
             "</root_pages_truncation_notice>"
         )
     if directories_truncated:
         lines.append(
             "  <directory_truncation_notice>"
-            "Use load_wiki(action='list') to inspect the wiki root."
+            "Use load_wiki(action='list') to inspect the wiki root, following next_cursor while has_more is true."
             "</directory_truncation_notice>"
         )
     lines.append("</available_wiki>")

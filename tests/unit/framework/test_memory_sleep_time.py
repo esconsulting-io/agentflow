@@ -1,3 +1,4 @@
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
@@ -80,6 +81,39 @@ def test_format_parts_filters_and_windows():
     assert "tool_request" not in result
     assert "system_event" not in result
     assert result.count("user:") == 1
+
+
+def test_format_parts_returns_empty_for_filtered_parts():
+    assert _format_parts([_part("tool_request", "ignored")]) == ""
+
+
+def test_format_parts_preserves_decision_after_old_character_cutoff(monkeypatch):
+    monkeypatch.setattr(sleep_time, "_count_transcript_tokens", lambda text: max(1, len(text) // 4))
+    long_message = ("background " * 80) + "DECISION: launch the Zeta pilot on 2026-07-20."
+
+    result = _format_parts([_part("user", long_message), _part("agent_text", "Confirmed.")])
+
+    assert "DECISION: launch the Zeta pilot on 2026-07-20." in result
+    assert len(long_message) > 500
+
+
+def test_format_parts_uses_token_budget_and_keeps_oversized_message_tail(monkeypatch):
+    monkeypatch.setattr(sleep_time, "SLEEP_TIME_TRANSCRIPT_TOKEN_BUDGET", 80)
+    monkeypatch.setattr(sleep_time, "_count_transcript_tokens", lambda text: len(text))
+    long_message = "context-" * 40 + "DECISION-END"
+
+    result = _format_parts([_part("user", long_message)])
+
+    assert sleep_time._TRANSCRIPT_OMISSION_MARKER.strip() in result
+    assert result.endswith("DECISION-END")
+    assert len(result) <= 80
+
+
+def test_count_transcript_tokens_surfaces_unavailable_counter(monkeypatch):
+    monkeypatch.setattr("framework.llm.litellm_service._litellm_token_counter", lambda **_kwargs: 0)
+
+    with pytest.raises(RuntimeError, match="token counting is unavailable"):
+        sleep_time._count_transcript_tokens("important transcript")
 
 
 def test_schedule_counter_evicts_at_cap():
@@ -531,7 +565,7 @@ async def test_consume_memory_suppression_logs_redis_delete_failure(monkeypatch)
 async def test_schedule_memory_creation_reports_error_for_any_exception(monkeypatch):
     captured = []
     _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
-    metrics: list[list[str]] = []
+    metrics: list[tuple[str, list[str]]] = []
 
     class ProviderLayerError(Exception):
         pass
@@ -539,8 +573,8 @@ async def test_schedule_memory_creation_reports_error_for_any_exception(monkeypa
     async def _fake_get_db():
         raise ProviderLayerError("provider tier unavailable")
 
-    def _safe_increment(_metric_name: str, *, tags: list[str]) -> None:
-        metrics.append(tags)
+    def _safe_increment(metric_name: str, *, tags: list[str]) -> None:
+        metrics.append((metric_name, tags))
 
     monkeypatch.setattr(sleep_time, "safe_increment", _safe_increment)
 
@@ -548,4 +582,161 @@ async def test_schedule_memory_creation_reports_error_for_any_exception(monkeypa
         schedule_memory_creation("conv-error", "u1", "tenant-1", agent_id=None)
         await captured[0]
 
-    assert any("outcome:error" in tags for tags in metrics)
+    assert ("sleep_time_memory", ["outcome:error", "tenant:tenant-1"]) in metrics
+    assert ("sleep_time_wiki_curation", ["outcome:wiki_error", "tenant:tenant-1"]) in metrics
+
+
+@pytest.mark.asyncio
+async def test_memory_failure_still_runs_wiki_with_separate_outcomes(monkeypatch):
+    captured = []
+    _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
+    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
+    memory_mock = AsyncMock(side_effect=RuntimeError("memory store unavailable"))
+    metrics: list[tuple[str, list[str]]] = []
+
+    async def _fake_get_db():
+        return fake_db
+
+    async def _wiki_success(**kwargs):
+        kwargs["outcome"]("wiki_updated")
+
+    def _safe_increment(metric_name: str, *, tags: list[str]) -> None:
+        metrics.append((metric_name, tags))
+
+    monkeypatch.setattr(sleep_time, "_create_user_only", memory_mock)
+    monkeypatch.setattr(sleep_time, "_run_wiki_curation", _wiki_success)
+    monkeypatch.setattr(sleep_time, "safe_increment", _safe_increment)
+
+    with patch("framework.database.connection.get_database", new=_fake_get_db):
+        schedule_memory_creation("conv-memory-failure", "u1", "tenant-1", agent_id=None)
+        await captured[0]
+
+    memory_mock.assert_awaited_once()
+    assert ("sleep_time_memory", ["outcome:error", "tenant:tenant-1"]) in metrics
+    assert ("sleep_time_wiki_curation", ["outcome:wiki_updated", "tenant:tenant-1"]) in metrics
+
+
+@pytest.mark.asyncio
+async def test_wiki_failure_does_not_change_successful_memory_outcome(monkeypatch):
+    captured = []
+    _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
+    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
+    memory_finished = False
+    metrics: list[tuple[str, list[str]]] = []
+
+    async def _fake_get_db():
+        return fake_db
+
+    async def _memory_success(**kwargs):
+        nonlocal memory_finished
+        memory_finished = True
+        kwargs["outcome"]("updated", operations=1, rows=1)
+
+    async def _wiki_failure(**_kwargs):
+        assert memory_finished is True
+        raise RuntimeError("wiki store unavailable")
+
+    def _safe_increment(metric_name: str, *, tags: list[str]) -> None:
+        metrics.append((metric_name, tags))
+
+    monkeypatch.setattr(sleep_time, "_create_user_only", _memory_success)
+    monkeypatch.setattr(sleep_time, "_run_wiki_curation", _wiki_failure)
+    monkeypatch.setattr(sleep_time, "safe_increment", _safe_increment)
+
+    with patch("framework.database.connection.get_database", new=_fake_get_db):
+        schedule_memory_creation("conv-wiki-failure", "u1", "tenant-1", agent_id=None)
+        await captured[0]
+
+    assert memory_finished is True
+    assert ("sleep_time_memory", ["outcome:updated", "tenant:tenant-1"]) in metrics
+    assert ("sleep_time_wiki_curation", ["outcome:wiki_error", "tenant:tenant-1"]) in metrics
+    assert not any(metric_name == "sleep_time_memory" and "outcome:error" in tags for metric_name, tags in metrics)
+
+
+@pytest.mark.asyncio
+async def test_memory_preparation_failure_does_not_block_wiki(monkeypatch):
+    captured = []
+    _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
+    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
+    memory_mock = AsyncMock()
+    metrics: list[tuple[str, list[str]]] = []
+
+    async def _fake_get_db():
+        return fake_db
+
+    async def _wiki_success(**kwargs):
+        kwargs["outcome"]("wiki_unchanged")
+
+    def _safe_increment(metric_name: str, *, tags: list[str]) -> None:
+        metrics.append((metric_name, tags))
+
+    monkeypatch.setattr(
+        sleep_time,
+        "_consume_memory_suppression",
+        AsyncMock(side_effect=RuntimeError("suppression store unavailable")),
+    )
+    monkeypatch.setattr(sleep_time, "_create_user_only", memory_mock)
+    monkeypatch.setattr(sleep_time, "_run_wiki_curation", _wiki_success)
+    monkeypatch.setattr(sleep_time, "safe_increment", _safe_increment)
+
+    with patch("framework.database.connection.get_database", new=_fake_get_db):
+        schedule_memory_creation("conv-memory-preparation-failure", "u1", "tenant-1", agent_id=None)
+        await captured[0]
+
+    memory_mock.assert_not_awaited()
+    assert ("sleep_time_memory", ["outcome:error", "tenant:tenant-1"]) in metrics
+    assert ("sleep_time_wiki_curation", ["outcome:wiki_unchanged", "tenant:tenant-1"]) in metrics
+
+
+@pytest.mark.asyncio
+async def test_memory_preparation_failure_is_not_masked_by_min_parts_gate(monkeypatch):
+    captured = []
+    _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
+    conversation_id = "conv-memory-preparation-below-threshold"
+    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
+    metrics: list[tuple[str, list[str]]] = []
+
+    async def _fake_get_db():
+        return fake_db
+
+    def _safe_increment(metric_name: str, *, tags: list[str]) -> None:
+        metrics.append((metric_name, tags))
+
+    _last_creation_count[conversation_id] = 6
+    monkeypatch.setattr(
+        sleep_time,
+        "_consume_memory_suppression",
+        AsyncMock(side_effect=RuntimeError("suppression store unavailable")),
+    )
+    monkeypatch.setattr(sleep_time, "safe_increment", _safe_increment)
+
+    with patch("framework.database.connection.get_database", new=_fake_get_db):
+        schedule_memory_creation(conversation_id, "u1", "tenant-1", agent_id=None)
+        await captured[0]
+
+    assert ("sleep_time_memory", ["outcome:error", "tenant:tenant-1"]) in metrics
+    assert ("sleep_time_memory", ["outcome:skipped_min_parts", "tenant:tenant-1"]) not in metrics
+    assert ("sleep_time_wiki_curation", ["outcome:wiki_skipped_min_parts", "tenant:tenant-1"]) in metrics
+
+
+@pytest.mark.asyncio
+async def test_memory_cancellation_propagates_without_starting_wiki(monkeypatch):
+    captured = []
+    _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
+    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
+    memory_mock = AsyncMock(side_effect=asyncio.CancelledError())
+    wiki_mock = AsyncMock()
+
+    async def _fake_get_db():
+        return fake_db
+
+    monkeypatch.setattr(sleep_time, "_create_user_only", memory_mock)
+    monkeypatch.setattr(sleep_time, "_run_wiki_curation", wiki_mock)
+
+    with patch("framework.database.connection.get_database", new=_fake_get_db):
+        schedule_memory_creation("conv-memory-cancelled", "u1", "tenant-1", agent_id=None)
+        with pytest.raises(asyncio.CancelledError):
+            await captured[0]
+
+    memory_mock.assert_awaited_once()
+    wiki_mock.assert_not_awaited()

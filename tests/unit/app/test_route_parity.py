@@ -15,7 +15,7 @@ These tests freeze both:
 - the total mounted route count, so an edit that adds or removes a route
   anywhere in the app is also caught.
 
-The expected sets below freeze the current surface: 382 non-doc mounted routes
+The expected sets below freeze the current surface: 387 non-doc mounted routes
 (see ``EXPECTED_NON_DOC_ROUTE_COUNT`` for how that figure is derived, plus the
 four documentation routes when ``public_docs_enabled()`` is true), with the
 agent-execution routes spread across the split modules.
@@ -66,8 +66,8 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # Recent runtime changes add the conversation attention dismiss route, two
 # debug-gated conversation trace routes, and the artifact create-linear-issue
 # route. Usage diagnostics add the admin budget enforcement reconciliation
-# route.
-EXPECTED_NON_DOC_ROUTE_COUNT = 386
+# route. Cross-Wiki search and atomic page moves add two Wiki routes.
+EXPECTED_NON_DOC_ROUTE_COUNT = 388
 
 # The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
 _DOC_ROUTE_COUNT = 4
@@ -159,6 +159,26 @@ def test_supported_capability_route_contract(route_tuples: set[tuple[str, str, s
         "call_retrieval_capability",
         None,
     ) not in route_tuples
+
+
+def test_wiki_search_route_contract(route_tuples: set[tuple[str, str, str, str | None]]) -> None:
+    """The authenticated global Wiki search route is part of the mounted API surface."""
+    assert (
+        "GET",
+        "/api/v1/wiki/search",
+        "search_wiki_endpoint",
+        None,
+    ) in route_tuples
+
+
+def test_wiki_atomic_move_route_contract(route_tuples: set[tuple[str, str, str, str | None]]) -> None:
+    """Atomic wiki moves remain mounted as one POST operation."""
+    assert (
+        "POST",
+        "/api/v1/wiki/page/move",
+        "move_wiki_page_endpoint",
+        None,
+    ) in route_tuples
 
 
 def test_agent_execution_routes_match_frozen_set():

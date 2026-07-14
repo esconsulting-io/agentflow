@@ -208,7 +208,9 @@ async def test_available_wiki_truncates_root_pages_with_notice() -> None:
     assert 'truncated="true"' in rendered
     assert 'path="root-page-019.md"' in rendered
     assert 'path="root-page-020.md"' not in rendered
-    assert "Use load_wiki(action='list') to inspect root pages." in rendered
+    assert (
+        "Use load_wiki(action='list') to inspect root pages, following next_cursor while has_more is true." in rendered
+    )
 
 
 async def test_available_wiki_truncates_directories_at_40_with_notice() -> None:
@@ -227,4 +229,7 @@ async def test_available_wiki_truncates_directories_at_40_with_notice() -> None:
     assert '<top_level_directories limit="40" truncated="true">' in rendered
     assert 'name="domain-39"' in rendered
     assert 'name="domain-40"' not in rendered
-    assert "Use load_wiki(action='list') to inspect the wiki root." in rendered
+    assert (
+        "Use load_wiki(action='list') to inspect the wiki root, following next_cursor while has_more is true."
+        in rendered
+    )
