@@ -3144,6 +3144,135 @@ def test_update_conversation_part_feedback_requires_feedback_field():
     assert response.status_code == 422
 
 
+def test_delete_conversation_messages_from_part_cascades_from_user_message():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    parts = [
+        _make_part(part_id="p_user_1", conversation_id="conv_delete", part_type="user", seq=0, content="First"),
+        _make_part(
+            part_id="p_assistant_1",
+            conversation_id="conv_delete",
+            part_type="agent_text",
+            seq=1,
+            content="First answer",
+        ),
+        _make_part(part_id="p_user_2", conversation_id="conv_delete", part_type="user", seq=2, content="Second"),
+    ]
+
+    with (
+        patch.object(
+            conversations,
+            "require_conversation_access",
+            new=AsyncMock(return_value=None),
+        ) as require_access_mock,
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation_parts",
+            new=AsyncMock(return_value=parts),
+        ),
+        patch.object(
+            conversations,
+            "cancel_active_runs_for_conversation",
+            new=AsyncMock(return_value=["run_1"]),
+        ) as cancel_runs_mock,
+        patch.object(
+            conversations.ConversationService,
+            "mark_parts_replaced_from_seq",
+            new=AsyncMock(return_value=2),
+        ) as mark_replaced_mock,
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation",
+            new=AsyncMock(
+                return_value=SimpleNamespace(
+                    metadata={"llm_memory_checkpoint": {"covered_until_seq": 2}},
+                )
+            ),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "invalidate_memory_checkpoint",
+            new=AsyncMock(),
+        ) as invalidate_checkpoint_mock,
+    ):
+        response = client.delete("/conversations/conv_delete/parts/p_user_2")
+
+    assert response.status_code == 204
+    require_access_mock.assert_awaited_once_with(
+        "conv_delete",
+        canonical_test_user_id("auth0|user_test"),
+        required_access_level="editor",
+    )
+    cancel_runs_mock.assert_awaited_once_with(
+        "conv_delete",
+        tenant="tenant-a",
+        user_id=canonical_test_user_id("auth0|user_test"),
+    )
+    mark_replaced_mock.assert_awaited_once_with("conv_delete", 2)
+    invalidate_checkpoint_mock.assert_awaited_once_with("conv_delete")
+
+
+def test_delete_conversation_messages_from_part_rejects_non_user_part():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    non_user_part = _make_part(
+        part_id="p_assistant",
+        conversation_id="conv_delete",
+        part_type="agent_text",
+        seq=1,
+        content="Assistant",
+    )
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation_parts",
+            new=AsyncMock(return_value=[non_user_part]),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "mark_parts_replaced_from_seq",
+            new=AsyncMock(),
+        ) as mark_replaced_mock,
+    ):
+        response = client.delete("/conversations/conv_delete/parts/p_assistant")
+
+    assert response.status_code == 404
+    mark_replaced_mock.assert_not_awaited()
+
+
+def test_delete_conversation_messages_from_part_reports_concurrent_replacement():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    user_part = _make_part(
+        part_id="p_user",
+        conversation_id="conv_delete",
+        part_type="user",
+        seq=1,
+        content="User",
+    )
+
+    with (
+        patch.object(conversations, "require_conversation_access", new=AsyncMock(return_value=None)),
+        patch.object(
+            conversations.ConversationService,
+            "get_conversation_parts",
+            new=AsyncMock(return_value=[user_part]),
+        ),
+        patch.object(conversations, "cancel_active_runs_for_conversation", new=AsyncMock(return_value=[])),
+        patch.object(
+            conversations.ConversationService,
+            "mark_parts_replaced_from_seq",
+            new=AsyncMock(return_value=0),
+        ),
+    ):
+        response = client.delete("/conversations/conv_delete/parts/p_user")
+
+    assert response.status_code == 409
+
+
 def test_update_conversation_part_feedback_rejects_invalid_feedback_value():
     app = _build_test_app(_test_user)
     client = TestClient(app)

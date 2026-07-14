@@ -18,6 +18,7 @@ from typing import Annotated, Any, Literal, TypeVar, cast
 from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
+from app.endpoints.cancellation import cancel_active_runs_for_conversation
 from app.endpoints.conversation_title_generation import (
     generate_title_background as _generate_title_background,
     log_title_generation_error as _log_title_generation_error,
@@ -2755,6 +2756,50 @@ async def update_conversation_part_feedback(
         feedback=updated.feedback,
         feedback_updated_at=_to_iso(updated.feedback_updated_at),
     )
+
+
+@router.delete(
+    "/{conversation_id}/parts/{part_id}",
+    status_code=204,
+)
+async def delete_conversation_messages_from_part(
+    conversation_id: str = Path(..., description="The conversation ID"),
+    part_id: str = Path(..., description="The user message part ID"),
+    current_user: AuthenticatedPrincipal = Depends(get_conversation_principal),
+) -> None:
+    """Remove a user message and every later message from the active timeline."""
+    await require_conversation_access(
+        conversation_id,
+        current_user.user_id,
+        required_access_level="editor",
+    )
+
+    conversation_parts = await ConversationService.get_conversation_parts(conversation_id, limit=None)
+    part = next((candidate for candidate in conversation_parts if candidate.id == part_id), None)
+    if part is None or part.part_type != "user" or not _is_visible_flat_message_part(part):
+        raise HTTPException(status_code=404, detail=f"Conversation message {part_id} not found")
+
+    await cancel_active_runs_for_conversation(
+        conversation_id,
+        tenant=current_user.tenant_name,
+        user_id=current_user.user_id,
+    )
+
+    replaced_count = await ConversationService.mark_parts_replaced_from_seq(conversation_id, part.seq)
+    if replaced_count == 0:
+        raise HTTPException(
+            status_code=409,
+            detail="Conversation message was concurrently replaced; reload the conversation and retry",
+        )
+
+    conversation = await ConversationService.get_conversation(conversation_id)
+    metadata = getattr(conversation, "metadata", None)
+    checkpoint = (
+        metadata.get(ConversationService.MEMORY_CHECKPOINT_METADATA_KEY) if isinstance(metadata, dict) else None
+    )
+    covered_until_seq = checkpoint.get("covered_until_seq") if isinstance(checkpoint, dict) else None
+    if isinstance(covered_until_seq, int) and part.seq <= covered_until_seq:
+        await ConversationService.invalidate_memory_checkpoint(conversation_id)
 
 
 @router.post(
