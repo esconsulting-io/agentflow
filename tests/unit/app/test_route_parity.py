@@ -66,8 +66,9 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # Recent runtime changes add the conversation attention dismiss route, two
 # debug-gated conversation trace routes, and the artifact create-linear-issue
 # route. Usage diagnostics add the admin budget enforcement reconciliation
-# route. Cross-Wiki search and atomic page moves add two Wiki routes.
-EXPECTED_NON_DOC_ROUTE_COUNT = 388
+# route. Cross-Wiki search and atomic page moves add two Wiki routes. Durable
+# knowledge-base refresh adds the persisted refresh-status route.
+EXPECTED_NON_DOC_ROUTE_COUNT = 389
 
 # The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
 _DOC_ROUTE_COUNT = 4
@@ -177,6 +178,18 @@ def test_wiki_atomic_move_route_contract(route_tuples: set[tuple[str, str, str, 
         "POST",
         "/api/v1/wiki/page/move",
         "move_wiki_page_endpoint",
+        None,
+    ) in route_tuples
+
+
+def test_knowledge_base_refresh_status_route_contract(
+    route_tuples: set[tuple[str, str, str, str | None]],
+) -> None:
+    """Durable refresh status remains a distinct GET route under the KB."""
+    assert (
+        "GET",
+        "/api/v1/knowledge-bases/{id}/refresh/{job_id}",
+        "get_knowledge_base_refresh_status",
         None,
     ) in route_tuples
 

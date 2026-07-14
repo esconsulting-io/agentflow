@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from datetime import datetime
+from enum import Enum
+from typing import Annotated, Any, Literal
+from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, StrictFloat, StrictInt, StrictStr
 
 SearchScoreKind = Literal["cosine_similarity", "bm25", "rrf"]
 ThresholdAppliedTo = Literal["all_results", "semantic_branch", "none"]
@@ -80,6 +83,96 @@ class KnowledgeBaseSearchResponse(BaseModel):
     documents: list[KnowledgeBaseSearchDocumentResponse]
     total_results: int
     search_metadata: KnowledgeBaseSearchMetadataResponse
+
+
+class KnowledgeBaseRefreshStatus(str, Enum):
+    """Durable lifecycle states exposed by the knowledge-base refresh job."""
+
+    QUEUED = "queued"
+    PROCESSING = "processing"
+    COMPLETED = "completed"
+    FAILED = "failed"
+    CANCELLED = "cancelled"
+
+
+class KnowledgeBaseRefreshProgress(BaseModel):
+    """Durable progress projection for one refresh job."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    processed: StrictInt = Field(..., ge=0)
+    total: StrictInt = Field(..., ge=0)
+    percent: StrictFloat = Field(..., ge=0.0, le=100.0)
+
+
+class KnowledgeBaseRefreshResult(BaseModel):
+    """Terminal result of a successful atomic refresh."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    documents_indexed: StrictInt = Field(..., ge=0)
+    chunks_indexed: StrictInt = Field(..., ge=0)
+
+
+class KnowledgeBaseRefreshError(BaseModel):
+    """Safe, bounded terminal refresh failure."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    code: Literal["refresh_failed", "refresh_cancelled"]
+    message: StrictStr = Field(..., max_length=1000)
+
+
+class KnowledgeBaseRefreshApiError(BaseModel):
+    """Structured HTTP error returned by refresh submission/status routes."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    code: StrictStr = Field(..., max_length=100)
+    message: StrictStr = Field(..., max_length=1000)
+
+
+class _KnowledgeBaseRefreshResponseBase(BaseModel):
+    """Fields shared by every durable refresh response branch."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    job_id: UUID
+    kb_id: UUID
+    progress: KnowledgeBaseRefreshProgress
+    created_at: datetime | None = None
+    started_at: datetime | None = None
+    completed_at: datetime | None = None
+
+
+class KnowledgeBaseRefreshPendingResponse(_KnowledgeBaseRefreshResponseBase):
+    """Queued or actively processing refresh; no terminal payload is allowed."""
+
+    status: Literal[KnowledgeBaseRefreshStatus.QUEUED, KnowledgeBaseRefreshStatus.PROCESSING]
+    result: None = None
+    error: None = None
+
+
+class KnowledgeBaseRefreshCompletedResponse(_KnowledgeBaseRefreshResponseBase):
+    """Successfully published refresh with its required durable result."""
+
+    status: Literal[KnowledgeBaseRefreshStatus.COMPLETED]
+    result: KnowledgeBaseRefreshResult
+    error: None = None
+
+
+class KnowledgeBaseRefreshFailedResponse(_KnowledgeBaseRefreshResponseBase):
+    """Terminal failed or cancelled refresh with its required error payload."""
+
+    status: Literal[KnowledgeBaseRefreshStatus.FAILED, KnowledgeBaseRefreshStatus.CANCELLED]
+    result: None = None
+    error: KnowledgeBaseRefreshError
+
+
+KnowledgeBaseRefreshJobResponse = Annotated[
+    KnowledgeBaseRefreshPendingResponse | KnowledgeBaseRefreshCompletedResponse | KnowledgeBaseRefreshFailedResponse,
+    Field(discriminator="status"),
+]
 
 
 class KnowledgeBaseCreateResponse(BaseModel):

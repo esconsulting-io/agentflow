@@ -124,6 +124,7 @@ async def test_background_empty_website_marks_failed_and_skips_registration(monk
     assert kb.source_config["website"] == {
         "processing_status": "failed",
         "processing_error": "JavaScript rendering is not configured",
+        "needs_refresh": True,
     }
     assert calls == []
 

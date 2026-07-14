@@ -35,6 +35,7 @@ from framework.batch.processor import (
     process_artifact_goal_follow_up_job,
     process_async_job,
     process_batch_job,
+    process_kb_refresh_job,
     process_provider_batch_submission,
 )
 from framework.batch.provider_batches import ProviderBatchError, is_provider_batch_request
@@ -342,6 +343,35 @@ class BatchJobWorker(PollingWorker):
                 )
                 self._async_job_tasks[job_id] = task
                 logger.info("Dispatched KB ingest job", extra={"job_id": job_id, "tenant": self.tenant})
+            elif operation == "kb_refresh":
+                if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
+                    return
+                if not self._has_background_capacity():
+                    logger.info(
+                        "Deferring KB refresh job because background task capacity is full",
+                        extra={
+                            "job_id": job_id,
+                            "tenant": self.tenant,
+                            "active_tasks": len(self._async_job_tasks),
+                            "max_tasks": self._max_background_tasks,
+                        },
+                    )
+                    return
+
+                task = asyncio.create_task(
+                    self._run_background_job(
+                        job_id,
+                        "kb_refresh",
+                        process_kb_refresh_job(
+                            job_id=job_id,
+                            request_payload=request_payload if isinstance(request_payload, dict) else {},
+                            tenant_id=self.tenant,
+                        ),
+                    ),
+                    name=f"kb_refresh_{job_id}",
+                )
+                self._async_job_tasks[job_id] = task
+                logger.info("Dispatched KB refresh job", extra={"job_id": job_id, "tenant": self.tenant})
             elif operation in {
                 "sub_agent_async",
                 "tool_async",

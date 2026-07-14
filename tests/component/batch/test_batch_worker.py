@@ -341,6 +341,34 @@ async def test_batch_worker_dispatches_async_jobs_to_async_processor():
 
 
 @pytest.mark.asyncio
+async def test_batch_worker_dispatches_kb_refresh_jobs_with_bounded_background_ownership():
+    worker = BatchJobWorker(tenant="tenant_a")
+    job = {
+        "id": "kb_refresh_job_123",
+        "created_by_user_id": "auth0|user_123",
+        "metadata": {
+            "operation": "kb_refresh",
+            "config": {"kb_id": "00000000-0000-0000-0000-000000000001", "force": True},
+        },
+    }
+
+    with patch(
+        "framework.workers.batch_worker.process_kb_refresh_job",
+        new=AsyncMock(return_value=None),
+    ) as process_refresh_mock:
+        await worker._process_job(job)
+        await asyncio.sleep(0)
+
+    process_refresh_mock.assert_awaited_once_with(
+        job_id="kb_refresh_job_123",
+        request_payload={"kb_id": "00000000-0000-0000-0000-000000000001", "force": True},
+        tenant_id="tenant_a",
+    )
+    assert "kb_refresh_job_123" in worker._async_job_tasks
+    worker._reap_finished_tasks()
+
+
+@pytest.mark.asyncio
 async def test_batch_worker_dispatches_goal_continuation_jobs_to_async_processor():
     worker = BatchJobWorker(tenant="tenant_a")
     job = {

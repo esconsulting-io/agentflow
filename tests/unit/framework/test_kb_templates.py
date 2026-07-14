@@ -1,13 +1,10 @@
 from pathlib import Path
 
-from fastapi import HTTPException
 import pytest
 
-from app.endpoints.knowledge_bases import (
-    refresh as refresh_endpoint,
-    templates as templates_endpoint,
-)
+from app.endpoints.knowledge_bases import templates as templates_endpoint
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.knowledge import refresh as refresh_service
 from framework.knowledge.kb_templates import scan_kb_template_root
 from framework.knowledge.sources.website import WebsiteIngestionError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -364,6 +361,9 @@ class _FakeVectorDB:
         self.deleted_document_ids.append(document_id)
         return 3
 
+    async def document_count(self) -> int:
+        return 5
+
 
 class _FakeWebsiteKB:
     source_type = "website"
@@ -379,6 +379,7 @@ class _FakeWebsiteKB:
         initialized: bool = True,
         deleted_chunks: int = 0,
     ):
+        self.id = "00000000-0000-0000-0000-000000000001"
         self._initialized = initialized
         self._tenant = None
         self._source = type("FakeWebsiteSource", (), {"crawl_errors": crawl_errors or []})()
@@ -407,58 +408,32 @@ class _FakeWebsiteKB:
 
 
 @pytest.mark.asyncio
-async def test_website_refresh_reports_atomic_rebuild_deletions_after_success(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_website_refresh_reports_atomic_rebuild_deletions_after_success() -> None:
     kb = _FakeWebsiteKB({"kept", "new"}, deleted_chunks=3)
 
-    async def fake_get_authorized_kb_from_database(
-        _id: str,
-        _current_user: AuthenticatedPrincipal,
-        *,
-        write: bool = False,
-    ) -> _FakeWebsiteKB:
-        assert write is True
-        return kb
+    response = await refresh_service._refresh_website(kb, force_rebuild=True)
+    await refresh_service._persist_website_status(kb, status="completed", clear_refresh_flags=True)
 
-    monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
-
-    response = await refresh_endpoint.refresh_knowledge_base(id="kb-id", current_user=_auth_user("syncly"))
-
-    assert response["deleted_chunks"] == 3
-    assert response["requires_refresh"] is False
-    assert kb.source_config["website"]["needs_refresh"] is False
+    assert response == {"documents_indexed": 2, "chunks_indexed": 5}
+    assert kb.source_config["website"]["processing_status"] == "completed"
+    assert "needs_refresh" not in kb.source_config["website"]
     assert kb.vector_db.deleted_document_ids == []
     assert kb.saved is True
 
 
 @pytest.mark.asyncio
-async def test_website_refresh_preserves_existing_index_when_recrawl_is_empty(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_website_refresh_preserves_existing_index_when_recrawl_is_empty() -> None:
     kb = _FakeWebsiteKB(set())
 
-    async def fake_get_authorized_kb_from_database(
-        _id: str,
-        _current_user: AuthenticatedPrincipal,
-        *,
-        write: bool = False,
-    ) -> _FakeWebsiteKB:
-        assert write is True
-        return kb
+    with pytest.raises(ValueError, match="produced no documents"):
+        await refresh_service._refresh_website(kb, force_rebuild=True)
 
-    monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await refresh_endpoint.refresh_knowledge_base(id="kb-id", current_user=_auth_user("syncly"))
-
-    assert exc_info.value.status_code == 502
     assert kb.vector_db.deleted_document_ids == []
     assert kb.saved is False
 
 
 @pytest.mark.asyncio
-async def test_website_refresh_maps_terminal_ingestion_failure_and_preserves_index(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_website_refresh_preserves_existing_index_after_ingestion_failure() -> None:
     kb = _FakeWebsiteKB({"kept"})
 
     async def _raise_ingestion_failure(*, force_rebuild: bool = False) -> set[str]:
@@ -467,70 +442,30 @@ async def test_website_refresh_maps_terminal_ingestion_failure_and_preserves_ind
 
     kb.build_or_load = _raise_ingestion_failure  # type: ignore[method-assign]
 
-    async def fake_get_authorized_kb_from_database(
-        _id: str,
-        _current_user: AuthenticatedPrincipal,
-        *,
-        write: bool = False,
-    ) -> _FakeWebsiteKB:
-        assert write is True
-        return kb
+    with pytest.raises(WebsiteIngestionError, match="renderer temporarily unavailable"):
+        await refresh_service._refresh_website(kb, force_rebuild=True)
 
-    monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await refresh_endpoint.refresh_knowledge_base(id="kb-id", current_user=_auth_user("syncly"))
-
-    assert exc_info.value.status_code == 502
-    assert exc_info.value.detail == "Website renderer temporarily unavailable"
     assert kb.vector_db.deleted_document_ids == []
     assert kb.saved is False
 
 
 @pytest.mark.asyncio
-async def test_website_refresh_preserves_stale_documents_after_partial_recrawl(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_website_refresh_preserves_existing_index_after_partial_recrawl() -> None:
     kb = _FakeWebsiteKB({"kept", "new"}, crawl_errors=[{"url": "https://example.com/missing", "error": "HTTP 500"}])
 
-    async def fake_get_authorized_kb_from_database(
-        _id: str,
-        _current_user: AuthenticatedPrincipal,
-        *,
-        write: bool = False,
-    ) -> _FakeWebsiteKB:
-        assert write is True
-        return kb
+    with pytest.raises(ValueError, match="encountered 1 errors"):
+        await refresh_service._refresh_website(kb, force_rebuild=True)
 
-    monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
-
-    with pytest.raises(HTTPException) as exc_info:
-        await refresh_endpoint.refresh_knowledge_base(id="kb-id", current_user=_auth_user("syncly"))
-
-    assert exc_info.value.status_code == 502
     assert kb.source_config["website"]["needs_refresh"] is True
     assert kb.vector_db.deleted_document_ids == []
     assert kb.saved is False
 
 
 @pytest.mark.asyncio
-async def test_website_refresh_skips_initial_crawl_when_uninitialized(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
+async def test_website_refresh_skips_initial_crawl_when_uninitialized() -> None:
     kb = _FakeWebsiteKB({"kept", "new"}, initialized=False)
 
-    async def fake_get_authorized_kb_from_database(
-        _id: str,
-        _current_user: AuthenticatedPrincipal,
-        *,
-        write: bool = False,
-    ) -> _FakeWebsiteKB:
-        assert write is True
-        return kb
-
-    monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
-
-    await refresh_endpoint.refresh_knowledge_base(id="kb-id", current_user=_auth_user("syncly"))
+    await refresh_service._refresh_website(kb, force_rebuild=True)
 
     # Single crawl: build_or_load(force_rebuild=True). initialize() must be called
     # with load_source=False so it doesn't trigger its own implicit crawl.

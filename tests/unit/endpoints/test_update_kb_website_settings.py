@@ -1,7 +1,7 @@
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints.knowledge_bases import update as update_endpoint
+from app.endpoints.knowledge_bases import list_get as list_get_endpoint, update as update_endpoint
 from app.endpoints.knowledge_bases.update import UpdateKnowledgeBaseRequest
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -25,6 +25,8 @@ class _FakeUpdateKB:
         self.source_config = {"website": {}}
         self.source_type = "website"
         self.source_paths = ["https://example.com"]
+        self.chunk_size = 1000
+        self.overlap_percentage = 0.15
         self.updated_at = None
         self._tenant = "syncly"
         self.saved = False
@@ -110,6 +112,14 @@ async def test_website_update_persists_valid_settings(monkeypatch: pytest.Monkey
         "include_patterns": ["/docs"],
         "exclude_patterns": ["/admin"],
         "needs_refresh": True,
+        "refresh_required_settings": [
+            "crawl_delay",
+            "exclude_patterns",
+            "include_patterns",
+            "max_crawl_depth",
+            "max_crawl_pages",
+            "website_url",
+        ],
     }
     assert response["requires_refresh"] is True
     assert response["updated_fields"] == [
@@ -167,3 +177,41 @@ async def test_pattern_lists_clear_when_sent_as_null(monkeypatch: pytest.MonkeyP
     assert kb.source_config["website"]["include_patterns"] == []
     assert kb.source_config["website"]["exclude_patterns"] == []
     assert kb.source_config["website"]["needs_refresh"] is True
+
+
+@pytest.mark.asyncio
+async def test_indexing_refresh_settings_only_lists_changed_values(monkeypatch: pytest.MonkeyPatch) -> None:
+    kb = _FakeUpdateKB()
+
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user, *, write: bool = False) -> _FakeUpdateKB:
+        assert write is True
+        return kb
+
+    monkeypatch.setattr(update_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
+    monkeypatch.setattr(update_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
+
+    body = UpdateKnowledgeBaseRequest(chunk_size=1000, overlap_percentage=0.2)
+    await update_endpoint.update_knowledge_base(body, id="kb-id", current_user=_auth_user("syncly"))
+
+    assert kb.source_config["website"]["refresh_required_settings"] == ["overlap_percentage"]
+
+
+def test_catalog_row_exposes_reindex_flag_from_source_config() -> None:
+    row = {
+        "id": "kb-id",
+        "name": "Website KB",
+        "description": "Website knowledge base",
+        "config": {
+            "source_type": "website",
+            "source_config": {"needs_reindex": True, "website": {}},
+        },
+        "chunk_count": 0,
+        "document_count": 0,
+        "created_at": None,
+        "updated_at": None,
+        "enrichment_completed_at": None,
+        "is_public": False,
+        "created_by_user_id": None,
+    }
+
+    assert list_get_endpoint._serialize_catalog_row(row)["requires_reindex"] is True

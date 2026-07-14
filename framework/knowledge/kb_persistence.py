@@ -25,9 +25,19 @@ _WEBSITE_STATUS_SAVE_ATTEMPTS = 3
 
 def _stable_source_config(source_config: dict[str, Any] | None) -> dict[str, Any]:
     config = copy.deepcopy(source_config or {})
+    config.pop("needs_reindex", None)
     website = config.get("website")
     if isinstance(website, dict):
-        website.pop("needs_refresh", None)
+        for volatile_key in (
+            "needs_refresh",
+            "processing_status",
+            "processing_error",
+            "refresh_finalization",
+            "refresh_required_settings",
+            "searchable_index_fingerprint",
+            "searchable_index_version",
+        ):
+            website.pop(volatile_key, None)
     return config
 
 

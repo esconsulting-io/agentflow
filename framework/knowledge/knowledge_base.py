@@ -276,6 +276,7 @@ class KnowledgeBase:
         self._source_loaded = False
         self._force_rebuild_after_failure = False
         self._last_rebuild_deleted_chunks = 0
+        self._last_build_chunk_count: int | None = None
         self._init_lock = asyncio.Lock()
 
         # Database-backed KB tracking
@@ -681,9 +682,11 @@ class KnowledgeBase:
         if not self.source_paths:
             self._source = None
             self._vector_db = self._create_vector_db()
+            self._last_build_chunk_count = None
             return set()
 
         try:
+            self._last_build_chunk_count = None
             if not force_rebuild and not self._force_rebuild_after_failure and await self._is_cache_valid():
                 await self.vector_db.load("")
                 return set()
@@ -878,6 +881,7 @@ class KnowledgeBase:
                             title_embeddings=batch.title_embeddings,
                             additional_field_embeddings=batch.additional_field_embeddings,
                         )
+                self._last_build_chunk_count = len(final_docs)
 
                 # ``source.load()`` yielded chunks for this build; record
                 # completion when chunk-level enrichment was wired up.
@@ -1659,6 +1663,10 @@ class KnowledgeBase:
         website_cfg = self.source_config.get("website") or {}
         processing_status = website_cfg.get("processing_status") if self.source_type == "website" else "completed"
         processing_error = website_cfg.get("processing_error")
+        searchable_index_fingerprint = website_cfg.get("searchable_index_fingerprint")
+        searchable_index_version = website_cfg.get("searchable_index_version")
+        requires_refresh = bool(website_cfg.get("needs_refresh")) if self.source_type == "website" else False
+        refresh_required_settings = list(website_cfg.get("refresh_required_settings") or [])
         enrichment_schema = (
             self.enrichment_schema.model_dump()
             if self.enrichment_schema and hasattr(self.enrichment_schema, "model_dump")
@@ -1693,6 +1701,11 @@ class KnowledgeBase:
             "source_config": self.source_config,
             "processing_status": processing_status,
             "processing_error": processing_error,
+            "requires_refresh": requires_refresh,
+            "refresh_required_settings": refresh_required_settings,
+            "requires_reindex": bool(self.source_config.get("needs_reindex")),
+            "searchable_index_fingerprint": searchable_index_fingerprint,
+            "searchable_index_version": searchable_index_version,
             "enrichment_completed_at": (
                 self.enrichment_completed_at.isoformat() if self.enrichment_completed_at else None
             ),

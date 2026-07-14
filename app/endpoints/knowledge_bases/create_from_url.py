@@ -87,22 +87,40 @@ async def _delete_failed_kb_record(
 async def _process_url_kb_in_background(kb, tenant_name: str) -> None:  # noqa: ANN001
     from framework.database.connection import tenant_context
 
+    def _mark_failed_creation_stale() -> None:
+        source_config = dict(kb.source_config or {})
+        website_config = dict(source_config.get("website") or {})
+        website_config["needs_refresh"] = True
+        source_config["website"] = website_config
+        kb.source_config = source_config
+
     async with tenant_context(tenant_name):
         try:
             await mark_website_processing_status(kb, "processing")
             await kb.initialize()
         except UnsafeUrlError as e:
-            logger.warning(f"Background URL KB '{kb.name}' rejected during crawl: {e}")
+            logger.warning(
+                "Background URL knowledge-base creation rejected",
+                event="knowledge_base_url_creation_rejected",
+                data={"kb_id": str(kb.id), "error_type": type(e).__name__},
+            )
             try:
                 await _delete_failed_kb_record(kb.id, kb_name=kb.name, tenant_name=tenant_name)
             except Exception as cleanup_error:  # noqa: BLE001 — leave a visible failed row if cleanup breaks
                 logger.error(
-                    f"Could not clean up rejected background URL KB '{kb.name}': {cleanup_error}",
-                    exc_info=True,
+                    "Could not clean up rejected background URL knowledge base",
+                    event="knowledge_base_url_cleanup_failed",
+                    data={"kb_id": str(kb.id), "error_type": type(cleanup_error).__name__},
                 )
+                _mark_failed_creation_stale()
                 await save_website_processing_status_best_effort(kb, "failed", str(e))
         except Exception as e:  # noqa: BLE001 — background task must persist failure state
-            logger.error(f"Background URL KB '{kb.name}' failed: {e}", exc_info=True)
+            logger.error(
+                "Background URL knowledge-base creation failed",
+                event="knowledge_base_url_creation_failed",
+                data={"kb_id": str(kb.id), "error_type": type(e).__name__},
+            )
+            _mark_failed_creation_stale()
             await save_website_processing_status_best_effort(kb, "failed", str(e))
         else:
             if not await save_website_processing_status_best_effort(kb, "completed"):
@@ -118,7 +136,11 @@ async def _process_url_kb_in_background(kb, tenant_name: str) -> None:  # noqa: 
 
                 invalidate_tenant_prompt_block_cache(tenant_name)
             except Exception as e:  # noqa: BLE001 — post-crawl wiring is best-effort
-                logger.error(f"Background URL KB '{kb.name}' post-processing failed: {e}", exc_info=True)
+                logger.error(
+                    "Background URL knowledge-base post-processing failed",
+                    event="knowledge_base_url_post_processing_failed",
+                    data={"kb_id": str(kb.id), "error_type": type(e).__name__},
+                )
             logger.info(f"Background URL KB '{kb.name}' completed")
 
 

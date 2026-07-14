@@ -3301,6 +3301,28 @@ async def process_kb_ingest_job(
             await heartbeat_task
 
 
+async def process_kb_refresh_job(
+    *,
+    job_id: str,
+    request_payload: dict[str, Any],
+    tenant_id: str,
+) -> None:
+    """Delegate durable KB refresh processing to the knowledge domain service."""
+    from framework.knowledge.refresh import process_kb_refresh_job as run_refresh
+
+    heartbeat_stop = asyncio.Event()
+    heartbeat_task = asyncio.create_task(
+        _heartbeat_processing_lease(job_id=job_id, role="kb_refresh", stop_event=heartbeat_stop),
+        name=f"kb_refresh_heartbeat_{job_id}",
+    )
+    try:
+        await run_refresh(job_id=job_id, request_payload=request_payload, tenant_id=tenant_id)
+    finally:
+        heartbeat_stop.set()
+        with contextlib.suppress(asyncio.CancelledError):
+            await heartbeat_task
+
+
 __all__ = [
     "process_batch_job",
     "process_provider_batch_submission",
@@ -3313,6 +3335,7 @@ __all__ = [
     "process_sub_agent_job",
     "process_tool_job",
     "process_kb_ingest_job",
+    "process_kb_refresh_job",
     "wake_parent_with_child_message",
     "_trigger_scheduled_sleep_follow_up",
 ]

@@ -1,113 +1,264 @@
-from fastapi import Depends, HTTPException, Path, Query  # type: ignore
+"""Knowledge-base refresh submission and durable status endpoints."""
 
-from app.endpoints.knowledge_bases import logger, router
+from __future__ import annotations
+
+from typing import Annotated, Any
+from uuid import UUID
+
+from fastapi import Depends, HTTPException, Path, Query, status  # type: ignore
+
+from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.response_models import (
+    KnowledgeBaseRefreshApiError,
+    KnowledgeBaseRefreshCompletedResponse,
+    KnowledgeBaseRefreshError,
+    KnowledgeBaseRefreshFailedResponse,
+    KnowledgeBaseRefreshJobResponse,
+    KnowledgeBaseRefreshPendingResponse,
+    KnowledgeBaseRefreshProgress,
+    KnowledgeBaseRefreshResult,
+    KnowledgeBaseRefreshStatus,
+)
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from framework.knowledge.sources.website import WebsiteIngestionError
-from framework.utils.datetime_utils import utc_now_naive
+from framework.batch.job_store import get_results, get_status, parse_job_metadata
+from framework.knowledge.refresh import KB_REFRESH_OPERATION, reconcile_refresh_finalization, submit_refresh_job
+from framework.security.redaction import redact_text
+
+MAX_REFRESH_ERROR_LENGTH = 1000
 
 
-@router.post("/{id}/refresh")
+def _refresh_error(code: str, message: str) -> dict[str, str]:
+    return {"code": code, "message": message}
+
+
+def _redacted_refresh_error(value: Any) -> str:
+    message = " ".join(redact_text(str(value)).split())
+    if len(message) > MAX_REFRESH_ERROR_LENGTH:
+        return f"{message[:MAX_REFRESH_ERROR_LENGTH].rstrip()}..."
+    return message
+
+
+def _strict_job_counter(job: dict[str, Any], field_name: str) -> int:
+    value = job.get(field_name)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=_refresh_error("refresh_invalid_state", f"Refresh job has an invalid {field_name}"),
+        )
+    return value
+
+
+def _strict_job_uuid(job: dict[str, Any]) -> UUID:
+    value = job.get("id")
+    if isinstance(value, UUID):
+        return value
+    if not isinstance(value, str):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=_refresh_error("refresh_invalid_state", "Refresh job has an invalid job ID"),
+        )
+    try:
+        return UUID(value)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=_refresh_error("refresh_invalid_state", "Refresh job has an invalid job ID"),
+        ) from exc
+
+
+async def _authorized_refresh_kb(
+    kb_id: str,
+    current_user: AuthenticatedPrincipal,
+    *,
+    write: bool,
+) -> Any:
+    # Preserve the KB authorization error verbatim.  A missing or inaccessible
+    # KB is distinct from a missing refresh job and must not be reported as the
+    # latter to clients.
+    return await get_authorized_kb_from_database(kb_id, current_user, write=write)
+
+
+def _validated_refresh_job(job: dict[str, Any], *, kb_id: str, tenant_id: str) -> dict[str, Any]:
+    try:
+        metadata = parse_job_metadata(job)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=_refresh_error("refresh_not_found", "Refresh job not found"),
+        ) from exc
+    config = metadata.get("config")
+    if (
+        metadata.get("operation") != KB_REFRESH_OPERATION
+        or metadata.get("tenant_id") != tenant_id
+        or not isinstance(config, dict)
+        or config.get("kb_id") != kb_id
+    ):
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=_refresh_error("refresh_not_found", "Refresh job not found"),
+        )
+    return job
+
+
+async def _refresh_response(job: dict[str, Any], *, kb_id: str) -> KnowledgeBaseRefreshJobResponse:
+    raw_status = job.get("status")
+    if not isinstance(raw_status, str):
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=_refresh_error("refresh_invalid_state", "Refresh job has an invalid persisted status"),
+        )
+    try:
+        refresh_status = KnowledgeBaseRefreshStatus(raw_status)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=_refresh_error("refresh_invalid_state", "Refresh job has an unsupported persisted status"),
+        ) from exc
+
+    processed = _strict_job_counter(job, "processed_items")
+    total = _strict_job_counter(job, "total_items")
+    if processed > total:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=_refresh_error("refresh_invalid_state", "Refresh job has invalid progress counters"),
+        )
+    percent = 0.0 if total == 0 else min(100.0, max(0.0, processed / total * 100))
+    result: KnowledgeBaseRefreshResult | None = None
+    if refresh_status == KnowledgeBaseRefreshStatus.COMPLETED:
+        job_uuid = _strict_job_uuid(job)
+        try:
+            records = await get_results(str(job_uuid), offset=0, limit=1)
+        except Exception as exc:  # noqa: BLE001 - status must expose a structured failure.
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=_refresh_error("refresh_result_unavailable", "Completed refresh result is unavailable"),
+            ) from exc
+        raw_result = records[0].get("result") if records else None
+        if not isinstance(raw_result, dict):
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=_refresh_error("refresh_result_missing", "Completed refresh job has no durable result"),
+            )
+        try:
+            result = KnowledgeBaseRefreshResult.model_validate(raw_result)
+        except ValueError as exc:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=_refresh_error("refresh_result_invalid", "Completed refresh job has an invalid result"),
+            ) from exc
+
+    common = {
+        "job_id": _strict_job_uuid(job),
+        "kb_id": UUID(kb_id),
+        "progress": KnowledgeBaseRefreshProgress(processed=processed, total=total, percent=percent),
+        "created_at": job.get("created_at"),
+        "started_at": job.get("started_at"),
+        "completed_at": job.get("completed_at"),
+    }
+    if refresh_status == KnowledgeBaseRefreshStatus.QUEUED:
+        return KnowledgeBaseRefreshPendingResponse(status=KnowledgeBaseRefreshStatus.QUEUED, **common)
+    if refresh_status == KnowledgeBaseRefreshStatus.PROCESSING:
+        return KnowledgeBaseRefreshPendingResponse(status=KnowledgeBaseRefreshStatus.PROCESSING, **common)
+    if refresh_status == KnowledgeBaseRefreshStatus.COMPLETED:
+        assert result is not None
+        return KnowledgeBaseRefreshCompletedResponse(
+            status=KnowledgeBaseRefreshStatus.COMPLETED, result=result, **common
+        )
+    if refresh_status == KnowledgeBaseRefreshStatus.FAILED:
+        return KnowledgeBaseRefreshFailedResponse(
+            status=KnowledgeBaseRefreshStatus.FAILED,
+            error=KnowledgeBaseRefreshError(
+                code="refresh_failed",
+                message=_redacted_refresh_error(job.get("error") or "Refresh failed"),
+            ),
+            **common,
+        )
+    return KnowledgeBaseRefreshFailedResponse(
+        status=KnowledgeBaseRefreshStatus.CANCELLED,
+        error=KnowledgeBaseRefreshError(
+            code="refresh_cancelled",
+            message=_redacted_refresh_error(job.get("error") or "Refresh cancelled"),
+        ),
+        **common,
+    )
+
+
+@router.post(
+    "/{id}/refresh",
+    status_code=status.HTTP_202_ACCEPTED,
+    response_model=KnowledgeBaseRefreshJobResponse,
+    summary="Queue a durable knowledge-base refresh",
+    responses={
+        status.HTTP_400_BAD_REQUEST: {"model": KnowledgeBaseRefreshApiError},
+        status.HTTP_404_NOT_FOUND: {"model": KnowledgeBaseRefreshApiError},
+        status.HTTP_500_INTERNAL_SERVER_ERROR: {"model": KnowledgeBaseRefreshApiError},
+    },
+)
 async def refresh_knowledge_base(
-    id: str = Path(...),
+    id: Annotated[UUID, Path(description="Knowledge base ID")],
     force: bool = Query(False, description="Reprocess all source documents even when file hashes match."),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
-):
-    kb = await get_authorized_kb_from_database(id, current_user, write=True)
-
-    if kb.source_type == "website":
-        if not kb.source_paths:
-            raise HTTPException(status_code=400, detail="Website knowledge base has no source URL configured")
-
-        if not kb._initialized:
-            # Skip initialize()'s implicit crawl — build_or_load(force_rebuild=True)
-            # below performs a single fresh crawl, so the uninitialized
-            # website KB only crawls once on the first refresh.
-            await kb.initialize(load_source=False)
-
-        try:
-            indexed_document_ids = await kb.build_or_load(force_rebuild=True)
-        except WebsiteIngestionError as e:
-            raise HTTPException(status_code=502, detail=str(e)) from e
-        if not indexed_document_ids:
-            raise HTTPException(
-                status_code=502,
-                detail="Website recrawl did not produce a complete replacement index; existing index preserved",
-            )
-
-        source = getattr(kb, "_source", None)
-        crawl_errors = list(getattr(source, "crawl_errors", []) or [])
-        website_config = dict((kb.source_config or {}).get("website") or {})
-        if crawl_errors:
-            raise HTTPException(
-                status_code=502,
-                detail=f"Website recrawl encountered {len(crawl_errors)} errors; existing index preserved",
-            )
-
-        # A non-empty indexed_document_ids means the complete replacement
-        # committed successfully, so clear the refresh flags only now.
-        source_config = dict(kb.source_config or {})
-        if website_config.get("needs_refresh"):
-            website_config["needs_refresh"] = False
-            source_config["website"] = website_config
-        if source_config.get("needs_reindex"):
-            source_config.pop("needs_reindex", None)
-        kb.source_config = source_config
-
-        stats = await kb.get_stats()
-        kb.updated_at = utc_now_naive()
-        if not getattr(kb, "_tenant", None):
-            kb._tenant = current_user.tenant_name
-        await kb.save_to_database()
-
-        result = {
-            "message": f"Knowledge base '{id}' website recrawl completed",
-            "name": kb.name,
-            "deleted_chunks": getattr(kb, "_last_rebuild_deleted_chunks", 0),
-            "crawl_errors": len(crawl_errors),
-            "requires_refresh": bool(website_config.get("needs_refresh")),
-            "requires_reindex": bool((kb.source_config or {}).get("needs_reindex")),
-            "total_chunks": stats.get("total_chunks", 0),
-            "status": "completed",
-        }
-        logger.info(f"Recrawled website KB '{id}': {result}")
-        return result
-
-    # Refresh from S3 incrementally
-    if not (hasattr(kb, "_db_backed") and kb._db_backed):
-        raise HTTPException(
-            status_code=400,
-            detail="Knowledge base is not database-backed. Only PGVector KBs with S3 storage support refresh.",
+) -> KnowledgeBaseRefreshJobResponse:
+    """Return a queued job; poll the sibling status route until terminal."""
+    kb_id = str(id)
+    kb = await _authorized_refresh_kb(kb_id, current_user, write=True)
+    try:
+        submission = await submit_refresh_job(
+            kb=kb,
+            user_id=current_user.user_id,
+            tenant_id=current_user.tenant_name,
+            force=force,
         )
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=_refresh_error("refresh_not_supported", redact_text(str(exc))),
+        ) from exc
 
-    logger.info(f"Refreshing PGVector KB '{kb.name}' from S3 {'with forced reindex' if force else 'incrementally'}")
-    refresh_result = await kb.refresh_from_s3(force_reprocess=force)
+    job = await get_status(submission.job_id)
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail=_refresh_error("refresh_job_missing", "Refresh job was submitted but could not be read back"),
+        )
+    _validated_refresh_job(job, kb_id=kb_id, tenant_id=current_user.tenant_name)
+    return await _refresh_response(job, kb_id=kb_id)
 
-    source_config = dict(kb.source_config or {})
-    source_config_changed = False
-    if force and source_config.get("needs_reindex"):
-        source_config.pop("needs_reindex", None)
-        kb.source_config = source_config
-        source_config_changed = True
 
-    kb.updated_at = utc_now_naive()
-    if force or source_config_changed:
-        await kb.save_to_database()
-
-    result = {
-        "message": f"Knowledge base '{id}' refresh completed",
-        "name": kb.name,
-        "added": refresh_result.get("added", 0),
-        "updated": refresh_result.get("updated", 0),
-        "skipped": refresh_result.get("skipped", 0),
-        "errors": refresh_result.get("errors", 0),
-        "total_chunks": refresh_result.get("total_chunks", 0),
-        "forced": force,
-        "requires_reindex": bool((kb.source_config or {}).get("needs_reindex")),
-        "status": "completed",
-    }
-    logger.info(f"Refreshed PGVector KB '{id}' incrementally: {refresh_result}")
-    return result
+@router.get(
+    "/{id}/refresh/{job_id}",
+    response_model=KnowledgeBaseRefreshJobResponse,
+    summary="Read durable knowledge-base refresh status",
+    responses={
+        status.HTTP_404_NOT_FOUND: {"model": KnowledgeBaseRefreshApiError},
+        status.HTTP_500_INTERNAL_SERVER_ERROR: {"model": KnowledgeBaseRefreshApiError},
+    },
+)
+async def get_knowledge_base_refresh_status(
+    id: Annotated[UUID, Path(description="Knowledge base ID")],
+    job_id: Annotated[UUID, Path(description="Durable refresh job ID")],
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> KnowledgeBaseRefreshJobResponse:
+    """Return queued, processing, completed, failed, or cancelled job state."""
+    kb_id = str(id)
+    kb = await _authorized_refresh_kb(kb_id, current_user, write=False)
+    job = await get_status(str(job_id))
+    if job is None:
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=_refresh_error("refresh_not_found", "Refresh job not found"),
+        )
+    _validated_refresh_job(job, kb_id=kb_id, tenant_id=current_user.tenant_name)
+    reconciled = await reconcile_refresh_finalization(kb, job_id=str(job_id), job_status=str(job.get("status") or ""))
+    if reconciled:
+        job = await get_status(str(job_id))
+        if job is None:
+            raise HTTPException(
+                status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+                detail=_refresh_error("refresh_job_missing", "Refresh job disappeared during finalization"),
+            )
+    return await _refresh_response(job, kb_id=kb_id)
 
 
 @router.post("/{id}/documents/{document_id}/refresh")
@@ -115,36 +266,34 @@ async def refresh_single_document(
     id: str = Path(..., description="Knowledge base ID"),
     document_id: str = Path(..., description="Document ID to refresh"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
-):
-    """
-    Refresh a single document in a knowledge base.
-
-    Only works for PGVector KBs with S3 storage. Downloads the file,
-    checks if it changed, and re-processes only if needed.
-    """
+) -> dict[str, Any]:
+    """Refresh a single document in a database-backed knowledge base."""
     kb = await get_authorized_kb_from_database(id, current_user, write=True)
 
     if kb.vector_db_type != "pgvector":
         raise HTTPException(
-            status_code=400, detail="Single document refresh only supported for PGVector knowledge bases"
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail="Single document refresh only supported for PGVector knowledge bases",
         )
 
     if not (hasattr(kb, "_db_backed") and kb._db_backed):
-        raise HTTPException(status_code=400, detail="Knowledge base is not database-backed")
+        raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail="Knowledge base is not database-backed")
 
-    # Get document info to find S3 key
     doc_info = await kb.vector_db.get_document_info(document_id)
     if not doc_info:
-        raise HTTPException(status_code=404, detail=f"Document '{document_id}' not found in knowledge base")
+        raise HTTPException(
+            status_code=status.HTTP_404_NOT_FOUND,
+            detail=f"Document '{document_id}' not found in knowledge base",
+        )
 
     s3_key = doc_info.get("s3_key")
     if not s3_key:
-        raise HTTPException(status_code=400, detail=f"Document '{document_id}' has no S3 key")
+        raise HTTPException(
+            status_code=status.HTTP_400_BAD_REQUEST,
+            detail=f"Document '{document_id}' has no S3 key",
+        )
 
-    # Process the file
-    logger.info(f"Refreshing document '{document_id}' from S3 key: {s3_key}")
     result = await kb.process_file_incrementally(s3_key, force_reprocess=False)
-
     return {
         "message": f"Document '{document_id}' refresh completed",
         "kb_name": kb.name,

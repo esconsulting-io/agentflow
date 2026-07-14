@@ -287,12 +287,17 @@ async def update_knowledge_base(
     # Note: search_type, top_k, similarity_threshold are search-time parameters, not KB properties
     # They are passed to kb.search() method, not stored on the KB instance
     indexing_settings_changed = False
+    changed_indexing_settings: set[str] = set()
     if body.chunk_size is not None:
-        indexing_settings_changed = kb.chunk_size != body.chunk_size
+        if kb.chunk_size != body.chunk_size:
+            indexing_settings_changed = True
+            changed_indexing_settings.add("chunk_size")
         kb.chunk_size = body.chunk_size
         updated_fields.append("chunk_size")
     if body.overlap_percentage is not None:
-        indexing_settings_changed = indexing_settings_changed or kb.overlap_percentage != body.overlap_percentage
+        if kb.overlap_percentage != body.overlap_percentage:
+            indexing_settings_changed = True
+            changed_indexing_settings.add("overlap_percentage")
         kb.overlap_percentage = body.overlap_percentage
         updated_fields.append("overlap_percentage")
 
@@ -307,6 +312,7 @@ async def update_knowledge_base(
     if website_fields & sent:
         website_config = dict((kb.source_config or {}).get("website") or {})
         website_settings_changed = False
+        changed_refresh_settings: set[str] = set()
 
         if body.website_url is not None:
             try:
@@ -319,6 +325,8 @@ async def update_knowledge_base(
             current_url = _canonical_website_url_for_compare(kb.source_paths[0]) if kb.source_paths else None
             same_url = current_url is not None and current_url == _canonical_website_url_for_compare(safe_url)
             website_settings_changed = kb.source_type != "website" or not same_url
+            if website_settings_changed:
+                changed_refresh_settings.add("website_url")
             kb.source_type = "website"
             kb.source_paths = [safe_url]
             updated_fields.append("website_url")
@@ -327,16 +335,22 @@ async def update_knowledge_base(
             website_settings_changed = (
                 website_settings_changed or website_config.get("max_crawl_depth") != body.max_crawl_depth
             )
+            if website_config.get("max_crawl_depth") != body.max_crawl_depth:
+                changed_refresh_settings.add("max_crawl_depth")
             website_config["max_crawl_depth"] = body.max_crawl_depth
             updated_fields.append("max_crawl_depth")
         if body.max_crawl_pages is not None:
             website_settings_changed = (
                 website_settings_changed or website_config.get("max_crawl_pages") != body.max_crawl_pages
             )
+            if website_config.get("max_crawl_pages") != body.max_crawl_pages:
+                changed_refresh_settings.add("max_crawl_pages")
             website_config["max_crawl_pages"] = body.max_crawl_pages
             updated_fields.append("max_crawl_pages")
         if body.crawl_delay is not None:
             website_settings_changed = website_settings_changed or website_config.get("crawl_delay") != body.crawl_delay
+            if website_config.get("crawl_delay") != body.crawl_delay:
+                changed_refresh_settings.add("crawl_delay")
             website_config["crawl_delay"] = body.crawl_delay
             updated_fields.append("crawl_delay")
         # Pattern lists clear when sent as ``null`` or ``[]`` — match the
@@ -346,16 +360,23 @@ async def update_knowledge_base(
         if "include_patterns" in sent:
             value = body.include_patterns or []
             website_settings_changed = website_settings_changed or website_config.get("include_patterns") != value
+            if website_config.get("include_patterns") != value:
+                changed_refresh_settings.add("include_patterns")
             website_config["include_patterns"] = value
             updated_fields.append("include_patterns")
         if "exclude_patterns" in sent:
             value = body.exclude_patterns or []
             website_settings_changed = website_settings_changed or website_config.get("exclude_patterns") != value
+            if website_config.get("exclude_patterns") != value:
+                changed_refresh_settings.add("exclude_patterns")
             website_config["exclude_patterns"] = value
             updated_fields.append("exclude_patterns")
 
         if website_settings_changed:
             website_config["needs_refresh"] = True
+            website_config["refresh_required_settings"] = sorted(
+                set(website_config.get("refresh_required_settings") or []) | changed_refresh_settings
+            )
 
         kb.source_config = {**(kb.source_config or {}), "website": website_config}
 
@@ -365,6 +386,9 @@ async def update_knowledge_base(
         if getattr(kb, "source_type", None) == "website":
             website_config = dict(source_config.get("website") or {})
             website_config["needs_refresh"] = True
+            changed_settings = set(website_config.get("refresh_required_settings") or [])
+            changed_settings.update(changed_indexing_settings)
+            website_config["refresh_required_settings"] = sorted(changed_settings)
             source_config["website"] = website_config
         kb.source_config = source_config
 
