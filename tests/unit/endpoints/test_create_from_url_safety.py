@@ -10,6 +10,7 @@ from framework.database.connection import set_current_tenant
 from framework.knowledge import kb_persistence as kb_persistence_module
 from framework.knowledge.base import Document
 from framework.knowledge.sources.url_safety import UnsafeUrlError
+from framework.knowledge.sources.website import WebsiteIngestionError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
@@ -83,6 +84,48 @@ async def test_background_url_safety_failure_cleans_up_queued_kb(
     await create_from_url_module._process_url_kb_in_background(kb, "test")
 
     assert deleted_kb_ids == [("00000000-0000-0000-0000-000000000002", "background-unsafe-redirect", "test")]
+
+
+@pytest.mark.asyncio
+async def test_background_empty_website_marks_failed_and_skips_registration(monkeypatch: pytest.MonkeyPatch) -> None:
+    calls: list[str] = []
+
+    class _TenantContext:
+        async def __aenter__(self):
+            return None
+
+        async def __aexit__(self, *_args):
+            return None
+
+    class _FakeKb:
+        id = "00000000-0000-0000-0000-000000000006"
+        name = "title-only-site"
+        source_config = {"website": {"processing_status": "queued"}}
+
+        async def save_to_database(self) -> None:
+            return None
+
+        async def initialize(self) -> None:
+            raise WebsiteIngestionError("JavaScript rendering is not configured")
+
+    async def _register_kb_in_registry(_kb) -> None:
+        calls.append("register")
+
+    async def _assign_kb_to_main_agent(_kb_id: str) -> None:
+        calls.append("assign")
+
+    monkeypatch.setattr("framework.database.connection.tenant_context", lambda _tenant: _TenantContext())
+    monkeypatch.setattr(create_from_url_module, "register_kb_in_registry", _register_kb_in_registry)
+    monkeypatch.setattr(create_from_url_module, "assign_kb_to_main_agent", _assign_kb_to_main_agent)
+
+    kb = _FakeKb()
+    await create_from_url_module._process_url_kb_in_background(kb, "test")
+
+    assert kb.source_config["website"] == {
+        "processing_status": "failed",
+        "processing_error": "JavaScript rendering is not configured",
+    }
+    assert calls == []
 
 
 @pytest.mark.asyncio
@@ -463,6 +506,35 @@ def test_website_preview_uses_crawler_source_and_shared_pattern_validation(
     assert source_kwargs["include_patterns"] == ["docs", "pricing"]
     assert source_kwargs["exclude_patterns"] == ["archive"]
     assert body["suggestions"]["llm_enrichment_recommended"] is True
+
+
+def test_website_preview_maps_terminal_ingestion_failure_to_502(
+    client: TestClient,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _allow_url(url: str) -> str:
+        return url.rstrip("/")
+
+    class _FailingWebsiteSource:
+        crawl_errors: list[dict[str, object]] = []
+
+        def __init__(self, **_kwargs) -> None:
+            pass
+
+        async def load(self):
+            raise WebsiteIngestionError("JavaScript rendering is not configured")
+            yield  # pragma: no cover
+
+    monkeypatch.setattr(preview_module, "assert_url_fetch_allowed", _allow_url)
+    monkeypatch.setattr("framework.knowledge.sources.website.WebsiteKnowledgeSource", _FailingWebsiteSource)
+
+    response = client.post(
+        "/api/v1/knowledge-bases/website-preview",
+        data={"website_url": "https://docs.example.test/"},
+    )
+
+    assert response.status_code == 502
+    assert response.json()["detail"] == "JavaScript rendering is not configured"
 
 
 def test_website_preview_rejects_invalid_raw_crawl_controls(

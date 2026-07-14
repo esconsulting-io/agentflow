@@ -711,7 +711,7 @@ async def preview_website_knowledge_base(
     if strategy_override:
         chunking_config.strategy = strategy_override
 
-    from framework.knowledge.sources.website import WebsiteKnowledgeSource
+    from framework.knowledge.sources.website import WebsiteIngestionError, WebsiteKnowledgeSource
 
     source = WebsiteKnowledgeSource(
         url=website_url,
@@ -728,56 +728,59 @@ async def preview_website_knowledge_base(
     metadata_keys: set[str] = set()
     field_candidates = {"title", "description", "section_title", "summary"}
 
-    async for doc in source.load():  # type: ignore
-        metadata = doc.metadata or {}
-        page_url = str(metadata.get("url") or metadata.get("source_file") or website_url)
-        if page_url not in page_map:
-            page_map[page_url] = {
-                "filename": page_url,
-                "original_name": metadata.get("title") or page_url,
-                "source_type": "website",
-                "chunks": [],
-                "metrics": {
-                    "sampled_chunks": 0,
-                    "approx_word_count": 0,
-                    "approx_token_count": 0,
-                    "approx_character_count": 0,
-                    "estimated_total_chunks": None,
-                },
+    try:
+        async for doc in source.load():  # type: ignore
+            metadata = doc.metadata or {}
+            page_url = str(metadata.get("url") or metadata.get("source_file") or website_url)
+            if page_url not in page_map:
+                page_map[page_url] = {
+                    "filename": page_url,
+                    "original_name": metadata.get("title") or page_url,
+                    "source_type": "website",
+                    "chunks": [],
+                    "metrics": {
+                        "sampled_chunks": 0,
+                        "approx_word_count": 0,
+                        "approx_token_count": 0,
+                        "approx_character_count": 0,
+                        "estimated_total_chunks": None,
+                    },
+                }
+
+            page = page_map[page_url]
+            chunks = page["chunks"]
+            if len(chunks) >= max_chunks_per_page:
+                continue
+
+            for key, value in metadata.items():
+                metadata_keys.add(str(key))
+                if isinstance(value, (str, int, float)) and value not in (None, ""):
+                    field_candidates.add(str(key))
+
+            quality = {
+                "token_count": metadata.get("token_count") or 0,
+                "character_count": metadata.get("character_count") or len(doc.content or ""),
+                "word_count": len((doc.content or "").split()),
             }
+            page["metrics"]["approx_token_count"] += int(quality["token_count"] or 0)
+            page["metrics"]["approx_character_count"] += int(quality["character_count"] or 0)
+            page["metrics"]["approx_word_count"] += int(quality["word_count"] or 0)
+            if page["metrics"]["estimated_total_chunks"] is None:
+                with contextlib.suppress(ValueError, TypeError):
+                    page["metrics"]["estimated_total_chunks"] = int(metadata.get("total_chunks"))
 
-        page = page_map[page_url]
-        chunks = page["chunks"]
-        if len(chunks) >= max_chunks_per_page:
-            continue
-
-        for key, value in metadata.items():
-            metadata_keys.add(str(key))
-            if isinstance(value, (str, int, float)) and value not in (None, ""):
-                field_candidates.add(str(key))
-
-        quality = {
-            "token_count": metadata.get("token_count") or 0,
-            "character_count": metadata.get("character_count") or len(doc.content or ""),
-            "word_count": len((doc.content or "").split()),
-        }
-        page["metrics"]["approx_token_count"] += int(quality["token_count"] or 0)
-        page["metrics"]["approx_character_count"] += int(quality["character_count"] or 0)
-        page["metrics"]["approx_word_count"] += int(quality["word_count"] or 0)
-        if page["metrics"]["estimated_total_chunks"] is None:
-            with contextlib.suppress(ValueError, TypeError):
-                page["metrics"]["estimated_total_chunks"] = int(metadata.get("total_chunks"))
-
-        chunks.append(
-            {
-                "id": getattr(doc, "id", None),
-                "chunk_index": getattr(doc, "chunk_index", None),
-                "content_preview": (doc.content or "")[:400],
-                "metadata": metadata,
-                "quality": quality,
-            }
-        )
-        page["metrics"]["sampled_chunks"] = len(chunks)
+            chunks.append(
+                {
+                    "id": getattr(doc, "id", None),
+                    "chunk_index": getattr(doc, "chunk_index", None),
+                    "content_preview": (doc.content or "")[:400],
+                    "metadata": metadata,
+                    "quality": quality,
+                }
+            )
+            page["metrics"]["sampled_chunks"] = len(chunks)
+    except WebsiteIngestionError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from e
 
     pages = list(page_map.values())
     warnings: list[str] = []

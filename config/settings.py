@@ -518,6 +518,14 @@ class Settings(BaseSettings):
     DD_LLMOBS_ML_APP: str | None = None
     DD_LLMOBS_CAPTURE_CONTENT: bool = False
 
+    # Managed browser rendering for JavaScript-only website knowledge bases.
+    BROWSERLESS_ENABLED: bool = False
+    BROWSERLESS_BASE_URL: str = "https://production-sfo.browserless.io"
+    BROWSERLESS_TOKEN: str | None = None
+    BROWSERLESS_TIMEOUT_SECONDS: float = 30.0
+    BROWSERLESS_MAX_CONCURRENT_RENDERS: int = 2
+    BROWSERLESS_MAX_RETRIES: int = 1
+
     # NewsAPI
     NEWSAPI_API_KEY: str | None = None
 

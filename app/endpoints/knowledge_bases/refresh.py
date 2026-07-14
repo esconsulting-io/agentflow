@@ -3,6 +3,7 @@ from fastapi import Depends, HTTPException, Path, Query  # type: ignore
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.knowledge.sources.website import WebsiteIngestionError
 from framework.utils.datetime_utils import utc_now_naive
 
 
@@ -31,7 +32,10 @@ async def refresh_knowledge_base(
                 if document_id:
                     existing_document_ids.add(document_id)
 
-        indexed_document_ids = await kb.build_or_load(force_rebuild=True)
+        try:
+            indexed_document_ids = await kb.build_or_load(force_rebuild=True)
+        except WebsiteIngestionError as e:
+            raise HTTPException(status_code=502, detail=str(e)) from e
         if not indexed_document_ids:
             raise HTTPException(
                 status_code=502,

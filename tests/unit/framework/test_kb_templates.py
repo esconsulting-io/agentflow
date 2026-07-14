@@ -9,6 +9,7 @@ from app.endpoints.knowledge_bases import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.knowledge.kb_templates import scan_kb_template_root
+from framework.knowledge.sources.website import WebsiteIngestionError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -446,6 +447,38 @@ async def test_website_refresh_preserves_existing_index_when_recrawl_is_empty(mo
         await refresh_endpoint.refresh_knowledge_base(id="kb-id", current_user=_auth_user("syncly"))
 
     assert exc_info.value.status_code == 502
+    assert kb.vector_db.deleted_document_ids == []
+    assert kb.saved is False
+
+
+@pytest.mark.asyncio
+async def test_website_refresh_maps_terminal_ingestion_failure_and_preserves_index(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kb = _FakeWebsiteKB({"kept"})
+
+    async def _raise_ingestion_failure(*, force_rebuild: bool = False) -> set[str]:
+        assert force_rebuild is True
+        raise WebsiteIngestionError("Website renderer temporarily unavailable")
+
+    kb.build_or_load = _raise_ingestion_failure  # type: ignore[method-assign]
+
+    async def fake_get_authorized_kb_from_database(
+        _id: str,
+        _current_user: AuthenticatedPrincipal,
+        *,
+        write: bool = False,
+    ) -> _FakeWebsiteKB:
+        assert write is True
+        return kb
+
+    monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await refresh_endpoint.refresh_knowledge_base(id="kb-id", current_user=_auth_user("syncly"))
+
+    assert exc_info.value.status_code == 502
+    assert exc_info.value.detail == "Website renderer temporarily unavailable"
     assert kb.vector_db.deleted_document_ids == []
     assert kb.saved is False
 
