@@ -623,6 +623,29 @@ async def test_build_or_load_retry_skips_cache_after_partial_failure(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_build_or_load_rejects_transient_kb_before_indexing_documents(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """PGVector source rows require the KB and its authoritative source object to be persisted first."""
+    kb = KnowledgeBase(name="kb", description="test", source_paths=["dummy.txt"], tenant="tenant-a")
+
+    class SingleDocSource:
+        async def load(self):
+            yield Document(id="doc-0", content="content", metadata={"source_file": "dummy.txt"})
+
+    fake_vector_db = MagicMock()
+    fake_vector_db.add_document_chunks = AsyncMock()
+    monkeypatch.setattr(kb, "_is_cache_valid", AsyncMock(return_value=False))
+    monkeypatch.setattr(kb, "_create_source", lambda: SingleDocSource())
+    monkeypatch.setattr(kb, "_create_vector_db", lambda: fake_vector_db)
+
+    with pytest.raises(RuntimeError, match="must be persisted before source documents can be indexed"):
+        await kb.build_or_load()
+
+    fake_vector_db.add_document_chunks.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_website_force_rebuild_aborts_before_vector_write_on_crawl_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -758,6 +781,61 @@ async def test_build_or_load_uploads_the_exact_source_when_basenames_collide(
 
 
 @pytest.mark.asyncio
+async def test_build_or_load_uploads_loader_owned_archive_member(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path,
+) -> None:
+    """Archive members must persist their exact extracted file, not reconstructed chunks."""
+    archive_path = tmp_path / "archive.zip"
+    archive_path.write_bytes(b"archive placeholder")
+    extracted_path = tmp_path / "extracted" / "report.txt"
+    extracted_path.parent.mkdir()
+    extracted_path.write_text("Exact archive member bytes")
+    source_file = f"{archive_path}!/report.txt"
+
+    kb = KnowledgeBase(
+        name="kb",
+        description="test",
+        source_paths=[str(archive_path)],
+        tenant="tenant-a",
+    )
+    kb._db_backed = True
+
+    class ArchiveSource:
+        def get_source_document(self, requested_source_file: str):
+            assert requested_source_file == source_file
+            return SimpleNamespace(content=None, local_path=extracted_path)
+
+        async def load(self):
+            yield Document(
+                id="doc-0",
+                content="A transformed chunk that must not become the source object",
+                metadata={"source_file": source_file},
+            )
+
+    fake_embedder = MagicMock()
+    fake_embedder.initialize = AsyncMock()
+    fake_embedder.embed_documents = AsyncMock(return_value=[[0.1]])
+    fake_vector_db = MagicMock()
+    fake_vector_db.add_document_chunks = AsyncMock()
+    upload_source = AsyncMock(return_value="knowledge_bases/kb/report.txt")
+
+    monkeypatch.setattr(kb, "_is_cache_valid", AsyncMock(return_value=False))
+    monkeypatch.setattr(kb, "_create_source", lambda: ArchiveSource())
+    monkeypatch.setattr(kb, "_create_vector_db", lambda: fake_vector_db)
+    monkeypatch.setattr(kb, "_upload_local_source_object", upload_source)
+    monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
+
+    await kb.build_or_load()
+
+    upload_source.assert_awaited_once_with(extracted_path)
+    assert (
+        fake_vector_db.add_document_chunks.await_args.kwargs["file_hash"]
+        == hashlib.sha256(b"Exact archive member bytes").hexdigest()
+    )
+
+
+@pytest.mark.asyncio
 async def test_build_or_load_ignores_enrichment_timestamp_persistence_failure(
     monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
@@ -809,10 +887,14 @@ async def test_build_or_load_persists_website_extraction_before_vector_write(mon
     class WebsiteSource:
         crawl_errors: list[dict[str, str]] = []
 
+        def get_source_document(self, source_file: str):
+            assert source_file == "https://example.com"
+            return SimpleNamespace(content="Exact extracted source content")
+
         async def load(self):
             yield Document(
                 id="page-1",
-                content="Extracted source content",
+                content="A transformed chunk that must not become the source object",
                 metadata={"source_file": "https://example.com"},
             )
 
@@ -834,9 +916,13 @@ async def test_build_or_load_persists_website_extraction_before_vector_write(mon
     document_id = _document_id_for_source_identity("https://example.com")
     assert indexed == {document_id}
     upload_source.assert_awaited_once_with(
-        "Extracted source content",
+        "Exact extracted source content",
         filename=f"{document_id}.txt",
         content_type="text/plain",
+    )
+    assert (
+        fake_vector_db.add_document_chunks.await_args.kwargs["file_hash"]
+        == hashlib.sha256(b"Exact extracted source content").hexdigest()
     )
     assert fake_vector_db.add_document_chunks.await_args.kwargs["s3_key"] == (
         "knowledge_bases/kb-id/website-document.txt"

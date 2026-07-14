@@ -6,7 +6,6 @@ from datetime import date, datetime
 from pathlib import Path
 from typing import Any, Literal
 
-from botocore.exceptions import BotoCoreError, ClientError
 from fastapi import APIRouter, Depends, HTTPException, Query
 from pydantic import BaseModel
 
@@ -22,6 +21,11 @@ from app.endpoints.shared import _resolve_agent_db_id, get_agent_by_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.attachments import get_attachment_content
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
+from framework.knowledge.kb_source_objects import (
+    KBSourceObjectIntegrityError,
+    KBSourceObjectStoreError,
+    read_kb_source_object,
+)
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import get_s3_service
 
@@ -173,15 +177,6 @@ async def get_knowledge_base_document_view(
             detail=f"Document '{normalized_document_id or viewer_path}' has no authorized viewer source",
         )
 
-    # The persisted document row is the sole viewer authority. Ingestion must
-    # upload every KB source, including website extraction, and store the exact
-    # returned S3 key before publishing its chunks.
-    if not document_ref["s3_key"]:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Document '{normalized_document_id or viewer_path}' has no authorized viewer source",
-        )
-
     document_metadata = {
         **document_ref,
         "source_file": document_ref.get("source_file") or document_ref.get("file_path") or viewer_path,
@@ -201,25 +196,50 @@ async def get_knowledge_base_document_view(
     # The indexed source path is authoritative for the user-facing name.
     filename = get_document_filename(document_metadata) or Path(s3_key).name
 
-    s3_service = get_s3_service(current_user.tenant_name)
-    content_bytes = await s3_service.download_file(s3_key, return_content=True)
-    content_text = _decode_utf8(content_bytes)
-
-    size = len(content_bytes)
-    last_modified = None
     try:
-        s3_metadata = await s3_service.get_file_metadata(s3_key)
-        size = int(s3_metadata.get("size", size) or size)
-        last_modified = s3_metadata.get("last_modified")
-    except (BotoCoreError, ClientError, ConnectionError, TimeoutError, OSError) as e:
-        logger.debug(f"Could not get S3 metadata for viewer document {s3_key}: {e}")
+        source_object = await read_kb_source_object(
+            tenant_id=current_user.tenant_name,
+            kb_id=resolved_kb_id,
+            document_id=document_ref["document_id"],
+            s3_key=document_ref["s3_key"],
+            s3_service_factory=get_s3_service,
+        )
+    except KBSourceObjectIntegrityError as exc:
+        logger.error(
+            "KB document source object integrity failure",
+            event="knowledge_base.source_object_integrity_failure",
+            data={"kb_id": resolved_kb_id, "document_id": document_ref["document_id"], "reason": exc.reason},
+        )
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "kb_source_object_unavailable",
+                "message": "The document source is unavailable. Refresh or re-ingest the knowledge base.",
+            },
+        ) from exc
+    except KBSourceObjectStoreError as exc:
+        logger.error(
+            "KB document source object store unavailable",
+            event="knowledge_base.source_object_store_unavailable",
+            data={"kb_id": resolved_kb_id, "document_id": document_ref["document_id"]},
+        )
+        raise HTTPException(
+            status_code=503,
+            detail={
+                "code": "kb_source_store_unavailable",
+                "message": "Document storage is temporarily unavailable. Try again later.",
+            },
+        ) from exc
+
+    content_text = _decode_utf8(source_object.content)
+    size = source_object.size
 
     return _document_payload(
         filename=filename,
         file_path=viewer_path,
         content=content_text,
         size=size,
-        last_modified=last_modified,
+        last_modified=source_object.last_modified,
         file_type=derive_document_file_type(filename, document_metadata, default_source_type=source_type),
         media_type=derive_document_media_type(filename, document_metadata, default_source_type=source_type),
         source_type=source_type,

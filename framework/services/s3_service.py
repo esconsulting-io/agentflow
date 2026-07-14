@@ -27,6 +27,15 @@ logger = get_logger()
 _S3_BUCKET_SAFE_TENANT_CHARS = set("abcdefghijklmnopqrstuvwxyz0123456789-")
 _S3_BUCKET_MAX_LENGTH = 63
 _S3_BUCKET_HASH_LENGTH = 8
+_S3_OBJECT_MISSING_ERROR_CODES = frozenset({"404", "NoSuchKey", "NotFound"})
+
+
+def is_s3_object_missing_error(error: Exception) -> bool:
+    """Return whether an S3 operation failed because its exact object key is absent."""
+    if not isinstance(error, ClientError):
+        return False
+    error_code = str(error.response.get("Error", {}).get("Code", ""))
+    return error_code in _S3_OBJECT_MISSING_ERROR_CODES
 
 
 def _s3_bucket_tenant_segment(tenant: str, *, reserved_length: int) -> str:
@@ -381,7 +390,7 @@ class S3Service:
             await run_with_timeout(head_sync, timeout_type="general", wrap_errors=False)
             return True
         except ClientError as e:
-            if e.response["Error"]["Code"] in ("404", "NoSuchKey"):
+            if is_s3_object_missing_error(e):
                 return False
             raise
 

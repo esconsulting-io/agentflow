@@ -44,7 +44,7 @@ class DocumentChunkBatch:
     embeddings: list[list[float]]
     file_hash: str
     source_file: str
-    s3_key: str | None = None
+    s3_key: str
     title_embeddings: list[list[float] | None] | None = None
     additional_field_embeddings: dict[str, list[list[float] | None]] | None = None
 
@@ -607,6 +607,8 @@ class PGVectorDB(HybridSearchMixin):
             raise ValueError("document_id is required")
         if not batch.source_file:
             raise ValueError("source_file is required")
+        if not isinstance(batch.s3_key, str) or not batch.s3_key or batch.s3_key != batch.s3_key.strip():
+            raise ValueError("s3_key must be a non-empty, trimmed string")
         if not self.kb_id:
             raise ValueError("kb_id is required for document ingestion (got None)")
 
@@ -766,16 +768,14 @@ class PGVectorDB(HybridSearchMixin):
         chunks: list[Document],
         embeddings: list[list[float]],
         file_hash: str,
-        s3_key: str | None = None,
-        source_file: str | None = None,
+        s3_key: str,
+        source_file: str,
         title_embeddings: list[list[float] | None] | None = None,
         additional_field_embeddings: dict[str, list[list[float] | None]] | None = None,
     ) -> None:
         """Add or replace one document's chunks in a single transaction."""
         if not chunks or not embeddings:
             return
-        if source_file is None:
-            raise ValueError("source_file is required")
         batch = self._prepare_document_chunk_batch(
             DocumentChunkBatch(
                 document_id=document_id,

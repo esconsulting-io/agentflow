@@ -326,6 +326,8 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         """
         Crawl the website and yield Documents for each page.
         """
+        self._reset_source_documents()
+
         logger.info(
             f"Starting website crawl for {self.start_url} (max_depth={self.max_depth}, max_pages={self.max_pages})"
         )
@@ -390,6 +392,12 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                     chunking_metadata.update(self.kb_metadata)
             except Exception:  # noqa: BLE001 — metadata merge; non-critical
                 pass
+
+            # The loader owns the normalized extraction. Publish it before
+            # chunking, and keep its identity authoritative over enrichment or
+            # caller-supplied metadata.
+            chunking_metadata["source_file"] = url
+            self._record_source_document(url, content)
 
             # Split content into chunks
             # For URLs, we don't want to extract file metadata (since URLs aren't files)

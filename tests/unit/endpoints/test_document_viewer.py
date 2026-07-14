@@ -129,8 +129,8 @@ async def test_kb_document_viewer_rejects_url_document_without_s3(monkeypatch: p
             file_path="https://github.com/docs",
         )
 
-    assert exc_info.value.status_code == 404
-    assert exc_info.value.detail == "Document 'doc-url' has no authorized viewer source"
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail["code"] == "kb_source_object_unavailable"
 
 
 async def test_kb_document_viewer_keeps_authoritative_metadata_on_s3_path(monkeypatch: pytest.MonkeyPatch):
@@ -228,8 +228,8 @@ async def test_kb_document_viewer_rejects_chunk_backed_document_without_s3(
             document_id="doc-1",
         )
 
-    assert exc_info.value.status_code == 404
-    assert exc_info.value.detail == "Document 'doc-1' has no authorized viewer source"
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail["code"] == "kb_source_object_unavailable"
 
 
 async def test_kb_document_viewer_rejects_explicit_file_path_without_authorized_source(
@@ -256,8 +256,8 @@ async def test_kb_document_viewer_rejects_explicit_file_path_without_authorized_
             file_path="uploads/doc.md",
         )
 
-    assert exc_info.value.status_code == 404
-    assert exc_info.value.detail == "Document 'doc-1' has no authorized viewer source"
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail["code"] == "kb_source_object_unavailable"
 
 
 async def test_kb_document_viewer_prefers_authoritative_s3_over_reconstruction(
@@ -355,8 +355,8 @@ async def test_kb_document_viewer_rejects_exact_document_without_source_or_s3_ke
             file_path="uploads/report.md",
         )
 
-    assert exc_info.value.status_code == 404
-    assert exc_info.value.detail == "Document 'doc-upload' has no authorized viewer source"
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail["code"] == "kb_source_object_unavailable"
 
 
 async def test_kb_document_viewer_rejects_legacy_website_url_without_source_object(
@@ -382,8 +382,39 @@ async def test_kb_document_viewer_rejects_legacy_website_url_without_source_obje
             document_id="doc-legacy-url",
         )
 
-    assert exc_info.value.status_code == 404
-    assert exc_info.value.detail == "Document 'doc-legacy-url' has no authorized viewer source"
+    assert exc_info.value.status_code == 409
+    assert exc_info.value.detail["code"] == "kb_source_object_unavailable"
+
+
+async def test_kb_document_viewer_keeps_storage_outage_distinct_from_missing_source(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _authorized_kb(_kb_id: str, _current_user: AuthenticatedPrincipal):
+        return SimpleNamespace(id="kb-db-id", source_type="website")
+
+    async def _document_reference(*, kb_id: str, document_id: str | None, file_path: str | None):
+        return {
+            "document_id": "doc-store-outage",
+            "file_path": "https://github.com/",
+            "s3_key": "knowledge_bases/kb-db-id/doc-store-outage.txt",
+        }
+
+    async def _unavailable_source(**_kwargs):
+        raise document_viewer.KBSourceObjectStoreError(kb_id="kb-db-id", document_id="doc-store-outage")
+
+    monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_authorized_kb_from_database", _authorized_kb)
+    monkeypatch.setattr(document_viewer, "lookup_kb_document_reference", _document_reference)
+    monkeypatch.setattr(document_viewer, "read_kb_source_object", _unavailable_source)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await document_viewer.get_knowledge_base_document_view(
+            current_user=_auth_user(),
+            kb_id="kb-1",
+            document_id="doc-store-outage",
+        )
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.detail["code"] == "kb_source_store_unavailable"
 
 
 async def test_kb_document_viewer_rejects_legacy_url_without_document_reference(

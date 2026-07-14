@@ -51,6 +51,7 @@ async def test_pgvector_semantic_executes_without_placeholder_error():
         embeddings=embs,
         file_hash="testhash",
         source_file="test.txt",
+        s3_key="knowledge_bases/test/source.txt",
     )
 
     from framework.knowledge.search_models import SearchParams

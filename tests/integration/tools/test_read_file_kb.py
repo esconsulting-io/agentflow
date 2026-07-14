@@ -55,6 +55,11 @@ class _FakeS3Service:
         self._contents = contents
         self.downloads: list[str] = []
 
+    async def get_file_metadata(self, s3_key: str) -> dict[str, Any]:
+        if s3_key not in self._contents:
+            raise FileNotFoundError(f"missing fake S3 object: {s3_key}")
+        return {"size": len(self._contents[s3_key]), "content_type": "text/markdown", "last_modified": None}
+
     async def download_file(self, s3_key: str, return_content: bool = False) -> Any:
         self.downloads.append(s3_key)
         if not return_content:

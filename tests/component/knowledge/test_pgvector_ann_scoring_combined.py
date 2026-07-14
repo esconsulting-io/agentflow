@@ -96,6 +96,7 @@ async def test_body_only_similarity_equals_raw_cosine():
             embeddings=[doc_emb],
             file_hash="h",
             source_file="f.txt",
+            s3_key="knowledge_bases/test/source.txt",
         )
 
         # Non-zero title/field alphas even though NO title/field column exists:
@@ -157,6 +158,7 @@ async def test_high_title_low_body_chunk_is_recalled():
             embeddings=body_embs,
             file_hash="h",
             source_file="f.txt",
+            s3_key="knowledge_bases/test/source.txt",
             title_embeddings=title_embs,
         )
 
@@ -206,6 +208,7 @@ async def test_inner_ann_probe_is_hnsw_eligible():
             embeddings=embs,
             file_hash="h",
             source_file="f.txt",
+            s3_key="knowledge_bases/test/source.txt",
         )
 
         await db._ensure_pool()
@@ -267,6 +270,7 @@ async def test_threshold_applied_post_freshness_pre_rrf():
             embeddings=embs,
             file_hash="h",
             source_file="f.txt",
+            s3_key="knowledge_bases/test/source.txt",
         )
 
         results = await db.hybrid_search(
@@ -307,6 +311,7 @@ async def test_keyword_uses_websearch_to_tsquery_and_semantics():
             embeddings=embs,
             file_hash="h",
             source_file="f.txt",
+            s3_key="knowledge_bases/test/source.txt",
         )
 
         results = await db._keyword_search("alpha bravo", top_k=10)
@@ -386,6 +391,7 @@ async def test_null_body_embedding_chunk_recalled_and_scored_via_title():
             embeddings=body_embs,
             file_hash="h",
             source_file="f.txt",
+            s3_key="knowledge_bases/test/source.txt",
             title_embeddings=title_embs,
         )
 

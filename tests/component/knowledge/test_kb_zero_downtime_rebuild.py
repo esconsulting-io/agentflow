@@ -50,6 +50,7 @@ async def test_kb_remains_searchable_during_document_changes():
             embeddings=embs_v1,
             file_hash="hash_v1",
             source_file="initial.txt",
+            s3_key="knowledge_bases/test/source.txt",
         )
 
         # Verify search works after initial load
@@ -67,6 +68,7 @@ async def test_kb_remains_searchable_during_document_changes():
             embeddings=embs_v2,
             file_hash="hash_v2",
             source_file="appended.txt",
+            s3_key="knowledge_bases/test/source.txt",
         )
 
         # Verify search still works and finds both old and new content

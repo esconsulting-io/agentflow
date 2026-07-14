@@ -38,6 +38,7 @@ from framework.knowledge.base import (
     BaseEmbedder,
     BaseKnowledgeSource,
     Document as BaseDocument,
+    SourceDocumentUnavailableError,
 )
 
 # Import constants
@@ -51,6 +52,7 @@ from framework.knowledge.kb_config import KBConfig
 
 # Import VDB types
 from framework.knowledge.kb_persistence import build_kb_cache_fingerprint
+from framework.knowledge.kb_source_objects import validate_kb_source_object_key
 from framework.knowledge.processors import ContextualConfig, ContxtProcessor
 from framework.knowledge.query_rewriters import LLMQueryRewriter
 import framework.knowledge.rerankers.litellm_reranker as litellm_reranker
@@ -338,7 +340,12 @@ class KnowledgeBase:
             local_file_path=str(file_path),
             original_filename=file_path.name,
         )
-        return s3_key
+        try:
+            return validate_kb_source_object_key(s3_key)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"KnowledgeBase '{self.id}' received an invalid source object key for '{file_path.name}'"
+            ) from exc
 
     async def _upload_source_bytes(self, content: str, *, filename: str, content_type: str) -> str | None:
         """Persist extracted/text source content and return the uploaded key."""
@@ -347,7 +354,7 @@ class KnowledgeBase:
 
         from framework.services.s3_service import get_s3_service
 
-        return await get_s3_service(self._storage_tenant()).upload_bytes(
+        s3_key = await get_s3_service(self._storage_tenant()).upload_bytes(
             content.encode("utf-8"),
             "knowledge_bases",
             self.id,
@@ -355,6 +362,12 @@ class KnowledgeBase:
             metadata={"kb_id": self.id, "original_filename": filename},
             content_type=content_type,
         )
+        try:
+            return validate_kb_source_object_key(s3_key)
+        except ValueError as exc:
+            raise RuntimeError(
+                f"KnowledgeBase '{self.id}' received an invalid source object key for '{filename}'"
+            ) from exc
 
     def _local_source_path_for(self, source_file: str) -> Path | None:
         """Resolve a loaded local document to its exact configured source path."""
@@ -730,6 +743,10 @@ class KnowledgeBase:
                 return set()
 
             if docs_to_embed:
+                if not self._db_backed:
+                    raise RuntimeError(
+                        f"KnowledgeBase '{self.id}' must be persisted before source documents can be indexed"
+                    )
                 self._apply_global_chunk_numbering(docs_to_embed)
                 final_docs = await self._apply_contextual_retrieval(docs_to_embed)
 
@@ -815,6 +832,23 @@ class KnowledgeBase:
                     source_path = self._local_source_path_for(effective_source_file)
 
                     file_hash = None
+                    extracted_source_content: str | None = None
+                    if self.source_type in {"url", "website"}:
+                        source_document = self.source.get_source_document(effective_source_file)
+                        if source_document.content is None:
+                            raise SourceDocumentUnavailableError(
+                                f"knowledge source did not publish extracted content for '{effective_source_file}'"
+                            )
+                        extracted_source_content = source_document.content
+                        file_hash = hashlib.sha256(extracted_source_content.encode()).hexdigest()
+                    elif source_path is None:
+                        try:
+                            source_document = self.source.get_source_document(effective_source_file)
+                        except SourceDocumentUnavailableError:
+                            pass
+                        else:
+                            source_path = source_document.local_path
+
                     if source_path is not None:
                         try:
                             with source_path.open("rb") as f:
@@ -823,8 +857,9 @@ class KnowledgeBase:
                             pass
 
                     if not file_hash:
-                        content = "".join(chunk.content for chunk in doc_chunks)
-                        file_hash = hashlib.sha256(content.encode()).hexdigest()
+                        raise SourceDocumentUnavailableError(
+                            f"knowledge source did not publish an exact source document for '{effective_source_file}'"
+                        )
 
                     import uuid as _uuid
 
@@ -836,13 +871,12 @@ class KnowledgeBase:
 
                     s3_key: str | None = None
                     if self.source_type in {"url", "website"}:
-                        # Website/url loaders yield extracted page text rather
-                        # than an uploaded local file. Persist that extraction
-                        # before publishing its vector rows; the returned key,
-                        # not a guessed key, is the viewer authority.
-                        extracted_content = "\n\n".join(chunk.content for chunk in doc_chunks)
+                        if extracted_source_content is None:
+                            raise SourceDocumentUnavailableError(
+                                f"knowledge source did not publish an extracted document for '{effective_source_file}'"
+                            )
                         s3_key = await self._upload_source_bytes(
-                            extracted_content,
+                            extracted_source_content,
                             filename=f"{document_id}.txt",
                             content_type="text/plain",
                         )
@@ -850,7 +884,7 @@ class KnowledgeBase:
                         if source_path is not None:
                             s3_key = await self._upload_local_source_object(source_path)
 
-                    if self._db_backed and not s3_key:
+                    if not s3_key:
                         raise RuntimeError(
                             f"KnowledgeBase '{self.id}' could not persist source object for '{effective_source_file}'"
                         )

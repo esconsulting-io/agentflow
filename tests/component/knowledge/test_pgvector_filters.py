@@ -77,6 +77,7 @@ async def test_pgvector_json_dsl_filters():
         embeddings=embeddings,
         file_hash="testhash",
         source_file="test.txt",
+        s3_key="knowledge_bases/test/source.txt",
     )
 
     from framework.knowledge.search_models import SearchParams

@@ -42,6 +42,7 @@ async def test_pgvector_hybrid_prefers_keyword_when_semantic_filtered():
         embeddings=embeddings,
         file_hash="testhash",
         source_file="test.txt",
+        s3_key="knowledge_bases/test/source.txt",
     )
 
     # Use a very high similarity_threshold to eliminate semantic results,
@@ -97,6 +98,7 @@ async def test_pgvector_multivector_title_alpha_affects_ranking():
         embeddings=body_embs,
         file_hash="testhash",
         source_file="test.txt",
+        s3_key="knowledge_bases/test/source.txt",
         title_embeddings=title_embs,
     )
 
@@ -156,6 +158,7 @@ async def test_pgvector_plain_kb_similarity_equals_raw_cosine():
         embeddings=body_embs,
         file_hash="testhash",
         source_file="test.txt",
+        s3_key="knowledge_bases/test/source.txt",
     )
 
     query = "how did revenue perform this quarter"

@@ -75,6 +75,7 @@ def _batch(document_id: str) -> DocumentChunkBatch:
         embeddings=[[0.1, 0.2]],
         file_hash=f"hash-{document_id}",
         source_file=f"{document_id}.html",
+        s3_key=f"knowledge_bases/kb-id/{document_id}.html",
     )
 
 
@@ -130,6 +131,7 @@ async def test_incremental_document_replace_deletes_only_that_document() -> None
         embeddings=batch.embeddings,
         file_hash=batch.file_hash,
         source_file=batch.source_file,
+        s3_key=batch.s3_key,
     )
 
     assert any("DELETE FROM kb_documents WHERE kb_id = $1 AND document_id = $2" in event for event in events)

@@ -30,6 +30,12 @@ from framework.knowledge.access_policy import can_read_knowledge_base
 from framework.knowledge.citation_locator import parse_kb_document_locator
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
 from framework.knowledge.kb_lookup import list_knowledge_bases as list_registered_knowledge_bases
+from framework.knowledge.kb_source_objects import (
+    KBSourceObjectIntegrityError,
+    KBSourceObjectStoreError,
+    KBSourceObjectTooLargeError,
+    read_kb_source_object,
+)
 from framework.services.access_control_service import require_conversation_access
 from framework.services.s3_service import get_s3_service
 from framework.utils.timeout_utils import run_with_timeout
@@ -281,34 +287,45 @@ async def _read_kb_document(
     if reference is None:
         raise ToolError(tool_name=tool_name, message="KB document not found")
 
-    source_key = str(reference.get("s3_key") or "")
-    if source_key:
-        tenant = get_tenant_id()
-        if not tenant:
-            raise ToolError(tool_name=tool_name, message="Tenant context required for KB document access")
-        s3_service = get_s3_service(tenant)
-        await _ensure_kb_s3_size_allowed(s3_service, source_key, tool_name=tool_name)
-        content = await s3_service.download_file(source_key, return_content=True)
-        if not isinstance(content, (bytes, bytearray)):
-            raise ToolError(
-                tool_name=tool_name,
-                message=f"KB document {kb_id}/{document_id} returned non-bytes content from S3",
-            )
-        content_bytes = bytes(content)
-    else:
-        from framework.knowledge.kb_document_lookup import (
-            KBDocumentReconstructionLimitError,
-            reconstruct_kb_document_content,
+    tenant = get_tenant_id()
+    if not tenant:
+        raise ToolError(tool_name=tool_name, message="Tenant context required for KB document access")
+    try:
+        source_object = await read_kb_source_object(
+            tenant_id=tenant,
+            kb_id=kb_id,
+            document_id=document_id,
+            s3_key=reference.get("s3_key"),
+            max_bytes=MAX_KB_DOCUMENT_BYTES,
+            s3_service_factory=get_s3_service,
         )
-
-        try:
-            reconstructed = await reconstruct_kb_document_content(kb_id=kb_id, document_id=document_id)
-        except KBDocumentReconstructionLimitError as exc:
-            raise ToolError(tool_name=tool_name, message=str(exc)) from exc
-        if reconstructed is None:
-            raise ToolError(tool_name=tool_name, message="KB document not found")
-        reference = {**reference, "file_path": reconstructed["file_path"]}
-        content_bytes = reconstructed["content"].encode("utf-8")
+    except KBSourceObjectTooLargeError as exc:
+        raise ToolError(
+            tool_name=tool_name,
+            message=(
+                f"KB document is too large to read directly ({exc.size:,} bytes). "
+                "Use retrieval/search snippets instead."
+            ),
+        ) from exc
+    except KBSourceObjectIntegrityError as exc:
+        logger.error(
+            "KB document source object integrity failure",
+            extra={"kb_id": kb_id, "document_id": document_id, "reason": exc.reason},
+        )
+        raise ToolError(
+            tool_name=tool_name,
+            message="KB document source is unavailable. Refresh or re-ingest the knowledge base.",
+        ) from exc
+    except KBSourceObjectStoreError as exc:
+        logger.error(
+            "KB document source object store unavailable",
+            extra={"kb_id": kb_id, "document_id": document_id},
+        )
+        raise ToolError(
+            tool_name=tool_name,
+            message="KB document storage is temporarily unavailable. Try again later.",
+        ) from exc
+    content_bytes = source_object.content
 
     try:
         text = content_bytes.decode("utf-8")
@@ -340,21 +357,6 @@ async def _read_kb_document(
             full_content = "\n".join(limited_lines)
 
     return full_content
-
-
-async def _ensure_kb_s3_size_allowed(s3_service: Any, s3_key: str, *, tool_name: str = "read_file") -> None:
-    get_file_metadata = getattr(s3_service, "get_file_metadata", None)
-    if not callable(get_file_metadata):
-        return
-    metadata = await get_file_metadata(s3_key)
-    size = metadata.get("size") if isinstance(metadata, dict) else None
-    if isinstance(size, int) and size > MAX_KB_DOCUMENT_BYTES:
-        raise ToolError(
-            tool_name=tool_name,
-            message=(
-                f"KB document is too large to read directly ({size:,} bytes). Use retrieval/search snippets instead."
-            ),
-        )
 
 
 def _resolve_workspace_path(path: str, *, allow_missing: bool = False, expect_file: bool = True) -> Path:

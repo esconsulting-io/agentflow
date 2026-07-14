@@ -1281,6 +1281,10 @@ class KBDocumentModel(Base):
     # Constraints and indexes
     __table_args__ = (
         sa.UniqueConstraint("kb_id", "document_id", "chunk_index", name="uq_kb_document_chunk"),
+        CheckConstraint(
+            "s3_key IS NOT NULL AND s3_key <> '' AND btrim(s3_key) = s3_key",
+            name="ck_kb_documents_source_object_key",
+        ),
         Index("idx_kb_documents_kb_id", "kb_id"),
         Index("idx_kb_documents_document_id", "document_id"),
         Index("idx_kb_documents_kb_chunk", "kb_id", "chunk_index"),

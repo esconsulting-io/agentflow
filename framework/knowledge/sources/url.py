@@ -96,6 +96,8 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
         """
         Fetches content from URLs, chunks using enhanced strategies, and yields Documents with batch enrichment.
         """
+        self._reset_source_documents()
+
         # Step 1: Fetch all URLs and prepare metadata
         urls_to_process = []
 
@@ -146,11 +148,14 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
         # Step 3: Chunk and yield documents
         for url_data in urls_to_process:
             try:
+                source_file = url_data["url"]
+                self._record_source_document(source_file, url_data["content"])
+
                 # Split content into enhanced chunks
                 enhanced_chunks = await self.chunker.chunk_text_with_metadata(
                     url_data["content"],
-                    url_data["url"],
-                    url_data["metadata"],
+                    source_file,
+                    {**url_data["metadata"], "source_file": source_file},
                     enable_llm_enrichment=False,
                 )
 

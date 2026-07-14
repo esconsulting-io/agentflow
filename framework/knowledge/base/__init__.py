@@ -2,7 +2,9 @@
 
 from abc import ABC, abstractmethod
 from collections.abc import AsyncGenerator, Callable
+from dataclasses import dataclass
 import logging
+from pathlib import Path
 from typing import Any
 
 from framework.knowledge.base.document import Document as Document
@@ -10,7 +12,63 @@ from framework.knowledge.base.document import Document as Document
 logger = logging.getLogger(__name__)
 
 
+@dataclass(frozen=True)
+class SourceDocument:
+    """Canonical extracted document owned by a knowledge-source loader."""
+
+    source_file: str
+    content: str | None = None
+    local_path: Path | None = None
+
+    def __post_init__(self) -> None:
+        if (self.content is None) == (self.local_path is None):
+            raise ValueError("source document must have exactly one of content or local_path")
+
+
+class SourceDocumentUnavailableError(RuntimeError):
+    """Raised when a loader did not publish a source document for emitted chunks."""
+
+
 class BaseKnowledgeSource(ABC):
+    def _reset_source_documents(self) -> None:
+        self._source_documents: dict[str, SourceDocument] = {}
+
+    def _record_source_document(self, source_file: str, content: str) -> None:
+        if not isinstance(source_file, str) or not source_file or source_file != source_file.strip():
+            raise ValueError("source_file must be a non-empty trimmed string")
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError("source document content must be a non-empty string")
+
+        self._publish_source_document(SourceDocument(source_file=source_file, content=content))
+
+    def _record_local_source_document(self, source_file: str, local_path: str | Path) -> None:
+        if not isinstance(source_file, str) or not source_file or source_file != source_file.strip():
+            raise ValueError("source_file must be a non-empty trimmed string")
+        path = Path(local_path)
+        if not path.is_file():
+            raise ValueError(f"source document path is not a file: {path}")
+        self._publish_source_document(SourceDocument(source_file=source_file, local_path=path))
+
+    def _publish_source_document(self, document: SourceDocument) -> None:
+        source_documents = getattr(self, "_source_documents", None)
+        if source_documents is None:
+            source_documents = {}
+            self._source_documents = source_documents
+
+        existing = source_documents.get(document.source_file)
+        if existing is not None and existing != document:
+            raise ValueError(f"source document was published more than once for '{document.source_file}'")
+        source_documents[document.source_file] = document
+
+    def get_source_document(self, source_file: str) -> SourceDocument:
+        source_documents = getattr(self, "_source_documents", {})
+        document = source_documents.get(source_file)
+        if document is None:
+            raise SourceDocumentUnavailableError(
+                f"knowledge source did not publish an extracted document for '{source_file}'"
+            )
+        return document
+
     @abstractmethod
     async def load(self) -> AsyncGenerator[Document, None]:
         pass
@@ -111,4 +169,6 @@ __all__ = [
     "Document",
     "BaseKnowledgeSource",
     "BaseEmbedder",
+    "SourceDocument",
+    "SourceDocumentUnavailableError",
 ]

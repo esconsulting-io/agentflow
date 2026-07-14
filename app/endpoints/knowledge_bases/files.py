@@ -15,16 +15,8 @@ from app.endpoints.knowledge_bases.file_metadata import (
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from framework.services.s3_service import get_s3_service
+from framework.services.s3_service import get_s3_service, is_s3_object_missing_error
 from framework.utils.file_utils import get_file_metadata
-
-
-def _s3_error_status(error: Exception) -> str:
-    if isinstance(error, ClientError):
-        error_code = str(error.response.get("Error", {}).get("Code", ""))
-        if error_code in {"404", "NoSuchKey", "NotFound"}:
-            return "missing"
-    return "unavailable"
 
 
 async def _get_s3_file_size(
@@ -38,7 +30,7 @@ async def _get_s3_file_size(
         s3_metadata = await s3_service.get_file_metadata(s3_key)
         return int(s3_metadata.get("size", 0) or 0), "uploaded"
     except (BotoCoreError, ClientError, ConnectionError, TimeoutError, OSError) as e:
-        s3_status = _s3_error_status(e)
+        s3_status = "missing" if is_s3_object_missing_error(e) else "unavailable"
         logger.debug(f"Could not get S3 metadata for {s3_key}: {e}")
         return None, s3_status
 

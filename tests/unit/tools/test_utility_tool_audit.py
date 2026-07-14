@@ -112,16 +112,6 @@ async def test_file_tools_reject_padded_structured_inputs() -> None:
         await file_operations.search_attachments(attachment_conversation_id=" conv-123 ")
 
 
-@pytest.mark.asyncio
-async def test_kb_s3_size_guard_rejects_oversized_object_before_download() -> None:
-    class FakeS3:
-        async def get_file_metadata(self, _s3_key: str) -> dict:
-            return {"size": file_operations.MAX_KB_DOCUMENT_BYTES + 1}
-
-    with pytest.raises(ToolError, match="too large"):
-        await file_operations._ensure_kb_s3_size_allowed(FakeS3(), "large-object")
-
-
 def test_location_schema_does_not_offer_ip_mode() -> None:
     schema = location.get_user_location.get().input_schema_openai
 

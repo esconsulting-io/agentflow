@@ -48,6 +48,7 @@ class TestBatchDimValidation:
                 embeddings=embeddings,
                 file_hash="hash0",
                 source_file="mixed.txt",
+                s3_key="knowledge_bases/test/source.txt",
             )
 
     @pytest.mark.asyncio
@@ -62,6 +63,7 @@ class TestBatchDimValidation:
                 embeddings=embeddings,
                 file_hash="hash0",
                 source_file=None,
+                s3_key="knowledge_bases/test/source.txt",
             )
 
     @pytest.mark.asyncio
@@ -76,6 +78,23 @@ class TestBatchDimValidation:
                 embeddings=embeddings,
                 file_hash="hash0",
                 source_file="ok.txt",
+                s3_key="knowledge_bases/test/source.txt",
+            )
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("s3_key", ["", " padded", "padded "])
+    async def test_missing_or_padded_source_object_key_rejected(self, fake_db: PGVectorDB, s3_key: str):
+        chunks = [Document(id="c0", content="x", metadata={"chunk_index": 0})]
+        embeddings = [[0.0] * 384]
+
+        with pytest.raises(ValueError, match="s3_key must be a non-empty, trimmed string"):
+            await fake_db.add_document_chunks(
+                document_id="doc-invalid-source-key",
+                chunks=chunks,
+                embeddings=embeddings,
+                file_hash="hash0",
+                source_file="ok.txt",
+                s3_key=s3_key,
             )
 
 
@@ -156,6 +175,7 @@ class TestQueryDimValidation:
                 embeddings=emb,
                 file_hash="h1",
                 source_file="prime.txt",
+                s3_key="knowledge_bases/test/source.txt",
             )
             expected_dim = len(emb[0])
             assert expected_dim != stale_dim, "precondition: embedder dim differs from injected stale dim"
@@ -238,6 +258,7 @@ async def test_reingest_with_fewer_chunks_removes_stale_rows():
             embeddings=first_embs,
             file_hash="v1",
             source_file="regression.txt",
+            s3_key="knowledge_bases/test/source.txt",
         )
         first_count = await kb.vector_db.document_count()
         assert first_count >= 5
@@ -255,6 +276,7 @@ async def test_reingest_with_fewer_chunks_removes_stale_rows():
             embeddings=second_embs,
             file_hash="v2",
             source_file="regression.txt",
+            s3_key="knowledge_bases/test/source.txt",
         )
 
         chunks_after = await kb.vector_db.fetch_document_chunks("regression_doc")
