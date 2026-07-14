@@ -762,6 +762,8 @@ class TimelineBuilder:
                 agent_parts,
                 reasoning_agent_parts,
             )
+            if user_part is not None and user_msg is not None and user_msg.get("role") == "user":
+                asst_msg["request_user_part_id"] = user_part.id
             ui_messages.append(asst_msg)
 
         return ui_messages

@@ -127,3 +127,5 @@ def test_completion_follow_up_seed_keeps_its_event_chip():
         "trigger_type": "background_follow_up",
         "trigger_link": {"url": "https://example.com/source", "label": "Open source"},
     }
+    assistant = next(message for message in messages if message.get("role") == "assistant")
+    assert "request_user_part_id" not in assistant

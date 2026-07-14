@@ -195,6 +195,7 @@ def test_timeline_uses_visible_assistant_part_for_message_identity_when_reasonin
 
     assistant_message = next(m for m in messages if m["role"] == "assistant")
     assert assistant_message["id"] == "a_visible"
+    assert assistant_message["request_user_part_id"] == "u1"
     assert assistant_message["feedback_part_id"] == "a_visible"
     assert assistant_message["feedback_enabled"] is True
     assert assistant_message["seq"] == 10

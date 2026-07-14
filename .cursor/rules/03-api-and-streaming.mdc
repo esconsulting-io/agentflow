@@ -192,6 +192,7 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   via `migration_models.active_parts_filter()`; cost/usage telemetry rows are unaffected. The
   endpoint returns `404` / `400` / `409` on missing or already-superseded targets; concurrent
   regenerate races on the same conversation serialize at the row lock and the loser receives `409`.
+  Assistant rows following a visible user row expose its exact part id as `request_user_part_id`.
 
 ## Memory Recall & Per-Turn Enrichment
 - `MemoryPolicy` (`app/endpoints/shared.py`) is the per-request policy that controls automatic memory and
