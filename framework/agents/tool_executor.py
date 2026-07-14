@@ -2134,6 +2134,9 @@ class ToolExecutor:
             "style": sa_style_override,
             "verbosity": sa_verbosity_override,
             "skip_initial_pending_injection_check": True,
+            # A background sub-agent is a delegated execution; carry the child
+            # depth so it never reconstructs at the conversation-root position.
+            "depth": context.depth + 1,
         }
 
         def make_runner() -> Any:

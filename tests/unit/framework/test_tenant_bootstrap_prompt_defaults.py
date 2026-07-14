@@ -451,8 +451,8 @@ async def test_sync_prompt_defaults_seeds_only_existing_system_agents(monkeypatc
         static_default_calls.append((agent_name, kwargs.get("role")))
         return [f"{agent_name.lower()}-role", "shared-capabilities"]
 
-    def _dynamic_defaults(agent_name, **kwargs):
-        dynamic_default_calls.append((agent_name, kwargs.get("role")))
+    def _dynamic_defaults(agent_name, **_kwargs):
+        dynamic_default_calls.append(agent_name)
         return [f"{agent_name.lower()}-catalog"]
 
     monkeypatch.setattr(
@@ -482,7 +482,7 @@ async def test_sync_prompt_defaults_seeds_only_existing_system_agents(monkeypatc
         "dynamic_block_ids": '["mainagent-catalog"]',
     }
     assert static_default_calls == [("MainAgent", "agent")]
-    assert dynamic_default_calls == [("MainAgent", "agent")]
+    assert dynamic_default_calls == ["MainAgent"]
 
 
 @pytest.mark.asyncio

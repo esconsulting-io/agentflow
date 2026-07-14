@@ -10,7 +10,6 @@ from framework.agents import _prompt_mixin as prompt_mixin_mod
 from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import ensure_request_cache
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
 from framework.prompts.db_blocks import runtime_db_prompt_blocks
@@ -333,34 +332,23 @@ def test_prompt_block_override_agent_targets_accept_db_global_empty_list():
     assert effective_prompt_block_override("TestAgent", override) is override
 
 
-def test_empty_override_agent_targets_do_not_broaden_role_targeted_blocks():
+def test_agents_targeted_dynamic_defaults_cover_user_created_agents():
+    """``agents=`` on a configurable dynamic block is the code-agent default
+    assignment; agents without a code implementation (user-created) always get
+    the block by default, while unlisted code agents do not."""
     registry = PromptBlockRegistry()
     registry._register(
         PromptBlockRegistration(
-            name="sub_agent_context",
-            roles=[ExecutionType.SUB_AGENT.value],
+            name="records_context",
+            agents=["RecordsAgent"],
             builder=lambda: None,
             configurable=True,
         )
     )
 
-    override = {"agents": [], "enabled": True}
-
-    assert (
-        get_default_dynamic_block_ids(
-            "MainAgent",
-            role=ExecutionType.AGENT,
-            prompt_block_overrides={"sub_agent_context": override},
-            registry=registry,
-        )
-        == []
-    )
-    assert get_default_dynamic_block_ids(
-        "TenantSubAgent",
-        role=ExecutionType.SUB_AGENT,
-        prompt_block_overrides={"sub_agent_context": override},
-        registry=registry,
-    ) == ["sub_agent_context"]
+    assert get_default_dynamic_block_ids("RecordsAgent", registry=registry) == ["records_context"]
+    assert get_default_dynamic_block_ids("TasksAgent", registry=registry) == []
+    assert get_default_dynamic_block_ids("TenantBuiltSubAgent", registry=registry) == ["records_context"]
 
 
 @pytest.mark.parametrize(
@@ -466,26 +454,34 @@ def test_route_configured_registered_prompt_blocks_keeps_selected_plus_non_confi
     ]
 
 
-def test_route_configured_registered_prompt_blocks_honors_role_targeting():
+def test_route_configured_registered_prompt_blocks_honors_agent_assignment():
     registry = PromptBlockRegistry()
     registry._register(
         PromptBlockRegistration(
-            name="sub_agent_context",
-            roles=[ExecutionType.SUB_AGENT.value],
+            name="records_context",
+            agents=["RecordsAgent"],
             builder=lambda: None,
             configurable=True,
         )
     )
 
     groups = route_configured_registered_prompt_blocks(
-        {"sub_agent_context": "<sub_agent_context>sub-agent only</sub_agent_context>"},
+        {"records_context": "<records_context>user-created root or delegated</records_context>"},
         agent_name="TenantBuiltSubAgent",
-        role=ExecutionType.SUB_AGENT,
-        prompt_config={"dynamic_block_ids": ["sub_agent_context"]},
+        prompt_config={"dynamic_block_ids": ["records_context"]},
         registry=registry,
     )
 
-    assert groups.sorted_system() == ["<sub_agent_context>sub-agent only</sub_agent_context>"]
+    assert groups.sorted_system() == ["<records_context>user-created root or delegated</records_context>"]
+
+    unassigned = route_configured_registered_prompt_blocks(
+        {"records_context": "<records_context>unassigned</records_context>"},
+        agent_name="TasksAgent",
+        prompt_config={"dynamic_block_ids": ["records_context"]},
+        registry=registry,
+    )
+
+    assert unassigned.sorted_system() == []
 
 
 def test_route_configured_registered_prompt_blocks_rejects_malformed_override_selection():

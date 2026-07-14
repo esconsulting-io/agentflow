@@ -70,18 +70,22 @@ def test_kb_default_website_source_classifies_url_path_as_html() -> None:
 
 
 def test_no_s3_website_viewer_uses_extracted_text_media_type() -> None:
-    assert derive_document_viewer_media_type(
-        "docs", {"source_file": "https://example.com/docs", "source_type": "website"}
-    ) == "text/plain"
+    assert (
+        derive_document_viewer_media_type("docs", {"source_file": "https://example.com/docs", "source_type": "website"})
+        == "text/plain"
+    )
 
 
 def test_s3_website_viewer_keeps_authoritative_html_media_type() -> None:
-    assert derive_document_viewer_media_type(
-        "docs.html",
-        {
-            "source_file": "https://example.com/docs",
-            "source_type": "website",
-            "s3_key": "knowledge_bases/kb/docs.html",
-            "content_type": "text/html; charset=utf-8",
-        },
-    ) == "text/html"
+    assert (
+        derive_document_viewer_media_type(
+            "docs.html",
+            {
+                "source_file": "https://example.com/docs",
+                "source_type": "website",
+                "s3_key": "knowledge_bases/kb/docs.html",
+                "content_type": "text/html; charset=utf-8",
+            },
+        )
+        == "text/html"
+    )

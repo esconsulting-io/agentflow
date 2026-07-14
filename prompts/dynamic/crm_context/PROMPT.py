@@ -209,6 +209,7 @@ def _render_user_context_lines(data: dict[str, Any]) -> list[str]:
 @prompt_block(
     name="crm_context",
     agents=[MAIN_AGENT_NAME, "RecordsAgent"],
+    configurable=True,
     ttl=1800,
     agent_cache_scope="shared",
 )

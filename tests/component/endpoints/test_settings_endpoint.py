@@ -180,33 +180,40 @@ def test_update_settings_validates_personalization_settings():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
-    merged = {"personalization": {"voice": "friendly", "style": "balanced", "verbosity": "low"}}
+    merged = {"personalization": {"aboutUser": "CSM leader"}}
     mock_svc = AsyncMock()
     mock_svc.update_user_settings = AsyncMock(return_value=merged)
 
     with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
         response = client.patch(
             "/settings",
-            json={"settings": {"personalization": {"voice": "friendly", "style": "balanced", "verbosity": "low"}}},
+            json={"settings": {"personalization": {"aboutUser": " CSM leader "}}},
         )
 
     assert response.status_code == 200
     assert mock_svc.update_user_settings.await_args.kwargs["settings"] == {
-        "personalization": {"voice": "friendly", "style": "balanced", "verbosity": "low"}
+        "personalization": {"aboutUser": "CSM leader"}
     }
 
 
-def test_update_settings_rejects_invalid_personalization_settings():
+def test_update_settings_rejects_agent_owned_personalization_keys():
+    """Response shaping is agent-owned; the user-settings PATCH rejects the
+    removed keys loudly instead of silently dropping them."""
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
     mock_svc = AsyncMock()
 
     with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
-        response = client.patch("/settings", json={"settings": {"personalization": {"verbosity": "LOW"}}})
+        for removed_key in ("voice", "style", "verbosity", "customInstructions"):
+            response = client.patch("/settings", json={"settings": {"personalization": {removed_key: "anything"}}})
+            assert response.status_code == 422
+            assert "configured per agent" in response.text
+        non_string = client.patch("/settings", json={"settings": {"personalization": {"aboutUser": 42}}})
 
-    assert response.status_code == 422
-    assert "settings.personalization.verbosity must be one of" in response.text
+    assert non_string.status_code == 422
+    assert "settings.personalization.aboutUser must be a string" in non_string.text
+    mock_svc.update_user_settings.assert_not_awaited()
     mock_svc.update_user_settings.assert_not_called()
 
 

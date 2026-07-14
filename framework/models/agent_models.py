@@ -19,7 +19,14 @@ from config.settings import (
 )
 from framework.llm.model_registry import normalize_llm_config
 from framework.models.core_models import BaseAgentInfo
-from framework.personalization import DEFAULT_PERSONALIZATION, normalize_style, normalize_verbosity, normalize_voice
+from framework.personalization import (
+    DEFAULT_STYLE,
+    DEFAULT_VERBOSITY,
+    DEFAULT_VOICE,
+    normalize_style,
+    normalize_verbosity,
+    normalize_voice,
+)
 
 AGENT_TOOL_COUNT_DESCRIPTION = (
     "Number of active direct agent_tools assignments; excludes flag-only capabilities and related sub-agents."
@@ -91,9 +98,9 @@ class AgentConfig(BaseAgentInfo):
     custom_instructions: str | None = None
     additional_context: dict[str, Any] | None = None
     max_turns: int = DEFAULT_MAX_TURNS
-    voice: str = DEFAULT_PERSONALIZATION["voice"]
-    style: str = DEFAULT_PERSONALIZATION["style"]
-    verbosity: str = DEFAULT_PERSONALIZATION["verbosity"]
+    voice: str = DEFAULT_VOICE
+    style: str = DEFAULT_STYLE
+    verbosity: str = DEFAULT_VERBOSITY
 
     # LLM generation parameters (agent-specific defaults)
     reasoning_effort: str | None = None  # Default reasoning effort for this agent (none, low, medium, high, xhigh, max)

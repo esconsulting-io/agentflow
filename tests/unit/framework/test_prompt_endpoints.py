@@ -136,7 +136,6 @@ class TestPromptConfigurationEndpoints:
             )
             mock_get_dynamic.assert_called_once_with(
                 "TestAgent",
-                role=None,
                 prompt_block_overrides=None,
             )
 

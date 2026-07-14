@@ -8,7 +8,6 @@ import pytest
 
 from config.settings import MAIN_AGENT_NAME
 from framework.context.tool_context import set_conversation_id, set_conversation_metadata
-from framework.models.enums import ExecutionType
 import framework.prompts  # noqa: F401 — trigger content discovery
 from framework.prompts.block_registry import (
     PromptBlockEmpty,
@@ -256,14 +255,10 @@ async def test_tasks_overview_registry_build_reuses_stored_conversation_start_sn
 
     monkeypatch.setattr(tasks, "execute_graphql", fake_execute)
     try:
-        first = await prompt_block_registry.build_blocks(
-            MAIN_AGENT_NAME, role=ExecutionType.AGENT, names=["tasks_overview"]
-        )
+        first = await prompt_block_registry.build_blocks(MAIN_AGENT_NAME, names=["tasks_overview"])
         prompt_block_registry.invalidate_block_cache("tasks_overview", tenant_id="tenant-a")
         set_conversation_metadata({TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY: first["tasks_overview"]})
-        second = await prompt_block_registry.build_blocks(
-            MAIN_AGENT_NAME, role=ExecutionType.AGENT, names=["tasks_overview"]
-        )
+        second = await prompt_block_registry.build_blocks(MAIN_AGENT_NAME, names=["tasks_overview"])
     finally:
         prompt_block_registry.invalidate_block_cache("tasks_overview", tenant_id="tenant-a")
         set_conversation_id(None)

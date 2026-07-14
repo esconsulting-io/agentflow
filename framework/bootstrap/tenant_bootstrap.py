@@ -391,7 +391,6 @@ async def _sync_prompt_defaults(db: Any) -> int:
                     "dynamic_block_ids": json.dumps(
                         get_default_dynamic_block_ids(
                             agent_name,
-                            role=agent_roles[agent_name],
                             prompt_block_overrides=prompt_block_overrides,
                         )
                     ),

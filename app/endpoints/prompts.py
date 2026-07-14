@@ -38,7 +38,6 @@ from config.settings import (
     DEFAULT_RETRIEVAL_TOP_K,
 )
 from framework.agents.agent import Agent
-from framework.agents.identity import is_main_agent
 from framework.context.entity_resolvers import resolve_entities
 from framework.context.tool_context import (
     set_agent_id,
@@ -130,7 +129,6 @@ def _get_default_prompt_config(
     )
     dynamic_block_ids = get_default_dynamic_block_ids(
         agent_name,
-        role=role,
         prompt_block_overrides=prompt_block_overrides,
     )
     return {
@@ -185,7 +183,6 @@ def _reconcile_saved_prompt_config(
     allowed_dynamic_block_ids = set(
         get_configurable_dynamic_block_ids(
             agent_name,
-            role=role,
             prompt_block_overrides=prompt_block_overrides,
         )
     )
@@ -304,7 +301,6 @@ async def _build_prompt_preview(
     prompt_config = {"dynamic_block_ids": request.dynamic_block_ids}
     context_blocks_snapshot, _ = await build_registered_prompt_blocks(
         agent_name,
-        role=role,
         prompt_config=prompt_config,
         db_prompt_blocks=db_prompt_blocks,
     )
@@ -498,7 +494,7 @@ async def preview_system_prompt(
             get_agent_by_id(id),
         )
 
-        personalization_data = _extract_personalization(user_settings) if is_main_agent(agent) else None
+        personalization_data = _extract_personalization(user_settings)
         if personalization_data is not None:
             set_personalization(personalization_data)
         set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)
@@ -616,7 +612,6 @@ async def preview_system_prompt(
                 Awaitable[Any],
                 build_registered_prompt_blocks(
                     agent.name,
-                    role=_role(agent),
                     registry=prompt_block_registry,
                     prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
                 ),
@@ -692,7 +687,6 @@ async def preview_system_prompt(
 
         request_context = _build_request_context(
             current_user=current_user,
-            agent_name=agent.name,
             user_settings=user_settings,
             client_timezone=request.client_timezone,
             user_profile=user_profile,

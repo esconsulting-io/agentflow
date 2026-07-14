@@ -4,7 +4,6 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.context.tool_context import clear_context, set_tools
-from framework.models.enums import ExecutionType
 import framework.prompts  # noqa: F401 — trigger content discovery  # pyright: ignore[reportUnusedImport]
 from framework.prompts.block_registry import (
     PromptBlockEmpty,
@@ -130,11 +129,11 @@ async def test_warm_enabled_cache_does_not_leak_when_tool_is_disabled(monkeypatc
         new=AsyncMock(side_effect=lambda cache_keys: cache_keys),
     ):
         set_tools(None)
-        preloaded = await registry.build_blocks("MainAgent", role=ExecutionType.AGENT, names=["background_delegation"])
+        preloaded = await registry.build_blocks("MainAgent", names=["background_delegation"])
         set_tools(["get_sub_agent_progress"])
-        enabled = await registry.build_blocks("MainAgent", role=ExecutionType.AGENT, names=["background_delegation"])
+        enabled = await registry.build_blocks("MainAgent", names=["background_delegation"])
         set_tools([])
-        disabled = await registry.build_blocks("MainAgent", role=ExecutionType.AGENT, names=["background_delegation"])
+        disabled = await registry.build_blocks("MainAgent", names=["background_delegation"])
 
     assert preloaded == enabled
     assert "background_delegation" in enabled

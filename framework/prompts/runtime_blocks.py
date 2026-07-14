@@ -231,7 +231,6 @@ def route_registered_prompt_blocks(
 def get_configurable_dynamic_block_ids(
     agent_name: str,
     *,
-    role: Any = None,
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
     registry: PromptBlockRegistry = prompt_block_registry,
 ) -> list[str]:
@@ -241,10 +240,8 @@ def get_configurable_dynamic_block_ids(
         (reg, override)
         for reg, override in prompt_block_registrations_with_overrides(
             agent_name=agent_name,
-            role=role,
             registrations=registry.list(
                 None if overrides else agent_name,
-                role=None if overrides else role,
                 block_type="dynamic",
                 renderable_only=True,
             ),
@@ -259,14 +256,12 @@ def get_configurable_dynamic_block_ids(
 def get_default_dynamic_block_ids(
     agent_name: str,
     *,
-    role: Any = None,
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
     registry: PromptBlockRegistry = prompt_block_registry,
 ) -> list[str]:
     """Return the default configurable dynamic block selection for ``agent_name``."""
     return get_configurable_dynamic_block_ids(
         agent_name,
-        role=role,
         prompt_block_overrides=prompt_block_overrides,
         registry=registry,
     )
@@ -276,7 +271,6 @@ def configured_dynamic_block_names(
     agent_name: str,
     prompt_config: Mapping[str, Any] | None,
     *,
-    role: Any = None,
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
     registry: PromptBlockRegistry = prompt_block_registry,
 ) -> list[str] | None:
@@ -294,10 +288,8 @@ def configured_dynamic_block_names(
     overrides = validate_prompt_block_overrides(prompt_block_overrides)
     registrations = prompt_block_registrations_with_overrides(
         agent_name=agent_name,
-        role=role,
         registrations=registry.list(
             None if overrides else agent_name,
-            role=None if overrides else role,
             block_type="dynamic",
             renderable_only=True,
         ),
@@ -320,7 +312,6 @@ def route_configured_registered_prompt_blocks(
     blocks: Mapping[str, str] | None,
     *,
     agent_name: str,
-    role: Any = None,
     prompt_config: Mapping[str, Any] | None = None,
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
     registry: PromptBlockRegistry = prompt_block_registry,
@@ -329,7 +320,6 @@ def route_configured_registered_prompt_blocks(
     selected_names = configured_dynamic_block_names(
         agent_name,
         prompt_config,
-        role=role,
         prompt_block_overrides=prompt_block_overrides,
         registry=registry,
     )

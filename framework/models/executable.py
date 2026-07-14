@@ -262,6 +262,18 @@ class ExecutionContext:
         if self.root_call_id is None:
             self.root_call_id = self.call_id
 
+    @property
+    def execution_role(self) -> ExecutionType:
+        """Position-based role for this execution, keyed on depth not agent type.
+
+        ``AGENT`` at the conversation root (``depth == 0``) — the agent powering
+        the chat, whether MainAgent or a sub-agent chosen as the root — and
+        ``SUB_AGENT`` for a delegated execution (``depth > 0``). ``depth`` starts
+        at 0 on construction and is only incremented by the tool executor when
+        dispatching a sub-agent.
+        """
+        return ExecutionType.AGENT if self.depth == 0 else ExecutionType.SUB_AGENT
+
     def next_seq(self) -> int:
         """Get the next sequence number and increment the counter.
 

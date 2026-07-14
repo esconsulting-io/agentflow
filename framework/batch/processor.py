@@ -1334,6 +1334,12 @@ async def process_async_job(
                     "parent_agent_id": parent_agent_id,
                     "expected_relationship_fingerprints": expected_relationship_fingerprints,
                 }
+            depth = request_payload.get("depth")
+            if isinstance(depth, bool) or not isinstance(depth, int) or depth < 1:
+                raise ValueError(
+                    "sub_agent_async job requires an integer 'depth' >= 1 — a delegated "
+                    "sub-agent never runs at the conversation-root position (depth 0)"
+                )
             await process_sub_agent_job(
                 job_id=job_id,
                 sub_agent=sub_agent,
@@ -1345,6 +1351,7 @@ async def process_async_job(
                 parent_call_id=parent_call_id,
                 root_call_id=root_call_id,
                 scoped_history=scoped_history,
+                depth=depth,
                 initial_seq=request_payload.get("initial_seq"),
                 model=request_payload.get("model"),
                 temperature=request_payload.get("temperature"),
@@ -3011,6 +3018,7 @@ async def process_sub_agent_job(
     parent_call_id: str,
     root_call_id: str | None,
     scoped_history: list[dict[str, Any]],
+    depth: int,
     initial_seq: int | None = None,
     model: str | None = None,
     temperature: float | None = None,
@@ -3055,6 +3063,7 @@ async def process_sub_agent_job(
             "conversation_id": conversation_id,
             "message_id": message_id,
             "conversation_history": scoped_history,
+            "depth": depth,
             "initial_seq": initial_seq,
             "model": model,
             "temperature": temperature,

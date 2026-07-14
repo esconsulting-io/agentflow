@@ -126,7 +126,6 @@ async def test_list_context_blocks_returns_session_metadata_without_content(monk
     assert calls == [
         {
             "agent_name": "RuntimeAgent",
-            "role": "agent",
             "block_type": "dynamic",
             "renderable_only": True,
         }
@@ -167,7 +166,7 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
 
     def _list(agent_name: str, **kwargs: Any) -> list[PromptBlockRegistration]:
         assert agent_name == "RuntimeAgent"
-        assert kwargs == {"role": "agent", "block_type": "dynamic", "renderable_only": True}
+        assert kwargs == {"block_type": "dynamic", "renderable_only": True}
         return [
             _reg("personalization", order=1),
             _reg("available_artifacts", order=2, category="capabilities"),
@@ -176,7 +175,6 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
     async def _build_blocks(
         agent_name: str,
         *,
-        block_type: str | None = None,
         names: list[str] | None = None,
         raise_on_error: bool = False,
         **_kwargs: Any,
@@ -185,7 +183,6 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
         build_calls.append(
             {
                 "agent_name": agent_name,
-                "block_type": block_type,
                 "names": list(names or []),
                 "raise_on_error": raise_on_error,
                 "bearer_token": get_bearer_token(),
@@ -231,7 +228,6 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
     assert result["status"] == "partial"
     assert result["include_content"] is False
     assert [call["names"] for call in build_calls] == [["personalization"], ["available_artifacts"]]
-    assert all(call["block_type"] == "dynamic" for call in build_calls)
     assert all(call["raise_on_error"] is True for call in build_calls)
     assert all(call["agent_name"] == "RuntimeAgent" for call in build_calls)
     assert all(call["bearer_token"] == "token-123" for call in build_calls)
@@ -241,7 +237,9 @@ async def test_build_context_blocks_binds_runtime_scope_and_redacts_content(monk
     assert all(call["skills"] == ["skill-a"] for call in build_calls)
     assert all(call["artifacts"] == [] for call in build_calls)
     assert all(call["knowledge_bases"] == ["kb-a", "kb-b"] for call in build_calls)
-    assert all(call["personalization"] is None for call in build_calls)
+    # User identity context is always provided; the agent's about_user block
+    # assignment decides whether it renders. Response shaping is agent-owned.
+    assert all(call["personalization"] == {"aboutUser": "Sales leader"} for call in build_calls)
     assert all(call["available_tool_names"] == frozenset({"load_wiki", "retrieval"}) for call in build_calls)
 
     by_name = {block["name"]: block for block in result["blocks"]}
@@ -294,7 +292,7 @@ async def test_preload_context_blocks_returns_per_block_status(monkeypatch):
         return {}
 
     def _list(_agent_name: str, **kwargs: Any) -> list[PromptBlockRegistration]:
-        assert kwargs == {"role": "agent", "block_type": "dynamic", "renderable_only": True}
+        assert kwargs == {"block_type": "dynamic", "renderable_only": True}
         return [
             _reg("ok_block", order=1),
             _reg("empty_block", order=2),
@@ -304,7 +302,6 @@ async def test_preload_context_blocks_returns_per_block_status(monkeypatch):
     async def _build_blocks(
         agent_name: str,
         *,
-        block_type: str | None = None,
         names: list[str] | None = None,
         raise_on_error: bool = False,
         **_kwargs: Any,
@@ -313,7 +310,6 @@ async def test_preload_context_blocks_returns_per_block_status(monkeypatch):
         build_calls.append(
             {
                 "agent_name": agent_name,
-                "block_type": block_type,
                 "names": list(names or []),
                 "raise_on_error": raise_on_error,
                 "skills": get_skills(),
@@ -347,7 +343,6 @@ async def test_preload_context_blocks_returns_per_block_status(monkeypatch):
         "error_block": "error",
     }
     assert [call["names"] for call in build_calls] == [["ok_block"], ["empty_block"], ["error_block"]]
-    assert all(call["block_type"] == "dynamic" for call in build_calls)
     assert all(call["raise_on_error"] is True for call in build_calls)
     assert all(call["skills"] == ["skill-warm"] for call in build_calls)
     assert all(call["artifacts"] == ["artifact-warm"] for call in build_calls)
@@ -364,7 +359,7 @@ async def test_preload_context_blocks_skips_non_preloadable_blocks(monkeypatch):
         return {}
 
     def _list(_agent_name: str, **kwargs: Any) -> list[PromptBlockRegistration]:
-        assert kwargs == {"role": "agent", "block_type": "dynamic", "renderable_only": True}
+        assert kwargs == {"block_type": "dynamic", "renderable_only": True}
         return [
             _reg("cached_context", order=1),
             _reg("turn_context", order=2, scope="turn"),
@@ -439,7 +434,7 @@ async def test_preload_context_blocks_respects_prompt_block_metadata_overrides(m
 
     def _list(agent_name: str | None, **kwargs: Any) -> list[PromptBlockRegistration]:
         assert agent_name is None
-        assert kwargs == {"role": None, "block_type": "dynamic", "renderable_only": True}
+        assert kwargs == {"block_type": "dynamic", "renderable_only": True}
         return [
             _reg("cached_context", order=10),
             _reg("turn_context", order=20, scope="turn"),
@@ -479,7 +474,6 @@ async def test_bind_runtime_omits_wiki_block_when_agent_lacks_load_wiki(monkeypa
     """The build seam binds the agent's tool catalog before rendering, so a
     tool-gated block (available_wiki) renders exactly as the live prompt does:
     omitted when the agent cannot call ``load_wiki``."""
-    from framework.models.enums import ExecutionType
     from framework.prompts.block_registry import prompt_block_registry
 
     async def _no_kb_scope(**_kwargs: Any):
@@ -506,7 +500,6 @@ async def test_bind_runtime_omits_wiki_block_when_agent_lacks_load_wiki(monkeypa
         assert wiki_reg is not None
         block = await context_blocks._build_one_block(
             agent_name="RuntimeAgent",
-            role=ExecutionType.AGENT,
             registration=wiki_reg,
             include_content=True,
         )

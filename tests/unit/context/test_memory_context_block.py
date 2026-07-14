@@ -11,7 +11,6 @@ from framework.context.tool_context import (
     set_memory_policy,
 )
 from framework.database.base import MemoryData
-from framework.models.enums import ExecutionType
 import framework.prompts  # noqa: F401 — trigger content discovery
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.user_memory_snapshot import (
@@ -183,10 +182,10 @@ async def test_registry_build_reuses_stored_conversation_start_snapshot(monkeypa
 
     monkeypatch.setattr("framework.memory.memory_service.list_core_memories", fake_list)
     try:
-        first = await prompt_block_registry.build_blocks("MainAgent", role=ExecutionType.AGENT, names=["user_memory"])
+        first = await prompt_block_registry.build_blocks("MainAgent", names=["user_memory"])
         prompt_block_registry.invalidate_block_cache("user_memory", tenant_id="t")
         set_conversation_metadata(_stored_snapshot_metadata(first["user_memory"]))
-        second = await prompt_block_registry.build_blocks("MainAgent", role=ExecutionType.AGENT, names=["user_memory"])
+        second = await prompt_block_registry.build_blocks("MainAgent", names=["user_memory"])
     finally:
         prompt_block_registry.invalidate_block_cache("user_memory", tenant_id="t")
 

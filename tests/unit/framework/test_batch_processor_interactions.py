@@ -300,6 +300,7 @@ async def test_background_sub_agent_job_passes_blocking_false_to_runner(monkeypa
         parent_call_id="parent-bg",
         root_call_id="root-bg",
         scoped_history=[],
+        depth=1,
     )
 
     assert sub_agent.blocking is False

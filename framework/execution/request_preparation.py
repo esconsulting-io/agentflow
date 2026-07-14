@@ -3,7 +3,6 @@ from __future__ import annotations
 from html import escape
 from typing import Any
 
-from framework.agents.identity import is_main_agent_name
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
@@ -69,7 +68,6 @@ async def _load_prompt_configs(user_id: str) -> dict[str, Any]:
 def _build_request_context(
     *,
     current_user,
-    agent_name: str | None = None,
     user_settings: dict[str, Any],
     client_timezone: str | None,
     user_profile: dict[str, Any] | None = None,
@@ -94,7 +92,9 @@ def _build_request_context(
         if user_profile.get("is_manager"):
             request_context.user_is_manager = True
 
-    personalization_data = _extract_personalization(user_settings) if is_main_agent_name(agent_name) else None
+    # Personalization is always provided; the per-agent ``personalization``
+    # block assignment decides whether it renders for the executing agent.
+    personalization_data = _extract_personalization(user_settings)
     if personalization_data is not None:
         request_context.personalization = personalization_data
 

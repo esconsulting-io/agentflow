@@ -117,11 +117,14 @@ mutated, and the sub-agent context block in `prompts/static/25-sub_agent_context
 keep their final response focused.
 
 ### Response Personalization
-Per-user response personalization is delivered through `framework/personalization.py` (canonical `voice`,
-`style`, `aboutUser`, `customInstructions` shape) plus `prompts/dynamic/personalization/PROMPT.py`. The block is a
-MainAgent-only session block keyed by a stable `personalization_cache_scope_key` so cached output flips when the
-runtime `personalization` contextvar changes; per-agent `voice` / `style` defaults from the `@agent` / `@sub_agent`
-decorators set the floor when the user hasn't overridden them.
+Response shaping is agent-owned. The `agents.voice` / `agents.style` / `agents.verbosity` /
+`agents.custom_instructions` columns are the single source: every agent renders its own configuration as a
+`<response_preferences>` system block (`_build_agent_response_preferences_block`), and per-call overrides —
+chat request fields or the sub-agent tool schema — merge into `RuntimeContext.agent_response_preferences`.
+User settings carry identity context only (`settings.personalization.aboutUser`, validated by
+`framework/personalization.py`, which rejects the removed response-shaping keys). That text renders through
+`prompts/dynamic/about_user/PROMPT.py`, a per-agent-assigned session block keyed by a stable
+`personalization_cache_scope_key` so cached output flips when the runtime `personalization` contextvar changes.
 
 ### SnowflakeAgent
 `SnowflakeAgent` is a MainAgent sub-agent for tenant Snowflake analytics. It registers unconditionally — there is no
@@ -234,9 +237,10 @@ async def render(ctx: PromptContext) -> str:
     ...
 ```
 - `name`: optional unique block id; during `prompts/dynamic/<name>/PROMPT.py` discovery it defaults to the folder name, and direct imports fall back to the function name
-- `agents`: `list[str] | None` — exact agent names that receive this block. Omit for all agents.
-- `roles`: `list["agent" | "sub_agent"] | None` — execution roles that receive this block. Use for role-wide
-  targeting; keep `agents` for exact-name exceptions.
+- `agents`: `list[str] | None` — exact agent names that receive this block. Omit for all agents. On a
+  `configurable=True` block the list is the code-agent default assignment: user-created agents (no code
+  implementation) can always be assigned the block and get it by default; per-agent prompt configs own the
+  durable selection. Dynamic blocks cannot declare `roles` — that axis is static-only.
 - `tier`: `"agent"` | `"session"` — cache scope (session = per-request, agent = per-agent)
 - `ttl`: TTL seconds for cached content (1-3600 seconds when set)
 - `message`: `"system"` or `"user"` — final model-message placement
@@ -248,7 +252,7 @@ async def render(ctx: PromptContext) -> str:
 - `configurable`: surfaces the block in the prompt configuration UI
 - If the builder takes `ctx`/`context`, the registry passes `PromptContext`; if it takes `agent_name: str`, the registry passes the current agent name.
 
-`static_block(name, content, *, agents, roles, category, order, description)` — immediate one-shot registration for fixed content (no builder function).
+`static_block(name, content, *, agents, roles, category, order, description)` — immediate one-shot registration for fixed content (no builder function). `roles` matches the agent's class kind (`@agent` vs `@sub_agent`) and is valid only for static blocks; class kind never varies with execution position.
 
 ## @entity_resolver Decorator
 
@@ -368,9 +372,10 @@ async def render() -> str:
     ...
 ```
 
-**Discovery + inclusion rules** — each block declares its own exact-name `agents=[...]` targeting, role-wide
-`roles=[...]` targeting, or neither. Inclusion is computed from the registry. Omit both keys for all agents; empty
-lists are rejected as ambiguous.
+**Discovery + inclusion rules** — each block declares its own exact-name `agents=[...]` targeting or neither
+(static blocks may instead declare class-kind `roles=[...]`). Inclusion is computed from the registry; configurable
+dynamic blocks additionally target every user-created agent by default. Omit the keys for all agents; empty lists
+are rejected as ambiguous.
 
 **Pipeline scaffold for dynamic blocks** — `framework/prompts/data/` collapses the fetch → extract → skip →
 render → wrap → cache-on-degrade pattern into a single declarative call:
@@ -389,7 +394,7 @@ render → wrap → cache-on-degrade pattern into a single declarative call:
 
 **Runtime routing** — `framework/prompts/runtime_blocks.py` routes enabled blocks to system messages, user prefixes, or user reminders based on `message`, `scope`, `tags`, and `order`. `framework/prompts/system_context.py` owns generated `<system_context>`, `<system_events>`, and `<system_reminders>` wrappers.
 
-**Company context** — `prompts/dynamic/company_context/PROMPT.py` is a MainAgent-only session block that injects
+**Company context** — `prompts/dynamic/company_context/PROMPT.py` is a configurable session block (default-assigned to MainAgent and user-created agents) that injects
 HTML-escaped `<company_context>` with `company_name` and `overview` from `brand_profile`. Rich brand details still
 require `load_skill("brand")` so the full brand skill stays on the progressive-disclosure path.
 

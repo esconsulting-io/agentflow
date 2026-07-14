@@ -853,6 +853,35 @@ def test_create_conversation_returns_persisted_shell():
     assert create_mock.await_args.kwargs["agent_id"] == "agent_1"
 
 
+def test_create_conversation_accepts_sub_agent_id():
+    """Any existing active agent id — including a user-created sub-agent chosen as
+    the chat root — is accepted and pinned to the conversation; creation validates
+    existence via ``get_agent_by_id`` rather than restricting to main agents."""
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    conv = _make_conversation(conversation_id="conv_sub", agent_id="sub_agent_db_id", origin_type="user_chat")
+
+    with (
+        _mock_agent_lookup("sub_agent_db_id"),
+        patch.object(
+            conversations.ConversationService,
+            "create_conversation",
+            new=AsyncMock(return_value=conv),
+        ) as create_mock,
+    ):
+        response = client.post(
+            "/conversations",
+            json={"agent_id": "sub_agent_db_id", "origin_type": "user_chat"},
+        )
+
+    assert response.status_code == 200
+    body = response.json()
+    assert body["created"] is True
+    assert body["conversation"]["agent_id"] == "sub_agent_db_id"
+    create_mock.assert_awaited_once()
+    assert create_mock.await_args.kwargs["agent_id"] == "sub_agent_db_id"
+
+
 def test_create_conversation_defaults_to_main_agent_database_id():
     app = _build_test_app(_test_user)
     client = TestClient(app)

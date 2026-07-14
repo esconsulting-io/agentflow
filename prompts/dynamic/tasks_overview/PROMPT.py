@@ -74,6 +74,7 @@ def _task_total(response: dict[str, object], field: str) -> int:
 @prompt_block(
     name="tasks_overview",
     agents=[MAIN_AGENT_NAME, "TasksAgent"],
+    configurable=True,
     ttl=3600,
     scope_key=_conversation_scope_key,
     agent_cache_scope="shared",

@@ -4,8 +4,8 @@ Lightweight always-on counterpart to the templated ``brand`` skill.
 The skill exposes only its name + description via ``available_skills``;
 the actual company identity strings (and the rest of the brand body)
 require a ``load_skill("brand")`` call before the model can read them.
-This block puts company name + overview directly in MainAgent's system
-prompt so they're always visible without that round trip; the rich
+This block puts company name + overview directly in the assigned agent's
+system prompt so they're always visible without that round trip; the rich
 brand details (colors, typography, hierarchy) stay on the
 progressive-disclosure path.
 

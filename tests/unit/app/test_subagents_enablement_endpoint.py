@@ -122,6 +122,9 @@ async def test_create_sub_agent_invalidates_parent_and_created_child_caches(
 
     assert result.id == "child"
     assert result.custom_instructions == "Preserve exact account research instructions."
+    # A user-created sub-agent has no code implementation, so it carries its own
+    # tools and is eligible as a chat root.
+    assert result.inherits_parent_tools is False
     assert invalidated_agent_ids == ["parent", "child", "secondary-parent"]
 
 

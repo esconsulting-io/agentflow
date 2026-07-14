@@ -33,7 +33,19 @@ def prompt_block_targets_runtime_agent(
     agent_name: str | None,
     role: ExecutionType | str | None = None,
 ) -> bool:
-    """Return whether a prompt block registration targets the runtime agent."""
+    """Return whether a prompt block registration targets the runtime agent.
+
+    Dynamic blocks are identity-scoped: a block belongs to the agents named in
+    ``agents`` (empty = every agent), plus — for configurable dynamic blocks —
+    every user-created agent (no code implementation class). ``agents`` on a
+    configurable dynamic block is therefore the code-agent default assignment;
+    per-agent prompt configs own the durable selection.
+
+    ``roles`` is a static-block-only axis matching the agent's class kind
+    (``@agent`` vs ``@sub_agent``); class kind never varies with execution
+    position, so the same agent renders the same static blocks as conversation
+    root and as a delegated child.
+    """
     if agent_name is None:
         return True
 
@@ -43,6 +55,14 @@ def prompt_block_targets_runtime_agent(
         return True
     if agents and agent_name in agents:
         return True
+
+    if getattr(reg, "block_type", None) == "dynamic":
+        if not getattr(reg, "configurable", False):
+            return False
+        from framework.agents.agent_factory import AgentFactory
+
+        AgentFactory.ensure_implementations_registered()
+        return not AgentFactory.is_registered(agent_name)
 
     if not roles:
         return False

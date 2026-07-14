@@ -208,7 +208,7 @@ def get_agent_defaults(agent_name: str, *, role: Any = None) -> dict[str, Any]:
     return {
         "agent_name": agent_name,
         "static_block_ids": list(get_agent_blocks(agent_name, role=role)),
-        "dynamic_block_ids": get_default_dynamic_block_ids(agent_name, role=role),
+        "dynamic_block_ids": get_default_dynamic_block_ids(agent_name),
         "available_agents": list_agents(),
     }
 
@@ -309,7 +309,6 @@ def validate_prompt_configuration(agent_name: str, blocks_config: dict[str, Any]
     allowed_dynamic_block_ids = set(
         get_configurable_dynamic_block_ids(
             agent_name,
-            role=role,
             prompt_block_overrides=effective_prompt_block_overrides,
         )
     )

@@ -7,7 +7,6 @@ import pytest
 
 from framework.context.tool_context import clear_context, set_tools
 from framework.database.base import WikiDirectorySummaryData, WikiPageSummaryData
-from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import PromptBlockEmpty
 from framework.prompts.runtime_blocks import get_default_dynamic_block_ids
 from prompts.dynamic.available_wiki import PROMPT as available_wiki_prompt
@@ -51,7 +50,7 @@ async def test_available_wiki_raises_empty_without_user_context() -> None:
 
 
 async def test_available_wiki_is_default_dynamic_prompt_block() -> None:
-    assert "available_wiki" in get_default_dynamic_block_ids("MainAgent", role=ExecutionType.AGENT)
+    assert "available_wiki" in get_default_dynamic_block_ids("MainAgent")
 
 
 async def test_available_wiki_skips_cache_when_load_wiki_unavailable() -> None:
@@ -86,11 +85,11 @@ async def test_available_wiki_warm_enabled_cache_does_not_leak_when_tool_is_disa
         ),
     ):
         set_tools(None)
-        preloaded = await registry.build_blocks("MainAgent", role=ExecutionType.AGENT, names=["available_wiki"])
+        preloaded = await registry.build_blocks("MainAgent", names=["available_wiki"])
         set_tools(["load_wiki"])
-        enabled = await registry.build_blocks("MainAgent", role=ExecutionType.AGENT, names=["available_wiki"])
+        enabled = await registry.build_blocks("MainAgent", names=["available_wiki"])
         set_tools([])
-        disabled = await registry.build_blocks("MainAgent", role=ExecutionType.AGENT, names=["available_wiki"])
+        disabled = await registry.build_blocks("MainAgent", names=["available_wiki"])
 
     assert preloaded == enabled
     count_pages.assert_awaited_once()

@@ -90,14 +90,14 @@ canonical name):
 **Dynamic blocks** (`prompts/dynamic/<name>/PROMPT.py` with `@prompt_block` on an
 async render function; the folder name is the canonical block name):
 - `crm_context/`, `crm_field_mappings/` -- CRM user/org context via GraphQL
-- `company_context/` -- Tenant company name + overview from the brand profile (MainAgent-only)
+- `company_context/` -- Tenant company name + overview from the brand profile (assigned per agent; MainAgent + user-created by default)
 - `available_knowledge_bases/` -- XML catalog of KBs the agent can search
 - `available_artifacts/` -- XML catalog of artifact types the agent can emit
 - `available_skills/` -- XML catalog of skills the agent can load on demand
 - `available_wiki/` -- Compact map of the user's synthesized memory pages
 - `background_delegation/` -- Background sub-agent delegation guidance for the orchestrator
 - `tasks_overview/` -- Outstanding/overdue task counts
-- `user_memory/`, `personalization/` -- Stored profile + preferences
+- `user_memory/`, `about_user/` -- Stored profile + user identity context
 
 ### 2.3 Skills
 

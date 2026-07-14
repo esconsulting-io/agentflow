@@ -38,8 +38,8 @@ class _RecordingLLMService(MockLLMService):
         return await super().create_response(*args, **kwargs)
 
 
-async def _run_chat(agent: Agent, **param_kwargs) -> None:
-    context = ExecutionContext(call_id="call_1", root_call_id="call_1")
+async def _run_chat(agent: Agent, *, depth: int = 0, **param_kwargs) -> None:
+    context = ExecutionContext(call_id="call_1", root_call_id="call_1", depth=depth)
     params = LLMCallOverrides(**param_kwargs) if param_kwargs else None
     async for _ in agent.chat(messages=[{"role": "user", "content": "hi"}], context=context, params=params):
         pass
@@ -93,7 +93,8 @@ async def test_sub_agent_llm_config_max_tokens_reaches_request():
         llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.0, "max_tokens": 4096},
     )
 
-    await _run_chat(sub_agent)
+    # Delegated position (depth > 0): the sub-agent runs under a parent.
+    await _run_chat(sub_agent, depth=1)
 
     assert service.create_response_calls[0]["max_tokens"] == 4096
     assert service.create_response_calls[0]["execution_role"] == "sub_agent"
@@ -129,7 +130,7 @@ async def test_per_call_model_and_generation_config_reaches_request():
 
 
 @pytest.mark.asyncio
-async def test_sub_agent_per_call_model_keeps_sub_agent_execution_role():
+async def test_delegated_sub_agent_per_call_model_keeps_sub_agent_execution_role():
     service = _RecordingLLMService(responses=["ok"])
     sub_agent = SubAgent(
         name="SummarySubAgent",
@@ -137,13 +138,29 @@ async def test_sub_agent_per_call_model_keeps_sub_agent_execution_role():
         llm_config={"model": "openai/gpt-5.4", "temperature": 0.2},
     )
 
-    await _run_chat(sub_agent, model="openai/gpt-5.4-mini")
+    await _run_chat(sub_agent, depth=1, model="openai/gpt-5.4-mini")
 
     call = service.create_response_calls[0]
     assert call["model"] == "openai/gpt-5.4-mini"
     assert call["execution_role"] == "sub_agent"
     assert call["reasoning_effort"] is None
     assert "model_" + "use_case" not in call
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_as_conversation_root_gets_agent_execution_role():
+    """Execution role keys on position: a sub-agent powering the chat as its
+    root (depth 0) gets root-agent defaults, not sub-agent defaults."""
+    service = _RecordingLLMService(responses=["ok"])
+    sub_agent = SubAgent(
+        name="RootSubAgent",
+        llm_service=service,
+        llm_config={"model": "openai/gpt-5.4", "temperature": 0.2},
+    )
+
+    await _run_chat(sub_agent)
+
+    assert service.create_response_calls[0]["execution_role"] == "agent"
 
 
 @pytest.mark.asyncio

@@ -180,6 +180,7 @@ async def test_process_sub_agent_job_skips_when_job_not_queued():
             parent_call_id="parent_1",
             root_call_id="root_1",
             scoped_history=[],
+            depth=1,
             request_context=None,
         )
 
@@ -213,6 +214,7 @@ async def test_process_sub_agent_job_cleans_up_registration_when_model_is_invali
             parent_call_id="parent_1",
             root_call_id="root_1",
             scoped_history=[],
+            depth=1,
             model="not-a-supported-model",
             request_context=None,
         )
@@ -371,6 +373,7 @@ async def test_process_sub_agent_job_cancels_running_job_when_token_is_set():
             parent_call_id="parent_1",
             root_call_id="root_1",
             scoped_history=[],
+            depth=1,
             request_context=None,
         )
 

@@ -30,6 +30,7 @@ from framework.agent_request_options import (
     validate_exact_non_empty_string,
     validate_optional_id_list,
 )
+from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.identity import is_main_agent
 from framework.database.connection import get_database
@@ -279,6 +280,12 @@ class SubAgentResponse(BaseModel):
     icon_color: str | None = None
     is_system_agent: bool
     created_by_user_id: str | None  # Auth0 user ID
+    inherits_parent_tools: bool = Field(
+        description=(
+            "True when this agent carries no tools of its own and instead inherits the "
+            "dispatching parent's tool scope, making it unusable as a chat root."
+        )
+    )
     tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
     enabled: bool
     enable_reflection: bool
@@ -363,6 +370,7 @@ async def _build_sub_agent_response(
         icon_color=agent.icon_color,
         is_system_agent=agent.is_system_agent,
         created_by_user_id=agent.created_by_user_id,
+        inherits_parent_tools=AgentFactory.inherits_parent_tools(agent.name),
         tool_count=tool_assignments.tool_count,
         enabled=enabled,
         enable_reflection=agent.enable_reflection,

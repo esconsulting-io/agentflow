@@ -322,15 +322,13 @@ class PromptMixin:
         return [message]
 
     def _build_agent_response_preferences_block(self, request_context: RuntimeContext | None) -> str | None:
-        """Render per-agent response defaults.
+        """Render the agent's own response defaults.
 
-        User personalization from the settings page is a MainAgent-only prompt
-        block. Sub-agents instead use their own AgentConfig defaults, optionally
-        overridden for one delegated call through private request context.
+        Response shaping (voice / style / verbosity) is agent-owned: the
+        agent's configuration is the single source, optionally overridden for
+        one call through private request context. User settings carry only
+        identity context (the ``about_user`` block).
         """
-        if self.role != ExecutionType.SUB_AGENT:
-            return None
-
         overrides = request_context.agent_response_preferences if request_context is not None else {}
 
         voice = normalize_voice(overrides.get("voice", self.config.voice))
@@ -428,7 +426,6 @@ class PromptMixin:
             session_block_names = configured_dynamic_block_names(
                 self.name,
                 prompt_config,
-                role=self.role,
                 prompt_block_overrides=agent_prompt_block_overrides,
             )
             if isinstance(snapshot, dict):
@@ -447,8 +444,6 @@ class PromptMixin:
                     )
                 build_blocks_coro = prompt_block_registry.build_blocks(
                     self.name,
-                    role=self.role,
-                    block_type="dynamic",
                     names=session_block_names,
                     metadata_overrides=agent_prompt_block_overrides,
                 )

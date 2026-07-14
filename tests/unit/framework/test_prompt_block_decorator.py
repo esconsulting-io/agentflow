@@ -64,13 +64,14 @@ def test_omitted_agents_target_every_agent_block_lookup():
     assert "shared_static_block" in get_agent_blocks("RecordsAgent", role=ExecutionType.SUB_AGENT)
 
 
-def test_prompt_context_uses_explicit_role():
-    from framework.models.enums import ExecutionType
-    from framework.prompts.block_registry import PromptContext
+def test_dynamic_prompt_block_rejects_roles_targeting():
+    from framework.prompts.block_registry import PromptBlockRegistration
 
-    ctx = PromptContext.current(agent_name="PromptContextProbeAgent", role=ExecutionType.SUB_AGENT)
+    async def _builder() -> str:
+        return "content"
 
-    assert ctx.role == "sub_agent"
+    with pytest.raises(ValueError, match="cannot declare roles targeting"):
+        PromptBlockRegistration(name="role_targeted_dynamic_probe", roles=["sub_agent"], builder=_builder)
 
 
 def test_role_targeted_prompt_block_requires_role():

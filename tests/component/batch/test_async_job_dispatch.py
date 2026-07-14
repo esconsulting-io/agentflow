@@ -827,6 +827,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         "root_call_id": "root_2",
         "raw_args": '{"message":"find meetings","blocking":false}',
         "scoped_history": scoped_history,
+        "depth": 2,
         "initial_seq": 77,
         "max_tokens": 321,
         "top_p": 0.55,
@@ -888,6 +889,7 @@ async def test_process_async_job_dispatches_sub_agent_run_from_persisted_payload
         parent_call_id="parent_2",
         root_call_id="root_2",
         scoped_history=scoped_history,
+        depth=2,
         initial_seq=77,
         model=None,
         temperature=None,
@@ -959,6 +961,7 @@ async def test_process_async_job_rejects_non_bool_sub_agent_skip_initial_pending
         "parent_call_id": "parent_2",
         "root_call_id": "root_2",
         "raw_args": '{"message":"find meetings","blocking":false}',
+        "depth": 1,
         "skip_initial_pending_injection_check": "true",
     }
 
@@ -995,6 +998,7 @@ async def test_process_async_job_rejects_non_bool_persist_trace_phases_flag():
         "parent_call_id": "parent_2",
         "root_call_id": "root_2",
         "raw_args": '{"message":"find meetings","blocking":false}',
+        "depth": 1,
         "persist_trace_phases": "true",
     }
 
@@ -1008,6 +1012,44 @@ async def test_process_async_job_rejects_non_bool_persist_trace_phases_flag():
     ):
         await process_async_job(
             job_id="job_bad_persist_trace_bool",
+            request_payload=payload,
+            tenant_id="tenant_a",
+            user_id=_USER_456,
+        )
+
+    process_sub_agent_job_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_process_async_job_rejects_sub_agent_without_delegated_depth():
+    """A background sub-agent is always delegated; a payload missing depth (or at
+    the root depth 0) fails loudly rather than running at the conversation root."""
+    sub_agent = _sub_agent_entry()
+    agent = _FakeAgent(name="MainAgent", tools={}, sub_agents={"MeetingsAgent": sub_agent})
+    payload = {
+        "operation": "sub_agent_async",
+        "agent_id": "agent_db_1",
+        "background_auth_mode": "internal_proxy",
+        "conversation_id": "conv_2",
+        "message_id": "msg_2",
+        "tool_call_id": "sub_call_1",
+        "tool_name": "MeetingsAgent",
+        "parent_call_id": "parent_2",
+        "root_call_id": "root_2",
+        "raw_args": '{"message":"find meetings","blocking":false}',
+        "depth": 0,
+    }
+
+    with (
+        patch("framework.batch.processor.get_status", new=AsyncMock(return_value={"status": "queued"})),
+        patch("framework.agents.agent_factory.AgentFactory.create_from_db", new=AsyncMock(return_value=agent)),
+        patch("framework.batch.processor.set_full_context"),
+        patch("framework.batch.processor.clear_context"),
+        patch("framework.batch.processor.process_sub_agent_job", new=AsyncMock()) as process_sub_agent_job_mock,
+        pytest.raises(ValueError, match="depth"),
+    ):
+        await process_async_job(
+            job_id="job_bad_sub_agent_depth",
             request_payload=payload,
             tenant_id="tenant_a",
             user_id=_USER_456,

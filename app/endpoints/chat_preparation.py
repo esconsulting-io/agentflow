@@ -323,7 +323,6 @@ async def _build_prompt_block_sources_for_agent(
             "registry": prompt_block_registry,
             "preload_only": preload_only,
             "prompt_config": prompt_config if isinstance(prompt_config, dict) else None,
-            "role": agent.role,
         }
         if db_prompt_blocks is not None:
             build_kwargs["db_prompt_blocks"] = db_prompt_blocks
@@ -1596,7 +1595,6 @@ async def _prepare_agent_chat_run(
     step_start = time.perf_counter()
     request_context = _build_request_context(
         current_user=current_user,
-        agent_name=agent.name,
         user_settings=user_settings,
         client_timezone=request.client_timezone,
         user_profile=user_profile,

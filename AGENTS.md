@@ -67,7 +67,7 @@ Every extension point is a single decorator or function call, all evaluated at i
 | `@tool(..., agent=MAIN_AGENT_NAME, agent_role="sub_agent", auth=..., supports_async=..., cache="never")` | Register a callable tool with explicit runtime, execution, and result-cache contracts | `tool_registry` | Import of `tools/**.py` |
 | `@artifact(type="...", ...)` in `artifacts/<type>/ARTIFACT.py` | Register an artifact type + its summarizer + its teaching prompt | `_DEFAULTS` + `_SUMMARIZERS` + `_STRICT_TYPES` | Import of the `ARTIFACT.py` during discovery |
 | `register_cached_tool(tool_name=..., summarizer=fn)` next to `@artifact` | Wire a tool's result cache to use the sibling artifact summarizer (replaces the old `@tool(cache_ref=True)` kwarg) | `_REGISTRY` in `framework.tools.result_summarizers` | Same import as `@artifact` |
-| `@prompt_block(name, agents=..., roles=...)` | Register a lazy async prompt-block builder | `prompt_block_registry` | Discovery/import of `prompts/dynamic/<name>/PROMPT.py` |
+| `@prompt_block(name, agents=...)` | Register a lazy async prompt-block builder | `prompt_block_registry` | Discovery/import of `prompts/dynamic/<name>/PROMPT.py` |
 | `static_block(name, content, ...)` | Register a static prompt block | Same registry as `@prompt_block` | Import time |
 | `@entity_resolver(system)` | Resolve `@mentions` from a given system to LLM context | `_resolvers[system]` | Import of `framework/context/resolvers/*.py` |
 | `system_kb(id, name, agents=[...], ...)` | Declare a knowledge base that syncs to every tenant DB | `SYSTEM_KB_SPECS` → synced during `bootstrap_tenant()` | Import of `framework/knowledge/system_kbs.py` / `framework/bootstrap/seed_kbs.py` |
@@ -100,9 +100,9 @@ Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10
 **Prompt block APIs**: tenant-admin CRUD/preview/cache invalidation lives under `/api/v1/prompt-blocks/*`; runtime
 block introspection/build/preload lives under `/api/v1/agent/{id}/context/*`.
 
-**Company context**: `prompts/dynamic/company_context/PROMPT.py` is a MainAgent-only, session-cached block that injects HTML-escaped `brand_profile` company name + overview as `<company_context>`. Rich brand details stay in the managed `brand` skill and are loaded on demand with `load_skill("brand")`.
+**Company context**: `prompts/dynamic/company_context/PROMPT.py` is a configurable, session-cached block (default-assigned to MainAgent and user-created agents) that injects HTML-escaped `brand_profile` company name + overview as `<company_context>`. Rich brand details stay in the managed `brand` skill and are loaded on demand with `load_skill("brand")`.
 
-**Response personalization**: `framework/personalization.py` defines the canonical `voice` / `style` / `aboutUser` / `customInstructions` shape consumed by `prompts/dynamic/personalization/PROMPT.py` (MainAgent-only, scoped to the runtime `personalization` contextvar). The `@agent` and `@sub_agent` decorators accept `voice` / `style` defaults persisted on `agents.voice` / `agents.style` (migration `0059_agent_voice_style_defaults.py`); per-call sub-agent invocations may override both via the sub-agent tool schema.
+**Response personalization**: response shaping is agent-owned — the `agents.voice` / `agents.style` / `agents.verbosity` / `agents.custom_instructions` columns are the single source, rendered for every agent by its `<response_preferences>` system block and overridable per call (chat request fields or the sub-agent tool schema, both merged into `RuntimeContext.agent_response_preferences`). User settings carry identity context only: `settings.personalization.aboutUser`, consumed by `prompts/dynamic/about_user/PROMPT.py` (assigned per agent — MainAgent and user-created agents by default — scoped to the runtime `personalization` contextvar). The settings PATCH rejects `voice` / `style` / `verbosity` / `customInstructions`.
 
 **External API keys**: `framework/services/tenant_external_api_key_service.py` exposes per-tenant overrides for non-LLM provider keys (Perplexity, NewsAPI, X bearer token, Reddit, TheirStack, TechnologyChecker, OpenCorporates, OpenWeather, YouTube). Tools resolve the tenant override before falling back to the platform `*_API_KEY` env vars. Reads/writes go through `/api/v1/llm/config` (`provider_type="external"`).
 
@@ -156,7 +156,7 @@ make db-shell     # psql shell
 | `tools/internal/load_skill.py` | Runtime skill loader scoped to the calling agent's assigned skill catalog |
 | `tools/users/user_tools.py` | User resolver tool (`resolve_users`) + shared user matching helpers |
 | `framework/security/redaction.py` | Shared redaction helpers for tool errors and external diagnostics |
-| `framework/personalization.py` | Canonical voice/style/aboutUser/customInstructions personalization shape + cache scope key |
+| `framework/personalization.py` | Voice/style/verbosity option catalogs + validators (agent-owned response shaping) and the aboutUser user-settings shape |
 | `framework/services/tenant_external_api_key_service.py` | Tenant-scoped external (non-LLM) API key overrides for tools, falling back to env vars |
 | `framework/knowledge/knowledge_base.py` | Core KB implementation (~1928 lines) |
 | `framework/knowledge/access_policy.py` | Shared KB read policy (tenant admin, public KBs, owner-created KBs) |

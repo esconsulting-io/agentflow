@@ -6,11 +6,14 @@ import hashlib
 import json
 from typing import Any, Final
 
+DEFAULT_VOICE: Final[str] = "default"
+DEFAULT_STYLE: Final[str] = "default"
+DEFAULT_VERBOSITY: Final[str] = "medium"
+
+# User-level personalization is identity context only. Response shaping
+# (voice / style / verbosity / custom instructions) is agent-owned: the
+# ``agents`` table columns are the single source, overridable per call.
 DEFAULT_PERSONALIZATION: Final[dict[str, str]] = {
-    "voice": "default",
-    "style": "default",
-    "verbosity": "medium",
-    "customInstructions": "",
     "aboutUser": "",
 }
 
@@ -63,17 +66,17 @@ def _normalize_option(value: Any, options: dict[str, tuple[str, str]], *, defaul
 
 def normalize_voice(value: Any) -> str:
     """Normalize a voice setting to a supported option."""
-    return _normalize_option(value, VOICE_OPTIONS, default=DEFAULT_PERSONALIZATION["voice"])
+    return _normalize_option(value, VOICE_OPTIONS, default=DEFAULT_VOICE)
 
 
 def normalize_style(value: Any) -> str:
     """Normalize a style setting to a supported option."""
-    return _normalize_option(value, STYLE_OPTIONS, default=DEFAULT_PERSONALIZATION["style"])
+    return _normalize_option(value, STYLE_OPTIONS, default=DEFAULT_STYLE)
 
 
 def normalize_verbosity(value: Any) -> str:
     """Normalize a verbosity setting to a supported option."""
-    return _normalize_option(value, VERBOSITY_OPTIONS, default=DEFAULT_PERSONALIZATION["verbosity"])
+    return _normalize_option(value, VERBOSITY_OPTIONS, default=DEFAULT_VERBOSITY)
 
 
 def validate_voice(value: Any, *, field_name: str = "voice") -> str:
@@ -96,17 +99,7 @@ def normalize_personalization_update(personalization: Any) -> dict[str, Any]:
     if not isinstance(personalization, dict):
         return {}
 
-    normalized = {key: value for key, value in personalization.items() if key in DEFAULT_PERSONALIZATION}
-    if "voice" in personalization:
-        normalized["voice"] = normalize_voice(personalization.get("voice"))
-    if "style" in personalization:
-        normalized["style"] = normalize_style(personalization.get("style"))
-    if "verbosity" in personalization:
-        normalized["verbosity"] = normalize_verbosity(personalization.get("verbosity"))
-
-    if "customInstructions" in personalization:
-        value = personalization.get("customInstructions")
-        normalized["customInstructions"] = value.strip() if isinstance(value, str) else ""
+    normalized: dict[str, Any] = {}
     if "aboutUser" in personalization:
         value = personalization.get("aboutUser")
         normalized["aboutUser"] = value.strip() if isinstance(value, str) else ""
@@ -121,21 +114,14 @@ def validate_personalization_update(personalization: Any) -> dict[str, Any]:
 
     unknown_keys = set(personalization) - set(DEFAULT_PERSONALIZATION)
     if unknown_keys:
-        raise ValueError(f"Unsupported personalization setting(s): {', '.join(sorted(unknown_keys))}")
+        raise ValueError(
+            f"Unsupported personalization setting(s): {', '.join(sorted(unknown_keys))}. "
+            "Response shaping (voice, style, verbosity, custom instructions) is configured per agent."
+        )
 
     validated = dict(personalization)
-    if "voice" in validated:
-        validated["voice"] = validate_voice(validated["voice"], field_name="settings.personalization.voice")
-    if "style" in validated:
-        validated["style"] = validate_style(validated["style"], field_name="settings.personalization.style")
-    if "verbosity" in validated:
-        validated["verbosity"] = validate_verbosity(
-            validated["verbosity"],
-            field_name="settings.personalization.verbosity",
-        )
-    for field_name in ("customInstructions", "aboutUser"):
-        if field_name in validated and not isinstance(validated[field_name], str):
-            raise ValueError(f"settings.personalization.{field_name} must be a string")
+    if "aboutUser" in validated and not isinstance(validated["aboutUser"], str):
+        raise ValueError("settings.personalization.aboutUser must be a string")
 
     return normalize_personalization_update(validated)
 
@@ -146,39 +132,25 @@ def personalization_cache_scope_key(personalization: Any) -> str | None:
         return None
 
     normalized = normalize_personalization_update(personalization)
-    prompt_relevant = {
-        "voice": normalize_voice(normalized.get("voice", DEFAULT_PERSONALIZATION["voice"])),
-        "style": normalize_style(normalized.get("style", DEFAULT_PERSONALIZATION["style"])),
-        "verbosity": normalize_verbosity(normalized.get("verbosity", DEFAULT_PERSONALIZATION["verbosity"])),
-        "customInstructions": normalized.get("customInstructions") or "",
-        "aboutUser": normalized.get("aboutUser") or "",
-    }
-    serialized = json.dumps(prompt_relevant, sort_keys=True, separators=(",", ":"))
+    serialized = json.dumps({"aboutUser": normalized.get("aboutUser") or ""}, sort_keys=True, separators=(",", ":"))
     return hashlib.sha256(serialized.encode("utf-8")).hexdigest()[:16]
 
 
 def extract_personalization(user_settings: dict[str, Any]) -> dict[str, str] | None:
-    """Extract prompt-ready personalization from merged user settings."""
+    """Extract prompt-ready personalization (user identity context) from merged user settings."""
     personalization = user_settings.get("personalization")
     if not isinstance(personalization, dict):
         return None
 
     normalized = normalize_personalization_update(personalization)
-    custom_instructions = normalized.get("customInstructions")
     about_user = normalized.get("aboutUser")
-    return {
-        "voice": normalize_voice(normalized.get("voice", DEFAULT_PERSONALIZATION["voice"])),
-        "style": normalize_style(normalized.get("style", DEFAULT_PERSONALIZATION["style"])),
-        "verbosity": normalize_verbosity(normalized.get("verbosity", DEFAULT_PERSONALIZATION["verbosity"])),
-        "customInstructions": custom_instructions if isinstance(custom_instructions, str) else "",
-        "aboutUser": about_user if isinstance(about_user, str) else "",
-    }
+    return {"aboutUser": about_user if isinstance(about_user, str) else ""}
 
 
 def voice_label_and_description(voice: str) -> tuple[str, str] | None:
     """Return prompt label and description for a non-default voice option."""
     normalized = normalize_voice(voice)
-    if normalized == DEFAULT_PERSONALIZATION["voice"]:
+    if normalized == DEFAULT_VOICE:
         return None
     return VOICE_OPTIONS.get(normalized)
 
@@ -186,7 +158,7 @@ def voice_label_and_description(voice: str) -> tuple[str, str] | None:
 def style_label_and_description(style: str) -> tuple[str, str] | None:
     """Return prompt label and description for a non-default style option."""
     normalized = normalize_style(style)
-    if normalized == DEFAULT_PERSONALIZATION["style"]:
+    if normalized == DEFAULT_STYLE:
         return None
     return STYLE_OPTIONS.get(normalized)
 
@@ -218,7 +190,7 @@ def response_preference_lines(
         lines.append(f"Style: {label} - {description}")
 
     normalized_verbosity = normalize_verbosity(verbosity)
-    if normalized_verbosity != DEFAULT_PERSONALIZATION["verbosity"] or include_default_verbosity:
+    if normalized_verbosity != DEFAULT_VERBOSITY or include_default_verbosity:
         verbosity_details = verbosity_label_and_description(normalized_verbosity)
         if verbosity_details is not None:
             label, description = verbosity_details

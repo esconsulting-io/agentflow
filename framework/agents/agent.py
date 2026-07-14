@@ -1246,7 +1246,10 @@ class Agent(PromptMixin, Executable):
             # background/capability calls use get_background_service_tier() instead.
             from framework.llm.service_tier import get_chat_service_tier
 
-            execution_role = "sub_agent" if self.role == ExecutionType.SUB_AGENT or context.depth > 0 else "agent"
+            # Reasoning-effort defaults key on execution position: a sub-agent
+            # powering the chat as its root gets root-agent defaults, only
+            # delegated executions get the sub-agent defaults.
+            execution_role = context.execution_role.value
             create_response_kwargs = {
                 # ``_seq`` is internal bookkeeping for memory compaction; strip it
                 # so it never reaches the provider request.

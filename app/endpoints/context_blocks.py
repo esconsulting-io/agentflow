@@ -14,7 +14,6 @@ from app.endpoints.request_context import set_request_tool_context
 from app.endpoints.shared import get_agent_by_id, logger
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from framework.agents.agent import Agent
-from framework.agents.identity import is_main_agent
 from framework.context.tool_context import (
     set_agent_id,
     set_agent_name,
@@ -25,7 +24,6 @@ from framework.context.tool_context import (
     set_tools,
 )
 from framework.execution.request_preparation import _extract_personalization, _load_user_settings
-from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_is_preloadable, prompt_block_registry
 from framework.prompts.db_blocks import dynamic_prompt_block_overrides, load_db_prompt_blocks
 from framework.prompts.metadata_overrides import (
@@ -91,10 +89,6 @@ def _block_type(reg: PromptBlockRegistration) -> str:
     return "unknown"
 
 
-def _role(agent: Agent) -> str | None:
-    return validate_agent_execution_role(agent.role)
-
-
 def _registration_metadata(
     reg: PromptBlockRegistration,
     *,
@@ -132,19 +126,16 @@ def _session_registrations(
     agent_name: str,
     names: list[str] | None = None,
     *,
-    role: Any = None,
     prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
 ) -> list[PromptBlockRegistration]:
     registrations = prompt_block_registry.list(
         None if prompt_block_overrides else agent_name,
-        role=None if prompt_block_overrides else role,
         block_type="dynamic",
         renderable_only=True,
     )
     overrides = prompt_block_overrides or {}
     registration_overrides = prompt_block_registrations_with_overrides(
         agent_name=agent_name,
-        role=role,
         registrations=registrations,
         overrides=overrides,
     )
@@ -218,7 +209,7 @@ async def _bind_context_block_runtime(
 ) -> None:
     await set_request_tool_context(current_user=current_user, credentials=credentials)
     user_settings = await _load_user_settings(current_user.user_id)
-    personalization_data = _extract_personalization(user_settings) if is_main_agent(agent) else None
+    personalization_data = _extract_personalization(user_settings)
     if personalization_data is not None:
         set_personalization(personalization_data)
 
@@ -246,7 +237,6 @@ async def _bind_context_block_runtime(
 async def _build_one_block(
     *,
     agent_name: str,
-    role: Any = None,
     registration: PromptBlockRegistration,
     include_content: bool,
     prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
@@ -260,8 +250,6 @@ async def _build_one_block(
         rendered = await asyncio.wait_for(
             prompt_block_registry.build_blocks(
                 agent_name,
-                role=role,
-                block_type="dynamic",
                 names=[registration.name],
                 metadata_overrides=prompt_block_overrides,
                 raise_on_error=True,
@@ -313,7 +301,6 @@ async def _build_one_block(
 async def _build_session_block_statuses(
     *,
     agent_name: str,
-    role: Any = None,
     registrations: list[PromptBlockRegistration],
     include_content: bool,
     prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
@@ -324,7 +311,6 @@ async def _build_session_block_statuses(
         *(
             _build_one_block(
                 agent_name=agent_name,
-                role=role,
                 registration=registration,
                 include_content=include_content,
                 prompt_block_overrides=prompt_block_overrides,
@@ -360,7 +346,6 @@ async def _build_context_blocks_response(
 
     registrations = _session_registrations(
         agent.name,
-        role=_role(agent),
         names=request.names,
         prompt_block_overrides=prompt_block_overrides,
     )
@@ -386,7 +371,6 @@ async def _build_context_blocks_response(
         registrations = preloadable_registrations
     blocks = await _build_session_block_statuses(
         agent_name=agent.name,
-        role=_role(agent),
         registrations=registrations,
         include_content=request.include_content,
         prompt_block_overrides=prompt_block_overrides,
@@ -423,7 +407,6 @@ async def list_context_blocks(
     )
     registrations = _session_registrations(
         agent.name,
-        role=_role(agent),
         prompt_block_overrides=prompt_block_overrides,
     )
     return {

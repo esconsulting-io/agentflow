@@ -634,6 +634,20 @@ class AgentFactory:
         return agent_name in cls._implementations
 
     @classmethod
+    def inherits_parent_tools(cls, agent_name: str) -> bool:
+        """Return whether the agent's implementation class inherits its parent's tools.
+
+        Agents flagged this way (e.g. ``DefaultSubAgent``) carry no tools of
+        their own — they expose the dispatching parent's plain-tool scope — so
+        they are unusable as a conversation root. Only code-based system agents
+        can set the flag; user-created sub-agents have no implementation class
+        and always return ``False``.
+        """
+        cls.ensure_implementations_registered()
+        impl_class = cls._implementations.get(agent_name)
+        return bool(getattr(impl_class, "_inherit_parent_tools", False))
+
+    @classmethod
     def clear_registrations(cls) -> None:
         """
         Clear all registered implementations.

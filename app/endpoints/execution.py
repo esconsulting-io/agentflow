@@ -76,7 +76,6 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,
 )
-from framework.agents.identity import is_main_agent
 from framework.cancellation import is_call_active
 from framework.context.tool_context import (
     get_tenant_id,
@@ -287,31 +286,6 @@ def _apply_direct_sub_agent_setting_defaults(
         sub_agent_reasoning_effort = user_settings.get("model", {}).get("subAgentReasoningEffort")
         if sub_agent_reasoning_effort is not None:
             request.reasoning_effort = sub_agent_reasoning_effort
-
-
-def _apply_main_agent_personalization(
-    request: Any,
-    personalization_data: dict[str, str] | None,
-) -> dict[str, str] | None:
-    """Keep prompt personalization and provider-native text verbosity aligned."""
-    request_voice = getattr(request, "voice", None)
-    request_style = getattr(request, "style", None)
-    request_verbosity = getattr(request, "verbosity", None)
-    if personalization_data is None and request_voice is None and request_style is None and request_verbosity is None:
-        return None
-
-    aligned = dict(personalization_data or {})
-    if request_voice is not None:
-        aligned["voice"] = request_voice
-    if request_style is not None:
-        aligned["style"] = request_style
-    if request_verbosity is None:
-        stored_verbosity = aligned.get("verbosity")
-        if stored_verbosity is not None:
-            request.verbosity = stored_verbosity
-    else:
-        aligned["verbosity"] = request_verbosity
-    return aligned
 
 
 def _build_runtime_kwargs(
@@ -1903,10 +1877,10 @@ async def _chat_with_agent_impl(
         # so a stale persisted value doesn't produce opaque LLM errors.
         _apply_user_setting_defaults(request, user_settings, include_model=True)
 
-        # Personalization needs to be set before the parallel gather below
-        # — dynamic blocks read it during prompt assembly.
-        personalization_data = _extract_personalization(user_settings) if is_main_agent(agent) else None
-        personalization_data = _apply_main_agent_personalization(request, personalization_data)
+        # User identity context must be set before the parallel gather below
+        # — the about_user block reads it during prompt assembly. It is always
+        # provided; each agent's block assignment decides whether it renders.
+        personalization_data = _extract_personalization(user_settings)
         if personalization_data is not None:
             set_personalization(personalization_data)
         set_memory_policy(request.memory_policy.model_dump() if request.memory_policy else None)

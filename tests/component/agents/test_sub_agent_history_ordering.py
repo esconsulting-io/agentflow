@@ -922,6 +922,7 @@ class TestInitialSeqPropagation:
                 parent_call_id="parent_call",
                 root_call_id="root_call",
                 scoped_history=[],
+                depth=1,
                 initial_seq=777,
                 max_tokens=444,
                 top_p=0.9,

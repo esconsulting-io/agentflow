@@ -34,7 +34,14 @@ class _PrefixHost(PromptMixin):
         self.name = "PrewarmAgent"
         self.role = ExecutionType.AGENT
         self._db_agent_id = "agent-db-id"
-        self.config = SimpleNamespace(system_prompt="<AGENT_STATIC_BASE_PROMPT>", custom_instructions=None)
+        self.config = SimpleNamespace(
+            system_prompt="<AGENT_STATIC_BASE_PROMPT>",
+            custom_instructions=None,
+            voice="default",
+            style="default",
+            verbosity="medium",
+            model_fields_set=set(),
+        )
 
 
 def test_warm_prefix_is_byte_prefix_of_real_system_message() -> None:
