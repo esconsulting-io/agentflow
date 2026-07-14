@@ -25,13 +25,6 @@ async def refresh_knowledge_base(
             # website KB only crawls once on the first refresh.
             await kb.initialize(load_source=False)
 
-        existing_document_ids: set[str] = set()
-        if kb.vector_db_type == "pgvector":
-            for document in await kb.vector_db.list_documents():
-                document_id = document.get("document_id")
-                if document_id:
-                    existing_document_ids.add(document_id)
-
         try:
             indexed_document_ids = await kb.build_or_load(force_rebuild=True)
         except WebsiteIngestionError as e:
@@ -39,27 +32,20 @@ async def refresh_knowledge_base(
         if not indexed_document_ids:
             raise HTTPException(
                 status_code=502,
-                detail="Website recrawl produced no documents; existing index preserved",
+                detail="Website recrawl did not produce a complete replacement index; existing index preserved",
             )
 
         source = getattr(kb, "_source", None)
         crawl_errors = list(getattr(source, "crawl_errors", []) or [])
         website_config = dict((kb.source_config or {}).get("website") or {})
-        deleted = 0
         if crawl_errors:
-            logger.warning(
-                f"Website KB '{id}' recrawl completed with {len(crawl_errors)} page/link errors; "
-                "preserving existing documents that were not seen during this crawl."
+            raise HTTPException(
+                status_code=502,
+                detail=f"Website recrawl encountered {len(crawl_errors)} errors; existing index preserved",
             )
-        else:
-            stale_document_ids = existing_document_ids - indexed_document_ids
-            for document_id in stale_document_ids:
-                deleted += await kb.vector_db.delete_document_chunks(document_id)
 
-        # A non-empty indexed_document_ids means the recrawl produced a usable
-        # index, so clear needs_refresh even on partial errors. Otherwise a
-        # single transient page failure after a settings change would leave
-        # the KB permanently 409-blocked from search.
+        # A non-empty indexed_document_ids means the complete replacement
+        # committed successfully, so clear the refresh flags only now.
         source_config = dict(kb.source_config or {})
         if website_config.get("needs_refresh"):
             website_config["needs_refresh"] = False
@@ -77,7 +63,7 @@ async def refresh_knowledge_base(
         result = {
             "message": f"Knowledge base '{id}' website recrawl completed",
             "name": kb.name,
-            "deleted_chunks": deleted,
+            "deleted_chunks": getattr(kb, "_last_rebuild_deleted_chunks", 0),
             "crawl_errors": len(crawl_errors),
             "requires_refresh": bool(website_config.get("needs_refresh")),
             "requires_reindex": bool((kb.source_config or {}).get("needs_reindex")),

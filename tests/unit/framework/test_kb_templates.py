@@ -377,12 +377,14 @@ class _FakeWebsiteKB:
         crawl_errors: list[dict[str, str | int]] | None = None,
         *,
         initialized: bool = True,
+        deleted_chunks: int = 0,
     ):
         self._initialized = initialized
         self._tenant = None
         self._source = type("FakeWebsiteSource", (), {"crawl_errors": crawl_errors or []})()
         self.source_config = {"website": {"needs_refresh": True}}
         self.vector_db = _FakeVectorDB()
+        self._last_rebuild_deleted_chunks = deleted_chunks
         self.indexed_document_ids = indexed_document_ids
         self.saved = False
         self.initialize_calls: list[bool] = []
@@ -405,8 +407,10 @@ class _FakeWebsiteKB:
 
 
 @pytest.mark.asyncio
-async def test_website_refresh_deletes_stale_documents_after_success(monkeypatch: pytest.MonkeyPatch) -> None:
-    kb = _FakeWebsiteKB({"kept", "new"})
+async def test_website_refresh_reports_atomic_rebuild_deletions_after_success(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    kb = _FakeWebsiteKB({"kept", "new"}, deleted_chunks=3)
 
     async def fake_get_authorized_kb_from_database(
         _id: str,
@@ -424,7 +428,7 @@ async def test_website_refresh_deletes_stale_documents_after_success(monkeypatch
     assert response["deleted_chunks"] == 3
     assert response["requires_refresh"] is False
     assert kb.source_config["website"]["needs_refresh"] is False
-    assert kb.vector_db.deleted_document_ids == ["stale"]
+    assert kb.vector_db.deleted_document_ids == []
     assert kb.saved is True
 
 
@@ -500,18 +504,13 @@ async def test_website_refresh_preserves_stale_documents_after_partial_recrawl(
 
     monkeypatch.setattr(refresh_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
 
-    response = await refresh_endpoint.refresh_knowledge_base(id="kb-id", current_user=_auth_user("syncly"))
+    with pytest.raises(HTTPException) as exc_info:
+        await refresh_endpoint.refresh_knowledge_base(id="kb-id", current_user=_auth_user("syncly"))
 
-    # Stale-document deletion stays gated on a clean crawl, but the
-    # search-blocking needs_refresh flag clears as soon as we have a
-    # usable index — otherwise a single flaky page would lock the KB
-    # out of search permanently after a settings change.
-    assert response["deleted_chunks"] == 0
-    assert response["crawl_errors"] == 1
-    assert response["requires_refresh"] is False
-    assert kb.source_config["website"]["needs_refresh"] is False
+    assert exc_info.value.status_code == 502
+    assert kb.source_config["website"]["needs_refresh"] is True
     assert kb.vector_db.deleted_document_ids == []
-    assert kb.saved is True
+    assert kb.saved is False
 
 
 @pytest.mark.asyncio

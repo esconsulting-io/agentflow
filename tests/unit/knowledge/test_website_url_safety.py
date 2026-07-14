@@ -115,7 +115,7 @@ def test_content_assessment_rejects_metadata_only_html() -> None:
 
 
 def test_extractor_keeps_short_meaningful_body_when_title_exists() -> None:
-    content = _source()._extract_main_content(
+    content, _metrics = _source()._extract_main_content(
         BeautifulSoup(
             "<html><head><title>Contact</title></head>"
             "<body><main><p>Contact our customer success team today.</p></main></body></html>",
@@ -124,7 +124,7 @@ def test_extractor_keeps_short_meaningful_body_when_title_exists() -> None:
         "https://example.test",
     )
 
-    assert content == "# Contact\n\n\nContact our customer success team today."
+    assert content == "# Contact\n\nContact our customer success team today."
 
 
 @pytest.mark.asyncio

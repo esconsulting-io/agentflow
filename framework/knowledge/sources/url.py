@@ -7,6 +7,7 @@ from bs4 import BeautifulSoup
 
 from framework.knowledge.base import BaseKnowledgeSource, Document
 from framework.knowledge.chunking import ChunkingConfig, DocumentSplitter
+from framework.knowledge.sources.html_text import extract_html_text
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
@@ -77,48 +78,13 @@ class UrlKnowledgeSource(BaseKnowledgeSource):
             if meta_author:
                 metadata["author"] = meta_author.get("content", "")
 
-            # Remove unwanted elements
-            for element in soup(["script", "style", "nav", "footer", "header", "aside"]):
-                element.decompose()
-
-            # Extract main content with structure
-            text_parts = []
-
-            # Add title if available
-            if metadata["title"]:
-                text_parts.append(f"# {metadata['title']}\n\n")
-
-            # Extract headings and content
-            for element in soup.find_all(
-                [
-                    "h1",
-                    "h2",
-                    "h3",
-                    "h4",
-                    "h5",
-                    "h6",
-                    "p",
-                    "div",
-                    "article",
-                    "section",
-                ]
-            ):
-                text = element.get_text().strip()
-                if not text:
-                    continue
-
-                # Format headings
-                if element.name.startswith("h"):
-                    level = int(element.name[1])
-                    text_parts.append(f"\n{'#' * level} {text}\n\n")
-                elif len(text) > 20:  # Only include substantial paragraphs
-                    text_parts.append(f"{text}\n\n")
-
-            # If no structured content found, fall back to all text
-            if not text_parts:
-                text_parts.append(soup.get_text())
-
-            return "\n".join(text_parts), metadata
+            extraction = extract_html_text(soup)
+            metadata["html_extraction"] = {
+                "candidate_block_count": extraction.candidate_block_count,
+                "duplicate_block_count": extraction.duplicate_block_count,
+                "duplicate_block_ratio": extraction.duplicate_block_ratio,
+            }
+            return extraction.text, metadata
 
         except UnsafeUrlError:
             raise

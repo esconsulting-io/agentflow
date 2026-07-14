@@ -20,6 +20,7 @@ from framework.knowledge.sources.browserless import (
     WebsiteRenderedContentError,
     WebsiteRenderError,
 )
+from framework.knowledge.sources.html_text import extract_html_text
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
     UnsafeUrlError,
@@ -161,69 +162,14 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         # Check include patterns (if specified)
         return not self.include_patterns or any(pattern.lower() in url.lower() for pattern in self.include_patterns)
 
-    def _extract_main_content(self, soup: BeautifulSoup, _url: str) -> str:
-        """Extract the main content from a webpage."""
-        # Remove unwanted elements
-        for element in soup(["script", "style", "nav", "footer", "header", "aside", "noscript"]):
-            element.decompose()
-
-        # Try to find main content areas
-        main_content = None
-
-        # Priority order for content extraction
-        content_selectors = [
-            "main",
-            "article",
-            '[role="main"]',
-            ".content",
-            ".main-content",
-            ".post-content",
-            ".entry-content",
-            "#content",
-            "#main",
-        ]
-
-        for selector in content_selectors:
-            element = soup.select_one(selector)
-            if element:
-                main_content = element
-                break
-
-        # Fallback to body if no main content found
-        if not main_content:
-            main_content = soup.body or soup
-
-        # Extract text with structure preservation
-        title_parts: list[str] = []
-        body_parts: list[str] = []
-
-        # Add page title
-        title_tag = soup.find("title")
-        if title_tag:
-            title = title_tag.get_text().strip()
-            if title:
-                title_parts.append(f"# {title}\n\n")
-
-        # Extract structured content
-        for element in main_content.find_all(["h1", "h2", "h3", "h4", "h5", "h6", "p", "div", "section"]):
-            text = element.get_text().strip()
-            if not text or len(text) < 10:  # Skip very short text blocks
-                continue
-
-            # Format headings
-            if element.name.startswith("h"):
-                level = int(element.name[1])
-                body_parts.append(f"{'#' * level} {text}\n\n")
-            elif len(text) > 50:  # Substantial content
-                body_parts.append(f"{text}\n\n")
-
-        # If no structured content found, extract all readable text
-        if not body_parts:
-            fallback_text = main_content.get_text(separator="\n\n").strip()
-            if fallback_text:
-                body_parts.append(fallback_text)
-
-        return "\n".join([*title_parts, *body_parts]).strip()
+    def _extract_main_content(self, soup: BeautifulSoup, _url: str) -> tuple[str, dict[str, float | int]]:
+        """Extract page text and parser-quality measurements."""
+        extraction = extract_html_text(soup)
+        return extraction.text, {
+            "candidate_block_count": extraction.candidate_block_count,
+            "duplicate_block_count": extraction.duplicate_block_count,
+            "duplicate_block_ratio": extraction.duplicate_block_ratio,
+        }
 
     @staticmethod
     def _assess_content(soup: BeautifulSoup) -> tuple[ContentAssessment, str]:
@@ -389,14 +335,14 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 metadata["description"] = meta_description.get("content", "")
 
             # Extract main content
-            main_content = (
-                self._extract_main_content(soup, response_url)
-                if content_assessment is ContentAssessment.SUFFICIENT
-                else ""
-            )
+            if content_assessment is ContentAssessment.SUFFICIENT:
+                main_content, extraction_metrics = self._extract_main_content(soup, response_url)
+            else:
+                main_content, extraction_metrics = "", {}
 
             # Add success indicator
             metadata["success"] = True
+            metadata["html_extraction"] = extraction_metrics
             metadata["_crawl_links"] = crawl_links
             metadata["_content_assessment"] = content_assessment.value
             metadata["_content_assessment_reason"] = assessment_reason

@@ -622,6 +622,35 @@ async def test_build_or_load_retry_skips_cache_after_partial_failure(monkeypatch
 
 
 @pytest.mark.asyncio
+async def test_website_force_rebuild_aborts_before_vector_write_on_crawl_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A partial website crawl must leave the existing index untouched."""
+    kb = KnowledgeBase(
+        name="website-kb",
+        description="test",
+        source_type="website",
+        source_paths=["https://example.com"],
+        tenant="tenant-a",
+    )
+
+    class PartialWebsiteSource:
+        crawl_errors = [{"url": "https://example.com/missing", "error": "HTTP 500"}]
+
+        async def load(self):
+            yield Document(id="doc_0", content="new content", metadata={"source_file": "https://example.com"})
+
+    fake_vector_db = MagicMock()
+    fake_vector_db.replace_all_document_chunks = AsyncMock()
+    monkeypatch.setattr(kb, "_is_cache_valid", AsyncMock(return_value=False))
+    monkeypatch.setattr(kb, "_create_source", lambda: PartialWebsiteSource())
+    monkeypatch.setattr(kb, "_create_vector_db", lambda: fake_vector_db)
+
+    assert await kb.build_or_load(force_rebuild=True) == set()
+    fake_vector_db.replace_all_document_chunks.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_build_or_load_does_not_mark_enrichment_complete_without_documents(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

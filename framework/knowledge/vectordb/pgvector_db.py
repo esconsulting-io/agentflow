@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from dataclasses import dataclass
 import datetime
 import json
 import os
@@ -32,6 +33,30 @@ from framework.logging.enhanced_logger import get_logger
 logger = get_logger()
 
 MISSING_CACHE_FINGERPRINT = "__missing_kb_cache_fingerprint__"
+
+
+@dataclass(frozen=True)
+class DocumentChunkBatch:
+    """All data required to write one source document's chunks."""
+
+    document_id: str
+    chunks: list[Document]
+    embeddings: list[list[float]]
+    file_hash: str
+    source_file: str
+    s3_key: str | None = None
+    title_embeddings: list[list[float] | None] | None = None
+    additional_field_embeddings: dict[str, list[list[float] | None]] | None = None
+
+
+@dataclass(frozen=True)
+class _PreparedDocumentChunkBatch:
+    document_id: str
+    records: list[tuple]
+    title_updates: list[tuple[str, str]]
+    additional_updates: dict[str, list[tuple[str, str]]]
+    embedding_dim: int
+
 
 _shared_pools: dict[str, asyncpg.Pool] = {}
 _shared_pool_loops: dict[str, asyncio.AbstractEventLoop] = {}
@@ -573,6 +598,168 @@ class PGVectorDB(HybridSearchMixin):
         self._dim_check_disabled = False
 
     # Incremental update methods for document-level operations
+    def _prepare_document_chunk_batch(self, batch: DocumentChunkBatch) -> _PreparedDocumentChunkBatch:
+        if not batch.chunks or not batch.embeddings:
+            raise ValueError("Document chunk batches must contain chunks and embeddings")
+        if len(batch.chunks) != len(batch.embeddings):
+            raise ValueError(f"Chunks ({len(batch.chunks)}) and embeddings ({len(batch.embeddings)}) count mismatch")
+        if not batch.document_id:
+            raise ValueError("document_id is required")
+        if not batch.source_file:
+            raise ValueError("source_file is required")
+        if not self.kb_id:
+            raise ValueError("kb_id is required for document ingestion (got None)")
+
+        embedding_dim = len(batch.embeddings[0])
+        if any(len(embedding) != embedding_dim for embedding in batch.embeddings):
+            raise IndexingError(
+                message="Inconsistent embedding dimensions within a single ingestion batch",
+                document_count=len(batch.embeddings),
+                details={"first_dim": embedding_dim, "document_id": batch.document_id},
+            )
+
+        document_uuid = _document_uuid_for_source(
+            kb_id=self.kb_id,
+            source_file=batch.source_file,
+            document_id=batch.document_id,
+            chunks=batch.chunks,
+        )
+        records: list[tuple] = []
+        title_updates: list[tuple[str, str]] = []
+        additional_updates: dict[str, list[tuple[str, str]]] = {}
+
+        for index, (chunk, embedding) in enumerate(zip(batch.chunks, batch.embeddings, strict=True)):
+            md = chunk.metadata or {}
+            if hasattr(md, "model_dump"):
+                md = md.model_dump()
+            elif not isinstance(md, dict):
+                md = dict(md)
+            md["document_id"] = batch.document_id
+            md["chunk_index"] = index
+            chunk_source_file = md.get("source_file") or batch.source_file or batch.document_id
+            canonical_id = f"{self.kb_id}:{document_uuid}:{index}"
+            records.append(
+                (
+                    canonical_id,
+                    self.kb_id,
+                    batch.document_id,
+                    index,
+                    chunk.content,
+                    json.dumps(md),
+                    chunk_source_file,
+                    batch.s3_key,
+                    batch.file_hash,
+                    _vec_to_literal(embedding),
+                    embedding_dim,
+                )
+            )
+
+            if batch.title_embeddings is not None and index < len(batch.title_embeddings):
+                title_embedding = batch.title_embeddings[index]
+                if title_embedding is not None:
+                    title_updates.append((canonical_id, _vec_to_literal(title_embedding)))
+
+            if batch.additional_field_embeddings:
+                for field, embeddings in batch.additional_field_embeddings.items():
+                    if index >= len(embeddings) or embeddings[index] is None:
+                        continue
+                    additional_updates.setdefault(field, []).append((canonical_id, _vec_to_literal(embeddings[index])))
+
+        seen_ids: set[str] = set()
+        unique_records: list[tuple] = []
+        for record in records:
+            if record[0] in seen_ids:
+                continue
+            seen_ids.add(record[0])
+            unique_records.append(record)
+        if len(records) != len(unique_records):
+            logger.info(f"Deduplicated {len(records) - len(unique_records)} duplicate chunks")
+
+        return _PreparedDocumentChunkBatch(
+            document_id=batch.document_id,
+            records=unique_records,
+            title_updates=title_updates,
+            additional_updates=additional_updates,
+            embedding_dim=embedding_dim,
+        )
+
+    async def _insert_prepared_document_chunk_batch(
+        self,
+        conn: Any,
+        batch: _PreparedDocumentChunkBatch,
+        existing_created_at: dict[str, Any],
+    ) -> None:
+        records_with_timestamp = [(*record, existing_created_at.get(record[0])) for record in batch.records]
+        await conn.executemany(
+            f"""
+            INSERT INTO {self.table_name}
+            (id, kb_id, document_id, chunk_index, content, chunk_metadata,
+             source_file, s3_key, file_hash, embedding, embedding_dim, created_at)
+            VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::vector, $11,
+                    COALESCE($12, NOW()))
+            """,
+            records_with_timestamp,
+        )
+
+        if batch.title_updates:
+            title_column = (
+                "title_embedding"
+                if "title" in self.additional_vector_fields
+                else ("section_title_embedding" if "section_title" in self.additional_vector_fields else None)
+            )
+            if title_column:
+                await conn.executemany(
+                    f"UPDATE {self.table_name} SET {title_column} = $2::vector WHERE id = $1;",
+                    batch.title_updates,
+                )
+
+        for field, updates in batch.additional_updates.items():
+            if field not in self.additional_vector_fields or not updates:
+                continue
+            await conn.executemany(
+                f"UPDATE {self.table_name} SET {field}_embedding = $2::vector WHERE id = $1;",
+                updates,
+            )
+
+    async def _write_document_chunk_batches(
+        self,
+        batches: list[_PreparedDocumentChunkBatch],
+        *,
+        replace_all: bool,
+    ) -> int:
+        if not self.kb_id:
+            raise ValueError("kb_id is required for document ingestion (got None)")
+        await self._bootstrap()
+
+        async with self._pool.acquire() as conn, conn.transaction():
+            existing_created_at: dict[str, Any] = {}
+            deleted_count = 0
+            if replace_all:
+                existing_rows = await conn.fetch(
+                    f"SELECT id, created_at FROM {self.table_name} WHERE kb_id = $1",
+                    self.kb_id,
+                )
+                existing_created_at = {row["id"]: row["created_at"] for row in existing_rows}
+                delete_result = await conn.execute(f"DELETE FROM {self.table_name} WHERE kb_id = $1", self.kb_id)
+                deleted_count = _parse_command_tag_count(delete_result, "DELETE")
+
+            for batch in batches:
+                if not replace_all:
+                    existing_rows = await conn.fetch(
+                        f"SELECT id, created_at FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2",
+                        self.kb_id,
+                        batch.document_id,
+                    )
+                    existing_created_at = {row["id"]: row["created_at"] for row in existing_rows}
+                    await conn.execute(
+                        f"DELETE FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2",
+                        self.kb_id,
+                        batch.document_id,
+                    )
+                await self._insert_prepared_document_chunk_batch(conn, batch, existing_created_at)
+
+        return deleted_count
+
     async def add_document_chunks(
         self,
         document_id: str,
@@ -584,204 +771,37 @@ class PGVectorDB(HybridSearchMixin):
         title_embeddings: list[list[float] | None] | None = None,
         additional_field_embeddings: dict[str, list[list[float] | None]] | None = None,
     ) -> None:
-        """
-        Add chunks for a specific document with file tracking.
-
-        Args:
-            document_id: Unique identifier for the source document
-            chunks: List of Document objects (chunks)
-            embeddings: Embeddings for each chunk
-            file_hash: SHA256 hash of source file
-            s3_key: S3 key where file is stored
-            source_file: Original filename
-            title_embeddings: Optional title/section title embeddings aligned with chunks
-            additional_field_embeddings: Optional per-field embeddings aligned with chunks
-        """
+        """Add or replace one document's chunks in a single transaction."""
         if not chunks or not embeddings:
             return
-
-        if len(chunks) != len(embeddings):
-            raise ValueError(f"Chunks ({len(chunks)}) and embeddings ({len(embeddings)}) count mismatch")
-
-        # Validate required parameters before any DB work.
-        if not document_id:
-            raise ValueError("document_id is required")
-        if not source_file:
+        if source_file is None:
             raise ValueError("source_file is required")
-        # Without ``kb_id`` the snapshot SELECT + DELETE below both evaluate
-        # ``WHERE kb_id = NULL`` → no rows matched, silently no-op. Callers
-        # that reach here with ``kb_id=None`` are misusing the instance
-        # (they've constructed an admin-scoped DB and called a per-KB
-        # ingestion method); fail loudly instead of quietly leaving stale
-        # rows in place.
-        if not self.kb_id:
-            raise ValueError("kb_id is required for add_document_chunks (got None)")
-
-        # Every embedding for this batch must be the same length — pgvector
-        # will reject a mixed-dim batch, and a divergent row would silently
-        # break search. Fail early with a clear message.
-        embedding_dim = len(embeddings[0])
-        if any(len(emb) != embedding_dim for emb in embeddings):
-            raise IndexingError(
-                message="Inconsistent embedding dimensions within a single ingestion batch",
-                document_count=len(embeddings),
-                details={"first_dim": embedding_dim, "document_id": document_id},
+        batch = self._prepare_document_chunk_batch(
+            DocumentChunkBatch(
+                document_id=document_id,
+                chunks=chunks,
+                embeddings=embeddings,
+                file_hash=file_hash,
+                source_file=source_file,
+                s3_key=s3_key,
+                title_embeddings=title_embeddings,
+                additional_field_embeddings=additional_field_embeddings,
             )
-
-        await self._bootstrap()
-
-        document_uuid = _document_uuid_for_source(
-            kb_id=self.kb_id,
-            source_file=source_file,
-            document_id=document_id,
-            chunks=chunks,
         )
-        kb_id = self.kb_id  # Store for use in update loops
-
-        normalized_document_id = document_id
-        normalized_source_file = source_file
-
-        records = []
-        for i, (chunk, emb) in enumerate(zip(chunks, embeddings, strict=False)):
-            # Ensure chunk has document_id and chunk_index in metadata
-            md = chunk.metadata or {}
-            if hasattr(md, "model_dump"):
-                md = md.model_dump()
-            elif not isinstance(md, dict):
-                md = dict(md)
-
-            # Add tracking metadata
-            md["document_id"] = normalized_document_id or document_id
-            md["chunk_index"] = i
-
-            # Extract source_file from metadata (chunking process sets this correctly)
-            chunk_source_file = md.get("source_file") or normalized_source_file or normalized_document_id or document_id
-
-            emb_vec = _vec_to_literal(emb)
-            # Canonical chunk ID: {kb_id}:{document_uuid}:{chunk_index}
-            canonical_id = f"{self.kb_id}:{document_uuid}:{i}"
-
-            records.append(
-                (
-                    canonical_id,
-                    self.kb_id,
-                    normalized_document_id or document_id,
-                    i,  # chunk_index
-                    chunk.content,
-                    json.dumps(md),
-                    chunk_source_file,  # Use source_file from metadata, not parameter
-                    s3_key,
-                    file_hash,
-                    emb_vec,
-                    embedding_dim,
-                )
-            )
-
-        # Deduplicate records by ID
-        seen_ids = set()
-        unique_records = []
-        for record in records:
-            canonical_id = record[0]  # First element is the ID
-            if canonical_id not in seen_ids:
-                unique_records.append(record)
-                seen_ids.add(canonical_id)
-
-        if len(records) != len(unique_records):
-            logger.info(f"Deduplicated {len(records) - len(unique_records)} duplicate chunks")
-
-        # DELETE + INSERT + per-field UPDATEs all share one transaction so
-        # re-ingesting can't leave stale rows, and so a mid-ingest failure
-        # can't commit new chunks without their title/field embeddings.
-        # The per-field UPDATEs must run inside the same transaction as the
-        # INSERT — a dropped connection after the INSERT commits would
-        # otherwise leave chunks without their title/field embeddings.
-        async with self._pool.acquire() as conn, conn.transaction():
-            # Snapshot existing chunks' ``created_at`` by canonical id so the
-            # DELETE-then-INSERT round-trip preserves the original timestamp
-            # on chunks that survive re-ingest (same kb + document + chunk
-            # index). Preserving ``created_at`` keeps ``apply_freshness_boost``
-            # ranking and ``get_document_info`` first-seen dates correct
-            # across re-ingests.
-            existing_created_at: dict[str, Any] = {}
-            existing_rows = await conn.fetch(
-                f"SELECT id, created_at FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2",
-                self.kb_id,
-                normalized_document_id or document_id,
-            )
-            for row in existing_rows:
-                existing_created_at[row["id"]] = row["created_at"]
-
-            await conn.execute(
-                f"DELETE FROM {self.table_name} WHERE kb_id = $1 AND document_id = $2",
-                self.kb_id,
-                normalized_document_id or document_id,
-            )
-            # Tack the preserved ``created_at`` (or None → DEFAULT NOW()) onto
-            # each record so INSERT can pass it through COALESCE.
-            records_with_timestamp = [(*record, existing_created_at.get(record[0])) for record in unique_records]
-            await conn.executemany(
-                f"""
-                INSERT INTO {self.table_name}
-                (id, kb_id, document_id, chunk_index, content, chunk_metadata,
-                 source_file, s3_key, file_hash, embedding, embedding_dim, created_at)
-                VALUES ($1, $2, $3, $4, $5, $6::jsonb, $7, $8, $9, $10::vector, $11,
-                        COALESCE($12, NOW()))
-                """,
-                records_with_timestamp,
-            )
-
-            # Update optional title embedding column if present/configured
-            if title_embeddings is not None and any(
-                f in self.additional_vector_fields for f in ["title", "section_title"]
-            ):
-                col = (
-                    "title_embedding"
-                    if "title" in self.additional_vector_fields
-                    else ("section_title_embedding" if "section_title" in self.additional_vector_fields else None)
-                )
-                if col:
-                    updates = []
-                    for i, (_chunk, emb) in enumerate(zip(chunks, title_embeddings, strict=False)):
-                        if emb is None:
-                            continue
-                        canonical_id = f"{kb_id}:{document_uuid}:{i}"
-                        updates.append((canonical_id, _vec_to_literal(emb)))
-                    if updates:
-                        await conn.executemany(
-                            f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
-                            updates,
-                        )
-
-            # Update generic additional field embeddings
-            if additional_field_embeddings:
-                for field, embs in additional_field_embeddings.items():
-                    if field not in self.additional_vector_fields:
-                        continue
-                    col = f"{field}_embedding"
-                    updates = []
-                    for i, (_chunk, emb) in enumerate(zip(chunks, embs, strict=False)):
-                        if emb is None:
-                            continue
-                        canonical_id = f"{kb_id}:{document_uuid}:{i}"
-                        updates.append((canonical_id, _vec_to_literal(emb)))
-                    if updates:
-                        await conn.executemany(
-                            f"UPDATE {self.table_name} SET {col} = $2::vector WHERE id = $1;",
-                            updates,
-                        )
-
-        # Update the cached dim to match what we just wrote. If a KB swaps
-        # its embedding model between re-ingests, the DB holds the new dim
-        # per-row but ``_check_query_dim`` would otherwise keep consulting
-        # the stale value from the first search and reject legitimate
-        # queries with a spurious mismatch error. Refreshing here keeps
-        # the cache coherent with the authoritative dim in the rows.
-        # ``_bootstrap`` above just landed the ``embedding_dim`` column, so
-        # clear any sticky pre-migration skip flag set by a prior search.
-        self._cached_kb_dim = embedding_dim
+        await self._write_document_chunk_batches([batch], replace_all=False)
+        self._cached_kb_dim = batch.embedding_dim
         self._dim_check_disabled = False
-
         logger.info(f"Added {len(chunks)} chunks for document '{document_id}' to KB '{self.kb_id}'")
+
+    async def replace_all_document_chunks(self, batches: list[DocumentChunkBatch]) -> int:
+        """Atomically replace every chunk in this KB with a rebuilt index."""
+        if not batches:
+            raise ValueError("At least one document batch is required for an atomic rebuild")
+        prepared_batches = [self._prepare_document_chunk_batch(batch) for batch in batches]
+        deleted_count = await self._write_document_chunk_batches(prepared_batches, replace_all=True)
+        self._cached_kb_dim = prepared_batches[0].embedding_dim
+        self._dim_check_disabled = False
+        return deleted_count
 
     async def delete_document_chunks(self, document_id: str) -> int:
         """

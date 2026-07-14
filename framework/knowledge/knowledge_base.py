@@ -59,7 +59,7 @@ from framework.knowledge.search_orchestrator import SearchOrchestrator
 
 # Import all source types
 from framework.knowledge.sources.website import WebsiteKnowledgeSource
-from framework.knowledge.vectordb.pgvector_db import MISSING_CACHE_FINGERPRINT, PGVectorDB
+from framework.knowledge.vectordb.pgvector_db import MISSING_CACHE_FINGERPRINT, DocumentChunkBatch, PGVectorDB
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.llmobs import resolve_ml_app
 from framework.services import ServiceRegistry
@@ -275,6 +275,7 @@ class KnowledgeBase:
         # ``_initialized``.
         self._source_loaded = False
         self._force_rebuild_after_failure = False
+        self._last_rebuild_deleted_chunks = 0
         self._init_lock = asyncio.Lock()
 
         # Database-backed KB tracking
@@ -659,6 +660,14 @@ class KnowledgeBase:
             async for doc in source_loader:  # type: ignore
                 docs_to_embed.append(doc)
 
+            crawl_error_count = len(getattr(self._source, "crawl_errors", []) or [])
+            if self.source_type == "website" and force_rebuild and crawl_error_count:
+                logger.warning(
+                    f"Website KB '{self.name}' rebuild aborted after crawl errors; preserving the existing index",
+                    data={"kb_id": self.id, "crawl_errors": crawl_error_count},
+                )
+                return set()
+
             if docs_to_embed:
                 self._apply_global_chunk_numbering(docs_to_embed)
                 final_docs = await self._apply_contextual_retrieval(docs_to_embed)
@@ -727,6 +736,7 @@ class KnowledgeBase:
                     )
                     doc_groups[src_file].append((i, doc))
 
+                document_batches: list[DocumentChunkBatch] = []
                 for source_file, doc_indices in doc_groups.items():
                     doc_chunks = [doc for _, doc in doc_indices]
                     doc_embeddings = [embeddings[i] for i, _ in doc_indices]
@@ -773,16 +783,35 @@ class KnowledgeBase:
                         _chunk.metadata["source_file"] = effective_source_file
                     self._stamp_cache_fingerprint(doc_chunks)
 
-                    await self.vector_db.add_document_chunks(
-                        document_id=document_id,
-                        chunks=doc_chunks,
-                        embeddings=doc_embeddings,
-                        file_hash=file_hash,
-                        s3_key=s3_key,
-                        source_file=effective_source_file,
-                        title_embeddings=doc_title_embeddings,
-                        additional_field_embeddings=doc_additional_field_embeddings,
+                    document_batches.append(
+                        DocumentChunkBatch(
+                            document_id=document_id,
+                            chunks=doc_chunks,
+                            embeddings=doc_embeddings,
+                            file_hash=file_hash,
+                            s3_key=s3_key,
+                            source_file=effective_source_file,
+                            title_embeddings=doc_title_embeddings,
+                            additional_field_embeddings=doc_additional_field_embeddings,
+                        )
                     )
+
+                if self.source_type == "website" and force_rebuild:
+                    self._last_rebuild_deleted_chunks = await self.vector_db.replace_all_document_chunks(
+                        document_batches
+                    )
+                else:
+                    for batch in document_batches:
+                        await self.vector_db.add_document_chunks(
+                            document_id=batch.document_id,
+                            chunks=batch.chunks,
+                            embeddings=batch.embeddings,
+                            file_hash=batch.file_hash,
+                            s3_key=batch.s3_key,
+                            source_file=batch.source_file,
+                            title_embeddings=batch.title_embeddings,
+                            additional_field_embeddings=batch.additional_field_embeddings,
+                        )
 
                 # ``source.load()`` yielded chunks for this build; record
                 # completion when chunk-level enrichment was wired up.
