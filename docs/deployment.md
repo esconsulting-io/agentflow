@@ -106,43 +106,6 @@ The app repo's `dev` and `prod` GitHub environments must provide
 The legacy `.github/workflows/deploy.yaml` workflow is intentionally disabled so
 there is one deployment authority for ECS.
 
-## JavaScript Website Rendering
-
-Website knowledge-base ingestion fetches static HTML first. When the response is
-a client-rendered application shell, AgentFlow can call Browserless `/content`
-and pass the returned HTML through the existing extractor and crawler.
-The integration sends its token in the `Authorization` header, never in the
-request URL, so HTTP tracing cannot capture it as a query parameter.
-
-Configure the capability with:
-
-- `BROWSERLESS_ENABLED`: environment switch; keep `false` until the application
-  version containing the fallback is deployed.
-- `BROWSERLESS_BASE_URL`: fixed HTTPS Browserless origin, configured through
-  nonsecret ECS environment values.
-- `BROWSERLESS_TOKEN`: environment-specific token injected from Secrets Manager
-  through the infrastructure repository's `service_secrets` input.
-- `BROWSERLESS_TIMEOUT_SECONDS`, `BROWSERLESS_MAX_CONCURRENT_RENDERS`, and
-  `BROWSERLESS_MAX_RETRIES`: bounds for provider latency and task concurrency.
-
-Before production enablement, approve the provider region, retention/data
-handling, and Browserless private-network/SSRF controls. Development rollout is:
-
-1. Deploy the compatible AgentFlow image with rendering disabled.
-2. Inject the development token and nonsecret settings, then enable rendering.
-3. Create a website knowledge base for `https://syncly.us`; verify substantive
-   multi-chunk content, rendered link discovery, and `completed` status.
-4. Disable rendering temporarily and confirm a representative static site still
-   ingests successfully while a JavaScript shell reports a redacted failure.
-5. Compare `agentflow.knowledge.website.fetch` and
-   `agentflow.knowledge.website.render` outcomes with Browserless request counts.
-6. Promote the same configuration shape with a production-specific token.
-
-For a provider incident, set `BROWSERLESS_ENABLED=false`. Static crawling stays
-available; JavaScript-only sites fail with an actionable processing error. Roll
-back the application image only if static crawling regresses. Do not use
-Browserless `/unblock`, tenant cookies, or authenticated page credentials.
-
 ### Protected Deployment Files
 
 The deploy workflow and repo-local GitHub scripts are intentionally protected:
@@ -179,9 +142,6 @@ so attempted changes fail with a clear message.
 | `AUTH0_M2M_REQUIRED_SCOPE` | M2M | API | Required scope claim on M2M tokens. |
 | `AUTH_SERVICE_ISSUER`, `AUTH_SERVICE_AUDIENCE`, `AUTH_SERVICE_JWKS_URL` | Migration | API | Optional AgentFlow Auth service JWT verifier. Matching issuers are verified against the auth-service JWKS; other issuers keep the legacy Auth0 path. |
 | `DD_TRACE_ENABLED`, `DD_LLMOBS_ENABLED`, `DD_LLMOBS_ML_APP` | Optional | API | Use lowercase `DD_LLMOBS_ML_APP`. |
-| `BROWSERLESS_ENABLED`, `BROWSERLESS_BASE_URL` | JS website KBs | API | Static-first rendered HTML fallback. Enable only after the environment token and provider approval are in place. |
-| `BROWSERLESS_TOKEN` | JS website KBs | API secret | Store in Secrets Manager and inject through `service_secrets`; never place it in nonsecret configuration. |
-| `BROWSERLESS_TIMEOUT_SECONDS`, `BROWSERLESS_MAX_CONCURRENT_RENDERS`, `BROWSERLESS_MAX_RETRIES` | Optional | API | Bound provider latency, task concurrency, and transient retry amplification. |
 
 ## Auth Modes
 

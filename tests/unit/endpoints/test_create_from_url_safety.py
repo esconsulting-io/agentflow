@@ -106,7 +106,7 @@ async def test_background_empty_website_marks_failed_and_skips_registration(monk
             return None
 
         async def initialize(self) -> None:
-            raise WebsiteIngestionError("JavaScript rendering is not configured")
+            raise WebsiteIngestionError("no website HTML content found")
 
     async def _register_kb_in_registry(_kb) -> None:
         calls.append("register")
@@ -123,7 +123,7 @@ async def test_background_empty_website_marks_failed_and_skips_registration(monk
 
     assert kb.source_config["website"] == {
         "processing_status": "failed",
-        "processing_error": "JavaScript rendering is not configured",
+        "processing_error": "no website HTML content found",
         "needs_refresh": True,
     }
     assert calls == []
@@ -523,7 +523,7 @@ def test_website_preview_maps_terminal_ingestion_failure_to_502(
             pass
 
         async def load(self):
-            raise WebsiteIngestionError("JavaScript rendering is not configured")
+            raise WebsiteIngestionError("no website HTML content found")
             yield  # pragma: no cover
 
     monkeypatch.setattr(preview_module, "assert_url_fetch_allowed", _allow_url)
@@ -535,7 +535,7 @@ def test_website_preview_maps_terminal_ingestion_failure_to_502(
     )
 
     assert response.status_code == 502
-    assert response.json()["detail"] == "JavaScript rendering is not configured"
+    assert response.json()["detail"] == "no website HTML content found"
 
 
 def test_website_preview_rejects_invalid_raw_crawl_controls(

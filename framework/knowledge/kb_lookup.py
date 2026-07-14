@@ -122,6 +122,17 @@ async def load_knowledge_base(kb_id: str) -> KnowledgeBase | None:
     return await _resolve_record(record)
 
 
+async def load_knowledge_base_without_initialization(kb_id: str) -> KnowledgeBase | None:
+    """Load persisted KB metadata without registering or initializing its source."""
+    import uuid as _uuid
+
+    try:
+        _uuid.UUID(kb_id)
+    except ValueError:
+        return await KnowledgeBase.load_from_database_by_name(kb_id)
+    return await KnowledgeBase.load_from_database(kb_id)
+
+
 async def load_knowledge_base_by_name(name: str) -> KnowledgeBase | None:
     """Load a knowledge base by name."""
     from framework.database.connection import get_database

@@ -449,11 +449,11 @@ async def test_website_refresh_preserves_existing_index_after_ingestion_failure(
 
     async def _raise_ingestion_failure(*, force_rebuild: bool = False) -> set[str]:
         assert force_rebuild is True
-        raise WebsiteIngestionError("Website renderer temporarily unavailable")
+        raise WebsiteIngestionError("no website HTML content found")
 
     kb.build_or_load = _raise_ingestion_failure  # type: ignore[method-assign]
 
-    with pytest.raises(WebsiteIngestionError, match="renderer temporarily unavailable"):
+    with pytest.raises(WebsiteIngestionError, match="no website HTML content found"):
         await refresh_service._refresh_website(kb, force_rebuild=True)
 
     assert kb.vector_db.deleted_document_ids == []

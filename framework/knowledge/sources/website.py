@@ -1,7 +1,6 @@
 # pyright: reportOptionalMemberAccess=false
 import asyncio
 from collections.abc import AsyncGenerator
-from enum import StrEnum
 import ipaddress
 import logging
 from urllib.parse import urljoin, urlparse
@@ -15,11 +14,6 @@ from framework.knowledge.chunking import (
     ChunkingConfig,
     DocumentSplitter,
 )
-from framework.knowledge.sources.browserless import (
-    BrowserlessRenderer,
-    WebsiteRenderedContentError,
-    WebsiteRenderError,
-)
 from framework.knowledge.sources.html_text import extract_html_text
 from framework.knowledge.sources.url_safety import (
     PublicNetworkResolver,
@@ -28,19 +22,12 @@ from framework.knowledge.sources.url_safety import (
     fetch_text_with_safe_redirects,
     parse_http_url,
 )
-from framework.observability.metrics import safe_increment
 
 logger = logging.getLogger(__name__)
 
 
-class ContentAssessment(StrEnum):
-    SUFFICIENT = "sufficient"
-    RENDER_REQUIRED = "render_required"
-    INSUFFICIENT = "insufficient"
-
-
 class WebsiteIngestionError(RuntimeError):
-    """Website crawling completed without any substantive documents."""
+    """Website crawling completed without any extractable HTML documents."""
 
 
 class WebsiteKnowledgeSource(BaseKnowledgeSource):
@@ -63,7 +50,6 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         kb_metadata: dict | None = None,
         timeout: int = 30,
         user_agent: str = "Mozilla/5.0 (compatible; AgentFlowBot/1.0)",
-        renderer: BrowserlessRenderer | None = None,
     ):
         parsed_start_url = parse_http_url(url)
         self.start_url = parsed_start_url.geturl()
@@ -74,7 +60,6 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         self.include_patterns = include_patterns or []
         self.timeout = timeout
         self.user_agent = user_agent
-        self.renderer = renderer
         self.enrichment_schema = enrichment_schema
         self.kb_metadata = kb_metadata or {}
         self.chunking_config = chunking_config
@@ -85,7 +70,6 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
         self.urls_to_visit: list[tuple[str, int]] = []  # (url, depth)
         self.crawled_pages: dict[str, dict] = {}  # url -> metadata
         self.crawl_errors: list[dict[str, str | int]] = []
-        self.fetch_mode_counts = {"static": 0, "rendered": 0}
 
         # Extract netlocs for same-origin crawl restriction. Keep this
         # port-sensitive so a crawl from example.com:8080 cannot discover
@@ -171,33 +155,6 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
             "duplicate_block_ratio": extraction.duplicate_block_ratio,
         }
 
-    @staticmethod
-    def _assess_content(soup: BeautifulSoup) -> tuple[ContentAssessment, str]:
-        """Classify body usefulness without treating title or metadata as content."""
-        assessment_soup = BeautifulSoup(str(soup), "html.parser")
-        for element in assessment_soup(
-            ["script", "style", "nav", "footer", "header", "aside", "noscript", "title", "meta", "a"]
-        ):
-            element.decompose()
-
-        body = assessment_soup.body or assessment_soup
-        plain_text = " ".join(body.get_text(" ", strip=True).split())
-
-        mount_selectors = ("#root", "#app", "#__next", "#__nuxt", "[data-reactroot]")
-        app_mounts = [mount for selector in mount_selectors if (mount := soup.select_one(selector)) is not None]
-        mount_text = " ".join(" ".join(mount.get_text(" ", strip=True).split()) for mount in app_mounts).strip()
-        has_executable_script = any(
-            script.get("src") or str(script.get("type") or "").lower() == "module" for script in soup.find_all("script")
-        )
-        placeholder_text = mount_text.lower().rstrip(".!…") in {"loading", "please wait"}
-        if app_mounts and has_executable_script and (not plain_text or placeholder_text):
-            return ContentAssessment.RENDER_REQUIRED, "empty_app_mount"
-
-        if plain_text:
-            return ContentAssessment.SUFFICIENT, "substantive_body"
-
-        return ContentAssessment.INSUFFICIENT, "no_substantive_body"
-
     def _extract_links(self, soup: BeautifulSoup, base_url: str) -> list[str]:
         """Extract normalized same-page links from already-fetched HTML."""
         links: list[str] = []
@@ -259,57 +216,6 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
             content = response.text
             soup = BeautifulSoup(content, "html.parser")
             crawl_links = self._extract_links(soup, response_url)
-            content_assessment, assessment_reason = self._assess_content(soup)
-            fetch_mode = "static"
-
-            if content_assessment is ContentAssessment.RENDER_REQUIRED:
-                safe_increment(
-                    "knowledge.website.fetch",
-                    tags=["outcome:fallback_requested", f"reason:{assessment_reason}"],
-                )
-                try:
-                    if self.renderer is None:
-                        self.renderer = BrowserlessRenderer.from_settings()
-                    rendered = await self.renderer.render(
-                        response_url,
-                        allowed_hosts=self.allowed_crawl_hosts,
-                        allowed_netlocs=self.allowed_crawl_netlocs,
-                    )
-                except WebsiteRenderError as e:
-                    return "", {
-                        "url": response_url,
-                        "status_code": 0,
-                        "error": str(e),
-                        "depth": 0,
-                        "success": False,
-                        "fetch_mode": "rendered",
-                        "render_fallback_reason": assessment_reason,
-                        "_crawl_links": crawl_links,
-                    }
-
-                response_url = rendered.final_url
-                content = rendered.html
-                soup = BeautifulSoup(content, "html.parser")
-                crawl_links = self._extract_links(soup, response_url)
-                content_assessment, rendered_reason = self._assess_content(soup)
-                fetch_mode = "rendered"
-                if content_assessment is not ContentAssessment.SUFFICIENT:
-                    safe_increment(
-                        "knowledge.website.fetch",
-                        tags=["outcome:rendered_insufficient", f"reason:{assessment_reason}"],
-                    )
-                    error = WebsiteRenderedContentError("Rendered website did not contain substantive content")
-                    return "", {
-                        "url": response_url,
-                        "status_code": rendered.target_status,
-                        "error": str(error),
-                        "depth": 0,
-                        "success": False,
-                        "fetch_mode": fetch_mode,
-                        "render_fallback_reason": assessment_reason,
-                        "content_assessment_reason": rendered_reason,
-                        "_crawl_links": crawl_links,
-                    }
 
             # Extract metadata
             metadata = {
@@ -320,10 +226,7 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 "title": "",
                 "description": "",
                 "depth": 0,  # Will be set by caller
-                "fetch_mode": fetch_mode,
             }
-            if fetch_mode == "rendered":
-                metadata["render_fallback_reason"] = assessment_reason
 
             # Extract page metadata
             title_tag = soup.find("title")
@@ -335,17 +238,12 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                 metadata["description"] = meta_description.get("content", "")
 
             # Extract main content
-            if content_assessment is ContentAssessment.SUFFICIENT:
-                main_content, extraction_metrics = self._extract_main_content(soup, response_url)
-            else:
-                main_content, extraction_metrics = "", {}
+            main_content, extraction_metrics = self._extract_main_content(soup, response_url)
 
             # Add success indicator
             metadata["success"] = True
             metadata["html_extraction"] = extraction_metrics
             metadata["_crawl_links"] = crawl_links
-            metadata["_content_assessment"] = content_assessment.value
-            metadata["_content_assessment_reason"] = assessment_reason
 
             return main_content, metadata
 
@@ -405,17 +303,12 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
                     )
 
                 crawl_links = metadata.pop("_crawl_links", [])
-                metadata.pop("_content_assessment", None)
-                metadata.pop("_content_assessment_reason", None)
 
                 if content.strip():
                     results[fetched_url] = (content, metadata)
-                    fetch_mode = str(metadata.get("fetch_mode") or "static")
-                    self.fetch_mode_counts[fetch_mode] = self.fetch_mode_counts.get(fetch_mode, 0) + 1
-                    safe_increment("knowledge.website.fetch", tags=[f"outcome:{fetch_mode}_success"])
 
                 # Link discovery is independent from document usability. A
-                # failed seed render remains terminal, but later fetched HTML
+                # failed seed fetch remains terminal, but later fetched HTML
                 # may still lead the partial crawl to usable pages.
                 can_queue_links = not (is_seed_url and (metadata.get("success") is False or metadata.get("error")))
                 if can_queue_links and len(results) < self.max_pages and current_depth < self.max_depth:
@@ -445,16 +338,14 @@ class WebsiteKnowledgeSource(BaseKnowledgeSource):
             extra={
                 "event": "knowledge.website.crawl_summary",
                 "data": {
-                    "static_pages": self.fetch_mode_counts["static"],
-                    "rendered_pages": self.fetch_mode_counts["rendered"],
                     "crawl_errors": len(self.crawl_errors),
-                    "substantive_pages": len(crawled_content),
+                    "extracted_pages": len(crawled_content),
                 },
             },
         )
 
         if not crawled_content:
-            error = self.crawl_errors[0].get("error") if self.crawl_errors else "no substantive website content found"
+            error = self.crawl_errors[0].get("error") if self.crawl_errors else "no website HTML content found"
             raise WebsiteIngestionError(str(error))
 
         logger.info(f"Crawled {len(crawled_content)} pages from {self.start_url}")

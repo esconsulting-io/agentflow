@@ -12,6 +12,7 @@ from framework.knowledge.access_policy import can_read_knowledge_base as _can_re
 from framework.knowledge.kb_lookup import (
     load_knowledge_base,
     load_knowledge_base_by_name,
+    load_knowledge_base_without_initialization,
 )
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
@@ -57,6 +58,19 @@ async def get_authorized_kb_from_database(
     else:
         allowed = await can_read_knowledge_base(kb, current_user)
     if not allowed:
+        raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
+    return kb
+
+
+async def get_authorized_kb_for_deletion(
+    kb_id: str,
+    current_user: AuthenticatedPrincipal,
+) -> KnowledgeBase:
+    """Authorize deletion without initializing or reloading the KB source."""
+    kb = await load_knowledge_base_without_initialization(kb_id)
+    if not kb:
+        raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
+    if not await can_write_knowledge_base(kb, current_user):
         raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
     return kb
 
