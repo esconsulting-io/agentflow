@@ -52,7 +52,7 @@ _PROMPT_BLOCK_ROW_REQUIRED_KEYS = {
     "updated_at",
     "body",
 }
-_PROMPT_BLOCK_ROW_OPTIONAL_KEYS = {"content", "previous"}
+_PROMPT_BLOCK_ROW_OPTIONAL_KEYS = {"content", "previous", "origin_key"}
 
 
 class PromptBlockRowsLoadError(RuntimeError):
@@ -86,6 +86,7 @@ def prompt_block_data_to_dict(block: PromptBlockData, *, include_body: bool = Tr
         "ttl": block.ttl,
         "agents": block.agents,
         "owner_agent_id": block.owner_agent_id,
+        "origin_key": block.origin_key,
         "enabled": block.enabled,
         "revision": block.revision,
         "created_by": block.created_by_user_id,
@@ -139,6 +140,8 @@ def _prompt_block_row_error(block: dict[str, Any]) -> str | None:
         return "created_by must be a string"
     if block["owner_agent_id"] is not None and not isinstance(block["owner_agent_id"], str):
         return "owner_agent_id must be a string"
+    if block.get("origin_key") is not None and not isinstance(block["origin_key"], str):
+        return "origin_key must be a string"
     if not isinstance(block["revision"], int) or isinstance(block["revision"], bool) or block["revision"] < 1:
         return "revision must be a positive integer"
     if block["body"] is not None and not isinstance(block["body"], str):

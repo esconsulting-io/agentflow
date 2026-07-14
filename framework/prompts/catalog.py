@@ -69,6 +69,9 @@ class PromptBlockCatalogItem(BaseModel):
     enabled: bool
     revision: int | None = Field(default=None, ge=1)
     owner_agent_id: str | None
+    # Semantic identity for blocks materialized by the legacy prompt import;
+    # null for every publish-created and shared block.
+    origin_key: str | None = None
     # True when a code registration or an active shared (non-agent-owned) row
     # backs this block, so an agent-owned shadow can be reset to that baseline.
     has_shared_baseline: bool
@@ -126,6 +129,7 @@ def prompt_block_catalog_item(
     ttl = row_value("ttl", registration.ttl if registration is not None else None)
     enabled = bool(row_value("enabled", registration.enabled if registration is not None else True))
     owner_agent_id = row_value("owner_agent_id", None)
+    origin_key = row_value("origin_key", None)
     configurable = registration.configurable if registration is not None else True
     ownership = "agent" if owner_agent_id is not None else ("tenant" if row is not None else "framework")
     managed_runtime = block_type == "dynamic" and body is None
@@ -155,6 +159,7 @@ def prompt_block_catalog_item(
         enabled=enabled,
         revision=int(row["revision"]) if row is not None and "revision" in row else None,
         owner_agent_id=str(owner_agent_id) if owner_agent_id is not None else None,
+        origin_key=str(origin_key) if origin_key is not None else None,
         has_shared_baseline=has_shared_baseline,
         slot_id="",
         slot_index=0,

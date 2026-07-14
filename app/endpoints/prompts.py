@@ -11,6 +11,7 @@ from typing import Any, Awaitable, cast
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials
 import litellm
+from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.attachment_access import gather_authorized_attachment_contents
 from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
@@ -27,6 +28,8 @@ from app.endpoints.shared import (
     _inject_memory_reminders,
     _resolve_agent_db_id,
     get_agent_by_id,
+    get_agent_registry,
+    invalidate_runtime_caches_after_commit,
     logger,
     prompt_block_payloads_for_principal,
     recall_archival_for_memory_policy,
@@ -96,7 +99,13 @@ from framework.prompts.user_templates import (
     render_prompt_block_templates,
     render_runtime_prompt_block_bodies,
 )
+from framework.registry import tool_registry
 from framework.services.admin_audit_log_service import record_audit_event
+from framework.services.prompt_authority_service import (
+    PromptAuthorityService,
+    PromptAuthorityTransitionError,
+    effective_legacy_custom_instructions,
+)
 from framework.services.prompt_config_service import PromptConfigRevisionConflict, get_prompt_config_service
 from framework.vision import get_default_vision_model, supports_vision_model
 from framework.vision.message_formatter import is_vision_file
@@ -135,17 +144,34 @@ def _prompt_config_revision_conflict_response(exc: PromptConfigRevisionConflict,
     )
 
 
-def _require_blocks_prompt_authority(agent: Agent) -> None:
-    authority = getattr(agent.config, "prompt_authority", "legacy")
-    if authority != "blocks":
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "code": "prompt_builder_legacy_authority",
-                "message": "Prompt Builder is unavailable until this agent's legacy prompt is imported.",
-                "prompt_authority": authority,
+async def _require_blocks_prompt_authority(agent: Agent, config_key: str, *, subagent: bool = False) -> None:
+    authority = agent.config.prompt_authority
+    if authority == "blocks":
+        return
+    prompt_config_service = await get_prompt_config_service()
+    tenant_config = await prompt_config_service.get_tenant_prompt_config(agent_id=config_key)
+    effective_custom = effective_legacy_custom_instructions(
+        agent_custom_instructions=agent.config.custom_instructions,
+        tenant_config_custom_instructions=tenant_config.custom_instructions if tenant_config is not None else None,
+    )
+    base_path = "/api/v1/agent/{id}/subagents/{subagent_id}/prompts" if subagent else "/api/v1/agent/{id}/prompts"
+    raise HTTPException(
+        status_code=409,
+        detail={
+            "code": "prompt_builder_legacy_authority",
+            "message": "Prompt Builder is unavailable until this agent's legacy prompt is imported.",
+            "prompt_authority": authority,
+            "legacy_fields": {
+                "system_prompt": agent.config.system_prompt is not None,
+                "custom_instructions": effective_custom is not None,
             },
-        )
+            "import": {
+                "method": "POST",
+                "path": f"{base_path}/import-legacy",
+                "preview_path": f"{base_path}/import-legacy/status",
+            },
+        },
+    )
 
 
 # =============================================================================
@@ -536,9 +562,87 @@ async def _save_and_persist(
     )
 
 
+async def _import_legacy_prompt(
+    agent: Agent,
+    config_key: str,
+    current_user: AuthenticatedPrincipal,
+) -> dict[str, Any]:
+    """Run the legacy import for one agent: transition, audit, cache refresh."""
+    try:
+        before = await PromptAuthorityService.get_status(config_key)
+        result = await PromptAuthorityService.import_legacy(
+            config_key,
+            actor_user_id=current_user.user_id,
+            role=_role(agent),
+        )
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+    except (PromptAuthorityTransitionError, PromptBlockContractError) as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={"code": "prompt_legacy_import_conflict", "message": str(exc)},
+        ) from exc
+    except IntegrityError as exc:
+        # A concurrent import committed the agent-owned legacy blocks first; the
+        # name/origin_key uniqueness guard fires here for the losing writer.
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "prompt_legacy_import_conflict",
+                "message": "The legacy prompt was imported concurrently. Reload to see the imported blocks.",
+            },
+        ) from exc
+    if before["prompt_authority"] != result["prompt_authority"]:
+        # The import rewrote the agents row (authority + cleared legacy
+        # fields); refresh the runtime registry so live agents see it.
+        await invalidate_runtime_caches_after_commit(
+            config_key,
+            tools=False,
+            operation="legacy prompt import",
+            tool_state=tool_registry,
+            registry_factory=get_agent_registry,
+        )
+        await record_audit_event(
+            tenant_name=current_user.tenant_name,
+            actor_user_id=current_user.user_id,
+            actor_principal_type=current_user.principal_type,
+            action="agent.prompt_authority.import_legacy",
+            resource_type="agent",
+            resource_id=config_key,
+            before=before,
+            after=result,
+        )
+    return result
+
+
 # =============================================================================
 # AGENT ENDPOINTS
 # =============================================================================
+
+
+@router.get("/{id}/prompts/import-legacy/status")
+async def get_legacy_prompt_import_status(
+    id: str = Path(..., description="The agent ID"),
+    _current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+) -> dict[str, Any]:
+    """Return explicit legacy prompt fields and archived-config disposition."""
+    agent = await get_agent_by_id(id)
+    config_key = _resolve_agent_db_id(agent, id)
+    try:
+        return await PromptAuthorityService.get_status(config_key)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/{id}/prompts/import-legacy")
+async def import_legacy_prompt_authority(
+    id: str = Path(..., description="The agent ID"),
+    current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+) -> dict[str, Any]:
+    """Atomically materialize legacy prompt fields and enter blocks authority."""
+    agent = await get_agent_by_id(id)
+    config_key = _resolve_agent_db_id(agent, id)
+    return await _import_legacy_prompt(agent, config_key, current_user)
 
 
 @router.get("/{id}/prompts/blocks", response_model=PromptBlocksResponse)
@@ -548,8 +652,8 @@ async def get_prompt_blocks(
 ):
     """Get available prompt blocks for an agent."""
     agent = await get_agent_by_id(id)
-    _require_blocks_prompt_authority(agent)
     config_key = _resolve_agent_db_id(agent, id)
+    await _require_blocks_prompt_authority(agent, config_key)
     blocks = await _prompt_catalog(agent.name, config_key, role=_role(agent))
     categories = sorted({block.category for block in blocks})
     defaults = _get_default_prompt_config(blocks)
@@ -570,8 +674,8 @@ async def get_prompt_configuration(
 ):
     """Get current prompt configuration for an agent."""
     agent = await get_agent_by_id(id)
-    _require_blocks_prompt_authority(agent)
     config_key = _resolve_agent_db_id(agent, id)
+    await _require_blocks_prompt_authority(agent, config_key)
     return await _load_config(config_key, agent.name, role=_role(agent))
 
 
@@ -583,8 +687,8 @@ async def save_prompt_configuration(
 ):
     """Save prompt configuration for an agent."""
     agent = await get_agent_by_id(id)
-    _require_blocks_prompt_authority(agent)
     config_key = _resolve_agent_db_id(agent, id)
+    await _require_blocks_prompt_authority(agent, config_key)
     return await _save_and_persist(config_key, agent.name, request, current_user, role=_role(agent))
 
 
@@ -596,8 +700,8 @@ async def reset_prompt_configuration(
 ):
     """Reset agent prompt configuration to defaults."""
     agent = await get_agent_by_id(id)
-    _require_blocks_prompt_authority(agent)
     config_key = _resolve_agent_db_id(agent, id)
+    await _require_blocks_prompt_authority(agent, config_key)
     try:
         await _reset_config(
             config_key,
@@ -630,12 +734,13 @@ async def get_prompt_preview(
 ):
     """Generate prompt preview."""
     agent = await get_agent_by_id(id)
-    _require_blocks_prompt_authority(agent)
+    config_key = _resolve_agent_db_id(agent, id)
+    await _require_blocks_prompt_authority(agent, config_key)
     set_agent_name(agent.name)
     if agent._db_agent_id:
         set_agent_id(agent._db_agent_id)
     set_tools(agent.resolve_selected_tool_names(None))
-    return await _build_prompt_preview(agent.name, request, agent_id=_resolve_agent_db_id(agent, id), role=_role(agent))
+    return await _build_prompt_preview(agent.name, request, agent_id=config_key, role=_role(agent))
 
 
 @router.post("/{id}/prompts/full-preview", response_model=SystemPromptPreviewResponse)
@@ -646,7 +751,7 @@ async def preview_system_prompt(
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> SystemPromptPreviewResponse:
     agent = await get_agent_by_id(id)
-    _require_blocks_prompt_authority(agent)
+    await _require_blocks_prompt_authority(agent, _resolve_agent_db_id(agent, id))
     return await _preview_system_prompt_for_agent(
         request,
         id=id,
@@ -1013,8 +1118,8 @@ async def validate_prompt_config(
 ):
     """Validate prompt configuration."""
     agent = await get_agent_by_id(id)
-    _require_blocks_prompt_authority(agent)
     config_key = _resolve_agent_db_id(agent, id)
+    await _require_blocks_prompt_authority(agent, config_key)
     prompt_block_overrides = await _load_prompt_block_overrides(agent.name, config_key)
     return validate_prompt_configuration(
         agent.name,
@@ -1034,8 +1139,8 @@ async def get_prompt_block_details(
 ):
     """Get detailed information about a specific prompt block."""
     agent = await get_agent_by_id(id)
-    _require_blocks_prompt_authority(agent)
     config_key = _resolve_agent_db_id(agent, id)
+    await _require_blocks_prompt_authority(agent, config_key)
     catalog = await _prompt_catalog(agent.name, config_key, role=_role(agent))
     details = next((item for item in catalog if item.id == block_id), None)
     if details is None:
@@ -1046,6 +1151,35 @@ async def get_prompt_block_details(
 # =============================================================================
 # SUB-AGENT ENDPOINTS
 # =============================================================================
+
+
+@router.get("/{id}/subagents/{subagent_id}/prompts/import-legacy/status")
+async def get_subagent_legacy_prompt_import_status(
+    id: str,
+    subagent_id: str,
+    _current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+) -> dict[str, Any]:
+    """Return legacy import status for a canonical sub-agent ID."""
+    parent_agent = await get_agent_by_id(id)
+    sub_agent = await require_sub_agent(parent_agent, subagent_id)
+    config_key = _resolve_agent_db_id(sub_agent, subagent_id)
+    try:
+        return await PromptAuthorityService.get_status(config_key)
+    except LookupError as exc:
+        raise HTTPException(status_code=404, detail=str(exc)) from exc
+
+
+@router.post("/{id}/subagents/{subagent_id}/prompts/import-legacy")
+async def import_subagent_legacy_prompt_authority(
+    id: str,
+    subagent_id: str,
+    current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+) -> dict[str, Any]:
+    """Import one existing sub-agent's legacy prompt atomically."""
+    parent_agent = await get_agent_by_id(id)
+    sub_agent = await require_sub_agent(parent_agent, subagent_id)
+    config_key = _resolve_agent_db_id(sub_agent, subagent_id)
+    return await _import_legacy_prompt(sub_agent, config_key, current_user)
 
 
 @router.get(
@@ -1060,9 +1194,8 @@ async def get_subagent_prompt_blocks(
     """Get available prompt blocks for a sub-agent."""
     agent = await get_agent_by_id(id)
     sub_agent = await require_sub_agent(agent, subagent_id)
-    _require_blocks_prompt_authority(sub_agent)
-
     config_key = _resolve_agent_db_id(sub_agent, subagent_id)
+    await _require_blocks_prompt_authority(sub_agent, config_key, subagent=True)
     blocks = await _prompt_catalog(sub_agent.name, config_key, role=_role(sub_agent))
     categories = sorted({block.category for block in blocks})
     defaults = _get_default_prompt_config(blocks)
@@ -1086,9 +1219,8 @@ async def get_subagent_prompt_block_details(
     """Get detailed information about a specific prompt block for a sub-agent."""
     agent = await get_agent_by_id(id)
     sub_agent = await require_sub_agent(agent, subagent_id)
-    _require_blocks_prompt_authority(sub_agent)
-
     config_key = _resolve_agent_db_id(sub_agent, subagent_id)
+    await _require_blocks_prompt_authority(sub_agent, config_key, subagent=True)
     catalog = await _prompt_catalog(sub_agent.name, config_key, role=_role(sub_agent))
     details = next((item for item in catalog if item.id == block_id), None)
     if details is None:
@@ -1111,9 +1243,8 @@ async def get_subagent_prompt_configuration(
     """Get current prompt configuration for a sub-agent."""
     agent = await get_agent_by_id(id)
     sub_agent = await require_sub_agent(agent, subagent_id)
-    _require_blocks_prompt_authority(sub_agent)
-
     config_agent_id = _resolve_agent_db_id(sub_agent, subagent_id)
+    await _require_blocks_prompt_authority(sub_agent, config_agent_id, subagent=True)
     return await _load_config(config_agent_id, sub_agent.name, role=_role(sub_agent))
 
 
@@ -1130,9 +1261,8 @@ async def save_subagent_prompt_configuration(
     """Save prompt configuration for a sub-agent."""
     agent = await get_agent_by_id(id)
     sub_agent = await require_sub_agent(agent, subagent_id)
-    _require_blocks_prompt_authority(sub_agent)
-
     config_key = _resolve_agent_db_id(sub_agent, subagent_id)
+    await _require_blocks_prompt_authority(sub_agent, config_key, subagent=True)
     return await _save_and_persist(config_key, sub_agent.name, request, current_user, role=_role(sub_agent))
 
 
@@ -1149,9 +1279,8 @@ async def reset_subagent_prompt_configuration(
     """Reset sub-agent prompt configuration to defaults."""
     agent = await get_agent_by_id(id)
     sub_agent = await require_sub_agent(agent, subagent_id)
-    _require_blocks_prompt_authority(sub_agent)
-
     config_key = _resolve_agent_db_id(sub_agent, subagent_id)
+    await _require_blocks_prompt_authority(sub_agent, config_key, subagent=True)
     try:
         await _reset_config(
             config_key,
@@ -1175,7 +1304,8 @@ async def get_subagent_prompt_preview(
     """Generate prompt preview for a sub-agent."""
     agent = await get_agent_by_id(id)
     sub_agent = await require_sub_agent(agent, subagent_id)
-    _require_blocks_prompt_authority(sub_agent)
+    config_key = _resolve_agent_db_id(sub_agent, subagent_id)
+    await _require_blocks_prompt_authority(sub_agent, config_key, subagent=True)
     set_agent_name(sub_agent.name)
     if sub_agent_id := getattr(sub_agent, "_db_agent_id", None):
         set_agent_id(sub_agent_id)
@@ -1183,7 +1313,7 @@ async def get_subagent_prompt_preview(
     return await _build_prompt_preview(
         sub_agent.name,
         request,
-        agent_id=_resolve_agent_db_id(sub_agent, subagent_id),
+        agent_id=config_key,
         role=_role(sub_agent),
     )
 
@@ -1201,7 +1331,7 @@ async def preview_subagent_system_prompt(
 ) -> SystemPromptPreviewResponse:
     parent_agent = await get_agent_by_id(id)
     sub_agent = await require_sub_agent(parent_agent, subagent_id)
-    _require_blocks_prompt_authority(sub_agent)
+    await _require_blocks_prompt_authority(sub_agent, _resolve_agent_db_id(sub_agent, subagent_id), subagent=True)
     return await _preview_system_prompt_for_agent(
         request,
         id=subagent_id,

@@ -41,6 +41,7 @@ class PromptBlock(BaseModel):
     agents: list[str] = Field(default_factory=list)
     roles: list[str] = Field(default_factory=list)
     enabled: bool = Field(True, description="Whether this block is active in the current configuration")
+    origin_key: str | None = Field(None, description="Semantic identity for legacy-imported blocks")
 
     @property
     def is_dynamic(self) -> bool:

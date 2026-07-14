@@ -157,7 +157,7 @@ class PromptConfigService:
             raise PromptConfigRevisionConflict.from_db_conflict(exc) from exc
         if before_config is not None and before_config.revision == persisted.revision:
             return persisted
-        await self._invalidate_prompt_config_cache()
+        await self.invalidate_prompt_config_cache()
         tenant = get_current_tenant()
         if block_mutations and isinstance(tenant, str) and tenant:
             await invalidate_db_prompt_block_rows_cache(tenant)
@@ -204,6 +204,7 @@ class PromptConfigService:
                     "ttl": mutation["ttl"],
                     "agents": [],
                     "owner_agent_id": agent_id,
+                    "origin_key": mutation.get("origin_key"),
                     "enabled": mutation["enabled"],
                     "revision": mutation.get("expected_revision") or 1,
                     "created_by": None,
@@ -314,25 +315,30 @@ class PromptConfigService:
             default_enabled = (
                 base.enabled if base is not None else registration.enabled if registration is not None else True
             )
-            materialized.append(
-                {
-                    "action": "upsert",
-                    "block_id": block_id,
-                    "expected_revision": mutation.get("expected_revision"),
-                    "body": body,
-                    "description": (
-                        default_description if mutation.get("description") is None else mutation["description"]
-                    ),
-                    "message": placement.message,
-                    "type": block_type,
-                    "mode": placement.mode,
-                    "scope": placement.scope,
-                    "tags": default_tags if mutation.get("tags") is None else mutation["tags"],
-                    "order": default_order if mutation.get("order") is None else mutation["order"],
-                    "ttl": default_ttl,
-                    "enabled": default_enabled if mutation.get("enabled") is None else mutation["enabled"],
-                }
-            )
+            materialized_mutation = {
+                "action": "upsert",
+                "block_id": block_id,
+                "expected_revision": mutation.get("expected_revision"),
+                "body": body,
+                "description": (
+                    default_description if mutation.get("description") is None else mutation["description"]
+                ),
+                "message": placement.message,
+                "type": block_type,
+                "mode": placement.mode,
+                "scope": placement.scope,
+                "tags": default_tags if mutation.get("tags") is None else mutation["tags"],
+                "order": default_order if mutation.get("order") is None else mutation["order"],
+                "ttl": default_ttl,
+                "enabled": default_enabled if mutation.get("enabled") is None else mutation["enabled"],
+            }
+            # Editing an imported block must not shed its legacy identity: the
+            # owned row's origin_key survives the upsert. Publish never mints
+            # origin keys — only the import service does.
+            owned = owned_by_name.get(block_id)
+            if owned is not None and owned.origin_key is not None:
+                materialized_mutation["origin_key"] = owned.origin_key
+            materialized.append(materialized_mutation)
         return materialized
 
     async def reset_tenant_prompt_config(
@@ -369,7 +375,7 @@ class PromptConfigService:
             )
         except PromptRevisionConflict as exc:
             raise PromptConfigRevisionConflict.from_db_conflict(exc) from exc
-        await self._invalidate_prompt_config_cache()
+        await self.invalidate_prompt_config_cache()
         tenant = get_current_tenant()
         if reset_mutations and isinstance(tenant, str) and tenant:
             await invalidate_db_prompt_block_rows_cache(tenant)
@@ -377,7 +383,7 @@ class PromptConfigService:
                 invalidate_prompt_block_cache(mutation["block_id"], tenant_id=tenant)
         return persisted
 
-    async def _invalidate_prompt_config_cache(self) -> None:
+    async def invalidate_prompt_config_cache(self) -> None:
         tenant = get_current_tenant()
         if not isinstance(tenant, str) or not tenant:
             return

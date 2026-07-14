@@ -91,6 +91,7 @@ def _block(name: str, *, revision: int, body: str) -> SimpleNamespace:
         id=f"agent-a:{name}",
         name=name,
         owner_agent_id="agent-a",
+        origin_key=None,
         description=f"{name} description",
         message="system",
         block_type="static",

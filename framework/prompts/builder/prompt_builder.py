@@ -31,6 +31,8 @@ from framework.prompts.block_registry import PromptBlockRegistration, prompt_blo
 from framework.prompts.builder.prompt import Prompt
 from framework.prompts.configuration import (
     CUSTOM_INSTRUCTIONS_BLOCK_ID,
+    LEGACY_CUSTOM_INSTRUCTIONS_ORIGIN_KEY,
+    LEGACY_SYSTEM_PROMPT_ORIGIN_KEY,
     block_ids_with_custom_instructions,
     validate_prompt_block_ids,
 )
@@ -438,6 +440,7 @@ class PromptBuilder:
                 order=override.get("order"),
                 ttl=override.get("ttl"),
                 enabled=bool(override.get("enabled", True)),
+                origin_key=override.get("origin_key"),
             )
         return self
 
@@ -521,7 +524,16 @@ class PromptBuilder:
                 continue
             content = self._render_block_content(block)
             if content:
-                prompt.add_block(block.id, content)
+                # Legacy imports are real blocks but keep the exact byte
+                # contract of the legacy fields they replace: system_prompt
+                # was raw text, custom instructions used the
+                # <custom_instructions> wrapper regardless of block name.
+                if block.origin_key == LEGACY_SYSTEM_PROMPT_ORIGIN_KEY:
+                    prompt.add(content)
+                elif block.origin_key == LEGACY_CUSTOM_INSTRUCTIONS_ORIGIN_KEY:
+                    prompt.add_block(CUSTOM_INSTRUCTIONS_BLOCK_ID, content)
+                else:
+                    prompt.add_block(block.id, content)
                 blocks_used.append(block.id)
 
         prompt_text = prompt.render()

@@ -1064,6 +1064,22 @@ async def _apply_agent_config_updates(
     if existing_agent.is_system_agent and not is_main_agent(existing_agent):
         raise HTTPException(status_code=403, detail="Cannot edit system agent configuration")
 
+    if existing_agent.prompt_authority == "blocks":
+        legacy_fields = sorted(
+            field_name
+            for field_name in ("system_prompt", "custom_instructions")
+            if field_name in config_update.model_fields_set and getattr(config_update, field_name) is not None
+        )
+        if legacy_fields:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "code": "prompt_builder_blocks_authority",
+                    "message": "This agent is blocks-authority; edit prompt blocks instead of legacy prompt fields.",
+                    "fields": legacy_fields,
+                },
+            )
+
     mention_type_keys_was_set = "mention_type_keys" in config_update.model_fields_set
     new_mention_type_keys = config_update.mention_type_keys if mention_type_keys_was_set else None
     updates = config_update.model_dump(exclude_none=True)

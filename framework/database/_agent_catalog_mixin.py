@@ -59,6 +59,7 @@ class _AgentCatalogMixin:
             llm_config=agent.llm_config,
             system_prompt=agent.system_prompt,
             custom_instructions=agent.custom_instructions,
+            prompt_authority=agent.prompt_authority,
             additional_context=agent.additional_context,
             max_turns=agent.max_turns,
             voice=agent.voice,

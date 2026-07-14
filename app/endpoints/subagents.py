@@ -12,7 +12,7 @@ from typing import Annotated, Any, cast
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationInfo, field_validator, model_validator
 
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.shared import (
@@ -213,6 +213,15 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     @classmethod
     def normalize_llm_config_setting(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
         return normalize_llm_config(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def reject_legacy_prompt_fields(self) -> "SubAgentCreateRequest":
+        if self.system_prompt is not None or self.custom_instructions is not None:
+            raise ValueError(
+                "New sub-agents are blocks-authority; omit system_prompt and custom_instructions "
+                "and publish prompt blocks after creation"
+            )
+        return self
 
 
 class SubAgentUpdateRequest(_SubAgentAssignments):
@@ -547,7 +556,6 @@ async def create_sub_agent(
             name=request.name,
             description=request.description,
             label=request.label,
-            system_prompt=request.system_prompt,
             llm_config=request.llm_config,
             icon=request.icon,
             icon_type=request.icon_type,
@@ -558,7 +566,6 @@ async def create_sub_agent(
             voice=request.voice,
             style=request.style,
             verbosity=request.verbosity,
-            custom_instructions=request.custom_instructions,
             tool_ids=request.tool_ids,
             kb_ids=request.kb_ids,
             skill_ids=request.skill_ids,

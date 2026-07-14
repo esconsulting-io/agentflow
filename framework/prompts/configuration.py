@@ -11,6 +11,11 @@ from framework.prompts.errors import PromptBlockContractError
 
 CUSTOM_INSTRUCTIONS_BLOCK_ID = "custom_instructions"
 
+# Stable semantic identities for blocks materialized from legacy agent prompt
+# fields. Rendering and the import service key off these, never off block names.
+LEGACY_SYSTEM_PROMPT_ORIGIN_KEY = "legacy.system_prompt"
+LEGACY_CUSTOM_INSTRUCTIONS_ORIGIN_KEY = "legacy.custom_instructions"
+
 
 def validate_prompt_block_ids(
     value: Any,

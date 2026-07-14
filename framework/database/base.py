@@ -685,6 +685,7 @@ class PromptBlockData(BaseModel):
     ttl: int | None = None
     agents: list[str] = Field(default_factory=list)
     owner_agent_id: str | None = None
+    origin_key: str | None = None
     body: str | None = None
     previous: dict[str, Any] | None = None
     enabled: bool = True
