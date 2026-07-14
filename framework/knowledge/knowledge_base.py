@@ -356,6 +356,27 @@ class KnowledgeBase:
             content_type=content_type,
         )
 
+    def _local_source_path_for(self, source_file: str) -> Path | None:
+        """Resolve a loaded local document to its exact configured source path."""
+        if not source_file or source_file.startswith(("http://", "https://")):
+            return None
+
+        try:
+            source_identity = Path(source_file).expanduser().resolve(strict=False)
+        except OSError:
+            return None
+
+        for configured_path in self.source_paths:
+            if configured_path.startswith(("http://", "https://")):
+                continue
+            candidate = Path(configured_path).expanduser()
+            try:
+                if candidate.resolve(strict=False) == source_identity and candidate.is_file():
+                    return candidate
+            except OSError:
+                continue
+        return None
+
     def _create_chunking_config(self) -> Any:
         """Create a ChunkingConfig from KB settings."""
         from framework.knowledge.chunking import ChunkingConfig, ChunkingStrategy
@@ -790,21 +811,20 @@ class KnowledgeBase:
                         for field, embs in additional_field_embeddings.items():
                             doc_additional_field_embeddings[field] = [embs[i] for i, _ in doc_indices]
 
+                    effective_source_file = doc_chunks[0].metadata.get("source_file") if doc_chunks else source_file
+                    source_path = self._local_source_path_for(effective_source_file)
+
                     file_hash = None
-                    for path in self.source_paths:
-                        if Path(path).name == Path(source_file).name or path == source_file:
-                            try:
-                                with open(path, "rb") as f:
-                                    file_hash = hashlib.sha256(f.read()).hexdigest()
-                                break
-                            except OSError:
-                                pass
+                    if source_path is not None:
+                        try:
+                            with source_path.open("rb") as f:
+                                file_hash = hashlib.sha256(f.read()).hexdigest()
+                        except OSError:
+                            pass
 
                     if not file_hash:
                         content = "".join(chunk.content for chunk in doc_chunks)
                         file_hash = hashlib.sha256(content.encode()).hexdigest()
-
-                    effective_source_file = doc_chunks[0].metadata.get("source_file") if doc_chunks else source_file
 
                     import uuid as _uuid
 
@@ -827,16 +847,6 @@ class KnowledgeBase:
                             content_type="text/plain",
                         )
                     else:
-                        source_path = next(
-                            (
-                                Path(path)
-                                for path in self.source_paths
-                                if not str(path).startswith(("http://", "https://"))
-                                and Path(path).name == Path(effective_source_file).name
-                                and Path(path).is_file()
-                            ),
-                            None,
-                        )
                         if source_path is not None:
                             s3_key = await self._upload_local_source_object(source_path)
 

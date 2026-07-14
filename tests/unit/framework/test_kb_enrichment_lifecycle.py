@@ -13,6 +13,7 @@ Pins behaviors that are easy to break in a refactor:
 from __future__ import annotations
 
 from datetime import datetime, timezone
+import hashlib
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
@@ -688,7 +689,7 @@ async def test_build_or_load_marks_enrichment_complete_after_documents(
 
     class SingleDocSource:
         async def load(self):
-            yield Document(id="doc_0", content="hello", metadata={"source_file": "dummy.txt"})
+            yield Document(id="doc_0", content="hello", metadata={"source_file": str(source_path)})
 
     fake_embedder = MagicMock()
     fake_embedder.initialize = AsyncMock()
@@ -704,10 +705,56 @@ async def test_build_or_load_marks_enrichment_complete_after_documents(
     monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
     monkeypatch.setattr("framework.knowledge.kb_persistence.mark_enrichment_completed", mark_completed)
 
-    assert await kb.build_or_load() == {_document_id_for_source_identity("dummy.txt")}
+    assert await kb.build_or_load() == {_document_id_for_source_identity(str(source_path))}
     assert kb.enrichment_completed_at is not None
     mark_completed.assert_awaited_once_with(kb.id, kb.enrichment_completed_at)
     fake_vector_db.add_document_chunks.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_build_or_load_uploads_the_exact_source_when_basenames_collide(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
+    """Duplicate basenames must not make ingestion upload the wrong file."""
+    first_source = tmp_path / "first" / "duplicate.txt"
+    second_source = tmp_path / "second" / "duplicate.txt"
+    first_source.parent.mkdir()
+    second_source.parent.mkdir()
+    first_source.write_text("first source")
+    second_source.write_text("second source")
+
+    kb = KnowledgeBase(
+        name="kb",
+        description="test",
+        source_paths=[str(first_source), str(second_source)],
+        tenant="tenant-a",
+    )
+    kb._db_backed = True
+
+    class DuplicateBasenameSource:
+        async def load(self):
+            yield Document(id="doc-0", content="second source", metadata={"source_file": str(second_source)})
+
+    fake_embedder = MagicMock()
+    fake_embedder.initialize = AsyncMock()
+    fake_embedder.embed_documents = AsyncMock(return_value=[[0.1]])
+    fake_vector_db = MagicMock()
+    fake_vector_db.add_document_chunks = AsyncMock()
+    upload_source = AsyncMock(return_value="knowledge_bases/kb/source.txt")
+
+    monkeypatch.setattr(kb, "_is_cache_valid", AsyncMock(return_value=False))
+    monkeypatch.setattr(kb, "_create_source", lambda: DuplicateBasenameSource())
+    monkeypatch.setattr(kb, "_create_vector_db", lambda: fake_vector_db)
+    monkeypatch.setattr(kb, "_upload_local_source_object", upload_source)
+    monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
+
+    await kb.build_or_load()
+
+    upload_source.assert_awaited_once_with(second_source)
+    assert (
+        fake_vector_db.add_document_chunks.await_args.kwargs["file_hash"]
+        == hashlib.sha256(b"second source").hexdigest()
+    )
 
 
 @pytest.mark.asyncio
@@ -723,7 +770,7 @@ async def test_build_or_load_ignores_enrichment_timestamp_persistence_failure(
 
     class SingleDocSource:
         async def load(self):
-            yield Document(id="doc_0", content="hello", metadata={"source_file": "dummy.txt"})
+            yield Document(id="doc_0", content="hello", metadata={"source_file": str(source_path)})
 
     fake_embedder = MagicMock()
     fake_embedder.initialize = AsyncMock()
@@ -739,7 +786,7 @@ async def test_build_or_load_ignores_enrichment_timestamp_persistence_failure(
     monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
     monkeypatch.setattr("framework.knowledge.kb_persistence.mark_enrichment_completed", mark_completed)
 
-    assert await kb.build_or_load() == {_document_id_for_source_identity("dummy.txt")}
+    assert await kb.build_or_load() == {_document_id_for_source_identity(str(source_path))}
     assert kb.enrichment_completed_at is not None
     assert kb._vector_db is fake_vector_db
     assert kb._force_rebuild_after_failure is False
