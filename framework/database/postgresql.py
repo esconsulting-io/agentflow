@@ -64,7 +64,9 @@ from framework.database.base import (
     MemoryData,
     MemoryMutationData,
     PromptBlockData,
+    PromptBlockReferenced,
     PromptConfigData,
+    PromptRevisionConflict,
     UserSettingsData,
     asyncpg_pgbouncer_connect_args,
     dedupe_conversation_context_refs,
@@ -2798,73 +2800,205 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to list tenant-default prompt configs: {e}")
             raise
 
-    async def upsert_prompt_config(
+    async def publish_tenant_prompt_config(
         self,
         *,
         agent_id: str,
-        user_id: str | None,
-        static_block_ids: list[str],
-        dynamic_block_ids: list[str],
+        block_ids: list[str],
         custom_instructions: str | None,
-        created_by_user_id: str | None,
+        actor_user_id: str,
+        expected_revision: int | None,
+        block_mutations: list[dict[str, Any]],
+        configuration_source: str = "tenant_custom",
+        db_backed_block_ids: list[str],
     ) -> PromptConfigData:
-        """Create or update a prompt config row."""
+        """Atomically publish tenant composition plus agent-owned block shadows.
+
+        ``db_backed_block_ids`` is the subset of ``block_ids`` that has no code
+        registration and therefore must resolve to an active block row; the
+        rows are verified inside this transaction so a concurrent delete
+        cannot commit a composition referencing a deleted block.
+        """
         try:
             async with self.async_session_factory() as session:
-                stmt = select(PromptConfig).where(PromptConfig.agent_id == agent_id)
-                if user_id is None:
-                    stmt = stmt.where(PromptConfig.user_id.is_(None))
-                else:
-                    stmt = stmt.where(PromptConfig.user_id == user_id)
-                result = await session.execute(stmt)
-                db_config = result.scalar_one_or_none()
+                # Serialize the first publish for an agent as well as updates
+                # to an existing config row. Without this parent-row lock,
+                # two concurrent first publishes can both observe no
+                # ``prompt_configs(user_id IS NULL)`` row and race the unique
+                # insert instead of participating in the same CAS contract.
+                await session.execute(select(Agent.id).where(Agent.id == agent_id).with_for_update())
+                config_result = await session.execute(
+                    select(PromptConfig)
+                    .where(PromptConfig.agent_id == agent_id, PromptConfig.user_id.is_(None))
+                    .with_for_update()
+                )
+                db_config = config_result.scalar_one_or_none()
+                if db_config is None:
+                    if expected_revision is not None:
+                        raise PromptRevisionConflict(resource_id=agent_id, current_revision=None)
+                elif expected_revision is None or db_config.revision != expected_revision:
+                    raise PromptRevisionConflict(
+                        resource_id=agent_id,
+                        current_revision=db_config.revision,
+                        last_updated=db_config.updated_at,
+                        updated_by=db_config.created_by_user_id,
+                    )
 
                 now = utc_now_naive()
-                if db_config:
-                    db_config.static_block_ids = static_block_ids
-                    db_config.dynamic_block_ids = dynamic_block_ids
-                    db_config.custom_instructions = custom_instructions
-                    db_config.created_by_user_id = created_by_user_id
-                    db_config.updated_at = now
-                else:
-                    # Set timestamps explicitly; model's default=func.now() is not
-                    # reliably fetched via eager_defaults RETURNING (SA #7438).
+                changed = False
+                for mutation in block_mutations:
+                    block_id = mutation["block_id"]
+                    row_result = await session.execute(
+                        select(PromptBlock)
+                        .where(
+                            PromptBlock.name == block_id,
+                            PromptBlock.owner_agent_id == agent_id,
+                            PromptBlock.is_active.is_(True),
+                        )
+                        .with_for_update()
+                    )
+                    row = row_result.scalar_one_or_none()
+                    mutation_revision = mutation.get("expected_revision")
+                    if mutation["action"] == "reset":
+                        if row is None or mutation_revision is None or row.revision != mutation_revision:
+                            raise PromptRevisionConflict(
+                                resource_id=block_id,
+                                current_revision=row.revision if row is not None else None,
+                                last_updated=row.updated_at if row is not None else None,
+                                updated_by=row.created_by_user_id if row is not None else None,
+                            )
+                        row.is_active = False
+                        row.enabled = False
+                        row.revision += 1
+                        row.updated_at = now
+                        changed = True
+                        continue
+
+                    if row is None:
+                        # First-time shadow creation: a client that CASes on
+                        # the catalog sees the shared row's revision, so that
+                        # revision is as valid as no expectation at all.
+                        if mutation_revision is not None:
+                            shared_result = await session.execute(
+                                select(PromptBlock.revision).where(
+                                    PromptBlock.name == block_id,
+                                    PromptBlock.owner_agent_id.is_(None),
+                                    PromptBlock.is_active.is_(True),
+                                )
+                            )
+                            shared_revision = shared_result.scalar_one_or_none()
+                            if mutation_revision != shared_revision:
+                                raise PromptRevisionConflict(resource_id=block_id, current_revision=shared_revision)
+                        row = PromptBlock(
+                            id=uuid.uuid4(),
+                            name=block_id,
+                            owner_agent_id=agent_id,
+                            description=mutation["description"],
+                            message=mutation["message"],
+                            block_type=mutation["type"],
+                            mode=mutation["mode"],
+                            scope=mutation["scope"],
+                            tags=mutation["tags"],
+                            order_index=mutation["order"],
+                            ttl=mutation["ttl"],
+                            agents=[],
+                            body=mutation["body"],
+                            previous=None,
+                            enabled=mutation["enabled"],
+                            revision=1,
+                            created_by_user_id=actor_user_id,
+                            created_at=now,
+                            updated_at=now,
+                            is_active=True,
+                        )
+                        session.add(row)
+                        changed = True
+                    else:
+                        if mutation_revision is None or row.revision != mutation_revision:
+                            raise PromptRevisionConflict(
+                                resource_id=block_id,
+                                current_revision=row.revision,
+                                last_updated=row.updated_at,
+                                updated_by=row.created_by_user_id,
+                            )
+                        next_values = {
+                            "description": mutation["description"],
+                            "message": mutation["message"],
+                            "block_type": mutation["type"],
+                            "mode": mutation["mode"],
+                            "scope": mutation["scope"],
+                            "tags": mutation["tags"],
+                            "order_index": mutation["order"],
+                            "ttl": mutation["ttl"],
+                            "body": mutation["body"],
+                            "enabled": mutation["enabled"],
+                        }
+                        if all(getattr(row, field) == value for field, value in next_values.items()):
+                            continue
+                        row.previous = self._prompt_block_previous_payload(row)
+                        row.description = mutation["description"]
+                        row.message = mutation["message"]
+                        row.block_type = mutation["type"]
+                        row.mode = mutation["mode"]
+                        row.scope = mutation["scope"]
+                        row.tags = mutation["tags"]
+                        row.order_index = mutation["order"]
+                        row.ttl = mutation["ttl"]
+                        row.body = mutation["body"]
+                        row.enabled = mutation["enabled"]
+                        row.created_by_user_id = actor_user_id
+                        row.updated_at = now
+                        row.revision += 1
+                        changed = True
+
+                if db_backed_block_ids:
+                    resolved_result = await session.execute(
+                        select(PromptBlock.name).where(
+                            PromptBlock.name.in_(db_backed_block_ids),
+                            PromptBlock.is_active.is_(True),
+                            or_(PromptBlock.owner_agent_id.is_(None), PromptBlock.owner_agent_id == agent_id),
+                        )
+                    )
+                    resolved_names = set(resolved_result.scalars().all())
+                    missing = [name for name in db_backed_block_ids if name not in resolved_names]
+                    if missing:
+                        raise PromptRevisionConflict(resource_id=missing[0], current_revision=None)
+
+                if db_config is None:
                     db_config = PromptConfig(
                         agent_id=agent_id,
-                        user_id=user_id,
-                        static_block_ids=static_block_ids,
-                        dynamic_block_ids=dynamic_block_ids,
+                        user_id=None,
+                        block_ids=block_ids,
                         custom_instructions=custom_instructions,
-                        created_by_user_id=created_by_user_id,
+                        configuration_source=configuration_source,
+                        revision=1,
+                        created_by_user_id=actor_user_id,
                         created_at=now,
                         updated_at=now,
                     )
                     session.add(db_config)
-
-                await session.commit()
-                return self._prompt_config_to_data(db_config)
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to upsert prompt config for agent_id={agent_id} user_id={user_id}: {e}")
-            raise
-
-    async def delete_prompt_config(self, agent_id: str, user_id: str | None) -> bool:
-        """Delete a prompt config row for an agent/user scope."""
-        try:
-            async with self.async_session_factory() as session:
-                stmt = select(PromptConfig).where(PromptConfig.agent_id == agent_id)
-                if user_id is None:
-                    stmt = stmt.where(PromptConfig.user_id.is_(None))
+                    changed = True
                 else:
-                    stmt = stmt.where(PromptConfig.user_id == user_id)
-                result = await session.execute(stmt)
-                db_config = result.scalar_one_or_none()
-                if db_config is None:
-                    return False
-                await session.delete(db_config)
-                await session.commit()
-                return True
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to delete prompt config for agent_id={agent_id} user_id={user_id}: {e}")
+                    config_changed = (
+                        list(db_config.block_ids or []) != block_ids
+                        or db_config.custom_instructions != custom_instructions
+                        or db_config.configuration_source != configuration_source
+                    )
+                    if config_changed or changed:
+                        db_config.block_ids = block_ids
+                        db_config.custom_instructions = custom_instructions
+                        db_config.configuration_source = configuration_source
+                        db_config.revision += 1
+                        db_config.created_by_user_id = actor_user_id
+                        db_config.updated_at = now
+                        changed = True
+                if changed:
+                    await session.commit()
+                return self._prompt_config_to_data(db_config)
+        except PromptRevisionConflict:
+            raise
+        except SQLAlchemyError as exc:
+            logger.error(f"Failed to atomically publish prompt config for agent_id={agent_id}: {exc}")
             raise
 
     # Prompt block operations
@@ -2881,6 +3015,7 @@ class PostgreSQLDatabase(
         order: int | None,
         ttl: int | None,
         agents: list[str],
+        owner_agent_id: str | None = None,
         body: str | None,
         enabled: bool,
         created_by_user_id: str | None,
@@ -2900,9 +3035,11 @@ class PostgreSQLDatabase(
                     order_index=order,
                     ttl=ttl,
                     agents=agents,
+                    owner_agent_id=owner_agent_id,
                     body=body,
                     previous=None,
                     enabled=enabled,
+                    revision=1,
                     created_by_user_id=created_by_user_id,
                     created_at=now,
                     updated_at=now,
@@ -2915,10 +3052,14 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to create prompt block {name!r}: {e}")
             raise
 
-    async def get_prompt_block(self, name: str) -> PromptBlockData | None:
+    async def get_prompt_block(self, name: str, owner_agent_id: str | None = None) -> PromptBlockData | None:
         try:
             async with self.async_session_factory() as session:
                 stmt = select(PromptBlock).where(PromptBlock.name == name, PromptBlock.is_active.is_(True))
+                if owner_agent_id is None:
+                    stmt = stmt.where(PromptBlock.owner_agent_id.is_(None))
+                else:
+                    stmt = stmt.where(PromptBlock.owner_agent_id == owner_agent_id)
                 result = await session.execute(stmt)
                 db_block = result.scalar_one_or_none()
                 return self._prompt_block_to_data(db_block) if db_block else None
@@ -2926,7 +3067,13 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to get prompt block {name!r}: {e}")
             raise
 
-    async def list_prompt_blocks(self, agent_name: str | None = None) -> list[PromptBlockData]:
+    async def list_prompt_blocks(
+        self,
+        agent_name: str | None = None,
+        *,
+        owner_agent_id: str | None = None,
+        include_all_owned: bool = False,
+    ) -> list[PromptBlockData]:
         try:
             async with self.async_session_factory() as session:
                 stmt = (
@@ -2934,17 +3081,44 @@ class PostgreSQLDatabase(
                     .where(PromptBlock.is_active.is_(True))
                     .order_by(PromptBlock.order_index.asc().nulls_last(), PromptBlock.name.asc())
                 )
+                if include_all_owned and (agent_name is not None or owner_agent_id is not None):
+                    raise ValueError("include_all_owned cannot be combined with agent filters")
+                if not include_all_owned:
+                    ownership_predicate = (
+                        PromptBlock.owner_agent_id.is_(None)
+                        if owner_agent_id is None
+                        else or_(PromptBlock.owner_agent_id.is_(None), PromptBlock.owner_agent_id == owner_agent_id)
+                    )
+                    stmt = stmt.where(ownership_predicate)
                 if agent_name is not None:
-                    stmt = stmt.where(or_(PromptBlock.agents == [], PromptBlock.agents.contains([agent_name])))
+                    shared_target = and_(
+                        PromptBlock.owner_agent_id.is_(None),
+                        or_(PromptBlock.agents == [], PromptBlock.agents.contains([agent_name])),
+                    )
+                    if owner_agent_id is None:
+                        stmt = stmt.where(shared_target)
+                    else:
+                        stmt = stmt.where(or_(shared_target, PromptBlock.owner_agent_id == owner_agent_id))
                 result = await session.execute(stmt)
                 return [self._prompt_block_to_data(row) for row in result.scalars().all()]
         except SQLAlchemyError as e:
             logger.error(f"Failed to list prompt blocks for agent_name={agent_name!r}: {e}")
             raise
 
-    async def update_prompt_block(self, name: str, updates: dict[str, Any]) -> PromptBlockData | None:
-        if not updates:
-            return await self.get_prompt_block(name)
+    async def update_prompt_block(
+        self,
+        name: str,
+        updates: dict[str, Any],
+        *,
+        owner_agent_id: str | None = None,
+        expected_revision: int | None = None,
+        require_revision_on_update: bool = False,
+    ) -> PromptBlockData | None:
+        """Update a block row. ``None`` means the row does not exist.
+
+        A revision mismatch raises ``PromptRevisionConflict`` carrying the
+        actual current revision instead of forcing callers to re-fetch.
+        """
         column_updates = {
             "description": "description",
             "message": "message",
@@ -2962,35 +3136,84 @@ class PostgreSQLDatabase(
         try:
             async with self.async_session_factory() as session:
                 stmt = select(PromptBlock).where(PromptBlock.name == name, PromptBlock.is_active.is_(True))
-                result = await session.execute(stmt)
+                if owner_agent_id is None:
+                    stmt = stmt.where(PromptBlock.owner_agent_id.is_(None))
+                else:
+                    stmt = stmt.where(PromptBlock.owner_agent_id == owner_agent_id)
+                result = await session.execute(stmt.with_for_update())
                 db_block = result.scalar_one_or_none()
                 if db_block is None:
                     return None
+                if (require_revision_on_update and expected_revision is None) or (
+                    expected_revision is not None and db_block.revision != expected_revision
+                ):
+                    raise PromptRevisionConflict(
+                        resource_id=name,
+                        current_revision=db_block.revision,
+                        last_updated=db_block.updated_at,
+                        updated_by=db_block.created_by_user_id,
+                    )
                 db_block.previous = self._prompt_block_previous_payload(db_block)
                 for key, value in updates.items():
                     column = column_updates.get(key)
                     if column is not None:
                         setattr(db_block, column, value)
                 db_block.updated_at = utc_now_naive()
+                db_block.revision += 1
                 await session.commit()
                 return self._prompt_block_to_data(db_block)
+        except PromptRevisionConflict:
+            raise
         except SQLAlchemyError as e:
             logger.error(f"Failed to update prompt block {name!r}: {e}")
             raise
 
-    async def delete_prompt_block(self, name: str) -> bool:
+    async def delete_prompt_block(
+        self,
+        name: str,
+        *,
+        owner_agent_id: str | None = None,
+        expected_revision: int,
+    ) -> bool:
+        """Soft-delete a block row. ``False`` means the row does not exist.
+
+        A revision mismatch raises ``PromptRevisionConflict``. Prompt configs
+        that still select the block — tenant defaults and per-user overrides
+        alike — are re-checked inside the transaction and raise
+        ``PromptBlockReferenced``, so a concurrent publish cannot commit a
+        composition referencing the deleted block.
+        """
         try:
             async with self.async_session_factory() as session:
                 stmt = select(PromptBlock).where(PromptBlock.name == name, PromptBlock.is_active.is_(True))
-                result = await session.execute(stmt)
+                if owner_agent_id is None:
+                    stmt = stmt.where(PromptBlock.owner_agent_id.is_(None))
+                else:
+                    stmt = stmt.where(PromptBlock.owner_agent_id == owner_agent_id)
+                result = await session.execute(stmt.with_for_update())
                 db_block = result.scalar_one_or_none()
                 if db_block is None:
                     return False
+                if db_block.revision != expected_revision:
+                    raise PromptRevisionConflict(
+                        resource_id=name,
+                        current_revision=db_block.revision,
+                        last_updated=db_block.updated_at,
+                        updated_by=db_block.created_by_user_id,
+                    )
+                references_result = await session.execute(
+                    select(PromptConfig.agent_id).distinct().where(PromptConfig.block_ids.contains([name]))
+                )
+                references = sorted(references_result.scalars().all())
+                if references:
+                    raise PromptBlockReferenced(block_name=name, agent_ids=references)
                 db_block.is_active = False
                 db_block.enabled = False
                 db_block.updated_at = utc_now_naive()
                 await session.commit()
                 return True
+        except (PromptRevisionConflict, PromptBlockReferenced):
+            raise
         except SQLAlchemyError as e:
             logger.error(f"Failed to delete prompt block {name!r}: {e}")
             raise
@@ -3128,9 +3351,10 @@ class PostgreSQLDatabase(
             id=str(db_config.id),
             agent_id=db_config.agent_id,
             user_id=db_config.user_id,
-            static_block_ids=list(db_config.static_block_ids or []),
-            dynamic_block_ids=list(db_config.dynamic_block_ids or []),
+            block_ids=list(db_config.block_ids or []),
             custom_instructions=db_config.custom_instructions,
+            configuration_source=db_config.configuration_source,
+            revision=db_config.revision,
             created_by_user_id=db_config.created_by_user_id,
             created_at=db_config.created_at,
             updated_at=db_config.updated_at,
@@ -3149,9 +3373,11 @@ class PostgreSQLDatabase(
             order=db_block.order_index,
             ttl=db_block.ttl,
             agents=list(db_block.agents or []),
+            owner_agent_id=db_block.owner_agent_id,
             body=db_block.body,
             previous=dict(db_block.previous) if isinstance(db_block.previous, dict) else None,
             enabled=bool(db_block.enabled),
+            revision=db_block.revision,
             created_by_user_id=db_block.created_by_user_id,
             created_at=db_block.created_at,
             updated_at=db_block.updated_at,

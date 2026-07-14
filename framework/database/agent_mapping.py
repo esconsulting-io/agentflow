@@ -21,6 +21,7 @@ def agent_model_to_config(db_agent: AgentModel) -> AgentConfig:
         llm_config=db_agent.llm_config or {},
         system_prompt=db_agent.system_prompt,
         custom_instructions=db_agent.custom_instructions,
+        prompt_authority=db_agent.prompt_authority,
         additional_context=db_agent.additional_context,
         max_turns=db_agent.max_turns,
         voice=getattr(db_agent, "voice", None) or DEFAULT_VOICE,

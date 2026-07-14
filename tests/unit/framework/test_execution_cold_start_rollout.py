@@ -722,6 +722,8 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
 
     class _FakeStreamingAgent:
         name = "TestAgent"
+        role = ExecutionType.AGENT
+        config = SimpleNamespace(max_conversation_messages=50, keep_messages=5)
         config_as_json = None
         _db_agent_id: str | None = None
 

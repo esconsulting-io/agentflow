@@ -50,6 +50,7 @@ class _MixinHost(PromptMixin):
         self.name = "PromptAgent"
         self.role = ExecutionType.AGENT
         self._db_agent_id = "agent-db-id"
+        self.config = SimpleNamespace(prompt_authority="blocks")
 
 
 # ---------------------------------------------------------------------------
@@ -295,9 +296,7 @@ async def test_prepare_request_context_filters_configurable_session_blocks_from_
         host = _MixinHost()
         prepared = await host._prepare_request_context(
             RuntimeContext(
-                prompt_configs={
-                    "agent-db-id": {"static_block_ids": ["role"], "dynamic_block_ids": ["selected_context"]}
-                },
+                prompt_configs={"agent-db-id": {"block_ids": ["selected_context"]}},
                 context_snapshots={
                     "PromptAgent": {
                         "optional_context": "<optional>enabled by config</optional>",
@@ -321,9 +320,9 @@ async def test_prepare_request_context_filters_configurable_session_blocks_from_
 @pytest.mark.asyncio
 async def test_prepare_request_context_rejects_malformed_prompt_config():
     host = _MixinHost()
-    request_context = RuntimeContext(prompt_configs={"agent-db-id": {"dynamic_block_ids": None}})
+    request_context = RuntimeContext(prompt_configs={"agent-db-id": {"block_ids": None}})
 
-    with pytest.raises(ValueError, match="dynamic_block_ids must be a list"):
+    with pytest.raises(ValueError, match="block_ids must be a list"):
         await host._prepare_request_context(
             request_context,
             ExecutionContext(call_id="call-1"),
@@ -343,9 +342,7 @@ async def test_prepare_request_context_root_build_has_bounded_timeout(monkeypatc
     host.name = MAIN_AGENT_NAME
     host._db_agent_id = "agent-db-id"
     execution_context = ExecutionContext(call_id="call-1")
-    request_context = RuntimeContext(
-        prompt_configs={"agent-db-id": {"static_block_ids": ["role"], "dynamic_block_ids": ["available_skills"]}}
-    )
+    request_context = RuntimeContext(prompt_configs={"agent-db-id": {"block_ids": ["role", "available_skills"]}})
 
     prepared = await host._prepare_request_context(request_context, execution_context)
 
@@ -397,7 +394,7 @@ async def test_prepare_request_context_strips_parent_prepared_blocks_for_child_a
 
 
 @pytest.mark.asyncio
-async def test_prepare_request_context_empty_dynamic_block_ids_disables_configurable_session_blocks():
+async def test_prepare_request_context_omitted_dynamic_ids_disables_configurable_session_blocks():
     from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
 
     snapshot = dict(prompt_block_registry._blocks)
@@ -423,9 +420,7 @@ async def test_prepare_request_context_empty_dynamic_block_ids_disables_configur
         host = _MixinHost()
         prepared = await host._prepare_request_context(
             RuntimeContext(
-                prompt_configs={
-                    "agent-db-id": {"static_block_ids": ["role", "communication"], "dynamic_block_ids": []}
-                },
+                prompt_configs={"agent-db-id": {"block_ids": []}},
                 context_snapshots={
                     "PromptAgent": {
                         "catalog_context": "<catalog>default enabled</catalog>",
@@ -616,6 +611,7 @@ async def test_prepare_request_context_lazily_loads_sub_agent_prompt_block_overr
 
     load_db_prompt_blocks.assert_awaited_once_with(
         "PromptAgent",
+        owner_agent_id="agent-db-id",
         include_disabled=True,
         include_all_dynamic_overrides=False,
     )
@@ -670,6 +666,7 @@ async def test_prepare_request_context_applies_sub_agent_static_prompt_overrides
 
     load_db_prompt_blocks.assert_awaited_once_with(
         "PromptAgent",
+        owner_agent_id="agent-db-id",
         include_disabled=True,
         include_all_dynamic_overrides=False,
     )
@@ -723,6 +720,7 @@ async def test_prepare_request_context_applies_disabled_sub_agent_static_prompt_
 
     load_db_prompt_blocks.assert_awaited_once_with(
         "PromptAgent",
+        owner_agent_id="agent-db-id",
         include_disabled=True,
         include_all_dynamic_overrides=False,
     )

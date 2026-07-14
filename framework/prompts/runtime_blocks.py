@@ -17,7 +17,7 @@ from framework.prompts.block_registry import (
     validate_prompt_tags,
     wrap_prompt_block,
 )
-from framework.prompts.configuration import validate_prompt_block_ids
+from framework.prompts.catalog import build_prompt_block_catalog, resolve_effective_prompt_block_ids
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.metadata_overrides import (
     effective_prompt_block_override,
@@ -44,6 +44,14 @@ RUNTIME_USER_CONTEXT_BLOCK_KEYS: tuple[str, ...] = (
     "available_wiki",
 )
 
+# When a saved composition supplies the ordering, configured blocks sort by
+# their composition index (0..n). Blocks outside the composition — inline
+# request blocks, memory reminders — keep their registry-domain order but are
+# offset past every configured index so the two ordering domains never
+# interleave: configured blocks first in configured order, then unconfigured
+# blocks in registry order.
+UNCONFIGURED_PROMPT_BLOCK_ORDER_OFFSET = 1_000_000
+
 
 @dataclass(slots=True)
 class RuntimePromptBlockGroups:
@@ -62,7 +70,13 @@ class RuntimePromptBlockGroups:
     def sorted_user_reminders(self) -> list[str]:
         return [content for _, _, content in sorted(self.user_reminder_blocks)]
 
-    def add_reminders(self, blocks: list[str], *, name_prefix: str, order: int = 10_000) -> None:
+    def add_reminders(
+        self,
+        blocks: list[str],
+        *,
+        name_prefix: str,
+        order: int = UNCONFIGURED_PROMPT_BLOCK_ORDER_OFFSET + 10_000,
+    ) -> None:
         self.user_reminder_blocks.extend((order, f"{name_prefix}:{index}", block) for index, block in enumerate(blocks))
 
 
@@ -90,6 +104,15 @@ def _validate_runtime_block_order(value: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int):
         raise PromptBlockContractError("prompt block order must be an integer")
     return value
+
+
+def _resolve_prompt_block_order(name: str, raw_order: Any, configured_order: Mapping[str, int]) -> int:
+    if name in configured_order:
+        return configured_order[name]
+    resolved = _validate_runtime_block_order(raw_order)
+    if configured_order:
+        resolved += UNCONFIGURED_PROMPT_BLOCK_ORDER_OFFSET
+    return resolved
 
 
 def _validate_runtime_block_scope(value: Any) -> str:
@@ -131,13 +154,18 @@ def _is_enabled(block: dict[str, Any]) -> bool:
     return enabled
 
 
-def route_prompt_blocks(blocks: list[dict[str, Any]] | None) -> RuntimePromptBlockGroups:
+def route_prompt_blocks(
+    blocks: list[dict[str, Any]] | None,
+    *,
+    ordered_block_ids: list[str] | None = None,
+) -> RuntimePromptBlockGroups:
     """Validate, wrap, and route prompt blocks into system/user buckets."""
     groups = RuntimePromptBlockGroups()
     if blocks is None:
         return groups
     if not isinstance(blocks, list):
         raise PromptBlockContractError("prompt blocks must be a list")
+    configured_order = {name: index for index, name in enumerate(ordered_block_ids or [])}
     for index, block in enumerate(blocks):
         if not isinstance(block, dict):
             raise PromptBlockContractError(f"prompt block at index {index} must be an object")
@@ -156,7 +184,8 @@ def route_prompt_blocks(blocks: list[dict[str, Any]] | None) -> RuntimePromptBlo
         scope = _validate_runtime_block_scope(block.get("scope"))
         message = _validate_runtime_block_message(block.get("message"), scope=scope)
         tags = _validate_runtime_block_tags(block.get("tags"))
-        entry = (_validate_runtime_block_order(block.get("order")), name, wrapped)
+        resolved_order = _resolve_prompt_block_order(name, block.get("order"), configured_order)
+        entry = (resolved_order, name, wrapped)
         if message == "system":
             groups.system_blocks.append(entry)
         elif "reminder" in tags:
@@ -172,12 +201,14 @@ def route_registered_prompt_blocks(
     agent_name: str,
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
     registry: PromptBlockRegistry = prompt_block_registry,
+    ordered_block_ids: list[str] | None = None,
 ) -> RuntimePromptBlockGroups:
     """Route already-rendered local prompt blocks using registry metadata."""
     groups = RuntimePromptBlockGroups()
     if not blocks:
         return groups
     overrides = validate_prompt_block_overrides(prompt_block_overrides)
+    configured_order = {name: index for index, name in enumerate(ordered_block_ids or [])}
     for name, content in blocks.items():
         if not isinstance(content, str):
             raise PromptBlockContractError(f"registered prompt block {name!r} content must be a string")
@@ -217,7 +248,8 @@ def route_registered_prompt_blocks(
             resolved_tags = _validate_runtime_block_tags(tags)
             order = override.get("order") if override else None
 
-        entry = (_validate_runtime_block_order(order), name, content)
+        resolved_order = _resolve_prompt_block_order(name, order, configured_order)
+        entry = (resolved_order, name, content)
         if placement.message == "user":
             if "reminder" in resolved_tags:
                 groups.user_reminder_blocks.append(entry)
@@ -267,61 +299,93 @@ def get_default_dynamic_block_ids(
     )
 
 
+def resolve_configured_prompt_composition(
+    agent_name: str,
+    prompt_config: Mapping[str, Any] | None,
+    *,
+    role: Any = None,
+    prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
+    db_prompt_blocks: list[Mapping[str, Any]] | None = None,
+    registry: PromptBlockRegistry = prompt_block_registry,
+    prompt_authority: str = "blocks",
+) -> tuple[list[str] | None, list[str] | None]:
+    """Resolve ``(effective_block_ids, dynamic_block_names)`` from saved config.
+
+    ``(None, None)`` means no saved composition applies — the config is unset,
+    or a legacy-authority config degraded — so runtime uses registry defaults.
+    """
+    if not isinstance(prompt_config, Mapping) or "block_ids" not in prompt_config:
+        return None, None
+    overrides = validate_prompt_block_overrides(prompt_block_overrides)
+    catalog = build_prompt_block_catalog(
+        agent_name=agent_name,
+        role=role,
+        prompt_block_overrides=overrides,
+        db_prompt_blocks=db_prompt_blocks,
+        registry=registry,
+    )
+    effective_block_ids = resolve_effective_prompt_block_ids(
+        catalog,
+        prompt_config["block_ids"],
+        prompt_authority=prompt_authority,
+        agent_name=agent_name,
+    )
+    if effective_block_ids is None:
+        return None, None
+    catalog_by_id = {item.id: item for item in catalog}
+    dynamic_block_names = [
+        block_id for block_id in effective_block_ids if catalog_by_id[block_id].block_type == "dynamic"
+    ]
+    return effective_block_ids, dynamic_block_names
+
+
 def configured_dynamic_block_names(
     agent_name: str,
     prompt_config: Mapping[str, Any] | None,
     *,
+    role: Any = None,
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
+    db_prompt_blocks: list[Mapping[str, Any]] | None = None,
     registry: PromptBlockRegistry = prompt_block_registry,
+    prompt_authority: str = "blocks",
 ) -> list[str] | None:
     """Return dynamic block names selected by prompt config.
 
     ``None`` means there is no saved config, so runtime should use registry
     defaults. A list, including ``[]``, is authoritative.
     """
-    if not isinstance(prompt_config, Mapping):
-        return None
-
-    if "dynamic_block_ids" not in prompt_config:
-        return None
-    raw_dynamic_ids = prompt_config["dynamic_block_ids"]
-    overrides = validate_prompt_block_overrides(prompt_block_overrides)
-    registrations = prompt_block_registrations_with_overrides(
-        agent_name=agent_name,
-        registrations=registry.list(
-            None if overrides else agent_name,
-            block_type="dynamic",
-            renderable_only=True,
-        ),
-        overrides=overrides,
+    _effective_block_ids, dynamic_block_names = resolve_configured_prompt_composition(
+        agent_name,
+        prompt_config,
+        role=role,
+        prompt_block_overrides=prompt_block_overrides,
+        db_prompt_blocks=db_prompt_blocks,
+        registry=registry,
+        prompt_authority=prompt_authority,
     )
-    registrations.sort(key=lambda item: (prompt_block_order(item[0], item[1]), item[0].name))
-    selected = set(validate_prompt_block_ids(raw_dynamic_ids, field_name="dynamic_block_ids"))
-    unavailable = sorted(selected - {reg.name for reg, _override in registrations if reg.configurable})
-    if unavailable:
-        logger.warning(
-            "Configured dynamic prompt blocks are unavailable; ignoring saved selections",
-            event="prompt_blocks.dynamic_selection_unavailable",
-            data={"agent_name": agent_name, "block_names": unavailable},
-        )
-        selected.difference_update(unavailable)
-    return [reg.name for reg, _override in registrations if not reg.configurable or reg.name in selected]
+    return dynamic_block_names
 
 
 def route_configured_registered_prompt_blocks(
     blocks: Mapping[str, str] | None,
     *,
     agent_name: str,
+    role: Any = None,
     prompt_config: Mapping[str, Any] | None = None,
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
+    db_prompt_blocks: list[Mapping[str, Any]] | None = None,
     registry: PromptBlockRegistry = prompt_block_registry,
+    prompt_authority: str = "blocks",
 ) -> RuntimePromptBlockGroups:
     """Filter and route rendered dynamic blocks using prompt config semantics."""
-    selected_names = configured_dynamic_block_names(
+    effective_block_ids, selected_names = resolve_configured_prompt_composition(
         agent_name,
         prompt_config,
+        role=role,
         prompt_block_overrides=prompt_block_overrides,
+        db_prompt_blocks=db_prompt_blocks,
         registry=registry,
+        prompt_authority=prompt_authority,
     )
     filtered_blocks = blocks
     if selected_names is not None and blocks:
@@ -332,6 +396,7 @@ def route_configured_registered_prompt_blocks(
         agent_name=agent_name,
         prompt_block_overrides=prompt_block_overrides,
         registry=registry,
+        ordered_block_ids=effective_block_ids,
     )
 
 

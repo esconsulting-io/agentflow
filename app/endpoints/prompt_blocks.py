@@ -7,7 +7,7 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from typing import Any, Literal
 
-from fastapi import APIRouter, Body, Depends, HTTPException, Path
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 from sqlalchemy.exc import IntegrityError, SQLAlchemyError
@@ -18,6 +18,7 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent_factory import AgentFactory
 from framework.context.tool_context import set_agent_id, set_agent_name
+from framework.database.base import PromptBlockReferenced, PromptRevisionConflict
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import (
@@ -38,6 +39,8 @@ from framework.prompts.db_blocks import (
     prompt_block_data_to_dict,
 )
 from framework.prompts.errors import PromptBlockContractError
+from framework.prompts.user_templates import validate_user_prompt_template
+from framework.services.admin_audit_log_service import record_audit_event
 
 logger = get_logger()
 router = APIRouter(tags=["prompt-blocks"])
@@ -124,6 +127,7 @@ class PromptBlockUpdateRequest(BaseModel):
     content: str | None = None
     body: str | None = None
     enabled: bool | None = None
+    expected_revision: int | None = Field(default=None, ge=1, strict=True)
 
     @field_validator("tags")
     @classmethod
@@ -232,6 +236,7 @@ def _merge_registry_block_override(registry_block: dict[str, Any], override: dic
 
 def _validated_update_payload(request: PromptBlockUpdateRequest) -> dict[str, Any]:
     updates = request.model_dump(exclude_unset=True)
+    updates.pop("expected_revision", None)
     if "content" in updates and "body" in updates:
         raise HTTPException(status_code=400, detail="Use either 'content' or 'body', not both")
     if "content" in updates:
@@ -320,13 +325,18 @@ def _resolve_prompt_block_metadata_or_400(
         raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
-def _validate_body_payload(block_name: str, updates: dict[str, Any]) -> None:
+def _validate_body_payload(block_name: str, updates: dict[str, Any], *, block_type: str | None = None) -> None:
     body = updates.get("body")
     if isinstance(body, str):
         try:
             wrap_prompt_block(block_name, body)
         except ValueError as exc:
             raise HTTPException(status_code=400, detail=str(exc)) from exc
+        if block_type == "dynamic":
+            try:
+                validate_user_prompt_template(body)
+            except PromptBlockContractError as exc:
+                raise HTTPException(status_code=400, detail=str(exc)) from exc
 
 
 def _prompt_block_already_exists(name: str) -> HTTPException:
@@ -335,6 +345,64 @@ def _prompt_block_already_exists(name: str) -> HTTPException:
         detail=f"Prompt block {name!r} already exists",
         headers={_ERROR_CODE_HEADER: _PROMPT_BLOCK_ALREADY_EXISTS_CODE},
     )
+
+
+def _require_first_override_expected_revision(block_name: str, expected_revision: int | None) -> None:
+    """CAS for creating the first override row of a code-managed block.
+
+    The registry-merged catalog view is the implicit revision-1 baseline and
+    the created row is persisted at revision 1, so a client that CASes on
+    what it sees sends 1; any other revision is stale.
+    """
+    if expected_revision is not None and expected_revision != 1:
+        raise _prompt_block_revision_conflict(block_name, None)
+
+
+def _prompt_block_revision_conflict(
+    name: str,
+    current_revision: int | None,
+    *,
+    last_updated: Any = None,
+    updated_by: str | None = None,
+) -> HTTPException:
+    return HTTPException(
+        status_code=409,
+        detail={
+            "code": "prompt_block_revision_conflict",
+            "message": "Prompt block revision conflict",
+            "resource_id": name,
+            "current_revision": current_revision,
+            "last_updated": last_updated.isoformat() if last_updated is not None else None,
+            "updated_by": updated_by,
+        },
+    )
+
+
+async def _update_prompt_block_or_conflict(
+    db: Any,
+    block_name: str,
+    updates: dict[str, Any],
+    *,
+    expected_revision: int | None,
+) -> Any:
+    """Run a CAS block update; a conflict or a concurrently deleted row maps to 409."""
+    try:
+        row = await db.update_prompt_block(
+            block_name,
+            updates,
+            expected_revision=expected_revision,
+            require_revision_on_update=True,
+        )
+    except PromptRevisionConflict as exc:
+        raise _prompt_block_revision_conflict(
+            block_name,
+            exc.current_revision,
+            last_updated=exc.last_updated,
+            updated_by=exc.updated_by,
+        ) from exc
+    if row is None:
+        raise _prompt_block_revision_conflict(block_name, None)
+    return row
 
 
 def _create_static_prompt_block_payload(request: PromptBlockCreateRequest, reg: Any | None) -> dict[str, Any]:
@@ -487,7 +555,18 @@ async def create_prompt_block(
     except SQLAlchemyError as exc:
         logger.error(f"Failed to create prompt block {request.name!r}", exc_info=True)
         raise HTTPException(status_code=500, detail="Failed to create prompt block") from exc
-    return prompt_block_data_to_dict(row, include_body=True)
+    response = prompt_block_data_to_dict(row, include_body=True)
+    await record_audit_event(
+        tenant_name=current_user.tenant_name,
+        actor_user_id=current_user.user_id,
+        actor_principal_type=current_user.principal_type,
+        action="prompt_block.create",
+        resource_type="prompt_block",
+        resource_id=request.name,
+        before=None,
+        after=response,
+    )
+    return response
 
 
 @router.get("/prompt-blocks/{name}")
@@ -507,8 +586,7 @@ async def get_prompt_block(
     raise HTTPException(status_code=404, detail=f"Prompt block {block_name!r} not found")
 
 
-@router.patch("/prompt-blocks/{name}")
-async def update_prompt_block(
+async def _update_prompt_block_impl(
     name: str,
     request: PromptBlockUpdateRequest,
     current_user: AuthenticatedPrincipal = Depends(_require_prompt_block_admin),
@@ -516,11 +594,15 @@ async def update_prompt_block(
     """Update a DB-backed static block, static override, or code-managed dynamic metadata."""
     block_name = validate_prompt_block_name(name)
     updates = _validated_update_payload(request)
+    expected_revision = request.expected_revision
     _validate_body_payload(block_name, updates)
     reg = prompt_block_registry.get_block(block_name)
     if reg is not None:
+        _validate_body_payload(block_name, updates, block_type=reg.block_type)
         db = await get_database()
         existing = await db.get_prompt_block(block_name)
+        if existing is not None and (expected_revision is None or existing.revision != expected_revision):
+            raise _prompt_block_revision_conflict(block_name, existing.revision)
         if reg.block_type == "static":
             if updates.get("type") not in (None, "static"):
                 raise HTTPException(status_code=400, detail="Code-managed static prompt block overrides must be static")
@@ -529,6 +611,7 @@ async def update_prompt_block(
             if not updates and existing is None:
                 return _require_registry_block_dict(block_name, include_body=True)
             if existing is None:
+                _require_first_override_expected_revision(block_name, expected_revision)
                 message, mode, scope = _resolve_prompt_block_metadata_or_400(
                     block_name,
                     updates,
@@ -566,9 +649,12 @@ async def update_prompt_block(
                     default_scope=existing.scope,
                 )
                 async with _prompt_block_row_mutation(block_name, current_user):
-                    row = await db.update_prompt_block(block_name, updates)
-                if row is None:
-                    raise HTTPException(status_code=404, detail=f"Prompt block override {block_name!r} not found")
+                    row = await _update_prompt_block_or_conflict(
+                        db,
+                        block_name,
+                        updates,
+                        expected_revision=expected_revision,
+                    )
             registry_block = _require_registry_block_dict(block_name, include_body=True)
             return _merge_registry_block_override(
                 registry_block,
@@ -583,6 +669,7 @@ async def update_prompt_block(
             return _merge_registry_block_override(registry_block, override)
         updates = {**metadata_updates, "type": "dynamic"}
         if existing is None:
+            _require_first_override_expected_revision(block_name, expected_revision)
             message, mode, scope = _resolve_prompt_block_metadata_or_400(
                 block_name,
                 updates,
@@ -615,9 +702,12 @@ async def update_prompt_block(
                 default_scope=existing.scope,
             )
             async with _prompt_block_row_mutation(block_name, current_user):
-                row = await db.update_prompt_block(block_name, updates)
-            if row is None:
-                raise HTTPException(status_code=404, detail=f"Prompt block {block_name!r} not found")
+                row = await _update_prompt_block_or_conflict(
+                    db,
+                    block_name,
+                    updates,
+                    expected_revision=expected_revision,
+                )
         registry_block = _require_registry_block_dict(block_name, include_body=True)
         return _merge_registry_block_override(
             registry_block,
@@ -631,8 +721,11 @@ async def update_prompt_block(
     existing = await db.get_prompt_block(block_name)
     if existing is None:
         raise HTTPException(status_code=404, detail=f"Prompt block {block_name!r} not found")
+    if expected_revision is None or existing.revision != expected_revision:
+        raise _prompt_block_revision_conflict(block_name, existing.revision)
     if existing.type != "static":
         raise HTTPException(status_code=400, detail="Dynamic prompt blocks require a local code registration")
+    _validate_body_payload(block_name, updates, block_type=existing.type)
     updates = _updates_with_resolved_prompt_block_metadata_or_400(
         block_name,
         updates,
@@ -641,15 +734,53 @@ async def update_prompt_block(
         default_scope=existing.scope,
     )
     async with _prompt_block_row_mutation(block_name, current_user):
-        row = await db.update_prompt_block(block_name, updates)
-    if row is None:
-        raise HTTPException(status_code=404, detail=f"Prompt block {block_name!r} not found")
+        row = await _update_prompt_block_or_conflict(
+            db,
+            block_name,
+            updates,
+            expected_revision=expected_revision,
+        )
     return prompt_block_data_to_dict(row, include_body=True)
+
+
+@router.patch("/prompt-blocks/{name}")
+async def update_prompt_block(
+    name: str,
+    request: PromptBlockUpdateRequest,
+    current_user: AuthenticatedPrincipal = Depends(_require_prompt_block_admin),
+) -> dict[str, Any]:
+    block_name = validate_prompt_block_name(name)
+    before_row = await _db_prompt_block(block_name)
+    if not _validated_update_payload(request):
+        if before_row is not None:
+            if request.expected_revision != before_row.revision:
+                raise _prompt_block_revision_conflict(block_name, before_row.revision)
+            registry_block = _registry_block_to_dict(block_name, include_body=True)
+            row_payload = prompt_block_data_to_dict(before_row, include_body=True)
+            return _merge_registry_block_override(registry_block, row_payload) if registry_block else row_payload
+        _require_first_override_expected_revision(block_name, request.expected_revision)
+        registry_block = _registry_block_to_dict(block_name, include_body=True)
+        if registry_block is None:
+            raise HTTPException(status_code=404, detail=f"Prompt block {block_name!r} not found")
+        return registry_block
+    response = await _update_prompt_block_impl(block_name, request, current_user)
+    await record_audit_event(
+        tenant_name=current_user.tenant_name,
+        actor_user_id=current_user.user_id,
+        actor_principal_type=current_user.principal_type,
+        action="prompt_block.update",
+        resource_type="prompt_block",
+        resource_id=block_name,
+        before=prompt_block_data_to_dict(before_row, include_body=True) if before_row is not None else None,
+        after=response,
+    )
+    return response
 
 
 @router.post("/prompt-blocks/{name}/override/revert")
 async def revert_prompt_block_override(
     name: str,
+    expected_revision: int = Query(..., ge=1, strict=True),
     current_user: AuthenticatedPrincipal = Depends(_require_prompt_block_admin),
 ) -> dict[str, Any]:
     """Restore the one previous prompt-block override snapshot."""
@@ -658,6 +789,8 @@ async def revert_prompt_block_override(
     existing = await db.get_prompt_block(block_name)
     if existing is None:
         raise HTTPException(status_code=404, detail=f"Prompt block override {block_name!r} not found")
+    if existing.revision != expected_revision:
+        raise _prompt_block_revision_conflict(block_name, existing.revision)
     if not isinstance(existing.previous, dict):
         raise HTTPException(status_code=409, detail=f"Prompt block override {block_name!r} has no previous snapshot")
     try:
@@ -679,19 +812,36 @@ async def revert_prompt_block_override(
     if updates.get("type") == "static" and updates.get("body") is None:
         raise HTTPException(status_code=409, detail="Previous static prompt block snapshot is missing body content")
     async with _prompt_block_row_mutation(block_name, current_user):
-        row = await db.update_prompt_block(block_name, updates)
-    if row is None:
-        raise HTTPException(status_code=404, detail=f"Prompt block override {block_name!r} not found")
+        row = await _update_prompt_block_or_conflict(
+            db,
+            block_name,
+            updates,
+            expected_revision=expected_revision,
+        )
     registry_block = _registry_block_to_dict(block_name, include_body=True)
-    if registry_block is not None:
-        return _merge_registry_block_override(registry_block, prompt_block_data_to_dict(row, include_body=True))
-    return prompt_block_data_to_dict(row, include_body=True)
+    response = (
+        _merge_registry_block_override(registry_block, prompt_block_data_to_dict(row, include_body=True))
+        if registry_block is not None
+        else prompt_block_data_to_dict(row, include_body=True)
+    )
+    await record_audit_event(
+        tenant_name=current_user.tenant_name,
+        actor_user_id=current_user.user_id,
+        actor_principal_type=current_user.principal_type,
+        action="prompt_block.revert",
+        resource_type="prompt_block",
+        resource_id=block_name,
+        before=prompt_block_data_to_dict(existing, include_body=True),
+        after=response,
+    )
+    return response
 
 
 @router.delete("/prompt-blocks/{name}")
 async def delete_prompt_block(
     name: str,
-    _current_user: AuthenticatedPrincipal = Depends(_require_prompt_block_admin),
+    expected_revision: int = Query(..., ge=1, strict=True),
+    current_user: AuthenticatedPrincipal = Depends(_require_prompt_block_admin),
 ) -> dict[str, Any]:
     """Delete a DB-backed static block or tenant override row."""
     block_name = validate_prompt_block_name(name)
@@ -700,11 +850,41 @@ async def delete_prompt_block(
     db_row = await db.get_prompt_block(block_name)
     if reg is not None and db_row is None:
         raise HTTPException(status_code=400, detail="Code-managed prompt blocks cannot be deleted through the API")
-    async with _prompt_block_row_mutation(block_name, _current_user):
-        deleted = await db.delete_prompt_block(block_name)
-    if not deleted:
+    if db_row is None:
         raise HTTPException(status_code=404, detail=f"Prompt block {block_name!r} not found")
-    return {"deleted": True, "name": block_name}
+    try:
+        async with _prompt_block_row_mutation(block_name, current_user):
+            deleted = await db.delete_prompt_block(block_name, expected_revision=expected_revision)
+    except PromptRevisionConflict as exc:
+        raise _prompt_block_revision_conflict(
+            block_name,
+            exc.current_revision,
+            last_updated=exc.last_updated,
+            updated_by=exc.updated_by,
+        ) from exc
+    except PromptBlockReferenced as exc:
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "message": "Prompt block is selected by active agent configurations",
+                "resource_id": block_name,
+                "agent_ids": exc.agent_ids,
+            },
+        ) from exc
+    if not deleted:
+        raise _prompt_block_revision_conflict(block_name, None)
+    response = {"deleted": True, "name": block_name}
+    await record_audit_event(
+        tenant_name=current_user.tenant_name,
+        actor_user_id=current_user.user_id,
+        actor_principal_type=current_user.principal_type,
+        action="prompt_block.delete",
+        resource_type="prompt_block",
+        resource_id=block_name,
+        before=prompt_block_data_to_dict(db_row, include_body=True),
+        after=response,
+    )
+    return response
 
 
 @router.post("/prompt-blocks/{name}/preview")

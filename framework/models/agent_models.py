@@ -7,7 +7,7 @@ reflection and knowledge base integration.
 
 from datetime import datetime
 from enum import Enum
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, PrivateAttr, field_validator
 
@@ -96,6 +96,7 @@ class AgentConfig(BaseAgentInfo):
     _explicit_llm_config_keys: frozenset[str] = PrivateAttr(default_factory=frozenset)
     system_prompt: str | None = None
     custom_instructions: str | None = None
+    prompt_authority: Literal["legacy", "blocks"] = "legacy"
     additional_context: dict[str, Any] | None = None
     max_turns: int = DEFAULT_MAX_TURNS
     voice: str = DEFAULT_VOICE

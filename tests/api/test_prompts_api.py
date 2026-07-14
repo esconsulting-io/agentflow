@@ -20,9 +20,9 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from config.settings import MAIN_AGENT_NAME
 from framework.execution.runtime_context import RuntimeContext
 from framework.personalization import extract_personalization
+from framework.prompts.catalog import PromptBlockCapabilities, PromptBlockCatalogItem
 from framework.prompts.configuration import (
     CUSTOM_INSTRUCTIONS_BLOCK_ID,
-    static_block_ids_with_custom_instructions,
     validate_prompt_block_ids,
     validate_prompt_custom_instructions,
 )
@@ -75,6 +75,7 @@ class FakeAgent:
     def __init__(self, name: str):
         self.name = name
         self.role = "sub_agent" if name == "PromptSubAgent" else "agent"
+        self.config = SimpleNamespace(prompt_authority="blocks")
         self._db_agent_id: str | None = None
         self.sub_agents: dict[str, FakeAgent] = {}
         self.system_message_requests: list[RuntimeContext] = []
@@ -86,7 +87,7 @@ class FakeAgent:
         self.system_message_requests.append(request_context.copy())
         personalization = request_context.personalization or {}
         prompt_config = request_context.prompt_configs.get(self._db_agent_id or "", {})
-        configured_blocks = prompt_config.get("static_block_ids", [])
+        configured_blocks = prompt_config.get("block_ids", [])
         runtime_block_text = "\n".join(request_context.runtime_prompt_blocks.values())
         return [
             {"role": "system", "content": f"{self.name} base prompt"},
@@ -152,19 +153,13 @@ class InMemoryPromptConfigService:
     def __init__(self) -> None:
         self._configs: dict[str, dict[str, dict[str, Any]]] = {}
         self._default_configs: dict[str, dict[str, Any]] = {}
+        self.publish_calls: list[dict[str, Any]] = []
 
     def _runtime_config(self, config: dict[str, Any]) -> dict[str, Any]:
-        custom_instructions = config.get("custom_instructions")
         return {
             **deepcopy(config),
-            "static_block_ids": static_block_ids_with_custom_instructions(
-                config.get("static_block_ids", []),
-                custom_instructions,
-            ),
-            "dynamic_block_ids": validate_prompt_block_ids(
-                config.get("dynamic_block_ids", []), field_name="dynamic_block_ids"
-            ),
-            "custom_instructions": custom_instructions,
+            "block_ids": validate_prompt_block_ids(config.get("block_ids", []), field_name="block_ids"),
+            "custom_instructions": None,
         }
 
     async def get_effective_prompt_config(self, *, agent_id: str, user_id: str) -> dict[str, Any] | None:
@@ -191,29 +186,120 @@ class InMemoryPromptConfigService:
         custom_instructions: str | None,
     ) -> SimpleNamespace:
         user_configs = self._configs.setdefault(user_id, {})
-        validated_custom_instructions = validate_prompt_custom_instructions(custom_instructions)
-        persisted_static_block_ids = static_block_ids_with_custom_instructions(
-            static_block_ids,
-            validated_custom_instructions,
-        )
-        validated_dynamic_block_ids = validate_prompt_block_ids(dynamic_block_ids, field_name="dynamic_block_ids")
+        validate_prompt_custom_instructions(custom_instructions)
+        ordered_block_ids = validate_prompt_block_ids([*static_block_ids, *dynamic_block_ids], field_name="block_ids")
         config = {
-            "static_block_ids": persisted_static_block_ids,
-            "dynamic_block_ids": validated_dynamic_block_ids,
-            "custom_instructions": validated_custom_instructions,
+            "block_ids": ordered_block_ids,
             "last_updated": "2026-04-10T12:00:00Z",
+            "revision": 1,
+            "configuration_source": "tenant_custom",
         }
         user_configs[agent_id] = config
         return SimpleNamespace(
-            static_block_ids=persisted_static_block_ids,
-            dynamic_block_ids=validated_dynamic_block_ids,
-            custom_instructions=validated_custom_instructions,
+            block_ids=ordered_block_ids,
+            custom_instructions=None,
+            configuration_source="tenant_custom",
+            revision=1,
             updated_at=datetime(2026, 4, 10, 12, 0, 0, tzinfo=timezone.utc),
         )
 
     async def delete_user_prompt_config(self, *, agent_id: str, user_id: str) -> bool:
         user_configs = self._configs.setdefault(user_id, {})
         return user_configs.pop(agent_id, None) is not None
+
+    async def get_tenant_prompt_config(self, *, agent_id: str) -> SimpleNamespace | None:
+        config = self._default_configs.get(agent_id)
+        return SimpleNamespace(**deepcopy(config)) if config is not None else None
+
+    def to_runtime_config(self, row: SimpleNamespace | None) -> dict[str, Any] | None:
+        if row is None:
+            return None
+        data = vars(row).copy()
+        return self._runtime_config(data)
+
+    async def preview_tenant_prompt_state(
+        self,
+        *,
+        agent_id: str,
+        block_ids: list[str],
+        custom_instructions: str | None,
+        block_mutations: list[dict[str, Any]],
+    ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
+        if custom_instructions is not None:
+            raise ValueError("custom_instructions is not supported by Prompt Builder")
+        selected = list(validate_prompt_block_ids(block_ids, field_name="block_ids"))
+        for mutation in block_mutations:
+            if mutation["action"] == "update" and mutation.get("body") is not None:
+                raise ValueError("fake prompt block updates are not supported")
+        return (
+            {
+                "block_ids": selected,
+                "revision": 1,
+                "configuration_source": "tenant_custom",
+                "last_updated": "2026-04-10T12:00:00Z",
+                "custom_instructions": None,
+            },
+            [],
+        )
+
+    async def publish_tenant_prompt_config(
+        self,
+        *,
+        agent_id: str,
+        block_ids: list[str],
+        custom_instructions: str | None,
+        actor_user_id: str,
+        expected_revision: int | None,
+        block_mutations: list[dict[str, Any]],
+    ) -> SimpleNamespace:
+        del actor_user_id
+        self.publish_calls.append(
+            {
+                "agent_id": agent_id,
+                "expected_revision": expected_revision,
+                "block_mutations": deepcopy(block_mutations),
+            }
+        )
+        if custom_instructions is not None:
+            raise ValueError("custom_instructions is not supported by Prompt Builder")
+        selected = validate_prompt_block_ids(block_ids, field_name="block_ids")
+        revision = (self._default_configs.get(agent_id) or {}).get("revision", 0) + 1
+        config = {
+            "block_ids": selected,
+            "last_updated": "2026-04-10T12:00:00Z",
+            "revision": revision,
+            "configuration_source": "tenant_custom",
+        }
+        self._default_configs[agent_id] = config
+        return SimpleNamespace(
+            block_ids=selected,
+            custom_instructions=None,
+            configuration_source="tenant_custom",
+            revision=revision,
+            updated_at=datetime(2026, 4, 10, 12, 0, 0, tzinfo=timezone.utc),
+        )
+
+    async def reset_tenant_prompt_config(
+        self,
+        *,
+        agent_id: str,
+        default_block_ids: list[str],
+        actor_user_id: str,
+        expected_revision: int | None,
+    ) -> SimpleNamespace:
+        del actor_user_id, expected_revision
+        config = {
+            "block_ids": list(default_block_ids),
+            "last_updated": "2026-04-10T12:00:00Z",
+            "revision": 1,
+            "configuration_source": "tenant_custom",
+        }
+        self._default_configs[agent_id] = config
+        return SimpleNamespace(
+            **config,
+            custom_instructions=None,
+            updated_at=datetime(2026, 4, 10, 12, 0, 0, tzinfo=timezone.utc),
+        )
 
 
 @pytest.fixture
@@ -244,6 +330,7 @@ def prompt_api_harness(monkeypatch):
             email="prompt.tester@example.com",
             tenant_name="test-tenant",
             name="Prompt Tester",
+            token_scopes=("agentflow:admin",),
         )
 
     async def _get_agent_by_id(agent_id: str) -> FakeAgent:
@@ -320,24 +407,71 @@ def prompt_api_harness(monkeypatch):
     def _get_agent_defaults(agent_name: str) -> dict[str, Any]:
         return {
             "agent_name": agent_name,
-            "static_block_ids": ["role", "communication", f"{agent_name}-custom"],
-            "dynamic_block_ids": ["catalog_context"],
+            "block_ids": ["role", "communication", "catalog_context"],
             "available_agents": ["PromptAgent", "PromptSubAgent"],
         }
 
-    def _get_default_prompt_config(
-        agent_name: str,
+    def _build_prompt_block_catalog(
         *,
+        agent_name: str,
         role: Any = None,
         prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
-    ) -> dict[str, list[str]]:
-        static_block_ids = list(_get_agent_defaults(agent_name)["static_block_ids"])
-        if prompt_block_overrides and prompt_block_overrides.get("role", {}).get("enabled") is False:
-            static_block_ids.remove("role")
-        return {
-            "static_block_ids": static_block_ids,
-            "dynamic_block_ids": ["catalog_context"],
-        }
+        db_prompt_blocks: list[dict[str, Any]] | None = None,
+        **_kwargs: Any,
+    ) -> list[PromptBlockCatalogItem]:
+        del role
+        specs = [
+            ("role", "Role", "core", "static", "system", "conversation", 0),
+            ("communication", "Communication", "capabilities", "static", "system", "conversation", 1),
+            ("catalog_context", "Catalog Context", "context", "dynamic", "system", "conversation", 2),
+            ("optional_context", "Optional Context", "context", "dynamic", "user", "turn", 3),
+        ]
+        rows_by_name = {str(row["name"]): row for row in db_prompt_blocks or []}
+        rows_by_name.update(prompt_block_overrides or {})
+        items: list[PromptBlockCatalogItem] = []
+        for block_id, label, category, block_type, message, scope, order in specs:
+            row = rows_by_name.get(block_id, {})
+            enabled = bool(row.get("enabled", True))
+            body = row.get("body", row.get("content"))
+            if body is None and block_type == "static":
+                body = f"{agent_name}:{block_id}"
+            items.append(
+                PromptBlockCatalogItem(
+                    id=block_id,
+                    label=f"{agent_name} {label}",
+                    description=f"{label} block",
+                    category=category,
+                    block_type=block_type,
+                    source_kind="literal" if block_type == "static" else "managed_runtime",
+                    ownership="tenant" if row else "framework",
+                    lane="agent_instructions" if message == "system" else "user_turn_context",
+                    body=body,
+                    message=message,
+                    mode="cached",
+                    scope=scope,
+                    tags=[],
+                    order=order,
+                    ttl=None,
+                    enabled=enabled,
+                    revision=int(row["revision"]) if row.get("revision") is not None else None,
+                    owner_agent_id=None,
+                    has_shared_baseline=True,
+                    slot_id=f"slot:{block_id}",
+                    slot_index=order,
+                    used_inputs=[],
+                    capabilities=PromptBlockCapabilities(
+                        can_edit=block_type == "static",
+                        can_remove=True,
+                        can_reorder=True,
+                        can_duplicate=block_type == "static",
+                        can_change_placement=block_type == "static",
+                    ),
+                )
+            )
+        return items
+
+    def _get_default_prompt_config(catalog: list[PromptBlockCatalogItem]) -> dict[str, list[str]]:
+        return {"block_ids": [item.id for item in catalog if item.enabled and item.capabilities.can_remove]}
 
     def _get_configurable_dynamic_block_ids(
         _agent_name: str,
@@ -362,12 +496,12 @@ def prompt_api_harness(monkeypatch):
         return static_block_ids
 
     def _validate_prompt_configuration(agent_name: str, blocks_config: dict[str, Any]) -> dict[str, Any]:
-        static_block_ids = list(blocks_config.get("static_block_ids", []))
+        block_ids = list(blocks_config.get("block_ids", []))
 
         warnings = []
-        if "role" not in static_block_ids:
+        if "role" not in block_ids:
             warnings.append("Missing recommended core blocks: ['role']")
-        if "communication" not in static_block_ids:
+        if "communication" not in block_ids:
             warnings.append("Missing recommended core blocks: ['communication']")
 
         return {
@@ -584,6 +718,21 @@ def prompt_api_harness(monkeypatch):
     async def _build_registered_prompt_blocks(_agent_name: str, **_kwargs: Any) -> tuple[dict[str, str], list[Any]]:
         return {"context": "snapshot"}, []
 
+    def _route_configured_registered_prompt_blocks(
+        context_blocks_snapshot: dict[str, str],
+        *,
+        prompt_config: dict[str, Any] | None = None,
+        **_kwargs: Any,
+    ) -> RuntimePromptBlockGroups:
+        selected = set(prompt_config.get("block_ids", [])) if prompt_config else set(context_blocks_snapshot)
+        return RuntimePromptBlockGroups(
+            system_blocks=[
+                (index, name, content)
+                for index, (name, content) in enumerate(context_blocks_snapshot.items())
+                if name in selected
+            ]
+        )
+
     async def _fetch_user_profile() -> dict[str, Any]:
         return {"title": "Prompt Tester"}
 
@@ -593,27 +742,29 @@ def prompt_api_harness(monkeypatch):
     async def _set_request_tool_context(**_kwargs) -> None:
         return None
 
-    async def _load_prompt_block_overrides(_agent_name: str) -> dict[str, dict[str, Any]]:
+    async def _load_prompt_block_overrides(
+        _agent_name: str,
+        _agent_id: str | None = None,
+    ) -> dict[str, dict[str, Any]]:
         return {}
 
     async def _load_db_prompt_blocks(
         _agent_name: str | None = None,
         *,
+        owner_agent_id: str | None = None,
         include_disabled: bool = False,
         include_all_dynamic_overrides: bool = True,
     ) -> list[dict[str, Any]]:
+        del owner_agent_id, include_disabled, include_all_dynamic_overrides
         return []
 
     monkeypatch.setattr(prompts_endpoints, "get_agent_by_id", _get_agent_by_id)
     monkeypatch.setattr(prompts_endpoints, "require_sub_agent", _require_sub_agent)
     monkeypatch.setattr(prompts_endpoints, "get_prompt_config_service", _get_prompt_config_service)
-    monkeypatch.setattr(prompts_endpoints, "list_prompt_blocks", _list_prompt_blocks)
+    monkeypatch.setattr(prompts_endpoints, "build_prompt_block_catalog", _build_prompt_block_catalog)
     monkeypatch.setattr(prompts_endpoints, "_get_default_prompt_config", _get_default_prompt_config)
-    monkeypatch.setattr(prompts_endpoints, "get_agent_blocks_with_overrides", _get_agent_blocks_with_overrides)
-    monkeypatch.setattr(prompts_endpoints, "get_configurable_dynamic_block_ids", _get_configurable_dynamic_block_ids)
     monkeypatch.setattr(prompts_endpoints, "validate_prompt_configuration", _validate_prompt_configuration)
     monkeypatch.setattr(prompts_endpoints, "build_static_prompt_preview", _build_prompt_preview)
-    monkeypatch.setattr(prompts_endpoints, "get_block_details", _get_block_details)
     monkeypatch.setattr(
         prompts_endpoints,
         "gather_authorized_attachment_contents",
@@ -640,6 +791,12 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "_set_request_tool_context", _set_request_tool_context)
     monkeypatch.setattr(prompts_endpoints, "resolve_entities", _resolve_entities)
     monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
+    monkeypatch.setattr(prompts_endpoints, "record_audit_event", AsyncMock())
+    monkeypatch.setattr(
+        prompts_endpoints,
+        "route_configured_registered_prompt_blocks",
+        _route_configured_registered_prompt_blocks,
+    )
     recall_archival_mock = AsyncMock(return_value=None)
     monkeypatch.setattr(prompts_endpoints, "recall_archival_for_memory_policy", recall_archival_mock)
     recall_conversations_mock = AsyncMock(return_value=None)
@@ -683,23 +840,20 @@ async def test_agent_prompt_blocks_and_block_details(prompt_api_harness):
     assert resp.status_code == 200
 
     data = resp.json()
-    assert data["static_block_ids"] == ["role", "communication", "PromptAgent-custom"]
-    assert data["dynamic_block_ids"] == ["catalog_context"]
+    assert data["block_ids"] == ["role", "communication", "catalog_context", "optional_context"]
     assert data["available_categories"] == ["capabilities", "context", "core"]
     assert [block["id"] for block in data["blocks"]] == [
         "role",
         "communication",
         "catalog_context",
         "optional_context",
-        CUSTOM_INSTRUCTIONS_BLOCK_ID,
     ]
-    assert data["blocks"][0]["name"] == "PromptAgent Role"
+    assert data["blocks"][0]["label"] == "PromptAgent Role"
 
     detail = await _request("GET", f"/api/v1/agent/{prompt_api_harness['agent_id']}/prompts/blocks/role")
     assert detail.status_code == 200
-    assert detail.json()["content"] == "PromptAgent:role"
+    assert detail.json()["body"] == "PromptAgent:role"
     assert detail.json()["block_type"] == "static"
-    assert detail.json()["type"] == "static"
 
     missing = await _request(
         "GET",
@@ -710,56 +864,54 @@ async def test_agent_prompt_blocks_and_block_details(prompt_api_harness):
 
 async def test_agent_prompt_config_round_trip(prompt_api_harness):
     agent_id = prompt_api_harness["agent_id"]
-    prompt_config_service = prompt_api_harness["prompt_config_service"]
-    user_id = canonical_test_user_id("auth0|prompt-test-user")
 
     default_resp = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/config")
     assert default_resp.status_code == 200
-    assert default_resp.json()["static_block_ids"] == ["role", "communication", "PromptAgent-custom"]
-    assert default_resp.json()["dynamic_block_ids"] == ["catalog_context"]
+    assert default_resp.json()["block_ids"] == ["role", "communication", "catalog_context", "optional_context"]
+    assert default_resp.json()["effective_block_ids"] == [
+        "role",
+        "communication",
+        "catalog_context",
+        "optional_context",
+    ]
 
     create_payload = {
-        "static_block_ids": ["role", "communication"],
-        "dynamic_block_ids": ["catalog_context"],
-        "custom_instructions": "Agent save",
+        "block_ids": ["role", "communication"],
+        "expected_catalog_revision": default_resp.json()["catalog_revision"],
     }
     save_resp = await _request("PUT", f"/api/v1/agent/{agent_id}/prompts/config", json=create_payload)
     assert save_resp.status_code == 200
     saved = save_resp.json()
-    assert saved["static_block_ids"] == ["role", "communication", CUSTOM_INSTRUCTIONS_BLOCK_ID]
-    assert saved["dynamic_block_ids"] == ["catalog_context"]
-    assert saved["custom_instructions"] == "Agent save"
-    assert saved["last_updated"] is not None
-
-    stored = await prompt_config_service.get_effective_prompt_config(agent_id=agent_id, user_id=user_id)
-    assert stored["custom_instructions"] == "Agent save"
+    assert saved["block_ids"] == ["role", "communication"]
+    assert saved["effective_block_ids"] == ["role", "communication"]
+    assert saved["revision"] == 1
 
     update_payload = {
-        "static_block_ids": ["role"],
-        "dynamic_block_ids": [],
-        "custom_instructions": "Agent update",
+        "block_ids": ["role"],
+        "expected_revision": saved["revision"],
+        "expected_catalog_revision": saved["catalog_revision"],
     }
     update_resp = await _request("PUT", f"/api/v1/agent/{agent_id}/prompts/config", json=update_payload)
     assert update_resp.status_code == 200
     updated = update_resp.json()
-    assert updated["static_block_ids"] == ["role", CUSTOM_INSTRUCTIONS_BLOCK_ID]
-    assert updated["dynamic_block_ids"] == []
-    assert updated["custom_instructions"] == "Agent update"
+    assert updated["block_ids"] == ["role"]
+    assert updated["effective_block_ids"] == ["role"]
 
     refreshed = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/config")
     assert refreshed.status_code == 200
-    assert refreshed.json()["static_block_ids"] == ["role", CUSTOM_INSTRUCTIONS_BLOCK_ID]
-    assert refreshed.json()["dynamic_block_ids"] == []
+    assert refreshed.json()["block_ids"] == ["role"]
+    assert refreshed.json()["effective_block_ids"] == ["role"]
 
-    reset_resp = await _request("DELETE", f"/api/v1/agent/{agent_id}/prompts/config")
-    assert reset_resp.status_code == 200
-    assert reset_resp.json()["static_block_ids"] == ["role", "communication", "PromptAgent-custom"]
-    assert reset_resp.json()["dynamic_block_ids"] == ["catalog_context"]
+    reset_resp = await _request(
+        "DELETE",
+        f"/api/v1/agent/{agent_id}/prompts/config",
+    )
+    assert reset_resp.status_code == 200, reset_resp.text
+    assert reset_resp.json()["block_ids"] == ["role", "communication", "catalog_context", "optional_context"]
 
     reset_config = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/config")
     assert reset_config.status_code == 200
-    assert reset_config.json()["static_block_ids"] == ["role", "communication", "PromptAgent-custom"]
-    assert reset_config.json()["dynamic_block_ids"] == ["catalog_context"]
+    assert reset_config.json()["block_ids"] == ["role", "communication", "catalog_context", "optional_context"]
 
 
 async def test_agent_prompt_config_rejects_malformed_custom_instructions(prompt_api_harness):
@@ -769,9 +921,9 @@ async def test_agent_prompt_config_rejects_malformed_custom_instructions(prompt_
         "PUT",
         f"/api/v1/agent/{agent_id}/prompts/config",
         json={
-            "static_block_ids": ["role"],
-            "dynamic_block_ids": [],
+            "block_ids": ["role"],
             "custom_instructions": " Agent save ",
+            "expected_catalog_revision": "a" * 64,
         },
     )
 
@@ -782,48 +934,71 @@ async def test_agent_prompt_defaults_honor_disabled_static_override(prompt_api_h
     agent_id = prompt_api_harness["agent_id"]
     prompt_config_service = prompt_api_harness["prompt_config_service"]
 
-    async def _load_prompt_block_overrides(_agent_name: str) -> dict[str, dict[str, Any]]:
+    async def _load_prompt_block_overrides(
+        _agent_name: str,
+        _agent_id: str | None = None,
+    ) -> dict[str, dict[str, Any]]:
         return {"role": {"type": "static", "enabled": False}}
 
     monkeypatch.setattr(prompts_endpoints, "_load_prompt_block_overrides", _load_prompt_block_overrides)
 
+    async def _load_db_prompt_blocks(
+        _agent_name: str | None = None,
+        *,
+        owner_agent_id: str | None = None,
+        include_disabled: bool = False,
+        include_all_dynamic_overrides: bool = True,
+    ) -> list[dict[str, Any]]:
+        del owner_agent_id, include_disabled, include_all_dynamic_overrides
+        return [
+            {
+                "name": "role",
+                "type": "static",
+                "body": "",
+                "enabled": False,
+                "agents": [],
+                "owner_agent_id": None,
+            }
+        ]
+
+    monkeypatch.setattr(prompts_endpoints, "load_db_prompt_blocks", _load_db_prompt_blocks)
+
     blocks_resp = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/blocks")
     assert blocks_resp.status_code == 200
     blocks_data = blocks_resp.json()
-    assert blocks_data["static_block_ids"] == ["communication", "PromptAgent-custom"]
+    assert blocks_data["block_ids"] == ["communication", "catalog_context", "optional_context"]
     assert [block["id"] for block in blocks_data["blocks"]] == [
+        "role",
         "communication",
         "catalog_context",
         "optional_context",
-        CUSTOM_INSTRUCTIONS_BLOCK_ID,
     ]
 
     config_resp = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/config")
     assert config_resp.status_code == 200
-    assert config_resp.json()["static_block_ids"] == ["communication", "PromptAgent-custom"]
+    assert config_resp.json()["block_ids"] == ["communication", "catalog_context", "optional_context"]
 
     prompt_config_service._default_configs[agent_id] = {
-        "static_block_ids": ["role", "communication"],
-        "dynamic_block_ids": ["catalog_context"],
-        "custom_instructions": None,
+        "block_ids": ["role", "communication", "catalog_context"],
         "last_updated": "2026-04-10T12:00:00Z",
+        "revision": 1,
+        "configuration_source": "tenant_custom",
     }
 
     saved_config_resp = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/config")
-    assert saved_config_resp.status_code == 200
-    assert saved_config_resp.json()["static_block_ids"] == ["communication"]
-    assert saved_config_resp.json()["dynamic_block_ids"] == ["catalog_context"]
+    assert saved_config_resp.status_code == 409
+    assert "unavailable" in saved_config_resp.json()["detail"]["message"]
 
     prompt_config_service._default_configs[agent_id] = {
-        "static_block_ids": ["communication"],
-        "dynamic_block_ids": ["optional_context"],
-        "custom_instructions": None,
+        "block_ids": ["communication", "optional_context"],
         "last_updated": "2026-04-10T12:00:00Z",
+        "revision": 1,
+        "configuration_source": "tenant_custom",
     }
 
     dynamic_config_resp = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/config")
     assert dynamic_config_resp.status_code == 200
-    assert dynamic_config_resp.json()["dynamic_block_ids"] == ["optional_context"]
+    assert dynamic_config_resp.json()["block_ids"] == ["communication", "optional_context"]
 
 
 async def test_agent_prompt_config_rejects_malformed_block_ids(prompt_api_harness):
@@ -833,9 +1008,8 @@ async def test_agent_prompt_config_rejects_malformed_block_ids(prompt_api_harnes
         "PUT",
         f"/api/v1/agent/{agent_id}/prompts/config",
         json={
-            "static_block_ids": [" role "],
-            "dynamic_block_ids": ["catalog_context", "catalog_context"],
-            "custom_instructions": "Agent save",
+            "block_ids": [" role ", "catalog_context", "catalog_context"],
+            "expected_catalog_revision": "a" * 64,
         },
     )
 
@@ -847,7 +1021,7 @@ async def test_agent_prompt_preview_rejects_invalid_dynamic_block_ids(prompt_api
     captures = prompt_api_harness["captures"]
 
     def _validate_prompt_configuration(_agent_name: str, blocks_config: dict[str, Any]) -> dict[str, Any]:
-        if "missing_context" in blocks_config.get("dynamic_block_ids", []):
+        if "missing_context" in blocks_config.get("block_ids", []):
             return {"valid": False, "errors": ["Unknown dynamic prompt blocks: ['missing_context']"], "warnings": []}
         return {"valid": True, "errors": [], "warnings": []}
 
@@ -857,14 +1031,13 @@ async def test_agent_prompt_preview_rejects_invalid_dynamic_block_ids(prompt_api
         "POST",
         f"/api/v1/agent/{agent_id}/prompts/preview",
         json={
-            "static_block_ids": ["role"],
-            "dynamic_block_ids": ["missing_context"],
-            "custom_instructions": "Preview instructions",
+            "block_ids": ["role", "missing_context"],
         },
     )
 
     assert response.status_code == 400
-    assert "Unknown dynamic prompt blocks" in response.json()["detail"]
+    assert response.json()["detail"]["message"] == "Invalid prompt composition"
+    assert "missing_context" in response.json()["detail"]["error"]
     assert captures["preview_calls"] == []
 
 
@@ -872,77 +1045,71 @@ async def test_agent_prompt_config_uses_canonical_id_and_reset_returns_tenant_de
     agent_id = prompt_api_harness["agent_id"]
     agent = prompt_api_harness["primary_agent"]
     prompt_config_service = prompt_api_harness["prompt_config_service"]
-    user_id = canonical_test_user_id("auth0|prompt-test-user")
     canonical_agent_id = "db-agent-primary"
 
     agent._db_agent_id = canonical_agent_id
     prompt_config_service._default_configs[canonical_agent_id] = {
-        "static_block_ids": ["communication"],
-        "dynamic_block_ids": [],
-        "custom_instructions": "Tenant default",
+        "block_ids": ["communication"],
         "last_updated": "2026-04-10T12:00:00Z",
+        "revision": 1,
+        "configuration_source": "tenant_custom",
     }
+    initial_resp = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/config")
+    assert initial_resp.status_code == 200
 
     save_resp = await _request(
         "PUT",
         f"/api/v1/agent/{agent_id}/prompts/config",
-        json={"static_block_ids": ["role"], "dynamic_block_ids": [], "custom_instructions": "User override"},
+        json={
+            "block_ids": ["role"],
+            "expected_catalog_revision": initial_resp.json()["catalog_revision"],
+        },
     )
     assert save_resp.status_code == 200
-    assert canonical_agent_id in prompt_config_service._configs[user_id]
-    assert agent_id not in prompt_config_service._configs[user_id]
+    assert save_resp.json()["block_ids"] == ["role"]
 
     get_resp = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/config")
     assert get_resp.status_code == 200
-    assert get_resp.json()["static_block_ids"] == ["role", CUSTOM_INSTRUCTIONS_BLOCK_ID]
-    assert get_resp.json()["dynamic_block_ids"] == []
+    assert get_resp.json()["block_ids"] == ["role"]
 
     reset_resp = await _request("DELETE", f"/api/v1/agent/{agent_id}/prompts/config")
     assert reset_resp.status_code == 200
-    assert reset_resp.json()["static_block_ids"] == ["communication", CUSTOM_INSTRUCTIONS_BLOCK_ID]
-    assert reset_resp.json()["dynamic_block_ids"] == []
-    assert reset_resp.json()["custom_instructions"] == "Tenant default"
+    assert reset_resp.json()["block_ids"] == ["role", "communication", "catalog_context", "optional_context"]
 
     after_reset = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/config")
     assert after_reset.status_code == 200
-    assert after_reset.json()["static_block_ids"] == ["communication", CUSTOM_INSTRUCTIONS_BLOCK_ID]
-    assert after_reset.json()["dynamic_block_ids"] == []
+    assert after_reset.json()["block_ids"] == ["role", "communication", "catalog_context", "optional_context"]
 
 
 async def test_agent_prompt_preview_validate_and_analyze(prompt_api_harness, monkeypatch):
     agent_id = prompt_api_harness["agent_id"]
     captures = prompt_api_harness["captures"]
 
-    monkeypatch.setattr(
-        prompts_endpoints,
-        "route_registered_prompt_blocks",
-        lambda *_args, **_kwargs: RuntimePromptBlockGroups(
-            system_blocks=[(5, "catalog_context", "<catalog_context>Catalog preview</catalog_context>")]
-        ),
-    )
+    async def _build_registered_prompt_blocks(_agent_name: str, **_kwargs: Any) -> tuple[dict[str, str], list[Any]]:
+        return {"catalog_context": "<catalog_context>Catalog preview</catalog_context>"}, []
+
+    monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
 
     preview_payload = {
-        "static_block_ids": ["communication", "role"],
-        "dynamic_block_ids": ["catalog_context"],
-        "custom_instructions": "Preview instructions",
+        "block_ids": ["role", "communication", "catalog_context"],
     }
     preview_resp = await _request("POST", f"/api/v1/agent/{agent_id}/prompts/preview", json=preview_payload)
     assert preview_resp.status_code == 200
     preview = preview_resp.json()
-    assert preview["preview"] == "PromptAgent preview: communication | role"
+    assert preview["preview"] == "PromptAgent preview: role | communication"
     assert preview["full_prompt"] == (
-        "PromptAgent full prompt: communication | role\n\n<catalog_context>Catalog preview</catalog_context>"
+        "PromptAgent full prompt: role | communication\n\n<catalog_context>Catalog preview</catalog_context>"
     )
-    assert preview["blocks_used"] == ["communication", "role", "catalog_context"]
+    assert preview["blocks_used"] == ["role", "communication", "catalog_context"]
     assert preview["estimated_tokens"] == 321
     assert preview["dynamic_analysis"]["dynamic_sections"] == {"catalog_context": {"type": "dynamic"}}
-    assert captures["preview_calls"][0]["static_block_ids"] == ["communication", "role"]
+    assert captures["preview_calls"][0]["static_block_ids"] == ["role", "communication"]
     assert captures["preview_calls"][0]["agent_name"] == "PromptAgent"
 
     validate_resp = await _request(
         "POST",
         f"/api/v1/agent/{agent_id}/prompts/validate",
-        json={"static_block_ids": ["role", "communication"], "dynamic_block_ids": ["catalog_context"]},
+        json={"block_ids": ["role", "communication", "catalog_context"]},
     )
     assert validate_resp.status_code == 200
     assert validate_resp.json()["valid"] is True
@@ -951,7 +1118,7 @@ async def test_agent_prompt_preview_validate_and_analyze(prompt_api_harness, mon
     invalid_validate = await _request(
         "POST",
         f"/api/v1/agent/{agent_id}/prompts/validate",
-        json={"static_block_ids": [], "dynamic_block_ids": []},
+        json={"block_ids": []},
     )
     assert invalid_validate.status_code == 200
     assert invalid_validate.json()["valid"] is True
@@ -976,9 +1143,11 @@ async def test_agent_prompt_preview_receives_static_overrides(prompt_api_harness
     async def _load_db_prompt_blocks(
         _agent_name: str | None = None,
         *,
+        owner_agent_id: str | None = None,
         include_disabled: bool = False,
         include_all_dynamic_overrides: bool = True,
     ) -> list[dict[str, Any]]:
+        del owner_agent_id, include_disabled, include_all_dynamic_overrides
         return override_rows
 
     monkeypatch.setattr(prompts_endpoints, "load_db_prompt_blocks", _load_db_prompt_blocks)
@@ -986,7 +1155,7 @@ async def test_agent_prompt_preview_receives_static_overrides(prompt_api_harness
     preview_resp = await _request(
         "POST",
         f"/api/v1/agent/{agent_id}/prompts/preview",
-        json={"static_block_ids": ["role"], "dynamic_block_ids": []},
+        json={"block_ids": ["role"]},
     )
 
     assert preview_resp.status_code == 200
@@ -1000,23 +1169,20 @@ async def test_subagent_prompt_routes_and_missing_paths(prompt_api_harness, monk
     sub_blocks = await _request("GET", f"/api/v1/agent/{agent_id}/subagents/{subagent_id}/prompts/blocks")
     assert sub_blocks.status_code == 200
     sub_blocks_data = sub_blocks.json()
-    assert sub_blocks_data["static_block_ids"] == ["role", "communication", "PromptSubAgent-custom"]
-    assert sub_blocks_data["dynamic_block_ids"] == ["catalog_context"]
-    assert sub_blocks_data["blocks"][0]["name"] == "PromptSubAgent Role"
+    assert sub_blocks_data["block_ids"] == ["role", "communication", "catalog_context", "optional_context"]
+    assert sub_blocks_data["blocks"][0]["label"] == "PromptSubAgent Role"
 
     sub_detail = await _request("GET", f"/api/v1/agent/{agent_id}/subagents/{subagent_id}/prompts/blocks/role")
     assert sub_detail.status_code == 200
-    assert sub_detail.json()["name"] == "PromptSubAgent Role"
+    assert sub_detail.json()["label"] == "PromptSubAgent Role"
 
     sub_config = await _request("GET", f"/api/v1/agent/{agent_id}/subagents/{subagent_id}/prompts/config")
     assert sub_config.status_code == 200
-    assert sub_config.json()["static_block_ids"] == ["role", "communication", "PromptSubAgent-custom"]
-    assert sub_config.json()["dynamic_block_ids"] == ["catalog_context"]
+    assert sub_config.json()["block_ids"] == ["role", "communication", "catalog_context", "optional_context"]
 
     save_payload = {
-        "static_block_ids": ["role"],
-        "dynamic_block_ids": [],
-        "custom_instructions": "Sub-agent save",
+        "block_ids": ["role"],
+        "expected_catalog_revision": sub_config.json()["catalog_revision"],
     }
     save_resp = await _request(
         "PUT",
@@ -1024,12 +1190,12 @@ async def test_subagent_prompt_routes_and_missing_paths(prompt_api_harness, monk
         json=save_payload,
     )
     assert save_resp.status_code == 200
-    assert save_resp.json()["custom_instructions"] == "Sub-agent save"
+    assert save_resp.json()["block_ids"] == ["role"]
 
     update_payload = {
-        "static_block_ids": ["role", "communication"],
-        "dynamic_block_ids": ["catalog_context"],
-        "custom_instructions": "Sub-agent update",
+        "block_ids": ["role", "communication", "catalog_context"],
+        "expected_revision": save_resp.json()["revision"],
+        "expected_catalog_revision": save_resp.json()["catalog_revision"],
     }
     update_resp = await _request(
         "PUT",
@@ -1037,20 +1203,16 @@ async def test_subagent_prompt_routes_and_missing_paths(prompt_api_harness, monk
         json=update_payload,
     )
     assert update_resp.status_code == 200
-    assert update_resp.json()["static_block_ids"] == ["role", "communication", CUSTOM_INSTRUCTIONS_BLOCK_ID]
-    assert update_resp.json()["dynamic_block_ids"] == ["catalog_context"]
+    assert update_resp.json()["block_ids"] == ["role", "communication", "catalog_context"]
 
-    monkeypatch.setattr(
-        prompts_endpoints,
-        "route_registered_prompt_blocks",
-        lambda *_args, **_kwargs: RuntimePromptBlockGroups(
-            system_blocks=[(5, "catalog_context", "<catalog_context>Sub-agent catalog preview</catalog_context>")]
-        ),
-    )
+    async def _build_subagent_prompt_blocks(_agent_name: str, **_kwargs: Any) -> tuple[dict[str, str], list[Any]]:
+        return {"catalog_context": "<catalog_context>Sub-agent catalog preview</catalog_context>"}, []
+
+    monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_subagent_prompt_blocks)
     preview_resp = await _request(
         "POST",
         f"/api/v1/agent/{agent_id}/subagents/{subagent_id}/prompts/preview",
-        json={"static_block_ids": ["role"], "dynamic_block_ids": ["catalog_context"]},
+        json={"block_ids": ["role", "catalog_context"]},
     )
     assert preview_resp.status_code == 200
     preview = preview_resp.json()
@@ -1060,10 +1222,12 @@ async def test_subagent_prompt_routes_and_missing_paths(prompt_api_harness, monk
     )
     assert preview["dynamic_analysis"]["dynamic_sections"] == {"catalog_context": {"type": "dynamic"}}
 
-    reset_resp = await _request("DELETE", f"/api/v1/agent/{agent_id}/subagents/{subagent_id}/prompts/config")
+    reset_resp = await _request(
+        "DELETE",
+        f"/api/v1/agent/{agent_id}/subagents/{subagent_id}/prompts/config",
+    )
     assert reset_resp.status_code == 200
-    assert reset_resp.json()["static_block_ids"] == ["role", "communication", "PromptSubAgent-custom"]
-    assert reset_resp.json()["dynamic_block_ids"] == ["catalog_context"]
+    assert reset_resp.json()["block_ids"] == ["role", "communication", "catalog_context", "optional_context"]
 
     missing_subagent = await _request(
         "GET",
@@ -1116,7 +1280,7 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
     assert "style=default" in data["system_prompt"]
     assert "verbosity=medium" in data["system_prompt"]
     assert "user=Prompt Tester" in data["system_prompt"]
-    assert f"blocks=role,{CUSTOM_INSTRUCTIONS_BLOCK_ID}" in data["system_prompt"]
+    assert "blocks=role" in data["system_prompt"]
     assert len(data["messages"]) == 8
     assert data["messages"][-1]["role"] == "user"
     assert "Hello there [kb=1] [files=1] [entities=0]" in data["messages"][-1]["content"]
@@ -1129,11 +1293,7 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
     first_request = agent.system_message_requests[0]
     assert first_request.user_name == "Prompt Tester"
     assert first_request.personalization is None
-    assert first_request.prompt_configs[agent_id]["static_block_ids"] == [
-        "role",
-        CUSTOM_INSTRUCTIONS_BLOCK_ID,
-    ]
-    assert first_request.prompt_configs[agent_id]["dynamic_block_ids"] == []
+    assert first_request.prompt_configs[agent_id]["block_ids"] == ["role"]
     assert first_request.context_snapshots == {
         agent_id: {"context": "snapshot"},
         agent.name: {"context": "snapshot"},
@@ -1207,21 +1367,42 @@ async def test_full_prompt_preview_image_attachment_overrides_text_only_model(pr
 
 async def test_full_prompt_preview_routes_registered_dynamic_context_blocks(prompt_api_harness, monkeypatch):
     from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
+    from framework.prompts.runtime_blocks import route_configured_registered_prompt_blocks as real_route_configured
 
     agent_id = prompt_api_harness["agent_id"]
     snapshot = dict(prompt_block_registry._blocks)
     try:
         prompt_block_registry._blocks = {}
+
+        def dynamic_builder(**_kwargs: Any) -> str:
+            return ""
+
         prompt_block_registry._register(
-            PromptBlockRegistration(name="stable_context", agents=["PromptAgent"], scope="conversation", order=10)
+            PromptBlockRegistration(
+                name="stable_context",
+                agents=["PromptAgent"],
+                builder=dynamic_builder,
+                configurable=True,
+                scope="conversation",
+                order=10,
+            )
         )
         prompt_block_registry._register(
-            PromptBlockRegistration(name="turn_context", agents=["PromptAgent"], scope="turn", order=20)
+            PromptBlockRegistration(
+                name="turn_context",
+                agents=["PromptAgent"],
+                builder=dynamic_builder,
+                configurable=True,
+                scope="turn",
+                order=20,
+            )
         )
         prompt_block_registry._register(
             PromptBlockRegistration(
                 name="turn_reminder",
                 agents=["PromptAgent"],
+                builder=dynamic_builder,
+                configurable=True,
                 scope="turn",
                 tags=["reminder"],
                 order=30,
@@ -1239,6 +1420,58 @@ async def test_full_prompt_preview_routes_registered_dynamic_context_blocks(prom
             )
 
         monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
+        original_catalog_builder = prompts_endpoints.build_prompt_block_catalog
+
+        def _catalog_with_registered_blocks(**kwargs: Any) -> list[PromptBlockCatalogItem]:
+            catalog = original_catalog_builder(**kwargs)
+            for block_id, message, scope, order in (
+                ("stable_context", "system", "conversation", 10),
+                ("turn_context", "user", "turn", 20),
+                ("turn_reminder", "user", "turn", 30),
+            ):
+                catalog.append(
+                    PromptBlockCatalogItem(
+                        id=block_id,
+                        label=block_id,
+                        description=block_id,
+                        category="context",
+                        block_type="dynamic",
+                        source_kind="managed_runtime",
+                        ownership="framework",
+                        lane="conversation_context" if message == "system" else "user_turn_context",
+                        body=None,
+                        message=message,
+                        mode="cached",
+                        scope=scope,
+                        tags=["reminder"] if block_id == "turn_reminder" else [],
+                        order=order,
+                        ttl=None,
+                        enabled=True,
+                        revision=None,
+                        owner_agent_id=None,
+                        has_shared_baseline=True,
+                        slot_id=f"slot:{block_id}",
+                        slot_index=order,
+                        used_inputs=[],
+                        capabilities=PromptBlockCapabilities(
+                            can_edit=False,
+                            can_remove=True,
+                            can_reorder=True,
+                            can_duplicate=False,
+                            can_change_placement=False,
+                        ),
+                    )
+                )
+            return catalog
+
+        monkeypatch.setattr(prompts_endpoints, "build_prompt_block_catalog", _catalog_with_registered_blocks)
+        monkeypatch.setattr(prompts_endpoints, "route_configured_registered_prompt_blocks", real_route_configured)
+        prompt_api_harness["prompt_config_service"]._default_configs[agent_id] = {
+            "block_ids": ["stable_context", "turn_context", "turn_reminder"],
+            "revision": 1,
+            "configuration_source": "tenant_custom",
+            "last_updated": "2026-04-10T12:00:00Z",
+        }
 
         resp = await _request(
             "POST",
@@ -1370,8 +1603,8 @@ async def test_full_prompt_preview_rebuilds_context_when_warm_snapshot_is_empty(
     agent_id = prompt_api_harness["agent_id"]
     agent = prompt_api_harness["primary_agent"]
 
-    async def _build_registered_prompt_blocks(_agent_name: str, **_kwargs: Any) -> tuple[None, list[Any]]:
-        return None, []
+    async def _build_registered_prompt_blocks(_agent_name: str, **_kwargs: Any) -> tuple[dict[str, str], list[Any]]:
+        return {}, []
 
     monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
 
@@ -1383,8 +1616,8 @@ async def test_full_prompt_preview_rebuilds_context_when_warm_snapshot_is_empty(
 
     assert resp.status_code == 200
     assert agent.system_message_requests[0].context_snapshots == {
-        agent_id: None,
-        agent.name: None,
+        agent_id: {},
+        agent.name: {},
     }
 
 
@@ -1630,3 +1863,93 @@ async def test_full_prompt_preview_skips_blocks_when_both_flags_on_but_no_matche
     # — the only remaining reminder sources are runtime prompt blocks, which
     # this harness leaves untouched, so an empty list yields no envelope.
     assert "<system_reminders>" not in user_content
+
+
+async def test_prompt_config_put_carries_block_mutations_and_expected_revisions(prompt_api_harness):
+    """Wire-level: block_mutations and both optimistic locks reach the service through the real request models."""
+    agent_id = prompt_api_harness["agent_id"]
+    prompt_config_service = prompt_api_harness["prompt_config_service"]
+
+    blocks_resp = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/blocks")
+    assert blocks_resp.status_code == 200
+    catalog_revision = blocks_resp.json()["catalog_revision"]
+
+    mutation = {
+        "action": "create",
+        "block_id": "playbook_intro",
+        "block_type": "static",
+        "body": "Always start with account health.",
+        "description": "Playbook intro",
+        "message": "system",
+        "mode": "cached",
+        "scope": "conversation",
+        "tags": ["playbook"],
+    }
+    first_resp = await _request(
+        "PUT",
+        f"/api/v1/agent/{agent_id}/prompts/config",
+        json={
+            "block_ids": ["role", "communication"],
+            "expected_catalog_revision": catalog_revision,
+            "block_mutations": [mutation],
+        },
+    )
+    assert first_resp.status_code == 200, first_resp.text
+    saved = first_resp.json()
+
+    second_resp = await _request(
+        "PUT",
+        f"/api/v1/agent/{agent_id}/prompts/config",
+        json={
+            "block_ids": ["role"],
+            "expected_revision": saved["revision"],
+            "expected_catalog_revision": saved["catalog_revision"],
+        },
+    )
+    assert second_resp.status_code == 200, second_resp.text
+
+    first_call, second_call = prompt_config_service.publish_calls
+    assert first_call["expected_revision"] is None
+    assert first_call["block_mutations"] == [mutation]
+    assert second_call["expected_revision"] == saved["revision"]
+    assert second_call["block_mutations"] == []
+
+
+async def test_prompt_config_put_maps_unprojectable_draft_composition_to_400(prompt_api_harness):
+    """A draft whose block_ids select a block absent from the projected catalog is a client error."""
+    agent_id = prompt_api_harness["agent_id"]
+    prompt_config_service = prompt_api_harness["prompt_config_service"]
+
+    blocks_resp = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/blocks")
+    assert blocks_resp.status_code == 200
+
+    resp = await _request(
+        "PUT",
+        f"/api/v1/agent/{agent_id}/prompts/config",
+        json={
+            "block_ids": ["role", "ghost_block"],
+            "expected_catalog_revision": blocks_resp.json()["catalog_revision"],
+        },
+    )
+
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"]["message"] == "Invalid prompt composition"
+    assert "ghost_block" in resp.json()["detail"]["error"]
+    assert prompt_config_service.publish_calls == []
+
+
+async def test_full_prompt_preview_maps_unprojectable_draft_composition_to_400(prompt_api_harness):
+    agent_id = prompt_api_harness["agent_id"]
+
+    resp = await _request(
+        "POST",
+        f"/api/v1/agent/{agent_id}/prompts/full-preview",
+        json={
+            "message": "Preview",
+            "prompt_config": {"block_ids": ["role", "ghost_block"]},
+        },
+    )
+
+    assert resp.status_code == 400, resp.text
+    assert resp.json()["detail"]["message"] == "Invalid prompt composition"
+    assert "ghost_block" in resp.json()["detail"]["error"]

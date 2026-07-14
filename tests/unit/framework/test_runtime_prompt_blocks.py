@@ -10,6 +10,7 @@ from framework.agents import _prompt_mixin as prompt_mixin_mod
 from framework.agents.sub_agent import SubAgent
 from framework.context.tool_context import ensure_request_cache
 from framework.execution.runtime_context import RuntimeContext
+from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
 from framework.prompts.db_blocks import runtime_db_prompt_blocks
@@ -89,7 +90,7 @@ def test_route_prompt_blocks_rejects_blank_body_and_avoids_double_wrapping():
         route_prompt_blocks([{"name": "blank_block", "body": "  "}])
 
 
-def test_runtime_db_prompt_blocks_default_sparse_rows_to_conversation_scope():
+def test_runtime_db_prompt_blocks_omits_static_rows_rendered_by_system_composer():
     rows = runtime_db_prompt_blocks(
         [
             {
@@ -100,11 +101,7 @@ def test_runtime_db_prompt_blocks_default_sparse_rows_to_conversation_scope():
             }
         ]
     )
-    groups = route_prompt_blocks(rows)
-
-    assert groups.sorted_system() == ["<tenant_guidance>\nPrefer concise updates.\n</tenant_guidance>"]
-    assert groups.sorted_user_prefixes() == []
-    assert groups.sorted_user_reminders() == []
+    assert rows == []
 
 
 def test_route_prompt_blocks_rejects_invalid_block_names():
@@ -164,9 +161,7 @@ def test_configured_dynamic_block_names_treats_empty_selection_as_authoritative(
     assert get_default_dynamic_block_ids("TestAgent", registry=registry) == ["optional_context"]
     assert configured_dynamic_block_names("TestAgent", None, registry=registry) is None
     assert configured_dynamic_block_names("TestAgent", {}, registry=registry) is None
-    assert configured_dynamic_block_names("TestAgent", {"dynamic_block_ids": []}, registry=registry) == [
-        "automatic_context"
-    ]
+    assert configured_dynamic_block_names("TestAgent", {"block_ids": []}, registry=registry) == ["automatic_context"]
 
 
 def test_configured_dynamic_block_names_rejects_malformed_selection():
@@ -180,14 +175,14 @@ def test_configured_dynamic_block_names_rejects_malformed_selection():
         )
     )
 
-    with pytest.raises(ValueError, match="dynamic_block_ids must be a list"):
-        configured_dynamic_block_names("TestAgent", {"dynamic_block_ids": None}, registry=registry)
-    with pytest.raises(ValueError, match="dynamic_block_ids must be a list"):
-        configured_dynamic_block_names("TestAgent", {"dynamic_block_ids": "optional_context"}, registry=registry)
-    with pytest.raises(ValueError, match="duplicate dynamic_block_ids value"):
+    with pytest.raises(ValueError, match="block_ids must be a list"):
+        configured_dynamic_block_names("TestAgent", {"block_ids": None}, registry=registry)
+    with pytest.raises(ValueError, match="block_ids must be a list"):
+        configured_dynamic_block_names("TestAgent", {"block_ids": "optional_context"}, registry=registry)
+    with pytest.raises(ValueError, match="duplicate selected_block_ids value"):
         configured_dynamic_block_names(
             "TestAgent",
-            {"dynamic_block_ids": ["optional_context", "optional_context"]},
+            {"block_ids": ["optional_context", "optional_context"]},
             registry=registry,
         )
 
@@ -213,7 +208,7 @@ def test_configured_dynamic_block_names_honors_metadata_override_targeting():
 
     assert configured_dynamic_block_names(
         "TestAgent",
-        {"dynamic_block_ids": ["retargeted_context"]},
+        {"block_ids": ["retargeted_context"]},
         prompt_block_overrides={
             "retargeted_context": {"agents": ["TestAgent"], "enabled": True, "order": 5},
             "disabled_context": {"enabled": False},
@@ -222,7 +217,7 @@ def test_configured_dynamic_block_names_honors_metadata_override_targeting():
     ) == ["retargeted_context"]
 
 
-def test_configured_dynamic_block_names_omits_unavailable_selection():
+def test_configured_dynamic_block_names_rejects_unavailable_selection():
     registry = PromptBlockRegistry()
     registry._register(
         PromptBlockRegistration(
@@ -233,18 +228,16 @@ def test_configured_dynamic_block_names_omits_unavailable_selection():
         )
     )
 
-    assert (
+    with pytest.raises(PromptBlockContractError, match="unavailable blocks"):
         configured_dynamic_block_names(
             "TestAgent",
-            {"dynamic_block_ids": ["disabled_context"]},
+            {"block_ids": ["disabled_context"]},
             prompt_block_overrides={"disabled_context": {"enabled": False}},
             registry=registry,
         )
-        == []
-    )
 
 
-def test_configured_dynamic_block_names_ignores_non_targeted_disabled_override():
+def test_configured_dynamic_block_names_rejects_non_targeted_disabled_override():
     registry = PromptBlockRegistry()
     registry._register(
         PromptBlockRegistration(
@@ -255,12 +248,13 @@ def test_configured_dynamic_block_names_ignores_non_targeted_disabled_override()
         )
     )
 
-    assert configured_dynamic_block_names(
-        "TestAgent",
-        {"dynamic_block_ids": ["shared_context"]},
-        prompt_block_overrides={"shared_context": {"agents": ["OtherAgent"], "enabled": False}},
-        registry=registry,
-    ) == ["shared_context"]
+    with pytest.raises(PromptBlockContractError, match="disabled blocks"):
+        configured_dynamic_block_names(
+            "TestAgent",
+            {"block_ids": ["shared_context"]},
+            prompt_block_overrides={"shared_context": {"agents": ["OtherAgent"], "enabled": False}},
+            registry=registry,
+        )
 
 
 def test_default_dynamic_block_ids_honor_metadata_override_targeting():
@@ -444,7 +438,7 @@ def test_route_configured_registered_prompt_blocks_keeps_selected_plus_non_confi
             "automatic_context": "<automatic_context>automatic</automatic_context>",
         },
         agent_name="TestAgent",
-        prompt_config={"dynamic_block_ids": ["selected_context"]},
+        prompt_config={"block_ids": ["selected_context"]},
         registry=registry,
     )
 
@@ -452,6 +446,30 @@ def test_route_configured_registered_prompt_blocks_keeps_selected_plus_non_confi
         "<automatic_context>automatic</automatic_context>",
         "<selected_context>selected</selected_context>",
     ]
+
+
+def test_route_configured_registered_prompt_blocks_includes_agent_owned_db_dynamic_blocks():
+    groups = route_configured_registered_prompt_blocks(
+        {"agent_context": "<agent_context>agent-owned</agent_context>"},
+        agent_name="TestAgent",
+        role=ExecutionType.AGENT,
+        prompt_config={"block_ids": ["agent_context"]},
+        db_prompt_blocks=[
+            {
+                "name": "agent_context",
+                "type": "dynamic",
+                "message": "system",
+                "scope": "conversation",
+                "mode": "real_time",
+                "tags": [],
+                "order": 10,
+                "owner_agent_id": "db-agent-1",
+                "enabled": True,
+            }
+        ],
+    )
+
+    assert groups.sorted_system() == ["<agent_context>agent-owned</agent_context>"]
 
 
 def test_route_configured_registered_prompt_blocks_honors_agent_assignment():
@@ -468,20 +486,21 @@ def test_route_configured_registered_prompt_blocks_honors_agent_assignment():
     groups = route_configured_registered_prompt_blocks(
         {"records_context": "<records_context>user-created root or delegated</records_context>"},
         agent_name="TenantBuiltSubAgent",
-        prompt_config={"dynamic_block_ids": ["records_context"]},
+        prompt_config={"block_ids": ["records_context"]},
         registry=registry,
     )
 
     assert groups.sorted_system() == ["<records_context>user-created root or delegated</records_context>"]
 
-    unassigned = route_configured_registered_prompt_blocks(
-        {"records_context": "<records_context>unassigned</records_context>"},
-        agent_name="TasksAgent",
-        prompt_config={"dynamic_block_ids": ["records_context"]},
-        registry=registry,
-    )
-
-    assert unassigned.sorted_system() == []
+    # A code agent the block is not assigned to has no such catalog entry, so
+    # a blocks-authority composition selecting it is a contract violation.
+    with pytest.raises(PromptBlockContractError, match="unavailable"):
+        route_configured_registered_prompt_blocks(
+            {"records_context": "<records_context>unassigned</records_context>"},
+            agent_name="TasksAgent",
+            prompt_config={"block_ids": ["records_context"]},
+            registry=registry,
+        )
 
 
 def test_route_configured_registered_prompt_blocks_rejects_malformed_override_selection():
@@ -499,7 +518,7 @@ def test_route_configured_registered_prompt_blocks_rejects_malformed_override_se
         route_configured_registered_prompt_blocks(
             {"retargeted_context": "<retargeted_context>body</retargeted_context>"},
             agent_name="TestAgent",
-            prompt_config={"dynamic_block_ids": ["retargeted_context"]},
+            prompt_config={"block_ids": ["retargeted_context"]},
             prompt_block_overrides={"retargeted_context": {"agents": [" TestAgent"]}},
             registry=registry,
         )
@@ -878,7 +897,9 @@ async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
                 "order": None,
                 "ttl": None,
                 "agents": ["RecordsAgent"],
+                "owner_agent_id": None,
                 "enabled": True,
+                "revision": 1,
                 "created_by": None,
                 "created_at": "2026-01-01T00:00:00",
                 "updated_at": "2026-01-01T00:00:00",
@@ -892,3 +913,67 @@ async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
     assert prepared.runtime_prompt_blocks == {}
     assert prepared.context_snapshots["RecordsAgent"] is None
     assert execution_context.get_custom_metrics()["sub_agent_prompt_block_build_timeout"] is True
+
+
+def test_configured_dynamic_block_names_legacy_authority_salvages_stale_selection():
+    registry = PromptBlockRegistry()
+    registry._register(
+        PromptBlockRegistration(
+            name="valid_context",
+            agents=["TestAgent"],
+            builder=lambda: None,
+            configurable=True,
+        )
+    )
+    stale_config = {"block_ids": ["valid_context", "deleted_block"]}
+
+    with pytest.raises(PromptBlockContractError, match="unavailable"):
+        configured_dynamic_block_names("TestAgent", stale_config, registry=registry, prompt_authority="blocks")
+
+    assert configured_dynamic_block_names(
+        "TestAgent",
+        stale_config,
+        registry=registry,
+        prompt_authority="legacy",
+    ) == ["valid_context"]
+
+
+def test_configured_dynamic_block_names_legacy_authority_degrades_to_defaults_when_nothing_valid():
+    registry = PromptBlockRegistry()
+    registry._register(
+        PromptBlockRegistration(
+            name="valid_context",
+            agents=["TestAgent"],
+            builder=lambda: None,
+            configurable=True,
+        )
+    )
+
+    assert (
+        configured_dynamic_block_names(
+            "TestAgent",
+            {"block_ids": ["deleted_block"]},
+            registry=registry,
+            prompt_authority="legacy",
+        )
+        is None
+    )
+
+
+def test_route_prompt_blocks_orders_unconfigured_blocks_after_the_configured_composition():
+    groups = route_prompt_blocks(
+        [
+            {"name": "inline_request_block", "body": "inline", "order": 10, "message": "user"},
+            {"name": "configured_second", "body": "second", "message": "user"},
+            {"name": "configured_first", "body": "first", "message": "user"},
+        ],
+        ordered_block_ids=["configured_first", "configured_second"],
+    )
+    groups.add_reminders(["remember this"], name_prefix="memory_reminder")
+
+    assert [name for _order, name, _content in sorted(groups.user_prefix_blocks)] == [
+        "configured_first",
+        "configured_second",
+        "inline_request_block",
+    ]
+    assert [name for _order, name, _content in sorted(groups.user_reminder_blocks)] == ["memory_reminder:0"]

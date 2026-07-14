@@ -89,7 +89,12 @@ def get_agent_static_content_overrides(
         if not isinstance(override, Mapping) or override.get("type") != "static":
             continue
         reg = prompt_block_registry.get_block(block_id)
-        if reg is None or reg.block_type != "static":
+        if reg is None:
+            content = override.get("content")
+            if isinstance(content, str):
+                content_overrides[block_id] = content
+            continue
+        if reg.block_type != "static":
             continue
         effective_override = effective_prompt_block_override(agent_name, override)
         if (

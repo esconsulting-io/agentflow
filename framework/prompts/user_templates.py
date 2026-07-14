@@ -1,0 +1,206 @@
+"""Strict renderer for tenant-authored dynamic prompt templates."""
+
+from __future__ import annotations
+
+from collections.abc import Mapping
+from typing import Any, Literal, TypedDict
+
+from jinja2 import StrictUndefined, meta, nodes
+from jinja2.exceptions import TemplateError
+from jinja2.sandbox import SandboxedEnvironment
+
+from framework.context.tool_context import get_user_id
+from framework.execution.runtime_context import RuntimeContext
+from framework.logging.enhanced_logger import get_logger
+from framework.prompts.errors import PromptBlockContractError
+
+logger = get_logger()
+
+USER_PROMPT_TEMPLATE_VARIABLES = frozenset(
+    {"agent_name", "tenant_name", "user_id", "client_timezone", "user_name", "user_email"}
+)
+
+
+class PromptTemplateInputMetadata(TypedDict):
+    name: str
+    placeholder: str
+    description: str
+    availability: Literal["always", "contextual"]
+    sensitive: bool
+
+
+USER_PROMPT_TEMPLATE_INPUTS: tuple[PromptTemplateInputMetadata, ...] = (
+    {
+        "name": "agent_name",
+        "placeholder": "{{ agent_name }}",
+        "description": "Canonical runtime name of the selected agent.",
+        "availability": "always",
+        "sensitive": False,
+    },
+    {
+        "name": "tenant_name",
+        "placeholder": "{{ tenant_name }}",
+        "description": "Current user's company or tenant display name.",
+        "availability": "contextual",
+        "sensitive": True,
+    },
+    {
+        "name": "user_id",
+        "placeholder": "{{ user_id }}",
+        "description": "Authenticated user's canonical subject identifier.",
+        "availability": "always",
+        "sensitive": True,
+    },
+    {
+        "name": "client_timezone",
+        "placeholder": "{{ client_timezone }}",
+        "description": "Client timezone supplied for the current request.",
+        "availability": "contextual",
+        "sensitive": False,
+    },
+    {
+        "name": "user_name",
+        "placeholder": "{{ user_name }}",
+        "description": "Current user's display name.",
+        "availability": "contextual",
+        "sensitive": True,
+    },
+    {
+        "name": "user_email",
+        "placeholder": "{{ user_email }}",
+        "description": "Current user's email address.",
+        "availability": "contextual",
+        "sensitive": True,
+    },
+)
+_CONTEXTUAL_TEMPLATE_INPUT_NAMES = frozenset(
+    item["name"] for item in USER_PROMPT_TEMPLATE_INPUTS if item["availability"] == "contextual"
+)
+_ALLOWED_NODE_TYPES = (nodes.Template, nodes.Output, nodes.TemplateData, nodes.Name, nodes.Const)
+_MAX_TEMPLATE_SOURCE_CHARS = 32_768
+_MAX_RENDERED_TEMPLATE_CHARS = 65_536
+_MAX_TEMPLATE_VALUE_CHARS = 4_096
+_ENVIRONMENT = SandboxedEnvironment(undefined=StrictUndefined, autoescape=False)
+_ENVIRONMENT.filters.clear()
+_ENVIRONMENT.globals.clear()
+_ENVIRONMENT.tests.clear()
+
+
+def validate_user_prompt_template(source: str) -> set[str]:
+    if not isinstance(source, str) or not source.strip():
+        raise PromptBlockContractError("Prompt template body must be a non-blank string")
+    if len(source) > _MAX_TEMPLATE_SOURCE_CHARS:
+        raise PromptBlockContractError(f"Prompt template body exceeds {_MAX_TEMPLATE_SOURCE_CHARS} characters")
+    try:
+        parsed = _ENVIRONMENT.parse(source)
+    except TemplateError as exc:
+        raise PromptBlockContractError(f"Invalid prompt template: {exc}") from exc
+    for node in parsed.find_all(nodes.Node):
+        if not isinstance(node, _ALLOWED_NODE_TYPES):
+            raise PromptBlockContractError(f"Prompt templates cannot use {type(node).__name__}")
+    variables = meta.find_undeclared_variables(parsed)
+    unavailable = sorted(variables - USER_PROMPT_TEMPLATE_VARIABLES)
+    if unavailable:
+        raise PromptBlockContractError(f"Unknown prompt template variables: {unavailable}")
+    return variables
+
+
+def _escape_template_value(value: str) -> str:
+    """Neutralize prompt-tag injection only: prose like ``O'Brien`` or ``AT&T`` stays verbatim."""
+    return value.replace("<", "&lt;").replace(">", "&gt;")
+
+
+def render_user_prompt_template(source: str, values: Mapping[str, Any]) -> str:
+    variables = validate_user_prompt_template(source)
+    missing = sorted(name for name in variables if name not in values or values[name] is None)
+    missing_required = [name for name in missing if name not in _CONTEXTUAL_TEMPLATE_INPUT_NAMES]
+    if missing_required:
+        raise PromptBlockContractError(f"Missing prompt template variables: {missing_required}")
+    if missing:
+        # Contextual inputs (user profile fields, client timezone) are absent
+        # on some requests by contract; render them empty rather than failing
+        # a valid authored template.
+        logger.warning(
+            f"Contextual prompt template inputs absent; rendering empty: {missing}",
+            event="prompt_templates.contextual_inputs_absent",
+            data={"input_names": missing},
+        )
+    try:
+        safe_values: dict[str, str] = {}
+        for name in variables:
+            value = "" if name in missing else str(values[name])
+            if len(value) > _MAX_TEMPLATE_VALUE_CHARS:
+                raise PromptBlockContractError(
+                    f"Prompt template variable {name!r} exceeds {_MAX_TEMPLATE_VALUE_CHARS} characters"
+                )
+            safe_values[name] = _escape_template_value(value)
+        rendered = _ENVIRONMENT.from_string(source).render(safe_values)
+    except TemplateError as exc:
+        raise PromptBlockContractError(f"Prompt template rendering failed: {exc}") from exc
+    if not rendered.strip():
+        raise PromptBlockContractError("Prompt template rendered blank content")
+    if len(rendered) > _MAX_RENDERED_TEMPLATE_CHARS:
+        raise PromptBlockContractError(f"Rendered prompt template exceeds {_MAX_RENDERED_TEMPLATE_CHARS} characters")
+    return rendered
+
+
+def prompt_template_values(*, agent_name: str, request_context: RuntimeContext) -> dict[str, str | None]:
+    """Return escaped scalar values available to tenant-authored templates."""
+
+    return {
+        "agent_name": agent_name,
+        "tenant_name": request_context.user_company,
+        "user_id": get_user_id(),
+        "client_timezone": request_context.user_timezone,
+        "user_name": request_context.user_name,
+        "user_email": request_context.user_email,
+    }
+
+
+def render_prompt_block_templates(
+    overrides: Mapping[str, Mapping[str, Any]],
+    *,
+    agent_name: str,
+    request_context: RuntimeContext,
+) -> dict[str, dict[str, Any]]:
+    values = prompt_template_values(agent_name=agent_name, request_context=request_context)
+    rendered: dict[str, dict[str, Any]] = {}
+    for block_id, override in overrides.items():
+        copied = dict(override)
+        if copied.get("type") == "dynamic" and isinstance(copied.get("content"), str):
+            copied["content"] = render_user_prompt_template(copied["content"], values)
+        rendered[block_id] = copied
+    return rendered
+
+
+def render_runtime_prompt_block_bodies(
+    payloads: list[dict[str, Any]],
+    *,
+    rendered_overrides: Mapping[str, Mapping[str, Any]],
+    agent_name: str,
+    request_context: RuntimeContext,
+) -> None:
+    """Render DB runtime prompt block bodies in place, exactly once per consuming agent.
+
+    A block with an already-rendered dynamic override takes that content;
+    every other dynamic body is treated as a raw authored template and
+    rendered with this agent's values.
+    """
+    values = prompt_template_values(agent_name=agent_name, request_context=request_context)
+    for payload in payloads:
+        override = rendered_overrides.get(payload["name"])
+        if isinstance(override, Mapping) and isinstance(override.get("content"), str):
+            payload["body"] = override["content"]
+        elif payload.get("type") == "dynamic" and isinstance(payload.get("body"), str):
+            payload["body"] = render_user_prompt_template(payload["body"], values)
+
+
+__all__ = [
+    "USER_PROMPT_TEMPLATE_VARIABLES",
+    "USER_PROMPT_TEMPLATE_INPUTS",
+    "prompt_template_values",
+    "render_prompt_block_templates",
+    "render_runtime_prompt_block_bodies",
+    "render_user_prompt_template",
+    "validate_user_prompt_template",
+]

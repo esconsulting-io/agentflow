@@ -72,18 +72,24 @@ class _FakePromptBlockDB:
         self.rows[row.name] = row
         return row
 
-    async def update_prompt_block(self, name: str, updates: dict[str, Any]) -> PromptBlockData | None:
+    async def update_prompt_block(
+        self,
+        name: str,
+        updates: dict[str, Any],
+        **_kwargs: Any,
+    ) -> PromptBlockData | None:
         row = self.rows.get(name)
         if row is None:
             return None
         data = row.model_dump()
         data.update(updates)
+        data["revision"] = row.revision + 1
         if "block_type" in updates:
             data["type"] = updates["block_type"]
         self.rows[name] = PromptBlockData(**data)
         return self.rows[name]
 
-    async def delete_prompt_block(self, name: str) -> bool:
+    async def delete_prompt_block(self, name: str, **_kwargs: Any) -> bool:
         return self.rows.pop(name, None) is not None
 
 
@@ -324,7 +330,7 @@ async def test_update_dynamic_prompt_block_accepts_body_override(fake_db):
 
     result = await update_prompt_block(
         "dynamic_context",
-        PromptBlockUpdateRequest(body="Tenant override"),
+        PromptBlockUpdateRequest(body="Tenant override", expected_revision=1),
         current_user=_user(),
     )
 
@@ -342,7 +348,7 @@ async def test_update_dynamic_prompt_block_creates_metadata_override(fake_db):
 
     result = await update_prompt_block(
         "dynamic_context",
-        PromptBlockUpdateRequest(enabled=False, order=15, tags=["entity", "evidence"]),
+        PromptBlockUpdateRequest(enabled=False, order=15, tags=["entity", "evidence"], expected_revision=1),
         current_user=_user(),
     )
 
@@ -482,7 +488,7 @@ async def test_update_code_managed_static_prompt_block_updates_tenant_override(f
 
     result = await update_prompt_block(
         "tenant_role",
-        PromptBlockUpdateRequest(body="Updated tenant role."),
+        PromptBlockUpdateRequest(body="Updated tenant role.", expected_revision=1),
         current_user=_user(),
     )
 
@@ -496,7 +502,7 @@ async def test_update_code_managed_static_prompt_block_creates_metadata_override
 
     result = await update_prompt_block(
         "tenant_role",
-        PromptBlockUpdateRequest(enabled=False),
+        PromptBlockUpdateRequest(enabled=False, expected_revision=1),
         current_user=_user(),
     )
 
@@ -518,7 +524,7 @@ async def test_update_prompt_block_scope_defaults_message_and_mode_together(fake
 
     result = await update_prompt_block(
         "tenant_block",
-        PromptBlockUpdateRequest(scope="turn"),
+        PromptBlockUpdateRequest(scope="turn", expected_revision=1),
         current_user=_user(),
     )
 
@@ -542,7 +548,7 @@ async def test_update_prompt_block_invalid_resolved_metadata_returns_400(fake_db
     with pytest.raises(HTTPException) as exc:
         await update_prompt_block(
             "tenant_block",
-            PromptBlockUpdateRequest(message="system"),
+            PromptBlockUpdateRequest(message="system", expected_revision=1),
             current_user=_user(),
         )
 
@@ -558,7 +564,7 @@ async def test_delete_code_managed_static_prompt_block_deletes_tenant_override(f
         body="Tenant-specific role.",
     )
 
-    result = await delete_prompt_block("tenant_role", _current_user=_user())
+    result = await delete_prompt_block("tenant_role", expected_revision=1, current_user=_user())
 
     assert result == {"deleted": True, "name": "tenant_role"}
     assert "tenant_role" not in fake_db.rows
@@ -588,7 +594,7 @@ async def test_revert_prompt_block_override_restores_valid_snapshot(fake_db):
         }
     )
 
-    result = await revert_prompt_block_override("tenant_role", current_user=_user())
+    result = await revert_prompt_block_override("tenant_role", expected_revision=1, current_user=_user())
 
     assert result["description"] == "Previous role"
     assert result["body"] == "Previous tenant role."
@@ -620,7 +626,7 @@ async def test_revert_prompt_block_override_restores_all_agent_snapshot(fake_db)
         }
     )
 
-    result = await revert_prompt_block_override("tenant_role", current_user=_user())
+    result = await revert_prompt_block_override("tenant_role", expected_revision=1, current_user=_user())
 
     assert result["agents"] == []
     assert fake_db.rows["tenant_role"].agents == []
@@ -651,7 +657,7 @@ async def test_revert_prompt_block_override_rejects_malformed_snapshot(fake_db):
     )
 
     with pytest.raises(HTTPException) as exc:
-        await revert_prompt_block_override("tenant_role", current_user=_user())
+        await revert_prompt_block_override("tenant_role", expected_revision=1, current_user=_user())
 
     assert exc.value.status_code == 409
     assert exc.value.detail == "Previous prompt block snapshot is malformed"
@@ -666,7 +672,7 @@ async def test_revert_prompt_block_override_rejects_non_object_snapshot(fake_db)
     ).model_copy(update={"previous": "old_body"})
 
     with pytest.raises(HTTPException) as exc:
-        await revert_prompt_block_override("tenant_role", current_user=_user())
+        await revert_prompt_block_override("tenant_role", expected_revision=1, current_user=_user())
 
     assert exc.value.status_code == 409
     assert exc.value.detail == "Prompt block override 'tenant_role' has no previous snapshot"
@@ -757,7 +763,7 @@ async def test_delete_dynamic_prompt_block_removes_metadata_override(fake_db):
         body=None,
     )
 
-    result = await delete_prompt_block("dynamic_context", _current_user=_user())
+    result = await delete_prompt_block("dynamic_context", expected_revision=1, current_user=_user())
 
     assert result == {"deleted": True, "name": "dynamic_context"}
     assert "dynamic_context" not in fake_db.rows
@@ -770,7 +776,7 @@ async def test_update_static_prompt_block_rejects_null_body(fake_db):
     with pytest.raises(HTTPException) as exc:
         await update_prompt_block(
             "account_guidance",
-            PromptBlockUpdateRequest(body=None),
+            PromptBlockUpdateRequest(body=None, expected_revision=1),
             current_user=_user(),
         )
 
@@ -789,7 +795,7 @@ async def test_update_orphaned_dynamic_prompt_block_rejected(fake_db):
     with pytest.raises(HTTPException) as exc:
         await update_prompt_block(
             "old_dynamic_context",
-            PromptBlockUpdateRequest(enabled=False),
+            PromptBlockUpdateRequest(enabled=False, expected_revision=1),
             current_user=_user(),
         )
 

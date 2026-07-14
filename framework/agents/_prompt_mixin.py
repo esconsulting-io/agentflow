@@ -37,13 +37,16 @@ from framework.prompts.agent_blocks import (
     get_agent_blocks_with_overrides,
     get_agent_static_content_overrides,
 )
+from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.builder import Prompt
-from framework.prompts.configuration import CUSTOM_INSTRUCTIONS_BLOCK_ID, static_block_ids_with_custom_instructions
+from framework.prompts.catalog import build_prompt_block_catalog, project_prompt_block_ids
+from framework.prompts.configuration import CUSTOM_INSTRUCTIONS_BLOCK_ID, block_ids_with_custom_instructions
 from framework.prompts.db_blocks import (
     PromptBlockRowsLoadError,
     filter_db_prompt_blocks_for_agent,
     load_db_prompt_blocks,
     registered_prompt_block_overrides,
+    runtime_db_prompt_blocks,
 )
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.runtime_blocks import (
@@ -52,9 +55,14 @@ from framework.prompts.runtime_blocks import (
     add_prompt_block_groups_to_request_context,
     compose_user_content_with_runtime_context,
     configured_dynamic_block_names,
+    route_prompt_blocks,
     route_registered_prompt_blocks,
 )
 from framework.prompts.system_context import wrap_system_context
+from framework.prompts.user_templates import (
+    render_prompt_block_templates,
+    render_runtime_prompt_block_bodies,
+)
 from framework.utils.datetime_utils import format_datetime_block
 
 logger = get_logger()
@@ -100,6 +108,10 @@ def _append_custom_instructions_to_base_prompt(base_prompt: str, custom_instruct
 class PromptMixin:
     """Mixin providing system prompt construction and injection for Agent."""
 
+    @property
+    def _prompt_authority(self) -> str:
+        return getattr(self.config, "prompt_authority", "legacy")
+
     @cached_property
     def system_prompt(self) -> str:
         """Get the agent system prompt."""
@@ -133,18 +145,51 @@ class PromptMixin:
         prompt_config: dict[str, Any],
         *,
         prompt_block_overrides: dict[str, dict[str, Any]] | None = None,
+        db_prompt_blocks: list[dict[str, Any]] | None = None,
     ) -> str | None:
         """Build a runtime prompt from stored prompt configuration."""
-        static_block_ids = prompt_config.get("static_block_ids")
-        if not isinstance(static_block_ids, list):
-            return None
+        block_ids = prompt_config.get("block_ids")
+        if not isinstance(block_ids, list):
+            raise PromptBlockContractError("Block-authority prompt config block_ids must be a list")
+        blocks_authority = self._prompt_authority == "blocks"
         custom_instructions = prompt_config.get("custom_instructions")
+        if blocks_authority and custom_instructions is not None:
+            raise PromptBlockContractError("Block-authority prompt configs cannot contain virtual custom instructions")
         custom_instruction_text: str | None = None
-        if isinstance(custom_instructions, str):
-            custom_instruction_text = custom_instructions
-        elif isinstance(self.config.custom_instructions, str):
-            custom_instruction_text = self.config.custom_instructions
-        static_block_ids = static_block_ids_with_custom_instructions(static_block_ids, custom_instruction_text)
+        if not blocks_authority:
+            if isinstance(custom_instructions, str):
+                custom_instruction_text = custom_instructions
+            elif isinstance(self.config.custom_instructions, str):
+                custom_instruction_text = self.config.custom_instructions
+            block_ids = block_ids_with_custom_instructions(block_ids, custom_instruction_text)
+        catalog = build_prompt_block_catalog(
+            agent_name=self.name,
+            role=self.role,
+            prompt_block_overrides=prompt_block_overrides,
+            db_prompt_blocks=db_prompt_blocks,
+        )
+        effective_block_ids = (
+            project_prompt_block_ids(catalog, block_ids)
+            if blocks_authority
+            else [block_id for block_id in block_ids if block_id != CUSTOM_INSTRUCTIONS_BLOCK_ID]
+        )
+        static_block_ids = [
+            block_id
+            for block_id in effective_block_ids
+            if ((reg := prompt_block_registry.get_block(block_id)) is not None and reg.block_type == "static")
+            or (
+                isinstance((prompt_block_overrides or {}).get(block_id), dict)
+                and (prompt_block_overrides or {})[block_id].get("type") == "static"
+            )
+        ]
+        if not blocks_authority and CUSTOM_INSTRUCTIONS_BLOCK_ID in block_ids:
+            custom_index = block_ids.index(CUSTOM_INSTRUCTIONS_BLOCK_ID)
+            insertion_index = sum(
+                1
+                for block_id in block_ids[:custom_index]
+                if block_id in static_block_ids and block_id != CUSTOM_INSTRUCTIONS_BLOCK_ID
+            )
+            static_block_ids.insert(insertion_index, CUSTOM_INSTRUCTIONS_BLOCK_ID)
         static_overrides = get_agent_static_content_overrides(
             self.name,
             role=self.role,
@@ -157,11 +202,24 @@ class PromptMixin:
                 prompt_block_overrides=prompt_block_overrides,
             )
         )
-        allowed_static_block_ids.add(CUSTOM_INSTRUCTIONS_BLOCK_ID)
+        if not blocks_authority:
+            allowed_static_block_ids.add(CUSTOM_INSTRUCTIONS_BLOCK_ID)
+        allowed_static_block_ids.update(
+            block_id
+            for block_id, override in (prompt_block_overrides or {}).items()
+            if isinstance(override, dict) and override.get("type") == "static"
+        )
         unavailable_static_block_ids = [
             block_id for block_id in static_block_ids if block_id not in allowed_static_block_ids
         ]
         if unavailable_static_block_ids:
+            if blocks_authority:
+                raise PromptBlockContractError(
+                    f"Configured static prompt blocks are unavailable for {self.name!r}: {unavailable_static_block_ids}"
+                )
+            # Legacy-authority configs are migration-backfilled verbatim and
+            # never re-seeded, so stale selections degrade to the default
+            # prompt instead of failing the turn.
             logger.warning(
                 "Configured static prompt blocks are unavailable; using default prompt",
                 event="prompt_blocks.static_selection_unavailable",
@@ -192,6 +250,7 @@ class PromptMixin:
         try:
             builder = PromptBuilder(self.name, role=self.role)
             if prompt_block_overrides:
+                builder.add_db_static_blocks(prompt_block_overrides)
                 builder.set_enabled_blocks(static_block_ids, load_missing_known_blocks=True)
             else:
                 builder.set_enabled_blocks(static_block_ids)
@@ -206,9 +265,10 @@ class PromptMixin:
                 self._configured_prompt_cache.popitem(last=False)  # Evict LRU
             self._configured_prompt_cache[cache_key] = (result.prompt, now)
             return result.prompt
-        except (ValueError, TypeError, RuntimeError) as e:
-            logger.warning(f"Failed to build configured system prompt for '{self.name}': {e}")
-            return None
+        except (ValueError, TypeError, RuntimeError) as exc:
+            raise PromptBlockContractError(
+                f"Failed to build configured system prompt for {self.name!r}: {exc}"
+            ) from exc
 
     def _build_default_system_prompt_with_overrides(
         self,
@@ -227,13 +287,18 @@ class PromptMixin:
                 role=self.role,
                 prompt_block_overrides=prompt_block_overrides,
             )
-            return build_prompt(
-                blocks=static_block_ids,
-                agent_name=self.name,
-                role=self.role,
-                custom_instructions=self.config.custom_instructions,
-                block_overrides={block_id: {"content": content} for block_id, content in static_overrides.items()},
-            ).prompt
+            builder = PromptBuilder(self.name, role=self.role)
+            # DB-only static blocks must enter the same builder as registered
+            # blocks. Passing them only as ``block_overrides`` makes
+            # ``build_prompt`` silently ignore the unknown IDs and drops a
+            # tenant-created block from the default composition.
+            builder.add_db_static_blocks(prompt_block_overrides or {})
+            custom_instructions = self.config.custom_instructions if self._prompt_authority != "blocks" else None
+            selected_block_ids = block_ids_with_custom_instructions(static_block_ids, custom_instructions)
+            builder.set_enabled_blocks(selected_block_ids, load_missing_known_blocks=True)
+            builder.set_block_contents(static_overrides)
+            builder.set_custom_instructions(custom_instructions)
+            return builder.build().prompt
         except (ValueError, TypeError, RuntimeError) as e:
             logger.warning(f"Failed to build default system prompt overrides for '{self.name}': {e}")
             return None
@@ -260,12 +325,24 @@ class PromptMixin:
         """
         prompt_config = self._get_runtime_prompt_configuration(request_context)
         prompt_block_overrides = request_context.prompt_block_overrides if request_context is not None else None
+        db_prompt_blocks = (
+            filter_db_prompt_blocks_for_agent(
+                request_context.db_prompt_block_rows,
+                self.name,
+                owner_agent_id=self._db_agent_id,
+                include_disabled=True,
+                include_all_dynamic_overrides=False,
+            )
+            if request_context is not None
+            else []
+        )
         configured_prompt = (
             self._build_configured_system_prompt(
                 prompt_config,
                 prompt_block_overrides=prompt_block_overrides,
+                db_prompt_blocks=db_prompt_blocks,
             )
-            if prompt_config
+            if prompt_config is not None
             else None
         )
         system_prompt_override = request_context.system_prompt_override if request_context is not None else None
@@ -273,6 +350,13 @@ class PromptMixin:
             base_prompt = system_prompt_override
         elif configured_prompt is not None:
             base_prompt = configured_prompt
+        elif self._prompt_authority == "blocks":
+            default_prompt = self._build_default_system_prompt_with_overrides(prompt_block_overrides)
+            base_prompt = (
+                default_prompt
+                if default_prompt is not None
+                else build_prompt(agent_name=self.name, role=self.role, custom_instructions=None).prompt
+            )
         else:
             default_prompt = self._build_default_system_prompt_with_overrides(prompt_block_overrides)
             base_prompt = default_prompt if default_prompt is not None else self.system_prompt
@@ -393,9 +477,24 @@ class PromptMixin:
         cache_hit = False
         prompt_config = self._get_runtime_prompt_configuration(ctx)
         prompt_block_overrides = ctx.prompt_block_overrides
+        agent_db_prompt_blocks = filter_db_prompt_blocks_for_agent(
+            ctx.db_prompt_block_rows,
+            self.name,
+            owner_agent_id=self._db_agent_id,
+            include_disabled=True,
+            include_all_dynamic_overrides=False,
+        )
+        # Root chat preparation has already rendered and merged the exact
+        # configured runtime groups before persisting the turn input. Keep
+        # those groups as the single source for the ensuing LLM call; building
+        # them again here would duplicate user prefixes/reminders and could
+        # reorder registered and DB-only blocks. A sub-agent strips the
+        # parent's prepared names above and therefore still builds its own
+        # scoped composition below.
+        if self.role != ExecutionType.SUB_AGENT and ctx.prepared_runtime_prompt_block_names:
+            ctx.set_context_blocks_injected(list(ctx.runtime_prompt_blocks.keys()))
+            return ctx
         try:
-            from framework.prompts.block_registry import prompt_block_registry
-
             all_snapshots = ctx.context_snapshots
 
             snapshot_key = self._db_agent_id if isinstance(self._db_agent_id, str) and self._db_agent_id else self.name
@@ -405,31 +504,49 @@ class PromptMixin:
             agent_prompt_block_overrides = prompt_block_overrides
             if snapshot is _SNAPSHOT_MISSING and self.role == ExecutionType.SUB_AGENT:
                 if ctx.db_prompt_block_rows:
-                    db_prompt_blocks = filter_db_prompt_blocks_for_agent(
-                        ctx.db_prompt_block_rows,
-                        self.name,
-                        include_disabled=True,
-                        include_all_dynamic_overrides=False,
-                    )
+                    db_prompt_blocks = agent_db_prompt_blocks
                 else:
                     db_prompt_blocks = await load_db_prompt_blocks(
                         self.name,
+                        owner_agent_id=self._db_agent_id,
                         include_disabled=True,
                         include_all_dynamic_overrides=False,
                     )
                 if db_prompt_blocks:
+                    agent_db_prompt_blocks = db_prompt_blocks
                     agent_prompt_block_overrides = {
                         **prompt_block_overrides,
                         **registered_prompt_block_overrides(db_prompt_blocks),
                     }
                     ctx.set_prompt_block_overrides(agent_prompt_block_overrides)
-            session_block_names = configured_dynamic_block_names(
-                self.name,
-                prompt_config,
-                prompt_block_overrides=agent_prompt_block_overrides,
+            agent_prompt_block_overrides = render_prompt_block_templates(
+                agent_prompt_block_overrides,
+                agent_name=self.name,
+                request_context=ctx,
             )
+            ctx.set_prompt_block_overrides(agent_prompt_block_overrides)
+            session_block_names: list[str] | None = None
+            registry_block_names: list[str] | None = None
+            if isinstance(prompt_config, dict):
+                session_block_names = configured_dynamic_block_names(
+                    self.name,
+                    prompt_config,
+                    role=self.role,
+                    prompt_block_overrides=agent_prompt_block_overrides,
+                    db_prompt_blocks=agent_db_prompt_blocks,
+                    prompt_authority=self._prompt_authority,
+                )
+                if session_block_names is not None:
+                    registry_block_names = [
+                        block_id
+                        for block_id in session_block_names
+                        if prompt_block_registry.get_block(block_id) is not None
+                    ]
             if isinstance(snapshot, dict):
                 registry_blocks = dict(snapshot)
+                for block_name, override in agent_prompt_block_overrides.items():
+                    if override.get("type") == "dynamic" and isinstance(override.get("content"), str):
+                        registry_blocks[block_name] = override["content"]
                 cache_hit = True
             elif snapshot is None:
                 # Sentinel: endpoint attempted build_blocks but got empty/timeout.
@@ -444,7 +561,7 @@ class PromptMixin:
                     )
                 build_blocks_coro = prompt_block_registry.build_blocks(
                     self.name,
-                    names=session_block_names,
+                    names=registry_block_names,
                     metadata_overrides=agent_prompt_block_overrides,
                 )
                 if self.role == ExecutionType.SUB_AGENT:
@@ -487,8 +604,8 @@ class PromptMixin:
                     if request_context is not None:
                         request_context.set_context_snapshots(all_snapshots)
 
-            if session_block_names is not None:
-                allowed_dynamic_block_names = set(session_block_names)
+            if registry_block_names is not None:
+                allowed_dynamic_block_names = set(registry_block_names)
                 registry_blocks = {
                     name: content for name, content in registry_blocks.items() if name in allowed_dynamic_block_names
                 }
@@ -496,9 +613,27 @@ class PromptMixin:
                 registry_blocks,
                 agent_name=self.name,
                 prompt_block_overrides=agent_prompt_block_overrides,
+                ordered_block_ids=session_block_names,
             )
+            runtime_db_groups = None
+            if self.role == ExecutionType.SUB_AGENT:
+                runtime_payloads = runtime_db_prompt_blocks(agent_db_prompt_blocks, prompt_config=prompt_config)
+                render_runtime_prompt_block_bodies(
+                    runtime_payloads,
+                    rendered_overrides=agent_prompt_block_overrides,
+                    agent_name=self.name,
+                    request_context=ctx,
+                )
+                runtime_db_groups = route_prompt_blocks(
+                    runtime_payloads,
+                    ordered_block_ids=session_block_names,
+                )
             ctx.replace_runtime_prompt_blocks(blocks)
-            prepared_runtime_prompt_block_names = add_prompt_block_groups_to_request_context(ctx, routed_blocks)
+            prepared_runtime_prompt_block_names = add_prompt_block_groups_to_request_context(
+                ctx,
+                routed_blocks,
+                runtime_db_groups,
+            )
             blocks = ctx.runtime_prompt_blocks
         except (PromptBlockRowsLoadError, PromptBlockContractError):
             raise

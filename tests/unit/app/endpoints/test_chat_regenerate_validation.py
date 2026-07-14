@@ -27,6 +27,7 @@ from app.endpoints import chat_preparation as prep_mod, execution as execution_m
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
 from framework.database.base import ConversationData, ConversationPartData
 from framework.execution.runtime_context import RuntimeContext
+from framework.models.enums import ExecutionType
 from framework.services.conversation_service import ConversationService
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.datetime_utils import utc_now_naive
@@ -90,6 +91,7 @@ class _StubAgent(SimpleNamespace):
     """
 
     name = "TestAgent"
+    role = ExecutionType.AGENT
     config = SimpleNamespace(
         max_conversation_messages=50,
         keep_messages=5,

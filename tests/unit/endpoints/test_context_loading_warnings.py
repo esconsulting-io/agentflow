@@ -154,15 +154,15 @@ async def test_with_required_timeout_raises_http_504():
 @pytest.mark.asyncio
 async def test_prompt_block_contract_error_does_not_degrade(monkeypatch):
     async def _raise_contract_error(*_args, **_kwargs):
-        raise PromptBlockContractError("dynamic_block_ids must be a list")
+        raise PromptBlockContractError("block_ids must be a list")
 
     monkeypatch.setattr(exec_mod, "build_registered_prompt_blocks", _raise_contract_error)
 
     agent = SimpleNamespace(name="PromptAgent", role=ExecutionType.AGENT, _db_agent_id="agent-db-id")
-    with pytest.raises(ValueError, match="dynamic_block_ids must be a list"):
+    with pytest.raises(ValueError, match="block_ids must be a list"):
         await exec_mod._build_prompt_block_sources_for_agent(
             agent,
-            prompt_configs={"agent-db-id": {"dynamic_block_ids": None}},
+            prompt_configs={"agent-db-id": {"block_ids": None}},
             preload_only=False,
             label="prompt_blocks",
             db_prompt_blocks=[],
@@ -179,7 +179,7 @@ async def test_prompt_block_builder_value_error_degrades(monkeypatch):
     agent = SimpleNamespace(name="PromptAgent", role=ExecutionType.AGENT, _db_agent_id="agent-db-id")
     snapshot, rows = await exec_mod._build_prompt_block_sources_for_agent(
         agent,
-        prompt_configs={"agent-db-id": {"dynamic_block_ids": ["tenant_context"]}},
+        prompt_configs={"agent-db-id": {"block_ids": ["tenant_context"]}},
         preload_only=False,
         label="prompt_blocks",
         db_prompt_blocks=[],

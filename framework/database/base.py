@@ -661,9 +661,10 @@ class PromptConfigData(BaseModel):
     id: str
     agent_id: str
     user_id: str | None = None
-    static_block_ids: list[str]
-    dynamic_block_ids: list[str]
+    block_ids: list[str]
     custom_instructions: str | None = None
+    configuration_source: Literal["system_default", "tenant_custom", "user_override"] = "system_default"
+    revision: int = 1
     created_by_user_id: str | None = None
     created_at: datetime
     updated_at: datetime
@@ -683,12 +684,41 @@ class PromptBlockData(BaseModel):
     order: int | None = None
     ttl: int | None = None
     agents: list[str] = Field(default_factory=list)
+    owner_agent_id: str | None = None
     body: str | None = None
     previous: dict[str, Any] | None = None
     enabled: bool = True
+    revision: int = 1
     created_by_user_id: str | None = None
     created_at: datetime
     updated_at: datetime
+
+
+class PromptRevisionConflict(RuntimeError):
+    """Atomic prompt mutation failed optimistic revision validation."""
+
+    def __init__(
+        self,
+        *,
+        resource_id: str,
+        current_revision: int | None,
+        last_updated: datetime | None = None,
+        updated_by: str | None = None,
+    ) -> None:
+        super().__init__(f"Prompt revision conflict for {resource_id}")
+        self.resource_id = resource_id
+        self.current_revision = current_revision
+        self.last_updated = last_updated
+        self.updated_by = updated_by
+
+
+class PromptBlockReferenced(RuntimeError):
+    """Prompt block delete blocked: active prompt configs still select it."""
+
+    def __init__(self, *, block_name: str, agent_ids: list[str]) -> None:
+        super().__init__(f"Prompt block {block_name!r} is selected by active agent configurations")
+        self.block_name = block_name
+        self.agent_ids = agent_ids
 
 
 class MemoryData(BaseModel):

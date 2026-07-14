@@ -971,7 +971,9 @@ class PromptBlockRegistry:
             if overrides
             else [(reg, None) for reg in candidates]
         )
+        requested_order: dict[str, int] | None = None
         if names is not None:
+            requested_order = {name: index for index, name in enumerate(names)}
             name_set = set(names)
             candidate_overrides = [(reg, override) for reg, override in candidate_overrides if reg.name in name_set]
 
@@ -979,7 +981,10 @@ class PromptBlockRegistry:
             return {}
 
         self._evict_expired()
-        candidate_overrides.sort(key=lambda item: (prompt_block_order(item[0], item[1]), item[0].name))
+        if requested_order is None:
+            candidate_overrides.sort(key=lambda item: (prompt_block_order(item[0], item[1]), item[0].name))
+        else:
+            candidate_overrides.sort(key=lambda item: requested_order[item[0].name])
 
         content_by_name: dict[str, str] = {}
         cache_keys: dict[str, PromptBlockCacheKey | None] = {}

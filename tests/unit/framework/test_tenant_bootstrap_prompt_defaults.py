@@ -472,14 +472,13 @@ async def test_sync_prompt_defaults_seeds_only_existing_system_agents(monkeypatc
     assert fake_session.execute_calls[0]["params"] == {"names": ["MainAgent", "GhostAgent"]}
     insert_sql = str(fake_session.execute_calls[1]["stmt"])
     assert "ON CONFLICT (agent_id) WHERE user_id IS NULL DO UPDATE SET" in insert_sql
-    assert "static_block_ids = EXCLUDED.static_block_ids" in insert_sql
-    assert "dynamic_block_ids = EXCLUDED.dynamic_block_ids" in insert_sql
-    assert "prompt_configs.static_block_ids IS DISTINCT FROM EXCLUDED.static_block_ids" in insert_sql
-    assert "prompt_configs.dynamic_block_ids IS DISTINCT FROM EXCLUDED.dynamic_block_ids" in insert_sql
+    assert "block_ids = EXCLUDED.block_ids" in insert_sql
+    assert "revision = prompt_configs.revision + 1" in insert_sql
+    assert "prompt_configs.configuration_source = 'system_default'" in insert_sql
+    assert "prompt_configs.block_ids IS DISTINCT FROM EXCLUDED.block_ids" in insert_sql
     assert fake_session.execute_calls[1]["params"] == {
         "agent_id": "agent-main-1",
-        "static_block_ids": '["mainagent-role", "shared-capabilities"]',
-        "dynamic_block_ids": '["mainagent-catalog"]',
+        "block_ids": '["mainagent-role", "shared-capabilities", "mainagent-catalog"]',
     }
     assert static_default_calls == [("MainAgent", "agent")]
     assert dynamic_default_calls == ["MainAgent"]
@@ -517,14 +516,13 @@ async def test_sync_prompt_defaults_converges_existing_tenant_defaults(monkeypat
     assert seeded == 1
     insert_sql = str(fake_session.execute_calls[1]["stmt"])
     assert "ON CONFLICT (agent_id) WHERE user_id IS NULL DO UPDATE SET" in insert_sql
-    assert "static_block_ids = EXCLUDED.static_block_ids" in insert_sql
-    assert "dynamic_block_ids = EXCLUDED.dynamic_block_ids" in insert_sql
-    assert "prompt_configs.static_block_ids IS DISTINCT FROM EXCLUDED.static_block_ids" in insert_sql
-    assert "prompt_configs.dynamic_block_ids IS DISTINCT FROM EXCLUDED.dynamic_block_ids" in insert_sql
+    assert "block_ids = EXCLUDED.block_ids" in insert_sql
+    assert "revision = prompt_configs.revision + 1" in insert_sql
+    assert "prompt_configs.configuration_source = 'system_default'" in insert_sql
+    assert "prompt_configs.block_ids IS DISTINCT FROM EXCLUDED.block_ids" in insert_sql
     assert fake_session.execute_calls[1]["params"] == {
         "agent_id": "agent-main-1",
-        "static_block_ids": '["generic-role"]',
-        "dynamic_block_ids": '["generic-context"]',
+        "block_ids": '["generic-role", "generic-context"]',
     }
 
 
@@ -574,14 +572,18 @@ async def test_sync_prompt_defaults_honors_tenant_prompt_block_overrides(monkeyp
         "framework.prompts.agent_blocks.get_agent_blocks_with_overrides",
         lambda _agent_name, **_kwargs: ["role"],
     )
+    monkeypatch.setattr(
+        "framework.prompts.runtime_blocks.get_default_dynamic_block_ids",
+        lambda _agent_name, **_kwargs: [],
+    )
     try:
         seeded = await _sync_prompt_defaults(fake_db)
 
         assert seeded == 1
         params = fake_session.execute_calls[1]["params"]
         assert params["agent_id"] == "agent-main-1"
-        assert params["static_block_ids"] == '["role"]'
-        assert "disabled_context" not in params["dynamic_block_ids"]
+        assert params["block_ids"] == '["role"]'
+        assert "disabled_context" not in params["block_ids"]
     finally:
         prompt_block_registry._blocks = prompt_block_snapshot
 

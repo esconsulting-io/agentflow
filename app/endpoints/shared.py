@@ -67,7 +67,8 @@ from framework.prompts.block_registry import (
     validate_prompt_mode,
     validate_prompt_tags,
 )
-from framework.prompts.configuration import validate_prompt_block_ids, validate_prompt_custom_instructions
+from framework.prompts.catalog import PromptBlockCatalogItem, PromptTemplateInput
+from framework.prompts.configuration import validate_prompt_block_ids
 from framework.registry import GlobalToolRegistry, tool_registry
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import (
@@ -1802,36 +1803,165 @@ class AgentConfigUpdate(BaseModel):
 # =============================================================================
 
 
-class PromptConfigurationRequest(BaseModel):
-    """Request model for saving prompt configuration."""
+class PromptBlockCreateMutation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["create"]
+    block_id: str
+    block_type: Literal["static", "dynamic"]
+    body: str = Field(max_length=PROMPT_BLOCK_BODY_MAX_CHARS)
+    description: str = Field(max_length=1024)
+    message: Literal["system", "user"]
+    mode: Literal["cached", "real_time"]
+    scope: Literal["conversation", "turn"]
+    tags: list[str]
+    order: int | None = Field(default=None, strict=True)
+    enabled: bool = True
+
+    @field_validator("block_id")
+    @classmethod
+    def validate_block_id(cls, value: str) -> str:
+        return validate_prompt_block_name(value)
+
+    @field_validator("body")
+    @classmethod
+    def validate_mutation_body(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("Prompt block body cannot be blank")
+        return value
+
+    @field_validator("tags")
+    @classmethod
+    def validate_mutation_tags(cls, value: list[str]) -> list[str]:
+        return validate_prompt_tags(value)
+
+    @model_validator(mode="after")
+    def validate_mutation_placement(self) -> "PromptBlockCreateMutation":
+        validate_prompt_block_placement(scope=self.scope, message=self.message, block_name=self.block_id)
+        if self.block_type == "static" and self.message != "system":
+            raise ValueError("Static literal blocks must use the system message lane")
+        if self.block_type == "static" and self.scope != "conversation":
+            raise ValueError("Static literal blocks must use conversation scope")
+        return self
+
+
+class PromptBlockUpdateMutation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["update"]
+    block_id: str
+    expected_revision: int | None = Field(default=None, ge=1, strict=True)
+    body: str | None = Field(default=None, max_length=PROMPT_BLOCK_BODY_MAX_CHARS)
+    description: str | None = Field(default=None, max_length=1024)
+    message: Literal["system", "user"] | None = None
+    mode: Literal["cached", "real_time"] | None = None
+    scope: Literal["conversation", "turn"] | None = None
+    tags: list[str] | None = None
+    order: int | None = Field(default=None, strict=True)
+    enabled: bool | None = None
+
+    @field_validator("block_id")
+    @classmethod
+    def validate_block_id(cls, value: str) -> str:
+        return validate_prompt_block_name(value)
+
+    @field_validator("body")
+    @classmethod
+    def validate_optional_mutation_body(cls, value: str | None) -> str | None:
+        if value is not None and not value.strip():
+            raise ValueError("Prompt block body cannot be blank")
+        return value
+
+    @field_validator("tags")
+    @classmethod
+    def validate_mutation_tags(cls, value: list[str] | None) -> list[str] | None:
+        return validate_prompt_tags(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def validate_mutation_placement(self) -> "PromptBlockUpdateMutation":
+        if all(
+            value is None
+            for value in (
+                self.body,
+                self.description,
+                self.message,
+                self.mode,
+                self.scope,
+                self.tags,
+                self.order,
+                self.enabled,
+            )
+        ):
+            raise ValueError("Prompt block update must change at least one field")
+        if self.scope is not None or self.message is not None:
+            if self.scope is None or self.message is None:
+                raise ValueError("Prompt block update must provide scope and message together")
+            validate_prompt_block_placement(scope=self.scope, message=self.message, block_name=self.block_id)
+        return self
+
+
+class PromptBlockResetMutation(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    action: Literal["reset"]
+    block_id: str
+    expected_revision: int = Field(ge=1, strict=True)
+
+    @field_validator("block_id")
+    @classmethod
+    def validate_block_id(cls, value: str) -> str:
+        return validate_prompt_block_name(value)
+
+
+PromptBlockMutation = Annotated[
+    PromptBlockCreateMutation | PromptBlockUpdateMutation | PromptBlockResetMutation,
+    Field(discriminator="action"),
+]
+
+
+class PromptConfigurationDraft(BaseModel):
+    """Unpublished Prompt Builder composition and block mutations."""
 
     model_config = ConfigDict(extra="forbid")
 
-    static_block_ids: list[str]
-    dynamic_block_ids: list[str]
-    custom_instructions: str | None = None
+    block_ids: list[str]
+    block_mutations: list[PromptBlockMutation] = Field(default_factory=list)
 
-    @field_validator("static_block_ids", "dynamic_block_ids", mode="before")
+    @field_validator("block_ids", mode="before")
     @classmethod
     def validate_block_ids(cls, value: Any, info: ValidationInfo) -> list[str]:
         return validate_prompt_block_ids(value, field_name=info.field_name)
 
-    @field_validator("custom_instructions")
+    @field_validator("block_mutations")
     @classmethod
-    def validate_custom_instructions(cls, value: str | None) -> str | None:
-        return validate_prompt_custom_instructions(value)
+    def validate_unique_block_mutations(cls, value: list[PromptBlockMutation]) -> list[PromptBlockMutation]:
+        block_ids = [mutation.block_id for mutation in value]
+        duplicate_ids = sorted({block_id for block_id in block_ids if block_ids.count(block_id) > 1})
+        if duplicate_ids:
+            raise ValueError(f"block_mutations contains duplicate block ids: {duplicate_ids}")
+        return value
+
+
+class PromptConfigurationRequest(PromptConfigurationDraft):
+    """Atomic publish request with composition and catalog optimistic locks."""
+
+    expected_revision: int | None = Field(default=None, ge=1, strict=True)
+    expected_catalog_revision: str = Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
 
 
 class PromptConfigurationResponse(BaseModel):
     """Response model for prompt configuration."""
 
     agent_name: str
-    static_block_ids: list[str]
-    dynamic_block_ids: list[str]
-    custom_instructions: str | None = None
+    block_ids: list[str]
+    effective_block_ids: list[str]
     last_updated: str | None = None
+    scope: Literal["tenant_default", "defaults"]
+    configuration_source: Literal["system_default", "tenant_custom", "builtin_default"]
+    revision: int | None = Field(default=None, ge=1)
+    catalog_revision: str = Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
 
-    @field_validator("static_block_ids", "dynamic_block_ids", mode="before")
+    @field_validator("block_ids", mode="before")
     @classmethod
     def validate_block_ids(cls, value: Any, info: ValidationInfo) -> list[str]:
         return validate_prompt_block_ids(value, field_name=info.field_name)
@@ -1854,6 +1984,7 @@ class SystemPromptPreviewRequest(BaseModel):
     session_context: dict[str, Any] | None = None
     memory_policy: MemoryPolicy | None = None
     prompt_blocks: list[InlinePromptBlock] | None = None
+    prompt_config: PromptConfigurationDraft | None = None
 
     @field_validator("attachment_ids", "knowledge_bases", "skills", "artifacts")
     @classmethod
@@ -1876,21 +2007,32 @@ class SystemPromptPreviewRequest(BaseModel):
         return _validate_session_context(v)
 
 
+class RenderedPromptBlock(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    block_id: str
+    body: str
+
+
 class SystemPromptPreviewResponse(BaseModel):
     """Response model for the outbound LLM prompt preview."""
 
     system_prompt: str
     messages: list[dict[str, Any]]
     tokens_estimated: int
+    rendered_blocks: list[RenderedPromptBlock]
 
 
 class PromptBlocksResponse(BaseModel):
     """Response model for listing prompt blocks."""
 
-    blocks: list[dict[str, Any]]  # Will contain PromptBlockMetadata serialized
-    static_block_ids: list[str]
-    dynamic_block_ids: list[str]
+    model_config = ConfigDict(extra="forbid")
+
+    blocks: list[PromptBlockCatalogItem]
+    block_ids: list[str]
     available_categories: list[str]
+    catalog_revision: str = Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
+    available_inputs: list[PromptTemplateInput]
 
 
 # =============================================================================

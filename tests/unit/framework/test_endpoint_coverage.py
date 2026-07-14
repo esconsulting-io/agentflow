@@ -379,10 +379,34 @@ class TestRemovedFieldsRejected:
     async def test_prompt_block_source_timeout_preserves_preloaded_db_rows(self, monkeypatch):
         """A dynamic block timeout must not drop already-loaded DB static blocks."""
         db_rows = [
-            {"name": "dynamic_override", "type": "dynamic", "agents": ["OtherAgent"], "enabled": False},
-            {"name": "static_other", "type": "static", "agents": ["OtherAgent"], "enabled": True},
-            {"name": "static_agent", "type": "static", "agents": ["Agent"], "enabled": True},
-            {"name": "disabled_static_agent", "type": "static", "agents": ["Agent"], "enabled": False},
+            {
+                "name": "dynamic_override",
+                "type": "dynamic",
+                "agents": ["OtherAgent"],
+                "owner_agent_id": None,
+                "enabled": False,
+            },
+            {
+                "name": "static_other",
+                "type": "static",
+                "agents": ["OtherAgent"],
+                "owner_agent_id": None,
+                "enabled": True,
+            },
+            {
+                "name": "static_agent",
+                "type": "static",
+                "agents": ["Agent"],
+                "owner_agent_id": None,
+                "enabled": True,
+            },
+            {
+                "name": "disabled_static_agent",
+                "type": "static",
+                "agents": ["Agent"],
+                "owner_agent_id": None,
+                "enabled": False,
+            },
         ]
         agent = SimpleNamespace(name="Agent", _db_agent_id="agent-db-id")
 
@@ -401,7 +425,10 @@ class TestRemovedFieldsRejected:
         )
 
         assert snapshot is None
-        assert rows == [db_rows[0], db_rows[2], db_rows[3]]
+        # Unregistered dynamic rows targeted at other agents are runtime
+        # template blocks for those agents only; the timeout fallback keeps
+        # exactly this agent's rows.
+        assert rows == [db_rows[2], db_rows[3]]
 
     def test_memory_policy_is_strict_and_bounded(self):
         request = BaseAgentRequest(

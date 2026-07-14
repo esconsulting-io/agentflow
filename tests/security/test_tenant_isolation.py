@@ -719,7 +719,10 @@ async def _seed_user_agent(tenant: str, *, agent_id: str, name: str) -> None:
         db = await get_database()
         async with db.async_session_factory() as session:
             await session.execute(
-                sa.text("INSERT INTO agents (id, name, is_system_agent, is_active) VALUES (:id, :name, false, true)"),
+                sa.text(
+                    "INSERT INTO agents (id, name, is_system_agent, is_active, prompt_authority) "
+                    "VALUES (:id, :name, false, true, 'blocks')"
+                ),
                 {"id": agent_id, "name": name},
             )
             await session.commit()
@@ -733,8 +736,7 @@ async def _seed_prompt_config(
     agent_id: str,
     user_id: str | None,
     custom_instructions: str,
-    static_block_ids: list[str] | None = None,
-    dynamic_block_ids: list[str] | None = None,
+    block_ids: list[str] | None = None,
 ) -> None:
     """Seed a ``prompt_configs`` row in the given tenant.
 
@@ -750,17 +752,15 @@ async def _seed_prompt_config(
             await session.execute(
                 sa.text(
                     "INSERT INTO prompt_configs "
-                    "(agent_id, user_id, static_block_ids, dynamic_block_ids, custom_instructions) "
+                    "(agent_id, user_id, block_ids, custom_instructions) "
                     "VALUES ("
-                    ":agent_id, :user_id, CAST(:static_block_ids AS jsonb), "
-                    "CAST(:dynamic_block_ids AS jsonb), :custom_instructions"
+                    ":agent_id, :user_id, CAST(:block_ids AS jsonb), :custom_instructions"
                     ")"
                 ),
                 {
                     "agent_id": agent_id,
                     "user_id": user_id,
-                    "static_block_ids": json.dumps(static_block_ids or []),
-                    "dynamic_block_ids": json.dumps(dynamic_block_ids or []),
+                    "block_ids": json.dumps(block_ids or []),
                     "custom_instructions": custom_instructions,
                 },
             )
@@ -801,6 +801,20 @@ class TestPromptConfigIsolation:
     puts a prompt_config row against tenant A's agent and verifies
     tenant B's endpoint can't see or modify it.
     """
+
+    @pytest.fixture(autouse=True)
+    def _grant_tenant_admin(self, monkeypatch):
+        """Treat the probing users as tenant admins.
+
+        The prompt-config endpoints are admin-gated; without this the
+        probes stop at the 403 guard and never reach the tenant-scoped
+        read/write paths these tests exist to exercise.
+        """
+
+        async def _allow(_principal, *, detail):
+            del detail
+
+        monkeypatch.setattr("app.endpoints.prompts.require_tenant_admin_principal", _allow)
 
     async def test_seed_lives_in_tenant_a_only(self, isolated_tenants: tuple[str, str]):
         tenant_a, tenant_b = isolated_tenants
@@ -860,11 +874,19 @@ class TestPromptConfigIsolation:
         )
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
+        blocks_resp = await client_b.get(f"/api/v1/agent/{agent_id}/prompts/blocks")
+        assert blocks_resp.status_code == 200, (
+            f"Tenant B blocks GET returned {blocks_resp.status_code}; the PUT probe needs the live "
+            f"catalog revision to exercise an authorized write. body={blocks_resp.text!r}"
+        )
         resp = await client_b.put(
             f"/api/v1/agent/{agent_id}/prompts/config",
-            json={"static_block_ids": [], "dynamic_block_ids": [], "custom_instructions": "TENANT_B_WROTE_THIS"},
+            json={"block_ids": [], "expected_catalog_revision": blocks_resp.json()["catalog_revision"]},
         )
-        assert resp.status_code < 500, f"Tenant B PUT returned 5xx ({resp.status_code}) body={resp.text!r}"
+        assert resp.status_code == 200, (
+            f"Tenant B PUT must succeed against its own tenant so the probe exercises a real write "
+            f"({resp.status_code}) body={resp.text!r}"
+        )
 
         set_current_tenant(tenant_a)
         try:

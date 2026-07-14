@@ -82,6 +82,11 @@ class _InProcessTTLLRU:
     def delete(self, key: str) -> None:
         self._store.pop(key, None)
 
+    def delete_prefix(self, prefix: str) -> None:
+        for key in tuple(self._store):
+            if key.startswith(prefix):
+                self._store.pop(key, None)
+
 
 class SharedCache:
     """A shared cache with Redis-first, in-process fallback.
@@ -254,6 +259,19 @@ class SharedCache:
             await redis_client.delete(self._redis_key(key))
         except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
             logger.warning(f"SharedCache[{self._cache_name}]: Redis delete failed for {key}: {e}")
+
+    async def delete_prefix(self, prefix: str) -> None:
+        """Evict every key beginning with ``prefix`` from both backends."""
+        self._local.delete_prefix(prefix)
+        redis_client = await self._get_redis()
+        if redis_client is None:
+            return
+        try:
+            pattern = f"{self._redis_key(prefix)}*"
+            async for redis_key in redis_client.scan_iter(match=pattern):
+                await redis_client.delete(redis_key)
+        except Exception as e:  # noqa: BLE001 — tolerate Redis hiccups
+            logger.warning(f"SharedCache[{self._cache_name}]: Redis prefix delete failed for {prefix}: {e}")
 
     async def aclose(self) -> None:
         """Close this cache's Redis client, if one was opened."""

@@ -83,6 +83,7 @@ class Agent(Base):
     llm_config = Column(JSON)
     system_prompt = Column(Text)
     custom_instructions = Column(Text)
+    prompt_authority = Column(String(16), nullable=False, server_default="legacy")
     additional_context = Column(JSON)
     max_turns = Column(Integer, default=10, nullable=False)
     voice = Column(String(50), default="default", nullable=False)
@@ -108,6 +109,7 @@ class Agent(Base):
         Index("idx_agents_icon_type", "icon_type"),
         Index("idx_agents_enable_reflection", "enable_reflection"),
         Index("idx_agents_system_agent", "is_system_agent"),
+        CheckConstraint("prompt_authority IN ('legacy', 'blocks')", name="ck_agents_prompt_authority"),
         Index("idx_agents_created_by", "created_by_user_id"),
     )
 
@@ -1354,14 +1356,20 @@ class PromptConfig(Base):
     id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
     agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
     user_id = Column(String(255), nullable=True)  # NULL means tenant default
-    static_block_ids = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    dynamic_block_ids = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    block_ids = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     custom_instructions = Column(Text, nullable=True)
+    configuration_source = Column(String(32), nullable=False, server_default="system_default")
+    revision = Column(Integer, nullable=False, server_default=sa.text("1"))
     created_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
 
     __table_args__ = (
+        CheckConstraint(
+            "configuration_source IN ('system_default', 'tenant_custom', 'user_override')",
+            name="ck_prompt_configs_configuration_source",
+        ),
+        CheckConstraint("revision >= 1", name="ck_prompt_configs_revision_positive"),
         Index("idx_prompt_configs_agent_user", "agent_id", "user_id", unique=True),
         Index(
             "idx_prompt_configs_tenant_default",
@@ -1390,9 +1398,11 @@ class PromptBlock(Base):
     order_index = Column(Integer, nullable=True)
     ttl = Column(Integer, nullable=True)
     agents = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    owner_agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), nullable=True)
     body = Column(Text, nullable=True)
     previous = Column(postgresql.JSONB, nullable=True)
     enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
+    revision = Column(Integer, nullable=False, server_default=sa.text("1"))
     created_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
@@ -1407,12 +1417,25 @@ class PromptBlock(Base):
             "(block_type = 'static' AND body IS NOT NULL) OR block_type = 'dynamic'",
             name="ck_prompt_blocks_body_by_type",
         ),
+        CheckConstraint("revision >= 1", name="ck_prompt_blocks_revision_positive"),
+        CheckConstraint(
+            "owner_agent_id IS NULL OR agents = '[]'::jsonb",
+            name="ck_prompt_blocks_owner_agents_exclusive",
+        ),
         Index(
-            "idx_prompt_blocks_active_name",
+            "uq_prompt_blocks_active_shared_name",
             "name",
             unique=True,
-            postgresql_where=sa.text("is_active IS TRUE"),
+            postgresql_where=sa.text("is_active IS TRUE AND owner_agent_id IS NULL"),
         ),
+        Index(
+            "uq_prompt_blocks_active_owner_name",
+            "owner_agent_id",
+            "name",
+            unique=True,
+            postgresql_where=sa.text("is_active IS TRUE AND owner_agent_id IS NOT NULL"),
+        ),
+        Index("idx_prompt_blocks_owner_agent_id", "owner_agent_id"),
         Index("idx_prompt_blocks_enabled_active", "enabled", "is_active"),
         Index("idx_prompt_blocks_created_by", "created_by_user_id"),
         Index("idx_prompt_blocks_order", "order_index"),

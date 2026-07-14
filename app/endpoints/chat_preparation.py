@@ -82,8 +82,8 @@ from framework.prompts.runtime_blocks import (
     build_user_turn_input_with_runtime_context,
     extract_persisted_runtime_user_context_blocks,
     merge_prompt_block_groups,
+    route_configured_registered_prompt_blocks,
     route_prompt_blocks,
-    route_registered_prompt_blocks,
 )
 from framework.prompts.system_context import conversation_summary_event
 from framework.prompts.tasks_overview_snapshot import TASKS_OVERVIEW_SNAPSHOT_METADATA_KEY
@@ -93,6 +93,10 @@ from framework.prompts.user_memory_snapshot import (
     USER_MEMORY_SNAPSHOT_SCOPE_METADATA_KEY,
     memory_policy_scope_key,
     rendered_user_memory_snapshot_metadata,
+)
+from framework.prompts.user_templates import (
+    render_prompt_block_templates,
+    render_runtime_prompt_block_bodies,
 )
 from framework.services import agent_chat_runtime
 from framework.services.conversation_service import (
@@ -314,7 +318,12 @@ async def _build_prompt_block_sources_for_agent(
     set_agent_name(agent.name)
     prompt_config = None if preload_only else _prompt_config_for_agent(prompt_configs, agent)
     fallback_db_prompt_blocks = (
-        filter_db_prompt_blocks_for_agent(db_prompt_blocks, agent.name, include_disabled=True)
+        filter_db_prompt_blocks_for_agent(
+            db_prompt_blocks,
+            agent.name,
+            owner_agent_id=getattr(agent, "_db_agent_id", None),
+            include_disabled=True,
+        )
         if db_prompt_blocks is not None
         else []
     )
@@ -323,6 +332,9 @@ async def _build_prompt_block_sources_for_agent(
             "registry": prompt_block_registry,
             "preload_only": preload_only,
             "prompt_config": prompt_config if isinstance(prompt_config, dict) else None,
+            "role": agent.role,
+            "owner_agent_id": getattr(agent, "_db_agent_id", None),
+            "prompt_authority": getattr(getattr(agent, "config", None), "prompt_authority", "legacy"),
         }
         if db_prompt_blocks is not None:
             build_kwargs["db_prompt_blocks"] = db_prompt_blocks
@@ -1633,23 +1645,59 @@ async def _prepare_agent_chat_run(
         request_context.set_agent_response_preferences(response_preference_overrides)
     if request.memory_policy:
         request_context.set_memory_policy(request.memory_policy.model_dump())
-    prompt_block_overrides = registered_prompt_block_overrides(all_db_prompt_blocks)
-    if prompt_block_overrides:
-        request_context.set_prompt_block_overrides(prompt_block_overrides)
-    prompt_block_payloads = runtime_db_prompt_blocks(db_prompt_blocks)
+    raw_prompt_block_overrides = registered_prompt_block_overrides(all_db_prompt_blocks)
+    prompt_block_overrides = render_prompt_block_templates(
+        raw_prompt_block_overrides,
+        agent_name=agent.name,
+        request_context=request_context,
+    )
+    if isinstance(context_blocks_snapshot, dict):
+        for block_name, override in prompt_block_overrides.items():
+            if override.get("type") == "dynamic" and isinstance(override.get("content"), str):
+                context_blocks_snapshot[block_name] = override["content"]
+    if raw_prompt_block_overrides:
+        # The context carries RAW template bodies: each consuming agent
+        # (this root agent here, sub-agents in ``_prepare_request_context``)
+        # renders them exactly once with its own name and values.
+        request_context.set_prompt_block_overrides(raw_prompt_block_overrides)
+    prompt_config_for_agent = _prompt_config_for_agent(prompt_configs, agent)
+    prompt_block_payloads = runtime_db_prompt_blocks(
+        db_prompt_blocks,
+        prompt_config=prompt_config_for_agent,
+    )
+    render_runtime_prompt_block_bodies(
+        prompt_block_payloads,
+        rendered_overrides=prompt_block_overrides,
+        agent_name=agent.name,
+        request_context=request_context,
+    )
     if request.prompt_blocks:
         prompt_block_payloads.extend(
             await prompt_block_payloads_for_principal(request.prompt_blocks, current_principal=current_user)
         )
-    runtime_prompt_groups = route_prompt_blocks(prompt_block_payloads)
-    registered_prompt_groups = route_registered_prompt_blocks(
+    runtime_prompt_groups = route_prompt_blocks(
+        prompt_block_payloads,
+        ordered_block_ids=(
+            prompt_config_for_agent.get("block_ids") if isinstance(prompt_config_for_agent, dict) else None
+        ),
+    )
+    registered_prompt_groups = route_configured_registered_prompt_blocks(
         context_blocks_snapshot,
         agent_name=agent.name,
+        role=agent.role,
+        prompt_config=prompt_config_for_agent,
         prompt_block_overrides=prompt_block_overrides,
+        db_prompt_blocks=db_prompt_blocks,
+        prompt_authority=getattr(getattr(agent, "config", None), "prompt_authority", "legacy"),
     )
     if memory_reminder_blocks:
         runtime_prompt_groups.add_reminders(memory_reminder_blocks, name_prefix="memory_reminder")
-    add_prompt_block_groups_to_request_context(request_context, runtime_prompt_groups)
+    prepared_prompt_block_names = add_prompt_block_groups_to_request_context(
+        request_context,
+        runtime_prompt_groups,
+        registered_prompt_groups,
+    )
+    request_context.set_prepared_runtime_prompt_block_names(prepared_prompt_block_names)
     if prepared_active_goal is None:
         prepared_active_goal = await _prepare_active_goal_checkpoint_target(
             conversation,

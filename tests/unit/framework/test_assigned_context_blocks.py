@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import pytest
 
+from framework.models.enums import ExecutionType
 import framework.prompts  # noqa: F401 - trigger prompt block discovery
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.runtime_blocks import configured_dynamic_block_names, get_default_dynamic_block_ids
@@ -79,7 +80,8 @@ def test_saved_config_is_authoritative_for_assigned_blocks() -> None:
     context blocks drop out, selected ones stay, wherever the agent runs."""
     selected = configured_dynamic_block_names(
         _USER_SUB_AGENT_NAME,
-        {"dynamic_block_ids": ["about_user", "tasks_overview"]},
+        {"block_ids": ["about_user", "tasks_overview"]},
+        role=ExecutionType.AGENT,
     )
     assert selected is not None
     assert "about_user" in selected
@@ -91,10 +93,14 @@ def test_saved_config_is_authoritative_for_assigned_blocks() -> None:
 def test_selection_has_no_position_inputs() -> None:
     """Block selection is a function of agent identity and config alone — the
     same inputs an execution has at depth 0 and when delegated."""
-    no_config = configured_dynamic_block_names(_USER_SUB_AGENT_NAME, None)
+    no_config = configured_dynamic_block_names(_USER_SUB_AGENT_NAME, None, role=ExecutionType.AGENT)
     assert no_config is None  # registry defaults apply, regardless of position
 
-    empty_selection = configured_dynamic_block_names(_USER_SUB_AGENT_NAME, {"dynamic_block_ids": []})
+    empty_selection = configured_dynamic_block_names(
+        _USER_SUB_AGENT_NAME,
+        {"block_ids": []},
+        role=ExecutionType.AGENT,
+    )
     assert empty_selection is not None
     for block_name in _USER_CONTEXT_BLOCKS:
         assert block_name not in empty_selection

@@ -213,85 +213,76 @@ class TestPromptBuilder:
 class TestPromptValidation:
     """Test prompt validation and preview APIs."""
 
-    def test_validate_empty_static_blocks_allowed(self):
-        """Empty static block list is an explicit, valid selection."""
+    def test_validate_empty_blocks_allowed(self):
+        """Empty configurable block list is an explicit, valid selection."""
         result = validate_prompt_configuration(
             "MainAgent",
-            {"static_block_ids": [], "role": ExecutionType.AGENT},
+            {"block_ids": [], "role": ExecutionType.AGENT},
         )
         assert result["valid"] is True
         assert result["errors"] == []
 
-    def test_validate_rejects_unknown_static_and_context_blocks(self):
+    def test_validate_rejects_unknown_blocks(self):
         result = validate_prompt_configuration(
             "MainAgent",
             {
-                "static_block_ids": ["role", "missing_static"],
-                "dynamic_block_ids": ["available_skills", "missing_context"],
+                "block_ids": ["role", "missing_static", "available_skills", "missing_context"],
                 "role": ExecutionType.AGENT,
             },
         )
 
         assert result["valid"] is False
         assert result["errors"] == [
-            "Unknown static prompt blocks: ['missing_static']",
-            "Unknown dynamic prompt blocks: ['missing_context']",
+            "Unknown prompt blocks: ['missing_static', 'missing_context']",
         ]
 
     def test_validate_rejects_malformed_prompt_block_ids(self):
         result = validate_prompt_configuration(
             "MainAgent",
             {
-                "static_block_ids": [" role "],
-                "dynamic_block_ids": ["available_skills", "available_skills"],
+                "block_ids": [" role ", "available_skills", "available_skills"],
                 "role": ExecutionType.AGENT,
             },
         )
 
         assert result["valid"] is False
-        assert result["errors"] == ["static_block_ids at index 0 cannot contain leading or trailing whitespace"]
+        assert result["errors"] == ["block_ids at index 0 cannot contain leading or trailing whitespace"]
 
         result = validate_prompt_configuration(
             "MainAgent",
             {
-                "static_block_ids": ["role"],
-                "dynamic_block_ids": ["available_skills", "available_skills"],
+                "block_ids": ["role", "available_skills", "available_skills"],
                 "role": ExecutionType.AGENT,
             },
         )
 
         assert result["valid"] is False
-        assert result["errors"] == ["duplicate dynamic_block_ids value 'available_skills'"]
+        assert result["errors"] == ["duplicate block_ids value 'available_skills'"]
 
-    def test_validate_rejects_blocks_in_wrong_lane(self):
+    def test_validate_accepts_mixed_static_and_dynamic_order(self):
         result = validate_prompt_configuration(
             "MainAgent",
             {
-                "static_block_ids": ["available_skills"],
-                "dynamic_block_ids": ["role"],
+                "block_ids": ["available_skills", "role"],
                 "role": ExecutionType.AGENT,
             },
         )
 
-        assert result["valid"] is False
-        assert result["errors"] == [
-            "Unknown static prompt blocks: ['available_skills']",
-            "Unknown dynamic prompt blocks: ['role']",
-        ]
+        assert result["valid"] is True
+        assert result["errors"] == []
 
     def test_validate_honors_dynamic_metadata_overrides(self):
         result = validate_prompt_configuration(
             "MainAgent",
             {
-                "static_block_ids": ["role", "communication"],
-                "dynamic_block_ids": ["available_skills"],
+                "block_ids": ["role", "communication", "available_skills"],
                 "prompt_block_overrides": {"available_skills": {"enabled": False}},
                 "role": ExecutionType.AGENT,
             },
         )
 
         assert result["valid"] is False
-        assert result["errors"] == ["Unknown dynamic prompt blocks: ['available_skills']"]
+        assert result["errors"] == ["Unknown prompt blocks: ['available_skills']"]
 
     def test_validate_uses_configurable_dynamic_catalog(self, monkeypatch):
         from framework.prompts.builder import prompt_builder as prompt_builder_module
@@ -305,8 +296,7 @@ class TestPromptValidation:
         result = validate_prompt_configuration(
             "MainAgent",
             {
-                "static_block_ids": [],
-                "dynamic_block_ids": ["optional_context"],
+                "block_ids": ["optional_context"],
                 "role": ExecutionType.AGENT,
             },
         )
@@ -318,15 +308,14 @@ class TestPromptValidation:
         result = validate_prompt_configuration(
             "MainAgent",
             {
-                "static_block_ids": ["role", "communication"],
-                "dynamic_block_ids": [],
+                "block_ids": ["role", "communication"],
                 "prompt_block_overrides": {"role": {"type": "static", "enabled": False}},
                 "role": ExecutionType.AGENT,
             },
         )
 
         assert result["valid"] is False
-        assert result["errors"] == ["Unknown static prompt blocks: ['role']"]
+        assert result["errors"] == ["Unknown prompt blocks: ['role']"]
 
     def test_build_prompt_preview(self):
         """Preview returns expected structure."""
@@ -342,12 +331,9 @@ class TestPromptValidation:
         assert "estimated_tokens" in preview
 
     def test_build_prompt_preview_renders_in_canonical_order(self):
-        # ``static_block_ids`` is a SET of enabled blocks. Render order is driven
-        # by the folder's ``NN-name`` numeric prefix (see
-        # framework/prompts/discovery.py), so caller input order must not
-        # affect the rendered prompt — otherwise two tenants that persist
-        # the same selection in different orders would each blow their own
-        # prompt cache without any real configuration difference.
+        # The Prompt Builder selection is an ordered composition. Caller input
+        # order is therefore preserved within the system lane so users can
+        # deliberately reorder blocks.
         preview_a = build_prompt_preview(
             agent_name="MainAgent",
             role=ExecutionType.AGENT,
@@ -359,11 +345,11 @@ class TestPromptValidation:
             static_block_ids=["role", "communication"],
         )
 
-        # ``20-role/`` is ordered before ``40-communication/`` on disk, so
-        # that's the render order regardless of caller input.
-        assert preview_a["preview"].index("<role>") < preview_a["preview"].index("<communication>")
-        assert preview_a["preview"] == preview_b["preview"]
-        assert preview_a["blocks_used"] == preview_b["blocks_used"]
+        assert preview_a["preview"].index("<communication>") < preview_a["preview"].index("<role>")
+        assert preview_b["preview"].index("<role>") < preview_b["preview"].index("<communication>")
+        assert preview_a["preview"] != preview_b["preview"]
+        assert preview_a["blocks_used"] == ["communication", "role"]
+        assert preview_b["blocks_used"] == ["role", "communication"]
 
     def test_build_prompt_preview_honors_static_content_overrides(self):
         preview = build_prompt_preview(
@@ -395,7 +381,7 @@ class TestPromptValidation:
         assert "Other role." not in preview["preview"]
 
     def test_build_prompt_preview_rejects_disabled_static_overrides(self):
-        with pytest.raises(ValueError, match="Unknown static prompt blocks"):
+        with pytest.raises(ValueError, match="Unknown prompt blocks"):
             build_prompt_preview(
                 agent_name="MainAgent",
                 role=ExecutionType.AGENT,

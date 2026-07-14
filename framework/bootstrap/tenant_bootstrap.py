@@ -368,31 +368,31 @@ async def _sync_prompt_defaults(db: Any) -> int:
             result = await session.execute(
                 text(
                     "INSERT INTO prompt_configs "
-                    "(id, agent_id, user_id, static_block_ids, dynamic_block_ids, created_at, updated_at) "
+                    "(id, agent_id, user_id, block_ids, configuration_source, revision, created_at, updated_at) "
                     "VALUES (gen_random_uuid(), :agent_id, NULL, "
-                    "CAST(:static_block_ids AS jsonb), CAST(:dynamic_block_ids AS jsonb), "
+                    "CAST(:block_ids AS jsonb), 'system_default', 1, "
                     "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) "
                     "ON CONFLICT (agent_id) WHERE user_id IS NULL DO UPDATE SET "
-                    "static_block_ids = EXCLUDED.static_block_ids, "
-                    "dynamic_block_ids = EXCLUDED.dynamic_block_ids, "
+                    "block_ids = EXCLUDED.block_ids, "
+                    "revision = prompt_configs.revision + 1, "
                     "updated_at = CURRENT_TIMESTAMP "
-                    "WHERE prompt_configs.static_block_ids IS DISTINCT FROM EXCLUDED.static_block_ids "
-                    "OR prompt_configs.dynamic_block_ids IS DISTINCT FROM EXCLUDED.dynamic_block_ids"
+                    "WHERE prompt_configs.configuration_source = 'system_default' "
+                    "AND prompt_configs.block_ids IS DISTINCT FROM EXCLUDED.block_ids"
                 ),
                 {
                     "agent_id": agent_id,
-                    "static_block_ids": json.dumps(
-                        get_agent_blocks_with_overrides(
-                            agent_name,
-                            role=agent_roles[agent_name],
-                            prompt_block_overrides=prompt_block_overrides,
-                        )
-                    ),
-                    "dynamic_block_ids": json.dumps(
-                        get_default_dynamic_block_ids(
-                            agent_name,
-                            prompt_block_overrides=prompt_block_overrides,
-                        )
+                    "block_ids": json.dumps(
+                        [
+                            *get_agent_blocks_with_overrides(
+                                agent_name,
+                                role=agent_roles[agent_name],
+                                prompt_block_overrides=prompt_block_overrides,
+                            ),
+                            *get_default_dynamic_block_ids(
+                                agent_name,
+                                prompt_block_overrides=prompt_block_overrides,
+                            ),
+                        ]
                     ),
                 },
             )

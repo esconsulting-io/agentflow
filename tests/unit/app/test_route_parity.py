@@ -15,9 +15,9 @@ These tests freeze both:
 - the total mounted route count, so an edit that adds or removes a route
   anywhere in the app is also caught.
 
-The expected sets below freeze the current surface: 387 non-doc mounted routes
-(see ``EXPECTED_NON_DOC_ROUTE_COUNT`` for how that figure is derived, plus the
-four documentation routes when ``public_docs_enabled()`` is true), with the
+The expected sets below freeze the current surface:
+``EXPECTED_NON_DOC_ROUTE_COUNT`` non-doc mounted routes (plus the four
+documentation routes when ``public_docs_enabled()`` is true), with the
 agent-execution routes spread across the split modules.
 """
 
@@ -67,8 +67,9 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # debug-gated conversation trace routes, and the artifact create-linear-issue
 # route. Usage diagnostics add the admin budget enforcement reconciliation
 # route. Cross-Wiki search and atomic page moves add two Wiki routes. Durable
-# knowledge-base refresh adds the persisted refresh-status route.
-EXPECTED_NON_DOC_ROUTE_COUNT = 389
+# knowledge-base refresh adds the persisted refresh-status route. The prompt
+# builder adds the sub-agent prompt-blocks config route.
+EXPECTED_NON_DOC_ROUTE_COUNT = 390
 
 # The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
 _DOC_ROUTE_COUNT = 4
