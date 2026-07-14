@@ -18,6 +18,7 @@ from framework.knowledge.internals.timeout_utils import timeout_manager
 from framework.knowledge.kb_lookup import list_knowledge_bases as list_registered_knowledge_bases
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.multi_kb_search import search_multiple_kbs
+from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge.search_models import SearchParams
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import RetrievalResult
@@ -172,8 +173,9 @@ async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str,
         "Search knowledge bases for relevant information. "
         "Your available KBs are listed in your context with IDs and descriptions. "
         "Pass relevant KB IDs to the knowledge_bases parameter to narrow search scope. "
-        "Each result chunk includes a 'source' field like 'kb://<kb_id>/<document_id>' — "
-        "if a chunk doesn't have enough context, pass that source URI to read_file() "
+        "Each result chunk includes a percent-encoded 'source' field like "
+        "'kb://<kb_id>/<document_id>' — "
+        "if a chunk doesn't have enough context, pass that source URI to read_kb_document() "
         "to fetch the full document."
     ),
     source_type="knowledge",
@@ -221,14 +223,19 @@ async def retrieval(
             yield RetrievalResult(
                 results=[],
                 total_results=0,
-                search_metadata={
-                    "query": query,
-                    "search_type": search_type,
-                    "limit": limit,
-                    "explanation": f"No knowledge bases available{' matching filter' if knowledge_bases else ''}",
-                    "processing_time_ms": round((time.time() - start_time) * 1000, 2),
-                    "knowledge_bases_searched": [],
-                },
+                search_metadata=build_search_contract_metadata(
+                    query=query,
+                    search_type=search_type,
+                    limit=limit,
+                    similarity_threshold=None,
+                    multi_kb=True,
+                    processing_time_ms=round((time.time() - start_time) * 1000, 2),
+                    knowledge_bases_searched=[],
+                    explanation=(
+                        f"No knowledge bases available{' matching filter' if knowledge_bases else ''}; "
+                        "no search was performed."
+                    ),
+                ),
             )
             return
 
@@ -264,16 +271,17 @@ async def retrieval(
         yield RetrievalResult(
             results=[],
             total_results=0,
-            search_metadata={
-                "query": query,
-                "search_type": search_type,
-                "limit": limit,
-                "explanation": f"Retrieval timed out after {timeout_limit} seconds",
-                "processing_time_ms": round(execution_time * 1000, 2),
-                "knowledge_bases_searched": [],
-                "error": f"Timeout after {timeout_limit} seconds",
-                "error_type": "TimeoutError",
-            },
+            search_metadata=build_search_contract_metadata(
+                query=query,
+                search_type=search_type,
+                limit=limit,
+                similarity_threshold=None,
+                multi_kb=True,
+                processing_time_ms=round(execution_time * 1000, 2),
+                knowledge_bases_searched=[],
+                error=f"Timeout after {timeout_limit} seconds",
+                error_type="TimeoutError",
+            ),
         )
 
     except GeneratorExit:

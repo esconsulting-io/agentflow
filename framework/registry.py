@@ -413,10 +413,14 @@ class TenantToolState:
                                     :agent_id, CAST(:tool_id AS uuid), '{}'::jsonb, true, :assignment_source
                                 )
                                 ON CONFLICT (agent_id, tool_id) DO UPDATE SET
-                                    config = COALESCE(agent_tools.config, '{}'::jsonb) - 'disabled_reason',
+                                    config = COALESCE(agent_tools.config, '{}'::jsonb)
+                                        - 'disabled_reason'
+                                        - '_managed_by_kb_capability',
                                     is_active = true,
                                     updated_at = CURRENT_TIMESTAMP
-                                WHERE agent_tools.assignment_source = :assignment_source
+                            WHERE agent_tools.assignment_source = :assignment_source
+                              AND COALESCE(agent_tools.config, '{}'::jsonb)->>'_managed_by_kb_capability'
+                                  IS DISTINCT FROM 'true'
                             """),
                             {
                                 "agent_id": agent_id,
@@ -440,6 +444,7 @@ class TenantToolState:
                               AND at.tool_id = t.id
                               AND t.name = :tool_name
                               AND at.assignment_source = :assignment_source
+                              AND COALESCE(at.config, '{}'::jsonb)->>'_managed_by_kb_capability' IS DISTINCT FROM 'true'
                               AND NOT (a.name = ANY(CAST(:valid_agent_names AS text[])))
                         """),
                         {
@@ -492,6 +497,7 @@ class TenantToolState:
                             DELETE FROM agent_tools
                             WHERE tool_id IN (SELECT id FROM tools WHERE name = ANY(:stale_names))
                               AND assignment_source = :assignment_source
+                              AND COALESCE(config, '{}'::jsonb)->>'_managed_by_kb_capability' IS DISTINCT FROM 'true'
                         """),
                         {
                             "stale_names": stale_names,

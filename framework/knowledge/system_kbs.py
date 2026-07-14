@@ -194,6 +194,8 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = Non
     """
     from sqlalchemy import text
 
+    from framework.knowledge.kb_capabilities import sync_knowledge_base_capability_assignments
+
     if specs is None:
         specs = list(SYSTEM_KB_SPECS.values())
 
@@ -373,6 +375,7 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = Non
             )
         kbs_deactivated += result.rowcount or 0
 
+        await sync_knowledge_base_capability_assignments(db, session=session)
         await session.commit()
 
     if name_collisions:

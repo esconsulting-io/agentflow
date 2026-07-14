@@ -11,10 +11,16 @@ import time
 from typing import Any
 
 from framework.knowledge.base import Document
+from framework.knowledge.citation_locator import (
+    build_kb_chunk_locator,
+    build_kb_document_locator,
+    explicit_chunk_index,
+)
 from framework.knowledge.kb_lookup import list_knowledge_bases
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.mixins.result_fusion import fuse_cross_kb_results
 from framework.knowledge.search_config import get_performance_constant
+from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge.search_orchestrator import QueryProcessor
 from framework.knowledge.website_refresh_guard import raise_if_any_website_requires_refresh
@@ -75,13 +81,14 @@ async def search_knowledge_bases_by_ids(
         return {
             "results": [],
             "total_results": 0,
-            "search_metadata": {
-                "query": params.query,
-                "search_type": search_type,
-                "limit": result_limit,
-                "explanation": f"No knowledge bases found matching IDs: {kb_ids}",
-                "knowledge_bases_searched": [],
-            },
+            "search_metadata": build_search_contract_metadata(
+                query=params.query,
+                search_type=search_type,
+                limit=result_limit,
+                similarity_threshold=params.similarity_threshold,
+                multi_kb=True,
+                knowledge_bases_searched=[],
+            ),
         }
 
     return await search_multiple_kbs(
@@ -129,14 +136,15 @@ async def search_multiple_kbs(
         return {
             "results": [],
             "total_results": 0,
-            "search_metadata": {
-                "query": query,
-                "search_type": search_type,
-                "limit": result_limit,
-                "explanation": "No knowledge bases provided",
-                "processing_time_ms": 0,
-                "knowledge_bases_searched": [],
-            },
+            "search_metadata": build_search_contract_metadata(
+                query=query,
+                search_type=search_type,
+                limit=result_limit,
+                similarity_threshold=params.similarity_threshold,
+                multi_kb=True,
+                processing_time_ms=0,
+                knowledge_bases_searched=[],
+            ),
         }
 
     # Reject stale website KBs at the choke point so REST endpoints, the
@@ -247,16 +255,17 @@ async def search_multiple_kbs(
         return {
             "results": [],
             "total_results": 0,
-            "search_metadata": {
-                "query": query,
-                "search_type": search_type,
-                "limit": result_limit,
-                "explanation": f"No results from {len(knowledge_bases)} knowledge base(s)",
-                "processing_time_ms": round((time.monotonic() - start_time) * 1000, 2),
-                "knowledge_bases_searched": [kb.name for kb in knowledge_bases],
-                "errors": per_kb_errors,
-                "kb_timings": per_kb_timings,
-            },
+            "search_metadata": build_search_contract_metadata(
+                query=query,
+                search_type=search_type,
+                limit=result_limit,
+                similarity_threshold=params.similarity_threshold,
+                multi_kb=True,
+                processing_time_ms=round((time.monotonic() - start_time) * 1000, 2),
+                knowledge_bases_searched=[kb.name for kb in knowledge_bases],
+                errors=per_kb_errors,
+                kb_timings=per_kb_timings,
+            ),
         }
 
     # Fuse cross-KB results by per-KB rank (RRF) — raw relevance scores are
@@ -304,19 +313,19 @@ async def search_multiple_kbs(
     return {
         "results": formatted_results,
         "total_results": len(formatted_results),
-        "search_metadata": {
-            "query": query,
-            "search_type": search_type,
-            "limit": result_limit,
-            "per_kb_limit": effective_per_kb_limit,
-            "similarity_threshold": params.similarity_threshold,
-            "explanation": (f"Results from {len(kb_names_searched)} knowledge base(s) using {search_type} search"),
-            "advanced_features": advanced_features,
-            "processing_time_ms": round((time.monotonic() - start_time) * 1000, 2),
-            "knowledge_bases_searched": kb_names_searched,
-            "errors": per_kb_errors if per_kb_errors else None,
-            "kb_timings": per_kb_timings,
-        },
+        "search_metadata": build_search_contract_metadata(
+            query=query,
+            search_type=search_type,
+            limit=result_limit,
+            similarity_threshold=params.similarity_threshold,
+            multi_kb=True,
+            per_kb_limit=effective_per_kb_limit,
+            advanced_features=advanced_features,
+            processing_time_ms=round((time.monotonic() - start_time) * 1000, 2),
+            knowledge_bases_searched=kb_names_searched,
+            errors=per_kb_errors if per_kb_errors else None,
+            kb_timings=per_kb_timings,
+        ),
     }
 
 
@@ -337,8 +346,14 @@ def _format_search_results(
 
         content = getattr(doc, "content", "")
         source_file = metadata.get("source_file") or metadata.get("filename") or "unknown"
-        score = metadata.get("score", metadata.get("rrf_score", 0.0))
-        chunk_index = metadata.get("chunk_number", metadata.get("chunk_index", i))
+        score = metadata.get("rrf_score", metadata.get("score", 0.0))
+        stored_chunk_index = metadata.get("chunk_number")
+        if stored_chunk_index is None:
+            stored_chunk_index = metadata.get("chunk_index")
+        # The loop index is only a presentation fallback. It is not a stored
+        # chunk identity and must never be embedded in a citation locator.
+        canonical_chunk_index = explicit_chunk_index(stored_chunk_index)
+        chunk_index = canonical_chunk_index if canonical_chunk_index is not None else i
 
         # Get KB info from fusion sources
         fusion_sources = metadata.get("fusion_sources", [])
@@ -351,21 +366,58 @@ def _format_search_results(
 
         document_id = metadata.get("document_id") or metadata.get("doc_id") or ""
 
+        stored_chunk_id = getattr(doc, "id", None)
+        chunk_id = stored_chunk_id or f"doc_{i}"
+        citation_id = build_kb_chunk_locator(kb_id, stored_chunk_id, canonical_chunk_index)
+        chunk_metadata = dict(metadata)
+        adapter_fts_rank = chunk_metadata.get("fts_rank")
+        legacy_lexical_rank = chunk_metadata.get("lexical_rank")
+        # fts_rank is an adapter-internal name; public retrieval payloads use
+        # the explicit bm25_score component instead.
+        chunk_metadata.pop("fts_rank", None)
+        chunk_metadata.pop("lexical_rank", None)
+        bm25_score = chunk_metadata.get("bm25_score")
+        if bm25_score is None:
+            bm25_score = legacy_lexical_rank
+        if bm25_score is None:
+            bm25_score = adapter_fts_rank
+        if bm25_score is not None:
+            chunk_metadata["bm25_score"] = bm25_score
+        chunk_metadata["score_kind"] = "rrf"
+        if kb_id:
+            chunk_metadata["kb_id"] = kb_id
+        if document_id:
+            chunk_metadata["document_id"] = document_id
+        if citation_id:
+            chunk_metadata["citation_id"] = citation_id
+
         chunk: dict[str, Any] = {
-            "id": getattr(doc, "id", f"doc_{i}"),
+            "id": chunk_id,
             "content": content,
-            "metadata": metadata,
+            "metadata": chunk_metadata,
             "source_file": source_file,
             "chunk_index": chunk_index,
+            "score_kind": "rrf",
             "char_count": len(content),
             "word_count": len(content.split()),
         }
+        for score_key in ("semantic_score", "rrf_score"):
+            if score_key in metadata:
+                chunk[score_key] = metadata[score_key]
+        if bm25_score is not None:
+            chunk["bm25_score"] = bm25_score
         # Only emit document_id / source when both are present so the LLM
         # doesn't see empty strings and try to call ``read_file("kb:///")``.
         if document_id:
             chunk["document_id"] = document_id
         if kb_id and document_id:
-            chunk["source"] = f"kb://{kb_id}/{document_id}"
+            chunk["source"] = build_kb_document_locator(kb_id, document_id)
+        if kb_id:
+            chunk["kb_id"] = kb_id
+        if document_id:
+            chunk["document_id"] = document_id
+        if citation_id:
+            chunk["citation_id"] = citation_id
 
         formatted.append(
             {

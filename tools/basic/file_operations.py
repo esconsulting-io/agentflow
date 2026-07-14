@@ -27,6 +27,7 @@ from framework.database.connection import get_database
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.knowledge.access_policy import can_read_knowledge_base
+from framework.knowledge.citation_locator import parse_kb_document_locator
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
 from framework.knowledge.kb_lookup import list_knowledge_bases as list_registered_knowledge_bases
 from framework.services.access_control_service import require_conversation_access
@@ -54,10 +55,7 @@ DirectoryPattern = Literal[
 
 # UUID pattern for detecting query result file UUIDs
 UUID_PATTERN = re.compile(r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.IGNORECASE)
-# `kb://<kb_id>/<document_id>` URI for KB source-document reads via `read_file`.
-# Document IDs are stored as VARCHAR(255) without slashes (see ``KBDocumentModel``);
-# rejecting slashed segments here keeps malformed URIs from reaching the DB layer.
-_KB_RE = re.compile(r"^kb://([^/]+)/([^/]+)$")
+# `kb://<kb_id>/<percent-encoded-document_id>` URI for KB source-document reads.
 QUERY_RESULTS_DIR = Path("query_results")
 TOOL_WORKSPACE_BASE = Path(
     os.getenv("AGENTFLOW_TOOL_WORKSPACE_ROOT", str(Path(tempfile.gettempdir()) / "agentflow-tool-workspaces"))
@@ -237,7 +235,13 @@ def _validate_workspace_file_path(candidate: Path, *, original_path: str, requir
         raise ValueError("Path is too long")
 
 
-async def _read_kb_document(kb_id: str, document_id: str, max_lines: int = 0) -> str:
+async def _read_kb_document(
+    kb_id: str,
+    document_id: str,
+    max_lines: int = 0,
+    *,
+    tool_name: str = "read_file",
+) -> str:
     """Fetch a KB source document by `kb://<kb_id>/<document_id>` and return its decoded text.
 
     Authorization mirrors ``tools.internal.retrieval._get_available_kbs`` and the
@@ -249,16 +253,16 @@ async def _read_kb_document(kb_id: str, document_id: str, max_lines: int = 0) ->
     """
     agent_id = get_agent_id()
     if not agent_id:
-        raise ToolError(tool_name="read_file", message="Agent context required for KB document access")
+        raise ToolError(tool_name=tool_name, message="Agent context required for KB document access")
 
     scoped_kb_ids = get_knowledge_bases()
     if scoped_kb_ids is not None and kb_id not in scoped_kb_ids:
-        raise ToolError(tool_name="read_file", message="KB document not found")
+        raise ToolError(tool_name=tool_name, message="KB document not found")
 
     db = await get_database()
     assigned_kb_ids = await db.get_knowledge_bases(agent_id)
     if kb_id not in assigned_kb_ids:
-        raise ToolError(tool_name="read_file", message="KB document not found")
+        raise ToolError(tool_name=tool_name, message="KB document not found")
 
     matching_kbs = await list_registered_knowledge_bases(kb_ids=[kb_id], limit=1)
     kb = next((candidate for candidate in matching_kbs if candidate.id == kb_id), None)
@@ -267,37 +271,49 @@ async def _read_kb_document(kb_id: str, document_id: str, max_lines: int = 0) ->
         user_id=get_user_id(),
         is_tenant_admin=get_is_tenant_admin(),
     ):
-        raise ToolError(tool_name="read_file", message="KB document not found")
+        raise ToolError(tool_name=tool_name, message="KB document not found")
 
     reference = await lookup_kb_document_reference(
         kb_id=kb_id,
         document_id=document_id,
         file_path=None,
     )
-    if reference is None or not reference["s3_key"]:
-        # Empty s3_key is legitimate for website-source KBs (column is nullable).
-        # Refuse with the same wording as missing/unauthorized so failure modes
-        # stay indistinguishable to the LLM.
-        raise ToolError(tool_name="read_file", message="KB document not found")
+    if reference is None:
+        raise ToolError(tool_name=tool_name, message="KB document not found")
 
-    tenant = get_tenant_id()
-    if not tenant:
-        raise ToolError(tool_name="read_file", message="Tenant context required for KB document access")
-
-    s3_service = get_s3_service(tenant)
-    await _ensure_kb_s3_size_allowed(s3_service, reference["s3_key"])
-    content = await s3_service.download_file(reference["s3_key"], return_content=True)
-    if not isinstance(content, (bytes, bytearray)):
-        raise ToolError(
-            tool_name="read_file",
-            message=f"KB document {kb_id}/{document_id} returned non-bytes content from S3",
+    source_key = str(reference.get("s3_key") or "")
+    if source_key:
+        tenant = get_tenant_id()
+        if not tenant:
+            raise ToolError(tool_name=tool_name, message="Tenant context required for KB document access")
+        s3_service = get_s3_service(tenant)
+        await _ensure_kb_s3_size_allowed(s3_service, source_key, tool_name=tool_name)
+        content = await s3_service.download_file(source_key, return_content=True)
+        if not isinstance(content, (bytes, bytearray)):
+            raise ToolError(
+                tool_name=tool_name,
+                message=f"KB document {kb_id}/{document_id} returned non-bytes content from S3",
+            )
+        content_bytes = bytes(content)
+    else:
+        from framework.knowledge.kb_document_lookup import (
+            KBDocumentReconstructionLimitError,
+            reconstruct_kb_document_content,
         )
-    content_bytes = bytes(content)
+
+        try:
+            reconstructed = await reconstruct_kb_document_content(kb_id=kb_id, document_id=document_id)
+        except KBDocumentReconstructionLimitError as exc:
+            raise ToolError(tool_name=tool_name, message=str(exc)) from exc
+        if reconstructed is None:
+            raise ToolError(tool_name=tool_name, message="KB document not found")
+        reference = {**reference, "file_path": reconstructed["file_path"]}
+        content_bytes = reconstructed["content"].encode("utf-8")
 
     try:
         text = content_bytes.decode("utf-8")
     except UnicodeDecodeError:
-        raise ToolError(tool_name="read_file", message="KB document is not UTF-8 text") from None
+        raise ToolError(tool_name=tool_name, message="KB document is not UTF-8 text") from None
 
     truncated = len(text) > MAX_FILE_READ_CHARS
     if truncated:
@@ -326,7 +342,7 @@ async def _read_kb_document(kb_id: str, document_id: str, max_lines: int = 0) ->
     return full_content
 
 
-async def _ensure_kb_s3_size_allowed(s3_service: Any, s3_key: str) -> None:
+async def _ensure_kb_s3_size_allowed(s3_service: Any, s3_key: str, *, tool_name: str = "read_file") -> None:
     get_file_metadata = getattr(s3_service, "get_file_metadata", None)
     if not callable(get_file_metadata):
         return
@@ -334,7 +350,7 @@ async def _ensure_kb_s3_size_allowed(s3_service: Any, s3_key: str) -> None:
     size = metadata.get("size") if isinstance(metadata, dict) else None
     if isinstance(size, int) and size > MAX_KB_DOCUMENT_BYTES:
         raise ToolError(
-            tool_name="read_file",
+            tool_name=tool_name,
             message=(
                 f"KB document is too large to read directly ({size:,} bytes). Use retrieval/search snippets instead."
             ),
@@ -373,6 +389,51 @@ def _resolve_workspace_path(path: str, *, allow_missing: bool = False, expect_fi
         raise FileNotFoundError(f"Path not found: {path}")
 
     return resolved
+
+
+@tool(
+    agent=["MainAgent"],
+    name="read_kb_document",
+    label="Read Knowledge Base Document",
+    description=(
+        "Read a full source document from an assigned knowledge base using only a "
+        "kb://<kb_id>/<document_id> URI. This tool cannot read workspace files, attachments, or query results."
+    ),
+    tags=["read", "kb", "knowledge_base"],
+    group="Agent Capabilities",
+    icon="aws_s3",
+    evictable=True,
+)
+async def read_kb_document(source: FileToolPath, max_lines: FileToolMaxLines = 0) -> str:
+    """Read only an assigned KB source document; reject every other path kind."""
+    source = _validate_text_field(
+        source,
+        field_name="source",
+        tool_name="read_kb_document",
+        max_chars=MAX_FILE_PATH_CHARS,
+        required=True,
+        reject_surrounding_whitespace=True,
+    )
+    max_lines = validate_integer_range(
+        max_lines,
+        field_name="max_lines",
+        tool_name="read_kb_document",
+        minimum=0,
+        maximum=MAX_FILE_MAX_LINES,
+    )
+    try:
+        kb_id, document_id = parse_kb_document_locator(source)
+    except ValueError:
+        raise ToolError(
+            tool_name="read_kb_document",
+            message="source must be a kb://<kb_id>/<document_id> URI",
+        ) from None
+    return await _read_kb_document(
+        kb_id,
+        document_id,
+        max_lines=max_lines,
+        tool_name="read_kb_document",
+    )
 
 
 @tool(
@@ -431,15 +492,14 @@ async def read_file(path: FileToolPath, max_lines: FileToolMaxLines = 0) -> str:
             minimum=0,
             maximum=MAX_FILE_MAX_LINES,
         )
-        kb_match = _KB_RE.match(path)
-        if kb_match:
-            kb_id = kb_match.group(1)
-            doc_id = kb_match.group(2)
-            if not kb_id or not doc_id:
+        if path.startswith("kb://"):
+            try:
+                kb_id, doc_id = parse_kb_document_locator(path)
+            except ValueError:
                 raise ToolError(
                     tool_name="read_file",
                     message="kb:// URI must be 'kb://<kb_id>/<document_id>'",
-                )
+                ) from None
             return await _read_kb_document(kb_id, doc_id, max_lines=max_lines)
 
         # Check if path looks like a UUID

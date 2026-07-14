@@ -490,6 +490,7 @@ class TestTenantToolState:
         assert "name = ANY(:stale_names)" in stale_update
         stale_delete = next(sql for sql, _params in db.session.executions if "DELETE FROM agent_tools" in sql)
         assert "assignment_source = :assignment_source" in stale_delete
+        assert "_managed_by_kb_capability" in stale_delete
 
     def test_resolve_effective_tools_for_agent_respects_global_system_tool_disable(self, tool_state):
         """A disabled tools row is the runtime ceiling even when decorators target an agent."""
@@ -619,6 +620,7 @@ class TestTenantToolState:
         assert agent_tool_inserts
         assert "assignment_source" in agent_tool_inserts[0]
         assert "ON CONFLICT (agent_id, tool_id) DO UPDATE SET" in agent_tool_inserts[0]
+        assert "- '_managed_by_kb_capability'" in agent_tool_inserts[0]
         assert "WHERE agent_tools.assignment_source = :assignment_source" in agent_tool_inserts[0]
         tool_upserts = [
             (sql, params) for sql, params in db.session.executions if "ON CONFLICT (name) DO UPDATE SET" in sql
@@ -677,7 +679,7 @@ class TestTenantToolState:
                             SimpleNamespace(id="sub-tool-id", name="sub_role_tool"),
                         ]
                     )
-                if "INSERT INTO agent_tools" in sql:
+                if "INSERT INTO agent_tools" in sql and "tool_id" in (params or {}):
                     self.agent_tool_inserts.append(params or {})
                 if "SELECT at.tool_name" in sql:
                     return _Result(rows=[])
@@ -899,7 +901,9 @@ class TestTenantToolState:
                 tool_registry._decorator_declared_targets.update(original_targets)
 
         assignment_inserts = [
-            (sql, params) for sql, params in db.session.executions if "INSERT INTO agent_tools" in sql
+            (sql, params)
+            for sql, params in db.session.executions
+            if "INSERT INTO agent_tools" in sql and "tool_id" in (params or {})
         ]
         assert synced == 2
         assert len(assignment_inserts) == 2

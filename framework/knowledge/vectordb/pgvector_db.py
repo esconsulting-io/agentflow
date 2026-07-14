@@ -1331,7 +1331,7 @@ class PGVectorDB(HybridSearchMixin):
                 results = self._normalize_ts_rank_scores(raw_results)
 
                 for doc, norm_score in results:
-                    doc.metadata["bm25_normalized_score"] = norm_score
+                    doc.metadata["fts_rank"] = norm_score
 
             except Exception as e:
                 logger.error(f"PostgreSQL FTS keyword search failed: {e}", exc_info=True)

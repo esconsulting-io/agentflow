@@ -106,6 +106,71 @@ def test_pack_context_escapes_xml_like_attributes():
     assert 'name="A &quot; B"' in packed.llm_input
 
 
+def test_pack_kb_results_copies_canonical_locator_to_result_id():
+    kb_results = {
+        "total_results": 1,
+        "results": [
+            {
+                "kb_id": "kb-1",
+                "kb_name": "AcmeKB",
+                "chunk": {
+                    "id": "chunk-7",
+                    "content": "answer",
+                    "source_file": "guide.md",
+                    "chunk_index": 3,
+                    "citation_id": "kb-1:chunk-7:3",
+                },
+            }
+        ],
+    }
+
+    packed = build_llm_input_with_context_tags(
+        message="cite this",
+        kb_results=kb_results,
+        available_tools={"retrieval", "read_kb_document"},
+    )
+
+    assert 'id="kb-1:chunk-7:3"' in packed.llm_input
+    assert "read_kb_document" in packed.llm_input
+
+
+def test_pack_kb_results_omits_locator_when_only_display_index_exists():
+    kb_results = {
+        "total_results": 1,
+        "results": [
+            {
+                "kb_id": "kb-1",
+                "kb_name": "AcmeKB",
+                "chunk": {"id": "chunk-7", "content": "answer", "chunk_index": 3},
+            }
+        ],
+    }
+
+    packed = build_llm_input_with_context_tags(message="cite this", kb_results=kb_results)
+
+    assert 'id="kb-1:chunk-7:3"' not in packed.llm_input
+    assert 'chunk_id="chunk-7"' in packed.llm_input
+    assert 'chunk_index="3"' in packed.llm_input
+
+
+def test_pack_kb_results_does_not_advertise_unbound_tools():
+    kb_results = {
+        "total_results": 1,
+        "results": [
+            {
+                "kb_id": "kb-1",
+                "kb_name": "AcmeKB",
+                "chunk": {"id": "chunk-7", "content": "answer", "chunk_index": 3},
+            }
+        ],
+    }
+
+    packed = build_llm_input_with_context_tags(message="cite this", kb_results=kb_results, available_tools=set())
+
+    assert "Use retrieval" not in packed.llm_input
+    assert "read_kb_document" not in packed.llm_input
+
+
 def test_pack_entities_are_bounded_by_aggregate_total():
     """Many individually-small entities must not blow the total entity budget."""
     entities = [

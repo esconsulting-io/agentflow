@@ -318,6 +318,43 @@ class KnowledgeBase:
             "kb_metadata": self.kb_metadata,
         }
 
+    def _storage_tenant(self) -> str:
+        """Resolve the tenant required for persisted KB source objects."""
+        tenant = self._tenant or get_tenant_id()
+        if not tenant:
+            raise RuntimeError(f"KnowledgeBase '{self.id}' requires a tenant for S3 source storage")
+        return tenant
+
+    async def _upload_local_source_object(self, file_path: Path) -> str | None:
+        """Upload a persisted local source and return the authoritative S3 key."""
+        if not self._db_backed:
+            return None
+
+        from framework.services.s3_service import get_s3_service
+
+        s3_key, _etag = await get_s3_service(self._storage_tenant()).upload_kb_file(
+            kb_id=self.id,
+            local_file_path=str(file_path),
+            original_filename=file_path.name,
+        )
+        return s3_key
+
+    async def _upload_source_bytes(self, content: str, *, filename: str, content_type: str) -> str | None:
+        """Persist extracted/text source content and return the uploaded key."""
+        if not self._db_backed:
+            return None
+
+        from framework.services.s3_service import get_s3_service
+
+        return await get_s3_service(self._storage_tenant()).upload_bytes(
+            content.encode("utf-8"),
+            "knowledge_bases",
+            self.id,
+            filename,
+            metadata={"kb_id": self.id, "original_filename": filename},
+            content_type=content_type,
+        )
+
     def _create_chunking_config(self) -> Any:
         """Create a ChunkingConfig from KB settings."""
         from framework.knowledge.chunking import ChunkingConfig, ChunkingStrategy
@@ -774,7 +811,36 @@ class KnowledgeBase:
                     document_id = _document_id_for_source_identity(effective_source_file)
                     indexed_document_ids.add(document_id)
 
-                    s3_key = f"knowledge_bases/{self.id}/{effective_source_file}"
+                    s3_key: str | None = None
+                    if self.source_type in {"url", "website"}:
+                        # Website/url loaders yield extracted page text rather
+                        # than an uploaded local file. Persist that extraction
+                        # before publishing its vector rows; the returned key,
+                        # not a guessed key, is the viewer authority.
+                        extracted_content = "\n\n".join(chunk.content for chunk in doc_chunks)
+                        s3_key = await self._upload_source_bytes(
+                            extracted_content,
+                            filename=f"{document_id}.txt",
+                            content_type="text/plain",
+                        )
+                    else:
+                        source_path = next(
+                            (
+                                Path(path)
+                                for path in self.source_paths
+                                if not str(path).startswith(("http://", "https://"))
+                                and Path(path).name == Path(effective_source_file).name
+                                and Path(path).is_file()
+                            ),
+                            None,
+                        )
+                        if source_path is not None:
+                            s3_key = await self._upload_local_source_object(source_path)
+
+                    if self._db_backed and not s3_key:
+                        raise RuntimeError(
+                            f"KnowledgeBase '{self.id}' could not persist source object for '{effective_source_file}'"
+                        )
 
                     for _idx, _chunk in enumerate(doc_chunks):
                         _chunk.id = f"{self.id}:{document_uuid}:{_idx}"
@@ -1109,7 +1175,11 @@ class KnowledgeBase:
             document_id = _document_id_for_source_identity(str(file_path))
             if skip_if_exists and not force_reprocess:
                 existing = await self.vector_db.get_document_info(document_id)
-                if existing and existing.get("file_hash") == file_hash:
+                if (
+                    existing
+                    and existing.get("file_hash") == file_hash
+                    and (not self._db_backed or existing.get("s3_key"))
+                ):
                     await self._remember_source_path(str(file_path))
                     return {
                         "status": "skipped",
@@ -1139,13 +1209,14 @@ class KnowledgeBase:
             contents = [chunk.content for chunk in chunks]
             embeddings = await self.embedder.embed_documents(contents)
             self._stamp_cache_fingerprint(chunks)
+            s3_key = await self._upload_local_source_object(file_path)
 
             await self.vector_db.add_document_chunks(
                 document_id=document_id,
                 chunks=chunks,
                 embeddings=embeddings,
                 file_hash=file_hash,
-                s3_key=f"knowledge_bases/{self.id}/{file_path.name}",
+                s3_key=s3_key,
                 source_file=file_path.name,
             )
 
@@ -1156,6 +1227,7 @@ class KnowledgeBase:
                 "document_id": document_id,
                 "chunk_count": len(chunks),
                 "file_hash": file_hash,
+                "s3_key": s3_key,
             }
 
         elif url:
@@ -1166,8 +1238,8 @@ class KnowledgeBase:
             document_id = f"text_{text_hash}"
 
             if skip_if_exists and not force_reprocess:
-                existing = await self.vector_db.document_exists(document_id)
-                if existing:
+                existing = await self.vector_db.get_document_info(document_id)
+                if existing and (not self._db_backed or existing.get("s3_key")):
                     return {
                         "status": "skipped",
                         "message": "Text content already exists",
@@ -1194,12 +1266,17 @@ class KnowledgeBase:
             self._stamp_cache_fingerprint(chunks)
 
             file_hash = hashlib.sha256(text.encode()).hexdigest()
+            s3_key = await self._upload_source_bytes(
+                text,
+                filename=f"text_{text_hash}.txt",
+                content_type="text/plain",
+            )
             await self.vector_db.add_document_chunks(
                 document_id=document_id,
                 chunks=chunks,
                 embeddings=embeddings,
                 file_hash=file_hash,
-                s3_key=f"knowledge_bases/{self.id}/text_{text_hash}.txt",
+                s3_key=s3_key,
                 source_file=f"text_{text_hash}.txt",
             )
 
@@ -1210,6 +1287,7 @@ class KnowledgeBase:
                 "document_id": document_id,
                 "chunk_count": len(chunks),
                 "file_hash": file_hash,
+                "s3_key": s3_key,
             }
 
         return {"status": "error", "message": "No content source provided"}
@@ -1245,6 +1323,11 @@ class KnowledgeBase:
 
         content_str = "".join(contents)
         file_hash = hashlib.sha256(content_str.encode()).hexdigest()
+        s3_key = await self._upload_source_bytes(
+            content_str,
+            filename=f"{content_hash}.txt",
+            content_type="text/plain",
+        )
 
         existing = await self.vector_db.document_exists(document_id)
 
@@ -1253,7 +1336,7 @@ class KnowledgeBase:
             chunks=documents,
             embeddings=embeddings,
             file_hash=file_hash,
-            s3_key=f"knowledge_bases/{self.id}/{content_hash}",
+            s3_key=s3_key,
             source_file=content_hash,
         )
 
@@ -1262,6 +1345,7 @@ class KnowledgeBase:
             "document_id": document_id,
             "chunk_count": len(documents),
             "file_hash": file_hash,
+            "s3_key": s3_key,
         }
 
     async def exists(self) -> bool:

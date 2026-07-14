@@ -220,6 +220,10 @@ class _AgentCatalogMixin:
                 )
                 if result.rowcount != 1:
                     raise ValueError(f"Active tool assignment '{tool_id}' not found for agent '{agent_id}'")
+        if kb_ids is not None:
+            from framework.knowledge.kb_capabilities import sync_knowledge_base_capability_assignments
+
+            await sync_knowledge_base_capability_assignments(self, agent_ids=[agent_id], session=session)
 
     async def update_agent_configuration_in_session(
         self,
@@ -753,6 +757,10 @@ class _AgentCatalogMixin:
                     ),
                     {"agent_id": agent_id, "resource_id": resource_id},
                 )
+                if table == "agent_knowledge_bases":
+                    from framework.knowledge.kb_capabilities import sync_knowledge_base_capability_assignments
+
+                    await sync_knowledge_base_capability_assignments(self, agent_ids=[agent_id], session=session)
                 await session.commit()
                 return True
         except SQLAlchemyError as e:
@@ -776,6 +784,10 @@ class _AgentCatalogMixin:
                     ),
                     {"agent_id": agent_id, "resource_id": resource_id},
                 )
+                if table == "agent_knowledge_bases":
+                    from framework.knowledge.kb_capabilities import sync_knowledge_base_capability_assignments
+
+                    await sync_knowledge_base_capability_assignments(self, agent_ids=[agent_id], session=session)
                 await session.commit()
                 return result.rowcount > 0
         except SQLAlchemyError as e:
@@ -792,6 +804,10 @@ class _AgentCatalogMixin:
                     ),
                     {"agent_id": agent_id, "resource_id": resource_id},
                 )
+                if table == "agent_knowledge_bases":
+                    from framework.knowledge.kb_capabilities import sync_knowledge_base_capability_assignments
+
+                    await sync_knowledge_base_capability_assignments(self, agent_ids=[agent_id], session=session)
                 await session.commit()
                 return result.rowcount > 0
         except SQLAlchemyError as e:

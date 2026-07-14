@@ -1,0 +1,320 @@
+"""PostgreSQL-backed KB capability ownership and runtime-authority tests."""
+
+from __future__ import annotations
+
+import os
+from types import SimpleNamespace
+import uuid
+
+import pytest
+from sqlalchemy import text
+
+from app.endpoints.manifests import tools as manifest_tools
+from framework.agents.database_registry import DatabaseBackedRegistry
+from framework.database.connection import close_database, get_database, set_current_tenant
+from framework.knowledge.kb_capabilities import (
+    KB_CAPABILITY_CONFIG_KEY,
+    KB_CAPABILITY_TOOL_NAMES,
+    sync_knowledge_base_capability_assignments,
+)
+from framework.models.agent_models import AgentConfig
+from framework.services.agent_tool_assignment_service import (
+    AgentToolAuthorityError,
+    get_active_agent_tool_assignments,
+    require_active_agent_tools,
+)
+
+pytestmark = [
+    pytest.mark.integration,
+    pytest.mark.skipif(
+        not (os.getenv("DATABASE_URL") and os.getenv("TENANT")),
+        reason="DATABASE_URL or TENANT required",
+    ),
+]
+
+TENANT = os.getenv("TENANT", "syncly")
+
+
+async def _create_lifecycle_agent(db):
+    kb_and_tools = await _load_kb_and_tools(db)
+    if kb_and_tools is None:
+        pytest.skip("tenant has no active knowledge base or KB capability tools")
+    kb_id, tool_ids = kb_and_tools
+    retrieval_id = tool_ids["retrieval"]
+
+    agent_id = f"kb-capability-test-{uuid.uuid4().hex}"
+    agent_name = f"KB Capability Test {uuid.uuid4().hex}"
+    await db.create_agent(
+        AgentConfig(
+            id=agent_id,
+            name=agent_name,
+            description="temporary integration-test agent",
+            created_by_user_id="kb-capability-integration-test",
+            is_system_agent=False,
+        )
+    )
+
+    return SimpleNamespace(
+        agent_id=agent_id,
+        agent_name=agent_name,
+        kb_id=kb_id,
+        retrieval_id=retrieval_id,
+        tool_ids=tool_ids,
+    )
+
+
+async def _insert_decorator_default(db, state) -> None:
+    """Insert an unmarked system default after registry bootstrap has run."""
+    async with db.async_session_factory() as session:
+        await session.execute(
+            text("""
+                INSERT INTO agent_tools (agent_id, tool_id, config, is_active, assignment_source)
+                VALUES (:agent_id, CAST(:tool_id AS uuid), '{"decorator":"default"}'::jsonb, true, 'system_default')
+                ON CONFLICT (agent_id, tool_id) DO UPDATE SET
+                    config = EXCLUDED.config,
+                    is_active = true,
+                    assignment_source = 'system_default'
+            """),
+            {"agent_id": state.agent_id, "tool_id": state.retrieval_id},
+        )
+        await session.commit()
+
+
+async def _load_kb_and_tools(db):
+    async with db.async_session_factory() as session:
+        kb_row = (
+            await session.execute(
+                text("SELECT id::text AS id FROM knowledge_bases WHERE is_active = true ORDER BY created_at LIMIT 1")
+            )
+        ).first()
+        tool_rows = (
+            await session.execute(
+                text("""
+                    SELECT name, id::text AS id
+                    FROM tools
+                    WHERE is_active = true AND name = ANY(:tool_names)
+                """),
+                {"tool_names": list(KB_CAPABILITY_TOOL_NAMES)},
+            )
+        ).fetchall()
+    if kb_row is None or {row.name for row in tool_rows} != set(KB_CAPABILITY_TOOL_NAMES):
+        return None
+    return str(kb_row.id), {str(row.name): str(row.id) for row in tool_rows}
+
+
+async def _delete_lifecycle_agent(db, agent_id: str) -> None:
+    async with db.async_session_factory() as session:
+        await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
+        await session.commit()
+
+
+@pytest.fixture(autouse=True)
+def _tenant_context():
+    set_current_tenant(TENANT)
+    try:
+        yield
+    finally:
+        set_current_tenant(None)
+
+
+@pytest.fixture(autouse=True)
+async def _fresh_db_instance():
+    await close_database()
+    yield
+    await close_database()
+
+
+@pytest.fixture
+async def lifecycle_state():
+    db = await get_database()
+    state = await _create_lifecycle_agent(db)
+    try:
+        yield db, state
+    finally:
+        await _delete_lifecycle_agent(db, state.agent_id)
+
+
+async def _assignment_rows(db, agent_id: str):
+    async with db.async_session_factory() as session:
+        return (
+            await session.execute(
+                text("""
+                    SELECT t.name, at.is_active, at.assignment_source, at.config
+                    FROM agent_tools at
+                    JOIN tools t ON t.id = at.tool_id
+                    WHERE at.agent_id = :agent_id AND t.name = ANY(:tool_names)
+                    ORDER BY t.name
+                """),
+                {"agent_id": agent_id, "tool_names": list(KB_CAPABILITY_TOOL_NAMES)},
+            )
+        ).fetchall()
+
+
+@pytest.mark.asyncio
+async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lifecycle_state):
+    db, state = lifecycle_state
+
+    await db.assign_knowledge_base(state.agent_id, state.kb_id)
+    rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
+    assert set(rows) == set(KB_CAPABILITY_TOOL_NAMES)
+    assert all(row.is_active for row in rows.values())
+    assert rows["retrieval"].config[KB_CAPABILITY_CONFIG_KEY] is True
+    assert rows["list_knowledge_bases"].config[KB_CAPABILITY_CONFIG_KEY] is True
+    assert rows["read_kb_document"].config[KB_CAPABILITY_CONFIG_KEY] is True
+
+    # Build through the real DB-backed registry, then project the exact
+    # runtime catalog used by the manifest endpoint.
+    registry = DatabaseBackedRegistry(cache_enabled=False)
+    runtime_agent = await registry.get_agent_by_name(state.agent_name, use_cache=False)
+    assert runtime_agent is not None
+    assert {entry["name"] for entry in manifest_tools(runtime_agent)} >= set(KB_CAPABILITY_TOOL_NAMES)
+
+    assignments = await get_active_agent_tool_assignments(db, [state.agent_id])
+    assert set(assignments[state.agent_id].tool_names) >= set(KB_CAPABILITY_TOOL_NAMES)
+    await require_active_agent_tools(db, state.agent_id, KB_CAPABILITY_TOOL_NAMES)
+
+    # Removing the last active KB deletes the marker-owned bundle.
+    await db.unassign_knowledge_base(state.agent_id, state.kb_id)
+    rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
+    assert rows == {}
+
+    # A decorator/default assignment is system-owned but not KB-owned. It is
+    # deliberately present before the next convergence so last-KB removal
+    # proves ownership transfer does not erase it.
+    await _insert_decorator_default(db, state)
+    await db.assign_knowledge_base(state.agent_id, state.kb_id)
+    await db.unassign_knowledge_base(state.agent_id, state.kb_id)
+    rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
+    assert rows["retrieval"].is_active is True
+    assert rows["retrieval"].assignment_source == "system_default"
+    assert rows["retrieval"].config == {"decorator": "default"}
+    assert "list_knowledge_bases" not in rows
+    assert "read_kb_document" not in rows
+
+    # A later explicit user disable remains authoritative across another KB
+    # convergence and last-KB removal.
+    await db.assign_knowledge_base(state.agent_id, state.kb_id)
+    async with db.async_session_factory() as session:
+        await session.execute(
+            text("""
+                UPDATE agent_tools
+                SET is_active = false,
+                    assignment_source = 'user',
+                    config = '{"disabled_reason":"user choice"}'::jsonb
+                WHERE agent_id = :agent_id
+                  AND tool_id = CAST(:tool_id AS uuid)
+            """),
+            {"agent_id": state.agent_id, "tool_id": state.retrieval_id},
+        )
+        await session.commit()
+    await sync_knowledge_base_capability_assignments(db, agent_ids=[state.agent_id])
+
+    rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
+    assert rows["retrieval"].is_active is False
+    assert rows["retrieval"].assignment_source == "user"
+    assert rows["retrieval"].config == {"disabled_reason": "user choice"}
+    with pytest.raises(AgentToolAuthorityError):
+        await require_active_agent_tools(db, state.agent_id, {"retrieval"})
+
+    await db.unassign_knowledge_base(state.agent_id, state.kb_id)
+    rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
+    assert rows["retrieval"].assignment_source == "user"
+    assert rows["retrieval"].is_active is False
+    assert "list_knowledge_bases" not in rows
+    assert "read_kb_document" not in rows
+
+
+@pytest.mark.asyncio
+async def test_real_owner_convergence_rolls_back_with_kb_assignment(lifecycle_state):
+    db, state = lifecycle_state
+
+    with pytest.raises(RuntimeError, match="rollback owner transaction"):
+        async with db.async_session_factory() as session:
+            async with session.begin():
+                await session.execute(
+                    text("""
+                        INSERT INTO agent_knowledge_bases (agent_id, knowledge_base_id, is_active)
+                        VALUES (:agent_id, CAST(:kb_id AS uuid), true)
+                        ON CONFLICT (agent_id, knowledge_base_id) DO UPDATE SET is_active = true
+                    """),
+                    {"agent_id": state.agent_id, "kb_id": state.kb_id},
+                )
+                await sync_knowledge_base_capability_assignments(
+                    db,
+                    agent_ids=[state.agent_id],
+                    session=session,
+                )
+                raise RuntimeError("rollback owner transaction")
+
+    async with db.async_session_factory() as session:
+        kb_count = (
+            await session.execute(
+                text("""
+                    SELECT count(*)
+                    FROM agent_knowledge_bases
+                    WHERE agent_id = :agent_id
+                      AND knowledge_base_id = CAST(:kb_id AS uuid)
+                      AND is_active = true
+                """),
+                {"agent_id": state.agent_id, "kb_id": state.kb_id},
+            )
+        ).scalar_one()
+        marker_count = (
+            await session.execute(
+                text("""
+                    SELECT count(*)
+                    FROM agent_tools at
+                    JOIN tools t ON t.id = at.tool_id
+                    WHERE at.agent_id = :agent_id
+                      AND t.name = ANY(:tool_names)
+                      AND COALESCE(at.config, '{}'::jsonb)->>'_managed_by_kb_capability' = 'true'
+                """),
+                {"agent_id": state.agent_id, "tool_names": list(KB_CAPABILITY_TOOL_NAMES)},
+            )
+        ).scalar_one()
+    assert kb_count == 0
+    assert marker_count == 0
+
+
+@pytest.mark.asyncio
+async def test_real_main_agent_without_kb_keeps_decorator_default():
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        row = (
+            await session.execute(
+                text("""
+                    SELECT a.id AS agent_id, at.is_active, at.assignment_source, at.config,
+                           EXISTS (
+                               SELECT 1
+                               FROM agent_knowledge_bases akb
+                               WHERE akb.agent_id = a.id AND akb.is_active = true
+                           ) AS has_active_kb
+                    FROM agents a
+                    JOIN agent_tools at ON at.agent_id = a.id
+                    JOIN tools t ON t.id = at.tool_id
+                    WHERE a.name = 'MainAgent' AND t.name = 'retrieval' AND a.is_active = true
+                """)
+            )
+        ).first()
+    if row is None or row.has_active_kb or row.assignment_source != "system_default":
+        pytest.skip("tenant MainAgent does not currently expose an unmarked decorator retrieval default")
+    assert row.is_active is True
+    assert row.config.get(KB_CAPABILITY_CONFIG_KEY) is not True
+
+    await sync_knowledge_base_capability_assignments(db, agent_ids=[str(row.agent_id)])
+
+    async with db.async_session_factory() as session:
+        after = (
+            await session.execute(
+                text("""
+                    SELECT at.is_active, at.assignment_source, at.config
+                    FROM agent_tools at
+                    JOIN tools t ON t.id = at.tool_id
+                    WHERE at.agent_id = :agent_id AND t.name = 'retrieval'
+                """),
+                {"agent_id": str(row.agent_id)},
+            )
+        ).one()
+    assert after.is_active is True
+    assert after.assignment_source == "system_default"
+    assert after.config == row.config

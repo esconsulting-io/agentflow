@@ -260,7 +260,7 @@ def _create_context_document(
     }
 
     # Copy scores from primary result
-    for score_field in ("semantic_score", "bm25_score", "bm25_normalized_score", "score"):
+    for score_field in ("semantic_score", "lexical_rank", "fts_rank", "score"):
         val = primary_md.get(score_field)
         if val is not None:
             chunk_metadata[score_field] = val
@@ -282,7 +282,7 @@ def enrich_context_source_metadata(
             continue
 
         has_semantic = md.get("semantic_score") is not None
-        has_keyword = md.get("bm25_normalized_score") is not None
+        has_keyword = md.get("lexical_rank") is not None or md.get("fts_rank") is not None
 
         if has_semantic and has_keyword:
             md["source"] = "both"

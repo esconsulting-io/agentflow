@@ -95,7 +95,7 @@ class ResultSource(Enum):
     """
 
     SEMANTIC = "semantic"  # Found via semantic/vector search
-    KEYWORD = "keyword"  # Found via keyword/BM25 search
+    KEYWORD = "keyword"  # Found via lexical full-text search
     BOTH = "both"  # Found in both semantic and keyword results
     FUSED = "fused"  # Result of multi-query RRF fusion
     UNKNOWN = "unknown"  # Fallback when source cannot be determined

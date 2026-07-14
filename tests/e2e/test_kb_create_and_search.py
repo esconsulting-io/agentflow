@@ -289,7 +289,7 @@ class TestKBCreateAndSearch:
         Pass Criteria:
         - HTTP 200
         - Results have metadata.source = "keyword"
-        - Results have bm25_score field
+        - Results have the public bm25_score field
         """
         async with httpx.AsyncClient(timeout=30.0) as client:
             response = await client.post(
@@ -311,8 +311,8 @@ class TestKBCreateAndSearch:
                 assert doc["metadata"]["source"] == "keyword", (
                     f"Expected source='keyword', got {doc['metadata']['source']}"
                 )
-                # Keyword results should have bm25_score
-                assert "bm25_score" in doc["metadata"] or "score" in doc["metadata"]
+                # Keyword results should have a truthful lexical rank.
+                assert "bm25_score" in doc or "score" in doc
 
             print(f"✅ Keyword search passed: {len(body['documents'])} results")
 

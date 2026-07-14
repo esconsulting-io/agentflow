@@ -21,11 +21,7 @@ from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentV
 from app.endpoints.shared import _resolve_agent_db_id, get_agent_by_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.attachments import get_attachment_content
-from framework.knowledge.kb_document_lookup import (
-    KBDocumentReconstructionLimitError,
-    lookup_kb_document_reference,
-    reconstruct_kb_document_content,
-)
+from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
 from framework.logging.enhanced_logger import get_logger
 from framework.services.s3_service import get_s3_service
 
@@ -171,11 +167,24 @@ async def get_knowledge_base_document_view(
     if document_ref:
         viewer_path = document_ref["file_path"]
         s3_key = document_ref["s3_key"]
-    # Reconstruction is authorized only by the exact document's indexed metadata.
-    # A KB-level website default cannot safely classify mixed uploaded documents.
+    if not document_ref:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Document '{normalized_document_id or viewer_path}' has no authorized viewer source",
+        )
+
+    # The persisted document row is the sole viewer authority. Ingestion must
+    # upload every KB source, including website extraction, and store the exact
+    # returned S3 key before publishing its chunks.
+    if not document_ref["s3_key"]:
+        raise HTTPException(
+            status_code=404,
+            detail=f"Document '{normalized_document_id or viewer_path}' has no authorized viewer source",
+        )
+
     document_metadata = {
-        **(document_ref or {}),
-        "source_file": (document_ref or {}).get("source_file") or (document_ref or {}).get("file_path") or viewer_path,
+        **document_ref,
+        "source_file": document_ref.get("source_file") or document_ref.get("file_path") or viewer_path,
     }
     source_type = resolve_document_source_type(
         document_metadata,
@@ -186,54 +195,11 @@ async def get_knowledge_base_document_view(
             kb_id=resolved_kb_id,
             document_id=normalized_document_id,
         )
-        if normalized_document_id and document_ref
+        if normalized_document_id
         else None
     )
-    if (
-        document_ref
-        and normalized_document_id
-        and not s3_key
-        and source_type in {"html", "url", "website"}
-        and (normalized_file_path is None or viewer_path.startswith(("http://", "https://")))
-    ):
-        try:
-            reconstructed = await reconstruct_kb_document_content(
-                kb_id=resolved_kb_id,
-                document_id=normalized_document_id,
-            )
-        except KBDocumentReconstructionLimitError as exc:
-            raise HTTPException(status_code=413, detail=str(exc)) from exc
-        if reconstructed is None and not s3_key:
-            raise HTTPException(status_code=404, detail=f"Document '{normalized_document_id}' not found")
-        if reconstructed is not None:
-            content_text = reconstructed["content"]
-            return _document_payload(
-                filename=_document_display_name(viewer_path, normalized_document_id),
-                file_path=viewer_path,
-                content=content_text,
-                size=len(content_text.encode("utf-8")),
-                last_modified=None,
-                file_type="HTML",
-                media_type="text/plain",
-                source_type=source_type,
-                document_id=normalized_document_id,
-                display_name=_document_display_name(viewer_path, normalized_document_id),
-                byte_size=len(content_text.encode("utf-8")),
-                viewer_locator=viewer_locator,
-            )
-    if document_ref and normalized_document_id and not s3_key:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Document '{normalized_document_id}' has no authorized viewer source",
-        )
-    if not s3_key:
-        filename = _document_display_name(viewer_path, normalized_document_id or viewer_path)
-        s3_key = f"knowledge_bases/{resolved_kb_id}/{filename}"
-    else:
-        # The indexed source path is authoritative for the user-facing name.
-        # Falling back to the object basename is only needed for legacy rows that
-        # have an S3 key but no source path metadata.
-        filename = get_document_filename(document_metadata) or Path(s3_key).name
+    # The indexed source path is authoritative for the user-facing name.
+    filename = get_document_filename(document_metadata) or Path(s3_key).name
 
     s3_service = get_s3_service(current_user.tenant_name)
     content_bytes = await s3_service.download_file(s3_key, return_content=True)

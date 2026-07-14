@@ -44,8 +44,8 @@ fusion_algorithms:
 
 # Score calculation constants
 scoring:
-  bm25_normalization_factor: 10.0
-  bm25_max_normalized_score: 1.0
+  lexical_normalization_factor: 10.0
+  lexical_max_normalized_score: 1.0
   distance_to_similarity_base: 1.0
   distance_to_similarity_offset: 1.0
   context_score_decay: 0.8

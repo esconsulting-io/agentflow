@@ -18,6 +18,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
+from framework.context.tool_context import get_tools
+from framework.knowledge.citation_locator import build_kb_document_locator
 from framework.prompts.system_context import wrap_system_context
 from framework.prompts.utils import xml_attr
 
@@ -149,6 +151,7 @@ def _group_kb_results(
     *,
     max_results_per_kb: int,
     snippet_chars: int,
+    available_tools: set[str] | None,
 ) -> tuple[list[str], int, int, list[str]]:
     """
     Return:
@@ -189,9 +192,13 @@ def _group_kb_results(
             chunk = r.get("chunk") or {}
             if not isinstance(chunk, dict):
                 continue
-            chunk_id = _safe_str(chunk.get("id") or "")
             source_file = _safe_str(chunk.get("source_file") or "unknown")
             chunk_index = chunk.get("chunk_index")
+            # A display index may be supplied by fusion/pagination and is not
+            # sufficient to establish a persisted citation identity.  The
+            # serializer owns canonical locator creation; prompt packing only
+            # propagates a locator that was already authorized there.
+            citation_id = _safe_str(chunk.get("citation_id") or "")
             snippet = _safe_str(chunk.get("content"))
             snippet = _middle_truncate(
                 snippet,
@@ -200,17 +207,32 @@ def _group_kb_results(
                 tail_chars=int(snippet_chars * 0.3),
             )
             r_attrs = f'index="{i}" file="{xml_attr(source_file)}" type="kb"'
+            if citation_id:
+                r_attrs += f' id="{xml_attr(citation_id)}"'
             if kb_id:
                 r_attrs += f' kb_id="{xml_attr(kb_id)}"'
+            chunk_id = _safe_str(chunk.get("id") or "")
             if chunk_id:
                 r_attrs += f' chunk_id="{xml_attr(chunk_id)}"'
             if chunk_index is not None:
                 r_attrs += f' chunk_index="{xml_attr(chunk_index)}"'
+            document_id = _safe_str(chunk.get("document_id") or "")
+            source = _safe_str(chunk.get("source") or "")
+            if not source and kb_id and document_id:
+                source = build_kb_document_locator(kb_id, document_id)
+            if document_id:
+                r_attrs += f' document_id="{xml_attr(document_id)}"'
+            if source:
+                r_attrs += f' source="{xml_attr(source)}"'
             result_lines.append(f"<result {r_attrs}>{snippet}</result>")
             included += 1
 
-        hint = "Use retrieval(...) to search this knowledge base further."
-        body = "\n".join([hint, *result_lines]).strip()
+        hints: list[str] = []
+        if available_tools and "retrieval" in available_tools:
+            hints.append("Use retrieval(...) to search this knowledge base further.")
+        if available_tools and "read_kb_document" in available_tools:
+            hints.append("Use read_kb_document(kb://<kb_id>/<document_id>) to fetch a full source document.")
+        body = "\n".join([*hints, *result_lines]).strip()
         blocks.append(f"<retrieved_knowledge {attrs}>\n{body}\n</retrieved_knowledge>")
 
     return blocks, total, included, kb_ids_in_order
@@ -284,6 +306,7 @@ def build_llm_input_with_context_tags(
     max_entity_total_chars: int = 100_000,
     entity_head_chars: int = 10_000,
     entity_tail_chars: int = 10_000,
+    available_tools: set[str] | None = None,
 ) -> AggregatedInput:
     file_contents = file_contents or []
     kb_results = kb_results or {}
@@ -297,10 +320,15 @@ def build_llm_input_with_context_tags(
         tail_chars=entity_tail_chars,
     )
 
+    if available_tools is None:
+        bound_tools = get_tools()
+        available_tools = set(bound_tools) if bound_tools is not None else None
+
     kb_blocks, kb_total, kb_included, kb_ids = _group_kb_results(
         kb_results,
         max_results_per_kb=max_kb_results_per_kb,
         snippet_chars=kb_snippet_chars,
+        available_tools=available_tools,
     )
 
     doc_tags = [

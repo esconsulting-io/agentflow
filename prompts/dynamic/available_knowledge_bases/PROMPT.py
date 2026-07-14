@@ -17,10 +17,10 @@ from framework.prompts.catalog_block import make_scope_key, make_tool_scope_key,
 
 _knowledge_base_resource_scope_key = make_scope_key(get_knowledge_bases)
 
-# The full-doc-access guidance instructs a ``retrieval`` → ``read_file`` workflow;
+# The full-doc-access guidance instructs a ``retrieval`` → ``read_kb_document`` workflow;
 # omit it when either tool is absent from the bound catalog so the catalog never
 # advertises an uncallable path.
-_DOC_ACCESS_TOOLS = ("retrieval", "read_file")
+_DOC_ACCESS_TOOLS = ("retrieval", "read_kb_document")
 _doc_access_scope_key = make_tool_scope_key(*_DOC_ACCESS_TOOLS)
 
 
@@ -52,9 +52,9 @@ def _render_xml(catalog: Sequence[KnowledgeBase], *, include_doc_access: bool) -
     if include_doc_access:
         lines.append(
             "<knowledge_base_full_doc_access>"
-            "Each chunk returned by `retrieval` includes a `source` field like "
+            "Each chunk returned by `retrieval` includes a percent-encoded `source` field like "
             "`kb://<kb_id>/<document_id>`. To fetch the FULL source document for a chunk "
-            'that lacks context, call `read_file("kb://<kb_id>/<document_id>")`.'
+            'that lacks context, call `read_kb_document("kb://<kb_id>/<document_id>")`.'
             "</knowledge_base_full_doc_access>"
         )
     return "\n".join(lines)

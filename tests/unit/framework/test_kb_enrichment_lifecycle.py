@@ -676,9 +676,13 @@ async def test_build_or_load_does_not_mark_enrichment_complete_without_documents
 
 
 @pytest.mark.asyncio
-async def test_build_or_load_marks_enrichment_complete_after_documents(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_build_or_load_marks_enrichment_complete_after_documents(
+    monkeypatch: pytest.MonkeyPatch, tmp_path
+) -> None:
     """Positive side of the timestamp contract: docs indexed + schema => mark complete."""
-    kb = KnowledgeBase(name="kb", description="test", source_paths=["dummy.txt"], tenant="tenant-a")
+    source_path = tmp_path / "dummy.txt"
+    source_path.write_text("hello")
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[str(source_path)], tenant="tenant-a")
     kb.enrichment_schema = _make_schema()
     kb._db_backed = True
 
@@ -696,6 +700,7 @@ async def test_build_or_load_marks_enrichment_complete_after_documents(monkeypat
     monkeypatch.setattr(kb, "_is_cache_valid", AsyncMock(return_value=False))
     monkeypatch.setattr(kb, "_create_source", lambda: SingleDocSource())
     monkeypatch.setattr(kb, "_create_vector_db", lambda: fake_vector_db)
+    monkeypatch.setattr(kb, "_upload_local_source_object", AsyncMock(return_value="knowledge_bases/kb/source.txt"))
     monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
     monkeypatch.setattr("framework.knowledge.kb_persistence.mark_enrichment_completed", mark_completed)
 
@@ -707,10 +712,12 @@ async def test_build_or_load_marks_enrichment_complete_after_documents(monkeypat
 
 @pytest.mark.asyncio
 async def test_build_or_load_ignores_enrichment_timestamp_persistence_failure(
-    monkeypatch: pytest.MonkeyPatch,
+    monkeypatch: pytest.MonkeyPatch, tmp_path
 ) -> None:
     """Persisting the observability timestamp must not invalidate a successful build."""
-    kb = KnowledgeBase(name="kb", description="test", source_paths=["dummy.txt"], tenant="tenant-a")
+    source_path = tmp_path / "dummy.txt"
+    source_path.write_text("hello")
+    kb = KnowledgeBase(name="kb", description="test", source_paths=[str(source_path)], tenant="tenant-a")
     kb.enrichment_schema = _make_schema()
     kb._db_backed = True
 
@@ -728,6 +735,7 @@ async def test_build_or_load_ignores_enrichment_timestamp_persistence_failure(
     monkeypatch.setattr(kb, "_is_cache_valid", AsyncMock(return_value=False))
     monkeypatch.setattr(kb, "_create_source", lambda: SingleDocSource())
     monkeypatch.setattr(kb, "_create_vector_db", lambda: fake_vector_db)
+    monkeypatch.setattr(kb, "_upload_local_source_object", AsyncMock(return_value="knowledge_bases/kb/source.txt"))
     monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
     monkeypatch.setattr("framework.knowledge.kb_persistence.mark_enrichment_completed", mark_completed)
 
@@ -737,6 +745,78 @@ async def test_build_or_load_ignores_enrichment_timestamp_persistence_failure(
     assert kb._force_rebuild_after_failure is False
     mark_completed.assert_awaited_once_with(kb.id, kb.enrichment_completed_at)
     fake_vector_db.add_document_chunks.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_build_or_load_persists_website_extraction_before_vector_write(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Website chunks must point to the exact uploaded extraction object."""
+    kb = KnowledgeBase(
+        name="website-kb",
+        description="test",
+        source_type="website",
+        source_paths=["https://example.com"],
+        tenant="tenant-a",
+    )
+    kb._db_backed = True
+
+    class WebsiteSource:
+        crawl_errors: list[dict[str, str]] = []
+
+        async def load(self):
+            yield Document(
+                id="page-1",
+                content="Extracted source content",
+                metadata={"source_file": "https://example.com"},
+            )
+
+    fake_embedder = MagicMock()
+    fake_embedder.initialize = AsyncMock()
+    fake_embedder.embed_documents = AsyncMock(return_value=[[0.1]])
+    fake_vector_db = MagicMock()
+    fake_vector_db.add_document_chunks = AsyncMock()
+    upload_source = AsyncMock(return_value="knowledge_bases/kb-id/website-document.txt")
+
+    monkeypatch.setattr(kb, "_is_cache_valid", AsyncMock(return_value=False))
+    monkeypatch.setattr(kb, "_create_source", lambda: WebsiteSource())
+    monkeypatch.setattr(kb, "_create_vector_db", lambda: fake_vector_db)
+    monkeypatch.setattr(kb, "_upload_source_bytes", upload_source)
+    monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _self: fake_embedder))
+
+    indexed = await kb.build_or_load()
+
+    document_id = _document_id_for_source_identity("https://example.com")
+    assert indexed == {document_id}
+    upload_source.assert_awaited_once_with(
+        "Extracted source content",
+        filename=f"{document_id}.txt",
+        content_type="text/plain",
+    )
+    assert fake_vector_db.add_document_chunks.await_args.kwargs["s3_key"] == (
+        "knowledge_bases/kb-id/website-document.txt"
+    )
+
+
+@pytest.mark.asyncio
+async def test_upload_source_bytes_returns_authoritative_s3_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The source row must receive the key returned by S3, never a local guess."""
+    kb = KnowledgeBase(name="kb", description="test", tenant="tenant-a")
+    kb._db_backed = True
+    fake_s3 = MagicMock()
+    fake_s3.upload_bytes = AsyncMock(return_value="knowledge_bases/kb-id/source.txt")
+
+    monkeypatch.setattr("framework.services.s3_service.get_s3_service", lambda _tenant: fake_s3)
+
+    s3_key = await kb._upload_source_bytes("source content", filename="source.txt", content_type="text/plain")
+
+    assert s3_key == "knowledge_bases/kb-id/source.txt"
+    fake_s3.upload_bytes.assert_awaited_once_with(
+        b"source content",
+        "knowledge_bases",
+        kb.id,
+        "source.txt",
+        metadata={"kb_id": kb.id, "original_filename": "source.txt"},
+        content_type="text/plain",
+    )
 
 
 @pytest.mark.asyncio

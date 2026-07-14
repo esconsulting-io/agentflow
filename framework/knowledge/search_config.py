@@ -138,7 +138,7 @@ def _create_fallback_config() -> SearchConfig:
         fusion_algorithms={
             "reciprocal_rank_fusion": FusionConfig(k_parameter=60, semantic_weight=1.0, keyword_weight=1.0)
         },
-        scoring={"bm25_normalization_factor": 10.0, "context_score_decay": 0.8},
+        scoring={"lexical_normalization_factor": 10.0, "context_score_decay": 0.8},
         performance={"default_search_timeout": 30.0, "max_concurrent_searches": 1},
         tokenization={"min_token_length": 2, "default_case_conversion": True},
         global_defaults={

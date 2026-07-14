@@ -64,7 +64,11 @@ def enrich_with_source_metadata(
     for d, _ in semantic_results:
         sem_scores[d.id] = {k: v for k, v in d.metadata.items() if "semantic" in k.lower()}
     for d, _ in keyword_results:
-        kw_scores[d.id] = {k: v for k, v in d.metadata.items() if "bm25" in k.lower() or "keyword" in k.lower()}
+        kw_scores[d.id] = {
+            k: v
+            for k, v in d.metadata.items()
+            if "fts_rank" in k.lower() or "lexical_rank" in k.lower() or "keyword" in k.lower()
+        }
 
     enriched = []
     for doc, score in results:

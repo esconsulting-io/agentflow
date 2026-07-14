@@ -188,7 +188,9 @@ class ReciprocalRankFusion:
             if doc_id not in doc_map:
                 doc_map[doc_id] = doc
             keyword_scores[doc_id] = {
-                k: v for k, v in doc.metadata.items() if "bm25" in k.lower() or "keyword" in k.lower()
+                k: v
+                for k, v in doc.metadata.items()
+                if "fts_rank" in k.lower() or "lexical_rank" in k.lower() or "keyword" in k.lower()
             }
             rrf_scores[doc_id] += keyword_w * (1.0 / (local_k + rank))
             source_info[doc_id].append("keyword")

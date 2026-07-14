@@ -4,7 +4,82 @@ from __future__ import annotations
 
 from typing import Any, Literal
 
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, ConfigDict, Field
+
+SearchScoreKind = Literal["cosine_similarity", "bm25", "rrf"]
+ThresholdAppliedTo = Literal["all_results", "semantic_branch", "none"]
+
+
+class KnowledgeBaseSearchErrorResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kb_id: str
+    kb_name: str
+    error: str
+    message: str
+
+
+class KnowledgeBaseSearchTimingResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    kb_name: str
+    duration_ms: float
+    result_count: int
+
+
+class KnowledgeBaseSearchMetadataResponse(BaseModel):
+    """Explicit score and threshold semantics shared by KB search endpoints."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    query: str
+    search_type: Literal["semantic", "keyword", "hybrid"]
+    limit: int
+    similarity_threshold: float | None
+    score_kind: SearchScoreKind
+    threshold_applied_to: ThresholdAppliedTo
+    explanation: str
+    processing_time_ms: float | None = None
+    knowledge_bases_searched: list[str] = Field(default_factory=list)
+    per_kb_limit: int | None = None
+    fusion_method: Literal["reciprocal_rank_fusion"] | None = None
+    advanced_features: dict[str, Any] | None = None
+    errors: list[KnowledgeBaseSearchErrorResponse] | None = None
+    kb_timings: list[KnowledgeBaseSearchTimingResponse] | None = None
+
+
+class KnowledgeBaseSearchDocumentResponse(BaseModel):
+    """Stable chunk shape used by single- and multi-KB search responses."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    id: str
+    content: str
+    metadata: dict[str, Any]
+    score: float | None = None
+    score_kind: SearchScoreKind | None = None
+    semantic_score: float | None = None
+    bm25_score: float | None = None
+    rrf_score: float | None = None
+    source_file: str
+    chunk_index: int
+    char_count: int
+    word_count: int
+    kb_id: str | None = None
+    document_id: str | None = None
+    citation_id: str | None = None
+    source: str | None = None
+    viewer_locator: KnowledgeBaseDocumentViewerLocator | None = None
+
+
+class KnowledgeBaseSearchResponse(BaseModel):
+    """Response contract for a KB search result set."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    documents: list[KnowledgeBaseSearchDocumentResponse]
+    total_results: int
+    search_metadata: KnowledgeBaseSearchMetadataResponse
 
 
 class KnowledgeBaseCreateResponse(BaseModel):

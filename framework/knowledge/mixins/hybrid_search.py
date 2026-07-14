@@ -72,7 +72,7 @@ class HybridSearchMixin(MetadataFilterMixin):
     async def _keyword_search(
         self, query: str, top_k: int, metadata_filters: dict | None = None
     ) -> list[tuple[Document, float]]:
-        """Perform keyword search using FTS/BM25."""
+        """Perform keyword search using full-text lexical ranking."""
         pass
 
     @abstractmethod

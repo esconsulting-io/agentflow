@@ -11,7 +11,7 @@ Include attributes from tool output when available so the UI can render rich hov
 - `web`: required `url`; include `id`, `title`, `description`, `source_name`, `favicon` when available from tool output
 - `email`: required `id` (`email_id` from tool output); include `subject`, `message_id`, `from`, `snippet` when available
 - `meeting`: required `id`/`uuid`; include `name` and `start_time` when available (copy `startDateTime` from meeting tools); `end_time` and `timezone` are optional; do not invent missing fields or include `summary`/`description`
-- `kb`: required `id`; include `file` (KB/source label), `chunk_index` when available
+- `kb`: required canonical `id` in the form `<kb_uuid>:<chunk_id>:<chunk_index>`; copy it exactly from the runtime `<result>` tag and include its `file` and `chunk_index` attributes
 - `file`: required `id`; include `file` (source_file path), `chunk_index` when available
 - `conversation`: required `id` (conversation_id from tool output); include `title`, `created_at`, `updated_at` when available
 Wrap attribute values in double quotes. UI components are self-contained — do not restate their content as text or citations.
