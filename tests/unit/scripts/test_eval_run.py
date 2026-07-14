@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from scripts.eval import run as eval_run
+from scripts.eval import run as eval_run, upload as eval_upload
 
 pytestmark = [pytest.mark.unit]
 
@@ -46,6 +46,42 @@ def test_dataset_sources_are_required_and_mutually_exclusive() -> None:
 
     assert parser.parse_args(["--dataset", "hosted"]).dataset == "hosted"
     assert parser.parse_args(["--dataset-file", "local.json"]).dataset_file == "local.json"
+    assert parser.parse_args(
+        [
+            "--dataset-file",
+            "local.json",
+            "--fixture-set",
+            "demo",
+            "--auth-mode",
+            "none",
+            "--allow-unauthenticated-fixtures",
+        ]
+    ).allow_unauthenticated_fixtures
+
+
+def test_non_tsv_output_uses_consistent_trace_sidecar_stem() -> None:
+    results_path = "tmp/evals/custom-output.json"
+    run_log_path = eval_run._run_log_path_for_results(results_path)
+
+    assert run_log_path == "tmp/evals/custom-output.log"
+    assert eval_run._trace_path_for_results(results_path) == "tmp/evals/custom-output.traces.jsonl"
+    assert eval_upload._trace_sidecar_for_run_log(run_log_path) == "tmp/evals/custom-output.traces.jsonl"
+
+
+def test_missing_conversation_id_fails_before_followup_turn() -> None:
+    from scripts.eval.models import EvalRunResult
+
+    result = EvalRunResult(
+        eval_id="multi_turn",
+        turn_index=0,
+        user_message="first",
+        response="completed first turn",
+        status="baseline",
+    )
+
+    assert eval_run._enforce_conversation_continuity(result, has_followup_turn=True) is False
+    assert result.status == "crash"
+    assert result.error == "Server did not return a conversation_id required for the next turn"
 
 
 @pytest.mark.asyncio

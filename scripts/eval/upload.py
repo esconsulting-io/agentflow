@@ -15,14 +15,19 @@ Usage:
 """
 
 import argparse
+from collections import Counter
+from dataclasses import dataclass
 import json
 import os
 import sys
+import time
+from urllib.parse import quote
 import uuid
 
 from dotenv import load_dotenv
 import httpx
 
+from framework.security.redaction import redact_value
 from scripts.eval.utils import (
     SCORED_REQUIRED_COLUMNS,
     base_eval_scenario_id,
@@ -36,9 +41,27 @@ from scripts.eval.utils import (
     require_columns,
     run_log_key,
     split_eval_turn_suffix,
+    strip_eval_root_suffix,
 )
 
 load_dotenv(override=True)
+
+MAX_TRACE_BODY_BYTES = 10 * 1024 * 1024
+TRACE_UPLOAD_ATTEMPTS = 3
+
+
+@dataclass(frozen=True)
+class TraceUploadFailure:
+    identity: str
+    reason: str
+
+
+class TraceUploadBatchError(RuntimeError):
+    def __init__(self, run_id: str, failures: list[TraceUploadFailure]) -> None:
+        self.run_id = run_id
+        self.failures = tuple(failures)
+        details = "; ".join(f"{failure.identity}: {failure.reason}" for failure in failures)
+        super().__init__(f"Run {run_id} has failed trace uploads: {details}")
 
 
 def _eval_id_scenario_and_turn(eval_id: str) -> tuple[str, int]:
@@ -58,11 +81,22 @@ def build_run_payload(
     rows = parse_scored_tsv(scored_tsv)
     require_columns(rows, SCORED_REQUIRED_COLUMNS)
     log_entries = parse_run_log(run_log) if run_log else {}
+    score_identity_counts = Counter(
+        (
+            base_eval_scenario_id(row["eval_id"]),
+            _eval_id_scenario_and_turn(row["eval_id"])[1],
+            int(row["run_index"]),
+        )
+        for row in rows
+    )
 
     scores = []
     for row in rows:
         eval_id = row["eval_id"]
         scenario_id, turn_index = _eval_id_scenario_and_turn(eval_id)
+        identity = (scenario_id, turn_index, int(row["run_index"]))
+        if score_identity_counts[identity] > 1:
+            scenario_id, _embedded_turn = split_eval_turn_suffix(eval_id)
 
         log_entry = log_entries.get(run_log_key(eval_id, int(row["run_index"])), {})
 
@@ -70,6 +104,7 @@ def build_run_payload(
             {
                 "scenario_id": scenario_id,
                 "turn_index": turn_index,
+                "run_index": int(row["run_index"]),
                 "quality": float(row["quality"]),
                 "correctness": float(row["correctness"]),
                 "completeness": float(row["completeness"]),
@@ -86,6 +121,7 @@ def build_run_payload(
                 "actual_task_calls": json.dumps(parse_logged_calls(log_entry, "task_calls")),
                 "actual_response": log_entry.get("response", "")[:5000],
                 "critique": row.get("critique", "")[:2000],
+                "error": log_entry.get("error", ""),
             }
         )
 
@@ -94,13 +130,186 @@ def build_run_payload(
         "dataset_id": dataset_id,
         "tag": tag,
         "commit_sha": commit_sha,
-        "status": "completed",
+        "status": "running",
         "scores": scores,
     }
 
 
-def upload_run(payload: dict, api_base: str | None = None) -> dict | None:
-    """POST a run to the dashboard API. Returns the response or None on failure."""
+def load_trace_jsonl(path: str) -> list[dict]:
+    """Load complete turn traces from a JSONL sidecar."""
+    traces: list[dict] = []
+    with open(path, encoding="utf-8") as f:
+        for line_number, line in enumerate(f, start=1):
+            if not line.strip():
+                continue
+            try:
+                trace = json.loads(line)
+            except json.JSONDecodeError as exc:
+                raise ValueError(f"Invalid trace JSONL at {path}:{line_number}: {exc.msg}") from exc
+            if not isinstance(trace, dict):
+                raise ValueError(f"Invalid trace JSONL at {path}:{line_number}: expected an object")
+            traces.append(trace)
+    return traces
+
+
+def _trace_sidecar_for_run_log(run_log: str) -> str:
+    root, _extension = os.path.splitext(run_log)
+    return f"{root}.traces.jsonl"
+
+
+def _discover_run_log_and_trace(
+    scored_tsv: str,
+    run_log: str | None,
+    trace_jsonl: str | None,
+) -> tuple[str | None, str | None]:
+    """Resolve sibling artifacts independently from the scored TSV path."""
+    scored_dir, scored_name = os.path.split(scored_tsv)
+    results_name = scored_name.replace("scored_", "results_", 1)
+    results_root, _extension = os.path.splitext(os.path.join(scored_dir, results_name))
+    run_log_candidate = f"{results_root}.log"
+
+    resolved_run_log = run_log
+    if not resolved_run_log and os.path.exists(run_log_candidate):
+        resolved_run_log = run_log_candidate
+
+    resolved_trace = trace_jsonl
+    if not resolved_trace:
+        trace_candidate = _trace_sidecar_for_run_log(resolved_run_log or run_log_candidate)
+        if os.path.exists(trace_candidate):
+            resolved_trace = trace_candidate
+
+    return resolved_run_log, resolved_trace
+
+
+def _redact_full_trace(trace: dict) -> dict:
+    """Redact a trace without applying the diagnostic helper's truncation bounds."""
+    redacted = redact_value(
+        trace,
+        max_depth=100,
+        max_items=1_000_000,
+        max_string=sys.maxsize,
+    )
+    if not isinstance(redacted, dict):
+        raise ValueError("Trace redaction did not produce a JSON object")
+    return redacted
+
+
+def _trace_upload_identity(trace: dict, *, preserve_root: bool = False) -> tuple[str, int, int]:
+    raw_scenario_id = trace.get("scenario_id") or trace.get("eval_id")
+    if not isinstance(raw_scenario_id, str) or not raw_scenario_id:
+        raise ValueError("Trace is missing scenario_id")
+    scenario_id = raw_scenario_id if preserve_root else strip_eval_root_suffix(raw_scenario_id)
+    try:
+        turn_index = int(trace.get("turn_index", 0))
+        run_index = int(trace.get("run_index", 0))
+    except (TypeError, ValueError) as exc:
+        raise ValueError("Trace turn_index and run_index must be integers") from exc
+    if turn_index < 0 or run_index < 0:
+        raise ValueError("Trace turn_index and run_index must be non-negative")
+    return scenario_id, turn_index, run_index
+
+
+def _patch_run_status(base: str, run_id: str, status: str) -> bool:
+    try:
+        resp = httpx.patch(
+            f"{base}/runs",
+            params={"id": run_id},
+            json={"status": status},
+            headers=build_dashboard_headers(content_type=True),
+            timeout=30.0,
+        )
+    except (httpx.HTTPError, OSError, ValueError) as exc:
+        print(f"  Failed to mark run {status}: {exc}", file=sys.stderr)
+        return False
+    if resp.status_code not in (200, 204):
+        print(
+            f"  Failed to mark run {status}: HTTP {resp.status_code} — {resp.text[:200]}",
+            file=sys.stderr,
+        )
+        return False
+    return True
+
+
+def _upload_trace(
+    base: str,
+    run_id: str,
+    trace: dict,
+    *,
+    preserve_root: bool = False,
+) -> TraceUploadFailure | None:
+    try:
+        scenario_id, turn_index, run_index = _trace_upload_identity(trace, preserve_root=preserve_root)
+        redacted_trace = _redact_full_trace(trace)
+        encoded = json.dumps(redacted_trace, ensure_ascii=False, separators=(",", ":")).encode("utf-8")
+    except (TypeError, ValueError) as exc:
+        return TraceUploadFailure(identity="unknown trace", reason=str(exc))
+
+    identity = f"{scenario_id} t{turn_index} r{run_index}"
+    oversized_failure: TraceUploadFailure | None = None
+    if len(encoded) > MAX_TRACE_BODY_BYTES:
+        original_byte_size = len(encoded)
+        oversized_failure = TraceUploadFailure(
+            identity=identity,
+            reason=f"{original_byte_size} bytes exceeds {MAX_TRACE_BODY_BYTES} byte limit",
+        )
+        encoded = json.dumps(
+            {
+                "scenario_id": scenario_id,
+                "turn_index": turn_index,
+                "run_index": run_index,
+                "status": "truncated",
+                "trace_omitted": {
+                    "reason": "size_limit",
+                    "original_byte_size": original_byte_size,
+                    "max_byte_size": MAX_TRACE_BODY_BYTES,
+                },
+                "events": [],
+            },
+            ensure_ascii=False,
+            separators=(",", ":"),
+        ).encode("utf-8")
+
+    def upload_failure(reason: str) -> TraceUploadFailure:
+        if oversized_failure is not None:
+            reason = f"{oversized_failure.reason}; marker upload failed: {reason}"
+        return TraceUploadFailure(
+            identity=identity,
+            reason=reason,
+        )
+
+    trace_url = f"{base}/runs/{quote(run_id, safe='')}/traces/{quote(scenario_id, safe='')}/{turn_index}/{run_index}"
+    for attempt in range(1, TRACE_UPLOAD_ATTEMPTS + 1):
+        try:
+            resp = httpx.put(
+                trace_url,
+                content=encoded,
+                headers=build_dashboard_headers(content_type=True),
+                timeout=60.0,
+            )
+        except (httpx.HTTPError, OSError, ValueError) as exc:
+            if attempt < TRACE_UPLOAD_ATTEMPTS:
+                time.sleep(0.5 * (2 ** (attempt - 1)))
+                continue
+            return upload_failure(str(exc))
+        if resp.status_code in (200, 201, 204):
+            return oversized_failure
+        if (resp.status_code == 429 or resp.status_code >= 500) and attempt < TRACE_UPLOAD_ATTEMPTS:
+            time.sleep(0.5 * (2 ** (attempt - 1)))
+            continue
+        return upload_failure(f"HTTP {resp.status_code} — {resp.text[:200]}")
+    return upload_failure("upload attempts exhausted")
+
+
+def upload_run(
+    payload: dict,
+    api_base: str | None = None,
+    traces: list[dict] | None = None,
+) -> dict | None:
+    """Create a dashboard run, upload its traces, and finalize its status.
+
+    Payloads using the legacy ``status=completed`` contract retain the original
+    POST-only behavior.
+    """
     base = dashboard_api_base(api_base)
 
     try:
@@ -113,9 +322,9 @@ def upload_run(payload: dict, api_base: str | None = None) -> dict | None:
         if resp.status_code in (200, 201):
             data = resp.json()
             print(f"  Uploaded run {data.get('id', '?')} to {base}/runs")
-            return data
-        print(f"  Upload failed: HTTP {resp.status_code} — {resp.text[:200]}", file=sys.stderr)
-        return None
+        else:
+            print(f"  Upload failed: HTTP {resp.status_code} — {resp.text[:200]}", file=sys.stderr)
+            return None
     except httpx.ConnectError:
         print(f"  Upload skipped: dashboard unreachable at {base}", file=sys.stderr)
         return None
@@ -123,11 +332,68 @@ def upload_run(payload: dict, api_base: str | None = None) -> dict | None:
         print(f"  Upload failed: {exc}", file=sys.stderr)
         return None
 
+    response_run_id = data.get("id")
+    if not isinstance(response_run_id, str) or not response_run_id:
+        print("  Upload failed: dashboard response did not include a run id", file=sys.stderr)
+        return None
+    run_id = response_run_id
+
+    if payload.get("status") != "running":
+        return data
+
+    trace_list = traces or []
+    score_identities = {
+        (
+            score.get("scenario_id"),
+            int(score.get("turn_index", 0)),
+            int(score.get("run_index", 0)),
+        )
+        for score in payload.get("scores", [])
+        if isinstance(score, dict) and isinstance(score.get("scenario_id"), str)
+    }
+    trace_identity_counts: Counter[tuple[str, int, int]] = Counter()
+    for trace in trace_list:
+        try:
+            scenario_id, turn_index, run_index = _trace_upload_identity(trace)
+        except ValueError:
+            continue
+        trace_identity_counts[(scenario_id, turn_index, run_index)] += 1
+
+    failed_traces: list[TraceUploadFailure] = []
+    for trace in trace_list:
+        preserve_root = False
+        identity_label = "unknown trace"
+        try:
+            scenario_id, turn_index, run_index = _trace_upload_identity(trace)
+            rooted_scenario_id, _, _ = _trace_upload_identity(trace, preserve_root=True)
+            preserve_root = (
+                trace_identity_counts[(scenario_id, turn_index, run_index)] > 1
+                or (rooted_scenario_id, turn_index, run_index) in score_identities
+            )
+            upload_scenario_id = rooted_scenario_id if preserve_root else scenario_id
+            identity_label = f"{upload_scenario_id} t{turn_index} r{run_index}"
+        except ValueError:
+            pass
+        failure = _upload_trace(base, run_id, trace, preserve_root=preserve_root)
+        if failure is not None:
+            if failure.identity == "unknown trace":
+                failure = TraceUploadFailure(identity=identity_label, reason=failure.reason)
+            failed_traces.append(failure)
+
+    if failed_traces:
+        _patch_run_status(base, run_id, "failed")
+        raise TraceUploadBatchError(run_id, failed_traces)
+
+    if not _patch_run_status(base, run_id, "completed"):
+        return None
+    return data
+
 
 def main():
     parser = argparse.ArgumentParser(description="Upload scored eval results to the evals dashboard")
     parser.add_argument("--scored", required=True, help="Path to scored TSV file")
     parser.add_argument("--run-log", default=None, help="Path to run log (for responses/tools)")
+    parser.add_argument("--trace-jsonl", default=None, help="Path to structured trace JSONL sidecar")
     parser.add_argument("--dataset-id", required=True, help="Dataset ID in the dashboard")
     parser.add_argument("--tag", required=True, help="Run tag (e.g. baseline, iter_1)")
     parser.add_argument("--commit", default="", help="Git commit SHA")
@@ -144,12 +410,19 @@ def main():
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)
 
-    # Auto-derive run log path if not provided
-    run_log = args.run_log
-    if not run_log:
-        candidate = args.scored.replace("scored_", "results_").replace(".tsv", ".log")
-        if os.path.exists(candidate):
-            run_log = candidate
+    run_log, trace_jsonl = _discover_run_log_and_trace(args.scored, args.run_log, args.trace_jsonl)
+    if not trace_jsonl:
+        print("WARNING: no trace sidecar found; uploading scores without dashboard traces", file=sys.stderr)
+
+    try:
+        traces = load_trace_jsonl(trace_jsonl) if trace_jsonl else []
+    except (OSError, ValueError) as exc:
+        print(
+            f"ERROR: {exc}. Pass --trace-jsonl with a valid sidecar; "
+            "upload aborted to avoid completing the run without its traces.",
+            file=sys.stderr,
+        )
+        sys.exit(1)
 
     payload = build_run_payload(
         scored_tsv=args.scored,
@@ -159,7 +432,11 @@ def main():
         commit_sha=args.commit,
     )
 
-    result = upload_run(payload, api_base=args.api_base)
+    try:
+        result = upload_run(payload, api_base=args.api_base, traces=traces)
+    except TraceUploadBatchError as exc:
+        print(f"ERROR: {exc}", file=sys.stderr)
+        sys.exit(1)
     sys.exit(0 if result else 1)
 
 

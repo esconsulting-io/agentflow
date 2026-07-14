@@ -407,14 +407,36 @@ def _auth_context_from_eval_auth(auth: EvalRequestAuth) -> AuthContext:
 
 async def _build_auth_context(client: httpx.AsyncClient, args: argparse.Namespace) -> AuthContext:
     context = _auth_context_from_eval_auth(await _resolve_eval_auth(client, args))
-    return _with_fixture_set(context, getattr(args, "fixture_set", None))
+    return _with_fixture_set(
+        context,
+        getattr(args, "fixture_set", None),
+        allow_unauthenticated=getattr(args, "allow_unauthenticated_fixtures", False),
+    )
 
 
-def _with_fixture_set(context: AuthContext, fixture_set: str | None) -> AuthContext:
+def _with_fixture_set(
+    context: AuthContext,
+    fixture_set: str | None,
+    *,
+    allow_unauthenticated: bool = False,
+) -> AuthContext:
     if fixture_set is None:
         return context
-    if context.mode != "m2m" or context.endpoint_prefix != "/internal/evals":
-        raise ValueError("--fixture-set is only supported with scoped M2M /internal/evals chat")
+    if context.mode == "none":
+        if not allow_unauthenticated:
+            raise ValueError(
+                "--fixture-set with --auth-mode none requires the explicit "
+                "--allow-unauthenticated-fixtures opt-in and a server with DEV_AUTH_BYPASS enabled"
+            )
+        context = AuthContext(
+            mode=context.mode,
+            endpoint_prefix="/internal/evals",
+            headers=context.headers,
+        )
+    elif context.mode != "m2m" or context.endpoint_prefix != "/internal/evals":
+        raise ValueError(
+            "--fixture-set requires scoped M2M auth, or --auth-mode none against a server with DEV_AUTH_BYPASS enabled"
+        )
     return AuthContext(
         mode=context.mode,
         endpoint_prefix=context.endpoint_prefix,
@@ -438,8 +460,9 @@ async def _list_available_agents(
     auth_context: AuthContext,
     include_subagents: bool = False,
 ) -> list[AgentTarget]:
-    endpoint = "/internal/evals/agents" if auth_context.mode == "m2m" else "/api/v1/agents"
-    if auth_context.mode == "m2m" and include_subagents:
+    uses_internal_eval_endpoint = auth_context.endpoint_prefix == "/internal/evals"
+    endpoint = "/internal/evals/agents" if uses_internal_eval_endpoint else "/api/v1/agents"
+    if uses_internal_eval_endpoint and include_subagents:
         endpoint = f"{endpoint}?include_subagents=true"
 
     resp = await client.get(
@@ -707,6 +730,75 @@ def _append_run_log(path: str, result: EvalRunResult) -> None:
         f.write("---\n\n")
 
 
+def _trace_path_for_results(results_path: str) -> str:
+    """Return the structured trace sidecar path for a results file."""
+    root, _extension = os.path.splitext(results_path)
+    return f"{root}.traces.jsonl"
+
+
+def _run_log_path_for_results(results_path: str) -> str:
+    """Return the human-readable run log path for a results file."""
+    root, _extension = os.path.splitext(results_path)
+    return f"{root}.log"
+
+
+def _trace_record(result: EvalRunResult) -> dict:
+    """Build the complete, parseable trace persisted for one replayed turn."""
+    return {
+        "scenario_id": result.eval_id,
+        "turn_index": result.turn_index,
+        "run_index": result.run_index,
+        "conversation_id": result.conversation_id,
+        "message_id": result.message_id,
+        "agent_id": result.agent_id,
+        "agent_name": result.agent_name,
+        "root_agent_name": result.root_agent_name,
+        "turn_target_agent_name": result.turn_target_agent_name,
+        "user_input": result.user_message,
+        "final_response": result.response,
+        "error": result.error,
+        "status": result.status,
+        "tag": result.tag,
+        "model": result.model,
+        "metrics": {
+            "latency_ms": result.latency_ms,
+            "cost_usd": result.cost_usd,
+            "tokens_in": result.tokens_in,
+            "tokens_out": result.tokens_out,
+        },
+        "tool_calls": result.tool_calls,
+        "direct_tool_calls": result.direct_tool_calls,
+        "sub_agent_calls": result.sub_agent_calls,
+        "task_calls": result.task_calls,
+        "events": result.events,
+    }
+
+
+def _append_trace_jsonl(path: str, result: EvalRunResult) -> None:
+    """Append one untruncated trace in this runner's single-writer output set.
+
+    Concurrent runner processes must use distinct ``--output`` paths because
+    the TSV, run log, and trace sidecar are initialized and written together.
+    Write errors intentionally propagate so an eval cannot continue while
+    silently producing an incomplete trace sidecar.
+    """
+    with open(path, "a", encoding="utf-8") as f:
+        json.dump(_trace_record(result), f, ensure_ascii=False, separators=(",", ":"))
+        f.write("\n")
+        f.flush()
+        os.fsync(f.fileno())
+
+
+def _enforce_conversation_continuity(result: EvalRunResult, *, has_followup_turn: bool) -> bool:
+    """Fail a multi-turn sequence if the server did not return its conversation id."""
+    if not has_followup_turn or result.conversation_id:
+        return True
+    if not result.error:
+        result.error = "Server did not return a conversation_id required for the next turn"
+    result.status = "crash"
+    return False
+
+
 _ARTIFACT_MARKER_RE = re.compile(r"<artifact-marker\b[^>]*?/>")
 _ARTIFACT_MARKER_TYPE_RE = re.compile(r'\btype="([^"]+)"')
 _ARTIFACT_MARKER_ID_RE = re.compile(r'\bid="([^"]+)"')
@@ -812,7 +904,7 @@ async def _replay_turn(
     agent_id: str,
     agent_name: str | None,
     root_agent_name: str | None,
-    conversation_id: str,
+    conversation_id: str | None,
     user_message: str,
     eval_id: str,
     turn_index: int,
@@ -827,11 +919,12 @@ async def _replay_turn(
 
     body: dict = {
         "message": user_message,
-        "conversation_id": conversation_id,
         "message_id": message_id,
         "stream": True,
         "verbose": True,
     }
+    if conversation_id:
+        body["conversation_id"] = conversation_id
     if model:
         body["model"] = model
     if temperature is not None:
@@ -851,6 +944,8 @@ async def _replay_turn(
     total_cost = 0.0
     model_used = model or ""
     error_msg: str | None = None
+    events: list[dict] = []
+    returned_conversation_id = conversation_id
 
     try:
         async with asyncio.timeout(300.0):
@@ -875,13 +970,21 @@ async def _replay_turn(
                         if not isinstance(event, dict):
                             continue
 
+                        events.append(event)
                         etype = event.get("type", "")
                         parent = event.get("parent_call_id")
+                        content = event.get("content")
+                        is_root_event = parent is None
+                        if is_root_event and etype in {"stream_accepted", "stream_run_started", "start"}:
+                            event_conversation_id = event.get("conversation_id")
+                            if not isinstance(event_conversation_id, str) and isinstance(content, dict):
+                                event_conversation_id = content.get("conversation_id")
+                            if isinstance(event_conversation_id, str) and event_conversation_id:
+                                returned_conversation_id = event_conversation_id
 
                         if etype == "start" and parent:
                             name = ""
                             role = ""
-                            content = event.get("content")
                             if isinstance(content, dict):
                                 name = content.get("name", "")
                                 role = str(content.get("role", "")).strip().lower()
@@ -895,12 +998,11 @@ async def _replay_turn(
                                     task_calls.append(name)
 
                         elif etype == "delta" and not parent:
-                            content = event.get("content")
                             if isinstance(content, str) and content:
                                 root_delta_chunks.append(content)
 
                         elif etype == "end" and not parent:
-                            content = event.get("content", {})
+                            content = content or {}
                             if isinstance(content, dict):
                                 result = content.get("result", "")
                                 if isinstance(result, str) and result:
@@ -912,8 +1014,8 @@ async def _replay_turn(
                                 if isinstance(models, list) and models:
                                     model_used = models[0]
 
-                        elif etype == "error":
-                            content = event.get("content", {})
+                        elif etype == "error" and not parent:
+                            content = content or {}
                             if isinstance(content, dict):
                                 error_msg = content.get("error_message", str(content))
                             else:
@@ -960,6 +1062,9 @@ async def _replay_turn(
         tag=tag,
         status="crash" if (error_msg and not response_text) else tag,
         error=error_msg,
+        conversation_id=returned_conversation_id,
+        message_id=message_id,
+        events=events,
     )
 
 
@@ -967,7 +1072,7 @@ def _headers_for_agent_lookup(auth: AuthContext | EvalRequestAuth | None) -> tup
     if auth is None:
         return "/api/v1/agents", {}
     if isinstance(auth, AuthContext):
-        endpoint = "/internal/evals/agents" if auth.mode == "m2m" else "/api/v1/agents"
+        endpoint = "/internal/evals/agents" if auth.endpoint_prefix == "/internal/evals" else "/api/v1/agents"
         return endpoint, dict(auth.headers)
     endpoint = "/internal/evals/agents" if auth.mode == "m2m" else "/api/v1/agents"
     return endpoint, _build_request_headers(auth, content_type=None)
@@ -1138,10 +1243,24 @@ def _build_parser() -> argparse.ArgumentParser:
         "--fixture-set",
         choices=["demo"],
         default=None,
-        help="Use deterministic fixtures (scoped M2M /internal/evals chat only)",
+        help=(
+            "Use deterministic fixtures through protected /internal/evals chat "
+            "(scoped M2M, or explicitly opted-in unauthenticated access for local development)"
+        ),
+    )
+    parser.add_argument(
+        "--allow-unauthenticated-fixtures",
+        action="store_true",
+        help=(
+            "Allow --fixture-set with --auth-mode none; use only against a local server with DEV_AUTH_BYPASS enabled"
+        ),
     )
     parser.add_argument("--tag", default="baseline", help="Tag for this run")
-    parser.add_argument("--output", default="results.tsv", help="Output TSV path")
+    parser.add_argument(
+        "--output",
+        default="results.tsv",
+        help="Output TSV path; concurrent runner processes must use distinct paths",
+    )
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help="AgentFlow server URL")
     parser.add_argument("--agent-id", default=DEFAULT_AGENT_ID, help="Agent ID (used when --agent-selection=single)")
     parser.add_argument("--agent-name", default=None, help="Agent name (used when --agent-selection=single)")
@@ -1239,15 +1358,22 @@ async def main():
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)
 
-    run_log_path = args.output.replace(".tsv", "") + ".log"
+    run_log_path = _run_log_path_for_results(args.output)
+    trace_jsonl_path = _trace_path_for_results(args.output)
     _write_tsv_header(args.output)
     with open(run_log_path, "w", encoding="utf-8"):
+        pass
+    with open(trace_jsonl_path, "w", encoding="utf-8"):
         pass
 
     async with httpx.AsyncClient() as client:
         try:
             eval_auth = await _resolve_eval_auth(client, args)
-            auth_context = _with_fixture_set(_auth_context_from_eval_auth(eval_auth), args.fixture_set)
+            auth_context = _with_fixture_set(
+                _auth_context_from_eval_auth(eval_auth),
+                args.fixture_set,
+                allow_unauthenticated=args.allow_unauthenticated_fixtures,
+            )
         except ValueError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             sys.exit(1)
@@ -1325,7 +1451,7 @@ async def main():
                     # Each repeat is an independent pass through the scenario, so it
                     # needs a fresh conversation; otherwise repeats would accumulate
                     # in one conversation and contaminate each other's history.
-                    conversation_id = f"eval_{_slugify(dataset.id)}_{root_slug}_{uuid.uuid4().hex[:8]}"
+                    conversation_id: str | None = None
                     run_prefix = f"r{run_index} " if args.repeat > 1 else ""
                     for turn_index, turn in enumerate(dataset.turns):
                         dataset_default_ref = dataset.agent if args.agent_selection == "dataset" else None
@@ -1353,10 +1479,16 @@ async def main():
                             model=args.model,
                             temperature=args.temperature,
                         )
+                        can_continue_conversation = _enforce_conversation_continuity(
+                            result,
+                            has_followup_turn=turn_index + 1 < len(dataset.turns),
+                        )
 
                         description = f"{turn.user_message[:60].replace(chr(9), ' ')} - {args.tag}"
                         _append_tsv_row(args.output, result, description)
                         _append_run_log(run_log_path, result)
+                        _append_trace_jsonl(trace_jsonl_path, result)
+                        conversation_id = result.conversation_id
 
                         status_icon = "x" if result.error else "ok"
                         tools_str = ",".join(result.direct_tool_calls[:3]) or "-"
@@ -1378,6 +1510,10 @@ async def main():
                         else:
                             consecutive_instant_failures = 0
 
+                        if not can_continue_conversation:
+                            print(f"  {_FAIL} Missing conversation id — skipping remaining turns in this repeat.")
+                            break
+
                         if consecutive_instant_failures >= 3:
                             print(f"\n  {_FAIL} 3 consecutive instant failures — server appears down. Aborting.")
                             scenario_aborted = True
@@ -1395,6 +1531,7 @@ async def main():
     print(f"\nDone: {total_turns} turns, {total_errors} errors")
     print(f"Results: {args.output}")
     print(f"Run log: {run_log_path}")
+    print(f"Trace JSONL: {trace_jsonl_path}")
 
 
 if __name__ == "__main__":
