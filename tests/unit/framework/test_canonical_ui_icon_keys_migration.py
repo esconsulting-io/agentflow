@@ -8,6 +8,8 @@ from typing import Any
 
 import pytest
 
+from framework.knowledge.icon_contract import KB_UI_ICON_KEYS
+
 pytestmark = pytest.mark.unit
 
 
@@ -52,3 +54,9 @@ def test_canonical_ui_icon_key_migration_updates_every_persisted_icon_surface() 
         for statement in statements
     ]
     assert all(mapping == module._ICON_RENAMES for mapping in mappings)
+
+
+def test_every_knowledge_base_migration_target_is_in_the_kb_write_contract() -> None:
+    module = _load_migration_module()
+
+    assert set(module._ICON_RENAMES.values()) <= KB_UI_ICON_KEYS

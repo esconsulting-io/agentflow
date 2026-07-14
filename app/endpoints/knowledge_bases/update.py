@@ -18,6 +18,7 @@ from app.endpoints.knowledge_bases.processors import (
 )
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseUpdateResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.knowledge.icon_contract import validate_kb_icon
 from framework.knowledge.sources.url_safety import UnsafeUrlError, assert_url_fetch_allowed
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.utils.datetime_utils import utc_now_naive
@@ -176,7 +177,7 @@ class UpdateKnowledgeBaseRequest(BaseModel):
     description: str | None = None
     tags: list[str] | None = None
     group: str | None = None
-    icon: str | None = None
+    icon: StrictStr | None = None
     icon_color: str | None = None
     animation_type: str | None = None
     chunk_size: int | None = Field(default=None, ge=MIN_KB_CHUNK_SIZE, le=MAX_KB_CHUNK_SIZE)
@@ -198,6 +199,11 @@ class UpdateKnowledgeBaseRequest(BaseModel):
         if not stripped:
             raise ValueError("website_url cannot be empty")
         return stripped
+
+    @field_validator("icon", mode="after")
+    @classmethod
+    def _icon_is_canonical(cls, value: str | None) -> str | None:
+        return validate_kb_icon(value)
 
     @field_validator("include_patterns", "exclude_patterns", mode="after")
     @classmethod

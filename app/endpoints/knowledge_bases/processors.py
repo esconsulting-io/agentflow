@@ -17,6 +17,7 @@ from fastapi import HTTPException
 from app.endpoints.knowledge_bases import logger
 from framework.knowledge import kb_registry
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE, MAX_CONFIGURABLE_CHUNK_SIZE, MIN_CONFIGURABLE_CHUNK_SIZE
+from framework.knowledge.icon_contract import validate_kb_icon
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.services import ServiceRegistry
 from framework.services.s3_service import get_s3_service
@@ -49,6 +50,14 @@ def validate_website_crawl_config(max_crawl_depth: int, max_crawl_pages: int, cr
             detail=f"crawl_delay must be between {MIN_KB_CRAWL_DELAY_SECONDS:g} and "
             f"{MAX_KB_CRAWL_DELAY_SECONDS:g} seconds",
         )
+
+
+def validate_kb_icon_request(icon: str | None) -> None:
+    """Reject unsupported KB icon keys before any create-side effects."""
+    try:
+        validate_kb_icon(icon)
+    except ValueError as e:
+        raise HTTPException(status_code=422, detail=str(e)) from e
 
 
 def validate_chunking_strategy(chunking_strategy: str | None) -> None:

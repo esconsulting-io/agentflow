@@ -8,6 +8,8 @@ import re
 
 import pytest
 
+from framework.knowledge.icon_contract import KB_UI_ICON_KEYS
+
 pytestmark = pytest.mark.unit
 
 BUILTIN_UI_ICON_KEYS = frozenset(
@@ -17,6 +19,7 @@ BUILTIN_UI_ICON_KEYS = frozenset(
         "atscale",
         "aws_s3",
         "beaker",
+        "bell_alert",
         "bolt",
         "book",
         "building_office",
@@ -51,6 +54,7 @@ BUILTIN_UI_ICON_KEYS = frozenset(
         "globe_alt",
         "gmail",
         "google_calendar",
+        "google_drive",
         "group",
         "keyword-tag",
         "linear",
@@ -73,11 +77,13 @@ BUILTIN_UI_ICON_KEYS = frozenset(
         "plus_circle",
         "presentation_chart_bar",
         "progress-circle-3-of-4",
+        "python_brand",
         "queue_list",
         "save",
         "search",
         "sec_seal",
         "slack",
+        "snowflake_brand",
         "sparkles",
         "table",
         "table_cells",
@@ -85,6 +91,7 @@ BUILTIN_UI_ICON_KEYS = frozenset(
         "trash",
         "user",
         "user_circle",
+        "user_plus",
         "view_column",
         "waveform-lines",
         "web-crawl",
@@ -189,3 +196,8 @@ def test_bundled_icon_literals_are_approved_wire_contract_keys() -> None:
         "Bundled icon metadata must use exact snc-spa SIcon.iconMap keys. "
         "Fix the producer; do not add normalization or compatibility aliases."
     )
+
+
+def test_kb_write_icon_keys_are_exact_sicon_contract_keys() -> None:
+    assert KB_UI_ICON_KEYS <= BUILTIN_UI_ICON_KEYS
+    assert {"book-open", "book_open", "document-text"}.isdisjoint(KB_UI_ICON_KEYS)

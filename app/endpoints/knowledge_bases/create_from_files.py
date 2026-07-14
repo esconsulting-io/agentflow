@@ -28,6 +28,7 @@ from app.endpoints.knowledge_bases.processors import (
     register_kb_in_registry,
     resolve_overlap_percentage,
     validate_kb_config,
+    validate_kb_icon_request,
 )
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
@@ -226,6 +227,7 @@ async def create_kb_from_files(
         )
 
         # Parse cheap request-shape fields before any database-backed validation.
+        validate_kb_icon_request(icon)
         tags_list = [tag.strip() for tag in tags.split(",") if tag.strip()] if tags else []
         kb_meta = parse_json_field(kb_metadata, "kb_metadata")
         parsed_enrichment_schema = (

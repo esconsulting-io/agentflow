@@ -110,6 +110,17 @@ def test_create_kb_with_metadata_multi_vector_and_icons():
     assert del_resp.status_code in (200, 404)
 
 
+def test_create_kb_rejects_unsupported_icon_before_upload_side_effects():
+    response = client.post(
+        "/api/v1/knowledge-bases",
+        files={"files": ("sample.txt", b"This should not be persisted.", "text/plain")},
+        data={"name": _kb_name("kb_invalid_icon"), "icon": "book-open"},
+    )
+
+    assert response.status_code == 422, response.text
+    assert "exact supported SIcon key" in response.text
+
+
 def test_create_kb_invalid_json_returns_400():
     kb_name = _kb_name("kb_invalid_json")
     files = {"files": ("sample.txt", b"hello", "text/plain")}
