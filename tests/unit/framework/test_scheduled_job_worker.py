@@ -527,3 +527,79 @@ async def test_mark_execution_started_transitions_queued_claim_to_running(monkey
     assert "SET status = 'running', started_at = now()" in session.statements[0]
     assert "status = 'queued'" in session.statements[0]
     assert session.params[0] == {"id": "exec-1"}
+
+
+@pytest.mark.asyncio
+async def test_poll_tenant_runs_handler_as_tenant_service_principal(monkeypatch):
+    """Handlers execute under a tenant-scoped service principal (so warehouse
+    GraphQL authenticates), the DB-routing tenant survives for the bookkeeping
+    writes, and the tool-context is restored once the job finishes."""
+    scheduled_job_worker = _load_scheduled_job_worker()
+    from framework.context.tool_context import clear_context, get_auth_principal, get_tenant_id
+    from framework.database.connection import get_current_tenant
+
+    clear_context()
+    seen: dict = {}
+
+    async def _handler(_tenant_id, _config):
+        principal = get_auth_principal()
+        seen["tool_tenant"] = get_tenant_id()
+        seen["db_tenant"] = get_current_tenant()
+        seen["principal_kind"] = principal.principal_kind if principal else None
+        seen["token_use"] = principal.token_use if principal else None
+        seen["principal_tenant"] = principal.tenant_name if principal else None
+        return {"ok": True}
+
+    async def _complete_execution(_exec_id, status, error=None, result_json=None):
+        seen["status"] = status
+        # Regression guard: the service-principal scope must NOT clear the DB-routing
+        # tenant that get_async_session relies on for the bookkeeping writes.
+        seen["db_tenant_at_complete"] = get_current_tenant()
+
+    async def _mark_execution_started(_exec_id):
+        return True
+
+    async def _reap_stale_executions(_tenant_id):
+        return 0
+
+    async def _claim_due_jobs(_tenant_id, *, limit):
+        return [
+            {
+                "id": "job-1",
+                "job_type": "demo-svc",
+                "config_json": {},
+                "execution_id": "exec-1",
+                "execution_key": "job-1:2026-06-10T12:00:00+00:00",
+            }
+        ]
+
+    async def _update_job_after_run(*_args, **_kwargs):
+        return None
+
+    scheduled_job_worker.register_job_handler("demo-svc", _handler)
+    # Use the REAL connection.tenant_context (it only sets a contextvar, no DB) so the
+    # DB-routing tenant is actually established — otherwise this can't catch a scope
+    # that wrongly drops it.
+    monkeypatch.setattr(scheduled_job_worker, "reap_stale_executions", _reap_stale_executions)
+    monkeypatch.setattr(scheduled_job_worker, "_claim_due_jobs", _claim_due_jobs)
+    monkeypatch.setattr(scheduled_job_worker, "_mark_execution_started", _mark_execution_started)
+    monkeypatch.setattr(scheduled_job_worker, "_complete_execution", _complete_execution)
+    monkeypatch.setattr(scheduled_job_worker, "_update_job_after_run", _update_job_after_run)
+    monkeypatch.setattr(scheduled_job_worker, "_metrics", _NoopMetrics())
+
+    await scheduled_job_worker.poll_tenant("tenant-a")
+
+    assert seen["status"] == "completed"
+    # During the handler: service principal, with both the tool-context and DB-routing
+    # tenants pointing at the job's tenant.
+    assert seen["tool_tenant"] == "tenant-a"
+    assert seen["db_tenant"] == "tenant-a"
+    assert seen["principal_tenant"] == "tenant-a"
+    assert seen["principal_kind"] == "service"
+    assert seen["token_use"] == "internal_proxy"
+    # The DB-routing tenant survives the service-principal scope for the bookkeeping writes.
+    assert seen["db_tenant_at_complete"] == "tenant-a"
+    # Tool-context is restored (not leaked) once poll_tenant returns.
+    assert get_auth_principal() is None
+    assert get_tenant_id() is None
+    clear_context()

@@ -7,6 +7,8 @@ through the execution stack to tools that need user authentication.
 Uses Python's contextvars for thread-safe, async-safe context propagation.
 """
 
+from collections.abc import Iterator
+from contextlib import contextmanager
 from contextvars import ContextVar
 from threading import RLock
 from typing import Any, Literal
@@ -611,6 +613,51 @@ def build_internal_proxy_principal(*, tenant_id: str, user_id: str) -> Authentic
         token_scopes=("agentflow:background_async",),
         token_use="internal_proxy",
     )
+
+
+def build_service_principal(*, tenant_id: str) -> AuthenticatedPrincipal:
+    """Build a tenant-scoped service principal for background jobs with no delegated user.
+
+    Tenant-wide scheduled jobs (account research, recommendation refresh) act for
+    the whole tenant, not any one user. This principal carries a ``service``
+    identity and no delegated actor, so the GraphQL client authenticates it via
+    internal-proxy service auth (``INTERNAL_API_TOKEN`` + ``snc-tenant``) with no
+    ``snc-userid`` header — distinct from ``build_internal_proxy_principal``,
+    which acts on behalf of a specific human.
+    """
+    validated_tenant_id = _validate_required_context_value(tenant_id, "tenant_id")
+    service_identity = PrincipalRef(
+        provider="agentflow",
+        issuer="agentflow://scheduled-jobs",
+        subject="background-worker",
+        kind="service",
+    )
+    return AuthenticatedPrincipal(
+        identity=service_identity,
+        tenant_name=validated_tenant_id,
+        token_scopes=("agentflow:background_async",),
+        token_use="internal_proxy",
+    )
+
+
+@contextmanager
+def service_principal_context(tenant_id: str) -> Iterator[None]:
+    """Scope a block to a tenant service principal, restoring prior context on exit.
+
+    Sets only the tool-context tenant + auth principal that auth-aware tools read.
+    It deliberately does NOT touch the DB-routing tenant (``connection`` layer),
+    which the caller owns via ``connection.tenant_context`` — so it is safe to use
+    inside that block without dropping the session's tenant. Unlike ``clear_context``
+    it resets to the prior values rather than clearing everything.
+    """
+    validated_tenant_id = _validate_required_context_value(tenant_id, "tenant_id")
+    tenant_token = current_tenant_id.set(validated_tenant_id)
+    principal_token = current_auth_principal.set(build_service_principal(tenant_id=validated_tenant_id))
+    try:
+        yield
+    finally:
+        current_auth_principal.reset(principal_token)
+        current_tenant_id.reset(tenant_token)
 
 
 def set_full_context(

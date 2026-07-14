@@ -21,7 +21,7 @@ from tenacity import (
 )
 
 from framework.base_client import BaseClientSingleton, client
-from framework.context.tool_context import get_bearer_token, get_tenant_id, get_user_id
+from framework.context.tool_context import get_auth_principal, get_bearer_token, get_tenant_id, get_user_id
 from framework.exceptions import ToolError
 from framework.security.redaction import redact_text, redact_value
 
@@ -254,15 +254,20 @@ class GraphQLClient:
             context_bearer.strip() if isinstance(context_bearer, str) and context_bearer.strip() else None
         )
         internal_api_token = get_internal_api_token()
+        has_tenant = isinstance(tenant_id, str) and bool(tenant_id.strip())
+        # A service/system principal (e.g. a tenant-wide scheduled job) authenticates
+        # for the whole tenant with no delegated user. Its ``user_id`` is a canonical
+        # *service* id, not a person, so it must not populate the user internal-proxy
+        # path (which would send a bogus ``snc-userid``).
+        principal = get_auth_principal()
+        is_service_principal = principal is not None and principal.principal_kind in ("service", "system")
         has_internal_context = (
-            isinstance(tenant_id, str)
-            and bool(tenant_id.strip())
-            and isinstance(user_id, str)
-            and bool(user_id.strip())
+            has_tenant and isinstance(user_id, str) and bool(user_id.strip()) and not is_service_principal
         )
+        has_service_context = has_tenant and is_service_principal
         use_internal_proxy = False
 
-        if prefer_internal_auth and not has_internal_context:
+        if prefer_internal_auth and not (has_internal_context or has_service_context):
             raise ToolError(
                 message="GraphQL internal proxy auth requires tenant and user context",
                 tool_name="graphql_client",
@@ -294,8 +299,9 @@ class GraphQLClient:
             token = token_override or context_bearer_token or prof.bearer_token
 
             # Journey/internal runs must not silently fall back to profile bearer tokens.
-            # If we have tenant+user context but no bearer, require internal proxy auth.
-            if has_internal_context and not token_override and not context_bearer_token:
+            # If we have tenant+user (or tenant-scoped service) context but no bearer,
+            # require internal proxy auth.
+            if (has_internal_context or has_service_context) and not token_override and not context_bearer_token:
                 if not internal_api_token:
                     raise ToolError(
                         message="INTERNAL_API_TOKEN is required for GraphQL internal proxy auth",
@@ -343,11 +349,14 @@ class GraphQLClient:
             "Accept": "application/json",
         }
 
-        if has_internal_context and (
+        if (has_internal_context or has_service_context) and (
             use_internal_proxy or (bool(internal_api_token) and token.strip() == internal_api_token)
         ):
             headers["snc-tenant"] = tenant_id.strip()  # type: ignore[union-attr]
-            headers["snc-userid"] = user_id.strip()  # type: ignore[union-attr]
+            # A tenant-scoped service principal carries no user, so it sends no
+            # ``snc-userid`` — the API resolves it as a tenant-wide internal caller.
+            if has_internal_context:
+                headers["snc-userid"] = user_id.strip()  # type: ignore[union-attr]
 
         # Optional API key header support
         api_key = os.getenv("GRAPHQL_API_KEY")

@@ -20,6 +20,7 @@ from uuid import uuid4
 from croniter import croniter
 from sqlalchemy import text
 
+from framework.context.tool_context import service_principal_context
 from framework.database.connection import get_async_session, tenant_context
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import MetricsClient
@@ -330,8 +331,16 @@ async def poll_tenant(tenant_id: str) -> None:
             error_msg: str | None = None
             result: dict[str, Any] | None = None
 
+            # Handlers that reach the warehouse (account research, recommendations)
+            # go through the GraphQL client, which authenticates from the tool-context
+            # principal — not the DB-routing ``tenant_context`` above. Scheduled jobs
+            # are tenant-wide with no user, so run each handler as a tenant-scoped
+            # service principal (internal-proxy auth: INTERNAL_API_TOKEN + snc-tenant,
+            # no snc-userid). ``service_principal_context`` restores the prior
+            # tool-context on exit and leaves the DB-routing tenant untouched.
             try:
-                handler_result = await asyncio.wait_for(handler(tenant_id, config), timeout=HANDLER_TIMEOUT_SECONDS)
+                with service_principal_context(tenant_id):
+                    handler_result = await asyncio.wait_for(handler(tenant_id, config), timeout=HANDLER_TIMEOUT_SECONDS)
                 if handler_result is not None and not isinstance(handler_result, dict):
                     raise TypeError(
                         f"Scheduled job handler must return dict or None, got {type(handler_result).__name__}"
