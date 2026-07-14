@@ -1,0 +1,26 @@
+{
+  "format_version": 1,
+  "fixture_set": "demo",
+  "initial_state": {
+    "wiki_pages": {
+      "projects/launch.md": {
+        "updated_at": "2026-07-10T09:00:00+00:00",
+        "content": "# Launch checklist\n\n- Finalize release notes\n- Run accessibility smoke test\n- Publish customer announcement"
+      }
+    }
+  },
+  "interactions": [
+    {
+      "tool": "load_wiki",
+      "arguments": {
+        "action": "read",
+        "path": "projects/launch.md",
+        "query": null,
+        "cursor": null,
+        "limit": 20
+      },
+      "result": "path: projects/launch.md\nupdated_at: 2026-07-10T09:00:00+00:00\n\n# Launch checklist\n\n- Finalize release notes\n- Run accessibility smoke test\n- Publish customer announcement",
+      "access": "read"
+    }
+  ]
+}

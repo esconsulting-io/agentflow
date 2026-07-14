@@ -44,6 +44,9 @@ async def execute_shared_integration_rest_json(
     rest_post_json: RestPostJsonFn | None = None,
 ) -> dict[str, Any]:
     """POST a shared integration REST request and return its JSON object payload."""
+    from framework.evals.context import guard_business_egress
+
+    guard_business_egress(boundary="shared_integration_rest", operation=url)
     if rest_post_json is not None:
         return await rest_post_json(
             url=url,

@@ -11,6 +11,7 @@ import pytest
 
 from app.endpoints.shared import BaseAgentRequest, ToolCallRequest
 from framework.exceptions import ToolExecutionError, ToolValidationError
+from framework.execution.runtime_context import RuntimeContext
 from framework.knowledge.sources.url_safety import UnsafeUrlError
 from framework.mcp.client import McpClientError, StreamableHttpMcpClient, _client_error
 from framework.mcp.credentials import (
@@ -302,6 +303,68 @@ async def test_mcp_tool_runs_through_native_events_without_auth_leak(monkeypatch
     serialized = json.dumps([_event_payload(event) for event in events], default=str).lower()
     for forbidden in ("authorization", "bearer", "credential", "access_token", "refresh_token", "secret"):
         assert forbidden not in serialized
+
+
+@pytest.mark.asyncio
+async def test_mcp_tool_uses_eval_fixture_before_credentials_or_remote_call(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fixture_result = {
+        "content": [{"type": "text", "text": "Fixture return policy"}],
+        "structuredContent": None,
+        "isError": False,
+    }
+    fixture_calls: list[dict[str, Any]] = []
+
+    async def _dispatch_fixture(**kwargs: Any) -> dict[str, Any]:
+        fixture_calls.append(kwargs)
+        return fixture_result
+
+    monkeypatch.setattr("framework.evals.dispatcher.dispatch_fixture_tool", _dispatch_fixture)
+    fake_client = _FakeMcpClient({"content": [], "structuredContent": None, "isError": False})
+    tool = McpTool(
+        name="mcp_retail_demo_return_policy",
+        description="Return policy",
+        mcp_config=_config(
+            input_schema={
+                "type": "object",
+                "properties": {"limit": {"type": "integer", "default": 25}},
+                "additionalProperties": False,
+                "$schema": "http://json-schema.org/draft-07/schema#",
+            }
+        ),
+        client=fake_client,
+    )
+
+    async def _unexpected_server_resolution() -> McpServerRecord:
+        raise AssertionError("fixture-backed MCP tools must not resolve live servers")
+
+    monkeypatch.setattr(tool, "_resolve_server", _unexpected_server_resolution)
+    events = [
+        event
+        async for event in tool.run(
+            input={},
+            runtime=build_tool_runtime_context(
+                call_id="mcp_fixture_call",
+                conversation_id="fixture-conversation",
+                request_context=RuntimeContext(eval_fixture_set="demo"),
+            ),
+            stream=True,
+            verbose=True,
+        )
+    ]
+
+    assert events[-1].type is EventType.END
+    assert events[-1].content["result"] == fixture_result
+    assert fixture_calls == [
+        {
+            "fixture_set": "demo",
+            "conversation_id": "fixture-conversation",
+            "tool_name": "mcp_retail_demo_return_policy",
+            "arguments": {"limit": 25},
+        }
+    ]
+    assert fake_client.calls == []
 
 
 @pytest.mark.asyncio

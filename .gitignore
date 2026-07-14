@@ -142,6 +142,9 @@ credentials/
 tmp/evals/
 eval_datasets/*
 !eval_datasets/calibration_labels.template.tsv
+!eval_datasets/local/
+eval_datasets/local/*
+!eval_datasets/local/demo_smoke.json
 results.tsv
 scored_results.tsv
 results*.log

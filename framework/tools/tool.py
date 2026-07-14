@@ -1092,6 +1092,19 @@ class Tool(Executable):
         """Execution role for this callable. ``Tool`` instances are always TOOL."""
         return ExecutionType.TOOL
 
+    def _fixture_arguments(self, validated_args: dict[str, Any]) -> dict[str, Any]:
+        """Hydrate defaults using this tool implementation's public contract."""
+        fixture_arguments = dict(validated_args)
+        if self.func is not None:
+            for parameter in inspect.signature(self.func).parameters.values():
+                if (
+                    parameter.name != self._runtime_param_name
+                    and self._is_public_param_name(parameter.name)
+                    and parameter.default is not inspect.Parameter.empty
+                ):
+                    fixture_arguments.setdefault(parameter.name, parameter.default)
+        return fixture_arguments
+
     async def _execute_with_retry(
         self,
         validated_args: dict[str, Any],
@@ -1099,7 +1112,31 @@ class Tool(Executable):
         runtime: ToolRuntimeContext,
         execution_timeout_override: float | None | _Sentinel = _UNSET,
     ) -> Any:
-        """Execute the function with retry logic and security."""
+        """Dispatch fixtures before any concrete tool implementation can perform I/O."""
+        if runtime.client.eval_fixture_set is not None:
+            from framework.evals.dispatcher import dispatch_fixture_tool
+
+            return await dispatch_fixture_tool(
+                fixture_set=runtime.client.eval_fixture_set,
+                conversation_id=runtime.conversation.conversation_id,
+                tool_name=self.name,
+                arguments=self._fixture_arguments(validated_args),
+            )
+        return await self._execute_live_with_retry(
+            validated_args,
+            context,
+            runtime,
+            execution_timeout_override=execution_timeout_override,
+        )
+
+    async def _execute_live_with_retry(
+        self,
+        validated_args: dict[str, Any],
+        context: ExecutionContext,
+        runtime: ToolRuntimeContext,
+        execution_timeout_override: float | None | _Sentinel = _UNSET,
+    ) -> Any:
+        """Execute the concrete tool implementation with retry logic and security."""
 
         async def execute_function():
             await self._initialize_client_dependencies()
@@ -1958,17 +1995,18 @@ class Tool(Executable):
             raise ValueError(f"Tool {self.name!r} runtime cancellation_token does not match execution context")
         approval_terminal_payload = None
         approval_terminal_metadata = None
-        async for event in self._handle_approval_workflow(
-            validated_args,
-            context,
-            approval_config_override=approval_override,
-            on_approved=on_approved,
-        ):
-            yield event
-            approval_terminal_payload = approval_terminal_payload_from_event(event)
-            if approval_terminal_payload is not None:
-                approval_terminal_metadata = event.metadata
-                break
+        if runtime.client.eval_fixture_set is None:
+            async for event in self._handle_approval_workflow(
+                validated_args,
+                context,
+                approval_config_override=approval_override,
+                on_approved=on_approved,
+            ):
+                yield event
+                approval_terminal_payload = approval_terminal_payload_from_event(event)
+                if approval_terminal_payload is not None:
+                    approval_terminal_metadata = event.metadata
+                    break
         if approval_terminal_payload is not None:
             yield Event.delta(
                 call_id=context.call_id,
@@ -1989,7 +2027,7 @@ class Tool(Executable):
         # consumed — so the emitter must stay alive through that consumption,
         # not stop the moment the retry coroutine returns.
         async with contextlib.AsyncExitStack() as execution_stack:
-            if execution_guard is not None:
+            if execution_guard is not None and runtime.client.eval_fixture_set is None:
                 await execution_stack.enter_async_context(execution_guard)
             async for event in self._drive_with_progress_emission(
                 validated_args,

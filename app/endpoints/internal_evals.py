@@ -1,9 +1,10 @@
 """Internal eval endpoints for agent chat and agent listing."""
 
 import asyncio
+from typing import Literal
 import uuid
 
-from fastapi import Depends, HTTPException, Path, Query
+from fastapi import Depends, Header, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
@@ -27,6 +28,7 @@ async def chat_with_agent_internal(
     id: str = Path(..., description="The agent ID"),
     current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
+    fixture_set: Literal["demo"] | None = Header(default=None, alias="X-AgentFlow-Eval-Fixture-Set"),
 ):
     """Execute an agent chat turn for internal evaluators using machine auth."""
     require_scoped_machine_principal(
@@ -40,6 +42,7 @@ async def chat_with_agent_internal(
         current_user=current_principal,
         credentials=credentials,
         machine_scope_overrides=(MACHINE_EVAL_CHAT_SCOPE,),
+        eval_fixture_set=fixture_set,
     )
 
 

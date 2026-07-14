@@ -36,6 +36,18 @@ def _args(**overrides):
     return argparse.Namespace(**defaults)
 
 
+def test_dataset_sources_are_required_and_mutually_exclusive() -> None:
+    parser = eval_run._build_parser()
+
+    with pytest.raises(SystemExit):
+        parser.parse_args([])
+    with pytest.raises(SystemExit):
+        parser.parse_args(["--dataset", "hosted", "--dataset-file", "local.json"])
+
+    assert parser.parse_args(["--dataset", "hosted"]).dataset == "hosted"
+    assert parser.parse_args(["--dataset-file", "local.json"]).dataset_file == "local.json"
+
+
 @pytest.mark.asyncio
 async def test_resolve_agent_id_falls_back_to_static_id_on_catalog_failure() -> None:
     client = AsyncMock()

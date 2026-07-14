@@ -160,6 +160,24 @@ async def test_replay_turn_uses_internal_eval_endpoint_for_m2m_mode():
     assert result.tool_calls == ["RecordsAgent", "search_records", "agent.reflect"]
 
 
+def test_fixture_set_header_is_scoped_to_m2m_internal_eval_chat():
+    m2m = run_module.AuthContext(
+        mode="m2m",
+        endpoint_prefix="/internal/evals",
+        headers={"Authorization": "Bearer token"},
+    )
+    fixture_context = run_module._with_fixture_set(m2m, "demo")
+    assert fixture_context.headers[run_module.EVAL_FIXTURE_SET_HEADER] == "demo"
+
+    user = run_module.AuthContext(
+        mode="user",
+        endpoint_prefix="/api/v1/agent",
+        headers={"Authorization": "Bearer user"},
+    )
+    with pytest.raises(ValueError, match="only supported with scoped M2M"):
+        run_module._with_fixture_set(user, "demo")
+
+
 class _BrokenStreamResponse(_FakeStreamResponse):
     async def aiter_lines(self):
         yield 'data: {"type":"delta","content":"partial reply"}'

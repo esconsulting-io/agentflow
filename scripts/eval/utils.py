@@ -8,15 +8,18 @@ import os
 from pathlib import Path
 import re
 from typing import Any
+from urllib.parse import quote
 
 from dotenv import load_dotenv
 import httpx
+from pydantic import ValidationError
 
 from scripts.eval.models import EvalDataset
 
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 DEFAULT_EVAL_ARTIFACT_DIR = str(PROJECT_ROOT / "tmp" / "evals")
 DEFAULT_DASHBOARD_API = os.environ.get("EVALS_DASHBOARD_URL", "https://agentflow-evals.syncly-prod.workers.dev/api")
+LOCAL_DATASET_NAMESPACE = "local/"
 
 load_dotenv(PROJECT_ROOT / ".env", override=True)
 
@@ -122,6 +125,7 @@ def normalize_dataset_id(dataset_id: str) -> str:
         or normalized.endswith(".log")
         or normalized.startswith(".")
         or normalized.startswith("/")
+        or normalized.startswith(LOCAL_DATASET_NAMESPACE)
         or os.path.exists(normalized)
         or os.path.sep in normalized
     )
@@ -251,6 +255,52 @@ def load_eval_scenarios(dataset_id: str, scenario_ids: list[str] | None = None) 
         scenario_ids_to_fetch = [summary["id"] for summary in scenario_summaries]
 
     return [fetch_remote_scenario(scenario_id) for scenario_id in scenario_ids_to_fetch]
+
+
+def load_local_eval_scenarios(
+    dataset_file: str,
+    scenario_ids: list[str] | None = None,
+) -> list[EvalDataset]:
+    """Load and validate local scenarios, namespaced away from hosted datasets."""
+    path = Path(dataset_file)
+    try:
+        payload = json.loads(path.read_text(encoding="utf-8"))
+    except OSError as exc:
+        raise ValueError(f"Unable to read local eval dataset '{path}': {exc}") from exc
+    except json.JSONDecodeError as exc:
+        raise ValueError(f"Local eval dataset '{path}' contains invalid JSON: {exc}") from exc
+
+    if not isinstance(payload, list):
+        raise ValueError(f"Local eval dataset '{path}' must contain a JSON array of EvalDataset objects")
+
+    try:
+        datasets = [EvalDataset.model_validate(item) for item in payload]
+    except ValidationError as exc:
+        raise ValueError(f"Local eval dataset '{path}' does not match the EvalDataset schema: {exc}") from exc
+
+    file_namespace = quote(path.stem, safe="-_") or "dataset"
+    namespaced_datasets = [
+        dataset.model_copy(
+            update={
+                "id": f"{LOCAL_DATASET_NAMESPACE}{file_namespace}/{quote(dataset.id, safe='-_')}",
+                "source_conversation_id": f"{LOCAL_DATASET_NAMESPACE}{file_namespace}",
+            }
+        )
+        for dataset in datasets
+    ]
+    if not scenario_ids:
+        return namespaced_datasets
+
+    namespaced_to_file_id = {
+        namespaced.id: dataset.id for dataset, namespaced in zip(datasets, namespaced_datasets, strict=True)
+    }
+    file_scenario_ids = [namespaced_to_file_id.get(scenario_id, scenario_id) for scenario_id in scenario_ids]
+    selected_file_ids = {dataset.id for dataset in filter_eval_scenarios(datasets, file_scenario_ids)}
+    return [
+        namespaced
+        for dataset, namespaced in zip(datasets, namespaced_datasets, strict=True)
+        if dataset.id in selected_file_ids
+    ]
 
 
 def filter_eval_scenarios(datasets: list[EvalDataset], scenario_ids: list[str] | None = None) -> list[EvalDataset]:

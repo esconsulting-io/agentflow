@@ -67,6 +67,7 @@ class ToolClientContext:
     browser_location: Mapping[str, Any] | None = None
     tool_approval_policies: str | Mapping[str, tuple[str, ...]] | None = None
     mcp_use_user_credential: bool = False
+    eval_fixture_set: str | None = None
 
 
 @dataclass(frozen=True, slots=True)
@@ -138,6 +139,7 @@ class ToolRuntimeSnapshot:
             automated=self.client.automated,
             simulate=self.client.simulated,
             origin_type=self.client.origin_type,
+            eval_fixture_set=self.client.eval_fixture_set,
             goal_mode_active=self.client.goal_mode_active,
             browser_location=(
                 copy.deepcopy(dict(self.client.browser_location)) if self.client.browser_location is not None else None
@@ -157,6 +159,7 @@ _TOOL_RUNTIME_SNAPSHOT_FIELDS = frozenset(
         "automated",
         "simulate",
         "origin_type",
+        "eval_fixture_set",
         "goal_mode_active",
         "browser_location",
         "tool_approval_policies",
@@ -222,6 +225,7 @@ def _project_request_context(
             automated=request.automated,
             simulated=request.simulate,
             origin_type=request.origin_type,
+            eval_fixture_set=request.eval_fixture_set,
             goal_mode_active=request.goal_mode_active,
             browser_location=browser_location,
             tool_approval_policies=approval_policies,
@@ -290,6 +294,7 @@ def tool_runtime_scope(runtime: ToolRuntimeContext) -> Iterator[None]:
         current_interactive_client,
         current_request_cache,
     )
+    from framework.evals.context import fixture_scope
 
     original_request_cache = current_request_cache.get()
     request_cache = original_request_cache if original_request_cache is not None else {}
@@ -313,7 +318,8 @@ def tool_runtime_scope(runtime: ToolRuntimeContext) -> Iterator[None]:
     interactive_token = current_interactive_client.set(runtime.client.interactive)
     agent_token = current_agent_id.set(runtime.identity.agent_id)
     try:
-        yield
+        with fixture_scope(runtime.client.eval_fixture_set):
+            yield
     finally:
         for key, (was_present, value) in original_scoped_values.items():
             if was_present:

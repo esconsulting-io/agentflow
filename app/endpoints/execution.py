@@ -1847,6 +1847,7 @@ async def _chat_with_agent_impl(
     current_user: AuthenticatedPrincipal,
     credentials: HTTPAuthorizationCredentials | None,
     machine_scope_overrides: tuple[str, ...] | None = None,
+    eval_fixture_set: str | None = None,
 ) -> Any:
     """Execute an agent with the given message (tenant-scoped, user or machine auth).
 
@@ -2151,6 +2152,7 @@ async def _chat_with_agent_impl(
                         root_call_id=runtime_call_id,
                         preparation_progress_callback=_publish_preparation_progress,
                         preflight_started_at=preflight_started_at,
+                        eval_fixture_set=eval_fixture_set,
                     )
                     await artifact_types_task
                     if tool_preflight.approval_policy_context is not None:
@@ -2372,6 +2374,7 @@ async def _chat_with_agent_impl(
                 origin_metadata=origin_metadata,
                 root_call_id=lifecycle.runtime_call_id,
                 preflight_started_at=preflight_started_at,
+                eval_fixture_set=eval_fixture_set,
             )
         except HTTPException as exc:
             await _assign_non_stream_run_id_after_preflight_failure(exc)

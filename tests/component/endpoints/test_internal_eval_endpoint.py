@@ -73,6 +73,59 @@ def test_internal_eval_chat_allows_machine_principal(monkeypatch):
     kwargs = chat_mock.await_args.kwargs
     assert kwargs["id"] == "agent-123"
     assert kwargs["current_user"].principal_type == "machine"
+    assert kwargs["eval_fixture_set"] is None
+
+
+def test_internal_eval_chat_accepts_validated_fixture_header(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    client = TestClient(app)
+    chat_mock = AsyncMock(return_value={"events": []})
+    monkeypatch.setattr(internal_evals, "_chat_with_agent_impl", chat_mock)
+
+    response = client.post(
+        "/internal/evals/agent-123/chat",
+        headers={"X-AgentFlow-Eval-Fixture-Set": "demo"},
+        json={"message": "fixture turn", "message_id": "msg-fixture", "stream": False},
+    )
+
+    assert response.status_code == 200
+    assert chat_mock.await_args.kwargs["eval_fixture_set"] == "demo"
+
+
+def test_internal_eval_chat_rejects_unknown_fixture_header(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    client = TestClient(app)
+    chat_mock = AsyncMock(return_value={"events": []})
+    monkeypatch.setattr(internal_evals, "_chat_with_agent_impl", chat_mock)
+
+    response = client.post(
+        "/internal/evals/agent-123/chat",
+        headers={"X-AgentFlow-Eval-Fixture-Set": "unknown"},
+        json={"message": "fixture turn", "message_id": "msg-fixture-bad", "stream": False},
+    )
+
+    assert response.status_code == 422
+    chat_mock.assert_not_awaited()
+
+
+def test_fixture_header_is_ignored_outside_internal_eval_route(monkeypatch):
+    app = FastAPI()
+    app.include_router(execution.router)
+    app.dependency_overrides[execution.get_current_principal] = _user_principal
+    client = TestClient(app)
+    chat_mock = AsyncMock(return_value={"events": []})
+    monkeypatch.setattr(execution, "_chat_with_agent_impl", chat_mock)
+
+    response = client.post(
+        "/agent/agent-123/chat",
+        headers={"X-AgentFlow-Eval-Fixture-Set": "demo"},
+        json={"message": "normal turn", "message_id": "msg-normal", "stream": False},
+    )
+
+    assert response.status_code == 200
+    assert "eval_fixture_set" not in chat_mock.await_args.kwargs
 
 
 def test_internal_eval_chat_rejects_user_principal(monkeypatch):

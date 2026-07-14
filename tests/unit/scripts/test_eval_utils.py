@@ -13,6 +13,7 @@ from scripts.eval.utils import (
     base_eval_scenario_id,
     filter_eval_scenarios,
     load_eval_scenarios,
+    load_local_eval_scenarios,
     normalize_dataset_id,
     parse_logged_calls,
     parse_run_log,
@@ -140,6 +141,13 @@ def test_normalize_dataset_id_rejects_local_json_paths(tmp_path: Path) -> None:
         normalize_dataset_id(str(dataset_path))
 
 
+def test_normalize_dataset_id_rejects_local_namespace_on_windows_separator(monkeypatch) -> None:
+    monkeypatch.setattr(eval_utils.os.path, "sep", "\\")
+
+    with pytest.raises(ValueError, match="hosted Cloudflare dashboard"):
+        normalize_dataset_id("local/demo_smoke/one_turn_greeting")
+
+
 def test_load_eval_scenarios_fetches_remote_scenarios(monkeypatch) -> None:
     monkeypatch.setattr(httpx, "Client", _FakeClient)
 
@@ -184,6 +192,47 @@ def test_load_eval_scenarios_limits_fetch_to_requested_remote_scenarios(monkeypa
 
     assert [ds.id for ds in datasets] == ["scenario_two"]
     assert datasets[0].turns[0].user_message == "find record"
+
+
+def test_checked_in_local_smoke_dataset_uses_safe_namespace() -> None:
+    dataset_file = eval_utils.PROJECT_ROOT / "eval_datasets" / "local" / "demo_smoke.json"
+
+    datasets = load_local_eval_scenarios(str(dataset_file))
+
+    assert len(datasets) == 2
+    assert datasets[0].id == "local/demo_smoke/one_turn_greeting"
+    assert datasets[0].source_conversation_id == "local/demo_smoke"
+    assert datasets[0].turns[0].user_message
+    assert datasets[1].id == "local/demo_smoke/wiki_launch_checklist"
+    assert datasets[1].turns[0].reference_tool_calls == ["load_wiki"]
+    with pytest.raises(ValueError, match="hosted Cloudflare dashboard"):
+        normalize_dataset_id(datasets[0].id)
+
+
+@pytest.mark.parametrize("scenario_id", ["second", "local/smoke/second"])
+def test_load_local_eval_scenarios_accepts_file_or_listed_id(tmp_path: Path, scenario_id: str) -> None:
+    dataset_file = tmp_path / "smoke.json"
+    dataset_file.write_text(
+        json.dumps(
+            [
+                {"id": "first", "source_conversation_id": "local", "turns": []},
+                {"id": "second", "source_conversation_id": "local", "turns": [{"user_message": "hello"}]},
+            ]
+        ),
+        encoding="utf-8",
+    )
+
+    datasets = load_local_eval_scenarios(str(dataset_file), [scenario_id])
+
+    assert [dataset.id for dataset in datasets] == ["local/smoke/second"]
+
+
+def test_load_local_eval_scenarios_rejects_invalid_schema(tmp_path: Path) -> None:
+    dataset_file = tmp_path / "invalid.json"
+    dataset_file.write_text(json.dumps([{"id": "missing-required-fields"}]), encoding="utf-8")
+
+    with pytest.raises(ValueError, match="EvalDataset schema"):
+        load_local_eval_scenarios(str(dataset_file))
 
 
 def test_filter_eval_scenarios_returns_requested_scenarios_in_dataset_order() -> None:

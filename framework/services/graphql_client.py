@@ -209,6 +209,9 @@ class GraphQLClient:
         timeout: float = 30.0,
         max_attempts: int | None = None,
     ) -> dict[str, Any]:
+        from framework.evals.context import guard_business_egress
+
+        guard_business_egress(boundary="graphql_client", operation=operation_name)
         if max_attempts is None:
             attempt_limit = _RETRY_MAX_ATTEMPTS
         elif isinstance(max_attempts, bool) or not isinstance(max_attempts, int) or max_attempts < 1:

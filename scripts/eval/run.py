@@ -17,6 +17,11 @@ Usage:
         --scenario-id eval_records_lookup \
         --tag smoke \
         --output tmp/evals/results_smoke.tsv
+
+    uv run python -m scripts.eval.run \
+        --dataset-file eval_datasets/local/demo_smoke.json \
+        --skip-preflight \
+        --output tmp/evals/demo_smoke.tsv
 """
 
 from __future__ import annotations
@@ -36,7 +41,7 @@ from dotenv import load_dotenv
 import httpx
 
 from scripts.eval.models import EvalDataset, EvalRunResult
-from scripts.eval.utils import list_remote_scenarios, load_eval_scenarios, run_log_key
+from scripts.eval.utils import list_remote_scenarios, load_eval_scenarios, load_local_eval_scenarios, run_log_key
 
 load_dotenv(override=True)
 
@@ -47,6 +52,7 @@ DEFAULT_AGENT_SCOPE = os.environ.get("EVAL_AGENT_SCOPE", "roots")
 DEFAULT_AUTH_MODE = os.environ.get("EVAL_AUTH_MODE", "auto")
 SNC_TENANT_HEADER = "snc-tenant"
 SNC_USERID_HEADER = "snc-userid"
+EVAL_FIXTURE_SET_HEADER = "X-AgentFlow-Eval-Fixture-Set"
 STATIC_AGENT_IDS_BY_NAME = {
     "MainAgent": "314c9222-262c-4110-822f-f81e34b7859f",
     "RecordsAgent": "beab2b99-2910-41b1-ac20-d97128819c39",
@@ -400,7 +406,20 @@ def _auth_context_from_eval_auth(auth: EvalRequestAuth) -> AuthContext:
 
 
 async def _build_auth_context(client: httpx.AsyncClient, args: argparse.Namespace) -> AuthContext:
-    return _auth_context_from_eval_auth(await _resolve_eval_auth(client, args))
+    context = _auth_context_from_eval_auth(await _resolve_eval_auth(client, args))
+    return _with_fixture_set(context, getattr(args, "fixture_set", None))
+
+
+def _with_fixture_set(context: AuthContext, fixture_set: str | None) -> AuthContext:
+    if fixture_set is None:
+        return context
+    if context.mode != "m2m" or context.endpoint_prefix != "/internal/evals":
+        raise ValueError("--fixture-set is only supported with scoped M2M /internal/evals chat")
+    return AuthContext(
+        mode=context.mode,
+        endpoint_prefix=context.endpoint_prefix,
+        headers={**context.headers, EVAL_FIXTURE_SET_HEADER: fixture_set},
+    )
 
 
 def _extract_agents_from_payload(payload: object) -> list[dict]:
@@ -1101,9 +1120,11 @@ def _print_scenarios(scenarios: list[dict]) -> None:
         )
 
 
-async def main():
+def _build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(description="Replay eval scenarios via agent HTTP API")
-    parser.add_argument("--dataset", required=True, help="Remote eval dataset id from the CF dashboard")
+    dataset_source = parser.add_mutually_exclusive_group(required=True)
+    dataset_source.add_argument("--dataset", help="Remote eval dataset id from the CF dashboard")
+    dataset_source.add_argument("--dataset-file", help="Local EvalDataset JSON file (run-only; never hosted)")
     parser.add_argument(
         "--scenario-id",
         action="append",
@@ -1113,6 +1134,12 @@ async def main():
     parser.add_argument("--list-scenarios", action="store_true", help="List scenario ids in the dataset and exit")
     parser.add_argument("--model", default=None, help="Model override for replay")
     parser.add_argument("--temperature", type=float, default=None, help="Temperature override")
+    parser.add_argument(
+        "--fixture-set",
+        choices=["demo"],
+        default=None,
+        help="Use deterministic fixtures (scoped M2M /internal/evals chat only)",
+    )
     parser.add_argument("--tag", default="baseline", help="Tag for this run")
     parser.add_argument("--output", default="results.tsv", help="Output TSV path")
     parser.add_argument("--base-url", default=DEFAULT_BASE_URL, help="AgentFlow server URL")
@@ -1160,7 +1187,11 @@ async def main():
             "Each repeat runs in its own conversation; rows are tagged with run_index 0..k-1."
         ),
     )
-    args = parser.parse_args()
+    return parser
+
+
+async def main():
+    args = _build_parser().parse_args()
 
     if args.repeat < 1:
         print(f"ERROR: --repeat must be >= 1, got {args.repeat}", file=sys.stderr)
@@ -1168,19 +1199,31 @@ async def main():
 
     if args.list_scenarios:
         try:
-            scenarios = list_remote_scenarios(args.dataset)
+            if args.dataset_file:
+                datasets = load_local_eval_scenarios(args.dataset_file, args.scenario_id)
+                scenarios = [
+                    {
+                        "id": dataset.id,
+                        "agent": dataset.agent,
+                        "turn_count": len(dataset.turns),
+                    }
+                    for dataset in datasets
+                ]
+            else:
+                scenarios = list_remote_scenarios(args.dataset)
         except ValueError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             sys.exit(1)
-        if args.scenario_id:
+        if args.scenario_id and not args.dataset_file:
             requested_ids = list(dict.fromkeys(args.scenario_id))
             requested_set = set(requested_ids)
             scenarios = [scenario for scenario in scenarios if scenario["id"] in requested_set]
             found_ids = {scenario["id"] for scenario in scenarios}
             missing = [scenario_id for scenario_id in requested_ids if scenario_id not in found_ids]
             if missing:
+                dataset_label = args.dataset_file or args.dataset
                 print(
-                    f"ERROR: Unknown scenario id(s) for dataset '{args.dataset}': {', '.join(missing)}",
+                    f"ERROR: Unknown scenario id(s) for dataset '{dataset_label}': {', '.join(missing)}",
                     file=sys.stderr,
                 )
                 sys.exit(1)
@@ -1188,7 +1231,10 @@ async def main():
         return
 
     try:
-        datasets = load_eval_scenarios(args.dataset, args.scenario_id)
+        if args.dataset_file:
+            datasets = load_local_eval_scenarios(args.dataset_file, args.scenario_id)
+        else:
+            datasets = load_eval_scenarios(args.dataset, args.scenario_id)
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)
@@ -1201,7 +1247,7 @@ async def main():
     async with httpx.AsyncClient() as client:
         try:
             eval_auth = await _resolve_eval_auth(client, args)
-            auth_context = _auth_context_from_eval_auth(eval_auth)
+            auth_context = _with_fixture_set(_auth_context_from_eval_auth(eval_auth), args.fixture_set)
         except ValueError as exc:
             print(f"ERROR: {exc}", file=sys.stderr)
             sys.exit(1)

@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from dataclasses import dataclass
 from typing import Any
 
@@ -48,7 +49,7 @@ from framework.tools.tool import (
 
 async def _mcp_runtime_placeholder() -> None:
     """Never called; McpTool overrides the execution hook."""
-    raise RuntimeError("McpTool executes through _execute_with_retry")
+    raise RuntimeError("McpTool executes through _execute_live_with_retry")
 
 
 @dataclass(frozen=True)
@@ -146,6 +147,17 @@ class McpTool(Tool):
             timeout=float(execution_timeout),
         )
         self.persistent_tool_type = "mcp"
+
+    def _fixture_arguments(self, validated_args: dict[str, Any]) -> dict[str, Any]:
+        """Hydrate MCP defaults from its JSON Schema, not the no-arg placeholder."""
+        fixture_arguments = dict(validated_args)
+        properties = self._mcp_input_schema.get("properties")
+        if not isinstance(properties, dict):
+            return fixture_arguments
+        for name, property_schema in properties.items():
+            if name not in fixture_arguments and isinstance(property_schema, dict) and "default" in property_schema:
+                fixture_arguments[name] = copy.deepcopy(property_schema["default"])
+        return fixture_arguments
 
     def _parse_and_validate_input(self, input: str | dict[str, Any]) -> dict[str, Any]:
         args = dict(parse_tool_input_to_args(tool_name=self.name, raw_input=input))
@@ -304,7 +316,7 @@ class McpTool(Tool):
                 details={"output": redact_value(structured)},
             ) from exc
 
-    async def _execute_with_retry(
+    async def _execute_live_with_retry(
         self,
         validated_args: dict[str, Any],
         context: ExecutionContext,

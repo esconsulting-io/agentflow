@@ -1220,6 +1220,7 @@ async def _prepare_agent_chat_run(
     context_refs_failure_label: str = "Context reference resolution",
     log_label: str = "agent",
     preflight_started_at: float | None = None,
+    eval_fixture_set: str | None = None,
 ) -> ChatRunPreparation:
     """Gather turn context, build agent input, and persist the user message."""
 
@@ -1614,6 +1615,7 @@ async def _prepare_agent_chat_run(
     )
     request_context.simulate = simulated_workflow_turn
     request_context.origin_type = conversation_origin_type
+    request_context.eval_fixture_set = eval_fixture_set
     if simulated_workflow_turn:
         request_context.add_user_prompt_blocks(
             reminders=[
