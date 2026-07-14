@@ -86,6 +86,7 @@ async def test_lookup_returns_seeded_reference(seeded_kb_document):
     assert reference == {
         "document_id": seeded_kb_document["document_id"],
         "file_path": seeded_kb_document["source_file"],
+        "source_file": seeded_kb_document["source_file"],
         "s3_key": seeded_kb_document["s3_key"],
     }
 

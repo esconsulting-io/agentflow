@@ -46,7 +46,7 @@ class _FakeVectorDBWithoutS3Key:
         return [
             {
                 "document_id": "legacy_upload",
-                "source_file": None,
+                "source_file": "uploads/report.md",
                 "file_hash": None,
                 "chunk_count": 2,
                 "created_at": now,
@@ -58,6 +58,7 @@ class _FakeVectorDBWithoutS3Key:
 class _FakeKBWithoutS3Key:
     _initialized = True
     vector_db_type = "pgvector"
+    source_type = "website"
     source_paths: list[str] = []
     vector_db = _FakeVectorDBWithoutS3Key()
 
@@ -67,8 +68,8 @@ class _FakeWebsiteVectorDB:
         now = datetime(2026, 5, 5, tzinfo=timezone.utc)
         return [
             {
-                "document_id": "https://example.com/pricing",
-                "source_file": "https://example.com/pricing",
+                "document_id": "https://github.com/",
+                "source_file": "https://github.com/",
                 "s3_key": None,
                 "file_hash": "website-hash",
                 "chunk_count": 3,
@@ -88,6 +89,31 @@ class _FakeWebsiteKB:
     source_type = "website"
     source_paths: list[str] = []
     vector_db = _FakeWebsiteVectorDB()
+
+
+class _FakeWebsiteVectorDBWithoutSourceFile:
+    async def list_documents(self) -> list[dict]:
+        now = datetime(2026, 5, 5, tzinfo=timezone.utc)
+        return [
+            {
+                "document_id": "https://docs.example.com/guide",
+                "s3_key": None,
+                "file_hash": "website-hash",
+                "chunk_count": 3,
+                "content_length": 4096,
+                "indexed_size_bytes": 1234,
+                "created_at": now,
+                "updated_at": now,
+            }
+        ]
+
+
+class _FakeWebsiteKBWithoutSourceFile:
+    _initialized = True
+    vector_db_type = "pgvector"
+    source_type = "website"
+    source_paths: list[str] = []
+    vector_db = _FakeWebsiteVectorDBWithoutSourceFile()
 
 
 class _MissingS3:
@@ -119,8 +145,14 @@ async def test_list_kb_files_tolerates_missing_s3_metadata(monkeypatch: pytest.M
     assert response == [
         {
             "filename": "palantir_competitive_landscape.md",
+            "display_name": "palantir_competitive_landscape.md",
             "filepath": "palantir_competitive_landscape.md",
             "document_id": "palantir_competitive_landscape",
+            "viewer_locator": {
+                "source": "knowledge_base",
+                "kb_id": "d4e5f6a7-b8c9-0123-defa-345678901234",
+                "document_id": "palantir_competitive_landscape",
+            },
             "s3_key": "knowledge_bases/d4e5f6a7-b8c9-0123-defa-345678901234/palantir_competitive_landscape.md",
             "file_hash": "abc123",
             "chunk_count": 4,
@@ -131,6 +163,7 @@ async def test_list_kb_files_tolerates_missing_s3_metadata(monkeypatch: pytest.M
             "size_bytes": 2048,
             "size_mb": 0.0,
             "file_type": "MD",
+            "media_type": "text/markdown",
         }
     ]
 
@@ -152,8 +185,9 @@ async def test_list_kb_files_does_not_query_s3_when_document_has_no_s3_key(
 
     assert response == [
         {
-            "filename": "legacy_upload",
-            "filepath": "legacy_upload",
+            "filename": "report.md",
+            "display_name": "report.md",
+            "filepath": "uploads/report.md",
             "document_id": "legacy_upload",
             "s3_key": None,
             "file_hash": None,
@@ -164,7 +198,8 @@ async def test_list_kb_files_does_not_query_s3_when_document_has_no_s3_key(
             "s3_status": "processed",
             "size_bytes": 0,
             "size_mb": 0.0,
-            "file_type": "UNKNOWN",
+            "file_type": "MD",
+            "media_type": "text/markdown",
         }
     ]
 
@@ -186,9 +221,15 @@ async def test_list_kb_files_uses_indexed_website_metadata_when_s3_is_not_applic
 
     assert response == [
         {
-            "filename": "pricing",
-            "filepath": "https://example.com/pricing",
-            "document_id": "https://example.com/pricing",
+            "filename": "github.com",
+            "display_name": "github.com",
+            "filepath": "https://github.com/",
+            "document_id": "https://github.com/",
+            "viewer_locator": {
+                "source": "knowledge_base",
+                "kb_id": "d4e5f6a7-b8c9-0123-defa-345678901234",
+                "document_id": "https://github.com/",
+            },
             "s3_key": None,
             "file_hash": "website-hash",
             "chunk_count": 3,
@@ -199,6 +240,28 @@ async def test_list_kb_files_uses_indexed_website_metadata_when_s3_is_not_applic
             "size_bytes": 1234,
             "size_mb": 0.0,
             "file_type": "HTML",
+            "media_type": "text/plain",
             "source_type": "website",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_list_kb_files_normalizes_url_only_document_before_deriving_metadata(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user) -> _FakeWebsiteKBWithoutSourceFile:
+        return _FakeWebsiteKBWithoutSourceFile()
+
+    monkeypatch.setattr(files_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
+    monkeypatch.setattr(files_endpoint, "get_s3_service", lambda _tenant: _UnexpectedS3Lookup())
+
+    response = await files_endpoint.list_kb_files(
+        id="d4e5f6a7-b8c9-0123-defa-345678901234",
+        current_user=_auth_user(),
+    )
+
+    assert response[0]["file_type"] == "HTML"
+    assert response[0]["media_type"] == "text/plain"
+    assert response[0]["source_type"] == "website"
+    assert "viewer_locator" in response[0]

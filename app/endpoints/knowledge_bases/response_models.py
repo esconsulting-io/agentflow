@@ -2,7 +2,7 @@
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
@@ -51,3 +51,33 @@ class KnowledgeBaseDocumentUploadResponse(BaseModel):
     job_id: str = Field(..., description="Batch job ID to poll for ingestion progress")
     files_queued: int = Field(..., description="Number of files queued for ingestion")
     status: str = Field(..., description="Initial batch job status; poll the batch job for live progress")
+
+
+class KnowledgeBaseDocumentViewerLocator(BaseModel):
+    """Canonical locator shared by KB document metadata and viewer requests."""
+
+    source: Literal["knowledge_base"] = "knowledge_base"
+    kb_id: str = Field(..., description="Authorized knowledge-base ID")
+    document_id: str = Field(..., description="Exact indexed document ID")
+
+
+class KnowledgeBaseDocumentResponse(BaseModel):
+    """Stable metadata shape for one indexed knowledge-base document."""
+
+    filename: str
+    display_name: str
+    filepath: str
+    document_id: str
+    viewer_locator: KnowledgeBaseDocumentViewerLocator | None = None
+    s3_key: str | None = None
+    file_hash: str | None = None
+    chunk_count: int = 0
+    size_bytes: int | None = None
+    size_mb: float | None = None
+    file_type: str | None = None
+    media_type: str | None = None
+    source_type: str | None = None
+    created_at: str | None = None
+    last_modified: str | None = None
+    processing_status: str = "processed"
+    s3_status: str | None = None

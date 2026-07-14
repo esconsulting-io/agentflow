@@ -25,7 +25,11 @@ async def get_chunk_details(
                 "message": f"Chunk with ID '{chunk_id}' not found in knowledge base '{id}'",
             }
         else:
-            chunk_details = document_to_chunk(doc)
+            chunk_details = document_to_chunk(
+                doc,
+                kb_id=str(getattr(kb, "id", id)),
+                default_source_type=getattr(kb, "source_type", None),
+            )
             chunk_details.update(
                 {
                     "chunk_id": chunk_id,

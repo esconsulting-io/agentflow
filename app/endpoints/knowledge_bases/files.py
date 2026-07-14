@@ -6,10 +6,14 @@ from fastapi import Depends, Path  # type: ignore
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.file_metadata import (
     derive_document_file_type,
+    derive_document_viewer_media_type,
+    document_viewer_is_addressable,
     get_document_filename,
     resolve_document_size_bytes,
+    resolve_document_source_type,
 )
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
+from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.services.s3_service import get_s3_service
 from framework.utils.file_utils import get_file_metadata
@@ -39,7 +43,7 @@ async def _get_s3_file_size(
         return None, s3_status
 
 
-@router.get("/{id}/files")
+@router.get("/{id}/files", response_model=list[KnowledgeBaseDocumentResponse])
 async def list_kb_files(id: str = Path(...), current_user: AuthenticatedPrincipal = Depends(get_current_user)):
     kb = await get_authorized_kb_from_database(id, current_user)
 
@@ -62,9 +66,21 @@ async def list_kb_files(id: str = Path(...), current_user: AuthenticatedPrincipa
             )
             size_bytes = resolve_document_size_bytes(doc, s3_size_bytes=s3_size_bytes)
             size_mb = round(size_bytes / (1024 * 1024), 2)
+            filepath = str(doc.get("source_file") or doc.get("document_id") or filename)
+            document_id = str(doc.get("document_id") or filepath)
+            document_metadata = {**doc, "source_file": filepath, "document_id": document_id}
+            source_type = resolve_document_source_type(
+                document_metadata,
+                default_source_type=getattr(kb, "source_type", None),
+            )
             file_type = derive_document_file_type(
                 filename,
-                doc,
+                document_metadata,
+                default_source_type=getattr(kb, "source_type", None),
+            )
+            media_type = derive_document_viewer_media_type(
+                filename,
+                document_metadata,
                 default_source_type=getattr(kb, "source_type", None),
             )
 
@@ -77,8 +93,9 @@ async def list_kb_files(id: str = Path(...), current_user: AuthenticatedPrincipa
 
             file_data = {
                 "filename": filename,
-                "filepath": doc.get("source_file") or doc.get("document_id") or filename,
-                "document_id": doc.get("document_id") or doc.get("source_file") or filename,
+                "display_name": filename,
+                "filepath": filepath,
+                "document_id": document_id,
                 "s3_key": doc.get("s3_key"),
                 "file_hash": doc.get("file_hash"),
                 "chunk_count": doc.get("chunk_count", 0),
@@ -89,8 +106,17 @@ async def list_kb_files(id: str = Path(...), current_user: AuthenticatedPrincipa
                 "size_bytes": size_bytes,
                 "size_mb": size_mb,
                 "file_type": file_type,
+                "media_type": media_type,
             }
-            source_type = doc.get("source_type") or getattr(kb, "source_type", None)
+            if document_viewer_is_addressable(
+                document_metadata,
+                default_source_type=getattr(kb, "source_type", None),
+            ):
+                file_data["viewer_locator"] = {
+                    "source": "knowledge_base",
+                    "kb_id": str(getattr(kb, "id", id)),
+                    "document_id": document_id,
+                }
             if source_type:
                 file_data["source_type"] = source_type
             files_data.append(file_data)
@@ -112,20 +138,59 @@ async def list_kb_files(id: str = Path(...), current_user: AuthenticatedPrincipa
                 except OSError:
                     s3_status = "unknown"
 
-                files_data.append(
-                    {
-                        "filename": file_info["filename"],
-                        "filepath": file_info["filepath"],
-                        "size_bytes": file_info.get("size_bytes", 0),
-                        "size_mb": file_info.get("size_mb", 0.0),
-                        "file_type": file_info.get("file_type", "UNKNOWN"),
-                        "chunk_count": file_info.get("chunk_count", 0) or 0,
-                        "last_modified": file_info.get("last_modified") or "",
-                        "processing_status": file_info.get("processing_status") or "processed",
-                        "s3_status": s3_status,
-                        "s3_key": s3_key,
-                    }
+                document_id = str(file_info.get("document_id") or file_info["filepath"])
+                size_bytes = file_info.get("size_bytes", 0)
+                document_metadata = {
+                    **file_info,
+                    "source_file": file_info["filepath"],
+                    "document_id": document_id,
+                    "s3_key": s3_key,
+                }
+                filename = get_document_filename(document_metadata)
+                source_type = resolve_document_source_type(
+                    document_metadata,
+                    default_source_type=getattr(kb, "source_type", None),
                 )
+                viewer_locator = (
+                    {
+                        "source": "knowledge_base",
+                        "kb_id": str(getattr(kb, "id", id)),
+                        "document_id": document_id,
+                    }
+                    if document_viewer_is_addressable(
+                        document_metadata,
+                        default_source_type=getattr(kb, "source_type", None),
+                    )
+                    else None
+                )
+                file_data = {
+                    "filename": filename,
+                    "display_name": filename,
+                    "filepath": file_info["filepath"],
+                    "document_id": document_id,
+                    "size_bytes": size_bytes,
+                    "size_mb": file_info.get("size_mb", 0.0),
+                    "file_type": derive_document_file_type(
+                        filename,
+                        document_metadata,
+                        default_source_type=getattr(kb, "source_type", None),
+                    ),
+                    "media_type": derive_document_viewer_media_type(
+                        filename,
+                        document_metadata,
+                        default_source_type=getattr(kb, "source_type", None),
+                    ),
+                    "chunk_count": file_info.get("chunk_count", 0) or 0,
+                    "last_modified": file_info.get("last_modified") or "",
+                    "processing_status": file_info.get("processing_status") or "processed",
+                    "s3_status": s3_status,
+                    "s3_key": s3_key,
+                }
+                if viewer_locator is not None:
+                    file_data["viewer_locator"] = viewer_locator
+                if source_type:
+                    file_data["source_type"] = source_type
+                files_data.append(file_data)
             except OSError as e:
                 logger.warning(f"Could not get file info for '{file_path}': {e}")
 

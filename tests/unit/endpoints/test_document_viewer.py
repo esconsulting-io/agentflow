@@ -9,6 +9,7 @@ import pytest
 
 import app.endpoints.document_viewer as document_viewer
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.knowledge.kb_document_lookup import KBDocumentReconstructionLimitError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.asyncio
@@ -27,6 +28,10 @@ def _patch_attachment_metadata(monkeypatch: pytest.MonkeyPatch, metadata: dict[s
         return metadata
 
     monkeypatch.setattr(document_viewer, "get_authorized_attachment_metadata", _authorized_metadata)
+
+
+async def test_document_display_name_matches_canonical_kb_filename_for_root_url() -> None:
+    assert document_viewer._document_display_name("https://github.com/", "https://github.com/") == "github.com"
 
 
 class _FakeS3Service:
@@ -82,8 +87,363 @@ async def test_kb_document_viewer_uses_document_reference(monkeypatch: pytest.Mo
         "size": 14,
         "last_modified": "2026-05-03T12:00:00Z",
         "file_type": "MD",
+        "media_type": "text/markdown",
+        "document_id": "doc-1",
+        "display_name": "report.md",
+        "byte_size": 14,
+        "viewer_locator": {
+            "source": "knowledge_base",
+            "kb_id": "kb-db-id",
+            "document_id": "doc-1",
+        },
         "encoding": "utf-8",
     }
+
+
+async def test_kb_document_viewer_reconstructs_url_document_without_s3(monkeypatch: pytest.MonkeyPatch):
+    state: dict[str, Any] = {}
+
+    async def _authorized_kb(kb_id: str, _current_user: AuthenticatedPrincipal):
+        state["authorized_kb_id"] = kb_id
+        return SimpleNamespace(id="kb-db-id")
+
+    async def _document_reference(kb_id: str, document_id: str | None, file_path: str | None):
+        state["reference"] = {"kb_id": kb_id, "document_id": document_id, "file_path": file_path}
+        return {
+            "document_id": "doc-url",
+            "file_path": "https://github.com/docs",
+            "s3_key": "",
+            "source_type": "website",
+        }
+
+    async def _reconstruct(*, kb_id: str, document_id: str):
+        state["reconstruct"] = {"kb_id": kb_id, "document_id": document_id}
+        return {
+            "document_id": document_id,
+            "file_path": "https://github.com/docs",
+            "s3_key": "",
+            "content": "First extracted block.\n\nSecond extracted block.",
+        }
+
+    def _get_s3_service(_tenant_name: str):
+        raise AssertionError("URL-backed documents must not fall through to S3")
+
+    monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_authorized_kb_from_database", _authorized_kb)
+    monkeypatch.setattr(document_viewer, "lookup_kb_document_reference", _document_reference)
+    monkeypatch.setattr(document_viewer, "reconstruct_kb_document_content", _reconstruct)
+    monkeypatch.setattr(document_viewer, "get_s3_service", _get_s3_service)
+
+    payload = await document_viewer.get_knowledge_base_document_view(
+        current_user=_auth_user(),
+        kb_id="kb-name-or-id",
+        document_id="doc-url",
+        file_path="https://github.com/docs",
+    )
+
+    assert state == {
+        "authorized_kb_id": "kb-name-or-id",
+        "reference": {"kb_id": "kb-db-id", "document_id": "doc-url", "file_path": "https://github.com/docs"},
+        "reconstruct": {"kb_id": "kb-db-id", "document_id": "doc-url"},
+    }
+    assert payload == {
+        "filename": "docs",
+        "file_path": "https://github.com/docs",
+        "content": "First extracted block.\n\nSecond extracted block.",
+        "size": 47,
+        "last_modified": None,
+        "file_type": "HTML",
+        "media_type": "text/plain",
+        "source_type": "website",
+        "document_id": "doc-url",
+        "display_name": "docs",
+        "byte_size": 47,
+        "viewer_locator": {
+            "source": "knowledge_base",
+            "kb_id": "kb-db-id",
+            "document_id": "doc-url",
+        },
+        "encoding": "utf-8",
+    }
+
+
+async def test_kb_document_viewer_keeps_authoritative_metadata_on_s3_path(monkeypatch: pytest.MonkeyPatch):
+    state: dict[str, Any] = {"downloads": [], "metadata_keys": []}
+
+    async def _authorized_kb(_kb_id: str, _current_user: AuthenticatedPrincipal):
+        return SimpleNamespace(id="kb-db-id", source_type="website")
+
+    async def _document_reference(*, kb_id: str, document_id: str | None, file_path: str | None):
+        return {
+            "document_id": "doc-html",
+            "file_path": "uploads/page.html",
+            "s3_key": "knowledge_bases/kb-db-id/page.html",
+            "source_type": "website",
+            "media_type": "text/html",
+        }
+
+    monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_authorized_kb_from_database", _authorized_kb)
+    monkeypatch.setattr(document_viewer, "lookup_kb_document_reference", _document_reference)
+    monkeypatch.setattr(document_viewer, "get_s3_service", lambda _tenant: _FakeS3Service(state))
+
+    payload = await document_viewer.get_knowledge_base_document_view(
+        current_user=_auth_user(),
+        kb_id="kb-1",
+        document_id="doc-html",
+        file_path="uploads/page.html",
+    )
+
+    assert payload["file_type"] == "HTML"
+    assert payload["media_type"] == "text/html"
+    assert payload["source_type"] == "website"
+    assert payload["viewer_locator"] == {
+        "source": "knowledge_base",
+        "kb_id": "kb-db-id",
+        "document_id": "doc-html",
+    }
+
+
+async def test_kb_document_viewer_s3_path_uses_canonical_url_name(monkeypatch: pytest.MonkeyPatch):
+    state: dict[str, Any] = {"downloads": [], "metadata_keys": []}
+
+    async def _authorized_kb(_kb_id: str, _current_user: AuthenticatedPrincipal):
+        return SimpleNamespace(id="kb-db-id", source_type="website")
+
+    async def _document_reference(*, kb_id: str, document_id: str | None, file_path: str | None):
+        return {
+            "document_id": "doc-url",
+            "file_path": "https://github.com/",
+            "s3_key": "knowledge_bases/kb-db-id/github-com.html",
+            "source_type": "website",
+        }
+
+    async def _reconstruct(*, kb_id: str, document_id: str):
+        raise AssertionError("a real S3 key must use the stored object path")
+
+    monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_authorized_kb_from_database", _authorized_kb)
+    monkeypatch.setattr(document_viewer, "lookup_kb_document_reference", _document_reference)
+    monkeypatch.setattr(document_viewer, "reconstruct_kb_document_content", _reconstruct)
+    monkeypatch.setattr(document_viewer, "get_s3_service", lambda _tenant: _FakeS3Service(state))
+
+    payload = await document_viewer.get_knowledge_base_document_view(
+        current_user=_auth_user(),
+        kb_id="kb-1",
+        document_id="doc-url",
+    )
+
+    assert state["downloads"] == [{"s3_key": "knowledge_bases/kb-db-id/github-com.html", "return_content": True}]
+    assert payload["filename"] == "github.com"
+    assert payload["display_name"] == "github.com"
+    assert payload["file_type"] == "HTML"
+    assert payload["media_type"] == "text/html"
+
+
+async def test_kb_document_viewer_explicit_file_path_bypasses_reconstruction(monkeypatch: pytest.MonkeyPatch):
+    state: dict[str, Any] = {"downloads": [], "metadata_keys": []}
+
+    async def _authorized_kb(_kb_id: str, _current_user: AuthenticatedPrincipal):
+        return SimpleNamespace(id="kb-db-id")
+
+    async def _document_reference(*, kb_id: str, document_id: str | None, file_path: str | None):
+        return {"document_id": "doc-1", "file_path": "uploads/doc.md", "s3_key": ""}
+
+    async def _reconstruct(*, kb_id: str, document_id: str):
+        raise AssertionError("explicit file_path must bypass chunk reconstruction")
+
+    def _get_s3_service(_tenant_name: str):
+        return _FakeS3Service(state)
+
+    monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_authorized_kb_from_database", _authorized_kb)
+    monkeypatch.setattr(document_viewer, "lookup_kb_document_reference", _document_reference)
+    monkeypatch.setattr(document_viewer, "reconstruct_kb_document_content", _reconstruct)
+    monkeypatch.setattr(document_viewer, "get_s3_service", _get_s3_service)
+
+    payload = await document_viewer.get_knowledge_base_document_view(
+        current_user=_auth_user(),
+        kb_id="kb-1",
+        file_path="uploads/doc.md",
+    )
+
+    assert state["downloads"] == [{"s3_key": "knowledge_bases/kb-db-id/doc.md", "return_content": True}]
+    assert payload["file_path"] == "uploads/doc.md"
+    assert payload["filename"] == "doc.md"
+
+
+async def test_kb_document_viewer_prefers_authoritative_s3_over_reconstruction(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    state: dict[str, Any] = {"downloads": [], "metadata_keys": []}
+
+    async def _authorized_kb(_kb_id: str, _current_user: AuthenticatedPrincipal):
+        return SimpleNamespace(id="kb-db-id")
+
+    async def _document_reference(*, kb_id: str, document_id: str | None, file_path: str | None):
+        return {
+            "document_id": "doc-url",
+            "file_path": "https://github.com/docs",
+            "s3_key": "knowledge_bases/kb-db-id/docs.html",
+            "source_type": "website",
+        }
+
+    async def _reconstruct(*, kb_id: str, document_id: str):
+        raise AssertionError("a real S3 key is authoritative and must bypass reconstruction")
+
+    def _get_s3_service(_tenant_name: str):
+        return _FakeS3Service(state)
+
+    monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_authorized_kb_from_database", _authorized_kb)
+    monkeypatch.setattr(document_viewer, "lookup_kb_document_reference", _document_reference)
+    monkeypatch.setattr(document_viewer, "reconstruct_kb_document_content", _reconstruct)
+    monkeypatch.setattr(document_viewer, "get_s3_service", _get_s3_service)
+
+    payload = await document_viewer.get_knowledge_base_document_view(
+        current_user=_auth_user(),
+        kb_id="kb-1",
+        document_id="doc-url",
+    )
+
+    assert state["downloads"] == [{"s3_key": "knowledge_bases/kb-db-id/docs.html", "return_content": True}]
+    assert payload["file_type"] == "HTML"
+
+
+async def test_kb_default_website_source_does_not_reconstruct_uploaded_document_with_s3_key(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    state: dict[str, Any] = {"downloads": [], "metadata_keys": []}
+
+    async def _authorized_kb(_kb_id: str, _current_user: AuthenticatedPrincipal):
+        return SimpleNamespace(id="kb-db-id", source_type="website")
+
+    async def _document_reference(*, kb_id: str, document_id: str | None, file_path: str | None):
+        return {
+            "document_id": "doc-upload",
+            "file_path": "uploads/report.md",
+            "s3_key": "knowledge_bases/kb-db-id/report.md",
+        }
+
+    async def _reconstruct(*, kb_id: str, document_id: str):
+        raise AssertionError("KB defaults must not authorize reconstruction without document metadata")
+
+    def _get_s3_service(_tenant_name: str):
+        return _FakeS3Service(state)
+
+    monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_authorized_kb_from_database", _authorized_kb)
+    monkeypatch.setattr(document_viewer, "lookup_kb_document_reference", _document_reference)
+    monkeypatch.setattr(document_viewer, "reconstruct_kb_document_content", _reconstruct)
+    monkeypatch.setattr(document_viewer, "get_s3_service", _get_s3_service)
+
+    payload = await document_viewer.get_knowledge_base_document_view(
+        current_user=_auth_user(),
+        kb_id="kb-1",
+        document_id="doc-upload",
+    )
+
+    assert state["downloads"] == [{"s3_key": "knowledge_bases/kb-db-id/report.md", "return_content": True}]
+    assert payload["file_type"] == "MD"
+    assert payload["media_type"] == "text/markdown"
+    assert payload.get("source_type") is None
+
+
+async def test_kb_document_viewer_rejects_exact_document_without_source_or_s3_key(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    async def _authorized_kb(_kb_id: str, _current_user: AuthenticatedPrincipal):
+        return SimpleNamespace(id="kb-db-id", source_type="website")
+
+    async def _document_reference(*, kb_id: str, document_id: str | None, file_path: str | None):
+        return {
+            "document_id": "doc-upload",
+            "file_path": "uploads/report.md",
+            "s3_key": "",
+        }
+
+    def _get_s3_service(_tenant_name: str):
+        raise AssertionError("an exact document without an authorized source must not guess an S3 key")
+
+    monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_authorized_kb_from_database", _authorized_kb)
+    monkeypatch.setattr(document_viewer, "lookup_kb_document_reference", _document_reference)
+    monkeypatch.setattr(document_viewer, "get_s3_service", _get_s3_service)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await document_viewer.get_knowledge_base_document_view(
+            current_user=_auth_user(),
+            kb_id="kb-1",
+            document_id="doc-upload",
+            file_path="uploads/report.md",
+        )
+
+    assert exc_info.value.status_code == 404
+    assert exc_info.value.detail == "Document 'doc-upload' has no authorized viewer source"
+
+
+async def test_kb_document_viewer_reconstructs_legacy_website_url_without_source_type(
+    monkeypatch: pytest.MonkeyPatch,
+):
+    state: dict[str, Any] = {}
+
+    async def _authorized_kb(_kb_id: str, _current_user: AuthenticatedPrincipal):
+        return SimpleNamespace(id="kb-db-id", source_type="website")
+
+    async def _document_reference(*, kb_id: str, document_id: str | None, file_path: str | None):
+        return {
+            "document_id": "doc-legacy-url",
+            "file_path": "https://github.com/",
+            "s3_key": "",
+        }
+
+    async def _reconstruct(*, kb_id: str, document_id: str):
+        state["reconstruct"] = {"kb_id": kb_id, "document_id": document_id}
+        return {
+            "document_id": document_id,
+            "file_path": "https://github.com/",
+            "s3_key": "",
+            "content": "Legacy extracted content",
+        }
+
+    monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_authorized_kb_from_database", _authorized_kb)
+    monkeypatch.setattr(document_viewer, "lookup_kb_document_reference", _document_reference)
+    monkeypatch.setattr(document_viewer, "reconstruct_kb_document_content", _reconstruct)
+
+    payload = await document_viewer.get_knowledge_base_document_view(
+        current_user=_auth_user(),
+        kb_id="kb-1",
+        document_id="doc-legacy-url",
+    )
+
+    assert state["reconstruct"] == {"kb_id": "kb-db-id", "document_id": "doc-legacy-url"}
+    assert payload["content"] == "Legacy extracted content"
+    assert payload["file_type"] == "HTML"
+    assert payload["media_type"] == "text/plain"
+    assert payload["source_type"] == "website"
+
+
+async def test_kb_document_viewer_rejects_overlarge_reconstruction(monkeypatch: pytest.MonkeyPatch):
+    async def _authorized_kb(_kb_id: str, _current_user: AuthenticatedPrincipal):
+        return SimpleNamespace(id="kb-db-id")
+
+    async def _document_reference(*, kb_id: str, document_id: str | None, file_path: str | None):
+        return {
+            "document_id": "doc-url",
+            "file_path": "https://github.com/docs",
+            "s3_key": "",
+            "source_type": "website",
+        }
+
+    async def _reconstruct(*, kb_id: str, document_id: str):
+        raise KBDocumentReconstructionLimitError("Document exceeds the viewer content limit")
+
+    monkeypatch.setattr("app.endpoints.knowledge_bases.helpers.get_authorized_kb_from_database", _authorized_kb)
+    monkeypatch.setattr(document_viewer, "lookup_kb_document_reference", _document_reference)
+    monkeypatch.setattr(document_viewer, "reconstruct_kb_document_content", _reconstruct)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await document_viewer.get_knowledge_base_document_view(
+            current_user=_auth_user(),
+            kb_id="kb-1",
+            document_id="doc-url",
+        )
+
+    assert exc_info.value.status_code == 413
+    assert exc_info.value.detail == "Document exceeds the viewer content limit"
 
 
 async def test_kb_document_viewer_falls_back_to_scoped_file_path(monkeypatch: pytest.MonkeyPatch):

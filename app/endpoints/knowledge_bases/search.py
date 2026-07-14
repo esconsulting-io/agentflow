@@ -87,7 +87,11 @@ async def search_knowledge_base(
         status_code = 504 if "timeout" in e.message.lower() else 500
         raise HTTPException(status_code=status_code, detail=e.message) from e
 
-    documents = search_documents_payload(search_results)
+    documents = search_documents_payload(
+        search_results,
+        kb_id=str(kb.id),
+        default_source_type=getattr(kb, "source_type", None),
+    )
     return {
         # Search results as UI-friendly chunks.
         "documents": documents,
@@ -156,7 +160,15 @@ async def search_multiple_knowledge_bases(
 
     # Convert results to API format (results -> documents)
     # The shared utility returns "results", API expects "documents"
-    documents = [document_to_chunk(item.get("chunk", {})) for item in result.get("results", [])]
+    kb_source_types = {str(kb.id): getattr(kb, "source_type", None) for kb in knowledge_bases}
+    documents = [
+        document_to_chunk(
+            item.get("chunk", {}),
+            kb_id=item.get("kb_id"),
+            default_source_type=kb_source_types.get(str(item.get("kb_id"))),
+        )
+        for item in result.get("results", [])
+    ]
 
     return {
         "documents": documents,

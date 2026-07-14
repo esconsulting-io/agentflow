@@ -7,15 +7,19 @@ from sqlalchemy import text
 from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.file_metadata import (
     derive_document_file_type,
+    derive_document_viewer_media_type,
+    document_viewer_is_addressable,
     first_document_metadata_int,
     get_document_filename,
     resolve_document_size_bytes,
+    resolve_document_source_type,
 )
 from app.endpoints.knowledge_bases.helpers import (
     ensure_kb_connected,
     get_authorized_kb_from_database,
     knowledge_base_access_predicate,
 )
+from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
 
@@ -189,8 +193,19 @@ async def get_knowledge_base(id: str = Path(...), current_user: AuthenticatedPri
                 size_bytes = resolve_document_size_bytes(doc)
                 filepath = doc.get("source_file") or doc.get("document_id") or filename
                 document_id = doc.get("document_id") or filepath
+                document_metadata = {**doc, "source_file": filepath, "document_id": document_id}
+                viewer_locator = (
+                    {
+                        "source": "knowledge_base",
+                        "kb_id": str(kb.id),
+                        "document_id": str(document_id),
+                    }
+                    if document_viewer_is_addressable(document_metadata, default_source_type=kb.source_type)
+                    else None
+                )
                 file_data = {
                     "filename": filename,
+                    "display_name": filename,
                     "filepath": filepath,
                     "document_id": document_id,
                     "s3_key": doc.get("s3_key"),
@@ -199,13 +214,21 @@ async def get_knowledge_base(id: str = Path(...), current_user: AuthenticatedPri
                     "size_bytes": size_bytes,
                     "file_type": derive_document_file_type(
                         filename,
-                        doc,
+                        document_metadata,
+                        default_source_type=kb.source_type,
+                    ),
+                    "media_type": derive_document_viewer_media_type(
+                        filename,
+                        document_metadata,
                         default_source_type=kb.source_type,
                     ),
                 }
-                source_type = doc.get("source_type") or kb.source_type
+                if viewer_locator is not None:
+                    file_data["viewer_locator"] = viewer_locator
+                source_type = resolve_document_source_type(document_metadata, default_source_type=kb.source_type)
                 if source_type:
                     file_data["source_type"] = source_type
+                KnowledgeBaseDocumentResponse.model_validate(file_data)
                 files_data.append(file_data)
                 total_characters += _estimate_document_characters(
                     doc,
@@ -221,11 +244,41 @@ async def get_knowledge_base(id: str = Path(...), current_user: AuthenticatedPri
             return_exceptions=True,
         )
         for file_path, file_result in zip(kb.source_paths, file_results, strict=True):
-            if isinstance(file_result, Exception):
+            if isinstance(file_result, BaseException):
                 logger.warning(f"Could not get file info for '{file_path}': {file_result}")
             else:
-                files_data.append(file_result)
                 size_bytes = file_result.get("size_bytes", 0)
+                source_file = str(file_result.get("filepath") or file_path)
+                document_id = str(file_result.get("document_id") or source_file)
+                document_metadata = {**file_result, "source_file": source_file, "document_id": document_id}
+                filename = get_document_filename(document_metadata)
+                file_result = {
+                    **file_result,
+                    "filename": filename,
+                    "display_name": filename,
+                    "document_id": document_id,
+                    "file_type": derive_document_file_type(
+                        filename,
+                        document_metadata,
+                        default_source_type=kb.source_type,
+                    ),
+                    "media_type": derive_document_viewer_media_type(
+                        filename,
+                        document_metadata,
+                        default_source_type=kb.source_type,
+                    ),
+                }
+                if document_viewer_is_addressable(document_metadata, default_source_type=kb.source_type):
+                    file_result["viewer_locator"] = {
+                        "source": "knowledge_base",
+                        "kb_id": str(kb.id),
+                        "document_id": document_id,
+                    }
+                source_type = resolve_document_source_type(document_metadata, default_source_type=kb.source_type)
+                if source_type:
+                    file_result["source_type"] = source_type
+                KnowledgeBaseDocumentResponse.model_validate(file_result)
+                files_data.append(file_result)
                 total_characters += size_bytes
 
     total_chunks = kb_stats["total_chunks"]
