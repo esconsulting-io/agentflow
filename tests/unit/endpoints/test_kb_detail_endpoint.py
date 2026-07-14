@@ -81,7 +81,7 @@ class _FakeWebsiteKB:
     def to_dict(self) -> dict:
         return {
             "id": self.id,
-            "name": "Customer Website",
+            "name": "Public Documentation",
             "defaults": {"should_not_leak": True},
         }
 
@@ -130,7 +130,7 @@ class _FakeLegacyWebsiteKB:
         self._initialized = False
 
     def to_dict(self) -> dict:
-        return {"id": self.id, "name": "Legacy Customer Website", "defaults": {"should_not_leak": True}}
+        return {"id": self.id, "name": "Legacy Website Index", "defaults": {"should_not_leak": True}}
 
     async def get_stats(self) -> dict:
         now = datetime(2026, 5, 5, tzinfo=timezone.utc)

@@ -10,9 +10,6 @@ Exercises:
   templated brand skill is read-only via the skill CRUD path.
 - ``POST /brand-profile/regenerate`` blocks until the LLM returns and
   overwrites the profile with the new suggestion (HTTP + LLM stubbed).
-- KB binding: customer_website KB syncs once ``tenant_config.website_url``
-  is set, returns None until then.
-
 Runs against a real tenant Postgres (``DATABASE_URL`` required). The LLM
 suggestion and outbound HTTP fetch are stubbed at the module boundary.
 """
@@ -29,7 +26,6 @@ import sqlalchemy as sa
 from app.asgi import app
 from app.middleware.auth0_middleware import get_current_user
 from framework.database.connection import get_database, set_current_tenant
-from framework.knowledge.kb_templates import load_system_kb_template_kwargs
 from framework.services.brand_profile_service import _SINGLETON_ID as PROFILE_SINGLETON
 from framework.services.tenant_config_service import (
     _SINGLETON_ID as CONFIG_SINGLETON,
@@ -270,31 +266,6 @@ async def test_direct_brand_skill_delete_returns_409(admin_client):
     async with admin_client as client:
         resp = await client.delete("/api/v1/skills/brand")
     assert resp.status_code == 409
-
-
-# ---------------------------------------------------------------------------
-# KB binding resolution
-# ---------------------------------------------------------------------------
-
-
-async def test_kb_binding_unresolved_skips_template():
-    """customer_website KB should not appear in seed kwargs when website_url is NULL."""
-    kwargs = await load_system_kb_template_kwargs(TENANT)
-    keys = [k.get("name") for k in kwargs]
-    assert "Customer Website" not in keys
-
-
-async def test_kb_binding_resolves_when_website_url_set(admin_client):
-    async with admin_client as client:
-        await client.put(
-            "/api/v1/tenant/brand-assets",
-            json={"website_url": "https://example.com/"},
-        )
-    kwargs = await load_system_kb_template_kwargs(TENANT)
-    matched = [k for k in kwargs if k.get("name") == "Customer Website"]
-    assert matched, "customer_website KB should sync once website_url is set"
-    config = matched[0]
-    assert config.get("source_paths") == ["https://example.com/"]
 
 
 # ---------------------------------------------------------------------------

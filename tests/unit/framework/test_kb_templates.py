@@ -5,7 +5,7 @@ import pytest
 from app.endpoints.knowledge_bases import templates as templates_endpoint
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.knowledge import refresh as refresh_service
-from framework.knowledge.kb_templates import scan_kb_template_root
+from framework.knowledge.kb_templates import default_kb_template_root, scan_kb_template_root
 from framework.knowledge.sources.website import WebsiteIngestionError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -14,6 +14,17 @@ def _auth_user(tenant_name: str) -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name=tenant_name
     )
+
+
+def test_bundled_kb_catalog_excludes_retired_demo_seeds() -> None:
+    retired_ids = {
+        "1c5c4f0b-2b6b-4e62-8b35-1d9c7e8a0001",
+        "a1b2c3d4-e5f6-7890-abcd-ef1234567890",
+        "b2c3d4e5-f6a7-8901-bcde-f12345678901",
+    }
+    bundled_templates = scan_kb_template_root(default_kb_template_root())
+
+    assert retired_ids.isdisjoint(template.id for template in bundled_templates)
 
 
 def test_scan_file_kb_template_resolves_source_path(tmp_path: Path) -> None:
@@ -26,7 +37,7 @@ def test_scan_file_kb_template_resolves_source_path(tmp_path: Path) -> None:
         """
 schema_version: 1
 kind: knowledge_base_template
-id: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+id: c3d4e5f6-a7b8-4012-9cde-234567890123
 name: Seed KB
 description: Seed docs
 tenants: [syncly]
@@ -54,14 +65,14 @@ defaults:
 
 def test_dynamic_website_template_is_recipe_only(tmp_path: Path) -> None:
     root = tmp_path / "knowledge_bases"
-    template_dir = root / "customer_website"
+    template_dir = root / "public_documentation"
     template_dir.mkdir(parents=True)
     (template_dir / "KB.yaml").write_text(
         """
 schema_version: 1
 kind: knowledge_base_template
 template_only: true
-name: Customer Website
+name: Public Documentation
 description: Website recipe
 agents: [MainAgent]
 source:
@@ -88,7 +99,7 @@ defaults:
 
 def test_template_only_recipe_still_respects_tenant_filter(tmp_path: Path) -> None:
     root = tmp_path / "knowledge_bases"
-    template_dir = root / "customer_website"
+    template_dir = root / "public_documentation"
     template_dir.mkdir(parents=True)
     (template_dir / "KB.yaml").write_text(
         """
@@ -205,7 +216,7 @@ source:
             """
 schema_version: 1
 kind: knowledge_base_template
-id: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+id: c3d4e5f6-a7b8-4012-9cde-234567890123
 name: Bad Types
 description: Bad manifest
 tenants: syncly
@@ -219,7 +230,7 @@ source:
             """
 schema_version: 1
 kind: knowledge_base_template
-id: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+id: c3d4e5f6-a7b8-4012-9cde-234567890123
 name: Bad Types
 description: Bad manifest
 tenants: [' syncly']
@@ -233,7 +244,7 @@ source:
             """
 schema_version: 1
 kind: knowledge_base_template
-id: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+id: c3d4e5f6-a7b8-4012-9cde-234567890123
 name: ' Bad Types'
 description: Bad manifest
 source:
@@ -246,7 +257,7 @@ source:
             """
 schema_version: 1
 kind: knowledge_base_template
-id: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+id: c3d4e5f6-a7b8-4012-9cde-234567890123
 name: Bad Types
 description: ' Bad manifest'
 source:
@@ -259,7 +270,7 @@ source:
             """
 schema_version: 1
 kind: knowledge_base_template
-id: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+id: c3d4e5f6-a7b8-4012-9cde-234567890123
 name: Bad Types
 description: Bad manifest
 source:
@@ -272,7 +283,7 @@ source:
             """
 schema_version: 1
 kind: knowledge_base_template
-id: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+id: c3d4e5f6-a7b8-4012-9cde-234567890123
 name: Bad Types
 description: Bad manifest
 defaults:
@@ -287,7 +298,7 @@ source:
             """
 schema_version: 1
 kind: knowledge_base_template
-id: a1b2c3d4-e5f6-7890-abcd-ef1234567890
+id: c3d4e5f6-a7b8-4012-9cde-234567890123
 name: Bad Types
 description: Bad manifest
 defaults:

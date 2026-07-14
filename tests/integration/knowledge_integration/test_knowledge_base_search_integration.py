@@ -366,7 +366,7 @@ class TestKnowledgeBaseSearchIntegration:
             print(f"First result without reranking: {first_without_reranking[:100]}...")
 
     @pytest.mark.asyncio
-    async def test_api_endpoint_integration(self):
+    async def test_api_endpoint_integration(self, kb_with_reranking):
         """Test the actual API endpoint with real HTTP requests."""
 
         # Start server (assumes it's running on localhost:8000)
@@ -381,26 +381,20 @@ class TestKnowledgeBaseSearchIntegration:
             assert isinstance(kb_list, list)
             assert len(kb_list) > 0, "No knowledge bases found"
 
-            # Find playbook KB (should have reranking enabled)
-            playbook_kb = None
-            for kb in kb_list:
-                if kb.get("name") == "playbook":
-                    playbook_kb = kb
-                    break
-
-            assert playbook_kb is not None, "Playbook KB not found"
-            assert playbook_kb.get("enable_reranking") is True, "Playbook KB should have reranking enabled"
+            fixture_kb = next((kb for kb in kb_list if kb.get("id") == kb_with_reranking.id), None)
+            assert fixture_kb is not None, "Fixture KB not found"
+            assert fixture_kb.get("enable_reranking") is True, "Fixture KB should have reranking enabled"
 
             # Test 2: Search the KB with correct parameters
             search_data = {
-                "query": "customer success",
+                "query": "machine learning",
                 "search_type": "hybrid",
                 "limit": 5,
                 "similarity_threshold": 0.3,
             }
 
             response = await client.post(
-                f"{base_url}/knowledge-bases/{playbook_kb['id']}/search",
+                f"{base_url}/knowledge-bases/{fixture_kb['id']}/search",
                 json=search_data,
             )
 
@@ -425,10 +419,8 @@ class TestKnowledgeBaseSearchIntegration:
                 assert len(doc["content"]) > 0
 
     @pytest.mark.asyncio
-    async def test_global_kb_configuration(self):
-        """Test that KB configuration is loaded from database correctly."""
-
-        # Check that KBs are loaded from database (migration 017)
+    async def test_global_kb_configuration(self, kb_without_reranking):
+        """Test that a fixture KB configuration round-trips through the database."""
         import sqlalchemy as sa
 
         from framework.database.connection import get_database
@@ -437,26 +429,17 @@ class TestKnowledgeBaseSearchIntegration:
         db = await get_database()
         async with db.async_session_factory() as session:
             result = await session.execute(
-                sa.select(KnowledgeBaseModel)
-                .where(
-                    sa.or_(
-                        KnowledgeBaseModel.name == "Customer Success Playbook", KnowledgeBaseModel.name == "playbook"
-                    )
-                )
-                .limit(1)  # Just get one record
+                sa.select(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb_without_reranking.id)
             )
-            playbook_record = result.scalar_one_or_none()
+            kb_record = result.scalar_one_or_none()
 
-        assert playbook_record is not None, "Customer Success Playbook not found in database"
-        assert playbook_record.config["vector_db_type"] == "pgvector"
+        assert kb_record is not None, "Fixture knowledge base not found in database"
+        assert kb_record.config["vector_db_type"] == "pgvector"
 
-        # Load KB from database
-        kb = await KnowledgeBase.load_from_database(str(playbook_record.id))
+        kb = await KnowledgeBase.load_from_database(str(kb_record.id))
         assert kb is not None, "KB should load from database"
-        assert kb.name in ["Customer Success Playbook", "playbook"]
+        assert kb.name == kb_without_reranking.name
         assert kb.vector_db_type == "pgvector"
-
-        # Verify KB has proper multi-tenancy fields
         assert kb.tenant_id is not None, "KB should have tenant_id"
         assert isinstance(kb.is_public, bool), "KB should have is_public field"
 

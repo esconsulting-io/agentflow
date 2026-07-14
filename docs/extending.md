@@ -223,14 +223,14 @@ logged.
 
 ## Adding a code-managed KB template
 
-Tenant-created KBs are DB/API owned. Use a KB template when you want a repeatable product seed, demo KB, or customer onboarding recipe:
+Tenant-created KBs are DB/API owned. Use a KB template when you want a repeatable product seed or onboarding recipe:
 
 ```yaml
 schema_version: 1
 kind: knowledge_base_template
 template_only: true
-name: Customer Website
-description: Public website content for a customer tenant.
+name: Public Documentation
+description: Public documentation content for a tenant.
 agents: [MainAgent]
 source:
   type: website
@@ -240,7 +240,7 @@ source:
     max_pages: 20
     delay_seconds: 1.0
 defaults:
-  group: Customer
+  group: Knowledge Bases
   icon: web-crawl
   chunking:
     strategy: html
@@ -268,7 +268,7 @@ my_app/content/
   skills/
     my_playbook/SKILL.md
   knowledge_bases/
-    customer_website/KB.yaml
+    public_documentation/KB.yaml
   entity_resolvers/
     my_system.py
 ```

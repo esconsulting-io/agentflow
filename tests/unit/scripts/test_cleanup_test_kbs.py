@@ -20,8 +20,8 @@ def test_cleanup_script_flags_test_kb_names(name: str) -> None:
 @pytest.mark.parametrize(
     "name",
     [
-        "Customer Success Playbook",
-        "Customer Website",
+        "Production Operations Handbook",
+        "Public Documentation",
         "BMW Supply Chain Operations Playbook",
         None,
         "",

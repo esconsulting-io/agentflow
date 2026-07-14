@@ -14,10 +14,10 @@ Usage:
 
     system_kb(
         id="a1b2c3d4-...",
-        name="Customer Success Playbook",
-        description="Internal playbook for customer success",
+        name="Operations Handbook",
+        description="Internal operations guidance",
         agents=["MainAgent"],
-        tags=["customer-success", "playbook"],
+        tags=["operations", "handbook"],
         icon="book",
         icon_color="green",
     )

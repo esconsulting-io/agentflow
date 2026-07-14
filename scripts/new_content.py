@@ -3,7 +3,7 @@
 Examples:
     uv run python scripts/new_content.py prompt fiscal_year --agent MainAgent
     uv run python scripts/new_content.py skill qbr-prep --agent MainAgent
-    uv run python scripts/new_content.py kb-template customer_website --agent MainAgent
+    uv run python scripts/new_content.py kb-template public_documentation --agent MainAgent
 """
 
 from __future__ import annotations

@@ -209,7 +209,7 @@ async def test_kb_document_viewer_rejects_chunk_backed_document_without_s3(
     async def _document_reference(*, kb_id: str, document_id: str | None, file_path: str | None):
         return {
             "document_id": "doc-1",
-            "file_path": "customer_success_playbook.txt",
+            "file_path": "operations_handbook.txt",
             "s3_key": "",
             "source_type": "text",
         }

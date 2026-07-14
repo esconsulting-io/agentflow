@@ -333,13 +333,18 @@ class TestAdvancedFeaturesEffectiveness:
             )
             assert baseline_response.status_code == 200
             baseline_results = baseline_response.json()["documents"]
+            assert baseline_results, "Metadata filtering requires at least one baseline result"
+            source_file = baseline_results[0].get("metadata", {}).get("source_file") or baseline_results[0].get(
+                "chunk", {}
+            ).get("metadata", {}).get("source_file")
+            assert source_file, "Baseline result is missing source_file metadata"
 
             # Enhanced: Search with metadata filtering
             enhanced_search = {
                 "query": "customer",
                 "search_type": "hybrid",
                 "limit": 5,
-                "metadata_filters": {"source_file": "customer_success_playbook.txt"},
+                "metadata_filters": {"source_file": source_file},
             }
 
             enhanced_response = await client.post(
@@ -360,7 +365,11 @@ class TestAdvancedFeaturesEffectiveness:
             # Verify all filtered results actually match the filter
             if enhanced_results:
                 filter_compliance = all(
-                    "customer_success_playbook.txt" in r.get("chunk", {}).get("metadata", {}).get("source_file", "")
+                    source_file
+                    == (
+                        r.get("metadata", {}).get("source_file")
+                        or r.get("chunk", {}).get("metadata", {}).get("source_file")
+                    )
                     for r in enhanced_results
                 )
                 print(f"   Filter compliance: {filter_compliance}")

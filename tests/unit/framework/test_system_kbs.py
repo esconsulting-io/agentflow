@@ -143,6 +143,35 @@ async def test_sync_system_kbs_deactivates_removed_managed_kbs():
 
 
 @pytest.mark.asyncio
+async def test_sync_system_kbs_empty_catalog_deactivates_all_managed_rows_and_assignments():
+    db = _DB()
+
+    stats = await sync_system_kbs(db, specs=[])
+
+    statements = [statement for statement, _params in db.session.executed]
+    assert not any("INSERT INTO knowledge_bases" in statement for statement in statements)
+
+    assignment_deactivation = next(
+        statement
+        for statement in statements
+        if "UPDATE agent_knowledge_bases" in statement and "FROM knowledge_bases kb, agents a" in statement
+    )
+    assert "a.is_system_agent = true" in assignment_deactivation
+    assert "kb.extra_metadata @>" in assignment_deactivation
+    assert '"managed_by": "system_kb"' in assignment_deactivation
+
+    kb_deactivation = next(
+        statement
+        for statement in statements
+        if "UPDATE knowledge_bases" in statement and "SET is_active = false" in statement
+    )
+    assert "extra_metadata @>" in kb_deactivation
+    assert '"managed_by": "system_kb"' in kb_deactivation
+    assert stats["kbs_deactivated"] == 1
+    assert stats["kb_assignments_pruned"] == 1
+
+
+@pytest.mark.asyncio
 async def test_sync_system_kbs_with_sources_stays_catalog_only(monkeypatch: pytest.MonkeyPatch):
     db = _DB()
     spec = SystemKBSpec(

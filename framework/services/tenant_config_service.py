@@ -4,9 +4,8 @@ The ``tenant_config`` table holds a single row per tenant DB with settings
 that apply to the whole tenant — ``monthly_budget_usd`` (per-tenant LLM spend
 cap that overrides :data:`config.settings.LLM_BUDGET_PER_TENANT`), LLM
 ``service_tier``, plus four brand-asset URLs (``website_url``, ``favicon_url``,
-``logo_url``, ``icon_url``) consumed by the ``brand`` skill renderer and the
-``customer_website`` KB template binding, plus fixed prompt guardrail
-instructions.
+``logo_url``, ``icon_url``) consumed by the ``brand`` skill renderer, plus fixed
+prompt guardrail instructions.
 
 Reads go through a short-TTL in-process cache because the effective cap
 is resolved on every LLM call (see

@@ -3,8 +3,8 @@
 Adds a per-tenant ``brand_profile`` singleton table that holds the structured
 fields (company name, voice, colors, fonts, etc.) consumed by the templated
 ``brand`` skill at bootstrap render time, and four brand-asset URL columns on
-``tenant_config`` (website + favicon + logo + icon) so the same tenant URL can
-be reused by KB ``customer_website`` binding and any future tenant feature.
+``tenant_config`` (website + favicon + logo + icon) for the brand renderer and
+future tenant features.
 
 Shape notes:
 
