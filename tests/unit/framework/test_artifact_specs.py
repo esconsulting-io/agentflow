@@ -17,6 +17,7 @@ from framework.artifacts.progress import (
 )
 from framework.artifacts.specs import (
     ArtifactContentValidationError,
+    artifact,
     get_content_schema,
     normalize_artifact_content,
 )
@@ -52,6 +53,19 @@ def test_inline_artifacts_do_not_auto_open_sidebar():
     assert _DEFAULTS["magazine"].auto_open == "never"
     assert _DEFAULTS["podcast_episode"].display_mode == "inline"
     assert _DEFAULTS["podcast_episode"].auto_open == "never"
+
+
+def test_artifact_decorator_rejects_retired_canvas_display_mode():
+    with pytest.raises(ValueError, match="display_mode must be one of"):
+
+        @artifact(
+            artifact_type="retired_canvas_artifact",
+            label="Retired canvas artifact",
+            description="Used to verify that canvas is no longer an accepted display mode.",
+            display_mode="canvas",
+        )
+        def _summarize(_content: dict) -> dict:
+            return {}
 
 
 def test_model_council_is_tool_driven_not_xml_streamed():
@@ -661,7 +675,7 @@ EXPECTED_ARTIFACTS = {
         "requires_review": True,
         "review_resolves_on": ("sent",),
         "default_agents": ["MainAgent", "EmailsAgent"],
-        "display_mode": "canvas",
+        "display_mode": "panel",
     },
     "draft_meeting_invite": {
         "label": "Meeting Invitation",
@@ -682,7 +696,7 @@ EXPECTED_ARTIFACTS = {
         "requires_review": True,
         "review_resolves_on": ("sent", "scheduled"),
         "default_agents": ["MainAgent"],
-        "display_mode": "canvas",
+        "display_mode": "panel",
     },
     "draft_task": {
         "label": "Task",
@@ -745,7 +759,7 @@ EXPECTED_ARTIFACTS = {
         "in_progress_status": "Loading",
         "supports_streaming": False,
         "default_agents": ["MainAgent", "RecordsAgent"],
-        "display_mode": "canvas",
+        "display_mode": "panel",
     },
     "calendar": {
         "label": "Calendar",
@@ -1092,7 +1106,7 @@ class TestGroupBContentSchemas:
 
 
 class TestGroupCSlackNonStreaming:
-    """Regression: slack history artifacts are non-streaming canvas results.
+    """Regression: Slack history artifacts are non-streaming panel results.
 
     On pristine es/main both defaulted to ``supports_streaming=True`` /
     ``display_mode="panel"``, so the streaming middleware buffered tool-result
@@ -1100,8 +1114,8 @@ class TestGroupCSlackNonStreaming:
     """
 
     @pytest.mark.parametrize("type_name", ["slack_channel_history", "slack_thread_history"])
-    def test_slack_history_is_canvas_and_not_streaming(self, type_name):
+    def test_slack_history_is_panel_and_not_streaming(self, type_name):
         default = get_artifact_default(type_name)
         assert default is not None
         assert default.supports_streaming is False
-        assert default.display_mode == "canvas"
+        assert default.display_mode == "panel"

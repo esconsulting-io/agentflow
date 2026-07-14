@@ -1,9 +1,8 @@
 """Tests for ``GET /artifact-types`` — the catalog list payload.
 
-Mirrors ``test_skills_list_endpoint.py``: the SPA's Artifact Types
-settings surface needs an "Agents" column populated from the
-``agent_artifacts`` junction joined to ``agents``. Names must arrive
-sorted, with an empty list for unbound types.
+The catalog keeps agent bindings for assignment consumers even though the
+Artifact settings table no longer renders them. Names must arrive sorted,
+with an empty list for unbound types.
 """
 
 from __future__ import annotations
@@ -90,6 +89,20 @@ async def test_list_endpoint_populates_agents_per_artifact_type(monkeypatch: pyt
     assert response[0]["agents"] == ["AccountAgent"]
     assert response[1]["agents"] == []
     assert response[2]["agents"] == ["MainAgent", "ResearchAgent"]
+    assert [item["origin"] for item in response] == ["system", "system", "system"]
+
+
+def test_artifact_type_requests_reject_retired_canvas_display_mode() -> None:
+    with pytest.raises(ValidationError):
+        artifact_types_endpoint.ArtifactTypeCreateRequest(
+            name="canvas_artifact",
+            description="Canvas artifact",
+            label="Canvas artifact",
+            display_mode="canvas",
+        )
+
+    with pytest.raises(ValidationError):
+        artifact_types_endpoint.ArtifactTypeUpdateRequest(display_mode="canvas")
 
 
 @pytest.mark.asyncio
@@ -665,6 +678,7 @@ async def test_create_artifact_type_assigns_main_agent(monkeypatch: pytest.Monke
     assert create_calls[0]["agent_id"] == "agent-main-id"
     assert create_calls[0]["name"] == "custom_artifact"
     assert response["agents"] == [artifact_types_endpoint.MAIN_AGENT_NAME]
+    assert response["origin"] == "user"
 
 
 @pytest.mark.asyncio

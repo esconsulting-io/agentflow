@@ -1170,6 +1170,7 @@ class ArtifactModel(Base):
     is_active = Column(Boolean, default=True, nullable=False)
 
     __table_args__ = (
+        sa.CheckConstraint("display_mode IN ('panel', 'inline')", name="check_artifacts_display_mode"),
         Index("idx_artifacts_name", "name", unique=True),
         Index("idx_artifacts_enabled_active", "enabled", "is_active"),
         Index("idx_artifacts_is_active", "is_active"),

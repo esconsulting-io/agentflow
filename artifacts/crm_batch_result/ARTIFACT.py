@@ -43,7 +43,7 @@ class CrmBatchResultContent(BaseModel):
         "never author rows by hand."
     ),
     content_schema=CrmBatchResultContent,
-    display_mode="canvas",
+    display_mode="panel",
     agent=["MainAgent", "RecordsAgent"],
 )
 def summarize(result: dict[str, Any]) -> dict[str, Any]:

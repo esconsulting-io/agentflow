@@ -46,7 +46,7 @@ def _artifact_count(result: dict[str, Any]) -> int:
     default_status="Completed",
     in_progress_status="Running Python",
     supports_streaming=False,
-    display_mode="canvas",
+    display_mode="panel",
     auto_open="on_complete",
     description=(
         "Dormant preview contract for future sandboxed Python execution results. "

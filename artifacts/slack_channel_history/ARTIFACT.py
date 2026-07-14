@@ -10,7 +10,7 @@ from framework.artifacts import artifact
     default_status="Loaded",
     in_progress_status="Loading",
     supports_streaming=False,
-    display_mode="canvas",
+    display_mode="panel",
     description="A rendered view of a Slack channel's message history. Surface it by emitting the ref tag when the tool result carries a cache_id, otherwise wrap the raw JSON payload inline in the same tag; use when the user wants to see a channel's recent messages.",
     agent=["MainAgent"],
 )

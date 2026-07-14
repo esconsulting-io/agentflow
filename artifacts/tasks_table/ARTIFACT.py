@@ -26,7 +26,7 @@ class TaskUpdatedSummary(TaskActionSummary):
     default_status="Loaded",
     in_progress_status="Loading",
     supports_streaming=False,
-    display_mode="canvas",
+    display_mode="panel",
     # Events are per-event, not state transitions: each user mutation posts
     # to ``POST /artifacts/{id}/action`` with its own ``at``. ``EventAction``
     # routes them to the ``/action`` endpoint and away from the state-diff

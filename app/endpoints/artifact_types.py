@@ -76,7 +76,7 @@ async def _require_artifact_type_write(current_user: AuthenticatedPrincipal) -> 
 # uses clean; hyphens would force tag quoting and block Python identifier
 # pairing.
 _NAME_PATTERN = r"^[a-z0-9_]+$"
-ArtifactDisplayMode = Literal["panel", "canvas", "inline"]
+ArtifactDisplayMode = Literal["panel", "inline"]
 
 
 def _is_custom_artifact(spec: Artifact) -> bool:
@@ -159,7 +159,7 @@ def _spec_to_dict(spec: Artifact, *, agents: list[str], include_body: bool = Fal
         "available": spec.is_available,
         "available_in_catalog": spec.is_available_in_catalog,
         "registered_to_agent": spec.is_registered_to_agent,
-        "origin": "custom" if custom else "system",
+        "origin": "user" if custom else "system",
         "editable": custom,
         "managed": False,
         "created_by_user_id": spec.created_by_user_id,

@@ -60,7 +60,7 @@ if TYPE_CHECKING:
 _NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
 _MAX_NAME_LENGTH = 64
 _AUTO_OPEN_VALUES = {"never", "on_start", "on_progress", "on_output", "on_complete"}
-_DISPLAY_MODE_VALUES = {"panel", "canvas", "inline"}
+_DISPLAY_MODE_VALUES = {"panel", "inline"}
 
 # In-memory registries populated at import time by ``@artifact``. These are
 # the source of truth for the per-event contract (event action names + their
