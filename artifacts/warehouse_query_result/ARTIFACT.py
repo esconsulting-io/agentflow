@@ -17,7 +17,7 @@ from typing import Any, Literal
 from pydantic import BaseModel, ConfigDict, Field
 
 from framework.artifacts import StateAction, artifact
-from framework.tools.result_summarizers import ALWAYS_CACHE, CACHED_RESULT_USAGE_HINT, TTL_CRM, register_cached_tool
+from framework.tools.result_summarizers import CACHED_RESULT_USAGE_HINT, TTL_CRM, register_cached_tool
 
 _INLINE_ROW_THRESHOLD = 10
 _SAMPLE_ROW_COUNT = 5
@@ -128,6 +128,5 @@ register_cached_tool(
     tool_name="execute_sql",
     summarizer=summarize,
     ttl_seconds=TTL_CRM,
-    cache_threshold=ALWAYS_CACHE,
     items_key="records",
 )

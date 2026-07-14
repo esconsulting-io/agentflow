@@ -7,12 +7,11 @@ from __future__ import annotations
 import asyncio
 from collections.abc import AsyncGenerator
 from typing import Annotated, Any
-import uuid
 
 from pydantic import Field, ValidationError
 from typing_extensions import NotRequired, TypedDict
 
-from framework import tool
+from framework import ToolRuntimeContext, tool
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import is_interactive_client
 from framework.exceptions import ToolError, ToolExecutionError
@@ -161,7 +160,8 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
 )
 async def ask_question(
     questions: Annotated[list[QuestionPayload], Field(min_length=1, max_length=_MAX_QUESTIONS)],
-    **kwargs,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[Any, None]:
     """
     Ask structured questions and pause until user feedback is submitted.
@@ -178,19 +178,16 @@ async def ask_question(
             Choice-only questions require at least two options.
             Never call this tool without the `questions` array.
 
-    Remaining kwargs are framework-injected (call_id, conversation_id, etc.).
     """
     parsed_questions = _validate_questions(questions)
 
-    call_id = kwargs.get("call_id")
-    if not isinstance(call_id, str) or not call_id:
-        call_id = f"question_{uuid.uuid4().hex[:8]}"
+    call_id = runtime.execution.call_id
 
     request = QuestionRequest(
         tool_name="ask_question",
         questions=parsed_questions,
-        conversation_id=kwargs.get("conversation_id"),
-        user_id=kwargs.get("user_id"),
+        conversation_id=runtime.conversation.conversation_id,
+        user_id=runtime.identity.user_id,
         call_id=call_id,
     )
     required_content = {
@@ -204,8 +201,8 @@ async def ask_question(
     question_required_event = Event(
         type=EventType.QUESTION_REQUIRED,
         call_id=call_id,
-        parent_call_id=kwargs.get("parent_call_id"),
-        root_call_id=kwargs.get("root_call_id"),
+        parent_call_id=runtime.execution.parent_call_id,
+        root_call_id=runtime.execution.root_call_id,
         content=required_content,
         metadata=_BASE_METADATA.with_description("Waiting for user response..."),
     )
@@ -227,12 +224,9 @@ async def ask_question(
     response_future = manager.register_request(request)
     try:
         yield question_required_event
-        cancellation_token = kwargs.get("cancellation_token")
-        if not isinstance(cancellation_token, asyncio.Event):
-            cancellation_token = None
         response = await _wait_for_response_or_cancellation(
             response_future=response_future,
-            cancellation_token=cancellation_token,
+            cancellation_token=runtime.cancellation_token,
             manager=manager,
             request_id=request.id,
             call_id=call_id,
@@ -259,8 +253,8 @@ async def ask_question(
     yield Event(
         type=resolution_type,
         call_id=call_id,
-        parent_call_id=kwargs.get("parent_call_id"),
-        root_call_id=kwargs.get("root_call_id"),
+        parent_call_id=runtime.execution.parent_call_id,
+        root_call_id=runtime.execution.root_call_id,
         content={
             "id": request.id,
             "tool_name": request.tool_name,

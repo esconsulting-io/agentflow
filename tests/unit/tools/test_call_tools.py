@@ -9,6 +9,7 @@ from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
 from framework.models.executable import EventMetadata, EventType, ExecutionContext
 from framework.services.execution_service import ExecutionService
+from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.calls import call_state, call_tools
 from tools.calls.phone import normalize_phone_number
@@ -343,6 +344,10 @@ def test_make_call_declares_framework_async_control() -> None:
     assert call_tools._CALL_PROGRESS_FULL_SEQUENCE_MIN_SECONDS == 40.0
     assert "blocking" in schema["properties"]
     assert "blocking" not in tool.args_schema.model_fields
+    assert "runtime" not in schema["properties"]
+    assert "call_id" not in schema["properties"]
+    assert "conversation_id" not in schema["properties"]
+    assert "root_call_id" not in schema["properties"]
     assert schema["properties"]["phone_number"]["pattern"] == call_tools.E164_PHONE_PATTERN
     assert schema["properties"]["objective"]["maxLength"] == call_tools.MAX_CALL_OBJECTIVE_CHARS
     context_schema = next(
@@ -353,9 +358,6 @@ def test_make_call_declares_framework_async_control() -> None:
     )
     assert context_schema["maxLength"] == call_tools.MAX_CALL_CONTEXT_CHARS
     assert first_message_schema["maxLength"] == call_tools.MAX_CALL_FIRST_MESSAGE_CHARS
-    assert "call_id" not in schema["properties"]
-    assert "conversation_id" not in schema["properties"]
-    assert "root_call_id" not in schema["properties"]
 
 
 async def test_make_call_framework_progress_sequence_streams_each_phase(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -392,16 +394,34 @@ async def test_make_call_framework_progress_sequence_streams_each_phase(monkeypa
             input='{"phone_number":"+14155551234","objective":"Confirm renewal timing"}',
             context=context,
             approval_config_override=None,
+            runtime=build_tool_runtime_context(
+                call_id=context.call_id,
+                parent_call_id=context.parent_call_id,
+                root_call_id=context.root_call_id,
+            ),
         ):
             events.append(event)
+
+    def progress_phase_count() -> int:
+        return sum(
+            event.type == EventType.DELTA
+            and isinstance(event.content, dict)
+            and event.content.get("type") == "tool_progress"
+            for event in events
+        )
+
+    async def wait_for_all_progress_phases() -> None:
+        while progress_phase_count() < len(call_tools._CALL_PROGRESS_UPDATES):
+            await asyncio.sleep(0.005)
 
     try:
         task = asyncio.create_task(drain())
         await asyncio.wait_for(poll_started.wait(), timeout=1)
-        await asyncio.sleep(0.08)
+        await asyncio.wait_for(wait_for_all_progress_phases(), timeout=1)
         release_poll.set()
         await asyncio.wait_for(task, timeout=1)
     finally:
+        release_poll.set()
         clear_context()
 
     progress_phases = [
@@ -443,9 +463,11 @@ async def test_make_call_uses_framework_call_id_for_live_state(monkeypatch: pyte
         result = await call_tools.make_call(
             phone_number="+14155551234",
             objective="Confirm renewal timing",
-            call_id="framework_tool_call_123",
-            conversation_id="conversation_123",
-            root_call_id="root_call_123",
+            runtime=build_tool_runtime_context(
+                call_id="framework_tool_call_123",
+                conversation_id="conversation_123",
+                root_call_id="root_call_123",
+            ),
         )
         state = await call_state.get_call("vapi_call_hidden_ids")
         await call_state.append_transcript(

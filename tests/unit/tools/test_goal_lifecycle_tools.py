@@ -7,6 +7,7 @@ import pytest
 
 from framework.exceptions import ToolError
 from framework.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
+from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from tools.goals import lifecycle
 from tools.goals.lifecycle import (
     cancel_wait,
@@ -58,8 +59,14 @@ def _active_continuation(**overrides: object) -> GoalContinuationData:
     return GoalContinuationData(**data)
 
 
-def _runtime_kwargs() -> dict[str, str]:
-    return {"conversation_id": "conv_1", "user_id": "auth0|user_1", "call_id": "tool_call_1"}
+def _runtime_kwargs() -> dict[str, ToolRuntimeContext]:
+    return {
+        "runtime": build_tool_runtime_context(
+            call_id="tool_call_1",
+            conversation_id="conv_1",
+            user_id="auth0|user_1",
+        )
+    }
 
 
 def _enable_goal_feature(monkeypatch: pytest.MonkeyPatch) -> None:

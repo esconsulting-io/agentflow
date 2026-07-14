@@ -20,6 +20,8 @@ __all__ = [
     "Event",
     "EventType",
     "ExecutionContext",
+    "ToolRuntimeContext",
+    "ToolResultCacheMode",
 ]
 
 
@@ -48,6 +50,10 @@ def __getattr__(name: str):
         from framework.tools.tool import Tool
 
         return Tool
+    if name == "ToolResultCacheMode":
+        from framework.tools.tool import ToolResultCacheMode
+
+        return ToolResultCacheMode
     if name == "ToolManager":
         from framework.tools.tool_manager import ToolManager
 
@@ -84,5 +90,9 @@ def __getattr__(name: str):
         from framework.models.executable import ExecutionContext
 
         return ExecutionContext
+    if name == "ToolRuntimeContext":
+        from framework.tools.runtime_context import ToolRuntimeContext
+
+        return ToolRuntimeContext
 
     raise AttributeError(f"module 'framework' has no attribute {name!r}")

@@ -5,6 +5,7 @@ from uuid import UUID
 from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
+from framework import ToolRuntimeContext
 from framework.context.tool_context import get_agent_id, get_user_id
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
@@ -121,7 +122,8 @@ async def save_memory(
     content: MemoryContent,
     kind: MemoryKind = "core",
     scope: MemoryScope = "user",
-    **kwargs,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> str:
     """
     Args:
@@ -150,7 +152,7 @@ async def save_memory(
         raise ToolError(f"Memory rejected: {e}.", tool_name="save_memory") from e
     except SQLAlchemyError as e:
         raise ToolError(f"Memory operation failed: {e}", tool_name="save_memory") from e
-    conversation_id = kwargs.get("conversation_id")
+    conversation_id = runtime.conversation.conversation_id
     if conversation_id:
         suppress_memory_creation(conversation_id)
     raw_memory_id = None if memory.id is None else str(memory.id)

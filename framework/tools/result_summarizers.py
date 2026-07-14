@@ -1,9 +1,9 @@
 """
 Registry of tool-result summarizers and the cache-or-passthrough entry point.
 
-When a tool in the SUMMARIZERS registry returns a result exceeding
-CACHE_THRESHOLD characters, the full data is stored in ResultCache and
-a compact summary dict is returned for the LLM conversation history.
+Tools opt into result caching with ``cache="threshold"`` or ``cache="always"``.
+Each opted-in tool must also register a domain-specific summarizer here; the
+full data is stored in ResultCache and a compact summary is returned to the LLM.
 """
 
 import asyncio
@@ -31,13 +31,9 @@ TTL_METADATA = 86400  # 24 hours – field lists, views (rarely change)
 
 DEFAULT_TTL_SECONDS = TTL_COMMS
 CACHED_RESULT_DESCRIPTION_HINT = (
-    "Large results return {summary, preview, cache_id}; use get_cached_result(cache_id=...) for the full set."
+    "Cached results return {summary, preview, cache_id}; use get_cached_result(cache_id=...) for the full set."
 )
 CACHED_RESULT_USAGE_HINT = "Use get_cached_result(cache_id=...) with the returned cache_id for the full set."
-GENERIC_SUMMARY_PREVIEW_ITEMS = 3
-GENERIC_SUMMARY_PREVIEW_KEYS = 20
-GENERIC_SUMMARY_PREVIEW_CHARS = 1200
-GENERIC_SUMMARY_PREVIEW_DEPTH = 3
 MEETING_SUMMARY_ATTENDEE_LIMIT = 12
 DEEP_RESEARCH_SUMMARY_CHARS = 2400
 DEEP_RESEARCH_SOURCE_PREVIEW_LIMIT = 8
@@ -91,74 +87,6 @@ def _json_length_reaches(obj: Any, limit: int) -> bool:
         if total >= limit:
             return True
     return False
-
-
-def _preview_value(value: Any, *, depth: int = 0) -> Any:
-    if isinstance(value, str):
-        return value[:GENERIC_SUMMARY_PREVIEW_CHARS] + (
-            "... [truncated]" if len(value) > GENERIC_SUMMARY_PREVIEW_CHARS else ""
-        )
-    if not isinstance(value, (list, dict)):
-        return value
-    if depth >= GENERIC_SUMMARY_PREVIEW_DEPTH:
-        return f"<{type(value).__name__}>"
-    if isinstance(value, list):
-        return [_preview_value(item, depth=depth + 1) for item in value[:GENERIC_SUMMARY_PREVIEW_ITEMS]]
-    if isinstance(value, dict):
-        return {
-            str(key): _preview_value(value[key], depth=depth + 1) for key in list(value)[:GENERIC_SUMMARY_PREVIEW_KEYS]
-        }
-    return value
-
-
-def _generic_items_key(result: Any) -> str:
-    if isinstance(result, list):
-        return ""
-    if not isinstance(result, dict):
-        return ""
-    for preferred in ("items", "records", "data", "results", "rows"):
-        if isinstance(result.get(preferred), list):
-            return preferred
-    list_keys = [str(key) for key, value in result.items() if isinstance(value, list)]
-    return list_keys[0] if len(list_keys) == 1 else ""
-
-
-def _generic_large_result_summary(result: Any) -> dict[str, Any]:
-    """Build a compact, shape-preserving-enough preview for unregistered tools."""
-    if isinstance(result, list):
-        return {
-            "result_type": "list",
-            "total_items": len(result),
-            "preview": result[:GENERIC_SUMMARY_PREVIEW_ITEMS],
-        }
-
-    if not isinstance(result, dict):
-        return {"result_type": type(result).__name__, "preview": _preview_value(result)}
-
-    keys = [str(key) for key in result]
-    list_fields = {str(key): len(value) for key, value in result.items() if isinstance(value, list)}
-    scalar_preview = {
-        str(key): _preview_value(value)
-        for key, value in list(result.items())[:GENERIC_SUMMARY_PREVIEW_KEYS]
-        if not isinstance(value, (list, dict))
-    }
-    nested_preview = {
-        str(key): _preview_value(value)
-        for key, value in list(result.items())[:GENERIC_SUMMARY_PREVIEW_KEYS]
-        if isinstance(value, dict)
-    }
-    summary: dict[str, Any] = {
-        "result_type": "dict",
-        "keys": keys[:GENERIC_SUMMARY_PREVIEW_KEYS],
-        "key_count": len(keys),
-    }
-    if list_fields:
-        summary["list_fields"] = list_fields
-    if scalar_preview:
-        summary["scalar_preview"] = scalar_preview
-    if nested_preview:
-        summary["nested_preview"] = nested_preview
-    return summary
 
 
 # ---------------------------------------------------------------------------
@@ -544,31 +472,25 @@ def _summarize_opportunity_info(result: dict) -> dict:
 # ---------------------------------------------------------------------------
 
 
-ALWAYS_CACHE = 0
-
-
 class _CacheConfig(NamedTuple):
     summarizer: Callable
     items_key: str
     ttl_seconds: int = DEFAULT_TTL_SECONDS
-    cache_threshold: int | None = None
 
 
 _REGISTRY: dict[str, _CacheConfig] = {
     "list_records": _CacheConfig(_summarize_records, "records", TTL_CRM),
     "search_records": _CacheConfig(_summarize_records, "records", TTL_CRM),
-    "emails": _CacheConfig(_summarize_emails, "emails", TTL_COMMS, cache_threshold=ALWAYS_CACHE),
+    "emails": _CacheConfig(_summarize_emails, "emails", TTL_COMMS),
     "email_threads": _CacheConfig(_summarize_threads, "threads", TTL_COMMS),
-    "search_meetings": _CacheConfig(_summarize_meetings, "meetings", TTL_COMMS, cache_threshold=ALWAYS_CACHE),
-    "list_tasks": _CacheConfig(_summarize_tasks, "tasks.data", TTL_CRM, cache_threshold=ALWAYS_CACHE),
+    "search_meetings": _CacheConfig(_summarize_meetings, "meetings", TTL_COMMS),
+    "list_tasks": _CacheConfig(_summarize_tasks, "tasks.data", TTL_CRM),
     "get_slack_channel_history": _CacheConfig(_summarize_slack_channel_history, "messages", TTL_REALTIME),
     "get_slack_thread_replies": _CacheConfig(_summarize_slack_thread_history, "messages", TTL_REALTIME),
     "get_youtube_transcript": _CacheConfig(_summarize_youtube_transcript, "transcript", TTL_METADATA),
     "get_record_fields": _CacheConfig(_summarize_record_fields, "fields", TTL_METADATA),
     "list_views": _CacheConfig(_summarize_views, "views", TTL_METADATA),
-    "get_account_information": _CacheConfig(
-        _summarize_account_info, "key_contacts", TTL_CRM, cache_threshold=ALWAYS_CACHE
-    ),
+    "get_account_information": _CacheConfig(_summarize_account_info, "key_contacts", TTL_CRM),
     "get_contact_information": _CacheConfig(_summarize_contact_info, "contact", TTL_CRM),
     "get_opportunity_information": _CacheConfig(_summarize_opportunity_info, "opportunity", TTL_CRM),
     "deep_research": _CacheConfig(_summarize_deep_research, "sources", TTL_METADATA),
@@ -589,19 +511,8 @@ def _cached_result_description(description: str) -> str:
 
 
 def apply_cached_result_description_hint(tool: Any) -> None:
-    """Append the cached-result contract to wire descriptions for always-cached tools."""
-    raw_tool_name = getattr(tool, "name", "")
-    tool_name = raw_tool_name if isinstance(raw_tool_name, str) else ""
-    config = _REGISTRY.get(tool_name)
-    has_registry_threshold = config is not None and config.cache_threshold == ALWAYS_CACHE
-    has_tool_threshold = getattr(tool, "cache_threshold", None) == ALWAYS_CACHE
-    if has_tool_threshold and not tool_name:
-        logger.warning(
-            "Always-cached tool has no name; applying cached-result description hint without registry lookup",
-            event="result_cache.tool_description_hint.missing_name",
-            data={"tool_type": type(tool).__name__},
-        )
-    if not has_registry_threshold and not has_tool_threshold:
+    """Append the cached-result contract to every tool that may return a cache reference."""
+    if getattr(tool, "cache", "never") == "never":
         return
 
     current_description = getattr(tool, "description", "") or ""
@@ -626,17 +537,14 @@ def register_cached_tool(
     tool_name: str,
     summarizer: Callable,
     ttl_seconds: int = TTL_CRM,
-    cache_threshold: int | None = ALWAYS_CACHE,
     items_key: str = "",
 ) -> None:
     """Wire a tool into the result-cache registry.
 
     Called from ``artifacts/<type>/ARTIFACT.py`` alongside ``@artifact(...)``
     so the same summarizer is used for both the artifact preview dict and
-    the tool-result cache summary. Defaults (``cache_threshold=ALWAYS_CACHE``
-    and ``ttl_seconds=TTL_CRM``) match the old ``@tool(cache_ref=True)``
-    behaviour: every call is cached regardless of result size; the LLM sees
-    the preview; expansion reads the cached full payload.
+    the tool-result cache summary. The tool's ``cache=`` declaration owns
+    when caching occurs; this registry owns only summary shape and retention.
 
     Raises on duplicate registration — two sources of truth for one tool's
     caching behaviour is a bug.
@@ -650,12 +558,8 @@ def register_cached_tool(
         summarizer=summarizer,
         items_key=items_key,
         ttl_seconds=ttl_seconds,
-        cache_threshold=cache_threshold,
     )
-    if cache_threshold == ALWAYS_CACHE:
-        # Tool-first imports are updated now. Artifact-first imports are covered
-        # by the registry hook below when the tool later registers.
-        _apply_cached_result_description_hint_to_registered_tool(tool_name)
+    _apply_cached_result_description_hint_to_registered_tool(tool_name)
 
 
 def _register_cached_result_description_hook() -> None:
@@ -702,23 +606,25 @@ async def cache_large_result(
     result: Any,
     tool_name: str,
     conversation_id: str | None,
+    *,
+    mode: str,
 ) -> dict | None:
-    """If tool is registered and result exceeds its threshold, cache and return summary dict. Else None."""
+    """Cache a declared tool result according to its explicit cache mode."""
+    if mode not in {"threshold", "always"}:
+        raise ValueError("cache mode must be 'threshold' or 'always'")
     ensure_artifact_result_summarizers_initialized()
 
     config = _REGISTRY.get(tool_name)
+    if config is None:
+        raise RuntimeError(f"Tool {tool_name!r} declares cache={mode!r} but has no registered result summarizer")
     if not conversation_id:
         return None
     full_result = _unbounded_result(result)
     if not isinstance(full_result, (dict, list)):
         return None
 
-    threshold = config.cache_threshold if config is not None and config.cache_threshold is not None else CACHE_THRESHOLD
-    # Unregistered tools cache only above ``threshold``. When an upper bound on
-    # the serialized length is already below it, the exact length is too — skip
-    # the off-thread json.dumps that every small result otherwise pays just to
-    # be discarded. Registered tools (and always-cache thresholds) are unchanged.
-    if config is None and threshold > ALWAYS_CACHE and not _json_length_reaches(full_result, threshold):
+    threshold = 0 if mode == "always" else CACHE_THRESHOLD
+    if mode == "threshold" and not _json_length_reaches(full_result, threshold):
         return None
     try:
         # Serialize the result exactly once for the whole cache path: the
@@ -733,9 +639,9 @@ async def cache_large_result(
             json.dumps, full_result, ensure_ascii=False, separators=(",", ":"), default=str
         )
         encoded_byte_length = len(encoded.encode("utf-8"))
-        if threshold > ALWAYS_CACHE and len(encoded) < threshold:
+        if threshold > 0 and len(encoded) < threshold:
             return None
-        summary = config.summarizer(full_result) if config is not None else _generic_large_result_summary(full_result)
+        summary = config.summarizer(full_result)
     except Exception as exc:  # noqa: BLE001 — result caching is an optimization only
         logger.warning(
             f"Cache summary failed for {tool_name}, skipping cache",
@@ -749,8 +655,8 @@ async def cache_large_result(
             conversation_id,
             encoded,
             encoded_byte_length,
-            items_key=config.items_key if config is not None else _generic_items_key(full_result),
-            ttl_seconds=config.ttl_seconds if config is not None else DEFAULT_TTL_SECONDS,
+            items_key=config.items_key,
+            ttl_seconds=config.ttl_seconds,
         )
     except ValueError as exc:
         if "exceeds" in str(exc):
@@ -791,13 +697,11 @@ async def cache_large_result(
         "cache_id": cache_ref.cache_id,
         "tool_name": tool_name,
         "summary": summary,
-        **({"summary_type": "generic_large_result"} if config is None else {}),
         **cache_ref.as_summary_metadata(),
     }
 
 
 __all__ = [
-    "ALWAYS_CACHE",
     "CACHE_THRESHOLD",
     "CACHED_RESULT_DESCRIPTION_HINT",
     "CACHED_RESULT_USAGE_HINT",

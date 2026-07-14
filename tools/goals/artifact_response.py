@@ -7,6 +7,7 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
+from framework import ToolRuntimeContext
 from framework.decorators.tool import tool
 from framework.goals.models import SUMMARY_MAX_CHARS, GoalCheckpoint
 from framework.services.artifact_service import ArtifactService
@@ -109,11 +110,12 @@ async def wait_for_artifact_response(
     summary: ArtifactResponseSummary,
     artifact_id: ArtifactId = None,
     artifact_type: ArtifactType = None,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """Ask the user for an artifact decision before the active goal continues."""
-    conversation_id = _runtime_id(kwargs.get("conversation_id"), "conversation_id", _TOOL_NAME)
-    call_id = _runtime_id(kwargs.get("call_id"), "call_id", _TOOL_NAME)
+    conversation_id = _runtime_id(runtime.conversation.conversation_id, "conversation_id", _TOOL_NAME)
+    call_id = _runtime_id(runtime.execution.call_id, "call_id", _TOOL_NAME)
 
     snapshot = await GoalService.get_active_goal(conversation_id)
     if snapshot is None:

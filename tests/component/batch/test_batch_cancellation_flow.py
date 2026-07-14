@@ -18,6 +18,7 @@ from framework.batch.processor import (
 )
 from framework.models.executable import Event, EventMetadata
 from framework.services.execution_contract import TERMINAL_OUTCOME_INCOMPLETE, TERMINAL_OUTCOME_USER_STOPPED
+from framework.tools.runtime_context import ToolRuntimeSnapshot
 
 
 class _NeverRunTool:
@@ -105,7 +106,7 @@ async def test_process_tool_job_skips_when_job_not_queued():
             message_id=None,
             parent_call_id="parent_1",
             root_call_id="root_1",
-            request_context=None,
+            runtime_snapshot=ToolRuntimeSnapshot(),
         )
 
     assert tool.called is False
@@ -187,37 +188,6 @@ async def test_process_sub_agent_job_skips_when_job_not_queued():
     mark_completed.assert_not_awaited()
     mark_failed.assert_not_awaited()
     complete_part.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_process_tool_job_cleans_up_registration_when_model_is_invalid():
-    tool = _NeverRunTool()
-    cancellation_token = asyncio.Event()
-
-    with (
-        patch(
-            "framework.batch.processor.register_call", new=AsyncMock(return_value=cancellation_token)
-        ) as register_mock,
-        patch("framework.batch.processor.deregister_call", new=AsyncMock()) as deregister_mock,
-        pytest.raises(ValueError, match="Unsupported background tool model override"),
-    ):
-        await process_tool_job(
-            job_id="tool_job_invalid_model",
-            tool_obj=tool,
-            raw_args="{}",
-            tool_call_id="tool_call_invalid_model",
-            tool_name="test_tool",
-            conversation_id=None,
-            message_id=None,
-            parent_call_id="parent_1",
-            root_call_id="root_1",
-            model="not-a-supported-model",
-            request_context=None,
-        )
-
-    register_mock.assert_awaited_once_with("tool_call_invalid_model")
-    deregister_mock.assert_awaited_once_with("tool_call_invalid_model")
-    assert tool.called is False
 
 
 @pytest.mark.asyncio
@@ -353,7 +323,7 @@ async def test_process_tool_job_cancels_running_job_when_token_is_set():
             message_id=None,
             parent_call_id="parent_1",
             root_call_id="root_1",
-            request_context=None,
+            runtime_snapshot=ToolRuntimeSnapshot(),
         )
 
     register_mock.assert_awaited_once_with("tool_call_cancel")
@@ -443,7 +413,7 @@ async def test_process_tool_job_leaves_scheduler_cancelled_job_recoverable():
             message_id=None,
             parent_call_id="parent_1",
             root_call_id="root_1",
-            request_context=None,
+            runtime_snapshot=ToolRuntimeSnapshot(),
         )
 
     save_results.assert_not_awaited()

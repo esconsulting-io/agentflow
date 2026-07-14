@@ -22,6 +22,7 @@ from framework.agents._models import (
 )
 from framework.agents.agent import Agent
 from framework.models.executable import Event, EventType, ExecutionContext
+from framework.tools.runtime_context import ToolRuntimeContext
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
@@ -106,7 +107,7 @@ async def test_reflection_tool_resolves_internal_tool_without_registering_it(mon
         async def run(self, **kwargs):  # noqa: ANN001
             captured.update(kwargs)
             yield Event.end(
-                call_id=kwargs["call_id"],
+                call_id=kwargs["runtime"].execution.call_id,
                 result={"adequate": True, "critique": ""},
                 seq=1,
             )
@@ -123,7 +124,9 @@ async def test_reflection_tool_resolves_internal_tool_without_registering_it(mon
 
     assert events[-1].type == EventType.END
     assert events[-1].content["result"] == {"adequate": True, "critique": ""}
-    assert captured["call_id"] == "reflection_1"
+    captured_runtime = captured["runtime"]
+    assert isinstance(captured_runtime, ToolRuntimeContext)
+    assert captured_runtime.execution.call_id == "reflection_1"
     assert agent.tool_manager.get_tool("reflection") is None
 
 

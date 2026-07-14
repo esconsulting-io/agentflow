@@ -29,6 +29,7 @@ from framework.tools.integration_dependencies import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
     ToolIntegrationDependency,
 )
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import (
     RESERVED_TOOL_PARAM_NAMES,
     Tool,
@@ -286,7 +287,7 @@ class TestToolDecorator:
                 items_key="items",
             )
 
-            @tool(name=tool_name, description="Order-sensitive fixture.")
+            @tool(name=tool_name, description="Order-sensitive fixture.", cache="always")
             async def cached_hint_order_fixture() -> dict:
                 return {"items": []}
 
@@ -302,14 +303,14 @@ class TestToolDecorator:
         tool_name = "cached_hint_late_registration_fixture"
         try:
 
-            @tool(name=tool_name, description="Late cache fixture.")
+            @tool(name=tool_name, description="Late cache fixture.", cache="always")
             async def cached_hint_late_registration_fixture() -> dict:
                 return {"items": []}
 
             initial_description = cached_hint_late_registration_fixture.get().get_tool_definition()["function"][
                 "description"
             ]
-            assert result_summarizers.CACHED_RESULT_DESCRIPTION_HINT not in initial_description
+            assert result_summarizers.CACHED_RESULT_DESCRIPTION_HINT in initial_description
 
             result_summarizers.register_cached_tool(
                 tool_name=tool_name,
@@ -393,7 +394,9 @@ class TestToolDecorator:
         @pytest.mark.asyncio
         async def test_run():
             events = []
-            async for event in tool_instance.run(input='{"value": 5}', stream=True):
+            async for event in tool_instance.run(
+                runtime=build_tool_runtime_context(call_id="test_tool_run_396"), input='{"value": 5}', stream=True
+            ):
                 events.append(event)
             return events
 
@@ -440,31 +443,6 @@ class TestToolDecorator:
         assert set(instance.input_schema_openai["properties"]) == {"new_value", "limit"}
         assert instance.input_schema_openai is not old_schema
         assert instance.get_tool_definition()["function"]["description"].startswith("New description")
-
-    def test_redecorating_same_tool_identity_preserves_reserved_context_hiding(
-        self,
-        isolated_service_registry,  # noqa: ARG002
-    ):
-        unique_name = "redecorated_framework_param_tool"
-
-        @tool(name=unique_name)
-        async def reloadable_context_tool(conversation_id: str) -> str:
-            return conversation_id
-
-        instance = reloadable_context_tool.get()
-        assert instance.input_schema_openai["properties"] == {}
-
-        async def replacement(conversation_id: str) -> str:
-            return conversation_id
-
-        replacement.__module__ = instance.func.__module__
-        replacement.__qualname__ = instance.func.__qualname__
-
-        redecorated = tool(name=unique_name)(replacement)
-
-        assert redecorated.get() is instance
-        assert instance.input_schema_openai["properties"] == {}
-        assert instance._has_public_params is False
 
     def test_tool_with_complex_types(self, isolated_service_registry):  # noqa: ARG002
         """Test tool with complex parameter types."""
@@ -536,7 +514,9 @@ class TestToolDecorator:
         )
 
         events = []
-        async for event in tool_instance.run(input={}, stream=False, verbose=False):
+        async for event in tool_instance.run(
+            runtime=build_tool_runtime_context(call_id="test_tool_run_514"), input={}, stream=False, verbose=False
+        ):
             events.append(event)
 
         assert attempts == 2
@@ -572,7 +552,9 @@ class TestToolDecorator:
         )
 
         events = []
-        async for event in tool_instance.run(input={}, stream=False, verbose=False):
+        async for event in tool_instance.run(
+            runtime=build_tool_runtime_context(call_id="test_tool_run_550"), input={}, stream=False, verbose=False
+        ):
             events.append(event)
 
         assert attempts == 2
@@ -606,7 +588,12 @@ class TestToolDecorator:
         )
 
         events = []
-        async for event in tool_instance.run(input={"query": "status"}, stream=False, verbose=False):
+        async for event in tool_instance.run(
+            runtime=build_tool_runtime_context(call_id="test_tool_run_584"),
+            input={"query": "status"},
+            stream=False,
+            verbose=False,
+        ):
             events.append(event)
 
         errors = [event for event in events if event.type == EventType.ERROR]
@@ -644,7 +631,9 @@ class TestToolDecorator:
         )
 
         events = []
-        async for event in tool_instance.run(input={}, stream=False, verbose=False):
+        async for event in tool_instance.run(
+            runtime=build_tool_runtime_context(call_id="test_tool_run_622"), input={}, stream=False, verbose=False
+        ):
             events.append(event)
 
         errors = [event for event in events if event.type == EventType.ERROR]
@@ -674,7 +663,9 @@ class TestToolDecorator:
         )
 
         events = []
-        async for event in tool_instance.run(input={}, stream=False, verbose=False):
+        async for event in tool_instance.run(
+            runtime=build_tool_runtime_context(call_id="test_tool_run_652"), input={}, stream=False, verbose=False
+        ):
             events.append(event)
 
         errors = [event for event in events if event.type == EventType.ERROR]
@@ -1130,6 +1121,9 @@ class TestGlobalToolRegistry:
         instance = Tool(name="strict_var_kwargs_context_tool", description="schema", func=schema_tool)
         events = []
         async for event in instance.run(
+            runtime=build_tool_runtime_context(
+                call_id="call_1", conversation_id="ctx_conversation", message_id="ctx_message"
+            ),
             input={
                 "query": "status",
                 "call_id": "model_supplied_call",

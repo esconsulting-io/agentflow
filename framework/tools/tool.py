@@ -27,11 +27,7 @@ from framework.base_client import get_client, set_client_dependencies
 from framework.cancellation import OperationCancelled, await_with_cancellation
 from framework.context.tool_context import (
     apply_tool_approval_policy,
-    bind_client_capabilities_from_request_context,
-    bind_resource_scopes_from_request_context,
-    bind_tool_approval_policies_from_request_context,
     get_tenant_id,
-    get_user_id,
     is_interactive_client,
 )
 from framework.database.connection import get_current_tenant
@@ -42,7 +38,6 @@ from framework.exceptions import (
     ToolValidationError,
 )
 from framework.execution.workflow_simulation import (
-    is_simulated_workflow_request_context,
     is_workflow_simulation_safe,
     simulated_workflow_side_effect_error,
 )
@@ -88,15 +83,35 @@ from framework.tools.progress import (
     persist_live_stream_delta,
 )
 from framework.tools.result_serialization import tool_result_to_jsonable
+from framework.tools.runtime_context import (
+    ToolRuntimeContext,
+    is_tool_runtime_annotation,
+    tool_runtime_scope,
+)
 from framework.tools.secure_executor import SecureExecutor
 from framework.tools.tool_pool import get_sandbox_tool_executor, get_tool_executor
 from framework.utils.timeout_utils import run_with_timeout
 
 logger = get_logger()
 ToolRuntimeVisibility = Literal["always", "goal_mode"]
+ToolResultCacheMode = Literal["never", "threshold", "always"]
 TOOL_RUNTIME_VISIBILITY_ALWAYS = "always"
 TOOL_RUNTIME_VISIBILITY_GOAL_MODE = "goal_mode"
 TOOL_RUNTIME_VISIBILITY_VALUES = frozenset({TOOL_RUNTIME_VISIBILITY_ALWAYS, TOOL_RUNTIME_VISIBILITY_GOAL_MODE})
+TOOL_RESULT_CACHE_MODES = frozenset({"never", "threshold", "always"})
+RETIRED_TOOL_RUN_CONTEXT_PARAMS = frozenset(
+    {
+        "request_context",
+        "model",
+        "temperature",
+        "max_tokens",
+        "top_p",
+        "frequency_penalty",
+        "presence_penalty",
+        "reasoning_effort",
+        "mcp_use_user_credential",
+    }
+)
 
 
 class _Sentinel:
@@ -139,6 +154,20 @@ RESERVED_TOOL_CONTEXT_PARAM_NAMES: frozenset[str] = frozenset(
 )
 RESERVED_TOOL_EXECUTION_PARAM_NAMES: frozenset[str] = frozenset({"blocking"})
 RESERVED_TOOL_PARAM_NAMES: frozenset[str] = RESERVED_TOOL_CONTEXT_PARAM_NAMES | RESERVED_TOOL_EXECUTION_PARAM_NAMES
+STRICT_TOOL_RUNTIME_PARAM_NAMES: frozenset[str] = frozenset(
+    {
+        "call_id",
+        "cancellation_token",
+        "conversation_history",
+        "conversation_id",
+        "credentials",
+        "message_id",
+        "parent_call_id",
+        "request_context",
+        "root_call_id",
+        "tenant_id",
+    }
+)
 
 
 MAX_TOOL_EVENT_CONTENT_CHARS = int(os.getenv("AGENTFLOW_TOOL_EVENT_MAX_CHARS", "262144"))
@@ -214,6 +243,19 @@ def _bounded_tool_result_to_jsonable(value: Any) -> Any:
 
 def _reserved_param_error(tool_name: str, param_name: str) -> ValueError:
     return ValueError(f"Tool {tool_name!r} parameter {param_name!r} is reserved for framework use")
+
+
+def _resolve_tool_type_hints(tool_name: str, func: Callable[..., Any]) -> dict[str, Any]:
+    try:
+        return get_type_hints(func, include_extras=True)
+    except NameError as exc:
+        unresolved = [
+            name
+            for name, annotation in inspect.get_annotations(func, eval_str=False).items()
+            if isinstance(annotation, str)
+        ]
+        fields = ", ".join(unresolved) or "unknown"
+        raise MalformedSchemaError(f"Tool {tool_name!r} has unresolved type annotations for {fields}: {exc}") from exc
 
 
 def _validate_schema_has_no_reserved_execution_params(tool_name: str, schema: dict[str, Any]) -> None:
@@ -359,6 +401,8 @@ class Tool(Executable):
         show_in_panel: bool = False,
         # Whether stale payloads from this tool are evicted from in-memory history.
         evictable: bool = False,
+        # Whether full results are cached never, above the size threshold, or always.
+        cache: ToolResultCacheMode = "never",
         # Stored credentials for user-created tools. Never exposed in schemas or API responses.
         credentials: dict[str, Any] | None = None,
         # Registered client singleton names this tool depends on.
@@ -376,6 +420,7 @@ class Tool(Executable):
         progress_updates: "tuple[Any, ...] | list[Any]" = (),
         progress_update_interval_seconds: float = 4.0,
         randomize_progress: bool = False,
+        strict_runtime_contract: bool = False,
         **kwargs,
     ):
         """
@@ -465,6 +510,8 @@ class Tool(Executable):
         self.show_in_timeline = show_in_timeline
         self.show_in_panel = show_in_panel
         self.evictable = evictable
+        self.cache: ToolResultCacheMode = "never"
+        self.configure_result_cache(cache)
         self.simulation_safe = simulation_safe
         self.auth: ToolAuth | None = None
         self.supports_async = False
@@ -489,6 +536,7 @@ class Tool(Executable):
             )
         self.progress_update_interval_seconds = float(progress_update_interval_seconds)
         self.randomize_progress = bool(randomize_progress)
+        self.strict_runtime_contract = strict_runtime_contract
 
         # Validate function or code
         if self.func is None and self.function_code is None and self.sandbox_mode != "deno":
@@ -510,30 +558,7 @@ class Tool(Executable):
         else:
             self._is_async = False
 
-        # Cache signature/param info once to avoid repeated inspect.signature calls.
-        self._has_params = False
-        self._param_names: list[str] = []
-        self._has_public_params = False
-        self._accepts_var_kwargs = False
-        if self.func:
-            try:
-                sig = inspect.signature(self.func)
-                self._accepts_var_kwargs = any(p.kind == p.VAR_KEYWORD for p in sig.parameters.values())
-                params = [
-                    p
-                    for p in sig.parameters.values()
-                    if p.name not in ("self", "cls") and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
-                ]
-                self._param_names = [p.name for p in params]
-                self._has_public_params = any(self._is_public_param_name(p.name) for p in params)
-                self._has_params = len(self._param_names) > 0
-            except (TypeError, ValueError):
-                # Treat unknown signature as "has params" so we don't silently skip validation.
-                self._has_params = True
-                self._has_public_params = True
-            for param_name in self._param_names:
-                if param_name in RESERVED_TOOL_EXECUTION_PARAM_NAMES:
-                    raise _reserved_param_error(self.name, param_name)
+        self._analyze_function_signature()
 
         # Use provided schema or generate from function signature
         if provided_schema is not None:
@@ -602,12 +627,80 @@ class Tool(Executable):
             )
         self.runtime_visibility = cast(ToolRuntimeVisibility, visibility)
 
+    def configure_result_cache(self, mode: ToolResultCacheMode) -> None:
+        """Validate and store the tool-owned result-cache policy."""
+        if mode not in TOOL_RESULT_CACHE_MODES:
+            raise ValueError(f"Tool {self.name!r} cache must be one of: always, never, threshold")
+        self.cache = mode
+
     @property
     def _reserved_param_names(self) -> frozenset[str]:
-        return RESERVED_TOOL_PARAM_NAMES
+        return RESERVED_TOOL_EXECUTION_PARAM_NAMES if self.strict_runtime_contract else RESERVED_TOOL_PARAM_NAMES
 
     def _is_public_param_name(self, param_name: str) -> bool:
-        return param_name not in RESERVED_TOOL_CONTEXT_PARAM_NAMES
+        return param_name not in self._reserved_param_names
+
+    def _analyze_function_signature(self) -> None:
+        """Cache the callable signature and validate the injected runtime contract."""
+        self._has_params = False
+        self._param_names: list[str] = []
+        self._has_public_params = False
+        self._accepts_var_kwargs = False
+        self._runtime_param_name: str | None = None
+        if self.func is None:
+            return
+
+        try:
+            signature = inspect.signature(self.func)
+        except (TypeError, ValueError):
+            # Unknown signatures still require runtime argument validation.
+            self._has_params = True
+            self._has_public_params = True
+            return
+
+        self._accepts_var_kwargs = any(param.kind == param.VAR_KEYWORD for param in signature.parameters.values())
+        if self.strict_runtime_contract and self._accepts_var_kwargs:
+            raise MalformedSchemaError(
+                f"Tool '{self.name}' may not declare **kwargs; use an injected ToolRuntimeContext parameter"
+            )
+
+        type_hints = _resolve_tool_type_hints(self.name, self.func)
+        params = [
+            param
+            for param in signature.parameters.values()
+            if param.name not in ("self", "cls") and param.kind not in (param.VAR_POSITIONAL, param.VAR_KEYWORD)
+        ]
+        self._param_names = [param.name for param in params]
+        runtime_params = [param for param in params if is_tool_runtime_annotation(type_hints.get(param.name))]
+        if len(runtime_params) > 1:
+            raise MalformedSchemaError(f"Tool '{self.name}' declares more than one ToolRuntimeContext parameter")
+        if runtime_params:
+            runtime_param = runtime_params[0]
+            if runtime_param.kind is not inspect.Parameter.KEYWORD_ONLY:
+                raise MalformedSchemaError(f"Tool '{self.name}' ToolRuntimeContext parameter must be keyword-only")
+            if runtime_param.default is not inspect.Parameter.empty:
+                raise MalformedSchemaError(f"Tool '{self.name}' ToolRuntimeContext parameter may not declare a default")
+            self._runtime_param_name = runtime_param.name
+
+        if self.strict_runtime_contract:
+            legacy_params = sorted(STRICT_TOOL_RUNTIME_PARAM_NAMES & set(self._param_names))
+            if legacy_params:
+                raise MalformedSchemaError(
+                    f"Tool '{self.name}' declares legacy hidden runtime parameters: {', '.join(legacy_params)}. "
+                    "Use one required keyword-only ToolRuntimeContext parameter."
+                )
+            if "runtime" in self._param_names and self._runtime_param_name is None:
+                raise MalformedSchemaError(
+                    f"Tool '{self.name}' parameter 'runtime' must be annotated as ToolRuntimeContext"
+                )
+
+        self._has_public_params = any(
+            self._is_public_param_name(param.name) and param.name != self._runtime_param_name for param in params
+        )
+        self._has_params = bool(self._param_names)
+        for param_name in self._param_names:
+            if param_name in RESERVED_TOOL_EXECUTION_PARAM_NAMES:
+                raise _reserved_param_error(self.name, param_name)
 
     def refresh_function_contract(
         self,
@@ -621,27 +714,7 @@ class Tool(Executable):
         self.description = description
         self.param_descriptions = dict(param_descriptions)
         self._is_async = inspect.iscoroutinefunction(self.func)
-        self._has_params = False
-        self._param_names = []
-        self._has_public_params = False
-        self._accepts_var_kwargs = False
-        try:
-            sig = inspect.signature(self.func)
-            self._accepts_var_kwargs = any(p.kind == p.VAR_KEYWORD for p in sig.parameters.values())
-            params = [
-                p
-                for p in sig.parameters.values()
-                if p.name not in ("self", "cls") and p.kind not in (p.VAR_POSITIONAL, p.VAR_KEYWORD)
-            ]
-            self._param_names = [p.name for p in params]
-            self._has_public_params = any(self._is_public_param_name(p.name) for p in params)
-            self._has_params = len(self._param_names) > 0
-        except (TypeError, ValueError):
-            self._has_params = True
-            self._has_public_params = True
-        for param_name in self._param_names:
-            if param_name in RESERVED_TOOL_EXECUTION_PARAM_NAMES:
-                raise _reserved_param_error(self.name, param_name)
+        self._analyze_function_signature()
         self.args_schema = self._generate_schema()
         if self._has_public_params and self.args_schema is None:
             raise MalformedSchemaError(
@@ -661,7 +734,8 @@ class Tool(Executable):
                 func=self.func,
                 func_name=self.name,
                 param_descriptions=self.param_descriptions,
-                exclude_parameters=self._reserved_param_names,
+                exclude_parameters=self._reserved_param_names
+                | ({self._runtime_param_name} if self._runtime_param_name is not None else set()),
             )
         except (ValueError, TypeError, RuntimeError) as e:
             raise MalformedSchemaError(f"Failed to generate schema for tool '{self.name}': {e}") from e
@@ -889,6 +963,8 @@ class Tool(Executable):
         conversation_id: str | None = None,
         message_id: str | None = None,
         conversation_history: list[dict[str, Any]] | None = None,
+        *,
+        runtime: ToolRuntimeContext,
         **kwargs,
     ) -> AsyncGenerator[Event, None]:
         """
@@ -897,74 +973,109 @@ class Tool(Executable):
         Overrides the base Executable.run() method to provide enhanced metadata
         that includes inferred content_type and explicit icon_color.
         """
-        request_context = kwargs.get("request_context")
-        bind_client_capabilities_from_request_context(request_context)
-        bind_resource_scopes_from_request_context(request_context)
-        bind_tool_approval_policies_from_request_context(request_context)
-
-        override = kwargs.get("approval_config_override", _UNSET)
-        configured_config = self.approval_config if isinstance(override, _Sentinel) else override
-        configured_requires_approval = bool(configured_config and configured_config.enabled)
-        effective_config = self._effective_approval_config(override)
-        needs_approval = bool(effective_config and effective_config.enabled)
-        if is_simulated_workflow_request_context(request_context) and not is_workflow_simulation_safe(self):
-            raise simulated_workflow_side_effect_error(
-                executable_name=self.name,
-                call_id=call_id,
-                executable_kind="tool",
-                requires_approval=configured_requires_approval,
+        retired_params = sorted(RETIRED_TOOL_RUN_CONTEXT_PARAMS & kwargs.keys())
+        if retired_params:
+            raise TypeError(
+                f"Tool.run() does not accept agent runtime fields: {', '.join(retired_params)}. "
+                "Use ToolRuntimeContext for tool runtime capabilities; LLM-using tools own their model configuration."
             )
-        # Prompt-rendering tools need a live client even when approval is disabled; ask_question returns the question.
-        blocks_noninteractive_prompt = (
-            self.name != "ask_question" and self.show_prompt_to_user and not is_interactive_client()
-        )
-        if blocks_noninteractive_prompt:
-            raise _noninteractive_prompt_tool_error(
-                tool_name=self.name,
-                call_id=call_id,
-            )
-
-        # Create enhanced metadata if not provided
-        if metadata is None:
-            additional: dict[str, Any] = {}
-            if needs_approval:
-                additional["require_approval"] = True
-            metadata = EventMetadata(
-                icon=self.icon,
-                display_name=self.label or self.name,
-                description=self.description,
-                content_type=self.inferred_content_type,
-                icon_color=self.icon_color,
-                animation_type=self.animation_type,
-                show_prompt_to_user=self.show_prompt_to_user,
-                show_in_timeline=self.show_in_timeline,
-                show_in_panel=self.show_in_panel,
-                source_type=self.source_type,
-                additional_data=additional,
-            )
-
-        # Ensure request-scoped user identity is available to tools that rely on
-        # hidden framework kwargs (for example ask_question ownership binding).
-        if kwargs.get("user_id") is None:
-            context_user_id = get_user_id()
-            if context_user_id:
-                kwargs["user_id"] = context_user_id
-
-        # Call the parent run method with enhanced metadata
-        async for event in super().run(
-            input=cast(str, input),
-            stream=stream,
-            verbose=verbose,
-            call_id=call_id,
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
-            metadata=metadata,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            conversation_history=conversation_history,
-            **kwargs,
+        if not isinstance(runtime, ToolRuntimeContext):
+            raise TypeError("Tool.run requires runtime=ToolRuntimeContext")
+        supplied_execution_coordinates = {
+            "call_id": call_id,
+            "parent_call_id": parent_call_id,
+            "root_call_id": root_call_id,
+        }
+        for field_name, supplied in supplied_execution_coordinates.items():
+            runtime_value = getattr(runtime.execution, field_name)
+            if supplied is not None and supplied != runtime_value:
+                raise ValueError(
+                    f"Tool {self.name!r} received conflicting {field_name}: "
+                    "the explicit argument must match ToolRuntimeContext"
+                )
+        call_id = runtime.execution.call_id
+        parent_call_id = runtime.execution.parent_call_id
+        root_call_id = runtime.execution.root_call_id
+        for field_name, supplied in {
+            "conversation_id": conversation_id,
+            "message_id": message_id,
+        }.items():
+            runtime_value = getattr(runtime.conversation, field_name)
+            if supplied is not None and supplied != runtime_value:
+                raise ValueError(
+                    f"Tool {self.name!r} received conflicting {field_name}: "
+                    "the explicit argument must match ToolRuntimeContext"
+                )
+        conversation_id = runtime.conversation.conversation_id
+        message_id = runtime.conversation.message_id
+        supplied_cancellation_token = kwargs.get("cancellation_token")
+        if (
+            supplied_cancellation_token is not None
+            and runtime.cancellation_token is not None
+            and supplied_cancellation_token is not runtime.cancellation_token
         ):
-            yield event
+            raise ValueError(f"Tool {self.name!r} received conflicting cancellation_token values")
+        if runtime.cancellation_token is not None:
+            kwargs["cancellation_token"] = runtime.cancellation_token
+        with tool_runtime_scope(runtime):
+            override = kwargs.get("approval_config_override", _UNSET)
+            configured_config = self.approval_config if isinstance(override, _Sentinel) else override
+            configured_requires_approval = bool(configured_config and configured_config.enabled)
+            effective_config = self._effective_approval_config(override)
+            needs_approval = bool(effective_config and effective_config.enabled)
+            if (
+                runtime.client.simulated
+                and runtime.client.origin_type == "workflow_chat"
+                and not is_workflow_simulation_safe(self)
+            ):
+                raise simulated_workflow_side_effect_error(
+                    executable_name=self.name,
+                    call_id=call_id,
+                    executable_kind="tool",
+                    requires_approval=configured_requires_approval,
+                )
+            blocks_noninteractive_prompt = (
+                self.name != "ask_question" and self.show_prompt_to_user and not is_interactive_client()
+            )
+            if blocks_noninteractive_prompt:
+                raise _noninteractive_prompt_tool_error(
+                    tool_name=self.name,
+                    call_id=call_id,
+                )
+
+            if metadata is None:
+                additional: dict[str, Any] = {}
+                if needs_approval:
+                    additional["require_approval"] = True
+                metadata = EventMetadata(
+                    icon=self.icon,
+                    display_name=self.label or self.name,
+                    description=self.description,
+                    content_type=self.inferred_content_type,
+                    icon_color=self.icon_color,
+                    animation_type=self.animation_type,
+                    show_prompt_to_user=self.show_prompt_to_user,
+                    show_in_timeline=self.show_in_timeline,
+                    show_in_panel=self.show_in_panel,
+                    source_type=self.source_type,
+                    additional_data=additional,
+                )
+
+            async for event in super().run(
+                input=cast(str, input),
+                stream=stream,
+                verbose=verbose,
+                call_id=call_id,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                metadata=metadata,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                conversation_history=conversation_history,
+                runtime=runtime,
+                **kwargs,
+            ):
+                yield event
 
     def register_with_agents(self, agents: list) -> None:
         """Register this tool with multiple agents."""
@@ -985,7 +1096,7 @@ class Tool(Executable):
         self,
         validated_args: dict[str, Any],
         context: ExecutionContext,
-        runtime_kwargs: dict[str, Any] | None = None,
+        runtime: ToolRuntimeContext,
         execution_timeout_override: float | None | _Sentinel = _UNSET,
     ) -> Any:
         """Execute the function with retry logic and security."""
@@ -1007,7 +1118,7 @@ class Tool(Executable):
                 return await self._execute_function_directly(
                     validated_args,
                     context,
-                    runtime_kwargs=runtime_kwargs,
+                    runtime=runtime,
                 )
             else:
                 raise ValueError("No function or function code available for execution")
@@ -1417,16 +1528,14 @@ class Tool(Executable):
         self,
         validated_args: dict[str, Any],
         context: ExecutionContext,
-        runtime_kwargs: dict[str, Any] | None = None,
+        runtime: ToolRuntimeContext,
     ) -> Any:
         """Execute function directly (non-secure)."""
         func = self.func
         if func is None:
             raise ValueError("No function available for direct execution")
 
-        runtime_kwargs = runtime_kwargs or {}
-
-        # Framework-injected context for tools that declare reserved hidden kwargs.
+        # Custom persisted tools retain their explicit hidden framework parameters.
         # cancellation_token is included so tools that dispatch their
         # own sub-agents (e.g. model_council → ModelCouncilAgent via execute_as_tool)
         # can thread the parent's cancel signal into the child — otherwise
@@ -1446,16 +1555,12 @@ class Tool(Executable):
         if self.credentials is not None or "credentials" in self._param_names:
             framework_kwargs["credentials"] = self._credentials_for_injection()
 
-        if self._accepts_var_kwargs:
-            validated_args = {
-                **runtime_kwargs,
-                **validated_args,
-                **framework_kwargs,
-            }
+        if self.strict_runtime_contract:
+            if self._runtime_param_name is not None:
+                validated_args[self._runtime_param_name] = runtime
+        elif self._accepts_var_kwargs:
+            validated_args = {**validated_args, **framework_kwargs}
         else:
-            for key, value in runtime_kwargs.items():
-                if key in self._param_names and key not in validated_args:
-                    validated_args[key] = value
             for key, value in framework_kwargs.items():
                 if key in self._param_names:
                     validated_args[key] = value
@@ -1844,6 +1949,13 @@ class Tool(Executable):
         execution_timeout_override = kwargs.pop("execution_timeout_override", _UNSET)
         on_approved = kwargs.pop("on_approved", None)
         execution_guard = cast(contextlib.AbstractAsyncContextManager[Any] | None, kwargs.pop("execution_guard", None))
+        runtime = kwargs.pop("runtime", None)
+        if not isinstance(runtime, ToolRuntimeContext):
+            raise ValueError("Tool.run requires a ToolRuntimeContext")
+        if runtime.cancellation_token is None:
+            runtime = replace(runtime, cancellation_token=context.cancellation_token)
+        elif runtime.cancellation_token is not context.cancellation_token:
+            raise ValueError(f"Tool {self.name!r} runtime cancellation_token does not match execution context")
         approval_terminal_payload = None
         approval_terminal_metadata = None
         async for event in self._handle_approval_workflow(
@@ -1882,7 +1994,7 @@ class Tool(Executable):
             async for event in self._drive_with_progress_emission(
                 validated_args,
                 context,
-                kwargs,
+                runtime,
                 execution_timeout_override=execution_timeout_override,
             ):
                 yield event
@@ -1891,7 +2003,7 @@ class Tool(Executable):
         self,
         validated_args: dict[str, Any],
         context: ExecutionContext,
-        runtime_kwargs: dict[str, Any],
+        runtime: ToolRuntimeContext,
         execution_timeout_override: float | None | _Sentinel = _UNSET,
     ) -> AsyncIterator[Event]:
         """Run the wrapped function and emit declarative progress in parallel.
@@ -1920,7 +2032,7 @@ class Tool(Executable):
         work_iter = self._tool_work_event_stream(
             validated_args,
             context,
-            runtime_kwargs,
+            runtime,
             execution_started_at,
             execution_timeout_override=execution_timeout_override,
         )
@@ -1995,7 +2107,7 @@ class Tool(Executable):
         self,
         validated_args: dict[str, Any],
         context: ExecutionContext,
-        runtime_kwargs: dict[str, Any],
+        runtime: ToolRuntimeContext,
         execution_started_at: float,
         execution_timeout_override: float | None | _Sentinel = _UNSET,
     ) -> AsyncGenerator[Event, None]:
@@ -2010,7 +2122,7 @@ class Tool(Executable):
             self._execute_with_retry(
                 validated_args,
                 context,
-                runtime_kwargs=runtime_kwargs,
+                runtime=runtime,
                 execution_timeout_override=execution_timeout_override,
             )
         )

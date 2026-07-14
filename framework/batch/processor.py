@@ -106,6 +106,7 @@ from framework.tools.clean_validation import (
     parse_tool_input_to_args,
     validate_pydantic_arguments_preserving_explicit_nulls,
 )
+from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.kwargs_utils import build_call_id
 from framework.utils.validation import require_non_empty_str
@@ -1310,8 +1311,10 @@ async def process_async_job(
         root_call_id_raw = request_payload.get("root_call_id")
         root_call_id = require_non_empty_str(root_call_id_raw, "root_call_id") if root_call_id_raw is not None else None
         timeout_seconds = _normalize_background_timeout_seconds(request_payload.get("timeout_seconds"))
-        request_context = RuntimeContext.from_payload(_runtime_context_payload(request_payload.get("request_context")))
         if operation == "sub_agent_async":
+            request_context = RuntimeContext.from_payload(
+                _runtime_context_payload(request_payload.get("request_context"))
+            )
             approval_config_payload = request_payload.get("approval_config")
             approval_config = (
                 ApprovalConfig.model_validate(approval_config_payload) if approval_config_payload is not None else None
@@ -1373,6 +1376,7 @@ async def process_async_job(
             return
 
         if operation == "tool_async":
+            runtime_snapshot = ToolRuntimeSnapshot.from_payload(request_payload.get("tool_runtime"))
             tool_obj = parent_agent.tool_manager.get_tool(tool_name)
             if tool_obj is None:
                 raise ValueError(f"Tool '{tool_name}' not found on parent agent '{parent_agent.name}'")
@@ -1394,22 +1398,11 @@ async def process_async_job(
                 message_id=request_payload.get("message_id"),
                 parent_call_id=parent_call_id,
                 root_call_id=root_call_id,
-                model=request_payload.get("model"),
-                temperature=request_payload.get("temperature"),
-                max_tokens=request_payload.get("max_tokens"),
-                top_p=request_payload.get("top_p"),
-                frequency_penalty=request_payload.get("frequency_penalty"),
-                presence_penalty=request_payload.get("presence_penalty"),
-                reasoning_effort=request_payload.get("reasoning_effort"),
-                mcp_use_user_credential=_optional_bool_from_payload(
-                    request_payload.get("mcp_use_user_credential"),
-                    "mcp_use_user_credential",
-                ),
                 persist_trace_phases=_optional_bool_from_payload(
                     request_payload.get("persist_trace_phases"),
                     "persist_trace_phases",
                 ),
-                request_context=request_context,
+                runtime_snapshot=runtime_snapshot,
                 approval_config_override=(
                     parent_agent.tool_manager.get_approval_override(tool_name) if has_approval_override else None
                 ),
@@ -3146,15 +3139,7 @@ async def process_tool_job(
     message_id: str | None,
     parent_call_id: str,
     root_call_id: str | None,
-    model: str | None = None,
-    temperature: float | None = None,
-    max_tokens: int | None = None,
-    top_p: float | None = None,
-    frequency_penalty: float | None = None,
-    presence_penalty: float | None = None,
-    reasoning_effort: str | None = None,
-    mcp_use_user_credential: bool = False,
-    request_context: RuntimeContext | None = None,
+    runtime_snapshot: ToolRuntimeSnapshot,
     approval_config_override: Any = None,
     has_approval_config_override: bool = False,
     persist_trace_phases: bool = False,
@@ -3165,11 +3150,8 @@ async def process_tool_job(
     """Execute a queued background tool job and persist terminal state."""
     cancellation_token = await register_call(tool_call_id)
     try:
-        if not isinstance(mcp_use_user_credential, bool):
-            raise ValueError("mcp_use_user_credential must be a boolean")
         if type(persist_trace_phases) is not bool:
             raise ValueError("persist_trace_phases must be a boolean")
-        model = normalize_supported_model_id(model, field_name="background tool model override")
         run_kwargs: dict[str, Any] = {
             "input": raw_args,
             "call_id": tool_call_id,
@@ -3179,19 +3161,20 @@ async def process_tool_job(
             "verbose": False,
             "conversation_id": conversation_id,
             "message_id": message_id,
-            "model": model,
-            "temperature": temperature,
-            "max_tokens": max_tokens,
-            "top_p": top_p,
-            "frequency_penalty": frequency_penalty,
-            "presence_penalty": presence_penalty,
-            "reasoning_effort": reasoning_effort,
-            "request_context": request_context,
+            "runtime": build_tool_runtime_context(
+                call_id=tool_call_id,
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                agent_id=tool_assignment_agent_id,
+                cancellation_token=cancellation_token,
+                request_context=runtime_snapshot.to_request_context(),
+                mcp_use_user_credential=runtime_snapshot.client.mcp_use_user_credential,
+            ),
             "cancellation_token": cancellation_token,
             "persist_trace_phases": persist_trace_phases,
         }
-        if mcp_use_user_credential:
-            run_kwargs["mcp_use_user_credential"] = True
         if has_approval_config_override:
             run_kwargs["approval_config_override"] = approval_config_override
         if tool_assignment_agent_id is not None:

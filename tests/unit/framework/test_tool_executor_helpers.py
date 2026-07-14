@@ -65,6 +65,7 @@ from framework.services.execution_contract import (
 )
 from framework.tools import result_serialization
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.ui_only_fields import llm_facing_result
 
 pytestmark = [pytest.mark.unit]
@@ -1929,7 +1930,10 @@ async def test_live_sub_agent_oversized_string_has_hydratable_tool_response_hint
         )
         from tools.internal.cached_result import get_cached_result
 
-        hydrated = await get_cached_result("call_subagent", conversation_id="conv_1")
+        hydrated = await get_cached_result(
+            "call_subagent",
+            runtime=build_tool_runtime_context(call_id="hydrate_test", conversation_id="conv_1"),
+        )
 
     assert live_payload["tool_result_truncated"] is True
     assert live_payload["tool_name"] == "writer_agent"
@@ -2012,13 +2016,7 @@ async def test_terminal_result_with_error_message_payload_remains_success(monkey
     assert json.loads(tool_messages[0]["content"]) == payload
     assert batch.tool_results["call_1"]["result"] == payload
     assert batch.tool_results["call_1"]["success"] is True
-    assert cache_calls == [
-        {
-            "result": payload,
-            "tool_name": tool_name,
-            "conversation_id": None,
-        }
-    ]
+    assert cache_calls == []
 
 
 @pytest.mark.asyncio
@@ -2148,7 +2146,7 @@ async def test_runner_without_end_records_tool_incomplete():
 
 
 @pytest.mark.asyncio
-async def test_slow_tool_task_reads_its_own_turn_params_not_next_turns(monkeypatch):
+async def test_plain_tool_dispatch_never_injects_parent_turn_model(monkeypatch):
     """A tool task from turn N that has not unwound when turn N+1's
     ``execute()`` runs on the SAME executor must read turn N's LLM params.
 
@@ -2175,7 +2173,7 @@ async def test_slow_tool_task_reads_its_own_turn_params_not_next_turns(monkeypat
             return {}
 
         def run(self, **kwargs):
-            seen_models[kwargs["call_id"]] = kwargs["model"]
+            seen_models[kwargs["call_id"]] = kwargs.get("model")
 
             async def _events():
                 if kwargs["call_id"] == "turn1_call":
@@ -2227,8 +2225,7 @@ async def test_slow_tool_task_reads_its_own_turn_params_not_next_turns(monkeypat
     turn1_release.set()
     await asyncio.wait_for(turn1_task, timeout=2)
 
-    assert seen_models["turn1_call"] == "openai/gpt-5.4"
-    assert seen_models["turn2_call"] == "openai/gpt-5.4-mini"
+    assert seen_models == {"turn1_call": None, "turn2_call": None}
 
 
 @pytest.mark.asyncio

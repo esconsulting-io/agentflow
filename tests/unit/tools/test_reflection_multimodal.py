@@ -27,6 +27,7 @@ import pytest
 from config.settings import DEFAULT_REFLECTION_LLM_MODEL, REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS
 from framework.exceptions import ToolError
 from framework.prompts.templates import REFINEMENT_PROMPT, REFLECTION_RUBRIC
+from framework.tools.runtime_context import build_tool_runtime_context
 from tests.utils.real_data_factory import RealTestDataFactory
 from tools.internal import reflection as reflection_module
 from tools.internal.reflection import (
@@ -50,6 +51,13 @@ _IMAGE_PART = {
     # that lets the blob into the text portion would trip the char cap.
     "image_url": {"url": "data:image/png;base64," + "A" * (MAX_REFLECTION_QUERY_CHARS + 4000), "detail": "low"},
 }
+
+
+def _runtime(history: list[dict[str, Any]] | None = None):
+    return build_tool_runtime_context(
+        call_id="call_reflection",
+        conversation_history=history,
+    )
 
 
 class _CapturingLLMService:
@@ -82,7 +90,7 @@ async def _run_reflection(original_query: Any, *, model: str) -> _CapturingLLMSe
             async for result in reflection(
                 response="The image shows a single red sports car.",
                 original_query=original_query,
-                conversation_history=[],
+                runtime=_runtime(),
             )
         ]
     assert len(results) == 1
@@ -368,8 +376,7 @@ async def test_judge_runs_on_dedicated_reflection_model() -> None:
             async for result in reflection(
                 response="A concise answer.",
                 original_query="What is the capital of France?",
-                conversation_history=[],
-                _context={"llm_config_override": {"model": "openai/gpt-5.4"}},
+                runtime=_runtime(),
             )
         ]
 
@@ -416,9 +423,11 @@ async def test_completion_rubric_rejects_offer_to_do_available_lookup() -> None:
             async for result in reflection(
                 response="Want me to check the pipeline forecast?",
                 original_query="Check the enterprise pipeline forecast for this quarter and summarize the risk.",
-                conversation_history=_available_lookup_tool_history(
-                    tool_name=tool_name,
-                    required_parameters="segment and quarter; both are already present in the request",
+                runtime=_runtime(
+                    _available_lookup_tool_history(
+                        tool_name=tool_name,
+                        required_parameters="segment and quarter; both are already present in the request",
+                    )
                 ),
             )
         ]
@@ -445,9 +454,11 @@ async def test_completion_rubric_allows_clarifying_question_for_missing_required
             async for result in reflection(
                 response="Which region should I check before I pull the pipeline forecast?",
                 original_query="Check the pipeline forecast and summarize the risk.",
-                conversation_history=_available_lookup_tool_history(
-                    tool_name=tool_name,
-                    required_parameters="region and quarter; the conversation contains no region",
+                runtime=_runtime(
+                    _available_lookup_tool_history(
+                        tool_name=tool_name,
+                        required_parameters="region and quarter; the conversation contains no region",
+                    )
                 ),
             )
         ]
@@ -486,7 +497,7 @@ async def test_unparseable_judge_output_approves_as_unverified() -> None:
             async for result in reflection(
                 response="A concise answer.",
                 original_query="What is the capital of France?",
-                conversation_history=[],
+                runtime=_runtime(),
             )
         ]
 

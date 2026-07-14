@@ -942,6 +942,7 @@ async def _summarize_transcript_result_or_reason(meeting_id: str, *, force: bool
 @tool(
     agent="MeetingsAgent",
     name="search_meetings",
+    cache="always",
     label="Search Meetings",
     description=(
         "Search meetings by date range, name, account, or attendee. "

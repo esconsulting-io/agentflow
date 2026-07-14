@@ -805,6 +805,7 @@ async def get_email_attachment(
 @tool(
     agent=EMAILS_AGENT_NAME,
     name="emails",
+    cache="always",
     label="Search Emails",
     description=(
         "Search and filter emails. Supports keyword search (subject + preview) and structured filters "
@@ -976,6 +977,7 @@ async def emails(
 @tool(
     agent=EMAILS_AGENT_NAME,
     name="email_threads",
+    cache="threshold",
     label="List Email Threads",
     description=(
         "Get email threads for an account. Pass account_id to fetch threads with pagination. "

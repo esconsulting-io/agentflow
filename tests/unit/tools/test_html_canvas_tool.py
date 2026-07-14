@@ -4,7 +4,16 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.exceptions import ToolError
+from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import html_canvas as html_canvas_module
+
+
+def _runtime(*, message_id: str | None = "msg_1"):
+    return build_tool_runtime_context(
+        call_id="call_html_canvas",
+        conversation_id="conv_1",
+        message_id=message_id,
+    )
 
 
 @pytest.mark.parametrize(
@@ -76,7 +85,7 @@ async def test_canvas_artifact_tool_streams_artifact_progress(
                 duration_seconds=9 if artifact_type == "motion_html_canvas" else None,
                 aspect_ratio="16:9" if artifact_type == "motion_html_canvas" else None,
                 progress_updates=progress_updates,
-                kwargs={"conversation_id": "conv_1", "message_id": "msg_1"},
+                runtime=_runtime(),
             )
         ]
 
@@ -143,8 +152,7 @@ async def test_canvas_tools_reject_blank_briefs_before_creating_artifact() -> No
             item
             async for item in html_canvas_module.create_html_canvas(
                 brief="   ",
-                conversation_id="conv_1",
-                message_id="msg_1",
+                runtime=_runtime(),
             )
         ]
 
@@ -172,7 +180,6 @@ async def test_canvas_llm_generation_uses_long_tool_request_timeout() -> None:
         result = await html_canvas_module._llm_json(
             prompt="Create a canvas",
             response_format=html_canvas_module._HTML_CANVAS_SCHEMA,
-            kwargs={},
             tool_name="create_html_canvas",
         )
 
@@ -194,7 +201,6 @@ async def test_canvas_llm_generation_requires_json_object() -> None:
         await html_canvas_module._llm_json(
             prompt="Create a canvas",
             response_format=html_canvas_module._HTML_CANVAS_SCHEMA,
-            kwargs={},
             tool_name="create_html_canvas",
         )
 
@@ -218,7 +224,6 @@ async def test_canvas_raw_html_validation_failure_is_actionable_tool_error() -> 
             html="<!doctype html><html><body><script>alert('x')</script></body></html>",
             duration_seconds=None,
             aspect_ratio=None,
-            kwargs={},
         )
 
     message = exc_info.value.message
@@ -250,7 +255,6 @@ async def test_canvas_repaired_html_validation_failure_is_actionable_tool_error(
             html=None,
             duration_seconds=None,
             aspect_ratio=None,
-            kwargs={},
         )
 
     message = exc_info.value.message
@@ -278,7 +282,7 @@ async def test_canvas_creation_requires_conversation_context_as_tool_error() -> 
                 duration_seconds=None,
                 aspect_ratio=None,
                 progress_updates=html_canvas_module._HTML_CANVAS_PROGRESS_UPDATES,
-                kwargs={"conversation_id": "conv_1"},
+                runtime=_runtime(message_id=None),
             )
         ]
 
@@ -312,7 +316,7 @@ async def test_canvas_generator_close_marks_artifact_cancelled() -> None:
             duration_seconds=None,
             aspect_ratio=None,
             progress_updates=html_canvas_module._HTML_CANVAS_PROGRESS_UPDATES,
-            kwargs={"conversation_id": "conv_1", "message_id": "msg_1"},
+            runtime=_runtime(),
         )
         first = await generator.__anext__()
         assert first["type"] == "artifact_progress"

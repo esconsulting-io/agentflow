@@ -17,7 +17,7 @@ from typing import Annotated, Any
 from pydantic import Field
 
 from config.settings import DEFAULT_REFLECTION_LLM_CONFIG, REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS
-from framework import tool
+from framework import ToolRuntimeContext, tool
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
 from framework.llm.litellm_service import LiteLLMService
@@ -152,8 +152,8 @@ def _build_original_request_content(
 async def reflection(
     response: ReflectionResponse,
     original_query: ReflectionQuery,
-    conversation_history: list[dict] | None = None,
-    **kwargs,  # noqa: ARG001 - absorbs framework-injected context (call_id, conversation_id, ...)
+    *,
+    runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[ReflectionResult, None]:
     """
     Evaluate response quality for the current turn.
@@ -183,6 +183,7 @@ async def reflection(
 
     # Prepare conversation context. ``format_conversation_history`` applies the
     # single recency bound, so this is the only place the window is capped.
+    conversation_history = [dict(item) for item in runtime.conversation.history]
     conversation_text = format_conversation_history(conversation_history) if conversation_history else ""
 
     llm_config["response_format"] = strict_json_schema(

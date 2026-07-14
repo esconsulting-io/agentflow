@@ -11,7 +11,7 @@ from typing import Annotated, Any, Literal
 from pydantic import Field
 
 from config.settings import LLM_LONG_TOOL_REQUEST_TIMEOUT
-from framework import tool
+from framework import ToolRuntimeContext, tool
 from framework.cancellation import OperationCancelled
 from framework.exceptions import ToolError
 from framework.security.redaction import redact_text
@@ -465,7 +465,8 @@ async def model_election(
     deliberation_style: DeliberationStyle = "balanced",
     orchestration_mode: OrchestrationMode = "round_robin",
     max_turns: MaxTurns = 10,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[dict[str, Any] | ArtifactProgress, None]:
     """
     Convene a Model Election: deliberate, vote, tally.
@@ -502,11 +503,11 @@ async def model_election(
     deliberation_style = _require_deliberation_style(deliberation_style)
     orchestration_mode = _require_orchestration_mode(orchestration_mode)
 
-    conversation_id = kwargs.get("conversation_id")
-    message_id = kwargs.get("message_id")
-    parent_call_id = kwargs.get("call_id")
-    tenant_id = kwargs.get("tenant_id")
-    cancellation_token = kwargs.get("cancellation_token")
+    conversation_id = runtime.conversation.conversation_id
+    message_id = runtime.conversation.message_id
+    parent_call_id = runtime.execution.call_id
+    tenant_id = runtime.identity.tenant_id
+    cancellation_token = runtime.cancellation_token
 
     if not conversation_id or not message_id:
         raise ValueError("model_election requires conversation_id and message_id to persist the artifact")

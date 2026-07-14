@@ -44,6 +44,7 @@ from framework.services.tool_service import (
     _validate_tool_runtime_contract,
     tool_runtime_from_data,
 )
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.encryption import get_encryption_service
 from framework.utils.kwargs_utils import build_execution_kwargs
 
@@ -208,7 +209,10 @@ def test_mcp_tool_rejects_args_not_allowed_by_exact_input_schema() -> None:
 
 def test_mcp_tool_rejects_non_boolean_user_credential_flag() -> None:
     with pytest.raises(ValueError, match="mcp_use_user_credential must be a boolean"):
-        McpTool._explicit_user_credential_requested({"mcp_use_user_credential": "false"})
+        build_tool_runtime_context(
+            call_id="mcp_call_invalid",
+            mcp_use_user_credential="false",  # type: ignore[arg-type]
+        )
 
 
 def test_mcp_user_credential_request_control_is_runtime_only() -> None:
@@ -275,7 +279,15 @@ async def test_mcp_tool_runs_through_native_events_without_auth_leak(monkeypatch
     monkeypatch.setattr(McpService, "get_server", _get_server)
     monkeypatch.setattr(McpService, "get_runtime_credential", _get_runtime_credential)
 
-    events = [event async for event in tool.run(input={}, call_id="mcp_call_1", stream=True, verbose=True)]
+    events = [
+        event
+        async for event in tool.run(
+            input={},
+            runtime=build_tool_runtime_context(call_id="mcp_call_1"),
+            stream=True,
+            verbose=True,
+        )
+    ]
 
     assert [event.type for event in events] == [EventType.START, EventType.DELTA, EventType.END]
     assert events[-1].content["result"] == result
@@ -352,11 +364,13 @@ async def test_mcp_tool_user_override_uses_user_credential_without_remote_arg_le
             event
             async for event in tool.run(
                 input={},
-                call_id="mcp_call_2",
+                runtime=build_tool_runtime_context(
+                    call_id="mcp_call_2",
+                    user_id="auth0|user",
+                    mcp_use_user_credential=True,
+                ),
                 stream=True,
                 verbose=True,
-                user_id="auth0|user",
-                mcp_use_user_credential=True,
             )
         ]
 
@@ -1247,7 +1261,11 @@ async def test_mcp_oauth_pre_call_refresh_for_expiring_credential(monkeypatch: p
         )
         context = ExecutionContext(call_id="mcp_call_oauth", tenant_id="agentflow")
 
-        out = await tool._execute_with_retry({}, context)
+        out = await tool._execute_with_retry(
+            {},
+            context,
+            runtime=build_tool_runtime_context(call_id="mcp_call_oauth", tenant_id="agentflow"),
+        )
 
         assert out == result
         assert refresh_calls == ["runtime_pre_call"]
@@ -1292,7 +1310,11 @@ async def test_mcp_oauth_401_flips_needs_reauth_and_maps_error(monkeypatch: pyte
         context = ExecutionContext(call_id="mcp_call_401", tenant_id="agentflow")
 
         with pytest.raises(ToolExecutionError) as exc_info:
-            await tool._execute_with_retry({}, context)
+            await tool._execute_with_retry(
+                {},
+                context,
+                runtime=build_tool_runtime_context(call_id="mcp_call_401", tenant_id="agentflow"),
+            )
 
         assert exc_info.value.error_type == "MCP_REAUTH_REQUIRED"
         assert "a tenant admin must re-authorize" in exc_info.value.message
@@ -1336,7 +1358,11 @@ async def test_mcp_oauth_already_needs_reauth_maps_error_without_remote_call(
         context = ExecutionContext(call_id="mcp_call_dead_grant", tenant_id="agentflow")
 
         with pytest.raises(ToolExecutionError) as exc_info:
-            await tool._execute_with_retry({}, context)
+            await tool._execute_with_retry(
+                {},
+                context,
+                runtime=build_tool_runtime_context(call_id="mcp_call_dead_grant", tenant_id="agentflow"),
+            )
 
         assert exc_info.value.error_type == "MCP_REAUTH_REQUIRED"
         assert "a tenant admin must re-authorize" in exc_info.value.message
@@ -1381,7 +1407,11 @@ async def test_mcp_oauth_403_does_not_flip_status(monkeypatch: pytest.MonkeyPatc
         context = ExecutionContext(call_id="mcp_call_403", tenant_id="agentflow")
 
         with pytest.raises(ToolExecutionError) as exc_info:
-            await tool._execute_with_retry({}, context)
+            await tool._execute_with_retry(
+                {},
+                context,
+                runtime=build_tool_runtime_context(call_id="mcp_call_403", tenant_id="agentflow"),
+            )
 
         # 403 is a permission decision: generic error, status untouched.
         assert exc_info.value.error_type == "MCP_EXECUTION_ERROR"

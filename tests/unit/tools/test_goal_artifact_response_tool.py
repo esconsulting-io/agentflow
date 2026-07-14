@@ -9,10 +9,13 @@ import pytest
 
 from framework.exceptions import ToolError
 from framework.goals.models import GoalRunData, GoalSnapshot
+from framework.tools.runtime_context import build_tool_runtime_context
 from tools.goals import artifact_response
 from tools.goals.artifact_response import wait_for_artifact_response
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
+
+_RUNTIME = build_tool_runtime_context(call_id="call_1", conversation_id="conv_1")
 
 
 def _now() -> datetime:
@@ -54,8 +57,7 @@ async def test_wait_for_artifact_response_records_goal_review_checkpoint(
     response = await wait_for_artifact_response(
         artifact_id="art_1",
         summary="Review the email draft and send it or reply with edits.",
-        conversation_id="conv_1",
-        call_id="call_1",
+        runtime=_RUNTIME,
     )
 
     record_checkpoint.assert_awaited_once()
@@ -106,8 +108,7 @@ async def test_wait_for_artifact_response_can_resolve_latest_artifact_by_type(
     response = await wait_for_artifact_response(
         artifact_type="draft_email",
         summary="Review the latest email draft.",
-        conversation_id="conv_1",
-        call_id="call_1",
+        runtime=_RUNTIME,
     )
 
     artifact_response.ArtifactService.get_artifact.assert_not_awaited()
@@ -128,8 +129,7 @@ async def test_wait_for_artifact_response_requires_artifact_target(
     with pytest.raises(ToolError, match="artifact_id or artifact_type is required"):
         await wait_for_artifact_response(
             summary="Review the draft.",
-            conversation_id="conv_1",
-            call_id="call_1",
+            runtime=_RUNTIME,
         )
 
     record_checkpoint.assert_not_awaited()
@@ -151,8 +151,7 @@ async def test_wait_for_artifact_response_rejects_artifact_from_other_conversati
         await wait_for_artifact_response(
             artifact_id="art_1",
             summary="Review the draft.",
-            conversation_id="conv_1",
-            call_id="call_1",
+            runtime=_RUNTIME,
         )
 
     record_checkpoint.assert_not_awaited()
@@ -173,8 +172,7 @@ async def test_wait_for_artifact_response_rejects_terminal_goal(
         await wait_for_artifact_response(
             artifact_id="art_1",
             summary="Review the draft.",
-            conversation_id="conv_1",
-            call_id="call_1",
+            runtime=_RUNTIME,
         )
 
     get_artifact.assert_not_awaited()

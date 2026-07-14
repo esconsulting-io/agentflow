@@ -13,6 +13,7 @@ import pytest
 from framework.agents.agent import Agent
 from framework.registry import tool_registry
 from framework.services.artifact_service import ArtifactService
+from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import plan_update, planning
 
 pytestmark = [pytest.mark.unit]
@@ -135,8 +136,11 @@ async def test_create_then_update_mutates_a_single_plan(monkeypatch: pytest.Monk
         async for item in planning.planning(
             title="Launch plan",
             steps=["Gather requirements", "Draft outline"],
-            conversation_id=conversation_id,
-            message_id="msg-1",
+            runtime=build_tool_runtime_context(
+                call_id="call_planning",
+                conversation_id=conversation_id,
+                message_id="msg-1",
+            ),
         )
     ]
     tool_result = plan_results[-1]
@@ -156,8 +160,11 @@ async def test_create_then_update_mutates_a_single_plan(monkeypatch: pytest.Monk
         async for item in plan_update.update_plan(
             artifact_id=artifact_id,
             updates=[{"operation": "complete_step", "step_id": "step_1"}],
-            conversation_id=conversation_id,
-            message_id="msg-2",
+            runtime=build_tool_runtime_context(
+                call_id="call_plan_update",
+                conversation_id=conversation_id,
+                message_id="msg-2",
+            ),
         )
     ]
     updated = update_results[-1]

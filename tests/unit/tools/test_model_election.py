@@ -11,6 +11,7 @@ import pytest
 
 from framework.database.base import ArtifactData
 from framework.services.artifact_service import ArtifactService
+from framework.tools.runtime_context import build_tool_runtime_context
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
@@ -21,10 +22,12 @@ _TENANT = "tenant_test"
 _ART_ID = "art_election123"
 
 _KWARGS: dict[str, Any] = {
-    "conversation_id": _CONV_ID,
-    "message_id": _MSG_ID,
-    "call_id": _CALL_ID,
-    "tenant_id": _TENANT,
+    "runtime": build_tool_runtime_context(
+        call_id=_CALL_ID,
+        conversation_id=_CONV_ID,
+        message_id=_MSG_ID,
+        tenant_id=_TENANT,
+    )
 }
 
 

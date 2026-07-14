@@ -14,6 +14,7 @@ from config.settings import (
     GOAL_DEFAULT_WAIT_CHECK_IN_SECONDS,
     GOAL_TIMED_CONTINUATION_STALE_GRACE_SECONDS,
 )
+from framework import ToolRuntimeContext
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
 from framework.goals.models import GOAL_ACTIVE_STATUSES, SUMMARY_MAX_CHARS, GoalContinuationCreate
@@ -289,25 +290,6 @@ def _filter_rule_fields(value: Any) -> set[str]:
     return fields
 
 
-def _reject_removed_wait_args(kwargs: dict[str, Any], *, tool_name: str) -> None:
-    removed = sorted(
-        key for key in ("object_type", "object_id", "property_filter", "timeout_value", "timeout_unit") if key in kwargs
-    )
-    if removed:
-        raise _tool_error(
-            tool_name,
-            f"{', '.join(removed)} are not supported for goal waits. Use list_goal_wait_events and event_filter "
-            "fields from the catalog for field, status, object, email, calendar, Slack, and other external changes.",
-        )
-    split_event_args = sorted(key for key in ("source", "event_type") if key in kwargs)
-    if split_event_args:
-        raise _tool_error(
-            tool_name,
-            f"{', '.join(split_event_args)} are not supported for goal waits. Use event_id exactly as returned by "
-            "list_goal_wait_events, for example calendar.event_updated.",
-        )
-
-
 def _wait_branch_input(value: WaitBranchInput | dict[str, Any], *, index: int, tool_name: str) -> WaitBranchInput:
     if isinstance(value, WaitBranchInput):
         return value
@@ -317,10 +299,10 @@ def _wait_branch_input(value: WaitBranchInput | dict[str, Any], *, index: int, t
         raise _tool_error(tool_name, f"branch {index} is invalid: {exc.errors()[0]['msg']}") from exc
 
 
-async def _active_goal_context(kwargs: dict[str, Any], *, tool_name: str) -> tuple[str, str, str, Any]:
-    conversation_id = _runtime_id(kwargs.get("conversation_id"), "conversation_id", tool_name)
-    user_id = _runtime_id(kwargs.get("user_id"), "user_id", tool_name)
-    call_id = _runtime_id(kwargs.get("call_id"), "call_id", tool_name)
+async def _active_goal_context(runtime: ToolRuntimeContext, *, tool_name: str) -> tuple[str, str, str, Any]:
+    conversation_id = _runtime_id(runtime.conversation.conversation_id, "conversation_id", tool_name)
+    user_id = _runtime_id(runtime.identity.user_id, "user_id", tool_name)
+    call_id = _runtime_id(runtime.execution.call_id, "call_id", tool_name)
     snapshot = await GoalService.get_active_goal(conversation_id)
     if snapshot is None:
         raise _tool_error(tool_name, f"{tool_name} requires an active goal in this conversation")
@@ -768,12 +750,9 @@ def _wait_event_catalog_response(
 )
 async def list_goal_wait_events(
     event_id: CatalogEventId = None,
-    **kwargs: Any,
 ) -> dict[str, Any]:
     """Fetch the API-owned wait event catalog so goal waits use stable event_ids."""
-    tool_name = "list_goal_wait_events"
-    _reject_removed_wait_args(kwargs, tool_name=tool_name)
-    return await _wait_event_catalog(tool_name, event_id=event_id)
+    return await _wait_event_catalog("list_goal_wait_events", event_id=event_id)
 
 
 def _wait_config(
@@ -967,7 +946,8 @@ async def delay(
     duration_value: PositiveDuration,
     duration_unit: DurationUnit,
     metadata: JsonObjectInput = None,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """Pause the active goal for a fixed duration.
 
@@ -980,7 +960,7 @@ async def delay(
         metadata: Optional JSON object with semantic context for the wait.
     """
     tool_name = "delay"
-    user_id, call_id, conversation_id, snapshot = await _active_goal_context(kwargs, tool_name=tool_name)
+    user_id, call_id, conversation_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
     duration_ms = _duration_ms(duration_value, duration_unit, field_name="duration", tool_name=tool_name)
     return await _request_primitive(
         primitive="delay",
@@ -1015,12 +995,12 @@ async def wait_until(
     event_filter: EventFilterInput = None,
     check_in_after_seconds: CheckInAfterSeconds = None,
     metadata: JsonObjectInput = None,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """Wait for one timer, date, or catalogued event signal, then resume the active goal."""
     tool_name = "wait_until"
-    _reject_removed_wait_args(kwargs, tool_name=tool_name)
-    user_id, call_id, conversation_id, snapshot = await _active_goal_context(kwargs, tool_name=tool_name)
+    user_id, call_id, conversation_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
     config = _wait_config(
         wait_type=wait_type,
         duration_value=duration_value,
@@ -1085,12 +1065,12 @@ async def wait_for_any(
     branches: WaitBranchList,
     check_in_after_seconds: CheckInAfterSeconds = None,
     metadata: JsonObjectInput = None,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """Wait for whichever branch happens first, then resume the active goal."""
     tool_name = "wait_for_any"
-    _reject_removed_wait_args(kwargs, tool_name=tool_name)
-    user_id, call_id, conversation_id, snapshot = await _active_goal_context(kwargs, tool_name=tool_name)
+    user_id, call_id, conversation_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
     parsed_branches = [
         _wait_branch_input(branch, index=index, tool_name=tool_name) for index, branch in enumerate(branches)
     ]

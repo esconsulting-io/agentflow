@@ -32,6 +32,7 @@ from framework.base_client import BaseClientSingleton
 from framework.context.tool_context import clear_context
 from framework.models.executable import Event, EventType
 from framework.services.graphql_client import GraphQLClient, GraphQLProfile
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.users import user_tools
@@ -154,7 +155,12 @@ def _isolated_tool_context():
 async def _collect_events(tool: Tool, payload: dict[str, Any]) -> list[Event]:
     """Drive ``tool.run`` to completion and collect every emitted event."""
     events: list[Event] = []
-    async for event in tool.run(input=json.dumps(payload), stream=False, verbose=False):
+    async for event in tool.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_157"),
+        input=json.dumps(payload),
+        stream=False,
+        verbose=False,
+    ):
         events.append(event)
     return events
 

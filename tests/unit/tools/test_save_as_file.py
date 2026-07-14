@@ -23,6 +23,7 @@ from framework.database.base import ArtifactData
 from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
 from framework.tools.result_cache import get_result_cache
+from framework.tools.runtime_context import build_tool_runtime_context
 from tools.attachments import save_as_file as save_as_file_module
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
@@ -158,6 +159,17 @@ def _patch_tool_context(monkeypatch: pytest.MonkeyPatch, *, tenant: str = "tenan
     monkeypatch.setattr(save_as_file_module, "get_agent_id", lambda: "agent-a")
 
 
+async def _save(*, ref: str, format: str, conversation_id: str | None = "conv-test") -> dict[str, Any]:
+    return await save_as_file_module.save_as_file(
+        ref=ref,
+        format=format,
+        runtime=build_tool_runtime_context(
+            call_id="call_save_as_file",
+            conversation_id=conversation_id,
+        ),
+    )
+
+
 async def test_callable_schema_only_advertises_exporting_existing_results() -> None:
     definition = save_as_file_module.save_as_file.get().get_tool_definition()["function"]
     schema_text = str(definition).lower()
@@ -178,10 +190,9 @@ async def test_report_docx_round_trip(
     artifact = _make_artifact("report", {"title": "Quarterly Update", "content": "# Hello\n\nWorld."})
 
     with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
-        result = await save_as_file_module.save_as_file(
+        result = await _save(
             ref="art_report_test",
             format="docx",
-            conversation_id="conv-test",
         )
 
     assert result["name"] == "Quarterly-Update.docx"
@@ -218,10 +229,9 @@ async def test_report_pdf_round_trip(
     )
 
     with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
-        result = await save_as_file_module.save_as_file(
+        result = await _save(
             ref="art_report_test",
             format="pdf",
-            conversation_id="conv-test",
         )
 
     assert result["name"] == "Quarterly-Update.pdf"
@@ -245,10 +255,9 @@ async def test_magazine_html_round_trip(
     artifact = _make_artifact("magazine", {"html": html, "title": "Spring Magazine"})
 
     with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
-        result = await save_as_file_module.save_as_file(
+        result = await _save(
             ref="art_magazine_test",
             format="html",
-            conversation_id="conv-test",
         )
 
     assert result["name"] == "Spring-Magazine.html"
@@ -277,10 +286,9 @@ async def test_html_canvas_artifacts_round_trip(
     artifact = _make_artifact(artifact_type, {"html": html, "title": title})
 
     with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
-        result = await save_as_file_module.save_as_file(
+        result = await _save(
             ref=f"art_{artifact_type}_test",
             format="html",
-            conversation_id="conv-test",
         )
 
     assert result["name"] == f"{title.replace(' ', '-')}.html"
@@ -324,10 +332,9 @@ async def test_podcast_episode_mp3_returns_existing_attachment_metadata(monkeypa
         ),
         patch.object(save_as_file_module, "ingest_bytes", new=AsyncMock()) as ingest_bytes,
     ):
-        result = await save_as_file_module.save_as_file(
+        result = await _save(
             ref="art_podcast_episode_test",
             format="mp3",
-            conversation_id="conv-test",
         )
 
     assert result == {
@@ -361,10 +368,9 @@ async def test_podcast_episode_mp3_rejects_stale_attachment(monkeypatch: pytest.
         ),
         pytest.raises(ToolError, match="MP3 attachment is unavailable"),
     ):
-        await save_as_file_module.save_as_file(
+        await _save(
             ref="art_podcast_episode_test",
             format="mp3",
-            conversation_id="conv-test",
         )
 
 
@@ -399,10 +405,9 @@ async def test_podcast_episode_mp3_rejects_non_mp3_attachment(monkeypatch: pytes
         ),
         pytest.raises(ToolError, match="unexpected content type"),
     ):
-        await save_as_file_module.save_as_file(
+        await _save(
             ref="art_podcast_episode_test",
             format="mp3",
-            conversation_id="conv-test",
         )
 
 
@@ -437,10 +442,9 @@ async def test_podcast_episode_mp3_rejects_mismatched_content_type(monkeypatch: 
         ),
         pytest.raises(ToolError, match="unexpected content type"),
     ):
-        await save_as_file_module.save_as_file(
+        await _save(
             ref="art_podcast_episode_test",
             format="mp3",
-            conversation_id="conv-test",
         )
 
 
@@ -459,10 +463,9 @@ async def test_cached_query_result_csv_round_trip(
     }
     cache = get_result_cache()
     with patch.object(cache, "get", new=AsyncMock(return_value=cache_payload)):
-        result = await save_as_file_module.save_as_file(
+        result = await _save(
             ref="cr_query_xyz",
             format="csv",
-            conversation_id="conv-test",
         )
 
     assert result["name"].endswith(".csv")
@@ -492,10 +495,9 @@ async def test_cached_query_result_xlsx_round_trip(
     }
     cache = get_result_cache()
     with patch.object(cache, "get", new=AsyncMock(return_value=cache_payload)):
-        result = await save_as_file_module.save_as_file(
+        result = await _save(
             ref="cr_query_xyz",
             format="xlsx",
-            conversation_id="conv-test",
         )
 
     assert result["name"].endswith(".xlsx")
@@ -528,10 +530,9 @@ async def test_warehouse_artifact_csv_uses_warehouse_source_tag(
     )
 
     with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
-        result = await save_as_file_module.save_as_file(
+        result = await _save(
             ref="art_warehouse_query_result_test",
             format="csv",
-            conversation_id="conv-test",
         )
 
     _s3, db = memory_attachments
@@ -552,10 +553,9 @@ async def test_report_html_combo_rejected(
         patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
         pytest.raises(ToolError, match="Format 'html' is not valid for artifact_type 'report'"),
     ):
-        await save_as_file_module.save_as_file(
+        await _save(
             ref="art_report_test",
             format="html",
-            conversation_id="conv-test",
         )
 
     s3, db = memory_attachments
@@ -574,10 +574,9 @@ async def test_magazine_docx_combo_rejected(
         patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
         pytest.raises(ToolError, match="Format 'docx' is not valid for artifact_type 'magazine'"),
     ):
-        await save_as_file_module.save_as_file(
+        await _save(
             ref="art_magazine_test",
             format="docx",
-            conversation_id="conv-test",
         )
 
 
@@ -588,10 +587,9 @@ async def test_cache_id_html_combo_rejected(
     _patch_tool_context(monkeypatch)
 
     with pytest.raises(ToolError, match="not valid for cached query results"):
-        await save_as_file_module.save_as_file(
+        await _save(
             ref="cr_query_xyz",
             format="html",
-            conversation_id="conv-test",
         )
 
     s3, db = memory_attachments
@@ -611,10 +609,9 @@ async def test_unknown_artifact_id_raises_no_upload(
         patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=None)),
         pytest.raises(ToolError, match="Artifact 'art_missing' not found"),
     ):
-        await save_as_file_module.save_as_file(
+        await _save(
             ref="art_missing",
             format="docx",
-            conversation_id="conv-test",
         )
 
     s3, db = memory_attachments
@@ -633,10 +630,9 @@ async def test_artifact_from_another_conversation_rejected(
         patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)),
         pytest.raises(ToolError, match="Artifact 'art_report_test' not found"),
     ):
-        await save_as_file_module.save_as_file(
+        await _save(
             ref="art_report_test",
             format="docx",
-            conversation_id="conv-test",
         )
 
     s3, db = memory_attachments
@@ -654,10 +650,9 @@ async def test_unknown_cache_id_raises_no_upload(
         patch.object(cache, "get", new=AsyncMock(return_value=None)),
         pytest.raises(ToolError, match="Cache entry 'cr_missing' not found"),
     ):
-        await save_as_file_module.save_as_file(
+        await _save(
             ref="cr_missing",
             format="csv",
-            conversation_id="conv-test",
         )
 
     s3, db = memory_attachments
@@ -675,10 +670,9 @@ async def test_non_tabular_cache_raises(
         patch.object(cache, "get", new=AsyncMock(return_value={"summary": "nope"})),
         pytest.raises(ToolError, match="no 'records' array"),
     ):
-        await save_as_file_module.save_as_file(
+        await _save(
             ref="cr_query_xyz",
             format="csv",
-            conversation_id="conv-test",
         )
 
 
@@ -696,10 +690,9 @@ async def test_tabular_cache_export_rejects_excessive_rows(
         patch.object(cache, "get", new=AsyncMock(return_value=cache_payload)),
         pytest.raises(ToolError, match="maximum is 50,000"),
     ):
-        await save_as_file_module.save_as_file(
+        await _save(
             ref="cr_huge",
             format="csv",
-            conversation_id="conv-test",
         )
 
 
@@ -709,10 +702,9 @@ async def test_unknown_ref_prefix_rejected(
 ) -> None:
     _patch_tool_context(monkeypatch)
     with pytest.raises(ToolError, match="Unrecognized ref"):
-        await save_as_file_module.save_as_file(
+        await _save(
             ref="bogus_xxx",
             format="csv",
-            conversation_id="conv-test",
         )
 
 
@@ -722,10 +714,9 @@ async def test_ref_with_surrounding_whitespace_rejected(
 ) -> None:
     _patch_tool_context(monkeypatch)
     with pytest.raises(ToolError, match="surrounding whitespace"):
-        await save_as_file_module.save_as_file(
+        await _save(
             ref=" art_report_test ",
             format="docx",
-            conversation_id="conv-test",
         )
 
 
@@ -757,10 +748,9 @@ async def test_explicit_tenant_flows_through_ingest_bytes(
 
     artifact = _make_artifact("report", {"title": "T", "content": "body"})
     with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
-        result = await save_as_file_module.save_as_file(
+        result = await _save(
             ref="art_report_test",
             format="docx",
-            conversation_id="conv-test",
         )
 
     assert "tenant-explicit" in requested_tenants
@@ -778,10 +768,9 @@ async def test_missing_tenant_context_rejected(
     monkeypatch.setattr(save_as_file_module, "get_agent_id", lambda: "agent-a")
 
     with pytest.raises(ToolError, match="Tenant context is required"):
-        await save_as_file_module.save_as_file(
+        await _save(
             ref="art_anything",
             format="docx",
-            conversation_id="conv-test",
         )
 
 
@@ -791,22 +780,10 @@ async def test_missing_conversation_id_rejected(
 ) -> None:
     _patch_tool_context(monkeypatch)
     with pytest.raises(ToolError, match="requires a conversation context"):
-        await save_as_file_module.save_as_file(
+        await _save(
             ref="art_anything",
             format="docx",
-        )
-
-
-async def test_conversation_id_with_surrounding_whitespace_rejected(
-    monkeypatch: pytest.MonkeyPatch,
-    memory_attachments: tuple[_MemoryS3, _MemoryAttachmentDB],
-) -> None:
-    _patch_tool_context(monkeypatch)
-    with pytest.raises(ToolError, match="requires a conversation context"):
-        await save_as_file_module.save_as_file(
-            ref="art_anything",
-            format="docx",
-            conversation_id=" conv-test ",
+            conversation_id=None,
         )
 
 
@@ -1060,10 +1037,9 @@ async def test_csv_export_neutralizes_formula_injection(
     }
     cache = get_result_cache()
     with patch.object(cache, "get", new=AsyncMock(return_value=cache_payload)):
-        result = await save_as_file_module.save_as_file(
+        result = await _save(
             ref="cr_inject",
             format="csv",
-            conversation_id="conv-test",
         )
 
     fetched = await ingestion_module.fetch_attachment_bytes(result["file_id"], tenant="tenant-a")
@@ -1090,10 +1066,9 @@ async def test_records_table_artifact_exports_as_tabular(
         {"records": [{"name": "Acme", "arr": 1000}], "fields": ["name", "arr"], "total": 1},
     )
     with patch.object(ArtifactService, "get_artifact", new=AsyncMock(return_value=artifact)):
-        result = await save_as_file_module.save_as_file(
+        result = await _save(
             ref="art_records_table_test",
             format="xlsx",
-            conversation_id="conv-test",
         )
 
     assert result["name"].endswith(".xlsx")

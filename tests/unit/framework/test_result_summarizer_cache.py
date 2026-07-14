@@ -121,7 +121,7 @@ def _restore_discovery_modules(previous_modules: set[str]) -> None:
             sys.modules.pop(module_name, None)
 
 
-def test_always_cache_tool_definitions_include_cached_result_hint() -> None:
+def test_cached_tool_catalog_and_descriptions_match_summarizer_registry() -> None:
     from framework.artifacts.defaults import load_artifact_defaults
     from framework.registry import tool_registry
     from framework.tools.discovery import import_tool_modules
@@ -136,9 +136,15 @@ def test_always_cache_tool_definitions_include_cached_result_hint() -> None:
         load_artifact_defaults()
 
         missing: list[str] = []
-        for tool_name, config in sorted(result_summarizers._REGISTRY.items()):
-            if config.cache_threshold != result_summarizers.ALWAYS_CACHE:
-                continue
+        cached_tool_names = {
+            name for name, tool in tool_registry._tools_by_name.items() if getattr(tool, "cache", "never") != "never"
+        }
+        if cached_tool_names != set(result_summarizers._REGISTRY):
+            missing.append(
+                f"cache/catalog mismatch: cached={sorted(cached_tool_names)}, "
+                f"summarized={sorted(result_summarizers._REGISTRY)}"
+            )
+        for tool_name in sorted(result_summarizers._REGISTRY):
             registered_tool = tool_registry.get_tool(tool_name)
             if registered_tool is None:
                 missing.append(f"{tool_name}: not registered")
@@ -187,25 +193,14 @@ def test_cached_result_description_only_deduplicates_suffix_hint() -> None:
     assert description == f"{base_description} {result_summarizers.CACHED_RESULT_DESCRIPTION_HINT}"
 
 
-def test_always_cache_hint_warns_when_tool_threshold_has_no_name(monkeypatch) -> None:
-    warnings: list[tuple[str, dict]] = []
-    monkeypatch.setattr(
-        result_summarizers.logger, "warning", lambda message, **kwargs: warnings.append((message, kwargs))
-    )
-    tool = SimpleNamespace(cache_threshold=result_summarizers.ALWAYS_CACHE, description="Nameless cached tool.")
+@pytest.mark.parametrize("cache", ["threshold", "always"])
+def test_cached_result_hint_does_not_require_a_tool_name(cache: str) -> None:
+    tool = SimpleNamespace(cache=cache, description="Nameless cached tool.")
 
     result_summarizers.apply_cached_result_description_hint(tool)
 
     assert result_summarizers.CACHED_RESULT_DESCRIPTION_HINT in tool.description
-    assert warnings == [
-        (
-            "Always-cached tool has no name; applying cached-result description hint without registry lookup",
-            {
-                "event": "result_cache.tool_description_hint.missing_name",
-                "data": {"tool_type": "SimpleNamespace"},
-            },
-        )
-    ]
+    assert tool.description.startswith("Nameless cached tool.")
 
 
 @pytest.mark.asyncio
@@ -218,91 +213,26 @@ async def test_cache_large_result_initializes_artifact_summarizers(monkeypatch):
         lambda: calls.append(True),
     )
 
-    result = await result_summarizers.cache_large_result(
-        result={"records": []},
-        tool_name="not_registered",
-        conversation_id="conv_1",
-    )
-
-    assert result is None
+    with pytest.raises(RuntimeError, match="no registered result summarizer"):
+        await result_summarizers.cache_large_result(
+            result={"records": []},
+            tool_name="not_registered",
+            conversation_id="conv_1",
+            mode="always",
+        )
     assert calls == [True]
 
 
 @pytest.mark.asyncio
-async def test_unregistered_oversized_result_gets_generic_cache_ref(monkeypatch):
-    large_result = {"rows": [{"id": i, "blob": "x" * 128} for i in range(120)]}
-    captured: dict[str, object] = {}
-
-    class _RecordingCache:
-        async def store_ref(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
-            captured["conversation_id"] = conversation_id
-            captured["encoded_data"] = encoded_data
-            captured["encoded_byte_length"] = encoded_byte_length
-            captured["items_key"] = items_key
-            captured["ttl_seconds"] = ttl_seconds
-            return CachedResultRef(cache_id="cr_fedcba654321", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
-
-    real_dumps = json.dumps
-    payload_dumps_calls = 0
-
-    def _counting_dumps(obj, *args, **kwargs):
-        nonlocal payload_dumps_calls
-        if obj is large_result:
-            payload_dumps_calls += 1
-        return real_dumps(obj, *args, **kwargs)
-
+async def test_unregistered_result_is_rejected_before_serialization(monkeypatch):
     monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
-    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
-    monkeypatch.setattr(result_summarizers.json, "dumps", _counting_dumps)
-
-    summary = await result_summarizers.cache_large_result(
-        result=large_result,
-        tool_name="unregistered_large_fixture",
-        conversation_id="conv_unregistered",
-    )
-
-    assert payload_dumps_calls == 1
-    assert captured["conversation_id"] == "conv_unregistered"
-    assert captured["items_key"] == "rows"
-    assert captured["ttl_seconds"] == result_summarizers.DEFAULT_TTL_SECONDS
-    assert captured["encoded_byte_length"] == len(str(captured["encoded_data"]).encode("utf-8"))
-    assert summary is not None
-    assert summary["cache_id"] == "cr_fedcba654321"
-    assert summary["tool_name"] == "unregistered_large_fixture"
-    assert summary["summary_type"] == "generic_large_result"
-    assert summary["summary"]["list_fields"] == {"rows": 120}
-
-
-@pytest.mark.asyncio
-async def test_unregistered_oversized_result_bounds_generic_nested_preview(monkeypatch):
-    large_text = "x" * 5_000
-    large_result = {
-        "name": "nested_fixture",
-        "details": {
-            "description": large_text,
-            "children": [{"id": "child_1", "notes": large_text}],
-        },
-    }
-
-    class _RecordingCache:
-        async def store_ref(self, conversation_id, encoded_data, encoded_byte_length, *, items_key, ttl_seconds):
-            return CachedResultRef(cache_id="cr_nestedpreview", cached_at=_CACHED_AT, expires_at=_EXPIRES_AT)
-
-    monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
-    monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
-
-    result = await result_summarizers.cache_large_result(
-        result=large_result,
-        tool_name="unregistered_nested_fixture",
-        conversation_id="conv_unregistered",
-    )
-
-    assert result is not None
-    nested_preview = result["summary"]["nested_preview"]["details"]
-    assert len(nested_preview["description"]) < len(large_text)
-    assert nested_preview["description"].endswith("... [truncated]")
-    assert len(nested_preview["children"][0]["notes"]) < len(large_text)
-    assert nested_preview["children"][0]["notes"].endswith("... [truncated]")
+    with pytest.raises(RuntimeError, match="unregistered_large_fixture"):
+        await result_summarizers.cache_large_result(
+            result={"rows": [{"id": 1}]},
+            tool_name="unregistered_large_fixture",
+            conversation_id="conv_unregistered",
+            mode="threshold",
+        )
 
 
 @pytest.mark.asyncio
@@ -338,7 +268,9 @@ async def test_deep_research_uses_registered_compact_cache_summary(monkeypatch):
     monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
     monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
 
-    cached = await result_summarizers.cache_large_result(deep_research_result, "deep_research", "conv_research")
+    cached = await result_summarizers.cache_large_result(
+        deep_research_result, "deep_research", "conv_research", mode="threshold"
+    )
 
     assert cached is not None
     assert cached["cache_id"] == "cr_deepresearch"
@@ -385,7 +317,6 @@ async def test_cache_large_result_leaves_full_result_when_store_fails(monkeypatc
     result_summarizers._REGISTRY["cache_failure_fixture"] = result_summarizers._CacheConfig(
         _summarize,
         "items",
-        cache_threshold=result_summarizers.ALWAYS_CACHE,
     )
 
     try:
@@ -393,6 +324,7 @@ async def test_cache_large_result_leaves_full_result_when_store_fails(monkeypatc
             result={"items": [1, 2, 3]},
             tool_name="cache_failure_fixture",
             conversation_id="conv_1",
+            mode="always",
         )
     finally:
         result_summarizers._REGISTRY.pop("cache_failure_fixture", None)
@@ -414,7 +346,6 @@ async def test_cache_large_result_leaves_full_result_when_store_is_skipped(monke
     result_summarizers._REGISTRY["cache_skip_fixture"] = result_summarizers._CacheConfig(
         _summarize,
         "items",
-        cache_threshold=result_summarizers.ALWAYS_CACHE,
     )
 
     try:
@@ -422,6 +353,7 @@ async def test_cache_large_result_leaves_full_result_when_store_is_skipped(monke
             result={"items": [1, 2, 3]},
             tool_name="cache_skip_fixture",
             conversation_id="conv_1",
+            mode="always",
         )
     finally:
         result_summarizers._REGISTRY.pop("cache_skip_fixture", None)
@@ -443,7 +375,6 @@ async def test_cache_large_result_returns_bounded_summary_when_result_exceeds_ca
     result_summarizers._REGISTRY["cache_oversize_fixture"] = result_summarizers._CacheConfig(
         _summarize,
         "items",
-        cache_threshold=result_summarizers.ALWAYS_CACHE,
     )
 
     try:
@@ -451,6 +382,7 @@ async def test_cache_large_result_returns_bounded_summary_when_result_exceeds_ca
             result={"items": [1, 2, 3]},
             tool_name="cache_oversize_fixture",
             conversation_id="conv_1",
+            mode="always",
         )
     finally:
         result_summarizers._REGISTRY.pop("cache_oversize_fixture", None)
@@ -471,7 +403,6 @@ async def test_cache_large_result_is_best_effort_when_summarizer_fails(monkeypat
     result_summarizers._REGISTRY["summary_failure_fixture"] = result_summarizers._CacheConfig(
         _summarize,
         "items",
-        cache_threshold=result_summarizers.ALWAYS_CACHE,
     )
 
     try:
@@ -479,6 +410,7 @@ async def test_cache_large_result_is_best_effort_when_summarizer_fails(monkeypat
             result={"items": [1]},
             tool_name="summary_failure_fixture",
             conversation_id="conv_1",
+            mode="always",
         )
     finally:
         result_summarizers._REGISTRY.pop("summary_failure_fixture", None)
@@ -541,7 +473,7 @@ async def test_search_meetings_cache_summary_caps_attendees_but_stores_full_payl
     monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
     monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
 
-    cached = await result_summarizers.cache_large_result(result, "search_meetings", "conv_1")
+    cached = await result_summarizers.cache_large_result(result, "search_meetings", "conv_1", mode="always")
 
     assert cached is not None
     assert cached["cache_id"] == "cr_meetingsfull"
@@ -576,7 +508,7 @@ async def test_emails_cache_summary_includes_drill_in_usage_hint(monkeypatch):
     monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
     monkeypatch.setattr(result_summarizers, "get_result_cache", lambda: _RecordingCache())
 
-    cached = await result_summarizers.cache_large_result(result, "emails", "conv_emails")
+    cached = await result_summarizers.cache_large_result(result, "emails", "conv_emails", mode="always")
 
     assert cached is not None
     assert cached["cache_id"] == "cr_emailfull"
@@ -719,6 +651,7 @@ async def test_list_tasks_always_caches_small_results(monkeypatch):
         result=result,
         tool_name="list_tasks",
         conversation_id="conv_tasks",
+        mode="always",
     )
 
     assert captured["conversation_id"] == "conv_tasks"
@@ -792,7 +725,6 @@ async def test_large_result_serialized_exactly_once_and_size_matches_stored_byte
         lambda r: {"total": len(r["items"])},
         "items",
         ttl_seconds=result_summarizers.TTL_CRM,
-        cache_threshold=result_summarizers.CACHE_THRESHOLD,
     )
 
     try:
@@ -800,6 +732,7 @@ async def test_large_result_serialized_exactly_once_and_size_matches_stored_byte
             result=large_result,
             tool_name="serialize_once_fixture",
             conversation_id="conv_serialize_once",
+            mode="threshold",
         )
     finally:
         result_summarizers._REGISTRY.pop("serialize_once_fixture", None)
@@ -848,7 +781,6 @@ async def test_cache_large_result_recovers_full_value_behind_client_bounded_prev
     result_summarizers._REGISTRY["unbounded_fixture"] = result_summarizers._CacheConfig(
         lambda r: {"total": len(r["items"])},
         "items",
-        cache_threshold=result_summarizers.ALWAYS_CACHE,
     )
 
     try:
@@ -856,6 +788,7 @@ async def test_cache_large_result_recovers_full_value_behind_client_bounded_prev
             result=bounded,
             tool_name="unbounded_fixture",
             conversation_id="conv_unbounded",
+            mode="always",
         )
     finally:
         result_summarizers._REGISTRY.pop("unbounded_fixture", None)
@@ -868,8 +801,8 @@ async def test_cache_large_result_recovers_full_value_behind_client_bounded_prev
 
 
 @pytest.mark.asyncio
-async def test_small_unregistered_result_skips_serialization(monkeypatch):
-    """A tiny unregistered result returns None without serializing it."""
+async def test_small_threshold_result_skips_serialization(monkeypatch):
+    """A tiny threshold-cached result returns None without serializing it."""
     small_result = {"rows": [{"id": 1, "name": "Acme"}]}
 
     real_dumps = json.dumps
@@ -887,12 +820,19 @@ async def test_small_unregistered_result_skips_serialization(monkeypatch):
     monkeypatch.setattr(result_summarizers, "ensure_artifact_result_summarizers_initialized", lambda: None)
     monkeypatch.setattr(result_summarizers, "get_result_cache", _explode)
     monkeypatch.setattr(result_summarizers.json, "dumps", _counting_dumps)
-
-    summary = await result_summarizers.cache_large_result(
-        result=small_result,
-        tool_name="unregistered_small_fixture",
-        conversation_id="conv_small",
+    result_summarizers._REGISTRY["small_threshold_fixture"] = result_summarizers._CacheConfig(
+        lambda result: {"total": len(result["rows"])},
+        "rows",
     )
+    try:
+        summary = await result_summarizers.cache_large_result(
+            result=small_result,
+            tool_name="small_threshold_fixture",
+            conversation_id="conv_small",
+            mode="threshold",
+        )
+    finally:
+        result_summarizers._REGISTRY.pop("small_threshold_fixture", None)
 
     assert summary is None
     assert payload_dumps_calls == 0

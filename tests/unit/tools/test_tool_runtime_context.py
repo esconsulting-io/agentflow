@@ -1,0 +1,265 @@
+from __future__ import annotations
+
+import asyncio
+import json
+
+import pytest
+
+from framework import ToolRuntimeContext, tool
+from framework.context.tool_context import clear_context, ensure_request_cache
+from framework.exceptions import MalformedSchemaError
+from framework.execution.runtime_context import RuntimeContext
+from framework.models.executable import EventType
+from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context, tool_runtime_scope
+from framework.tools.tool import Tool
+
+pytestmark = pytest.mark.unit
+
+
+def test_decorated_tool_rejects_untyped_hidden_kwargs(isolated_service_registry) -> None:  # noqa: ARG001
+    with pytest.raises(MalformedSchemaError, match=r"may not declare \*\*kwargs"):
+
+        @tool(name="untyped_runtime_kwargs_fixture")
+        async def untyped_runtime_kwargs_fixture(query: str, **kwargs: object) -> str:  # noqa: ARG001
+            return query
+
+
+def test_decorated_tool_rejects_legacy_hidden_runtime_parameters(isolated_service_registry) -> None:  # noqa: ARG001
+    with pytest.raises(MalformedSchemaError, match="legacy hidden runtime parameters: call_id"):
+
+        @tool(name="legacy_call_id_fixture")
+        async def legacy_call_id_fixture(query: str, call_id: str | None = None) -> str:  # noqa: ARG001
+            return query
+
+
+def test_decorated_tool_rejects_unmarked_runtime_parameter(isolated_service_registry) -> None:  # noqa: ARG001
+    with pytest.raises(MalformedSchemaError, match="must be annotated as ToolRuntimeContext"):
+
+        @tool(name="unmarked_runtime_fixture")
+        async def unmarked_runtime_fixture(query: str, *, runtime: object) -> str:  # noqa: ARG001
+            return query
+
+
+def test_tool_run_requires_explicit_runtime() -> None:
+    instance = Tool(name="missing_runtime_fixture", description="fixture", func=lambda: None)
+
+    with pytest.raises(TypeError, match="required keyword-only argument: 'runtime'"):
+        instance.run(input="{}")  # type: ignore[call-arg]
+
+
+@pytest.mark.asyncio
+async def test_injected_runtime_is_hidden_from_schema_and_supplied_at_execution(isolated_service_registry) -> None:  # noqa: ARG001
+    seen: dict[str, object] = {}
+
+    @tool(name="typed_runtime_injection_fixture")
+    async def typed_runtime_injection_fixture(query: str, *, runtime: ToolRuntimeContext) -> dict[str, object]:
+        seen["runtime"] = runtime
+        return {
+            "query": query,
+            "call_id": runtime.execution.call_id,
+            "conversation_id": runtime.conversation.conversation_id,
+            "tenant_id": runtime.identity.tenant_id,
+        }
+
+    instance = typed_runtime_injection_fixture.get()
+    assert set(instance.input_schema_openai["properties"]) == {"query"}
+
+    runtime = build_tool_runtime_context(
+        call_id="call_1",
+        conversation_id="conv_1",
+        tenant_id="tenant_1",
+        cancellation_token=asyncio.Event(),
+    )
+    events = [
+        event
+        async for event in instance.run(
+            input=json.dumps({"query": "hello"}),
+            runtime=runtime,
+            stream=False,
+            verbose=False,
+        )
+    ]
+
+    assert seen["runtime"] is runtime
+    assert any(
+        event.type == EventType.END
+        and event.content["result"]
+        == {
+            "query": "hello",
+            "call_id": "call_1",
+            "conversation_id": "conv_1",
+            "tenant_id": "tenant_1",
+        }
+        for event in events
+    )
+
+
+@pytest.mark.parametrize(
+    "declaration",
+    [
+        "positional",
+        "defaulted",
+    ],
+)
+def test_injected_runtime_must_be_required_keyword_only(isolated_service_registry, declaration: str) -> None:  # noqa: ARG001
+    if declaration == "positional":
+        with pytest.raises(MalformedSchemaError, match="must be keyword-only"):
+
+            @tool(name="positional_runtime_fixture")
+            async def positional_runtime_fixture(runtime: ToolRuntimeContext) -> None:
+                return None
+
+    else:
+        fallback = build_tool_runtime_context(call_id="fallback")
+        with pytest.raises(MalformedSchemaError, match="may not declare a default"):
+
+            @tool(name="defaulted_runtime_fixture")
+            async def defaulted_runtime_fixture(*, runtime: ToolRuntimeContext = fallback) -> None:
+                return None
+
+
+def test_tool_runtime_snapshot_round_trips_only_queued_tool_capabilities() -> None:
+    snapshot = ToolRuntimeSnapshot.from_request_context(
+        RuntimeContext(
+            knowledge_bases=["kb_1"],
+            skills=["skill_1"],
+            artifacts=["artifact_1"],
+            interactive_client=False,
+            automated=True,
+            simulate=True,
+            origin_type="workflow_chat",
+            goal_mode_active=True,
+            browser_location={"pathname": "/accounts/1"},
+            tool_approval_policies={"always": ["search_records"]},
+            user_email="must-not-be-queued@example.com",
+            sub_agent_model="must-not-be-inherited",
+        ),
+        mcp_use_user_credential=True,
+    )
+
+    payload = snapshot.to_payload()
+    restored = ToolRuntimeSnapshot.from_payload(payload)
+
+    assert restored == snapshot
+    assert set(payload) == {
+        "knowledge_bases",
+        "skills",
+        "artifacts",
+        "interactive_client",
+        "automated",
+        "simulate",
+        "origin_type",
+        "goal_mode_active",
+        "browser_location",
+        "tool_approval_policies",
+        "mcp_use_user_credential",
+    }
+    assert "user_email" not in str(payload)
+    assert "sub_agent_model" not in str(payload)
+
+
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        (None, "tool_runtime is required"),
+        ({"unexpected": True}, "Unexpected tool_runtime fields"),
+        ({1: True}, "field names must be strings"),
+        ({"knowledge_bases": "kb_1"}, "knowledge_bases"),
+        ({"interactive_client": "yes"}, "interactive_client"),
+    ],
+)
+def test_tool_runtime_snapshot_rejects_missing_or_unknown_fields(payload: object, message: str) -> None:
+    with pytest.raises(ValueError, match=message):
+        ToolRuntimeSnapshot.from_payload(payload)  # type: ignore[arg-type]
+
+
+def test_tool_runtime_scope_restores_scoped_values_and_preserves_other_cache_mutations() -> None:
+    clear_context()
+    request_cache = ensure_request_cache()
+    request_cache["scoped_skills"] = ["outer"]
+    runtime = build_tool_runtime_context(
+        call_id="scope_1",
+        request_context=RuntimeContext(skills=["inner"], interactive_client=False),
+    )
+
+    try:
+        with tool_runtime_scope(runtime):
+            active_cache = ensure_request_cache()
+            assert active_cache is request_cache
+            assert active_cache["scoped_skills"] == ["inner"]
+            active_cache["service_result"] = "preserved"
+
+        assert request_cache["scoped_skills"] == ["outer"]
+        assert request_cache["service_result"] == "preserved"
+    finally:
+        clear_context()
+
+
+@pytest.mark.asyncio
+async def test_tool_run_populates_runtime_with_registered_cancellation_token(isolated_service_registry) -> None:  # noqa: ARG001
+    seen_token = None
+
+    @tool(name="runtime_cancellation_fixture")
+    async def runtime_cancellation_fixture(*, runtime: ToolRuntimeContext) -> bool:
+        nonlocal seen_token
+        seen_token = runtime.cancellation_token
+        return seen_token is not None
+
+    events = [
+        event
+        async for event in runtime_cancellation_fixture.get().run(
+            input="{}",
+            runtime=build_tool_runtime_context(call_id="runtime_cancellation_call"),
+            stream=False,
+            verbose=False,
+        )
+    ]
+
+    assert seen_token is not None
+    assert any(event.type == EventType.END and event.content["result"] is True for event in events)
+
+
+@pytest.mark.asyncio
+async def test_tool_run_rejects_conflicting_cancellation_tokens() -> None:
+    instance = Tool(name="runtime_cancellation_conflict", description="fixture", func=lambda: None)
+    runtime = build_tool_runtime_context(
+        call_id="runtime_cancellation_conflict",
+        cancellation_token=asyncio.Event(),
+    )
+
+    with pytest.raises(ValueError, match="conflicting cancellation_token"):
+        async for _event in instance.run(input="{}", runtime=runtime, cancellation_token=asyncio.Event()):
+            pass
+
+
+def test_tool_cache_mode_is_explicit_and_validated(isolated_service_registry) -> None:  # noqa: ARG001
+    @tool(name="default_cache_mode_fixture")
+    async def default_cache_mode_fixture() -> None:
+        return None
+
+    assert default_cache_mode_fixture.get().cache == "never"
+
+    with pytest.raises(ValueError, match="cache must be one of"):
+
+        @tool(name="invalid_cache_mode_fixture", cache="sometimes")  # type: ignore[arg-type]
+        async def invalid_cache_mode_fixture() -> None:
+            return None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("field_name", "field_value"),
+    [
+        ("request_context", RuntimeContext()),
+        ("model", "openai/gpt-5.4"),
+        ("temperature", 0.2),
+    ],
+)
+async def test_tool_run_rejects_retired_agent_runtime_fields(field_name: str, field_value: object) -> None:
+    instance = Tool(name=f"retired_{field_name}_fixture", description="fixture", func=lambda: {"ok": True})
+
+    with pytest.raises(TypeError, match="does not accept agent runtime fields"):
+        async for _event in instance.run(
+            runtime=build_tool_runtime_context(call_id="test_tool_run_262"), input="{}", **{field_name: field_value}
+        ):
+            pass

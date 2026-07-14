@@ -149,6 +149,7 @@ Choose the most appropriate recommendation type from the list. Use \
 @tool(
     agent=["MainAgent"],
     label="Generate Account Recommendations",
+    cache="always",
     tags=["account", "recommendations", "intelligence", "artifact"],
     group="Account Intelligence",
     icon="sparkles",

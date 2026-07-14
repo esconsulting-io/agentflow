@@ -35,6 +35,7 @@ from framework.models.approval_models import ApprovalConfig, validate_approval_t
 from framework.models.executable import ExecutionContext
 from framework.security.redaction import redact_text, redact_value
 from framework.tools.clean_validation import parse_tool_input_to_args
+from framework.tools.runtime_context import ToolRuntimeContext
 from framework.tools.tool import (
     _UNSET,
     RESERVED_TOOL_EXECUTION_PARAM_NAMES,
@@ -181,23 +182,14 @@ class McpTool(Tool):
             raise McpCredentialError(f"MCP server '{server.name}' is not active")
         return server
 
-    @staticmethod
-    def _explicit_user_credential_requested(runtime_kwargs: dict[str, Any] | None) -> bool:
-        if runtime_kwargs is None or "mcp_use_user_credential" not in runtime_kwargs:
-            return False
-        value = runtime_kwargs["mcp_use_user_credential"]
-        if not isinstance(value, bool):
-            raise McpCredentialError("mcp_use_user_credential must be a boolean")
-        return value
-
     async def _resolve_credential_context(
         self,
         *,
         server: McpServerRecord,
         context: ExecutionContext,
-        runtime_kwargs: dict[str, Any] | None,
+        runtime: ToolRuntimeContext,
     ) -> _ResolvedCredentialContext:
-        explicit_user_credential = self._explicit_user_credential_requested(runtime_kwargs)
+        explicit_user_credential = runtime.client.mcp_use_user_credential
         credential_scope = choose_credential_scope(
             policy=self.mcp_config.credential_scope_policy,
             explicit_user_credential=explicit_user_credential,
@@ -206,7 +198,8 @@ class McpTool(Tool):
             credential_scope=credential_scope,
             allowed_credential_scopes=server.allowed_credential_scopes,
         )
-        if credential_scope == "user" and not context.user_id:
+        user_id = runtime.identity.user_id
+        if credential_scope == "user" and not user_id:
             raise McpCredentialError("User-scoped MCP credentials require a runtime user_id")
 
         from framework.mcp.service import McpService
@@ -214,7 +207,7 @@ class McpTool(Tool):
         credential = await McpService.get_runtime_credential(
             server_id=server.id,
             credential_scope=credential_scope,
-            user_id=context.user_id if credential_scope == "user" else None,
+            user_id=user_id if credential_scope == "user" else None,
         )
         if credential is None:
             raise McpCredentialError(f"MCP {credential_scope} credential is not configured for server '{server.name}'")
@@ -315,7 +308,7 @@ class McpTool(Tool):
         self,
         validated_args: dict[str, Any],
         context: ExecutionContext,
-        runtime_kwargs: dict[str, Any] | None = None,
+        runtime: ToolRuntimeContext,
         execution_timeout_override: float | None | _Sentinel = _UNSET,
     ) -> Any:
         if self.mcp_config.catalog_status != "active":
@@ -332,9 +325,7 @@ class McpTool(Tool):
 
             async def _execute_mcp_call() -> Any:
                 server = await self._resolve_server()
-                resolved = await self._resolve_credential_context(
-                    server=server, context=context, runtime_kwargs=runtime_kwargs
-                )
+                resolved = await self._resolve_credential_context(server=server, context=context, runtime=runtime)
                 try:
                     result = await self._mcp_client.call_tool(
                         server.endpoint_url,

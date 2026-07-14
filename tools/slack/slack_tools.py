@@ -372,6 +372,7 @@ async def find_slack_users(
 @depends_on_client("graphql")
 @tool(
     name="get_slack_channel_history",
+    cache="threshold",
     label="Get Slack Channel History",
     description=(
         "Get recent message history for a Slack conversation. "
@@ -454,6 +455,7 @@ async def get_slack_channel_history(
 @depends_on_client("graphql")
 @tool(
     name="get_slack_thread_replies",
+    cache="threshold",
     label="Get Slack Thread Replies",
     description=(
         "Get replies for a Slack thread in a conversation. "

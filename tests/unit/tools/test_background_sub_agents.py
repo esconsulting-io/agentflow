@@ -10,12 +10,17 @@ from framework.context.tool_context import clear_context
 from framework.database.base import AGENT_REASONING_PART_TYPE, AGENT_TEXT_PART_TYPE
 from framework.exceptions import ToolError
 from framework.services.root_agent_follow_up_service import AgentFollowUpResult
+from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.internal import background_sub_agents
 from tools.internal.background_sub_agents import (
     _build_progress_context,
     _elapsed_seconds_since,
 )
+
+
+def _runtime() -> ToolRuntimeContext:
+    return build_tool_runtime_context(call_id="tool_call_1", conversation_id="conv_1")
 
 
 def _part(part_type: str, content: str | None = None, **kwargs):
@@ -212,6 +217,7 @@ async def test_get_sub_agent_progress_uses_llm_history(monkeypatch):
         result = await background_sub_agents.get_sub_agent_progress(
             "task_1",
             question="What should I tell the user?",
+            runtime=_runtime(),
         )
     finally:
         clear_context()
@@ -259,7 +265,7 @@ async def test_get_sub_agent_progress_reports_queued_without_llm(monkeypatch):
     )
 
     try:
-        result = await background_sub_agents.get_sub_agent_progress("task_queued")
+        result = await background_sub_agents.get_sub_agent_progress("task_queued", runtime=_runtime())
     finally:
         clear_context()
 
@@ -296,9 +302,9 @@ async def test_sub_agent_message_tools_reject_plain_tool_async_jobs(monkeypatch,
     try:
         with pytest.raises(ToolError, match="sub_agent_async"):
             if tool_name == "get_sub_agent_progress":
-                await background_sub_agents.get_sub_agent_progress("task_tool")
+                await background_sub_agents.get_sub_agent_progress("task_tool", runtime=_runtime())
             else:
-                await background_sub_agents.message_sub_agent("task_tool", "Any update?")
+                await background_sub_agents.message_sub_agent("task_tool", "Any update?", runtime=_runtime())
     finally:
         clear_context()
 
@@ -330,9 +336,9 @@ async def test_sub_agent_message_tools_reject_cross_conversation_jobs(monkeypatc
     try:
         with pytest.raises(ToolError, match="current conversation"):
             if tool_name == "get_sub_agent_progress":
-                await background_sub_agents.get_sub_agent_progress("task_1", conversation_id="conv_1")
+                await background_sub_agents.get_sub_agent_progress("task_1", runtime=_runtime())
             else:
-                await background_sub_agents.message_sub_agent("task_1", "Any update?", conversation_id="conv_1")
+                await background_sub_agents.message_sub_agent("task_1", "Any update?", runtime=_runtime())
     finally:
         clear_context()
 
@@ -364,9 +370,9 @@ async def test_sub_agent_message_tools_reject_cross_agent_jobs(monkeypatch, tool
     try:
         with pytest.raises(ToolError, match="current agent"):
             if tool_name == "get_sub_agent_progress":
-                await background_sub_agents.get_sub_agent_progress("task_1", conversation_id="conv_1")
+                await background_sub_agents.get_sub_agent_progress("task_1", runtime=_runtime())
             else:
-                await background_sub_agents.message_sub_agent("task_1", "Any update?", conversation_id="conv_1")
+                await background_sub_agents.message_sub_agent("task_1", "Any update?", runtime=_runtime())
     finally:
         clear_context()
 
@@ -422,6 +428,7 @@ async def test_message_sub_agent_persists_parent_message_metadata(monkeypatch):
             "task_1",
             "Can you share a quick update?",
             mode="send",
+            runtime=_runtime(),
         )
     finally:
         clear_context()
@@ -486,13 +493,15 @@ _CHILD_EXEC_CALL_ID = "sub_call_1"
 _MESSAGE_PARENT_TOOL_CALL_ID = "msgparent_toolcall_xyz"
 
 
-def _message_parent_runtime_kwargs() -> dict[str, str]:
-    """Hidden kwargs as the framework injects them for a sub-agent-invoked tool."""
+def _message_parent_runtime_kwargs() -> dict[str, ToolRuntimeContext]:
+    """Runtime context as the framework injects it for a sub-agent-invoked tool."""
     return {
-        "call_id": _MESSAGE_PARENT_TOOL_CALL_ID,
-        "parent_call_id": _CHILD_EXEC_CALL_ID,
-        "conversation_id": "conv_1",
-        "root_call_id": "root_1",
+        "runtime": build_tool_runtime_context(
+            call_id=_MESSAGE_PARENT_TOOL_CALL_ID,
+            parent_call_id=_CHILD_EXEC_CALL_ID,
+            conversation_id="conv_1",
+            root_call_id="root_1",
+        )
     }
 
 
@@ -696,6 +705,13 @@ async def test_message_parent_resolves_scope_from_parent_call_id_not_call_id(mon
         result = await tool._execute_function_directly(
             {"message": "First source reviewed.", "mode": "send_and_continue"},
             context,
+            build_tool_runtime_context(
+                call_id=_MESSAGE_PARENT_TOOL_CALL_ID,
+                parent_call_id=_CHILD_EXEC_CALL_ID,
+                root_call_id="root_1",
+                conversation_id="conv_1",
+                user_id=canonical_test_user_id("user_1"),
+            ),
         )
     finally:
         clear_context()
@@ -731,9 +747,7 @@ async def test_message_sub_agent_keeps_strict_agent_id_check(monkeypatch):
 
     try:
         with pytest.raises(ToolError, match="current agent"):
-            await background_sub_agents.message_sub_agent(
-                "task_1", "Any update?", mode="send", conversation_id="conv_1"
-            )
+            await background_sub_agents.message_sub_agent("task_1", "Any update?", mode="send", runtime=_runtime())
     finally:
         clear_context()
 
@@ -832,7 +846,7 @@ async def test_message_parent_send_and_wait_decoupled_round_trip_no_deadlock(mon
             kwargs["job_id"],
             "Yes — prioritize churn risk.",
             mode="send",
-            conversation_id="conv_1",
+            runtime=_runtime(),
         )
         # Model a parent turn that does not return before the child needs its
         # reply. Awaiting this wake (the old behavior) would deadlock the child.
@@ -896,7 +910,7 @@ async def test_message_parent_send_and_wait_reply_delivered_exactly_once(monkeyp
             kwargs["job_id"],
             "Yes — prioritize churn risk.",
             mode="send",
-            conversation_id="conv_1",
+            runtime=_runtime(),
         )
 
     monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
@@ -1015,7 +1029,7 @@ async def test_woken_parent_calls_message_sub_agent_no_hang(monkeypatch):
             bearer_token=None, tenant_id="tenant_1", user_id=canonical_test_user_id("user_1"), agent_id=_PARENT_AGENT_ID
         )
         await background_sub_agents.message_sub_agent(
-            kwargs["job_id"], "Acknowledged.", mode="send", conversation_id="conv_1"
+            kwargs["job_id"], "Acknowledged.", mode="send", runtime=_runtime()
         )
         parent_called.set()
         # The woken parent turn outlives the child's wait; awaiting it (old
@@ -1253,7 +1267,7 @@ async def test_message_sub_agent_send_and_wait_ignores_child_interim_message(mon
                 "Please summarize.",
                 mode="send_and_wait",
                 timeout_seconds=5.0,
-                conversation_id="conv_1",
+                runtime=_runtime(),
             ),
             timeout=5.0,
         )
@@ -1295,8 +1309,10 @@ async def test_message_parent_requires_child_execution_call_id():
             await background_sub_agents.message_parent(
                 "Hi",
                 mode="send_and_continue",
-                call_id=_MESSAGE_PARENT_TOOL_CALL_ID,
-                conversation_id="conv_1",
+                runtime=build_tool_runtime_context(
+                    call_id=_MESSAGE_PARENT_TOOL_CALL_ID,
+                    conversation_id="conv_1",
+                ),
             )
     finally:
         clear_context()
@@ -1322,7 +1338,7 @@ async def test_stop_sub_agent_cancels_running_child(monkeypatch):
     monkeypatch.setattr(background_sub_agents, "cancel_call", _cancel_call)
 
     try:
-        result = await background_sub_agents.stop_sub_agent("task_1", conversation_id="conv_1")
+        result = await background_sub_agents.stop_sub_agent("task_1", runtime=_runtime())
     finally:
         clear_context()
 
@@ -1356,7 +1372,7 @@ async def test_stop_sub_agent_marks_queued_child_cancelled(monkeypatch):
     monkeypatch.setattr(background_sub_agents, "cancel_call", _cancel_call)
 
     try:
-        result = await background_sub_agents.stop_sub_agent("task_1", conversation_id="conv_1")
+        result = await background_sub_agents.stop_sub_agent("task_1", runtime=_runtime())
     finally:
         clear_context()
 
@@ -1377,7 +1393,7 @@ async def test_stop_sub_agent_rejects_terminal_child(monkeypatch):
     monkeypatch.setattr(background_sub_agents, "get_status", _get_status)
 
     try:
-        result = await background_sub_agents.stop_sub_agent("task_1", conversation_id="conv_1")
+        result = await background_sub_agents.stop_sub_agent("task_1", runtime=_runtime())
     finally:
         clear_context()
 

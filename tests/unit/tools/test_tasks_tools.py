@@ -1,7 +1,12 @@
 import pytest
 
 from framework.exceptions import ToolError
+from framework.tools.runtime_context import build_tool_runtime_context
 from tools.tasks import tasks_tools
+
+
+def _runtime():
+    return build_tool_runtime_context(call_id="call-1")
 
 
 def _schema_branch(schema: dict, field_name: str, schema_type: str) -> dict:
@@ -402,23 +407,34 @@ async def test_create_linear_issue_rejects_invalid_inputs_before_graphql(monkeyp
     monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
 
     with pytest.raises(ToolError, match="title is required"):
-        await tasks_tools.create_linear_issue(title="   ", description="Details")
+        await tasks_tools.create_linear_issue(title="   ", description="Details", runtime=_runtime())
     with pytest.raises(ToolError, match="description is required"):
-        await tasks_tools.create_linear_issue(title="Title", description="")
+        await tasks_tools.create_linear_issue(title="Title", description="", runtime=_runtime())
     with pytest.raises(ToolError, match="absolute http or https URL"):
-        await tasks_tools.create_linear_issue(title="Title", description="Details", source_url="ftp://example.com")
+        await tasks_tools.create_linear_issue(
+            title="Title",
+            description="Details",
+            source_url="ftp://example.com",
+            runtime=_runtime(),
+        )
     monkeypatch.setattr(tasks_tools, "get_agent_name", lambda: " MainAgent ")
     with pytest.raises(ToolError, match="surrounding whitespace"):
-        await tasks_tools.create_linear_issue(title="Title", description="Details")
+        await tasks_tools.create_linear_issue(title="Title", description="Details", runtime=_runtime())
     monkeypatch.setattr(tasks_tools, "get_agent_name", lambda: None)
     with pytest.raises(ToolError, match="related_entity_type and related_entity_id"):
-        await tasks_tools.create_linear_issue(title="Title", description="Details", related_entity_type="Account")
+        await tasks_tools.create_linear_issue(
+            title="Title",
+            description="Details",
+            related_entity_type="Account",
+            runtime=_runtime(),
+        )
     with pytest.raises(ToolError, match="related_entity_type must be one of"):
         await tasks_tools.create_linear_issue(
             title="Title",
             description="Details",
             related_entity_type="Workspace",
             related_entity_id="workspace-1",
+            runtime=_runtime(),
         )
 
 
@@ -453,7 +469,7 @@ async def test_create_linear_issue_calls_linear_directly_with_optional_fields(mo
         cycle_id="cycle-1",
         due_date="2026-07-31",
         estimate=3,
-        call_id="call-1",
+        runtime=_runtime(),
     )
 
     assert result["linear_issue_key"] == "SYNC-123"
@@ -475,18 +491,6 @@ async def test_create_linear_issue_calls_linear_directly_with_optional_fields(mo
 
 
 @pytest.mark.asyncio
-async def test_create_linear_issue_requires_runtime_call_id(monkeypatch):
-    async def fake_execute_graphql(*args, **kwargs):
-        raise AssertionError("GraphQL should not run without a runtime call_id")
-
-    monkeypatch.setattr(tasks_tools, "execute_graphql", fake_execute_graphql)
-    monkeypatch.setattr(tasks_tools, "get_agent_name", lambda: "MainAgent")
-
-    with pytest.raises(ToolError, match="call_id is required"):
-        await tasks_tools.create_linear_issue(title="Title", description="Details")
-
-
-@pytest.mark.asyncio
 async def test_create_linear_issue_wraps_graphql_failure(monkeypatch):
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
         raise ToolError(
@@ -502,7 +506,7 @@ async def test_create_linear_issue_wraps_graphql_failure(monkeypatch):
     log_calls = _capture_log_calls(monkeypatch, "warning")
 
     with pytest.raises(ToolError) as exc_info:
-        await tasks_tools.create_linear_issue(title="Title", description="Details", call_id="call-1")
+        await tasks_tools.create_linear_issue(title="Title", description="Details", runtime=_runtime())
 
     error = exc_info.value
     assert error.tool_name == "create_linear_issue"
@@ -540,7 +544,7 @@ async def test_create_linear_issue_wraps_unexpected_failure(monkeypatch):
     log_calls = _capture_log_calls(monkeypatch, "warning")
 
     with pytest.raises(ToolError) as exc_info:
-        await tasks_tools.create_linear_issue(title="Title", description="Details", call_id="call-1")
+        await tasks_tools.create_linear_issue(title="Title", description="Details", runtime=_runtime())
 
     error = exc_info.value
     assert error.tool_name == "create_linear_issue"
@@ -573,7 +577,7 @@ async def test_create_linear_issue_rejects_malformed_response(monkeypatch):
     monkeypatch.setattr(tasks_tools, "get_agent_name", lambda: "MainAgent")
 
     with pytest.raises(ToolError, match="malformed response") as exc_info:
-        await tasks_tools.create_linear_issue(title="Title", description="Details", call_id="call-1")
+        await tasks_tools.create_linear_issue(title="Title", description="Details", runtime=_runtime())
 
     assert exc_info.value.tool_name == "create_linear_issue"
 

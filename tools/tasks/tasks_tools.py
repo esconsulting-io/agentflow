@@ -5,6 +5,7 @@ from urllib.parse import urlparse
 
 from pydantic import Field
 
+from framework import ToolRuntimeContext
 from framework.base_client import depends_on_client
 from framework.context.tool_context import get_agent_name, get_user_id
 from framework.decorators import tool
@@ -906,7 +907,8 @@ async def create_linear_issue(
     cycle_id: TaskId | None = None,
     due_date: Annotated[str, Field(pattern=r"^\d{4}-\d{2}-\d{2}$")] | None = None,
     estimate: Annotated[int, Field(ge=0)] | None = None,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """
     Create an issue directly in Linear through the user's connected integration.
@@ -953,7 +955,7 @@ async def create_linear_issue(
         related_entity_id=related_entity_id,
     )
 
-    request_key = _require_text(kwargs.get("call_id"), field_name="call_id", tool_name=tool_name, max_chars=191)
+    request_key = _require_text(runtime.execution.call_id, field_name="call_id", tool_name=tool_name, max_chars=191)
     input_payload: dict[str, Any] = {
         "requestKey": f"agentflow:{request_key}",
         "title": title,
@@ -1289,6 +1291,7 @@ async def set_task_completion(uuid: TaskId, completed: bool) -> dict[str, Any]:
 @tool(
     agent="TasksAgent",
     name="list_tasks",
+    cache="always",
     label="List Tasks",
     description=(
         "Retrieve tasks from Syncly. By default, returns the first page of tasks assigned to the current user. "

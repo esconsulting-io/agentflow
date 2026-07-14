@@ -8,7 +8,14 @@ import pytest
 
 from framework.artifacts.defaults import get_artifact_default
 from framework.exceptions import ToolError
+from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import podcast_episode as podcast_module
+
+_RUNTIME = build_tool_runtime_context(
+    call_id="call_podcast_episode",
+    conversation_id="conv_1",
+    message_id="msg_1",
+)
 
 
 def _script_content(script_model: str = "xai/grok-4.3") -> dict[str, object]:
@@ -88,8 +95,7 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
                 duration_minutes=2,
-                conversation_id="conv_1",
-                message_id="msg_1",
+                runtime=_RUNTIME,
             )
         )
 
@@ -166,8 +172,7 @@ async def test_create_podcast_episode_rejects_out_of_range_duration(monkeypatch)
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
                 duration_minutes=1,
-                conversation_id="conv_1",
-                message_id="msg_1",
+                runtime=_RUNTIME,
             )
         )
 
@@ -240,8 +245,7 @@ async def test_create_podcast_episode_respects_explicit_script_model(monkeypatch
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
                 script_model="openai/gpt-5.4-mini",
-                conversation_id="conv_1",
-                message_id="msg_1",
+                runtime=_RUNTIME,
             )
         )
 
@@ -338,8 +342,7 @@ async def test_create_podcast_episode_respects_explicit_builtin_voices(monkeypat
                 brief="Make a podcast",
                 voice_a_id="eve",
                 voice_b_id="leo",
-                conversation_id="conv_1",
-                message_id="msg_1",
+                runtime=_RUNTIME,
             )
         )
 
@@ -356,8 +359,7 @@ async def test_create_podcast_episode_rejects_non_exact_voice_id(monkeypatch):
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
                 voice_a_id="EVE",
-                conversation_id="conv_1",
-                message_id="msg_1",
+                runtime=_RUNTIME,
             )
         )
 
@@ -371,8 +373,7 @@ async def test_create_podcast_episode_rejects_unsupported_script_model(monkeypat
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
                 script_model="grok-4.3",
-                conversation_id="conv_1",
-                message_id="msg_1",
+                runtime=_RUNTIME,
             )
         )
 
@@ -386,8 +387,7 @@ async def test_create_podcast_episode_rejects_unsupported_voice(monkeypatch):
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
                 voice_a_id="not-a-voice",
-                conversation_id="conv_1",
-                message_id="msg_1",
+                runtime=_RUNTIME,
             )
         )
 
@@ -415,8 +415,7 @@ async def test_create_podcast_episode_marks_artifact_error_when_tts_key_missing(
         await _collect(
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
-                conversation_id="conv_1",
-                message_id="msg_1",
+                runtime=_RUNTIME,
             )
         )
 
@@ -434,8 +433,7 @@ async def test_create_podcast_episode_rejects_missing_ffmpeg_before_artifact(mon
         await _collect(
             podcast_module.create_podcast_episode(
                 brief="Make a podcast",
-                conversation_id="conv_1",
-                message_id="msg_1",
+                runtime=_RUNTIME,
             )
         )
 
@@ -457,8 +455,7 @@ async def test_create_podcast_episode_generator_close_marks_artifact_cancelled(m
     ):
         generator = podcast_module.create_podcast_episode(
             brief="Make a podcast",
-            conversation_id="conv_1",
-            message_id="msg_1",
+            runtime=_RUNTIME,
         )
         first = await generator.__anext__()
         assert first["type"] == "artifact_progress"

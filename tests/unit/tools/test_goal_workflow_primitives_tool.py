@@ -10,6 +10,7 @@ import pytest
 from framework.exceptions import ToolError, ToolValidationError
 from framework.goals.models import GoalContinuationData, GoalRunData, GoalSnapshot
 from framework.services.goal_workflow_primitives import GoalWorkflowPrimitiveResult
+from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from tools.goals import primitives
 from tools.goals.primitives import WaitBranchInput, delay, list_goal_wait_events, wait_for_any, wait_until
 
@@ -72,8 +73,14 @@ def _result(summary: str = "Waiting for Justin to accept the meeting") -> GoalWo
     )
 
 
-def _runtime_kwargs() -> dict[str, str]:
-    return {"conversation_id": "conv_1", "user_id": "auth0|user_1", "call_id": "tool_call_1"}
+def _runtime_kwargs() -> dict[str, ToolRuntimeContext]:
+    return {
+        "runtime": build_tool_runtime_context(
+            call_id="tool_call_1",
+            conversation_id="conv_1",
+            user_id="auth0|user_1",
+        )
+    }
 
 
 @pytest.fixture(autouse=True)
@@ -173,7 +180,7 @@ async def test_list_goal_wait_events_returns_api_owned_catalog(monkeypatch: pyte
     )
     monkeypatch.setattr(primitives, "execute_graphql", execute_graphql)
 
-    result = await list_goal_wait_events(**_runtime_kwargs())
+    result = await list_goal_wait_events()
 
     execute_graphql.assert_awaited_once_with(
         "GoalWaitEventCatalog",
@@ -233,7 +240,7 @@ async def test_list_goal_wait_events_filters_to_exact_event(monkeypatch: pytest.
     )
     monkeypatch.setattr(primitives, "execute_graphql", execute_graphql)
 
-    result = await list_goal_wait_events(event_id="mail.email_received", **_runtime_kwargs())
+    result = await list_goal_wait_events(event_id="mail.email_received")
 
     assert result["filtered_by"] == {"event_id": "mail.email_received"}
     assert result["event"]["event_id"] == "mail.email_received"
@@ -243,22 +250,7 @@ async def test_list_goal_wait_events_filters_to_exact_event(monkeypatch: pytest.
 
 async def test_list_goal_wait_events_rejects_malformed_event_id() -> None:
     with pytest.raises(ToolError, match="event_id must be an exact catalog event id"):
-        await list_goal_wait_events(event_id="calendar.calendar.event_updated", **_runtime_kwargs())
-
-
-async def test_goal_event_wait_tools_reject_split_event_fields() -> None:
-    with pytest.raises(ToolError, match="event_type, source are not supported"):
-        await list_goal_wait_events(source="mail", event_type="email_received", **_runtime_kwargs())
-
-    with pytest.raises(ToolError, match="event_type, source are not supported"):
-        await wait_until(
-            purpose="Waiting for a reply",
-            wait_type="event",
-            source="mail",
-            event_type="email_received",
-            event_filter={"filters": [{"field": "threadId", "operator": "eq", "value": "thread_1"}]},
-            **_runtime_kwargs(),
-        )
+        await list_goal_wait_events(event_id="calendar.calendar.event_updated")
 
 
 @pytest.fixture(autouse=True)
@@ -544,25 +536,6 @@ async def test_wait_until_event_rejects_invalid_catalog_field_value(monkeypatch:
                     {"field": "threadId", "operator": "eq", "value": "thread_1"},
                 ]
             },
-            **_runtime_kwargs(),
-        )
-
-    request_primitive.assert_not_awaited()
-
-
-async def test_wait_until_rejects_removed_object_context(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(primitives.GoalService, "get_active_goal", AsyncMock(return_value=_snapshot()))
-    request_primitive = AsyncMock()
-    monkeypatch.setattr(primitives, "request_goal_workflow_primitive", request_primitive)
-
-    with pytest.raises(ToolError, match="object_id, object_type are not supported for goal waits"):
-        await wait_until(
-            purpose="Wait for a short timer",
-            wait_type="timer",
-            duration_value=5,
-            duration_unit="minutes",
-            object_type="contact",
-            object_id="contact_1",
             **_runtime_kwargs(),
         )
 

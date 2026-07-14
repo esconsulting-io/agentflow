@@ -7,6 +7,7 @@ from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventMetadata, EventType, Executable
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
+from framework.tools.runtime_context import build_tool_runtime_context
 
 
 class _CancellableAgent(Executable):
@@ -254,6 +255,7 @@ async def test_tool_result_terminal_outcome_key_is_payload_not_framework_metadat
         events = [
             event
             async for event in tool.run(
+                runtime=build_tool_runtime_context(call_id="external_payload_tool_call"),
                 input="go",
                 stream=False,
                 verbose=False,

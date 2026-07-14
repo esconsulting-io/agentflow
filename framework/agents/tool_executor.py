@@ -104,6 +104,7 @@ from framework.tools.result_serialization import (
     validate_retrieval_source,
 )
 from framework.tools.result_summarizers import cache_large_result
+from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.tools.ui_only_fields import llm_facing_result
 from framework.utils.async_tasks import fire_and_forget
 
@@ -1579,20 +1580,32 @@ class ToolExecutor:
             "parent_call_id": context.call_id,
             "root_call_id": context.root_call_id,
             "raw_args": raw_args,
-            "model": batch.params.model,
-            "temperature": batch.params.temperature,
-            "max_tokens": batch.params.max_tokens,
-            "top_p": batch.params.top_p,
-            "frequency_penalty": batch.params.frequency_penalty,
-            "presence_penalty": batch.params.presence_penalty,
-            "reasoning_effort": batch.params.reasoning_effort,
-            "request_context": batch.request_context.to_payload() if batch.request_context is not None else None,
             "persist_trace_phases": context.persist_trace_phases,
         }
+        if operation == "sub_agent_async":
+            config_payload.update(
+                {
+                    "request_context": batch.request_context.to_payload()
+                    if batch.request_context is not None
+                    else None,
+                    "model": batch.params.model,
+                    "temperature": batch.params.temperature,
+                    "max_tokens": batch.params.max_tokens,
+                    "top_p": batch.params.top_p,
+                    "frequency_penalty": batch.params.frequency_penalty,
+                    "presence_penalty": batch.params.presence_penalty,
+                    "reasoning_effort": batch.params.reasoning_effort,
+                }
+            )
+        else:
+            config_payload["tool_runtime"] = ToolRuntimeSnapshot.from_request_context(
+                batch.request_context,
+                mcp_use_user_credential=batch.mcp_use_user_credential,
+            ).to_payload()
         if extra_config:
             config_payload.update(extra_config)
         config_payload.update(_background_display_config(display_metadata))
-        if batch.mcp_use_user_credential:
+        if operation == "sub_agent_async" and batch.mcp_use_user_credential:
             config_payload["mcp_use_user_credential"] = True
         config_payload["background_auth_mode"] = background_auth_mode
         metadata = JobMetadata(
@@ -2144,6 +2157,20 @@ class ToolExecutor:
         one runner-factory assignment per branch and no nested setup logic.
         """
         context = batch.context
+        runtime = build_tool_runtime_context(
+            call_id=tool_call_id,
+            parent_call_id=context.call_id,
+            root_call_id=context.root_call_id,
+            conversation_id=context.conversation_id,
+            message_id=context.message_id,
+            conversation_history=context.conversation_history,
+            agent_id=self.agent_id,
+            tenant_id=context.tenant_id,
+            user_id=context.user_id,
+            cancellation_token=context.cancellation_token,
+            request_context=batch.request_context,
+            mcp_use_user_credential=batch.mcp_use_user_credential,
+        )
         run_kwargs: dict[str, Any] = {
             "input": raw_args,
             "call_id": tool_call_id,
@@ -2154,9 +2181,7 @@ class ToolExecutor:
             "conversation_id": context.conversation_id,
             "message_id": context.message_id,
             "conversation_history": context.conversation_history,
-            "model": batch.params.model,
-            "temperature": batch.params.temperature,
-            "request_context": batch.request_context,
+            "runtime": runtime,
             "cancellation_token": context.cancellation_token,
             "persist_trace_phases": context.persist_trace_phases,
         }
@@ -2164,8 +2189,6 @@ class ToolExecutor:
             run_kwargs["approval_config_override"] = self.tool_manager.get_approval_override(tool_name)
         if self.tool_manager.has_execution_timeout_override(tool_name):
             run_kwargs["execution_timeout_override"] = self.tool_manager.get_execution_timeout_override(tool_name)
-        if batch.mcp_use_user_credential:
-            run_kwargs["mcp_use_user_credential"] = True
         on_approved = self._build_tool_execution_recheck(tool_name)
         if on_approved is not None:
             run_kwargs["on_approved"] = on_approved
@@ -2646,12 +2669,19 @@ class ToolExecutor:
                 llm_result = ""
 
             cached_summary = None
-            if not is_error_result and isinstance(llm_result, dict) and not empty_output_marker:
+            cache_mode = getattr(tool_obj, "cache", "never") if tool_obj is not None else "never"
+            if (
+                not is_error_result
+                and isinstance(llm_result, dict)
+                and not empty_output_marker
+                and cache_mode != "never"
+            ):
                 cache_start = time.perf_counter()
                 cached_summary = await cache_large_result(
                     result=llm_result,
                     tool_name=tool_name,
                     conversation_id=context.conversation_id,
+                    mode=cache_mode,
                 )
                 result_cache_duration_ms = int((time.perf_counter() - cache_start) * 1000)
 

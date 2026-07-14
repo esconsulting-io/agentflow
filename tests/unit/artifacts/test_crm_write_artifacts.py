@@ -7,7 +7,7 @@ from framework.artifacts.specs import get_content_schema, normalize_artifact_con
 from framework.artifacts.summarizers import get_summarizer
 from framework.registry import tool_registry
 from framework.streaming.artifact_parsers import parse_artifact_xml
-from framework.tools.result_summarizers import _REGISTRY, ALWAYS_CACHE
+from framework.tools.result_summarizers import _REGISTRY
 from tools.records import records_tools  # noqa: F401 - imports CRM write tools into the registry for cross-checks
 
 # Load these artifact types through discovery so their ``@artifact`` decorators
@@ -231,8 +231,9 @@ def test_crm_batch_result_summarizer_and_cache_registration():
     assert summary["failed_preview"] == [{"index": 1, "ok": False, "error": "bad picklist"}]
     for tool_name in ("batch_create_records", "batch_update_records", "batch_delete_records"):
         assert _REGISTRY[tool_name].summarizer is summarize_crm_batch_result
-        assert _REGISTRY[tool_name].cache_threshold == ALWAYS_CACHE
-        assert tool_registry.get_tool(tool_name) is not None
+        registered_tool = tool_registry.get_tool(tool_name)
+        assert registered_tool is not None
+        assert registered_tool.cache == "always"
 
 
 def test_crm_batch_result_ref_resolved_payload_accepts_cache_metadata():

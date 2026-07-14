@@ -9,6 +9,7 @@ from framework.services.tool_service import (
 )
 from framework.tools import tool as tool_module
 from framework.tools.integration_dependencies import ToolIntegrationDependency
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import MAX_TOOL_EVENT_CONTENT_CHARS, Tool, _bounded_tool_result_to_jsonable
 from framework.utils.encryption import get_encryption_service
 
@@ -34,6 +35,7 @@ async def test_framework_injected_tool_kwargs_are_hidden_from_public_schema_but_
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="tool_runtime_1", conversation_id="conv_runtime"),
             input={"query": "hello"},
             call_id="tool_runtime_1",
             conversation_id="conv_runtime",

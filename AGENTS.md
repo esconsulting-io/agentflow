@@ -50,6 +50,12 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
   aliases, or passing `None` into strict model fields unless null has an explicit contract meaning.
 - **Agent registration**: `AgentFactory.register_implementation()` in `agents/__init__.py` — not decorators.
 - **@sub_agent**: Parameter is `parents=` (names of parent agent(s) that can invoke this sub-agent). Base class is `SubAgent`, not `Agent`.
+- **@tool runtime**: Code-defined tools may not use `**kwargs`; declare a required keyword-only
+  `runtime: ToolRuntimeContext` only when runtime capabilities are needed. Plain tools do not inherit agent LLM
+  settings or `request_context`. Every direct `Tool.run(...)` caller must supply an explicit runtime; there is no
+  ambient fallback.
+- **Tool result caching**: `@tool(cache="never" | "threshold" | "always")` owns when caching occurs. Every cached
+  tool must register exactly one domain summarizer; retrieval/cache-read tools stay `cache="never"`.
 
 ## Decorators Cheat Sheet
 Every extension point is a single decorator or function call, all evaluated at import time. Full details in `.cursor/rules/02-agents-and-tools.mdc`.
@@ -58,7 +64,7 @@ Every extension point is a single decorator or function call, all evaluated at i
 |---|---|---|---|
 | `@agent(...)` | Configure the main agent class | `cls._agent_config` (read by `AgentFactory`) | Import of `agents/main_agent.py` |
 | `@sub_agent(..., parents=[MAIN_AGENT_NAME])` | Configure a sub-agent + declare its parent(s) | `cls._agent_config`, `cls._parent_agent_names` | Import of `agents/<sub>.py` |
-| `@tool(..., agent=MAIN_AGENT_NAME, agent_role="sub_agent", auth=..., supports_async=...)` | Register a callable tool, optionally scoped to exact agent name(s) or execution role(s), with explicit auth/async capability | `tool_registry` | Import of `tools/**.py` |
+| `@tool(..., agent=MAIN_AGENT_NAME, agent_role="sub_agent", auth=..., supports_async=..., cache="never")` | Register a callable tool with explicit runtime, execution, and result-cache contracts | `tool_registry` | Import of `tools/**.py` |
 | `@artifact(type="...", ...)` in `artifacts/<type>/ARTIFACT.py` | Register an artifact type + its summarizer + its teaching prompt | `_DEFAULTS` + `_SUMMARIZERS` + `_STRICT_TYPES` | Import of the `ARTIFACT.py` during discovery |
 | `register_cached_tool(tool_name=..., summarizer=fn)` next to `@artifact` | Wire a tool's result cache to use the sibling artifact summarizer (replaces the old `@tool(cache_ref=True)` kwarg) | `_REGISTRY` in `framework.tools.result_summarizers` | Same import as `@artifact` |
 | `@prompt_block(name, agents=..., roles=...)` | Register a lazy async prompt-block builder | `prompt_block_registry` | Discovery/import of `prompts/dynamic/<name>/PROMPT.py` |

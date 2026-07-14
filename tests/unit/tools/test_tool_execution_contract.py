@@ -33,7 +33,8 @@ from framework.tools.clean_validation import (
 )
 from framework.tools.discovery import import_tool_modules
 from framework.tools.result_cache import CachedResultRef
-from framework.tools.result_summarizers import ALWAYS_CACHE, cache_large_result, register_cached_tool
+from framework.tools.result_summarizers import cache_large_result, register_cached_tool
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
@@ -76,7 +77,12 @@ async def test_openai_schema_dict_is_converted_and_validated():
     )
 
     events = []
-    async for event in tool.run(input=json.dumps({"y": "hi"}), stream=False, verbose=False):
+    async for event in tool.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_80"),
+        input=json.dumps({"y": "hi"}),
+        stream=False,
+        verbose=False,
+    ):
         events.append(event)
 
     # Should error on missing required 'x'
@@ -100,7 +106,12 @@ async def test_openai_schema_rejects_extra_arguments():
 
     tool = Tool(name=f"strict_{uuid.uuid4().hex}", description="strict", func=echo_x, args_schema=schema)
     events = []
-    async for event in tool.run(input={"x": 1, "typo": True}, stream=False, verbose=False):
+    async for event in tool.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_104"),
+        input={"x": 1, "typo": True},
+        stream=False,
+        verbose=False,
+    ):
         events.append(event)
 
     err = next(e for e in events if e.type == EventType.ERROR)
@@ -294,7 +305,12 @@ async def test_signature_schema_rejects_extra_arguments():
 
     tool = Tool(name=f"signature_extra_{uuid.uuid4().hex}", description="signature extra", func=echo_x)
     events = []
-    async for event in tool.run(input={"x": 1, "typo": True}, stream=False, verbose=False):
+    async for event in tool.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_298"),
+        input={"x": 1, "typo": True},
+        stream=False,
+        verbose=False,
+    ):
         events.append(event)
 
     err = next(e for e in events if e.type == EventType.ERROR)
@@ -372,7 +388,12 @@ async def test_schema_parameter_round_trips_to_function_kwarg():
 
     tool = Tool(name=f"schema_tool_{uuid.uuid4().hex}", description="schema", func=schema_tool)
     events = []
-    async for event in tool.run(input={"schema": "public-name"}, stream=False, verbose=False):
+    async for event in tool.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_376"),
+        input={"schema": "public-name"},
+        stream=False,
+        verbose=False,
+    ):
         events.append(event)
 
     assert seen["schema"] == "public-name"
@@ -396,6 +417,9 @@ async def test_framework_injected_context_params_override_model_payload():
 
     events = []
     async for event in tool.run(
+        runtime=build_tool_runtime_context(
+            call_id="test_tool_run_399", conversation_id="runtime-conv", message_id="runtime-msg"
+        ),
         input={"query": "find", "conversation_id": "spoofed-conv", "message_id": "spoofed-msg"},
         conversation_id="runtime-conv",
         message_id="runtime-msg",
@@ -430,6 +454,7 @@ async def test_reserved_context_param_cannot_be_model_supplied():
 
     events = []
     async for event in tool.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_433", conversation_id="runtime-conv"),
         input={"conversation_id": "model-supplied-conv"},
         conversation_id="runtime-conv",
         stream=False,
@@ -459,6 +484,7 @@ async def test_domain_specific_context_filter_remains_model_supplied():
 
     events = []
     async for event in tool.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_462", conversation_id="runtime-conv"),
         input={"target_conversation_id": "model-supplied-conv"},
         conversation_id="runtime-conv",
         stream=False,
@@ -490,7 +516,12 @@ async def test_credentials_are_hidden_from_schema_and_injected_into_direct_tools
     assert tool.to_dict()["has_credentials"] is True
 
     events = []
-    async for event in tool.run(input={"query": "acme"}, stream=False, verbose=False):
+    async for event in tool.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_494"),
+        input={"query": "acme"},
+        stream=False,
+        verbose=False,
+    ):
         events.append(event)
 
     assert any(
@@ -547,6 +578,7 @@ async def test_credentials_only_tool_runs_without_public_schema():
 
     events = []
     async for event in tool.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_550"),
         input={"credentials": {"token": "user-supplied"}, "ignored": "extra"},
         stream=False,
         verbose=False,
@@ -572,7 +604,12 @@ async def test_optional_public_args_are_preserved_with_hidden_credentials():
     )
 
     events = []
-    async for event in tool.run(input={"query": "acme"}, stream=False, verbose=False):
+    async for event in tool.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_576"),
+        input={"query": "acme"},
+        stream=False,
+        verbose=False,
+    ):
         events.append(event)
 
     assert any(
@@ -618,7 +655,7 @@ def test_ask_question_tool_description_carries_ask_policy_triggers():
 
 @pytest.mark.asyncio
 async def test_always_cache_serializes_once_off_loop(monkeypatch):
-    """ALWAYS_CACHE tools serialize the payload exactly once, that single
+    """cache='always' tools serialize the payload exactly once, that single
     encode is offloaded via ``asyncio.to_thread`` (H2: keep multi-MB
     json.dumps off the event loop), and ``ResultCache.store`` receives the
     pre-encoded string plus its byte length without re-serializing."""
@@ -638,7 +675,6 @@ async def test_always_cache_serializes_once_off_loop(monkeypatch):
     register_cached_tool(
         tool_name=tool_name,
         summarizer=lambda r: {"count": len(r["items"])},
-        cache_threshold=ALWAYS_CACHE,
     )
     try:
         monkeypatch.setattr("framework.tools.result_summarizers.get_result_cache", lambda: _Cache())
@@ -663,7 +699,7 @@ async def test_always_cache_serializes_once_off_loop(monkeypatch):
 
         monkeypatch.setattr("framework.tools.result_summarizers.asyncio.to_thread", _tracking_to_thread)
 
-        cached = await cache_large_result(result, tool_name, "conv-1")
+        cached = await cache_large_result(result, tool_name, "conv-1", mode="always")
 
         assert cached == {
             "cache_id": "cr_000000abcdef",
@@ -680,9 +716,9 @@ async def test_always_cache_serializes_once_off_loop(monkeypatch):
         assert store_calls == [(canonical, len(canonical.encode("utf-8")))]
     finally:
         # register_cached_tool writes the module-global _REGISTRY; a leaked
-        # uuid-named ALWAYS_CACHE entry fails the registry sweep in
+        # uuid-named entry fails the registry sweep in
         # tests/unit/framework/test_result_summarizer_cache.py, which requires
-        # every ALWAYS_CACHE entry to be a registered tool.
+        # every declared entry to be a registered tool.
         result_summarizers._REGISTRY.pop(tool_name, None)
 
 
@@ -698,7 +734,12 @@ async def test_cancelled_error_propagates_out_of_run():
     )
 
     async def consume():
-        async for _ in tool.run(input=json.dumps({}), stream=False, verbose=False):
+        async for _ in tool.run(
+            runtime=build_tool_runtime_context(call_id="test_tool_run_701"),
+            input=json.dumps({}),
+            stream=False,
+            verbose=False,
+        ):
             pass
 
     with pytest.raises(asyncio.CancelledError):
@@ -726,6 +767,7 @@ async def test_sync_tool_cancellation_does_not_wait_for_blocking_function():
         return [
             event
             async for event in tool.run(
+                runtime=build_tool_runtime_context(call_id="test_tool_run_728", cancellation_token=token),
                 input=json.dumps({}),
                 stream=False,
                 verbose=False,
@@ -771,7 +813,15 @@ async def test_sync_tool_thread_receives_caller_contextvars():
     )
     marker.set("caller-value")
 
-    events = [event async for event in tool.run(input=json.dumps({}), stream=False, verbose=False)]
+    events = [
+        event
+        async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="test_tool_run_774"),
+            input=json.dumps({}),
+            stream=False,
+            verbose=False,
+        )
+    ]
 
     assert any(
         event.type == EventType.END
@@ -798,7 +848,15 @@ async def test_sync_tool_thread_preserves_request_cache_mutations():
     )
 
     try:
-        events = [event async for event in tool.run(input=json.dumps({}), stream=False, verbose=False)]
+        events = [
+            event
+            async for event in tool.run(
+                runtime=build_tool_runtime_context(call_id="test_tool_run_801"),
+                input=json.dumps({}),
+                stream=False,
+                verbose=False,
+            )
+        ]
     finally:
         clear_context()
 
@@ -828,7 +886,12 @@ async def test_async_generator_tool_forwards_event_chunks_directly():
     )
 
     events = []
-    async for event in tool.run(input=json.dumps({}), stream=False, verbose=False):
+    async for event in tool.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_831"),
+        input=json.dumps({}),
+        stream=False,
+        verbose=False,
+    ):
         events.append(event)
 
     required = [e for e in events if e.type == EventType.QUESTION_REQUIRED]
@@ -879,7 +942,13 @@ async def test_event_only_generator_own_end_result_is_reflected_in_parent_end():
     )
 
     events = []
-    async for event in tool.run(input=json.dumps({}), call_id="tool_call", stream=False, verbose=False):
+    async for event in tool.run(
+        runtime=build_tool_runtime_context(call_id="tool_call"),
+        input=json.dumps({}),
+        call_id="tool_call",
+        stream=False,
+        verbose=False,
+    ):
         events.append(event)
 
     assert events
@@ -917,7 +986,13 @@ async def test_async_generator_tool_forwards_nested_end_events():
     )
 
     events = []
-    async for event in tool.run(input=json.dumps({}), call_id="tool_call", stream=False, verbose=True):
+    async for event in tool.run(
+        runtime=build_tool_runtime_context(call_id="tool_call"),
+        input=json.dumps({}),
+        call_id="tool_call",
+        stream=False,
+        verbose=True,
+    ):
         events.append(event)
 
     nested_end = [
@@ -950,7 +1025,12 @@ async def test_async_generator_skips_none_raw_chunks():
     )
 
     events = []
-    async for event in tool.run(input=json.dumps({}), stream=True, verbose=False):
+    async for event in tool.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_953"),
+        input=json.dumps({}),
+        stream=True,
+        verbose=False,
+    ):
         events.append(event)
 
     delta_contents = [e.content for e in events if e.type == EventType.DELTA]
@@ -998,7 +1078,12 @@ async def test_ask_question_tool_preserves_typed_question_events(monkeypatch: py
     }
 
     events = []
-    async for event in ask_question_tool.run(input=json.dumps(payload), stream=True, verbose=False):
+    async for event in ask_question_tool.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_1001"),
+        input=json.dumps(payload),
+        stream=True,
+        verbose=False,
+    ):
         events.append(event)
 
     required = [e for e in events if e.type == EventType.QUESTION_REQUIRED]
@@ -1060,7 +1145,10 @@ async def test_ask_question_noninteractive_returns_question_without_wait(monkeyp
             input=json.dumps(payload),
             stream=True,
             verbose=False,
-            request_context=RuntimeContext(interactive_client=False),
+            runtime=build_tool_runtime_context(
+                call_id="question_call",
+                request_context=RuntimeContext(interactive_client=False),
+            ),
         )
     ]
 
@@ -1185,7 +1273,12 @@ async def test_ask_question_tool_accepts_freeform_without_options(monkeypatch: p
     }
 
     events = []
-    async for event in ask_question_tool.run(input=json.dumps(payload), stream=True, verbose=False):
+    async for event in ask_question_tool.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_1191"),
+        input=json.dumps(payload),
+        stream=True,
+        verbose=False,
+    ):
         events.append(event)
 
     required = [e for e in events if e.type == EventType.QUESTION_REQUIRED]
@@ -1240,7 +1333,12 @@ async def test_ask_question_tool_surfaces_timeout_as_timeout(monkeypatch: pytest
     }
 
     events = []
-    async for event in ask_question_tool.run(input=json.dumps(payload), stream=True, verbose=False):
+    async for event in ask_question_tool.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_1246"),
+        input=json.dumps(payload),
+        stream=True,
+        verbose=False,
+    ):
         events.append(event)
 
     assert any(e.type == EventType.QUESTION_REQUIRED for e in events)
@@ -1302,6 +1400,7 @@ async def test_ask_question_wakes_on_cancellation(monkeypatch: pytest.MonkeyPatc
 
     events = []
     async for event in ask_question_tool.run(
+        runtime=build_tool_runtime_context(call_id="ask_cancel_test", cancellation_token=cancellation_token),
         input=json.dumps(payload),
         stream=True,
         verbose=False,
@@ -1375,7 +1474,12 @@ async def test_user_interaction_generator_is_not_preempted_by_tool_timeout(
     try:
         events = []
         started_at = time.monotonic()
-        async for event in ask_question_tool.run(input=json.dumps(payload), stream=True, verbose=False):
+        async for event in ask_question_tool.run(
+            runtime=build_tool_runtime_context(call_id="test_tool_run_1381"),
+            input=json.dumps(payload),
+            stream=True,
+            verbose=False,
+        ):
             events.append(event)
         elapsed = time.monotonic() - started_at
     finally:
@@ -1414,7 +1518,12 @@ async def test_user_interaction_generator_timeout_resumes_after_interaction_comp
     tool.timeout = 0.05
 
     events = []
-    async for event in tool.run(input=json.dumps({}), stream=False, verbose=False):
+    async for event in tool.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_1420"),
+        input=json.dumps({}),
+        stream=False,
+        verbose=False,
+    ):
         events.append(event)
 
     assert any(e.type == EventType.QUESTION_REQUIRED for e in events)
@@ -1478,6 +1587,7 @@ async def test_ask_question_tool_populates_request_owner_from_request_context(
     )
     try:
         async for _ in ask_question_tool.run(
+            runtime=build_tool_runtime_context(call_id="test_tool_run_1483"),
             input=json.dumps(payload),
             stream=True,
             verbose=False,
@@ -1634,7 +1744,12 @@ async def test_async_generator_tool_timeout_is_enforced():
     tool.timeout = 0.05
 
     events = []
-    async for event in tool.run(input=json.dumps({}), stream=False, verbose=False):
+    async for event in tool.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_1640"),
+        input=json.dumps({}),
+        stream=False,
+        verbose=False,
+    ):
         events.append(event)
 
     error_events = [e for e in events if e.type == EventType.ERROR]
@@ -1664,7 +1779,12 @@ async def test_async_generator_uses_remaining_timeout_after_execution_phase():
     tool.timeout = 0.07
 
     events = []
-    async for event in tool.run(input=json.dumps({}), stream=False, verbose=False):
+    async for event in tool.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_1670"),
+        input=json.dumps({}),
+        stream=False,
+        verbose=False,
+    ):
         events.append(event)
 
     # Execution phase consumed part of the timeout budget, so stream consumption

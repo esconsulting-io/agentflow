@@ -42,7 +42,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 import pytest
 
-# Framework imports
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
 from framework.decorators.agent import agent
@@ -50,6 +49,9 @@ from framework.decorators.sub_agent import sub_agent
 from framework.decorators.tool import tool
 from framework.models.executable import Event, EventType
 from framework.services import ServiceRegistry
+
+# Framework imports
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
 from tests.utils.enhanced_test_validators import (
@@ -539,7 +541,14 @@ async def test_basic_tool_functionality(
     assert callable(tool.func)
 
     # Test 2: Tool execution with event validation
-    events = await collect_events(tool.run(input='{"city": "Boston"}', stream=False, verbose=False))
+    events = await collect_events(
+        tool.run(
+            runtime=build_tool_runtime_context(call_id="test_tool_run_542"),
+            input='{"city": "Boston"}',
+            stream=False,
+            verbose=False,
+        )
+    )
 
     # Enhanced assertions for event sequence
     assert len(events) >= 1, f"Expected at least 1 event, got {len(events)}"
@@ -569,6 +578,7 @@ async def test_basic_tool_functionality(
     for operation, a, b, expected in test_cases:
         events = await collect_events(
             calculator_tool.run(
+                runtime=build_tool_runtime_context(call_id="test_tool_run_571"),
                 input=f'{{"operation": "{operation}", "a": {a}, "b": {b}}}',
                 stream=False,
                 verbose=False,
@@ -589,6 +599,7 @@ async def test_basic_tool_functionality(
     with pytest.raises(Exception) as exc_info:
         events = await collect_events(
             calculator_tool.run(
+                runtime=build_tool_runtime_context(call_id="test_tool_run_591"),
                 input='{"operation": "divide", "a": 10, "b": 0}',
                 stream=False,
                 verbose=False,
@@ -813,15 +824,15 @@ async def test_hierarchical_agent_tool_delegation_regression(
     assert sub_agent_tool is not None, "Sub-agent should be registered as a tool"
 
     async for event in sub_agent_tool.run(
+        runtime=build_tool_runtime_context(
+            call_id=build_call_id("regression_test"),
+            conversation_id="regression-test",
+            message_id="regression-test",
+            conversation_history=[],
+        ),
         input='{"message": "Please multiply 7 by 6 using the calculator. Use the regression_calculator tool."}',
-        call_id=build_call_id("regression_test"),
-        parent_call_id=None,
-        root_call_id=None,
         stream=True,
         verbose=True,
-        conversation_id="regression-test",
-        message_id="regression-test",
-        conversation_history=[],
     ):
         events.append(event)
 
@@ -1022,6 +1033,7 @@ async def test_boundary_value_handling(
     try:
         events = await collect_events(
             calculator_tool.run(
+                runtime=build_tool_runtime_context(call_id="test_tool_run_1024"),
                 input=f'{{"operation": "add", "a": {a}, "b": {b}}}',
                 stream=False,
                 verbose=False,
@@ -1055,7 +1067,14 @@ async def test_invalid_input_handling(
 
     # All invalid inputs should raise exceptions
     with pytest.raises(Exception) as exc_info:
-        await collect_events(calculator_tool.run(input=invalid_input, stream=False, verbose=False))
+        await collect_events(
+            calculator_tool.run(
+                runtime=build_tool_runtime_context(call_id="test_tool_run_1058"),
+                input=invalid_input,
+                stream=False,
+                verbose=False,
+            )
+        )
 
     # Validate that appropriate error was raised
     error_message = str(exc_info.value).lower()
@@ -1105,6 +1124,7 @@ async def test_operation_edge_cases(
         with pytest.raises(Exception) as exc_info:
             events = await collect_events(
                 calculator_tool.run(
+                    runtime=build_tool_runtime_context(call_id="test_tool_run_1107"),
                     input=f'{{"operation": "{operation}", "a": {a}, "b": {b}}}',
                     stream=False,
                     verbose=False,
@@ -1122,6 +1142,7 @@ async def test_operation_edge_cases(
     else:
         events = await collect_events(
             calculator_tool.run(
+                runtime=build_tool_runtime_context(call_id="test_tool_run_1124"),
                 input=f'{{"operation": "{operation}", "a": {a}, "b": {b}}}',
                 stream=False,
                 verbose=False,
@@ -1258,6 +1279,7 @@ async def main():
         # Test tool execution
         events = await collect_events(
             simple_calculator._tool.run(
+                runtime=build_tool_runtime_context(call_id="test_tool_run_1260"),
                 input='{"operation": "add", "a": 10, "b": 5}',
                 stream=False,
                 verbose=False,

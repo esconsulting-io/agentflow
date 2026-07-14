@@ -36,6 +36,7 @@ _VALID_RISK_BANDS = {"low", "medium", "high"}
 @depends_on_client("graphql")
 @tool(
     agent=["MainAgent"],
+    cache="always",
     label="Get Churn Likelihood",
     tags=["account", "churn", "intelligence", "artifact", "graphql"],
     group="Account Intelligence",

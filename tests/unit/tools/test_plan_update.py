@@ -6,6 +6,7 @@ from framework.database.base import ArtifactData
 from framework.exceptions import OptimisticLockError, ToolError
 from framework.models.agent_models import PlanOperation, StepStatus
 from framework.services.artifact_service import ArtifactService
+from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import plan_update as plan_update_module
 from tools.internal.plan_contract import is_plan_steps_payload
 from tools.internal.plan_update import PlanStepNotFoundError, StepUpdate, UserStepUpdate
@@ -15,7 +16,13 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 _CONV_ID = "conv_test"
 _MSG_ID = "msg_test"
 _ART_ID = "art_test123"
-_KWARGS = {"conversation_id": _CONV_ID, "message_id": _MSG_ID}
+_KWARGS = {
+    "runtime": build_tool_runtime_context(
+        call_id="call_plan_update",
+        conversation_id=_CONV_ID,
+        message_id=_MSG_ID,
+    )
+}
 
 _patch_get = lambda rv: patch.object(  # noqa: E731
     ArtifactService, "get_artifact", new_callable=AsyncMock, return_value=rv

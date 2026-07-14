@@ -150,6 +150,7 @@ Summarize the most important and recent news in 2-3 paragraphs."""
         "1 day; pass force_refresh=true for fresh results."
     ),
     label="Get Company News",
+    cache="always",
     tags=["research", "news", "company", "intelligence", "artifact"],
     group="Account Intelligence",
     icon="newspaper",

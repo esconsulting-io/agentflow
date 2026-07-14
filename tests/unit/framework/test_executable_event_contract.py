@@ -24,6 +24,7 @@ from framework.models.executable import (
     ExecutionMetrics,
 )
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils import sse as sse_utils
 from framework.utils.event_collection import collect_events_to_json, get_end_event_result, visible_text_delta
 from framework.utils.sse import event_to_base_dict, event_to_public_dict
@@ -277,6 +278,7 @@ async def test_executable_error_info_preserves_explicit_non_retryable_tool_error
     events = [
         event
         async for event in _NonRetryableFailingTool(name="calculator").run(
+            runtime=build_tool_runtime_context(call_id="tool_call_approval_timeout"),
             input="{}",
             call_id="tool_call_approval_timeout",
         )
@@ -321,6 +323,7 @@ async def test_tool_error_envelope_emits_each_diagnostic_once_and_unwraps_messag
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="weather_call"),
             input={"location": "Chicago"},
             call_id="weather_call",
             stream=False,
@@ -393,6 +396,7 @@ async def test_executable_events_include_stable_identity_metadata():
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="tool_contract"),
             input="{}",
             stream=True,
             verbose=True,
@@ -559,6 +563,7 @@ async def test_nested_trace_phase_events_emit_without_verbose_lifecycle_noise():
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="trace_phase_visibility"),
             input="{}",
             stream=True,
             verbose=False,
@@ -650,7 +655,13 @@ async def test_executable_setup_failure_closes_open_span_and_deregisters(monkeyp
     monkeypatch.setattr("framework.observability.llmobs.start_llmobs_span", _raise_start_llmobs_span)
 
     tool = _SimpleTool(name="setup_cleanup_tool")
-    events = tool.run(input="{}", stream=True, verbose=True, call_id="setup_cleanup")
+    events = tool.run(
+        runtime=build_tool_runtime_context(call_id="setup_cleanup"),
+        input="{}",
+        stream=True,
+        verbose=True,
+        call_id="setup_cleanup",
+    )
 
     start_event = await anext(events)
     assert start_event.type == EventType.START
@@ -696,7 +707,16 @@ async def test_executable_llmobs_close_failure_does_not_block_end_event(monkeypa
 
     tool = _SimpleTool(name="close_cleanup_tool")
 
-    events = [event async for event in tool.run(input="{}", stream=True, verbose=True, call_id="close_cleanup")]
+    events = [
+        event
+        async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="close_cleanup"),
+            input="{}",
+            stream=True,
+            verbose=True,
+            call_id="close_cleanup",
+        )
+    ]
 
     assert close_calls == ["close"]
     assert annotate_calls == ["annotate"]
@@ -754,6 +774,7 @@ async def test_tool_run_omits_finalize_execution_trace_phase(monkeypatch):
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="finalize_phase_tool", conversation_id="conv_1"),
             input="{}",
             stream=True,
             verbose=True,
@@ -868,6 +889,7 @@ async def test_non_stream_aggregation_excludes_reasoning_case_insensitively():
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="mixed_case_reasoning"),
             input="{}",
             stream=False,
             verbose=True,

@@ -18,7 +18,7 @@ from pydantic import Field
 
 from artifacts.podcast_episode.progress import PODCAST_EPISODE_PROGRESS_UPDATES as _PODCAST_EPISODE_PROGRESS_UPDATES
 from config.settings import LLM_LONG_TOOL_REQUEST_TIMEOUT
-from framework import tool
+from framework import ToolRuntimeContext, tool
 from framework.artifacts.progress import (
     advance_artifact_progress,
     mark_artifact_cancelled,
@@ -584,7 +584,8 @@ async def create_podcast_episode(
     voice_a_id: XAITTSVoiceId | None = None,
     voice_b_id: XAITTSVoiceId | None = None,
     language: LanguageCode = _DEFAULT_LANGUAGE,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[Any, None]:
     """
     Create a podcast episode artifact.
@@ -604,8 +605,8 @@ async def create_podcast_episode(
     if not isinstance(brief, str) or not brief.strip():
         raise ToolError("brief is required.", tool_name=_TOOL_NAME)
 
-    conversation_id = kwargs.get("conversation_id")
-    message_id = kwargs.get("message_id")
+    conversation_id = runtime.conversation.conversation_id
+    message_id = runtime.conversation.message_id
     if not conversation_id or not message_id:
         raise ToolError(f"{_TOOL_NAME} requires conversation_id and message_id.", tool_name=_TOOL_NAME)
 
@@ -690,7 +691,7 @@ async def create_podcast_episode(
             allow_model_policy_fallback=not explicit_script_model,
             voice_a_id=host_a_voice,
             voice_b_id=host_b_voice,
-            reasoning_effort=kwargs.get("reasoning_effort"),
+            reasoning_effort=None,
         )
         await ArtifactService.update_artifact_content(artifact_id, content, message_id)
         content_before_audio = dict(content)

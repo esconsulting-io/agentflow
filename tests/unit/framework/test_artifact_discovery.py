@@ -448,7 +448,7 @@ class TestRegisterCachedToolArtifact:
         # used by @artifact, so one ARTIFACT.py declares both concerns.
         from framework.artifacts import artifact
         from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
-        from framework.tools.result_summarizers import _REGISTRY, ALWAYS_CACHE, TTL_CRM, register_cached_tool
+        from framework.tools.result_summarizers import _REGISTRY, TTL_CRM, register_cached_tool
 
         @artifact(description="Test fixture artifact.", type="cache_ref_fixture", label="Cache Ref Fixture")
         def summarize(content):
@@ -463,7 +463,6 @@ class TestRegisterCachedToolArtifact:
             config = _REGISTRY["get_cache_ref_fixture"]
             assert config.summarizer is summarize
             assert config.ttl_seconds == TTL_CRM
-            assert config.cache_threshold == ALWAYS_CACHE
         finally:
             _REGISTRY.pop("get_cache_ref_fixture", None)
 

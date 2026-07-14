@@ -12,8 +12,8 @@ from artifacts.html_canvas.progress import HTML_CANVAS_PROGRESS_UPDATES as _HTML
 from artifacts.motion_html_canvas.progress import (
     MOTION_HTML_CANVAS_PROGRESS_UPDATES as _MOTION_HTML_CANVAS_PROGRESS_UPDATES,
 )
-from config.settings import DEFAULT_AGENT_LLM_CONFIG, DEFAULT_AGENT_MAX_TOKENS, LLM_LONG_TOOL_REQUEST_TIMEOUT
-from framework import tool
+from config.settings import DEFAULT_TOOL_LLM_CONFIG, DEFAULT_TOOL_MAX_TOKENS, LLM_LONG_TOOL_REQUEST_TIMEOUT
+from framework import ToolRuntimeContext, tool
 from framework.artifacts import ProgressPhrase
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
 from framework.artifacts.progress import (
@@ -100,30 +100,18 @@ def _html_contract_tool_error(
     )
 
 
-def _base_llm_config(**kwargs: Any) -> dict[str, Any]:
-    llm_config = {**DEFAULT_AGENT_LLM_CONFIG, "max_tokens": DEFAULT_AGENT_MAX_TOKENS}
-    context = kwargs.get("_context") or {}
-    override = context.get("llm_config_override")
-    if override:
-        llm_config.update(override)
-    if kwargs.get("model"):
-        llm_config["model"] = kwargs["model"]
-    if kwargs.get("temperature") is not None:
-        llm_config["temperature"] = kwargs["temperature"]
-    if kwargs.get("max_tokens") is not None:
-        llm_config["max_tokens"] = kwargs["max_tokens"]
-    return llm_config
+def _base_llm_config() -> dict[str, Any]:
+    return {**DEFAULT_TOOL_LLM_CONFIG, "max_tokens": DEFAULT_TOOL_MAX_TOKENS}
 
 
 async def _llm_json(
     *,
     prompt: str,
     response_format: dict[str, Any],
-    kwargs: dict[str, Any],
     tool_name: str,
 ) -> dict[str, Any]:
     llm_service = ServiceRegistry.get("llm_service", LiteLLMService)
-    llm_config = _base_llm_config(**kwargs)
+    llm_config = _base_llm_config()
     llm_config["response_format"] = response_format
     messages = [{"role": "user", "content": prompt}]
     params = LLMParams.from_config(config=llm_config, messages=messages, stream=False)
@@ -134,7 +122,7 @@ async def _llm_json(
         max_tokens=llm_config.get("max_tokens"),
         response_format=params.response_format,
         stream=False,
-        reasoning_effort=kwargs.get("reasoning_effort"),
+        reasoning_effort=None,
         tenant_id=get_tenant_id(),
         request_timeout=LLM_LONG_TOOL_REQUEST_TIMEOUT,
     )
@@ -255,7 +243,6 @@ async def _materialize_html(
     html: str | None,
     duration_seconds: int | None,
     aspect_ratio: str | None,
-    kwargs: dict[str, Any],
 ) -> tuple[dict[str, Any], int | None]:
     require_motion = artifact_type == _MOTION_HTML_CANVAS_TYPE
     cleaned_source = truncate_artifact_text(source_context, _SOURCE_CONTEXT_LIMIT)
@@ -284,7 +271,7 @@ async def _materialize_html(
             "source_summary": cleaned_source[:240],
         }
     else:
-        candidate = await _llm_json(prompt=prompt, response_format=response_format, kwargs=kwargs, tool_name=tool_name)
+        candidate = await _llm_json(prompt=prompt, response_format=response_format, tool_name=tool_name)
 
     candidate_html = str(candidate.get("html") or "")
     try:
@@ -295,7 +282,6 @@ async def _materialize_html(
         repaired = await _llm_json(
             prompt=_repair_prompt(original_prompt=prompt, invalid_html=candidate_html, error=str(first_error)),
             response_format=response_format,
-            kwargs=kwargs,
             tool_name=tool_name,
         )
         candidate = repaired
@@ -334,10 +320,10 @@ async def _create_canvas_artifact(
     duration_seconds: int | None,
     aspect_ratio: str | None,
     progress_updates: tuple[ProgressPhrase, ...],
-    kwargs: dict[str, Any],
+    runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[Any, None]:
-    conversation_id = kwargs.get("conversation_id")
-    message_id = kwargs.get("message_id")
+    conversation_id = runtime.conversation.conversation_id
+    message_id = runtime.conversation.message_id
     if not conversation_id or not message_id:
         raise ToolError(
             f"{tool_name} requires conversation_id and message_id.",
@@ -410,7 +396,6 @@ async def _create_canvas_artifact(
             html=html,
             duration_seconds=duration_seconds,
             aspect_ratio=aspect_ratio,
-            kwargs=kwargs,
         )
         yield await advance_artifact_progress(
             artifact_id,
@@ -489,7 +474,8 @@ async def create_html_canvas(
     style_hint: str | None = None,
     title: str | None = None,
     html: str | None = None,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[Any, None]:
     """
     Create a general-purpose HTML canvas artifact.
@@ -516,7 +502,7 @@ async def create_html_canvas(
         duration_seconds=None,
         aspect_ratio=None,
         progress_updates=_HTML_CANVAS_PROGRESS_UPDATES,
-        kwargs=kwargs,
+        runtime=runtime,
     ):
         yield item
 
@@ -542,7 +528,8 @@ async def create_motion_html_canvas(
     style_hint: str | None = None,
     title: str | None = None,
     html: str | None = None,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[Any, None]:
     """
     Create a timed motion HTML canvas artifact.
@@ -577,6 +564,6 @@ async def create_motion_html_canvas(
         duration_seconds=target_duration,
         aspect_ratio=target_aspect_ratio,
         progress_updates=_MOTION_HTML_CANVAS_PROGRESS_UPDATES,
-        kwargs=kwargs,
+        runtime=runtime,
     ):
         yield item

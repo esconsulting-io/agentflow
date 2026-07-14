@@ -160,7 +160,7 @@ streaming tool whose results are summarised into the `warehouse_query_result` ar
 Registers tool functions with agents:
 ```python
 from config.settings import MAIN_AGENT_NAME
-from framework import tool
+from framework import ToolRuntimeContext, tool
 # or: from framework.decorators import tool
 
 @tool(
@@ -174,8 +174,9 @@ from framework import tool
     icon_type="lucide",
     auth="service",                   # "user" | "service" | "internal" | None
     supports_async=True,              # exposes blocking=false for worker dispatch
+    cache="threshold",                # "never" | "threshold" | "always"
 )
-async def search_records(query: str, limit: int = 10) -> dict:
+async def search_records(query: str, limit: int = 10, *, runtime: ToolRuntimeContext) -> dict:
     ...
 ```
 
@@ -188,13 +189,30 @@ targeting), `auth`, `supports_async`, `inject_context_on_error`,
 `auth="service"` uses service/client/provider credentials, and `auth="internal"` uses tenant/user context plus
 `INTERNAL_API_TOKEN`. Only `supports_async=True` tools expose the framework-owned `blocking` control.
 
+Code-defined tools use an exact runtime contract. They may not declare `**kwargs`; a tool that needs execution,
+conversation, principal, resource-scope, client-capability, or cancellation state declares one
+required keyword-only `runtime: ToolRuntimeContext` parameter imported from `framework`. The runtime parameter is
+framework-injected and excluded from the model-facing JSON schema. Plain-tool dispatch never forwards an agent's
+`model`, `temperature`, or `request_context`; tools that call an LLM own their model configuration through their
+implementation/settings. Framework code that invokes `Tool.run(...)` directly must pass an explicit
+`runtime=ToolRuntimeContext`; there is no ambient or synthesized fallback. Sub-agents retain their separate per-call
+LLM override contract.
+
+`cache=` owns when a full tool result is moved out of conversation history: `"never"` (default), `"threshold"`
+(only at or above the framework size threshold), or `"always"`. Every `"threshold"` / `"always"` tool must have one
+domain-specific `register_cached_tool(...)` summarizer; registration owns summary shape and TTL, not cache policy.
+Retrieval and `get_cached_result` remain `cache="never"` so cache reads are never recursively cached.
+
 External-API-key-aware tools (Perplexity, NewsAPI, X bearer token, Reddit, TheirStack, TechnologyChecker,
 OpenCorporates, OpenWeather, YouTube) resolve credentials through
 `framework/services/tenant_external_api_key_service.py` so a tenant-supplied override stored via
 `/api/v1/llm/config` (provider type `external`) takes precedence over the process-level `*_API_KEY` env vars;
 tools fall back to the platform key when no tenant override is set.
 
-For tools whose result should be cached + rendered as an artifact, declare the artifact via `@artifact` in `artifacts/<type>/ARTIFACT.py` and add a sibling `register_cached_tool(tool_name="...", summarizer=summarize)` call so the artifact summarizer doubles as the tool-result cache summarizer.
+For tools whose result should be cached + rendered as an artifact, set `cache="threshold"` or `cache="always"`,
+declare the artifact via `@artifact` in `artifacts/<type>/ARTIFACT.py`, and add a sibling
+`register_cached_tool(tool_name="...", summarizer=summarize)` call so the artifact summarizer doubles as the
+tool-result cache summarizer.
 
 Tools that need live inline progress can yield structured payloads from `framework.tools.progress`:
 `ToolProgress`, `ToolResultDelta`, `ArtifactProgress`, or `ArtifactResultDelta`. Async-generator tools can return an
@@ -283,7 +301,12 @@ Artifact type metadata is loaded from discovered `ARTIFACT.py` files and stored 
   `agents`, runtime streaming fields (`auto_open`, `stream_progress`, `stream_result`), and catalog writes
   invalidate both artifact parser cache and the `<available_artifacts>` prompt cache.
 
-Tool-result-backed artifacts declare both concerns in one file: the `@artifact(...)` decorator in `artifacts/<type>/ARTIFACT.py` registers the artifact type + summarizer, and a sibling `register_cached_tool(tool_name="...", summarizer=summarize)` call (imported from `framework.tools.result_summarizers`) wires the same summarizer into the tool-result cache registry. No `cache_ref` / `summarizer` kwargs on `@tool`.
+Tool-result-backed artifacts declare summary concerns in one file: the `@artifact(...)` decorator in
+`artifacts/<type>/ARTIFACT.py` registers the artifact type + summarizer, and a sibling
+`register_cached_tool(tool_name="...", summarizer=summarize)` call (imported from
+`framework.tools.result_summarizers`) wires the same summarizer into the tool-result cache registry. The tool itself
+declares `cache="threshold"` or `cache="always"`; there are no registration-side cache thresholds or
+`cache_ref` / `summarizer` kwargs on `@tool`.
 
 The decorator also accepts code-owned, in-memory contracts that are not persisted to the
 tenant `artifacts` table:

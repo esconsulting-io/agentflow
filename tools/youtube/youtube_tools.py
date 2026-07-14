@@ -119,6 +119,7 @@ async def list_youtube_videos(video_ids: YouTubeVideoIds) -> dict[str, Any]:
 
 @tool(
     name="get_youtube_transcript",
+    cache="threshold",
     label="Get YouTube Transcript",
     agent=["MainAgent"],
     description="Fetch the transcript/captions for one YouTube video URL or video ID.",

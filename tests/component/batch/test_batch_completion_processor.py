@@ -8,6 +8,7 @@ import pytest
 
 from framework.batch.processor import process_batch_job, process_kb_ingest_job, process_tool_job
 from framework.llm.task_executor import OperationConfig
+from framework.tools.runtime_context import ToolRuntimeSnapshot
 
 
 def _pending_from_payload(request_payload: dict) -> list[SimpleNamespace]:
@@ -466,7 +467,7 @@ async def test_process_tool_job_refreshes_processing_lease_while_running(monkeyp
             message_id=None,
             parent_call_id="parent_1",
             root_call_id="root_1",
-            request_context=None,
+            runtime_snapshot=ToolRuntimeSnapshot(),
         )
 
     assert refresh_lease.await_count >= 1

@@ -9,6 +9,7 @@ import pytest
 
 from framework.exceptions import ToolError
 from framework.services.artifact_service import ArtifactService
+from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import planning
 from tools.internal.plan_contract import MAX_PLAN_STEP_CONTENT_CHARS, MAX_PLAN_STEPS, MAX_PLAN_TITLE_CHARS
 
@@ -16,7 +17,13 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 _CONV_ID = "conv_plan"
 _MSG_ID = "msg_plan"
-_KWARGS = {"conversation_id": _CONV_ID, "message_id": _MSG_ID}
+_KWARGS = {
+    "runtime": build_tool_runtime_context(
+        call_id="call_planning",
+        conversation_id=_CONV_ID,
+        message_id=_MSG_ID,
+    )
+}
 
 
 class _FakeArtifactStore:
@@ -136,4 +143,8 @@ async def test_planning_rejects_oversized_step(monkeypatch: pytest.MonkeyPatch) 
 async def test_planning_requires_conversation_id(monkeypatch: pytest.MonkeyPatch) -> None:
     _install_store(monkeypatch)
     with pytest.raises(ToolError, match="requires conversation_id"):
-        await _run(title="Plan", steps=["Do it"], message_id=_MSG_ID)
+        await _run(
+            title="Plan",
+            steps=["Do it"],
+            runtime=build_tool_runtime_context(call_id="call_planning", message_id=_MSG_ID),
+        )

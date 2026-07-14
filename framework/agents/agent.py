@@ -122,6 +122,7 @@ from framework.streaming.artifact_middleware import (
 )
 from framework.tools.discovery import import_internal_capability_modules
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE, ToolProgress, get_live_stream_content_type
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_GOAL_MODE, Tool
 from framework.tools.tool_manager import ToolManager
 from framework.utils.async_tasks import fire_and_forget
@@ -4002,6 +4003,8 @@ class Agent(PromptMixin, Executable):
                 root_call_id=context.root_call_id,
                 conversation_id=context.conversation_id,
                 message_id=context.message_id,
+                request_context=run_state.request_context,
+                cancellation_token=context.cancellation_token,
             ):
                 if event.type == EventType.ERROR and event.call_id == reflection_call_id:
                     # A judge LLM failure (timeout/5xx) surfaces as a terminal ERROR
@@ -4859,6 +4862,8 @@ class Agent(PromptMixin, Executable):
         conversation_id: str | None = None,
         message_id: str | None = None,
         conversation_history: list[dict[str, Any]] | None = None,
+        request_context: RuntimeContext | None = None,
+        cancellation_token: asyncio.Event | None = None,
     ) -> AsyncIterator[Event]:
         """Execute the reflection capability tool with standard argument threading."""
         tool = self.tool_manager.get_tool(REFLECTION_TOOL_NAME)
@@ -4875,14 +4880,18 @@ class Agent(PromptMixin, Executable):
         # per-call agent model overrides would make the quality gate inconsistent.
         async for event in tool.run(
             input=json.dumps(arguments),
-            call_id=call_id or build_call_id(REFLECTION_TOOL_NAME),
-            parent_call_id=parent_call_id,
-            root_call_id=root_call_id,
             stream=True,
             verbose=verbose if verbose is not None else False,
-            conversation_id=conversation_id,
-            message_id=message_id,
-            conversation_history=conversation_history or [],
+            runtime=build_tool_runtime_context(
+                call_id=call_id or build_call_id(REFLECTION_TOOL_NAME),
+                parent_call_id=parent_call_id,
+                root_call_id=root_call_id,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                conversation_history=conversation_history,
+                cancellation_token=cancellation_token,
+                request_context=request_context,
+            ),
         ):
             yield event
 
@@ -4897,6 +4906,8 @@ class Agent(PromptMixin, Executable):
         root_call_id: str | None = None,
         conversation_id: str | None = None,
         message_id: str | None = None,
+        request_context: RuntimeContext | None = None,
+        cancellation_token: asyncio.Event | None = None,
     ) -> AsyncIterator[Event]:
         """Execute reflection capability.
 
@@ -4931,6 +4942,8 @@ class Agent(PromptMixin, Executable):
                 conversation_id=conversation_id,
                 message_id=message_id,
                 conversation_history=conversation_history,
+                request_context=request_context,
+                cancellation_token=cancellation_token,
             ):
                 yield event
         except BaseException:

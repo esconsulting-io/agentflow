@@ -7,7 +7,7 @@ import httpx
 from pydantic import Field
 
 from config.settings import MAIN_AGENT_NAME, settings
-from framework import tool
+from framework import ToolRuntimeContext, tool
 from framework.artifacts import ProgressPhrase
 from framework.context.tool_context import get_tenant_context
 from framework.exceptions import ToolError
@@ -334,9 +334,8 @@ async def make_call(
     context: CallContext | None = None,
     first_message: CallFirstMessage | None = None,
     contact_name: str | None = None,
-    call_id: str | None = None,
-    conversation_id: str | None = None,
-    root_call_id: str | None = None,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """
     Place an outbound voice call via Vapi.
@@ -376,9 +375,9 @@ async def make_call(
         user_id=user_id,
         contact_name=contact_name,
         objective=objective,
-        tool_call_id=call_id,
-        conversation_id=conversation_id,
-        root_call_id=root_call_id,
+        tool_call_id=runtime.execution.call_id,
+        conversation_id=runtime.conversation.conversation_id,
+        root_call_id=runtime.execution.root_call_id,
     )
 
     completed = await _poll_call_status(vapi_call_id)

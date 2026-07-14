@@ -21,7 +21,7 @@ from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
 from config.settings import DEFAULT_TOOL_LLM_MODEL, MAIN_AGENT_NAME
-from framework import tool
+from framework import ToolRuntimeContext, tool
 from framework.batch.job_store import (
     get_status,
     increment_child_message_wake_count,
@@ -87,8 +87,8 @@ BackgroundTaskId = Annotated[
 ]
 
 
-def _runtime_conversation_id(kwargs: dict[str, Any]) -> str | None:
-    value = kwargs.get("conversation_id")
+def _runtime_conversation_id(runtime: ToolRuntimeContext) -> str | None:
+    value = runtime.conversation.conversation_id
     if not isinstance(value, str):
         return None
     if not value or value != value.strip():
@@ -218,25 +218,24 @@ def _require_parent_message_mode(mode: str) -> ParentMessageMode:
     return cast(ParentMessageMode, mode)
 
 
-def _require_child_execution_call_id(kwargs: dict[str, Any]) -> str:
+def _require_child_execution_call_id(runtime: ToolRuntimeContext) -> str:
     """The running child's own execution call_id (the sub-agent's tool_call_id).
 
-    The framework injects a tool's hidden kwargs as ``call_id`` = the tool call's
-    OWN id and ``parent_call_id`` = the *calling agent's* execution call_id
-    (``framework/tools/tool.py``; ``framework/agents/tool_executor.py``). So when
+    A tool's runtime ``call_id`` is the tool call's own id and
+    ``parent_call_id`` is the calling agent's execution call id. So when
     a sub-agent invokes ``message_parent``, the sub-agent's execution call_id —
     the scope its run loop polls for injections and the id the background job is
     keyed on (``sub_agent_async_job_id``) — arrives as ``parent_call_id``, not
     ``call_id``. That is the id this tool must use to resolve its job and scope.
     """
-    value = kwargs.get("parent_call_id")
+    value = runtime.execution.parent_call_id
     if not isinstance(value, str) or not value or value != value.strip():
         raise ToolError("This tool can only be called from inside a running sub-agent execution.")
     return value
 
 
-def _require_runtime_conversation_id(kwargs: dict[str, Any]) -> str:
-    value = kwargs.get("conversation_id")
+def _require_runtime_conversation_id(runtime: ToolRuntimeContext) -> str:
+    value = runtime.conversation.conversation_id
     if not isinstance(value, str) or not value or value != value.strip():
         raise ToolError("This tool requires an active conversation context.")
     return value
@@ -432,7 +431,10 @@ async def _parent_wake_turn_ran(*, job_id: str, seq: int) -> bool:
     ),
 )
 async def get_sub_agent_progress(
-    task_id: BackgroundTaskId, question: ProgressQuestion = None, **kwargs: Any
+    task_id: BackgroundTaskId,
+    question: ProgressQuestion = None,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """
     Ask for a read-only progress answer from a background sub-agent.
@@ -454,7 +456,7 @@ async def get_sub_agent_progress(
         config = _extract_job_config(
             job,
             required_operation="sub_agent_async",
-            current_conversation_id=_runtime_conversation_id(kwargs),
+            current_conversation_id=_runtime_conversation_id(runtime),
         )
     except (PermissionError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
@@ -584,7 +586,8 @@ async def message_sub_agent(
     mode: MessageMode = "send",
     timeout_seconds: MessageWaitTimeout | None = None,
     continue_after_reply: bool = True,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """
     Send a persistent parent message into a running sub-agent's conversation.
@@ -617,7 +620,7 @@ async def message_sub_agent(
         config = _extract_job_config(
             job,
             required_operation="sub_agent_async",
-            current_conversation_id=_runtime_conversation_id(kwargs),
+            current_conversation_id=_runtime_conversation_id(runtime),
         )
     except (PermissionError, ValueError) as exc:
         raise ToolError(str(exc)) from exc
@@ -745,7 +748,8 @@ async def message_parent(
     message: ParentMessage,
     mode: ParentMessageMode = "send_and_continue",
     timeout_seconds: MessageWaitTimeout | None = None,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """
     Send a message from a running non-blocking sub-agent to its parent agent.
@@ -766,9 +770,9 @@ async def message_parent(
     mode = _require_parent_message_mode(mode)
     wait_timeout = _validate_timeout_seconds(timeout_seconds) if mode == "send_and_wait" else None
 
-    child_call_id = _require_child_execution_call_id(kwargs)
-    conversation_id = _require_runtime_conversation_id(kwargs)
-    root_call_id = kwargs.get("root_call_id")
+    child_call_id = _require_child_execution_call_id(runtime)
+    conversation_id = _require_runtime_conversation_id(runtime)
+    root_call_id = runtime.execution.root_call_id
     if root_call_id is not None and (not isinstance(root_call_id, str) or root_call_id != root_call_id.strip()):
         raise ToolError("This tool requires a valid root execution context.")
 
@@ -959,7 +963,11 @@ async def message_parent(
         "via the same cancellation path the UI uses."
     ),
 )
-async def stop_sub_agent(task_id: BackgroundTaskId, **kwargs: Any) -> dict[str, Any]:
+async def stop_sub_agent(
+    task_id: BackgroundTaskId,
+    *,
+    runtime: ToolRuntimeContext,
+) -> dict[str, Any]:
     """
     Cancel a non-blocking background sub-agent.
 
@@ -979,7 +987,7 @@ async def stop_sub_agent(task_id: BackgroundTaskId, **kwargs: Any) -> dict[str, 
         config = _extract_job_config(
             job,
             required_operation="sub_agent_async",
-            current_conversation_id=_runtime_conversation_id(kwargs),
+            current_conversation_id=_runtime_conversation_id(runtime),
         )
     except (PermissionError, ValueError) as exc:
         raise ToolError(str(exc)) from exc

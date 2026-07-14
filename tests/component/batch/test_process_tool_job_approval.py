@@ -4,6 +4,7 @@ import pytest
 
 from framework.batch.processor import _sync_background_interaction_marker, process_tool_job
 from framework.models.executable import Event, EventType
+from framework.tools.runtime_context import ToolRuntimeSnapshot
 
 
 class ApprovalThenSuccessTool:
@@ -63,7 +64,7 @@ async def test_process_tool_job_persists_approval_and_completion_segments():
             message_id="msg_1",
             parent_call_id="a1",
             root_call_id="a1",
-            request_context=None,
+            runtime_snapshot=ToolRuntimeSnapshot(),
         )
 
     calls = record_event.await_args_list
@@ -105,7 +106,7 @@ async def test_process_tool_job_continues_when_interaction_projection_fails():
             message_id="msg_1",
             parent_call_id="a1",
             root_call_id="a1",
-            request_context=None,
+            runtime_snapshot=ToolRuntimeSnapshot(),
         )
 
     save_results.assert_awaited_once()
@@ -141,7 +142,7 @@ async def test_process_tool_job_triggers_follow_up_when_display_label_lookup_fai
             message_id="msg_1",
             parent_call_id="a1",
             root_call_id="a1",
-            request_context=None,
+            runtime_snapshot=ToolRuntimeSnapshot(),
         )
 
     save_results.assert_awaited_once()

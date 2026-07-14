@@ -100,6 +100,7 @@ from framework.services.outbox_service import enqueue_outbox
 from framework.streaming.artifact_parsers import prime_tenant_artifact_types_best_effort
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.result_serialization import tool_result_to_jsonable
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.utils.kwargs_utils import build_call_id, extract_client_continuation_ids
 from framework.utils.sse import DEFAULT_SSE_CONNECTION_TIMEOUT
 
@@ -538,6 +539,11 @@ async def run_tool_directly(
             )
             execution_part_started = True
 
+            request_context = _direct_tool_runtime_context(
+                request,
+                origin_type=origin_type,
+                origin_metadata=origin_metadata,
+            )
             run_kwargs: dict[str, Any] = {
                 "input": request.arguments,
                 "call_id": lifecycle.runtime_call_id,
@@ -546,10 +552,14 @@ async def run_tool_directly(
                 "message_id": message_id,
                 "stream": request.stream,
                 "persist_trace_phases": persist_trace_phases,
-                "request_context": _direct_tool_runtime_context(
-                    request,
-                    origin_type=origin_type,
-                    origin_metadata=origin_metadata,
+                "runtime": build_tool_runtime_context(
+                    call_id=lifecycle.runtime_call_id,
+                    root_call_id=lifecycle.runtime_call_id,
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    agent_id=tool_assignment_agent_id,
+                    request_context=request_context,
+                    mcp_use_user_credential=request.mcp_use_user_credential,
                 ),
             }
             if tool_owner.tool_manager.has_approval_override(tool.name):
@@ -560,9 +570,6 @@ async def run_tool_directly(
                 tool_names={tool.name},
                 expected_tool_fingerprints=expected_fingerprints,
             )
-            if request.mcp_use_user_credential:
-                run_kwargs["mcp_use_user_credential"] = True
-
             event_generator = _direct_tool_persisting_stream(
                 event_generator=tool.run(**run_kwargs),
                 conversation_id=conversation_id,

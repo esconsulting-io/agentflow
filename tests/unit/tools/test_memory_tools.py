@@ -7,12 +7,21 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
+from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.memory import memory_tools
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 TEST_MEMORY_ID = "123e4567-e89b-12d3-a456-426614174000"
+
+
+async def _save_memory(*args, **kwargs):
+    return await memory_tools.save_memory(
+        *args,
+        **kwargs,
+        runtime=build_tool_runtime_context(call_id="call_save_memory"),
+    )
 
 
 @pytest.fixture(autouse=True)
@@ -25,7 +34,7 @@ def _set_user_context():
 async def test_save_memory_creates_one_memory_row():
     create_mock = AsyncMock(return_value=SimpleNamespace(id=TEST_MEMORY_ID))
     with patch.object(memory_tools, "create_memory", new=create_mock) as mock:
-        result = await memory_tools.save_memory("User likes Python.")
+        result = await _save_memory("User likes Python.")
 
     mock.assert_awaited_once_with(
         canonical_test_user_id("u1"), "User likes Python.", "core", scope="user", agent_id=None
@@ -47,7 +56,7 @@ async def test_save_memory_without_user_context_raises_tool_error():
         patch.object(memory_tools, "create_memory", new_callable=AsyncMock) as mock,
         pytest.raises(ToolError, match="user_id"),
     ):
-        await memory_tools.save_memory("User likes Python.")
+        await _save_memory("User likes Python.")
 
     mock.assert_not_awaited()
 
@@ -58,7 +67,7 @@ async def test_save_memory_rejects_core_content_above_core_limit_before_service(
         patch.object(memory_tools, "create_memory", new_callable=AsyncMock) as mock,
         pytest.raises(ToolError, match="core memory cannot exceed"),
     ):
-        await memory_tools.save_memory(content, kind="core")
+        await _save_memory(content, kind="core")
 
     mock.assert_not_awaited()
 
@@ -66,7 +75,7 @@ async def test_save_memory_rejects_core_content_above_core_limit_before_service(
 async def test_save_memory_archival():
     create_mock = AsyncMock(return_value=SimpleNamespace(id=TEST_MEMORY_ID))
     with patch.object(memory_tools, "create_memory", new=create_mock) as mock:
-        result = await memory_tools.save_memory("Globex renewal $400k", kind="archival")
+        result = await _save_memory("Globex renewal $400k", kind="archival")
 
     mock.assert_awaited_once_with(
         canonical_test_user_id("u1"), "Globex renewal $400k", "archival", scope="user", agent_id=None
@@ -77,7 +86,7 @@ async def test_save_memory_archival():
 async def test_save_memory_returns_clean_uuid_string():
     create_mock = AsyncMock(return_value=SimpleNamespace(id=UUID(TEST_MEMORY_ID)))
     with patch.object(memory_tools, "create_memory", new=create_mock):
-        result = await memory_tools.save_memory("User likes Python.")
+        result = await _save_memory("User likes Python.")
 
     assert result == f"Memory saved. id={TEST_MEMORY_ID}"
 
@@ -86,7 +95,7 @@ async def test_save_memory_accepts_canonical_nil_uuid():
     nil_memory_id = "00000000-0000-0000-0000-000000000000"
     create_mock = AsyncMock(return_value=SimpleNamespace(id=nil_memory_id))
     with patch.object(memory_tools, "create_memory", new=create_mock):
-        result = await memory_tools.save_memory("User likes Python.")
+        result = await _save_memory("User likes Python.")
 
     assert result == f"Memory saved. id={nil_memory_id}"
 
@@ -97,7 +106,7 @@ async def test_save_memory_rejects_missing_memory_id():
         patch.object(memory_tools, "create_memory", new=create_mock),
         pytest.raises(ToolError, match="empty memory id"),
     ):
-        await memory_tools.save_memory("User likes Python.")
+        await _save_memory("User likes Python.")
 
 
 async def test_save_memory_rejects_empty_memory_id():
@@ -106,7 +115,7 @@ async def test_save_memory_rejects_empty_memory_id():
         patch.object(memory_tools, "create_memory", new=create_mock),
         pytest.raises(ToolError, match="empty memory id"),
     ):
-        await memory_tools.save_memory("User likes Python.")
+        await _save_memory("User likes Python.")
 
 
 async def test_save_memory_rejects_malformed_memory_id():
@@ -115,7 +124,7 @@ async def test_save_memory_rejects_malformed_memory_id():
         patch.object(memory_tools, "create_memory", new=create_mock),
         pytest.raises(ToolError, match="malformed memory id"),
     ):
-        await memory_tools.save_memory("User likes Python.")
+        await _save_memory("User likes Python.")
 
 
 @pytest.mark.parametrize(
@@ -131,7 +140,7 @@ async def test_save_memory_rejects_noncanonical_memory_id(memory_id):
         patch.object(memory_tools, "create_memory", new=create_mock),
         pytest.raises(ToolError, match="malformed memory id"),
     ):
-        await memory_tools.save_memory("User likes Python.")
+        await _save_memory("User likes Python.")
 
 
 async def test_save_memory_raises_tool_error_on_rejected_content():
@@ -140,7 +149,7 @@ async def test_save_memory_raises_tool_error_on_rejected_content():
         patch.object(memory_tools, "create_memory", new=create_mock),
         pytest.raises(ToolError) as exc_info,
     ):
-        await memory_tools.save_memory("User likes Python.")
+        await _save_memory("User likes Python.")
 
     create_mock.assert_awaited_once()
     assert "rejected" in str(exc_info.value).lower()
@@ -152,24 +161,24 @@ async def test_save_memory_wraps_database_failure():
         patch.object(memory_tools, "create_memory", new=AsyncMock(side_effect=SQLAlchemyError("db unavailable"))),
         pytest.raises(ToolError, match="Memory operation failed"),
     ):
-        await memory_tools.save_memory("User likes Python.")
+        await _save_memory("User likes Python.")
 
 
 async def test_save_memory_rejects_invalid_kind():
     with pytest.raises(ToolError, match="invalid kind"):
-        await memory_tools.save_memory("test", kind="invalid")
+        await _save_memory("test", kind="invalid")
 
 
 async def test_save_memory_rejects_invalid_scope():
     with pytest.raises(ToolError, match="invalid scope"):
-        await memory_tools.save_memory("test", scope="session")
+        await _save_memory("test", scope="session")
 
 
 async def test_save_memory_agent_scope_passes_agent_id():
     set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"), agent_id="agent-x")
     create_mock = AsyncMock(return_value=SimpleNamespace(id=TEST_MEMORY_ID))
     with patch.object(memory_tools, "create_memory", new=create_mock) as mock:
-        result = await memory_tools.save_memory("Use shorter replies for this agent.", scope="agent")
+        result = await _save_memory("Use shorter replies for this agent.", scope="agent")
 
     mock.assert_awaited_once_with(
         canonical_test_user_id("u1"), "Use shorter replies for this agent.", "core", scope="agent", agent_id="agent-x"
@@ -182,7 +191,7 @@ async def test_save_memory_agent_scope_without_agent_id_raises_tool_error():
         patch.object(memory_tools, "create_memory", new_callable=AsyncMock) as mock,
         pytest.raises(ToolError, match="agent_id"),
     ):
-        await memory_tools.save_memory("data", scope="agent")
+        await _save_memory("data", scope="agent")
 
     mock.assert_not_awaited()
 
@@ -363,7 +372,7 @@ async def test_save_then_forget_leaves_no_recalled_memory_rows():
         patch.object(memory_tools, "delete_memory", new=fake_delete),
         patch.object(memory_tools, "recall_archival_entries", new=fake_recall),
     ):
-        save_result = await memory_tools.save_memory("User prefers papaya-free lunches.", kind="archival")
+        save_result = await _save_memory("User prefers papaya-free lunches.", kind="archival")
         assert TEST_MEMORY_ID in save_result
         assert store
 

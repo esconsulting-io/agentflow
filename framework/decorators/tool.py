@@ -56,7 +56,12 @@ from framework.tools.integration_dependencies import (
     ToolIntegrationDependencyInput,
     normalize_tool_integration_dependencies,
 )
-from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_ALWAYS, Tool, ToolRuntimeVisibility
+from framework.tools.tool import (
+    TOOL_RUNTIME_VISIBILITY_ALWAYS,
+    Tool,
+    ToolResultCacheMode,
+    ToolRuntimeVisibility,
+)
 
 logger = get_logger()
 
@@ -249,6 +254,7 @@ def tool(
     show_in_timeline: bool | None = None,
     show_in_panel: bool | None = None,
     evictable: bool | None = None,
+    cache: ToolResultCacheMode = "never",
     simulation_safe: bool = False,
     progress_updates: tuple[Any, ...] | list[Any] = (),
     progress_update_interval_seconds: float = 4.0,
@@ -283,6 +289,7 @@ def tool(
     show_in_timeline: bool | None = None,
     show_in_panel: bool | None = None,
     evictable: bool | None = None,
+    cache: ToolResultCacheMode = "never",
     simulation_safe: bool = False,
     progress_updates: tuple[Any, ...] | list[Any] = (),
     progress_update_interval_seconds: float = 4.0,
@@ -322,6 +329,7 @@ def tool(
         show_prompt_to_user: Whether user-interaction prompt events from this tool
             are promoted to users in the timeline.
         show_in_timeline: Whether this tool's container appears in the timeline.
+        cache: Whether result caching is disabled, size-thresholded, or unconditional.
         simulation_safe: Whether the tool is side-effect-free and allowed in workflow simulations.
 
     Returns:
@@ -421,6 +429,7 @@ def tool(
             _ensure_duplicate_tool_is_idempotent(existing_tool, func, func_name)
             # Use existing shared tool instance
             tool_instance = existing_tool
+            tool_instance.strict_runtime_contract = True
             logger.debug(f"Using existing shared tool instance '{func_name}' (ID: {tool_instance.id})")
             # Same-identity hot reload intentionally refreshes to the latest decorator contract.
             tool_instance.refresh_function_contract(
@@ -444,6 +453,7 @@ def tool(
                 tool_instance.show_in_panel = show_in_panel
             if evictable is not None:
                 tool_instance.evictable = evictable
+            tool_instance.configure_result_cache(cache)
             tool_instance.simulation_safe = bool(simulation_safe)
             if label is not None:
                 tool_instance.label = label
@@ -497,6 +507,7 @@ def tool(
                 show_in_timeline=bool(show_in_timeline) if show_in_timeline is not None else True,
                 show_in_panel=bool(show_in_panel) if show_in_panel is not None else False,
                 evictable=bool(evictable) if evictable is not None else False,
+                cache=cache,
                 client_dependencies=declared_client_dependencies,
                 integration_dependencies=declared_integration_dependencies,
                 auth=auth,
@@ -506,6 +517,7 @@ def tool(
                 progress_updates=progress_updates,
                 progress_update_interval_seconds=progress_update_interval_seconds,
                 randomize_progress=randomize_progress,
+                strict_runtime_contract=True,
                 **retry_kwargs,
                 **tool_extra_kwargs,
             )

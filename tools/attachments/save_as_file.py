@@ -18,6 +18,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, Field
 
+from framework import ToolRuntimeContext
 from framework.artifacts.attachment_formats import (
     ARTIFACT_DEFAULT_FORMAT,
     ARTIFACT_FORMATS,
@@ -130,7 +131,8 @@ class SavedFileResult(BaseModel):
 async def save_as_file(
     ref: str,
     format: Literal["docx", "pdf", "html", "csv", "xlsx", "mp3"],
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """Save an artifact/cache reference as an attachment file_id.
 
@@ -150,7 +152,7 @@ async def save_as_file(
     if not tenant:
         raise ToolError("Tenant context is required to save attachments.", tool_name=_TOOL_NAME)
 
-    raw_conversation_id = kwargs.get("conversation_id")
+    raw_conversation_id = runtime.conversation.conversation_id
     if (
         not isinstance(raw_conversation_id, str)
         or not raw_conversation_id

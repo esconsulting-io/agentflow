@@ -12,6 +12,7 @@ from framework.context.tool_context import clear_context, ensure_request_cache
 from framework.exceptions import ToolError
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import EventType
+from framework.tools.runtime_context import build_tool_runtime_context
 from tools import _record_metadata
 from tools.records.custom_objects import CUSTOM_OBJECT_FILTER_OPERATORS
 from tools.records.field_mapping import (
@@ -397,10 +398,13 @@ async def test_direct_run_never_policy_allows_create_record_execution():
             async for event in create_record._tool.run(
                 input=json.dumps({"object_type": "accounts", "fields": {"accountName": "Acme"}}),
                 call_id="crm-create-record",
-                request_context=RuntimeContext(
-                    automated=True,
-                    origin_type="workflow_chat",
-                    tool_approval_policies={"never": ["create_record"]},
+                runtime=build_tool_runtime_context(
+                    call_id="crm-create-record",
+                    request_context=RuntimeContext(
+                        automated=True,
+                        origin_type="workflow_chat",
+                        tool_approval_policies={"never": ["create_record"]},
+                    ),
                 ),
             )
         ]

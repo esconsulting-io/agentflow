@@ -36,7 +36,7 @@ from pydantic import Field
 
 from agents.model_council_agent import ModelCouncilAgent
 from config.settings import LLM_LONG_TOOL_REQUEST_TIMEOUT
-from framework import tool
+from framework import ToolRuntimeContext, tool
 from framework.cancellation import OperationCancelled
 from framework.exceptions import ToolError
 from framework.llm.model_registry import get_model_provider
@@ -1637,7 +1637,8 @@ async def model_council(
     judgment_type: JudgmentTypeSelection = ("consolidated_recommendation",),
     orchestration_mode: OrchestrationMode = "round_robin",
     max_turns: MaxTurns = 12,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[dict[str, Any] | ArtifactProgress, None]:
     """
     Convene the Model Council to deliberate on a question.
@@ -1694,13 +1695,11 @@ async def model_council(
             error_type="INVALID_ORCHESTRATION_MODE",
         )
 
-    conversation_id = kwargs.get("conversation_id")
-    message_id = kwargs.get("message_id")
-    parent_call_id = kwargs.get("call_id")
-    tenant_id = kwargs.get("tenant_id")
-    # Parent's cancellation token (injected by the framework's tool runner) so
-    # cancelling the root call propagates into each council member sub-agent's loop.
-    cancellation_token = kwargs.get("cancellation_token")
+    conversation_id = runtime.conversation.conversation_id
+    message_id = runtime.conversation.message_id
+    parent_call_id = runtime.execution.call_id
+    tenant_id = runtime.identity.tenant_id
+    cancellation_token = runtime.cancellation_token
 
     if not conversation_id or not message_id:
         raise ValueError("model_council requires conversation_id and message_id to persist the artifact")

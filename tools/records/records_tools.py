@@ -359,6 +359,7 @@ def _build_custom_field_options(
 @tool(
     agent=RECORDS_AGENT_NAME,
     name="search_records",
+    cache="threshold",
     label="Search Records",
     description=(
         "Quick fuzzy-name lookup to resolve names to warehouse record IDs, optionally across multiple object types. "
@@ -445,6 +446,7 @@ async def search_records(
 @tool(
     agent=RECORDS_AGENT_NAME,
     name="list_records",
+    cache="threshold",
     label="List Records",
     description=(
         "Filter, sort, and paginate warehouse-backed records for one object type. Use search_records first when you "
@@ -544,6 +546,7 @@ async def _list_records_stream(
 @tool(
     agent=RECORDS_AGENT_NAME,
     name="get_record_fields",
+    cache="threshold",
     label="Get Record Fields",
     description=(
         "Load built-in fields, mapped custom columns, and metric fields for a record "
@@ -638,6 +641,7 @@ async def get_record(
 @tool(
     agent=["RecordsAgent", "MainAgent"],
     name="list_views",
+    cache="threshold",
     label="List Views",
     description=(
         "List saved records table views for accounts, opportunities, and contacts. "
@@ -1232,6 +1236,7 @@ async def delete_record(object_type: RecordObjectType, record_id: str) -> dict[s
 @tool(
     agent=RECORDS_AGENT_NAME,
     name="batch_create_records",
+    cache="always",
     label="Batch Create Records",
     description=(
         "Create up to 200 records in one approved operation. Each field map uses exact field-registry names; local "
@@ -1295,6 +1300,7 @@ async def batch_create_records(object_type: RecordObjectType, records: BatchCrea
 @tool(
     agent=RECORDS_AGENT_NAME,
     name="batch_update_records",
+    cache="always",
     label="Batch Update Records",
     description=(
         "Update fields on up to 200 records in one approved operation. Each field map uses exact field-registry "
@@ -1380,6 +1386,7 @@ async def batch_update_records(object_type: RecordObjectType, updates: BatchUpda
 @tool(
     agent=RECORDS_AGENT_NAME,
     name="batch_delete_records",
+    cache="always",
     label="Batch Delete Records",
     description=(
         "Soft-delete up to 200 records in one approved operation. Local validation is fail-fast before any mutation; "

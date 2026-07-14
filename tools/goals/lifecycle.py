@@ -7,6 +7,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from framework import ToolRuntimeContext
 from framework.context.tool_context import get_tenant_id
 from framework.decorators.tool import tool
 from framework.goals.feature_policy import GoalFeatureDisabledError, require_goal_feature_enabled
@@ -232,10 +233,10 @@ def _goal_deadline(value: datetime | None, *, tool_name: str) -> datetime | None
     return value
 
 
-async def _active_goal_context(kwargs: dict[str, Any], *, tool_name: str) -> tuple[str, str, str, Any]:
-    conversation_id = _runtime_id(kwargs.get("conversation_id"), "conversation_id", tool_name)
-    user_id = _runtime_id(kwargs.get("user_id"), "user_id", tool_name)
-    call_id = _runtime_id(kwargs.get("call_id"), "call_id", tool_name)
+async def _active_goal_context(runtime: ToolRuntimeContext, *, tool_name: str) -> tuple[str, str, str, Any]:
+    conversation_id = _runtime_id(runtime.conversation.conversation_id, "conversation_id", tool_name)
+    user_id = _runtime_id(runtime.identity.user_id, "user_id", tool_name)
+    call_id = _runtime_id(runtime.execution.call_id, "call_id", tool_name)
     snapshot = await GoalService.get_active_goal(conversation_id)
     if snapshot is None:
         raise _tool_error(tool_name, f"{tool_name} requires an active goal in this conversation")
@@ -272,7 +273,8 @@ async def start_goal(
     criteria: list[CriterionTitleInput] | None = None,
     deadline_at: GoalDeadlineInput = None,
     operating_boundaries: OptionalSummaryInput = None,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """Start a conversation goal from inside the agent turn.
 
@@ -281,9 +283,9 @@ async def start_goal(
             short wait timers; use delay, wait_until, or wait_for_any after the goal is active.
     """
     tool_name = "start_goal"
-    conversation_id = _runtime_id(kwargs.get("conversation_id"), "conversation_id", tool_name)
-    user_id = _runtime_id(kwargs.get("user_id"), "user_id", tool_name)
-    call_id = _runtime_id(kwargs.get("call_id"), "call_id", tool_name)
+    conversation_id = _runtime_id(runtime.conversation.conversation_id, "conversation_id", tool_name)
+    user_id = _runtime_id(runtime.identity.user_id, "user_id", tool_name)
+    call_id = _runtime_id(runtime.execution.call_id, "call_id", tool_name)
     _require_goal_feature(tool_name)
     metadata: dict[str, Any] = {"created_by": "agent_tool", "tool_call_id": call_id}
     boundaries = _optional_summary(operating_boundaries, field_name="operating_boundaries", tool_name=tool_name)
@@ -322,14 +324,15 @@ async def update_goal_criteria(
     summary: SummaryInput,
     added_criteria: list[CriterionTitleInput] | None = None,
     updates: list[GoalCriterionLifecycleUpdate] | None = None,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """Evolve acceptance criteria for the active goal."""
     tool_name = "update_goal_criteria"
-    conversation_id = _runtime_id(kwargs.get("conversation_id"), "conversation_id", tool_name)
-    call_id = _runtime_id(kwargs.get("call_id"), "call_id", tool_name)
+    conversation_id = _runtime_id(runtime.conversation.conversation_id, "conversation_id", tool_name)
+    call_id = _runtime_id(runtime.execution.call_id, "call_id", tool_name)
     _require_goal_feature(tool_name)
-    message_id = kwargs.get("message_id")
+    message_id = runtime.conversation.message_id
     source_id = call_id if message_id is None else _runtime_id(message_id, "message_id", tool_name)
     snapshot = await GoalService.get_active_goal(conversation_id)
     if snapshot is None:
@@ -366,7 +369,8 @@ async def update_goal(
     deadline_at: GoalDeadlineInput = None,
     clear_deadline: StrictBool = False,
     operating_boundaries: OptionalSummaryInput = None,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """Update the active goal definition from inside an agent turn.
 
@@ -375,7 +379,7 @@ async def update_goal(
             delay, wait_until, or wait_for_any.
     """
     tool_name = "update_goal"
-    conversation_id, _user_id, call_id, snapshot = await _active_goal_context(kwargs, tool_name=tool_name)
+    conversation_id, _user_id, call_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
     _require_goal_feature(tool_name)
     metadata: dict[str, Any] = {}
     boundaries = _optional_summary(operating_boundaries, field_name="operating_boundaries", tool_name=tool_name)
@@ -417,11 +421,12 @@ async def update_goal(
 async def update_goal_journal(
     summary: SummaryInput,
     journal: JournalInput,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """Persist compact working memory for the active goal."""
     tool_name = "update_goal_journal"
-    conversation_id, _user_id, call_id, snapshot = await _active_goal_context(kwargs, tool_name=tool_name)
+    conversation_id, _user_id, call_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
     _require_goal_feature(tool_name)
     try:
         updated = await GoalService.update_goal_journal(
@@ -455,11 +460,12 @@ async def update_goal_journal(
 async def cancel_wait(
     reason: SummaryInput,
     metadata: JsonObjectInput = None,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """Cancel active durable continuations so the agent can checkpoint the newly actionable goal state."""
     tool_name = "cancel_wait"
-    conversation_id, _user_id, call_id, snapshot = await _active_goal_context(kwargs, tool_name=tool_name)
+    conversation_id, _user_id, call_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
     _require_goal_feature(tool_name)
     try:
         active_continuations = [
@@ -508,7 +514,8 @@ async def checkpoint_goal(
     evidence: list[GoalEvidenceInput] | None = None,
     attention_marker_kind: GoalAttentionMarkerKind | None = None,
     metadata: JsonObjectInput = None,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """Persist an explicit checkpoint using the goal domain transition rules."""
     return await _record_checkpoint_tool(
@@ -520,7 +527,7 @@ async def checkpoint_goal(
         evidence=evidence,
         attention_marker_kind=attention_marker_kind,
         metadata=metadata,
-        kwargs=kwargs,
+        runtime=runtime,
     )
 
 
@@ -540,7 +547,8 @@ async def complete_goal(
     evidence: list[GoalEvidenceInput],
     criterion_updates: list[GoalCriterionCheckpointUpdate] | None = None,
     metadata: JsonObjectInput = None,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """Complete the active goal with evidence."""
     return await _record_checkpoint_tool(
@@ -552,7 +560,7 @@ async def complete_goal(
         evidence=evidence,
         attention_marker_kind=None,
         metadata=metadata,
-        kwargs=kwargs,
+        runtime=runtime,
     )
 
 
@@ -566,9 +574,9 @@ async def _record_checkpoint_tool(
     evidence: list[GoalEvidenceInput] | None,
     attention_marker_kind: GoalAttentionMarkerKind | None,
     metadata: dict[str, Any] | None,
-    kwargs: dict[str, Any],
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
-    conversation_id, _user_id, call_id, snapshot = await _active_goal_context(kwargs, tool_name=tool_name)
+    conversation_id, _user_id, call_id, snapshot = await _active_goal_context(runtime, tool_name=tool_name)
     _require_goal_feature(tool_name)
     try:
         if outcome == "continue" and snapshot.goal.status == "waiting":
@@ -617,13 +625,14 @@ async def _record_checkpoint_tool(
 async def reopen_goal(
     reason: SummaryInput,
     evidence_summary: SummaryInput,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """Reopen the latest terminal goal in this conversation."""
     tool_name = "reopen_goal"
-    conversation_id = _runtime_id(kwargs.get("conversation_id"), "conversation_id", tool_name)
-    user_id = _runtime_id(kwargs.get("user_id"), "user_id", tool_name)
-    call_id = _runtime_id(kwargs.get("call_id"), "call_id", tool_name)
+    conversation_id = _runtime_id(runtime.conversation.conversation_id, "conversation_id", tool_name)
+    user_id = _runtime_id(runtime.identity.user_id, "user_id", tool_name)
+    call_id = _runtime_id(runtime.execution.call_id, "call_id", tool_name)
     _require_goal_feature(tool_name)
     try:
         snapshot = await GoalService.reopen_conversation_goal(

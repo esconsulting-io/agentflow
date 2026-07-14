@@ -13,6 +13,7 @@ from framework.mcp.models import McpServerRecord
 from framework.mcp.service import McpService
 from framework.models.executable import Event, EventMetadata, EventType
 from framework.services.tool_service import ToolData, ToolService, tool_runtime_from_data
+from framework.tools.runtime_context import build_tool_runtime_context
 
 pytestmark = [
     pytest.mark.integration,
@@ -100,6 +101,7 @@ async def _execute_discovered_tool_through_imported_runtime(
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id=(call_id) or "test_tool_run_102"),
             input=call_input,
             call_id=call_id,
             stream=True,
@@ -203,6 +205,7 @@ async def test_live_mcpdemo_return_policy_executes_through_registered_agentflow_
             events = [
                 event
                 async for event in tool.run(
+                    runtime=build_tool_runtime_context(call_id="live_mcp_return_policy"),
                     input={},
                     call_id="live_mcp_return_policy",
                     stream=True,

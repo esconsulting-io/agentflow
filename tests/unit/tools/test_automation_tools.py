@@ -9,6 +9,7 @@ import pytest
 
 from framework.exceptions import ToolError
 from framework.registry import tool_registry
+from framework.tools.runtime_context import build_tool_runtime_context
 from tools.automation import automation_tools
 from tools.automation.automation_tools import (
     _artifact_id_from_automation,
@@ -32,6 +33,10 @@ from tools.automation.automation_tools import (
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
+
+
+def _runtime():
+    return build_tool_runtime_context(call_id="call_create_1", conversation_id="conv_123")
 
 
 @pytest.fixture(autouse=True)
@@ -107,6 +112,7 @@ def test_automation_tool_schemas_document_every_model_facing_parameter():
             "title",
             "tool_approval_policies",
             "trigger_kind",
+            "verbose",
             "workflow_type",
         },
         "update_automation": {
@@ -135,6 +141,7 @@ def test_automation_tool_schemas_document_every_model_facing_parameter():
             "title",
             "tool_approval_policies",
             "trigger_kind",
+            "verbose",
         },
     }
 
@@ -229,8 +236,7 @@ async def test_create_automation_rejects_active_goal_wait_fallback(monkeypatch):
             trigger_kind="EVENT",
             instructions="Watch for a reply.",
             event_config={"source": "mail", "eventType": "email_received"},
-            conversation_id="conv_123",
-            call_id="call_create_1",
+            runtime=_runtime(),
         )
 
     get_active_goal.assert_awaited_once_with("conv_123")
@@ -1040,8 +1046,7 @@ async def test_create_automation_recurring_flow_reaches_backend_without_retry(mo
         instructions="Review renewal risk every Monday morning.",
         schedule="0 9 * * MON",
         timezone="America/New_York",
-        conversation_id="conv_123",
-        call_id="call_create_1",
+        runtime=_runtime(),
     )
 
     assert len(create_calls) == 1
@@ -1108,8 +1113,7 @@ async def test_create_automation_reuses_existing_artifact_for_same_tool_call(mon
         trigger_kind="ONE_TIME",
         instructions="Check for updates.",
         run_at="2026-06-08T15:00:00Z",
-        conversation_id="conv_123",
-        call_id="call_create_1",
+        runtime=_runtime(),
     )
 
     assert result == {
@@ -1143,8 +1147,7 @@ async def test_create_automation_returns_in_progress_for_existing_creation_claim
         trigger_kind="ONE_TIME",
         instructions="Check for updates.",
         run_at="2026-06-08T15:00:00Z",
-        conversation_id="conv_123",
-        call_id="call_create_1",
+        runtime=_runtime(),
     )
 
     assert result == {

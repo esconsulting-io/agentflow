@@ -12,6 +12,7 @@ from urllib.parse import quote, urlsplit
 
 from pydantic import Field
 
+from framework import ToolRuntimeContext
 from framework.context.tool_context import get_user_id
 from framework.decorators.tool import tool
 from framework.exceptions import ToolError
@@ -172,7 +173,11 @@ def _build_conversation_url(base_url: str, conversation_id: str) -> str:
     group="Agent Capabilities",
     icon="chat_bubble_left_right",
 )
-async def get_current_conversation_link(label: LinkLabel, **kwargs: object) -> ConversationLinkResult:
+async def get_current_conversation_link(
+    label: LinkLabel,
+    *,
+    runtime: ToolRuntimeContext,
+) -> ConversationLinkResult:
     """
     Generate an authenticated deep link for the current conversation.
 
@@ -182,7 +187,7 @@ async def get_current_conversation_link(label: LinkLabel, **kwargs: object) -> C
     Returns:
         A dictionary containing the URL and medium-specific link formats.
     """
-    conversation_id = _validate_conversation_id(kwargs.get("conversation_id"))
+    conversation_id = _validate_conversation_id(runtime.conversation.conversation_id)
     link_label = _validate_label(label)
 
     user_id = get_user_id()

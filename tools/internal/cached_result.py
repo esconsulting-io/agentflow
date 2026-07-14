@@ -13,11 +13,11 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
+from framework import ToolRuntimeContext
 from framework.decorators import tool
 from framework.exceptions import ToolError
 from framework.services.conversation_service import ConversationService
 from framework.tools.result_cache import get_result_cache
-from framework.tools.tool import RESERVED_TOOL_CONTEXT_PARAM_NAMES
 
 MAX_CACHE_LOOKUP_ID_CHARS = 256
 CACHE_LOOKUP_ID_PATTERN = r"^\S+$"
@@ -33,7 +33,6 @@ _RESPONSE_SOURCE_BY_RESPONSE_TYPE = {
     "tool_response": "tool_response",
     "sub_agent_response": "sub_agent_response",
 }
-_ALLOWED_RUNTIME_KWARGS = RESERVED_TOOL_CONTEXT_PARAM_NAMES
 CacheLookupId = Annotated[
     str,
     Field(min_length=1, max_length=MAX_CACHE_LOOKUP_ID_CHARS, pattern=CACHE_LOOKUP_ID_PATTERN),
@@ -74,7 +73,8 @@ def _tool_result_not_ready_payload(*, tool_call_id: str, retrieval_source: str) 
 )
 async def get_cached_result(
     cache_id: CacheLookupId,
-    **kwargs: Any,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
     """Retrieve full data by ID.
 
@@ -84,15 +84,7 @@ async def get_cached_result(
             message. A not-yet-persisted execution response returns a structured
             ``ToolResultNotReady`` payload with ``retryable=True``.
     """
-    unexpected_kwargs = sorted(set(kwargs) - _ALLOWED_RUNTIME_KWARGS)
-    if unexpected_kwargs:
-        raise ToolError(
-            f"Unknown parameter(s) for get_cached_result: {', '.join(unexpected_kwargs)}. "
-            "Valid model parameters: ['cache_id']; runtime context is framework-injected.",
-            tool_name="get_cached_result",
-        )
-
-    conversation_id = kwargs.get("conversation_id")
+    conversation_id = runtime.conversation.conversation_id
     if not conversation_id:
         raise ToolError(
             "get_cached_result requires a conversation context.",

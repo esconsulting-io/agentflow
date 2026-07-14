@@ -12,7 +12,7 @@ from typing import Annotated, Any
 
 from pydantic import Field
 
-from framework import tool
+from framework import ToolRuntimeContext, tool
 from framework.artifacts.progress import artifact_result_delta_payload
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -100,7 +100,8 @@ def _validate_steps(steps: Any) -> list[str]:
 async def planning(
     title: PlanTitle,
     steps: PlanSteps,
-    **kwargs,  # Framework-injected context
+    *,
+    runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[Any, None]:
     """
     Generate a structured, user-visible plan for a task that requires multiple steps.
@@ -123,10 +124,10 @@ async def planning(
     title = _validate_title(title)
     step_bodies = _validate_steps(steps)
 
-    conversation_id = kwargs.get("conversation_id")
+    conversation_id = runtime.conversation.conversation_id
     if not isinstance(conversation_id, str) or not conversation_id:
         raise ToolError("planning requires conversation_id to persist plan artifacts", tool_name="planning")
-    message_id = kwargs.get("message_id")
+    message_id = runtime.conversation.message_id
     if not isinstance(message_id, str) or not message_id:
         raise ToolError("planning requires message_id to persist plan artifacts", tool_name="planning")
 

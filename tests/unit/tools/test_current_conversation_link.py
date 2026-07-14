@@ -8,6 +8,7 @@ import pytest
 from framework.context.tool_context import clear_context, set_agent_id, set_auth_principal
 from framework.database.base import ConversationData
 from framework.exceptions import ToolError
+from framework.tools.runtime_context import build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.conversations import current_conversation_link as ccl
 
@@ -36,6 +37,10 @@ def _make_conversation(conv_id: str = "conv_abc", title: str = "Renewal [Plan]")
     )
 
 
+def _runtime():
+    return build_tool_runtime_context(call_id="call_conversation_link", conversation_id="conv_abc")
+
+
 async def test_returns_authenticated_link_formats(monkeypatch):
     monkeypatch.setenv("AGENTFLOW_WEB_BASE_URL", "https://syncly.test")
 
@@ -47,7 +52,7 @@ async def test_returns_authenticated_link_formats(monkeypatch):
             new=AsyncMock(return_value=_make_conversation("conv_abc")),
         ) as mock_get,
     ):
-        result = await ccl.get_current_conversation_link(label="Share [plan]", conversation_id="conv_abc")
+        result = await ccl.get_current_conversation_link(label="Share [plan]", runtime=_runtime())
 
     assert result["conversation_id"] == "conv_abc"
     assert result["url"] == "https://syncly.test/agent/c/conv_abc"
@@ -74,7 +79,7 @@ async def test_uses_agent_supplied_label(monkeypatch):
     ):
         result = await ccl.get_current_conversation_link(
             label="Follow up on renewal <next> | options",
-            conversation_id="conv_abc",
+            runtime=_runtime(),
         )
 
     assert result["url"] == "https://app.syncly.test/agent/c/conv_abc"
@@ -94,20 +99,9 @@ async def test_uses_agent_supplied_label(monkeypatch):
 
 async def test_requires_conversation_context():
     with pytest.raises(ToolError, match="requires conversation context"):
-        await ccl.get_current_conversation_link(label="Conversation")
-
-
-@pytest.mark.parametrize("conversation_id", ["", " conv_abc ", "conv abc", 123])
-async def test_rejects_invalid_conversation_context(conversation_id):
-    with pytest.raises(ToolError, match="requires conversation context"):
-        await ccl.get_current_conversation_link(label="Conversation", conversation_id=conversation_id)
-
-
-async def test_rejects_oversized_conversation_context():
-    with pytest.raises(ToolError, match="conversation_id cannot exceed"):
         await ccl.get_current_conversation_link(
             label="Conversation",
-            conversation_id="c" * (ccl._MAX_CONVERSATION_ID_CHARS + 1),
+            runtime=build_tool_runtime_context(call_id="call_conversation_link"),
         )
 
 
@@ -120,7 +114,7 @@ async def test_rejects_invalid_label_before_access_check(monkeypatch, label):
         patch.object(ccl.ConversationService, "get_conversation", new=AsyncMock()) as mock_get,
         pytest.raises(ToolError, match="label"),
     ):
-        await ccl.get_current_conversation_link(label=label, conversation_id="conv_abc")
+        await ccl.get_current_conversation_link(label=label, runtime=_runtime())
 
     mock_verify.assert_not_awaited()
     mock_get.assert_not_awaited()
@@ -131,7 +125,7 @@ async def test_requires_user_context():
     set_agent_id("MainAgent")
 
     with pytest.raises(ToolError, match="requires user_id context"):
-        await ccl.get_current_conversation_link(label="Conversation", conversation_id="conv_abc")
+        await ccl.get_current_conversation_link(label="Conversation", runtime=_runtime())
 
 
 async def test_denied_conversation_access_is_reported_as_not_found(monkeypatch):
@@ -142,7 +136,7 @@ async def test_denied_conversation_access_is_reported_as_not_found(monkeypatch):
         patch.object(ccl.ConversationService, "get_conversation", new=AsyncMock()) as mock_get,
         pytest.raises(ToolError, match="Conversation not found"),
     ):
-        await ccl.get_current_conversation_link(label="Conversation", conversation_id="conv_abc")
+        await ccl.get_current_conversation_link(label="Conversation", runtime=_runtime())
 
     mock_get.assert_not_awaited()
 
@@ -157,7 +151,7 @@ async def test_requires_configured_base_url_outside_local_development():
         ),
         pytest.raises(ToolError, match="AGENTFLOW_WEB_BASE_URL is required"),
     ):
-        await ccl.get_current_conversation_link(label="Conversation", conversation_id="conv_abc")
+        await ccl.get_current_conversation_link(label="Conversation", runtime=_runtime())
 
 
 @pytest.mark.parametrize(
@@ -189,7 +183,7 @@ async def test_rejects_invalid_base_urls(monkeypatch, base_url, error):
         ),
         pytest.raises(ToolError, match=error) as exc_info,
     ):
-        await ccl.get_current_conversation_link(label="Conversation", conversation_id="conv_abc")
+        await ccl.get_current_conversation_link(label="Conversation", runtime=_runtime())
 
     assert exc_info.value.details == {}
 
@@ -206,7 +200,7 @@ async def test_blank_base_url_is_rejected(monkeypatch):
         ),
         pytest.raises(ToolError, match="must not be empty"),
     ):
-        await ccl.get_current_conversation_link(label="Conversation", conversation_id="conv_abc")
+        await ccl.get_current_conversation_link(label="Conversation", runtime=_runtime())
 
 
 async def test_tool_schema_requires_label():

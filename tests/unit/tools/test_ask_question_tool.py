@@ -4,9 +4,12 @@ import pytest
 
 from framework.exceptions import ToolError
 from framework.models.executable import EventType
+from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import ask_question as ask_question_module
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+_RUNTIME = build_tool_runtime_context(call_id="call_question")
 
 
 def _freeform_question(**overrides):
@@ -33,7 +36,7 @@ async def test_ask_question_closing_after_question_event_cancels_request(monkeyp
     manager = _FakeManager()
     monkeypatch.setattr(ask_question_module, "get_question_manager", lambda: manager)
 
-    generator = ask_question_module.ask_question([_freeform_question()], call_id="call_question")
+    generator = ask_question_module.ask_question([_freeform_question()], runtime=_RUNTIME)
     first = await generator.__anext__()
 
     assert first.type == EventType.QUESTION_REQUIRED
@@ -45,7 +48,7 @@ async def test_ask_question_rejects_oversized_question_list():
     questions = [_freeform_question(id=f"q{i}") for i in range(ask_question_module._MAX_QUESTIONS + 1)]
 
     with pytest.raises(ToolError, match="more than 3"):
-        async for _ in ask_question_module.ask_question(questions):
+        async for _ in ask_question_module.ask_question(questions, runtime=_RUNTIME):
             pass
 
 
@@ -53,7 +56,7 @@ async def test_ask_question_rejects_oversized_prompt():
     question = _freeform_question(prompt="x" * (ask_question_module._MAX_PROMPT_CHARS + 1))
 
     with pytest.raises(ToolError, match="prompt"):
-        async for _ in ask_question_module.ask_question([question]):
+        async for _ in ask_question_module.ask_question([question], runtime=_RUNTIME):
             pass
 
 

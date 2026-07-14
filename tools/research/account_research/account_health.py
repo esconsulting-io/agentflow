@@ -41,6 +41,7 @@ query AccountHealth($accountId: ID!) {
 @depends_on_client("graphql")
 @tool(
     agent=["MainAgent"],
+    cache="always",
     label="Get Account Health",
     tags=["account", "health", "intelligence", "artifact"],
     group="Account Intelligence",

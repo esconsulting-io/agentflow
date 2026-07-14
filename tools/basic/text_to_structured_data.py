@@ -33,7 +33,6 @@ StructuredFieldDescription = Annotated[str, Field(min_length=1, max_length=MAX_S
 async def convert_text_to_structured_data(
     input_text: StructuredInputText,
     description_of_fields_and_attributes: StructuredFieldDescription,
-    **kwargs,  # Hidden parameters for framework use (model, temperature, etc.)
 ) -> dict[str, Any]:
     """
     Analyzes the input text and uses an LLM to convert it to a JSON structure. The attributes of the
@@ -43,7 +42,6 @@ async def convert_text_to_structured_data(
     Args:
         input_text: The text from which data will be derived
         description_of_fields_and_attributes: User input of data to be extracted from the text block
-        **kwargs: Hidden parameters like model, temperature (uses centralized defaults from settings)
 
     Returns:
         dict: Structured data extracted from the text in JSON format
@@ -87,24 +85,11 @@ async def convert_text_to_structured_data(
         {"role": "user", "content": template},
     ]
 
-    # Use centralized tool LLM defaults, allow hidden overrides via kwargs.
-    # Treat explicit None/empty-string overrides as "use default" so callers
-    # that pass through framework kwargs without a real value don't bypass the
-    # centralized config. Temperature uses None-only because 0.0 is a valid override.
-    model_override = kwargs.get("model")
-    target_model = model_override if model_override else DEFAULT_TOOL_LLM_CONFIG["model"]
-    temperature_override = kwargs.get("temperature")
-    target_temperature = (
-        temperature_override if temperature_override is not None else DEFAULT_TOOL_LLM_CONFIG["temperature"]
-    )
-    max_tokens_override = kwargs.get("max_tokens")
-    target_max_tokens = max_tokens_override if max_tokens_override else DEFAULT_TOOL_MAX_TOKENS
-
     completion = await llm_service.create_chat_completion(
         messages=messages,
-        model=target_model,
-        temperature=target_temperature,
-        max_tokens=target_max_tokens,
+        model=DEFAULT_TOOL_LLM_CONFIG["model"],
+        temperature=DEFAULT_TOOL_LLM_CONFIG["temperature"],
+        max_tokens=DEFAULT_TOOL_MAX_TOKENS,
         response_format={"type": "json_object"},
         stream=False,
         tenant_id=get_tenant_id(),

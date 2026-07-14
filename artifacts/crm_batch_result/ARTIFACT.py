@@ -3,7 +3,7 @@ from typing import Any
 from pydantic import BaseModel, ConfigDict, Field
 
 from framework.artifacts import artifact
-from framework.tools.result_summarizers import ALWAYS_CACHE, register_cached_tool
+from framework.tools.result_summarizers import register_cached_tool
 
 
 class CrmBatchSummary(BaseModel):
@@ -80,4 +80,4 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
 
 
 for _tool_name in ("batch_create_records", "batch_update_records", "batch_delete_records"):
-    register_cached_tool(tool_name=_tool_name, summarizer=summarize, cache_threshold=ALWAYS_CACHE)
+    register_cached_tool(tool_name=_tool_name, summarizer=summarize)

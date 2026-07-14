@@ -76,6 +76,7 @@ You must respond with a JSON object containing:
 @tool(
     agent=["MainAgent"],
     label="Get Account Summary",
+    cache="always",
     tags=["account", "summary", "intelligence", "artifact"],
     group="Account Intelligence",
     icon="document_text",

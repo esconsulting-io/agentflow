@@ -311,6 +311,7 @@ async def _fetch_engagement(
 @tool(
     agent=["RecordsAgent", "EmailsAgent", "MeetingsAgent"],
     name="get_contact_information",
+    cache="threshold",
     label="Get Contact Information",
     description=(
         "Get comprehensive information about a contact including profile details,"
@@ -398,6 +399,7 @@ async def get_contact_information(contact_id: str, include_source_record: bool =
 @tool(
     agent=["RecordsAgent", "EmailsAgent", "MeetingsAgent"],
     name="get_account_information",
+    cache="always",
     label="Get Account Information",
     description=(
         "Get comprehensive information about an account including profile, key contacts,"
@@ -522,6 +524,7 @@ async def get_account_information(account_id: str, include_source_record: bool =
 @tool(
     agent=["RecordsAgent", "EmailsAgent", "MeetingsAgent"],
     name="get_opportunity_information",
+    cache="threshold",
     label="Get Opportunity Information",
     description=(
         "Get comprehensive information about an opportunity including deal details,"

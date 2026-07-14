@@ -3,6 +3,7 @@ from types import SimpleNamespace
 import pytest
 
 from framework.exceptions import ToolError, ToolValidationError
+from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import cached_result, load_skill, plan_update, planning, reflection
 from tools.research.account_research import (
     _contracts,
@@ -149,7 +150,11 @@ async def test_reflection_rejects_empty_response_before_llm(monkeypatch: pytest.
     monkeypatch.setattr(reflection.ServiceRegistry, "get", fake_get)
 
     with pytest.raises(ToolError, match="response must be a non-empty string"):
-        async for _item in reflection.reflection(response="   ", original_query="What changed?"):
+        async for _item in reflection.reflection(
+            response="   ",
+            original_query="What changed?",
+            runtime=build_tool_runtime_context(call_id="call_reflection"),
+        ):
             pass
 
 

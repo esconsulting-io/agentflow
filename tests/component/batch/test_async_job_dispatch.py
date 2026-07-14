@@ -23,6 +23,7 @@ from framework.identity.principal import PrincipalRef
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
 from framework.models.executable import Event, EventType
+from framework.tools.runtime_context import ToolRuntimeSnapshot
 
 _USER_123 = PrincipalRef(
     provider="auth0", issuer="https://tenant.auth0.test", subject="auth0|user_123", kind="human"
@@ -281,6 +282,7 @@ async def test_process_async_job_uses_database_registry_for_parent_agent():
         "raw_args": '{"query":"test","blocking":false}',
         "tool_auth": "service",
         "tool_supports_async": True,
+        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
     }
 
     with (
@@ -321,6 +323,7 @@ async def test_process_async_job_preserves_empty_tool_assignment_snapshot():
         "raw_args": "{}",
         "tool_auth": "service",
         "tool_supports_async": True,
+        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
     }
 
     with (
@@ -367,6 +370,7 @@ async def test_process_async_job_falls_back_to_agent_factory_when_registry_unava
         "raw_args": '{"query":"test","blocking":false}',
         "tool_auth": "service",
         "tool_supports_async": True,
+        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
     }
 
     with (
@@ -487,14 +491,13 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
         "raw_args": '{"query":"test","blocking":false}',
         "tool_auth": "service",
         "tool_supports_async": True,
-        "model": "openai/gpt-5.4",
-        "temperature": 0.2,
         "persist_trace_phases": True,
-        "request_context": RuntimeContext(
-            user_timezone="UTC",
-            knowledge_bases=[],
-            skills=["skill_a"],
-            artifacts=[],
+        "tool_runtime": ToolRuntimeSnapshot.from_request_context(
+            RuntimeContext(
+                knowledge_bases=[],
+                skills=["skill_a"],
+                artifacts=[],
+            )
         ).to_payload(),
     }
 
@@ -544,16 +547,10 @@ async def test_process_async_job_dispatches_tool_run_from_persisted_payload():
         message_id="msg_1",
         parent_call_id="parent_1",
         root_call_id="root_1",
-        model="openai/gpt-5.4",
-        temperature=0.2,
-        max_tokens=None,
-        top_p=None,
-        frequency_penalty=None,
-        presence_penalty=None,
-        reasoning_effort=None,
-        mcp_use_user_credential=False,
         persist_trace_phases=True,
-        request_context=RuntimeContext(user_timezone="UTC", knowledge_bases=[], skills=["skill_a"], artifacts=[]),
+        runtime_snapshot=ToolRuntimeSnapshot.from_request_context(
+            RuntimeContext(knowledge_bases=[], skills=["skill_a"], artifacts=[])
+        ),
         approval_config_override=None,
         has_approval_config_override=False,
         timeout_seconds=BACKGROUND_ASYNC_JOB_TIMEOUT_SECONDS,
@@ -578,6 +575,7 @@ async def test_process_async_job_normalizes_empty_tool_raw_args_to_empty_object(
         "raw_args": "",
         "tool_auth": "service",
         "tool_supports_async": True,
+        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
     }
 
     with (
@@ -620,6 +618,7 @@ async def test_process_async_job_preserves_tool_approval_override_from_parent_ag
         "raw_args": '{"query":"test","blocking":false}',
         "tool_auth": "service",
         "tool_supports_async": True,
+        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
     }
 
     with (
@@ -665,6 +664,7 @@ async def test_process_async_job_rejects_tool_async_support_drift():
         "raw_args": '{"query":"test","blocking":false}',
         "tool_auth": "service",
         "tool_supports_async": True,
+        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
     }
 
     with (
@@ -701,6 +701,7 @@ async def test_process_async_job_rejects_tool_auth_policy_drift():
         "raw_args": '{"query":"test","blocking":false}',
         "tool_auth": "service",
         "tool_supports_async": True,
+        "tool_runtime": ToolRuntimeSnapshot().to_payload(),
     }
 
     with (

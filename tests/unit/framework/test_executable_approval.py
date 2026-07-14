@@ -9,9 +9,14 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import ApprovalConfig, ApprovalStatus
 from framework.models.executable import EventType, ExecutionContext
 from framework.services.executable_approval import handle_executable_approval_workflow
+from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from framework.tools.tool import Tool
 
 pytestmark = pytest.mark.unit
+
+
+def _runtime(request_context: RuntimeContext, *, call_id: str) -> ToolRuntimeContext:
+    return build_tool_runtime_context(call_id=call_id, request_context=request_context)
 
 
 class _MalformedApprovalManager:
@@ -135,7 +140,10 @@ async def test_noninteractive_workflow_emits_approval_request(monkeypatch):
         async for event in tool.run(
             input="{}",
             call_id="approval_call",
-            request_context=RuntimeContext(automated=True, origin_type="system_chat"),
+            runtime=_runtime(
+                RuntimeContext(automated=True, origin_type="system_chat"),
+                call_id="approval_call",
+            ),
         )
     ]
 
@@ -156,10 +164,13 @@ async def test_automated_workflow_allows_explicit_never_approval_policy():
         async for event in tool.run(
             input="{}",
             call_id="approval_call",
-            request_context=RuntimeContext(
-                automated=True,
-                origin_type="workflow_chat",
-                tool_approval_policies={"never": ["headless_approval_never_probe"]},
+            runtime=_runtime(
+                RuntimeContext(
+                    automated=True,
+                    origin_type="workflow_chat",
+                    tool_approval_policies={"never": ["headless_approval_never_probe"]},
+                ),
+                call_id="approval_call",
             ),
         )
     ]
@@ -187,6 +198,7 @@ async def test_tool_enters_execution_guard_for_side_effect() -> None:
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="leased_call"),
             input="{}",
             call_id="leased_call",
             execution_guard=authority_context(),
@@ -224,6 +236,7 @@ async def test_tool_enters_execution_guard_after_approval(monkeypatch: pytest.Mo
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="approved_leased_call"),
             input="{}",
             call_id="approved_leased_call",
             execution_guard=authority_context(),
@@ -248,11 +261,14 @@ async def test_simulated_workflow_blocks_approval_tool_even_with_never_policy():
         async for _event in tool.run(
             input="{}",
             call_id="simulation_call",
-            request_context=RuntimeContext(
-                automated=True,
-                simulate=True,
-                origin_type="workflow_chat",
-                tool_approval_policies={"never": ["simulated_action_probe"]},
+            runtime=_runtime(
+                RuntimeContext(
+                    automated=True,
+                    simulate=True,
+                    origin_type="workflow_chat",
+                    tool_approval_policies={"never": ["simulated_action_probe"]},
+                ),
+                call_id="simulation_call",
             ),
         ):
             pass
@@ -281,10 +297,13 @@ async def test_simulated_workflow_blocks_unclassified_tool_without_approval_conf
         async for _event in tool.run(
             input="{}",
             call_id="simulation_call",
-            request_context=RuntimeContext(
-                automated=True,
-                simulate=True,
-                origin_type="workflow_chat",
+            runtime=_runtime(
+                RuntimeContext(
+                    automated=True,
+                    simulate=True,
+                    origin_type="workflow_chat",
+                ),
+                call_id="simulation_call",
             ),
         ):
             pass
@@ -314,10 +333,13 @@ async def test_simulated_workflow_allows_explicit_simulation_safe_tool():
         event
         async for event in tool.run(
             input="{}",
-            request_context=RuntimeContext(
-                automated=True,
-                simulate=True,
-                origin_type="workflow_chat",
+            runtime=_runtime(
+                RuntimeContext(
+                    automated=True,
+                    simulate=True,
+                    origin_type="workflow_chat",
+                ),
+                call_id="simulation_safe_call",
             ),
         )
     ]
@@ -327,27 +349,14 @@ async def test_simulated_workflow_allows_explicit_simulation_safe_tool():
 
 @pytest.mark.asyncio
 async def test_simulated_workflow_requires_exact_boolean_flag():
-    tool = Tool(
-        name="simulated_action_probe",
-        description="approval probe",
-        func=lambda: {"ok": True},
-        approval_config=ApprovalConfig(timeout_seconds=30),
-    )
     request_context = RuntimeContext(
         origin_type="workflow_chat",
         tool_approval_policies={"never": ["simulated_action_probe"]},
     )
     request_context.simulate = "true"
 
-    events = [
-        event
-        async for event in tool.run(
-            input="{}",
-            request_context=request_context,
-        )
-    ]
-
-    assert any(event.type == EventType.END for event in events)
+    with pytest.raises(ValueError, match="simulate"):
+        build_tool_runtime_context(call_id="invalid_simulation_call", request_context=request_context)
 
 
 @pytest.mark.asyncio
@@ -363,7 +372,10 @@ async def test_automated_workflow_rejects_user_prompt_tools():
         async for _event in tool.run(
             input="{}",
             call_id="prompt_call",
-            request_context=RuntimeContext(automated=True, origin_type="workflow_chat"),
+            runtime=_runtime(
+                RuntimeContext(automated=True, origin_type="workflow_chat"),
+                call_id="prompt_call",
+            ),
         ):
             pass
 
@@ -387,7 +399,10 @@ async def test_automated_workflow_rejects_approval_prompt_tools_before_approval_
         async for _event in tool.run(
             input="{}",
             call_id="prompt_call",
-            request_context=RuntimeContext(automated=True, origin_type="workflow_chat"),
+            runtime=_runtime(
+                RuntimeContext(automated=True, origin_type="workflow_chat"),
+                call_id="prompt_call",
+            ),
         ):
             pass
 

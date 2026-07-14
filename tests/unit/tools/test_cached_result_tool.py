@@ -6,6 +6,7 @@ import pytest
 
 from framework.exceptions import ToolError
 from framework.models.executable import EventType
+from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal.cached_result import MAX_CACHE_LOOKUP_ID_CHARS, get_cached_result
 
 
@@ -14,6 +15,10 @@ class _Artifact:
     id: str
     conversation_id: str
     content: Any
+
+
+def _runtime(conversation_id: str = "conv_current"):
+    return build_tool_runtime_context(call_id="call_cached_result_test", conversation_id=conversation_id)
 
 
 @pytest.mark.asyncio
@@ -30,7 +35,7 @@ async def test_get_cached_result_returns_artifact_content_for_current_conversati
         _get_artifact,
     )
 
-    result = await get_cached_result("art_123", conversation_id="conv_current")
+    result = await get_cached_result("art_123", runtime=_runtime())
 
     assert result == {"summary": "full artifact"}
 
@@ -50,7 +55,7 @@ async def test_get_cached_result_rejects_artifact_from_another_conversation(monk
     )
 
     with pytest.raises(ToolError, match="not found in this conversation"):
-        await get_cached_result("art_123", conversation_id="conv_current")
+        await get_cached_result("art_123", runtime=_runtime())
 
 
 @pytest.mark.asyncio
@@ -68,7 +73,7 @@ async def test_get_cached_result_rejects_malformed_artifact_content(monkeypatch)
     )
 
     with pytest.raises(ToolError, match="invalid content"):
-        await get_cached_result("art_123", conversation_id="conv_current")
+        await get_cached_result("art_123", runtime=_runtime())
 
 
 @pytest.mark.asyncio
@@ -85,7 +90,7 @@ async def test_get_cached_result_framework_rejects_oversized_id_before_body(monk
         event
         async for event in get_cached_result.get().run(
             {"cache_id": "a" * (MAX_CACHE_LOOKUP_ID_CHARS + 1)},
-            conversation_id="conv_current",
+            runtime=_runtime(),
         )
     ]
 
@@ -103,7 +108,7 @@ async def test_get_cached_result_rejects_malformed_result_cache_id_before_lookup
     monkeypatch.setattr("tools.internal.cached_result.get_result_cache", lambda: _Cache())
 
     with pytest.raises(ToolError, match="cr_<12 lowercase hex characters>"):
-        await get_cached_result("cr_not-a-cache-id", conversation_id="conv_current")
+        await get_cached_result("cr_not-a-cache-id", runtime=_runtime())
 
 
 @pytest.mark.asyncio
@@ -117,7 +122,7 @@ async def test_get_cached_result_rejects_malformed_artifact_id_before_lookup(mon
     )
 
     with pytest.raises(ToolError, match="art_<1-128 URL-safe characters>"):
-        await get_cached_result("art_bad/../id", conversation_id="conv_current")
+        await get_cached_result("art_bad/../id", runtime=_runtime())
 
 
 @pytest.mark.asyncio
@@ -148,7 +153,7 @@ async def test_get_cached_result_returns_persisted_execution_response_without_re
         _pending_request,
     )
 
-    assert await get_cached_result("call_persisted", conversation_id="conv_current") == output_data
+    assert await get_cached_result("call_persisted", runtime=_runtime()) == output_data
 
 
 @pytest.mark.parametrize(
@@ -179,7 +184,7 @@ async def test_get_cached_result_returns_retry_signal_for_response_without_outpu
         _pending_request,
     )
 
-    result = await get_cached_result("call_without_output", conversation_id="conv_current")
+    result = await get_cached_result("call_without_output", runtime=_runtime())
 
     assert result["error_type"] == "ToolResultNotReady"
     assert result["retryable"] is True
@@ -207,7 +212,7 @@ async def test_get_cached_result_rejects_unknown_persisted_response_part_type(mo
     )
 
     with pytest.raises(ToolError, match="Unsupported execution response part_type"):
-        await get_cached_result("call_persisted_unknown", conversation_id="conv_current")
+        await get_cached_result("call_persisted_unknown", runtime=_runtime())
 
 
 @pytest.mark.asyncio
@@ -233,7 +238,7 @@ async def test_get_cached_result_returns_retry_signal_when_live_hint_races_respo
         _pending_request,
     )
 
-    result = await get_cached_result("call_pending", conversation_id="conv_current")
+    result = await get_cached_result("call_pending", runtime=_runtime())
 
     assert result == {
         "error_message": (
@@ -268,7 +273,7 @@ async def test_get_cached_result_retry_uses_requested_tool_call_id_when_pending_
         _pending_request,
     )
 
-    result = await get_cached_result("call_pending_without_row_call_id", conversation_id="conv_current")
+    result = await get_cached_result("call_pending_without_row_call_id", runtime=_runtime())
 
     assert result["error_type"] == "ToolResultNotReady"
     assert result["retryable"] is True
@@ -298,7 +303,7 @@ async def test_get_cached_result_returns_sub_agent_retry_source_for_pending_sub_
         _pending_request,
     )
 
-    result = await get_cached_result("call_pending_sub_agent", conversation_id="conv_current")
+    result = await get_cached_result("call_pending_sub_agent", runtime=_runtime())
 
     assert result["error_type"] == "ToolResultNotReady"
     assert result["retryable"] is True
@@ -328,7 +333,7 @@ async def test_get_cached_result_rejects_unknown_pending_request_part_type(monke
     )
 
     with pytest.raises(ToolError, match="Unsupported execution request part_type"):
-        await get_cached_result("call_pending_unknown", conversation_id="conv_current")
+        await get_cached_result("call_pending_unknown", runtime=_runtime())
 
 
 @pytest.mark.asyncio
@@ -349,7 +354,7 @@ async def test_get_cached_result_rejects_unknown_tool_call_id(monkeypatch):
     )
 
     with pytest.raises(ToolError, match="call_does_not_exist"):
-        await get_cached_result("call_does_not_exist", conversation_id="conv_current")
+        await get_cached_result("call_does_not_exist", runtime=_runtime())
 
 
 @pytest.mark.asyncio
@@ -360,5 +365,14 @@ async def test_get_cached_result_rejects_offset_limit_kwargs_before_lookup(monke
 
     monkeypatch.setattr("tools.internal.cached_result.get_result_cache", lambda: _Cache())
 
-    with pytest.raises(ToolError, match="Unknown parameter.*offset"):
-        await get_cached_result("cr_123456abcdef", conversation_id="conv_current", offset=10, limit=25)
+    events = [
+        event
+        async for event in get_cached_result.get().run(
+            {"cache_id": "cr_123456abcdef", "offset": 10, "limit": 25},
+            runtime=_runtime(),
+        )
+    ]
+
+    error_event = next(event for event in events if event.type == EventType.ERROR)
+    assert error_event.content["error_type"] == "ToolValidationError"
+    assert "Unknown parameter 'offset'" in error_event.content["error_message"]

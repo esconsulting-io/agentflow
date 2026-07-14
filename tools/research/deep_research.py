@@ -486,6 +486,7 @@ async def _run_search_query(search_query: str, sources_per_iteration: int) -> tu
 
 @tool(
     agent="ResearchAgent",
+    cache="threshold",
     label="Run Deep Research",
     tags=["research", "web", "analysis"],
     group="Research & Analysis",

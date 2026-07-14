@@ -3,7 +3,8 @@ import json
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_tool_approval_policies
+from framework.context.tool_context import clear_context
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import (
     ApprovalConfig,
     ApprovalInvalidStatusError,
@@ -18,6 +19,7 @@ from framework.services.execution_contract import (
     TERMINAL_OUTCOME_APPROVAL_TIMEOUT,
     TERMINAL_OUTCOME_USER_STOPPED,
 )
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import Tool
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
@@ -141,7 +143,15 @@ async def test_mismatched_approval_terminal_metadata_surfaces_as_tool_error(monk
 
     monkeypatch.setattr("framework.tools.tool.handle_executable_approval_workflow", malformed_approval_workflow)
 
-    events = [event async for event in t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)]
+    events = [
+        event
+        async for event in t.run(
+            runtime=build_tool_runtime_context(call_id="test_tool_run_146"),
+            input=json.dumps({"a": 2, "b": 3}),
+            stream=True,
+            verbose=False,
+        )
+    ]
 
     assert not [event for event in events if event.type == EventType.DELTA and event.content == 5]
     error_events = [event for event in events if event.type == EventType.ERROR]
@@ -195,7 +205,7 @@ async def test_tool_emits_approval_required_and_waits():
 
     # Start tool execution and find the APPROVAL_REQUIRED event.
     # Executable.run() emits START first, then _do() yields APPROVAL_REQUIRED.
-    agen = t.run(input=json.dumps({"a": 2, "b": 3}))
+    agen = t.run(runtime=build_tool_runtime_context(call_id="test_tool_run_200"), input=json.dumps({"a": 2, "b": 3}))
 
     approval_event = None
     pre_events = []
@@ -248,7 +258,12 @@ async def test_interactive_approval_emits_pending_heartbeat(monkeypatch):
 
     monkeypatch.setattr(executable_approval, "APPROVAL_PENDING_HEARTBEAT_SECONDS", 0.01)
     t = _approval_calc_tool()
-    agen = t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)
+    agen = t.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_253"),
+        input=json.dumps({"a": 2, "b": 3}),
+        stream=True,
+        verbose=False,
+    )
 
     approval_event = None
     pending_event = None
@@ -269,11 +284,21 @@ async def test_interactive_approval_emits_pending_heartbeat(monkeypatch):
 async def test_tool_skips_approval_when_current_run_policy_is_never():
     clear_context()
     _set_approval_context()
-    set_tool_approval_policies({"never": ["approval_calc"]})
     t = _approval_calc_tool()
 
     try:
-        events = [event async for event in t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)]
+        events = [
+            event
+            async for event in t.run(
+                input=json.dumps({"a": 2, "b": 3}),
+                stream=True,
+                verbose=False,
+                runtime=build_tool_runtime_context(
+                    call_id="approval_never",
+                    request_context=RuntimeContext(tool_approval_policies={"never": ["approval_calc"]}),
+                ),
+            )
+        ]
     finally:
         clear_context()
 
@@ -286,11 +311,18 @@ async def test_tool_skips_approval_when_current_run_policy_is_never():
 async def test_tool_requires_approval_when_current_run_policy_is_always():
     clear_context()
     _set_approval_context()
-    set_tool_approval_policies({"always": ["approval_optional"]})
     t = _approval_optional_tool()
 
     try:
-        agen = t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)
+        agen = t.run(
+            input=json.dumps({"a": 2, "b": 3}),
+            stream=True,
+            verbose=False,
+            runtime=build_tool_runtime_context(
+                call_id="approval_always",
+                request_context=RuntimeContext(tool_approval_policies={"always": ["approval_optional"]}),
+            ),
+        )
         approval_event = None
         async for ev in agen:
             if ev.type == EventType.APPROVAL_REQUIRED:
@@ -319,7 +351,12 @@ async def test_tool_requires_approval_when_current_run_policy_is_always():
 @pytest.mark.asyncio
 async def test_approval_modified_arguments_are_validated_and_executed():
     t = _approval_calc_tool()
-    agen = t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)
+    agen = t.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_341"),
+        input=json.dumps({"a": 2, "b": 3}),
+        stream=True,
+        verbose=False,
+    )
 
     approval_event = None
     async for ev in agen:
@@ -359,7 +396,12 @@ async def test_approval_modified_arguments_ignore_hidden_credentials_only_params
         credentials={"token": "secret-token"},
         approval_config=ApprovalConfig(enabled=True, timeout_seconds=30),
     )
-    agen = t.run(input=json.dumps({}), stream=True, verbose=False)
+    agen = t.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_381"),
+        input=json.dumps({}),
+        stream=True,
+        verbose=False,
+    )
 
     approval_event = None
     async for ev in agen:
@@ -390,7 +432,12 @@ async def test_approval_modified_arguments_ignore_hidden_credentials_only_params
 @pytest.mark.asyncio
 async def test_tool_emits_denial_reason_as_terminal_result():
     t = _approval_calc_tool()
-    agen = t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)
+    agen = t.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_412"),
+        input=json.dumps({"a": 2, "b": 3}),
+        stream=True,
+        verbose=False,
+    )
 
     approval_event = None
     async for ev in agen:
@@ -434,7 +481,12 @@ async def test_tool_emits_denial_reason_as_terminal_result():
 @pytest.mark.asyncio
 async def test_tool_emits_approval_timeout_as_terminal_result():
     t = _approval_calc_tool()
-    agen = t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)
+    agen = t.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_456"),
+        input=json.dumps({"a": 2, "b": 3}),
+        stream=True,
+        verbose=False,
+    )
 
     approval_event = None
     async for ev in agen:
@@ -478,7 +530,12 @@ async def test_tool_emits_approval_timeout_as_terminal_result():
 async def test_cancelled_approval_does_not_execute_tool():
     """A cancelled approval must fail closed, not fall through to execution."""
     t = _approval_calc_tool()
-    agen = t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)
+    agen = t.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_500"),
+        input=json.dumps({"a": 2, "b": 3}),
+        stream=True,
+        verbose=False,
+    )
 
     approval_event = None
     async for ev in agen:
@@ -517,7 +574,12 @@ async def test_cancelled_approval_does_not_execute_tool():
 async def test_human_response_rejects_backend_owned_status():
     """A non-decision lifecycle status must be rejected at the response boundary."""
     t = _approval_calc_tool()
-    agen = t.run(input=json.dumps({"a": 2, "b": 3}), stream=True, verbose=False)
+    agen = t.run(
+        runtime=build_tool_runtime_context(call_id="test_tool_run_539"),
+        input=json.dumps({"a": 2, "b": 3}),
+        stream=True,
+        verbose=False,
+    )
 
     approval_event = None
     async for ev in agen:

@@ -18,6 +18,7 @@ from framework.tools.progress import (
     ToolResultDelta,
     persist_live_stream_delta,
 )
+from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.streaming import AwaitableToolStream
 from framework.tools.tool import Tool
 
@@ -99,6 +100,7 @@ async def test_tool_progress_async_generator_persists_without_panel(monkeypatch:
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="tool_call_1", conversation_id="conv_1"),
             input="{}",
             call_id="tool_call_1",
             conversation_id="conv_1",
@@ -139,6 +141,7 @@ async def test_tool_result_delta_async_generator_persists_without_progress_class
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="tool_call_1", conversation_id="conv_1"),
             input="{}",
             call_id="tool_call_1",
             conversation_id="conv_1",
@@ -176,6 +179,7 @@ async def test_live_stream_deltas_are_not_aggregated_into_tool_result(
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="tool_call_1", conversation_id="conv_1"),
             input="{}",
             call_id="tool_call_1",
             conversation_id="conv_1",
@@ -253,6 +257,7 @@ async def test_live_stream_deltas_do_not_hide_terminal_event_result(
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="tool_call_1", conversation_id="conv_1"),
             input="{}",
             call_id="tool_call_1",
             conversation_id="conv_1",
@@ -283,6 +288,7 @@ async def test_live_progress_requires_terminal_non_live_result(monkeypatch: pyte
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="tool_call_1", conversation_id="conv_1"),
             input="{}",
             call_id="tool_call_1",
             conversation_id="conv_1",
@@ -327,6 +333,7 @@ async def test_artifact_live_deltas_from_tool_persist(
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="tool_call_1", conversation_id="conv_1"),
             input="{}",
             call_id="tool_call_1",
             conversation_id="conv_1",
@@ -385,6 +392,7 @@ async def test_awaitable_tool_stream_is_streamed_and_awaitable(
     events = [
         event
         async for event in tool.run(
+            runtime=build_tool_runtime_context(call_id="tool_call_1", conversation_id="conv_1"),
             input="{}",
             call_id="tool_call_1",
             conversation_id="conv_1",

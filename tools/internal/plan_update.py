@@ -13,7 +13,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-from framework import tool
+from framework import ToolRuntimeContext, tool
 from framework.artifacts.progress import artifact_result_delta_payload
 from framework.database.base import ArtifactData
 from framework.exceptions import OptimisticLockError, ToolError
@@ -343,7 +343,8 @@ async def apply_plan_step_updates(
 async def update_plan(
     artifact_id: ArtifactId,
     updates: PlanUpdates,
-    **kwargs,
+    *,
+    runtime: ToolRuntimeContext,
 ) -> AsyncGenerator[Any, None]:
     """
     Update an existing plan with one or more modifications in a single call.
@@ -396,11 +397,11 @@ async def update_plan(
     artifact_id = _validate_artifact_id(artifact_id)
     validated_updates = _validate_updates(updates)
 
-    conversation_id = kwargs.get("conversation_id")
+    conversation_id = runtime.conversation.conversation_id
     if not conversation_id:
         raise ToolError(tool_name="update_plan", message="update_plan requires conversation_id")
 
-    message_id = kwargs.get("message_id")
+    message_id = runtime.conversation.message_id
     if not message_id:
         raise ToolError(tool_name="update_plan", message="update_plan requires message_id")
 
