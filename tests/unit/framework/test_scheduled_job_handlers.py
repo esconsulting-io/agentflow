@@ -125,6 +125,85 @@ async def test_defaults_to_wide_recommendation_batch(monkeypatch, patch_generato
 
 
 @pytest.mark.asyncio
+async def test_get_active_account_ids_reads_warehouse_records(monkeypatch):
+    """Account enumeration goes through the warehouse GraphQL records path
+    (most-recently-updated first) and extracts record ids. There is no local
+    ``accounts`` table, so a raw SQL fallback would fail against tenant DBs."""
+    captured: dict[str, Any] = {}
+
+    async def fake_list_records_impl(object_type: str, **kwargs: Any) -> dict[str, Any]:
+        captured["object_type"] = object_type
+        captured.update(kwargs)
+        return {
+            "records": [
+                {"id": "acc-1", "display_name": "One"},
+                {"id": "acc-2", "display_name": "Two"},
+                {"display_name": "missing id — dropped"},
+            ],
+            "has_more": False,
+        }
+
+    import tools.records.search as search
+
+    monkeypatch.setattr(search, "_list_records_impl", fake_list_records_impl)
+
+    account_ids = await handlers._get_active_account_ids(limit=200)
+
+    # Records without an id are dropped rather than yielding a null account id.
+    assert account_ids == ["acc-1", "acc-2"]
+    assert captured["object_type"] == "accounts"
+    assert captured["sort_field"] == "updatedAt"
+    assert captured["sort_order"] == "desc"
+    # A single page is capped at the records endpoint's 100 max, never the full 200.
+    assert captured["limit"] == 100
+    assert captured["offset"] == 0
+
+
+@pytest.mark.asyncio
+async def test_get_active_account_ids_pages_beyond_the_100_record_cap(monkeypatch):
+    """The records endpoint caps a page at 100, so a 200-wide enumeration must page
+    through (offset-advanced) and accumulate — not request 200 in one call."""
+    calls: list[dict[str, Any]] = []
+
+    async def fake_list_records_impl(object_type: str, **kwargs: Any) -> dict[str, Any]:
+        calls.append(kwargs)
+        offset = kwargs["offset"]
+        start = offset + 1
+        records = [{"id": f"acc-{start + i}"} for i in range(100)]
+        # Deliberately omit `has_more` (mirrors a response with no numeric `total`):
+        # a full page must keep paging, driven by page fullness, not `has_more`.
+        return {"records": records}
+
+    import tools.records.search as search
+
+    monkeypatch.setattr(search, "_list_records_impl", fake_list_records_impl)
+
+    account_ids = await handlers._get_active_account_ids(limit=handlers.RECOMMENDATION_BATCH_SIZE)
+
+    assert len(account_ids) == 200
+    assert account_ids[0] == "acc-1"
+    assert account_ids[-1] == "acc-200"
+    assert [c["limit"] for c in calls] == [100, 100]
+    assert [c["offset"] for c in calls] == [0, 100]
+
+
+@pytest.mark.asyncio
+async def test_get_active_account_ids_propagates_enumeration_failure(monkeypatch):
+    """A warehouse/GraphQL failure during enumeration surfaces (fail-loud) so the
+    job is recorded as failed — it must not be swallowed into a silent 0-processed."""
+
+    async def fake_list_records_impl(object_type: str, **kwargs: Any) -> dict[str, Any]:
+        raise RuntimeError("warehouse unavailable")
+
+    import tools.records.search as search
+
+    monkeypatch.setattr(search, "_list_records_impl", fake_list_records_impl)
+
+    with pytest.raises(RuntimeError, match="warehouse unavailable"):
+        await handlers._get_active_account_ids(limit=50)
+
+
+@pytest.mark.asyncio
 async def test_no_accounts_returns_empty_result(monkeypatch):
     async def fake_active_ids(limit: int) -> list[str]:
         return []

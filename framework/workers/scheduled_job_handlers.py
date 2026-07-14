@@ -35,6 +35,10 @@ ACCOUNT_BATCH_SIZE = 50
 # LLM call on any given day.
 RECOMMENDATION_BATCH_SIZE = 200
 
+# The warehouse records endpoint (`_list_records_impl`) caps a single page at 100,
+# so wider enumerations (RECOMMENDATION_BATCH_SIZE) page through in 100s.
+_RECORDS_PAGE_LIMIT = 100
+
 # Canonical per-tenant scheduled jobs. Seeded into each tenant's ``scheduled_jobs``
 # table during tenant bootstrap (idempotent, one row per (tenant, job_type)).
 # ``schedule`` is a standard 5-field cron expression evaluated in ``timezone``.
@@ -79,18 +83,44 @@ def _resolve_kb_stale_threshold_seconds(config: dict[str, Any]) -> int:
 
 
 async def _get_active_account_ids(limit: int = ACCOUNT_BATCH_SIZE) -> list[str]:
-    """Fetch CRM account IDs from the accounts table, ordered by most recently updated."""
-    async with get_async_session() as session:
-        result = await session.execute(
-            text(
-                "SELECT account_id FROM accounts "
-                "WHERE account_id IS NOT NULL "
-                "ORDER BY updated_at DESC NULLS LAST "
-                "LIMIT :limit"
-            ),
-            {"limit": limit},
+    """Fetch CRM account IDs from the warehouse, ordered by most recently updated.
+
+    Accounts live in the warehouse and are read through the same GraphQL records
+    path the per-account tools (``account_summary``/``company_news``/
+    ``account_recommendations``) already use — there is no local ``accounts``
+    table in the tenant database.
+
+    The records endpoint caps a single page at ``_RECORDS_PAGE_LIMIT``, but the
+    recommendation job enumerates a wider set (``RECOMMENDATION_BATCH_SIZE``), so
+    page through until we have ``limit`` ids or the warehouse is exhausted.
+    """
+    from tools.records.search import _list_records_impl
+
+    account_ids: list[str] = []
+    offset = 0
+    while len(account_ids) < limit:
+        page_size = min(_RECORDS_PAGE_LIMIT, limit - len(account_ids))
+        result = await _list_records_impl(
+            "accounts",
+            query=None,
+            rep_ids=None,
+            field_filters=None,
+            sort_field="updatedAt",
+            sort_field_kind=None,
+            sort_order="desc",
+            limit=page_size,
+            offset=offset,
+            tool_name="account_batch_enumeration",
         )
-        return [row[0] for row in result.fetchall()]
+        records = result["records"]
+        account_ids.extend(account_id for record in records if (account_id := record.get("id")))
+        offset += len(records)
+        # A short page means the warehouse is exhausted. Terminate on that rather
+        # than `has_more`, which is only populated when the response carries a
+        # numeric `total` — so relying on it would under-enumerate a full page.
+        if len(records) < page_size:
+            break
+    return account_ids
 
 
 async def handle_account_summary_refresh(tenant_id: str, config: dict[str, Any]) -> dict[str, Any] | None:
