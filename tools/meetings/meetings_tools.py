@@ -940,7 +940,6 @@ async def _summarize_transcript_result_or_reason(meeting_id: str, *, force: bool
 
 @depends_on_client("graphql")
 @tool(
-    agent="MeetingsAgent",
     name="search_meetings",
     cache="always",
     label="Search Meetings",
@@ -953,7 +952,7 @@ async def _summarize_transcript_result_or_reason(meeting_id: str, *, force: bool
     tags=["meetings", "search", "filter", "graphql"],
     group="Meetings",
     icon="magnifying_glass",
-    source_type="meetings",
+    timeline_source="meetings",
 )
 async def search_meetings(
     meeting_uuids: MeetingUuidList | None = None,
@@ -1094,7 +1093,6 @@ async def search_meetings(
 
 @depends_on_client("graphql")
 @tool(
-    agent="MeetingsAgent",
     name="check_availability",
     label="Check Availability",
     description=(
@@ -1221,7 +1219,6 @@ async def check_availability(
 
 @depends_on_client("graphql")
 @tool(
-    agent=["MainAgent"],
     name="create_meeting",
     label="Create Meeting",
     description=(
@@ -1328,7 +1325,6 @@ async def create_meeting(
 
 @depends_on_client("graphql")
 @tool(
-    agent="MeetingsAgent",
     name="update_meeting",
     label="Update Meeting",
     description=(
@@ -1456,7 +1452,6 @@ async def update_meeting(
 
 @depends_on_client("graphql")
 @tool(
-    agent="MeetingsAgent",
     name="delete_meeting",
     label="Delete Meeting",
     description=(
@@ -1504,7 +1499,6 @@ async def delete_meeting(
 
 @depends_on_client("graphql")
 @tool(
-    agent="MeetingsAgent",
     name="get_transcript",
     label="Get Meeting Transcript",
     description=(
@@ -1586,7 +1580,6 @@ async def get_transcript(meeting_uuid: str) -> dict[str, Any]:
 
 @depends_on_client("graphql")
 @tool(
-    agent="MeetingsAgent",
     name="manage_recording_bot",
     label="Manage Recording Bot",
     description=(
@@ -1637,7 +1630,6 @@ async def manage_recording_bot(
 
 @depends_on_client("graphql")
 @tool(
-    agent=["MainAgent", "MeetingsAgent"],
     name="meeting_purposes",
     label="List Meeting Purposes",
     description=(
@@ -1665,7 +1657,6 @@ async def meeting_purposes() -> dict[str, Any]:
 
 @depends_on_client("graphql")
 @tool(
-    agent="MeetingsAgent",
     name="edit_meeting_purpose",
     label="Edit Meeting Purpose",
     description=("Change a meeting's purpose/category. Accepts purpose_name (e.g. 'Demo') or purpose_uuid directly."),
@@ -1756,7 +1747,6 @@ query GetMeetingNote($uuid: ID!) {
 
 @depends_on_client("graphql")
 @tool(
-    agent="MeetingsAgent",
     name="get_meeting_note",
     label="Get Meeting Note",
     description=(
@@ -1817,7 +1807,6 @@ async def get_meeting_note(meeting_uuid: str) -> dict[str, Any]:
 
 @depends_on_client("graphql")
 @tool(
-    agent="MeetingsAgent",
     name="get_transcript_summary",
     label="Get Transcript Summary",
     description=(
@@ -1831,7 +1820,7 @@ async def get_meeting_note(meeting_uuid: str) -> dict[str, Any]:
     tags=["meetings", "transcript", "summary", "graphql"],
     group="Meetings",
     icon="calendar_days",
-    source_type="meetings",
+    timeline_source="meetings",
 )
 async def get_transcript_summary(meeting_uuid: str, force: bool = False) -> dict[str, Any]:
     """
@@ -1851,7 +1840,6 @@ async def get_transcript_summary(meeting_uuid: str, force: bool = False) -> dict
 
 @depends_on_client("graphql")
 @tool(
-    agent="MeetingsAgent",
     name="search_transcripts",
     label="Search Transcripts",
     description=(
@@ -1861,7 +1849,7 @@ async def get_transcript_summary(meeting_uuid: str, force: bool = False) -> dict
     tags=["meetings", "transcripts", "search", "graphql"],
     group="Meetings",
     icon="calendar_days",
-    source_type="meetings",
+    timeline_source="meetings",
 )
 async def search_transcripts(
     query: str,

@@ -329,7 +329,6 @@ async def apply_plan_step_updates(
 
 
 @tool(
-    agent=["MainAgent", "SlackAgent"],
     label="Update Plan",
     tags=["planning", "update"],
     group="Plan Management",

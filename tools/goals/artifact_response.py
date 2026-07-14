@@ -93,7 +93,6 @@ def _artifact_sort_key(artifact: Any) -> tuple[str, str, str]:
 
 @tool(
     name=_TOOL_NAME,
-    agent=["MainAgent"],
     label="Wait For Artifact Response",
     description=(
         "Put the active goal into waiting while the user responds to an artifact in this conversation. "

@@ -74,7 +74,6 @@ You must respond with a JSON object containing:
 
 @depends_on_client("graphql")
 @tool(
-    agent=["MainAgent"],
     label="Get Account Summary",
     cache="always",
     tags=["account", "summary", "intelligence", "artifact"],

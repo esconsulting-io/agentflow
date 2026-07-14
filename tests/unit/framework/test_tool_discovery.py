@@ -4,7 +4,7 @@ import pytest
 
 from framework.registry import tool_registry
 from framework.toolkits.discovery import import_toolkit_modules
-from framework.tools.discovery import ToolDiscoveryError, import_internal_capability_modules, import_tool_modules
+from framework.tools.discovery import ToolDiscoveryError, import_internal_tool_modules, import_tool_modules
 
 pytestmark = pytest.mark.unit
 
@@ -20,10 +20,6 @@ def _snapshot_tool_registry(tool_registry):
         global_state = {
             "tools_by_name": dict(tool_registry._tools_by_name),
             "tools_by_id": dict(tool_registry._tools_by_id),
-            "decorator_declared_targets": {
-                tool_name: set(agent_names)
-                for tool_name, agent_names in tool_registry._decorator_declared_targets.items()
-            },
             "sub_agent_evictability": dict(tool_registry._sub_agent_evictability),
         }
     with tool_registry._tenant_lock:
@@ -40,8 +36,6 @@ def _restore_tool_registry(tool_registry, snapshot) -> None:
         tool_registry._tools_by_name.update(global_state["tools_by_name"])
         tool_registry._tools_by_id.clear()
         tool_registry._tools_by_id.update(global_state["tools_by_id"])
-        tool_registry._decorator_declared_targets.clear()
-        tool_registry._decorator_declared_targets.update(global_state["decorator_declared_targets"])
         tool_registry._sub_agent_evictability.clear()
         tool_registry._sub_agent_evictability.update(global_state["sub_agent_evictability"])
 
@@ -56,7 +50,6 @@ def _assert_tool_registry_matches_snapshot(tool_registry, snapshot) -> None:
     with tool_registry._lock:
         assert tool_registry._tools_by_name == global_state["tools_by_name"]
         assert tool_registry._tools_by_id == global_state["tools_by_id"]
-        assert tool_registry._decorator_declared_targets == global_state["decorator_declared_targets"]
         assert tool_registry._sub_agent_evictability == global_state["sub_agent_evictability"]
 
     with tool_registry._tenant_lock:
@@ -136,9 +129,10 @@ def test_production_toolkits_do_not_register_syncly_ping(isolated_service_regist
         _remove_modules("toolkits")
 
 
-def test_import_internal_capability_modules_does_not_register_goal_progress_tool():
-    result = import_internal_capability_modules()
+def test_import_internal_tool_modules_does_not_register_internal_capabilities():
+    result = import_internal_tool_modules()
 
     assert "tools.internal.plan_update" in result.loaded_modules
     assert "tools.internal.goal_progress" not in result.loaded_modules
     assert tool_registry.get_tool("update_goal_progress") is None
+    assert tool_registry.get_tool("reflection") is None

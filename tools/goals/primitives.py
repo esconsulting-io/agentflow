@@ -737,7 +737,6 @@ def _wait_event_catalog_response(
 
 @tool(
     name="list_goal_wait_events",
-    agent=["MainAgent"],
     label="List Goal Wait Events",
     description=(
         "Fetch the API-owned catalog of workflow event_ids, wait filter fields, and default filters available for "
@@ -930,7 +929,6 @@ async def _request_primitive(
 
 @tool(
     name="delay",
-    agent=["MainAgent"],
     label="Delay Goal",
     description=(
         "Pause the active goal and resume it after a fixed duration. Requires an active goal; for a plain "
@@ -977,7 +975,6 @@ async def delay(
 
 @tool(
     name="wait_until",
-    agent=["MainAgent"],
     label="Wait Until",
     description=("Pause the active goal until one timer, date, or catalogued workflow event signal is satisfied."),
     tags=["goal", "wait", "event"],
@@ -1050,7 +1047,6 @@ async def wait_until(
 
 @tool(
     name="wait_for_any",
-    agent=["MainAgent"],
     label="Wait For Any",
     description=(
         "Pause the active goal until the first of several timer, date, or catalogued workflow event branches wins."

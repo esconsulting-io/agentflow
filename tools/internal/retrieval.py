@@ -164,7 +164,6 @@ async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str,
 
 
 @tool(
-    agent=["MainAgent", "ModelCouncilAgent"],
     label="Search Knowledge Base",
     tags=["retrieval", "capability"],
     group="Agent Capabilities",
@@ -178,7 +177,7 @@ async def _get_kb_counts_from_database(kb_ids: list[str]) -> dict[str, dict[str,
         "if a chunk doesn't have enough context, pass that source URI to read_kb_document() "
         "to fetch the full document."
     ),
-    source_type="knowledge",
+    timeline_source="knowledge",
     evictable=True,
 )
 async def retrieval(
@@ -304,7 +303,6 @@ async def retrieval(
 
 
 @tool(
-    agent=["MainAgent", "ModelCouncilAgent"],
     label="List Knowledge Bases",
     tags=["retrieval", "discovery"],
     group="Agent Capabilities",

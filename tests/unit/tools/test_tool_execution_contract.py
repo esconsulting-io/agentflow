@@ -627,13 +627,14 @@ def test_parse_tool_input_invalid_json_raises_tool_validation_error():
 
 def test_ask_question_tool_is_scoped_to_user_facing_agents():
     from agents import register_agent_implementations
+    from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
     from config.settings import MAIN_AGENT_NAME
     from framework.agents.agent_factory import AgentFactory
-    from framework.registry import tool_registry
     from tools.internal import ask_question as ask_question_module
 
     register_agent_implementations()
-    target_agents = tool_registry.get_decorator_tool_target_agents(ask_question_module.ask_question.get().name)
+    tool_name = ask_question_module.ask_question.get().name
+    target_agents = {agent_name for agent_name, tools in SYSTEM_AGENT_TOOL_DEFAULTS.items() if tool_name in tools}
 
     assert target_agents <= set(AgentFactory.list_implementations())
     assert MAIN_AGENT_NAME in target_agents

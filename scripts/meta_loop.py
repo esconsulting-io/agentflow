@@ -501,7 +501,7 @@ def _recommend_approach(patterns: list[dict], consecutive_discards: int) -> str:
             "Levers (in priority order):\n"
             "1. **Tool descriptions** — Edit `description=` in `@tool()` decorators in `tools/**/*.py` "
             "to make the tool's purpose clearer to the LLM\n"
-            "2. **Tool agent assignments** — Edit `agent=` in `@tool()` to move a tool to the right agent\n"
+            "2. **Tool agent assignments** — Edit the consuming agent manifest in `agents/tool_defaults.py`\n"
             "3. **tool_guidance prompt block** — Adjust tool usage instructions\n"
             "4. **MainAgent routing prompt** — Improve sub-agent delegation descriptions\n"
             "(See tool mapping below for current assignments)"

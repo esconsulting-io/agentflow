@@ -158,7 +158,6 @@ def _build_conversation_url(base_url: str, conversation_id: str) -> str:
 
 
 @tool(
-    agent=[],
     label="Get Current Conversation Link",
     description=(
         "Generate an authenticated app deep link for the current AgentFlow conversation. "

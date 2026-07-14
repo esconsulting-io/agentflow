@@ -1,9 +1,10 @@
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
+from fastapi import HTTPException
 import pytest
 
-from app.endpoints import knowledge_bases_catalog as catalog
+from app.endpoints import knowledge_bases_catalog as catalog, shared as shared_endpoint
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.knowledge_bases import KnowledgeBase
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -70,19 +71,14 @@ async def test_agent_kb_listing_uses_resolved_agent_database_id(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_agent_kb_assignment_uses_resolved_agent_database_id(monkeypatch):
-    assigned: list[tuple[str, str]] = []
-
-    class _Db:
-        async def assign_knowledge_base(self, agent_id: str, knowledge_base_id: str) -> bool:
-            assigned.append((agent_id, knowledge_base_id))
-            return True
+async def test_agent_kb_assignment_validates_before_assigning_and_provisions(monkeypatch):
+    db = object()
 
     async def _get_agent_by_id(_agent_id: str):
         return _agent()
 
     async def _get_database():
-        return _Db()
+        return db
 
     async def _get_knowledge_base(_db, _knowledge_base_id: str):
         return KnowledgeBase(id="kb-1", name="Knowledge", description=None)
@@ -90,13 +86,68 @@ async def test_agent_kb_assignment_uses_resolved_agent_database_id(monkeypatch):
     monkeypatch.setattr(catalog, "get_agent_by_id", _get_agent_by_id)
     monkeypatch.setattr(catalog, "get_database", _get_database)
     monkeypatch.setattr(catalog, "get_knowledge_base", _get_knowledge_base)
+    transaction = AsyncMock()
+    monkeypatch.setattr(shared_endpoint, "attach_agent_resource_with_required_tools_in_transaction", transaction)
+    runtime_cache = AsyncMock()
+    monkeypatch.setattr(shared_endpoint, "invalidate_agent_resource_runtime_cache", runtime_cache)
     monkeypatch.setattr(catalog, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
 
     await catalog.attach_knowledge_base_to_agent(
         id="MainAgent", knowledge_base_id="kb-1", current_user=_user(admin=True)
     )
 
-    assert assigned == [("agent-db-id", "kb-1")]
+    transaction.assert_awaited_once_with(
+        db,
+        "agent-db-id",
+        resource_type="knowledge_base",
+        resource_id="kb-1",
+    )
+    runtime_cache.assert_awaited_once_with(
+        "agent-db-id",
+        tools=True,
+        operation="knowledge base attachment",
+    )
+
+
+@pytest.mark.asyncio
+async def test_agent_kb_assignment_409_leaves_assignment_unpersisted(monkeypatch):
+    db = object()
+
+    async def _get_agent_by_id(_agent_id: str):
+        return _agent()
+
+    async def _get_database():
+        return db
+
+    async def _get_knowledge_base(_db, _knowledge_base_id: str):
+        return KnowledgeBase(id="kb-1", name="Knowledge", description=None)
+
+    monkeypatch.setattr(catalog, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(catalog, "get_database", _get_database)
+    monkeypatch.setattr(catalog, "get_knowledge_base", _get_knowledge_base)
+    monkeypatch.setattr(
+        shared_endpoint,
+        "attach_agent_resource_with_required_tools_in_transaction",
+        AsyncMock(side_effect=ValueError("Required tools are missing or inactive: retrieval")),
+    )
+    monkeypatch.setattr(
+        shared_endpoint,
+        "invalidate_agent_resource_runtime_cache",
+        AsyncMock(side_effect=AssertionError("nothing changed, nothing to invalidate")),
+    )
+    monkeypatch.setattr(
+        catalog,
+        "invalidate_tenant_prompt_block_cache",
+        lambda _tenant: pytest.fail("nothing changed, prompt cache must stay untouched"),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await catalog.attach_knowledge_base_to_agent(
+            id="MainAgent", knowledge_base_id="kb-1", current_user=_user(admin=True)
+        )
+
+    assert exc.value.status_code == 409
+    assert "Required tools are missing or inactive" in exc.value.detail
 
 
 @pytest.mark.asyncio

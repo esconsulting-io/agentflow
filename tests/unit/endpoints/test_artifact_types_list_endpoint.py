@@ -9,13 +9,14 @@ sorted, with an empty list for unbound types.
 from __future__ import annotations
 
 from types import SimpleNamespace
+from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 from pydantic import ValidationError
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from app.endpoints import artifact_types as artifact_types_endpoint
+from app.endpoints import artifact_types as artifact_types_endpoint, shared as shared_endpoint
 from framework.artifacts import Artifact
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -266,10 +267,12 @@ async def test_update_artifact_type_availability_toggles_catalog_row(monkeypatch
     async def _require_artifact_type_write(_current_user) -> None:
         return None
 
+    runtime_invalidation = AsyncMock()
     monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
     monkeypatch.setattr(artifact_types_endpoint, "_invalidate_artifact_catalog_caches", lambda _tenant: None)
+    monkeypatch.setattr(artifact_types_endpoint, "invalidate_tenant_runtime_caches", runtime_invalidation)
 
     response = await artifact_types_endpoint.update_artifact_type_availability(
         artifact_types_endpoint.ArtifactTypeAvailabilityUpdate(enabled=False),
@@ -278,6 +281,7 @@ async def test_update_artifact_type_availability_toggles_catalog_row(monkeypatch
     )
 
     assert set_calls == [(artifact_id, False)]
+    runtime_invalidation.assert_awaited_once_with(tools=False, operation="artifact type availability update")
     assert response["available_in_catalog"] is False
     assert response["available"] is False
 
@@ -467,10 +471,12 @@ async def test_delete_artifact_type_uses_catalog_delete_cleanup(monkeypatch: pyt
         cleanup_calls.append(artifact_type)
         return 1
 
+    runtime_invalidation = AsyncMock()
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
     monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
     monkeypatch.setattr(artifact_types_endpoint, "_invalidate_artifact_catalog_caches", invalidated_tenants.append)
+    monkeypatch.setattr(artifact_types_endpoint, "invalidate_tenant_runtime_caches", runtime_invalidation)
     monkeypatch.setattr(
         artifact_types_endpoint.ConversationService,
         "resolve_artifact_review_markers",
@@ -485,6 +491,9 @@ async def test_delete_artifact_type_uses_catalog_delete_cleanup(monkeypatch: pyt
     assert deleted_ids == [artifact_id]
     assert cleanup_calls == ["custom_artifact"]
     assert invalidated_tenants == ["tenant-a"]
+    # Deleting a type mass-deactivates agent_artifacts rows, so every cached
+    # agent tree in the tenant must be rebuilt.
+    runtime_invalidation.assert_awaited_once_with(tools=False, operation="artifact type deletion")
     assert response.message == "Artifact type 'custom_artifact' deleted."
 
 
@@ -743,11 +752,7 @@ async def test_agent_artifact_availability_rejects_globally_disabled_type(monkey
 @pytest.mark.asyncio
 async def test_attach_artifact_allows_main_agent_as_root_catalog_owner(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = _spec(id="cccccccc-dddd-eeee-ffff-000000000000", name="custom_artifact")
-    assign_calls: list[tuple[str, str]] = []
-
-    class _FakeDB:
-        async def assign_artifact(self, agent_id: str, artifact_id: str) -> None:
-            assign_calls.append((agent_id, artifact_id))
+    db = object()
 
     async def _require_artifact_type_write(_current_user) -> None:
         return None
@@ -756,7 +761,7 @@ async def test_attach_artifact_allows_main_agent_as_root_catalog_owner(monkeypat
         return SimpleNamespace(name=artifact_types_endpoint.MAIN_AGENT_NAME, _db_agent_id="agent-main-id")
 
     async def _get_database():
-        return _FakeDB()
+        return db
 
     async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
         assert _id_or_name == "custom_artifact"
@@ -767,6 +772,10 @@ async def test_attach_artifact_allows_main_agent_as_root_catalog_owner(monkeypat
     monkeypatch.setattr(artifact_types_endpoint, "get_agent_by_id", _get_agent_by_id)
     monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+    transaction = AsyncMock()
+    monkeypatch.setattr(shared_endpoint, "attach_agent_resource_with_required_tools_in_transaction", transaction)
+    runtime_cache = AsyncMock()
+    monkeypatch.setattr(shared_endpoint, "invalidate_agent_resource_runtime_cache", runtime_cache)
     monkeypatch.setattr(artifact_types_endpoint, "_invalidate_artifact_catalog_caches", lambda _tenant: None)
 
     response = await artifact_types_endpoint.attach_artifact_to_agent(
@@ -775,8 +784,62 @@ async def test_attach_artifact_allows_main_agent_as_root_catalog_owner(monkeypat
         current_user=SimpleNamespace(tenant_name="tenant-a"),
     )
 
-    assert assign_calls == [("agent-main-id", spec.id)]
+    transaction.assert_awaited_once_with(
+        db,
+        "agent-main-id",
+        resource_type="artifact",
+        resource_id=spec.id,
+    )
+    runtime_cache.assert_awaited_once_with(
+        "agent-main-id",
+        tools=True,
+        operation="artifact attachment",
+    )
     assert response.message == "Artifact type 'custom_artifact' attached to agent 'agent-main-id'"
+
+
+@pytest.mark.asyncio
+async def test_attach_artifact_409_leaves_assignment_unpersisted(monkeypatch: pytest.MonkeyPatch) -> None:
+    spec = _spec(id="cccccccc-dddd-eeee-ffff-000000000000", name="custom_artifact")
+    db = object()
+
+    async def _require_artifact_type_write(_current_user) -> None:
+        return None
+
+    async def _get_agent_by_id(_id: str):
+        return SimpleNamespace(name="OtherAgent", _db_agent_id="agent-other-id")
+
+    async def _get_database():
+        return db
+
+    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
+        assert include_disabled is True
+        return spec
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
+    monkeypatch.setattr(artifact_types_endpoint, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+    monkeypatch.setattr(
+        shared_endpoint,
+        "attach_agent_resource_with_required_tools_in_transaction",
+        AsyncMock(side_effect=ValueError("Required tools are missing or inactive: load_artifact_spec")),
+    )
+    monkeypatch.setattr(
+        artifact_types_endpoint,
+        "_invalidate_artifact_catalog_caches",
+        lambda _tenant: pytest.fail("nothing changed, catalog caches must stay untouched"),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await artifact_types_endpoint.attach_artifact_to_agent(
+            id="agent-other-id",
+            artifact_id="custom_artifact",
+            current_user=SimpleNamespace(tenant_name="tenant-a"),
+        )
+
+    assert exc.value.status_code == 409
+    assert "Required tools are missing or inactive" in exc.value.detail
 
 
 @pytest.mark.asyncio

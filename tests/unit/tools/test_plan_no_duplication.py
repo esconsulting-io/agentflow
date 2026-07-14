@@ -10,9 +10,11 @@ from types import SimpleNamespace
 
 import pytest
 
+from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
+from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent import Agent
-from framework.registry import tool_registry
 from framework.services.artifact_service import ArtifactService
+from framework.tools.catalog import PLANNING_TOOL_NAMES
 from framework.tools.runtime_context import build_tool_runtime_context
 from tools.internal import plan_update, planning
 
@@ -20,24 +22,18 @@ pytestmark = [pytest.mark.unit]
 
 
 def test_planning_and_update_plan_share_agent_scope():
-    """`planning` and `update_plan` are a pair: an agent that can create a plan must
-    also be able to advance it. Their decorator-declared agent scopes must stay
-    identical so a SlackAgent-created plan can never be stillborn (statuses stuck)."""
-    planning_targets = tool_registry.get_decorator_tool_target_agents("planning")
-    update_plan_targets = tool_registry.get_decorator_tool_target_agents("update_plan")
-    assert planning_targets == update_plan_targets
-    assert "SlackAgent" in planning_targets
+    """The plan artifact tools belong only to MainAgent."""
+    for tool_name in PLANNING_TOOL_NAMES:
+        targets = {name for name, tools in SYSTEM_AGENT_TOOL_DEFAULTS.items() if tool_name in tools}
+        assert targets == {MAIN_AGENT_NAME}, tool_name
 
 
-def test_planning_is_a_normal_tool_not_a_capability():
-    """`planning` is a normal, always-available decorator-targeted tool (like
-    `update_plan`), disablable via the tool catalog. `reflection` remains the only
-    capability tool (it has no LLM-callable tool)."""
-    assert tool_registry.is_capability_tool("planning") is False
-    assert "planning" not in tool_registry.get_capability_tools()
-    assert tool_registry.is_capability_tool("reflection") is True
-    # Attached to the same agents like any normal tool, not gated by a flag.
-    assert "MainAgent" in tool_registry._decorator_declared_targets.get("planning", set())
+def test_planning_is_a_normal_assignable_tool_and_reflection_is_not_catalogued():
+    from framework.registry import tool_registry
+
+    assert tool_registry.get_tool("planning") is not None
+    assert tool_registry.get_tool("reflection") is None
+    assert "planning" in SYSTEM_AGENT_TOOL_DEFAULTS["MainAgent"]
 
 
 def test_selected_planning_tool_includes_update_plan_tool():

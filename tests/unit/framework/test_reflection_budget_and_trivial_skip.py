@@ -12,7 +12,6 @@ from types import SimpleNamespace
 import pytest
 
 from config.settings import REFLECTION_TRIVIAL_DRAFT_MAX_CHARS
-from framework.agents import agent as agent_module
 from framework.agents._models import (
     ChatTurnResult,
     LLMCallOverrides,
@@ -112,7 +111,7 @@ async def test_reflection_tool_resolves_internal_tool_without_registering_it(mon
                 seq=1,
             )
 
-    monkeypatch.setattr(agent_module.tool_registry, "get_capability_tools", lambda: {"reflection": _ReflectionTool()})
+    monkeypatch.setattr("tools.internal.reflection.get_reflection_tool", lambda: _ReflectionTool())
 
     events = [
         event

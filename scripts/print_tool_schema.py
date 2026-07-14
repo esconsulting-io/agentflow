@@ -92,12 +92,11 @@ def main() -> int:
                 print(f"  - {name}")
             return 1
 
-        declared_targets = tool_registry.get_decorator_tool_target_agents(args.tool_name)
-        if declared_targets and resolved_agent_name not in declared_targets:
-            print(
-                f"Tool '{args.tool_name}' is not declared for agent '{resolved_agent_name}'. "
-                f"Declared agents: {', '.join(sorted(declared_targets))}"
-            )
+        from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
+
+        assigned_tools = SYSTEM_AGENT_TOOL_DEFAULTS.get(resolved_agent_name, frozenset())
+        if args.tool_name not in assigned_tools:
+            print(f"Tool '{args.tool_name}' is not in the bundled defaults for agent '{resolved_agent_name}'.")
             return 1
 
     print(json.dumps(tool.get_tool_definition(), indent=2))

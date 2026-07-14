@@ -562,7 +562,6 @@ def _stitch_mp3_segments(chunks: list[bytes]) -> tuple[bytes, float]:
 
 
 @tool(
-    agent=["MainAgent"],
     name=_TOOL_NAME,
     label="Create Podcast Episode",
     description=(

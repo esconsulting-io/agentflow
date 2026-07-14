@@ -391,8 +391,10 @@ class Tool(Executable):
         max_retry_time: float | None = None,
         # Approval configuration
         approval_config: Optional["ApprovalConfig"] = None,
-        # Source type for UI sidebar derivation
-        source_type: str | None = None,
+        # Source label for timeline/sidebar derivation
+        timeline_source: str | None = None,
+        # Catalog lifecycle owner
+        source: str = "system",
         # Promote user-interaction prompts from this tool to users
         show_prompt_to_user: bool = False,
         # Control visibility of this tool's container in the timeline
@@ -450,8 +452,9 @@ class Tool(Executable):
             retry_on_exceptions: Specific exceptions that trigger retries
             max_retry_time: Maximum total time to spend retrying
             approval_config: Configuration for user approval requirements
-            source_type: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
+            timeline_source: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
                 Used by the conversation timeline builder to derive sources from tool outputs.
+            source: Catalog lifecycle owner (system, mcp_server, toolkit, or custom).
             show_prompt_to_user: Whether user-interaction prompt events from this tool
                 are promoted to users in the timeline.
             show_in_timeline: Whether this tool's container appears in the timeline.
@@ -474,7 +477,9 @@ class Tool(Executable):
         self.function_code = function_code
         self.label = label
         self.persistent_metadata: dict[str, Any] = {}
-        self.persistent_tool_type: str | None = None
+        from framework.tools.catalog import validate_tool_source
+
+        self.source = validate_tool_source(source)
         self.tags = tags or []
         self.group = group
         self.icon_color = icon_color
@@ -504,7 +509,7 @@ class Tool(Executable):
         self.approval_config = approval_config
 
         # Source type for UI sidebar derivation (e.g., "emails", "meetings", "web")
-        self.source_type = source_type
+        self.timeline_source = timeline_source
 
         self.show_prompt_to_user = show_prompt_to_user
         self.show_in_timeline = show_in_timeline
@@ -1057,7 +1062,7 @@ class Tool(Executable):
                     show_prompt_to_user=self.show_prompt_to_user,
                     show_in_timeline=self.show_in_timeline,
                     show_in_panel=self.show_in_panel,
-                    source_type=self.source_type,
+                    source_type=self.timeline_source,
                     additional_data=additional,
                 )
 
@@ -1502,12 +1507,7 @@ class Tool(Executable):
         return match.group(1)
 
     def _is_custom_secure_tool(self) -> bool:
-        metadata = self.persistent_metadata or {}
-        return (
-            self.persistent_tool_type in {"custom", "customer_toolkit"}
-            or metadata.get("origin") in {"custom", "customer_toolkit"}
-            or metadata.get("created_via") == "api"
-        )
+        return self.source in {"custom", "toolkit"}
 
     def _observe_custom_secure_tool_execution(
         self,
@@ -1522,14 +1522,11 @@ class Tool(Executable):
             return
 
         metadata = self.persistent_metadata or {}
-        origin = str(metadata.get("origin") or self.persistent_tool_type or "custom")
         data = {
             "tenant": get_current_tenant(),
             "tool_name": self.name,
-            "tool_type": self.persistent_tool_type,
-            "origin": origin,
-            "toolkit_id": metadata.get("toolkit_id"),
-            "toolkit_version": metadata.get("toolkit_version"),
+            "source": self.source,
+            "module_name": metadata.get("module_name"),
             "sandbox_mode": self.sandbox_mode,
             "success": success,
             "duration_seconds": duration_seconds,
@@ -1547,8 +1544,7 @@ class Tool(Executable):
             from framework.observability.metrics import MetricsClient
 
             tags = [
-                f"origin:{origin}",
-                f"tool_type:{self.persistent_tool_type or 'unknown'}",
+                f"source:{self.source}",
                 f"sandbox_mode:{self.sandbox_mode}",
                 f"success:{str(success).lower()}",
                 f"error_type:{error_type or 'none'}",
@@ -2205,7 +2201,8 @@ class Tool(Executable):
             "execution_timeout": self.execution_timeout,
             "retry_strategy": self.retry_strategy,
             "max_retries": self.max_retries,
-            "source_type": self.source_type,
+            "source": self.source,
+            "timeline_source": self.timeline_source,
             "show_prompt_to_user": self.show_prompt_to_user,
             "show_in_timeline": self.show_in_timeline,
             "show_in_panel": self.show_in_panel,

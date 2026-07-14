@@ -448,7 +448,6 @@ async def _persist_claimed_artifact_or_delete_automation(
 
 @tool(
     name="create_automation",
-    agent=["MainAgent"],
     label="Create Automation",
     description=(
         "Create a workflow-owned automation. Use target='current_conversation' when future runs should append to "
@@ -656,7 +655,6 @@ async def create_automation(
 
 @tool(
     name="update_automation",
-    agent=["MainAgent"],
     label="Update Automation",
     description=(
         "Update an existing workflow-owned automation and refresh its automation artifact when provided. "
@@ -952,7 +950,6 @@ async def _fetch_automation_trigger_lists(
 
 @tool(
     name="list_automations",
-    agent=["MainAgent"],
     label="List Automations",
     description=(
         "List workflow-owned automations the current user can manage. Use this first when the user names an existing "
@@ -986,7 +983,6 @@ async def list_automations() -> dict[str, Any]:
 
 @tool(
     name="get_automation",
-    agent=["MainAgent"],
     label="Get Automation",
     description="Fetch full detail for one workflow-owned automation. Get journey_uuid from list_automations.",
     tags=["automation", "workflow"],
@@ -1031,7 +1027,6 @@ async def _automation_lifecycle_tool(
 
 @tool(
     name="launch_automation",
-    agent=["MainAgent"],
     label="Launch Automation",
     description="Publish a draft automation so its triggers can run. Get journey_uuid from list_automations.",
     tags=["automation", "workflow"],
@@ -1062,7 +1057,6 @@ async def launch_automation(
 
 @tool(
     name="pause_automation",
-    agent=["MainAgent"],
     label="Pause Automation",
     description="Pause an active automation without deleting it. Get journey_uuid from list_automations.",
     tags=["automation", "workflow"],
@@ -1093,7 +1087,6 @@ async def pause_automation(
 
 @tool(
     name="resume_automation",
-    agent=["MainAgent"],
     label="Resume Automation",
     description="Resume a paused automation. Get journey_uuid from list_automations.",
     tags=["automation", "workflow"],
@@ -1124,7 +1117,6 @@ async def resume_automation(
 
 @tool(
     name="delete_automation",
-    agent=["MainAgent"],
     label="Delete Automation",
     description=(
         "Archive/delete an automation and mark its artifact deleted when provided. "
@@ -1158,7 +1150,6 @@ async def delete_automation(
 
 @tool(
     name="run_automation_now",
-    agent=["MainAgent"],
     label="Run Automation Now",
     description="Queue an immediate run for an automation schedule trigger. Get journey_uuid from list_automations.",
     tags=["automation", "workflow"],

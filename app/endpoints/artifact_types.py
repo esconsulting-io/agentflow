@@ -19,7 +19,15 @@ from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.control_plane_permissions import require_artifact_scope_for_machine
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.endpoints.shared import MessageResponse, ResourceAvailabilityUpdate, _resolve_agent_db_id, get_agent_by_id
+from app.endpoints.shared import (
+    MessageResponse,
+    ResourceAvailabilityUpdate,
+    _resolve_agent_db_id,
+    attach_agent_resource_with_required_tools,
+    detach_agent_resource,
+    get_agent_by_id,
+    invalidate_tenant_runtime_caches,
+)
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.identity import is_main_agent
@@ -434,6 +442,7 @@ async def delete_artifact_type(
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
     await ConversationService.resolve_artifact_review_markers(spec.name)
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
+    await invalidate_tenant_runtime_caches(tools=False, operation="artifact type deletion")
     return MessageResponse(message=f"Artifact type '{spec.name}' deleted.")
 
 
@@ -452,6 +461,7 @@ async def update_artifact_type_availability(
     if not row:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
+    await invalidate_tenant_runtime_caches(tools=False, operation="artifact type availability update")
     fresh = await get_artifact(db, spec.id, include_disabled=True)
     return await _spec_with_agents(db, fresh or spec, include_body=True)
 
@@ -499,7 +509,14 @@ async def attach_artifact_to_agent(
     # MainAgent is the root artifact catalog owner: every available artifact
     # type may be attached to it, but detach/disable paths below keep that
     # registration from being accidentally removed.
-    await db.assign_artifact(_resolve_agent_db_id(agent, id), spec.id)
+    agent_db_id = _resolve_agent_db_id(agent, id)
+    await attach_agent_resource_with_required_tools(
+        db,
+        agent_db_id,
+        resource_type="artifact",
+        resource_id=spec.id,
+        operation="artifact attachment",
+    )
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
     return MessageResponse(message=f"Artifact type '{artifact_id}' attached to agent '{id}'")
 
@@ -529,14 +546,20 @@ async def update_agent_artifact_registration(
         _guard_main_agent_artifact_assignment(agent)
     agent_db_id = _resolve_agent_db_id(agent, id)
     if request.enabled:
-        await db.assign_artifact(agent_db_id, spec.id)
+        await attach_agent_resource_with_required_tools(
+            db,
+            agent_db_id,
+            resource_type="artifact",
+            resource_id=spec.id,
+            operation="artifact enablement",
+        )
     else:
-        removed = await db.unassign_artifact(agent_db_id, spec.id)
-        if not removed:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Artifact type '{artifact_id}' not assigned to agent '{id}'",
-            )
+        await detach_agent_resource(
+            agent_db_id,
+            unassign=lambda: db.unassign_artifact(agent_db_id, spec.id),
+            not_assigned_detail=f"Artifact type '{artifact_id}' not assigned to agent '{id}'",
+            operation="artifact disablement",
+        )
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
     specs = await list_artifacts(db=db, agent_id=agent_db_id, include_disabled=True)
     updated = next((item for item in specs if item.id == spec.id), None)
@@ -563,11 +586,12 @@ async def detach_artifact_from_agent(
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{artifact_id}' not found")
     _guard_main_agent_artifact_assignment(agent)
-    removed = await db.unassign_artifact(_resolve_agent_db_id(agent, id), spec.id)
-    if not removed:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Artifact type '{artifact_id}' not assigned to agent '{id}'",
-        )
+    agent_db_id = _resolve_agent_db_id(agent, id)
+    await detach_agent_resource(
+        agent_db_id,
+        unassign=lambda: db.unassign_artifact(agent_db_id, spec.id),
+        not_assigned_detail=f"Artifact type '{artifact_id}' not assigned to agent '{id}'",
+        operation="artifact detachment",
+    )
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
     return MessageResponse(message=f"Artifact type '{artifact_id}' detached from agent '{id}'")

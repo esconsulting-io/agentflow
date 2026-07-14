@@ -17,7 +17,15 @@ from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.control_plane_permissions import require_skill_scope_for_machine
 from app.endpoints.principal_guards import require_tenant_admin_principal
-from app.endpoints.shared import MessageResponse, ResourceAvailabilityUpdate, _resolve_agent_db_id, get_agent_by_id
+from app.endpoints.shared import (
+    MessageResponse,
+    ResourceAvailabilityUpdate,
+    _resolve_agent_db_id,
+    attach_agent_resource_with_required_tools,
+    detach_agent_resource,
+    get_agent_by_id,
+    invalidate_tenant_runtime_caches,
+)
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
@@ -438,6 +446,7 @@ async def delete_skill(
     before = await _skill_detail_dict(db, skill)
     await db.delete_db_skill(skill.id)
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
+    await invalidate_tenant_runtime_caches(tools=False, operation="skill deletion")
     await record_audit_event(
         tenant_name=current_user.tenant_name,
         actor_user_id=current_user.user_id,
@@ -467,6 +476,7 @@ async def update_skill_availability(
     if not row:
         raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found.")
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
+    await invalidate_tenant_runtime_caches(tools=False, operation="skill availability update")
     fresh = await get_skill(db, skill.id, include_disabled=True)
     response = await _skill_detail_dict(db, fresh or skill)
     await record_audit_event(
@@ -532,7 +542,14 @@ async def attach_skill_to_agent(
             status_code=409,
             detail=f"Skill '{skill.name}' is unavailable in the catalog and cannot be registered to an agent",
         )
-    await db.assign_skill(_resolve_agent_db_id(agent, id), skill.id)
+    agent_db_id = _resolve_agent_db_id(agent, id)
+    await attach_agent_resource_with_required_tools(
+        db,
+        agent_db_id,
+        resource_type="skill",
+        resource_id=skill.id,
+        operation="skill attachment",
+    )
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     return MessageResponse(message=f"Skill '{skill_id}' attached to agent '{id}'")
 
@@ -560,14 +577,20 @@ async def update_agent_skill_registration(
         )
     agent_db_id = _resolve_agent_db_id(agent, id)
     if request.enabled:
-        await db.assign_skill(agent_db_id, skill.id)
+        await attach_agent_resource_with_required_tools(
+            db,
+            agent_db_id,
+            resource_type="skill",
+            resource_id=skill.id,
+            operation="skill enablement",
+        )
     else:
-        removed = await db.unassign_skill(agent_db_id, skill.id)
-        if not removed:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Skill '{skill_id}' not assigned to agent '{id}'",
-            )
+        await detach_agent_resource(
+            agent_db_id,
+            unassign=lambda: db.unassign_skill(agent_db_id, skill.id),
+            not_assigned_detail=f"Skill '{skill_id}' not assigned to agent '{id}'",
+            operation="skill disablement",
+        )
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     skills = await list_skills(db=db, agent_id=agent_db_id, include_disabled=True)
     updated = next((item for item in skills if item.id == skill.id), None)
@@ -598,11 +621,12 @@ async def detach_skill_from_agent(
     skill = await get_skill(db, skill_id, include_disabled=True)
     if skill is None:
         raise HTTPException(status_code=404, detail=f"Skill '{skill_id}' not found")
-    removed = await db.unassign_skill(_resolve_agent_db_id(agent, id), skill.id)
-    if not removed:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Skill '{skill_id}' not assigned to agent '{id}'",
-        )
+    agent_db_id = _resolve_agent_db_id(agent, id)
+    await detach_agent_resource(
+        agent_db_id,
+        unassign=lambda: db.unassign_skill(agent_db_id, skill.id),
+        not_assigned_detail=f"Skill '{skill_id}' not assigned to agent '{id}'",
+        operation="skill detachment",
+    )
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     return MessageResponse(message=f"Skill '{skill_id}' detached from agent '{id}'")

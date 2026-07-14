@@ -456,7 +456,6 @@ async def _create_canvas_artifact(
 
 
 @tool(
-    agent=["MainAgent"],
     name="create_html_canvas",
     label="Create HTML Canvas",
     description=(
@@ -508,7 +507,6 @@ async def create_html_canvas(
 
 
 @tool(
-    agent=["MainAgent"],
     name="create_motion_html_canvas",
     label="Create Motion Canvas",
     description=(

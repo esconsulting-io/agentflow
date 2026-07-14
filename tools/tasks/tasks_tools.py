@@ -770,7 +770,6 @@ def _completion_result(task: dict[str, Any], *, tool_name: str) -> dict[str, Any
 
 @depends_on_client("graphql")
 @tool(
-    agent=["MainAgent"],
     name="create_task",
     label="Create Task",
     description=(
@@ -880,7 +879,6 @@ async def create_task(
 
 @depends_on_client("graphql")
 @tool(
-    agent=["MainAgent"],
     name=_CREATE_LINEAR_ISSUE_TOOL_NAME,
     label="Create Linear Issue",
     description=(
@@ -1014,7 +1012,6 @@ async def create_linear_issue(
 
 @depends_on_client("graphql")
 @tool(
-    agent="TasksAgent",
     name="get_task",
     label="Get Task",
     description=(
@@ -1042,7 +1039,6 @@ async def get_task(uuid: TaskId) -> dict[str, Any]:
 
 @depends_on_client("graphql")
 @tool(
-    agent="TasksAgent",
     name="update_task",
     label="Update Task",
     description=(
@@ -1198,7 +1194,6 @@ async def update_task(
 
 @depends_on_client("graphql")
 @tool(
-    agent="TasksAgent",
     name="delete_task",
     label="Delete Task",
     description=(
@@ -1229,7 +1224,6 @@ async def delete_task(uuid: TaskId) -> dict[str, Any]:
 
 @depends_on_client("graphql")
 @tool(
-    agent="TasksAgent",
     name="set_task_completion",
     label="Set Task Completion",
     description=(
@@ -1289,7 +1283,6 @@ async def set_task_completion(uuid: TaskId, completed: bool) -> dict[str, Any]:
 
 @depends_on_client("graphql")
 @tool(
-    agent="TasksAgent",
     name="list_tasks",
     cache="always",
     label="List Tasks",

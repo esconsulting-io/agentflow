@@ -117,7 +117,7 @@ Worked examples: [`docs/extending.md`](docs/extending.md).
 
 | Kind | Folder | Canonical file |
 |---|---|---|
-| Tool | `tools/<domain>/*.py` | function with `@tool(agent="AgentName")` |
+| Tool | `tools/<domain>/*.py` | function with `@tool(...)`; bundled consumers live in `agents/tool_defaults.py` |
 | Agent / sub-agent | `agents/<name>.py` | `@agent` / `@sub_agent`, registered in `agents/__init__.py` |
 | Prompt block (static) | `prompts/static/<name>/` | `PROMPT.md` (YAML frontmatter + body) |
 | Prompt block (dynamic) | `prompts/dynamic/<name>/` | `PROMPT.py` with `@prompt_block` (folder name used by default) |

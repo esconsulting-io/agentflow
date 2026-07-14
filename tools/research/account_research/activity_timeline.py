@@ -155,7 +155,6 @@ def _require_id(value: Any, field_name: str) -> str:
 
 @depends_on_client("graphql")
 @tool(
-    agent=["MainAgent"],
     label="Get Account Activity Timeline",
     cache="always",
     tags=["account", "activity", "timeline", "artifact"],
@@ -192,7 +191,6 @@ async def get_account_activity_timeline(
 
 @depends_on_client("graphql")
 @tool(
-    agent=["MainAgent"],
     label="Get Contact Activity Timeline",
     cache="always",
     tags=["contact", "activity", "timeline", "artifact"],
@@ -261,7 +259,6 @@ async def _resolve_opportunity_account_id(opportunity_id: str) -> str:
 
 @depends_on_client("graphql")
 @tool(
-    agent=["MainAgent"],
     label="Get Opportunity Activity Timeline",
     cache="always",
     tags=["opportunity", "activity", "timeline", "artifact"],

@@ -85,7 +85,7 @@ class McpTool(Tool):
         icon_color: str | None = None,
         icon_variant: str | None = None,
         animation_type: str | None = None,
-        source_type: str | None = "mcp",
+        timeline_source: str | None = "mcp",
         show_in_timeline: bool = True,
         show_in_panel: bool = False,
         evictable: bool = False,
@@ -135,7 +135,8 @@ class McpTool(Tool):
             secure_execution=False,
             execution_timeout=execution_timeout,
             approval_config=approval_config,
-            source_type=source_type,
+            timeline_source=timeline_source,
+            source="mcp_server",
             show_in_timeline=show_in_timeline,
             show_in_panel=show_in_panel,
             evictable=evictable,
@@ -146,7 +147,6 @@ class McpTool(Tool):
             args_schema=self._mcp_input_schema,
             timeout=float(execution_timeout),
         )
-        self.persistent_tool_type = "mcp"
 
     def _fixture_arguments(self, validated_args: dict[str, Any]) -> dict[str, Any]:
         """Hydrate MCP defaults from its JSON Schema, not the no-arg placeholder."""

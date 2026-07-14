@@ -66,7 +66,6 @@ def _redact_opencorporates_text(value: str) -> str:
 
 
 @tool(
-    agent="ResearchAgent",
     label="Search OpenCorporates",
     description=(
         'Search OpenCorporates registry data. On failure returns {"success": false, "error": <reason>}; '

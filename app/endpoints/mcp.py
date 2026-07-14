@@ -308,7 +308,7 @@ class McpToolImportResponse(BaseModel):
     tool_id: str
     name: str
     description: str | None
-    tool_type: Literal["mcp"]
+    source: Literal["mcp_server"]
     require_approval: bool
     assigned: bool
 
@@ -1357,13 +1357,13 @@ async def import_mcp_tool(
     except (McpServiceError, TypeError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
     _invalidate_tool_registry_after_committed_mcp_mutation("mcp tool import")
-    if tool_data.tool_type != "mcp":
-        raise HTTPException(status_code=500, detail="MCP tool import returned a non-MCP tool type")
+    if tool_data.source != "mcp_server":
+        raise HTTPException(status_code=500, detail="MCP tool import returned a non-MCP source")
     return McpToolImportResponse(
         tool_id=tool_data.id,
         name=tool_data.name,
         description=tool_data.description,
-        tool_type=tool_data.tool_type,
+        source=tool_data.source,
         require_approval=True,
         assigned=False,
     )

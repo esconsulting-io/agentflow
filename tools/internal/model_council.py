@@ -1603,7 +1603,6 @@ async def _stream_rapporteur_synthesis(
 
 
 @tool(
-    agent=["MainAgent"],
     name="model_council",
     label="Convene the Model Council",
     description=(

@@ -275,10 +275,11 @@ async def test_cached_runtime_rebuilds_when_agent_configuration_changes() -> Non
 
 
 @pytest.mark.asyncio
-async def test_legacy_capability_assignment_does_not_force_perpetual_rebuild() -> None:
+async def test_assignment_snapshots_do_not_special_case_internal_capability_names() -> None:
     registry = DatabaseBackedRegistry()
     cached = _agent("MainAgent", "root", {"search_web"})
     _warm(registry, cached)
+    rebuilt = _agent("MainAgent", "root", {"reflection", "search_web"})
     live = {"root": _snapshot("root", "MainAgent", "reflection", "search_web")}
 
     with (
@@ -288,13 +289,11 @@ async def test_legacy_capability_assignment_does_not_force_perpetual_rebuild() -
             "framework.agents.database_registry.get_active_sub_agent_relationships",
             AsyncMock(return_value=_relationships(root=())),
         ),
-        patch("framework.registry.tool_registry.is_capability_tool", side_effect=lambda name: name == "reflection"),
-        patch("framework.agents.database_registry.AgentFactory.create_from_db", AsyncMock()) as create,
+        patch("framework.agents.database_registry.AgentFactory.create_from_db", AsyncMock(return_value=rebuilt)),
     ):
         result = await registry.get_agent_by_id("root")
 
-    assert result is cached
-    create.assert_not_awaited()
+    assert result is rebuilt
 
 
 @pytest.mark.asyncio

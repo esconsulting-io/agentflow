@@ -120,7 +120,6 @@ def test_register_agent_implementations_orders_root_agents_first_then_alphabetic
 async def test_create_from_db_keeps_disabled_capability_out_of_tool_manager(monkeypatch: pytest.MonkeyPatch):
     """A disabled internal capability must never enter the model-callable tool manager."""
 
-    reflection_tool = Tool(name="reflection", description="Reflect on work", func=lambda: None)
     normal_tool = Tool(name="normal_tool", description="Normal tool", func=lambda: None)
     agent_data = AgentConfig(
         id="agent_123",
@@ -140,26 +139,16 @@ async def test_create_from_db_keeps_disabled_capability_out_of_tool_manager(monk
             AsyncMock(return_value=mock_db),
         )
         monkeypatch.setattr(
-            "framework.agents.agent.tool_registry.get_capability_tools",
-            lambda: {"reflection": reflection_tool},
-        )
-        monkeypatch.setattr(
-            "framework.agents.agent.tool_registry.get_code_tools_for_agent", lambda _agent_name, **_kwargs: []
-        )
-        monkeypatch.setattr(
             "framework.agents.agent_factory.get_active_agent_tool_assignments",
             AsyncMock(
                 return_value={
                     "agent_123": ActiveAgentToolAssignments(
                         agent_id="agent_123",
                         agent_name="FactoryGateAgent",
-                        tool_fingerprints=(("normal_tool", ""), ("reflection", "")),
+                        tool_fingerprints=(("normal_tool", ""),),
                     )
                 }
             ),
-        )
-        monkeypatch.setattr(
-            "framework.agents.agent_factory.tool_registry.is_capability_tool", lambda name: name == "reflection"
         )
         monkeypatch.setattr(
             "framework.agents.agent_factory.AgentFactory._resolve_assignment_tools",
@@ -203,7 +192,6 @@ async def test_create_from_db_keeps_enabled_capability_internal_without_tenant_a
 ):
     """An enabled capability remains flag-visible but never becomes an LLM tool."""
 
-    reflection_tool = Tool(name="reflection", description="Reflect on work", func=lambda: None)
     normal_tool = Tool(name="normal_tool", description="Normal tool", func=lambda: None)
     agent_data = AgentConfig(
         id="agent_123",
@@ -223,26 +211,16 @@ async def test_create_from_db_keeps_enabled_capability_internal_without_tenant_a
             AsyncMock(return_value=mock_db),
         )
         monkeypatch.setattr(
-            "framework.agents.agent.tool_registry.get_capability_tools",
-            lambda: {"reflection": reflection_tool},
-        )
-        monkeypatch.setattr(
-            "framework.agents.agent.tool_registry.get_code_tools_for_agent", lambda _agent_name, **_kwargs: []
-        )
-        monkeypatch.setattr(
             "framework.agents.agent_factory.get_active_agent_tool_assignments",
             AsyncMock(
                 return_value={
                     "agent_123": ActiveAgentToolAssignments(
                         agent_id="agent_123",
                         agent_name="FactoryGateAgent",
-                        tool_fingerprints=(("normal_tool", ""), ("reflection", "")),
+                        tool_fingerprints=(("normal_tool", ""),),
                     )
                 }
             ),
-        )
-        monkeypatch.setattr(
-            "framework.agents.agent_factory.tool_registry.is_capability_tool", lambda name: name == "reflection"
         )
         monkeypatch.setattr(
             "framework.agents.agent_factory.AgentFactory._resolve_assignment_tools",
@@ -439,8 +417,8 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
                     "required": ["value"],
                 },
             },
-            tool_type="customer_toolkit",
-            metadata={"origin": "customer_toolkit", "toolkit_id": "acme_tools", "version": 1},
+            source="toolkit",
+            metadata={"module_name": "acme_tools", "version": 1},
         )
     )
     agent_data = AgentConfig(
@@ -460,10 +438,6 @@ async def test_create_from_db_registers_new_customer_tool_from_tenant_registry(m
         monkeypatch.setattr(
             "framework.agents.agent_factory.get_database",
             AsyncMock(return_value=mock_db),
-        )
-        monkeypatch.setattr("framework.agents.agent.tool_registry.get_capability_tools", lambda: {})
-        monkeypatch.setattr(
-            "framework.agents.agent.tool_registry.get_code_tools_for_agent", lambda _agent_name, **_kwargs: []
         )
         monkeypatch.setattr(
             "framework.agents.agent_factory.get_active_agent_tool_assignments",

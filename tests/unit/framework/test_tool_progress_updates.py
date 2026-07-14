@@ -20,7 +20,6 @@ async def test_tool_decorator_normalizes_progress_phrases() -> None:
 
     @tool(
         name="_test_tool_phrases",
-        agent="TestAgent",
         progress_updates=(
             ProgressPhrase(phase="a", status="alpha"),
             ("b", "beta"),
@@ -47,7 +46,6 @@ async def test_tool_decorator_rejects_invalid_progress_phrase() -> None:
 
         @tool(
             name="_test_tool_invalid_phrase",
-            agent="TestAgent",
             progress_updates=(("", "empty-phase"),),
         )
         async def _bad() -> str:
@@ -61,7 +59,7 @@ async def test_tool_redecoration_preserves_legacy_retry_resilience(monkeypatch: 
     async def _body() -> str:
         return "ok"
 
-    decorated = tool(name="_test_tool_redecorate_retry_resilience", agent="TestAgent")(_body)
+    decorated = tool(name="_test_tool_redecorate_retry_resilience")(_body)
     tool_instance = decorated.get()
 
     def _raise_retry_config() -> None:
@@ -71,7 +69,6 @@ async def test_tool_redecoration_preserves_legacy_retry_resilience(monkeypatch: 
 
     redecorated = tool(
         name="_test_tool_redecorate_retry_resilience",
-        agent="TestAgent",
         retry_config={"max_retries": 1},
     )(_body)
 
@@ -85,12 +82,11 @@ async def test_tool_redecoration_still_rejects_invalid_progress_phrase() -> None
     async def _body() -> str:
         return "ok"
 
-    tool(name="_test_tool_redecorate_invalid_progress", agent="TestAgent")(_body)
+    tool(name="_test_tool_redecorate_invalid_progress")(_body)
 
     with pytest.raises(ValueError, match="non-empty phase and status"):
         tool(
             name="_test_tool_redecorate_invalid_progress",
-            agent="TestAgent",
             progress_updates=(("", "bad"),),
         )(_body)
 

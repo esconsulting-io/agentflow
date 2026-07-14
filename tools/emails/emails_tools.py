@@ -683,7 +683,6 @@ async def _parsed_attachment_text(
 
 @depends_on_client("graphql")
 @tool(
-    agent=EMAILS_AGENT_NAME,
     name="get_email",
     label="Get Email",
     description=(
@@ -695,7 +694,7 @@ async def _parsed_attachment_text(
     tags=["emails", "read", "graphql"],
     group="Emails",
     icon="gmail",
-    source_type="emails",
+    timeline_source="emails",
 )
 async def get_email(email_id: str, max_chars: EmailBodyChars = MAX_EMAIL_BODY_CHARS) -> dict[str, Any]:
     """
@@ -718,7 +717,6 @@ async def get_email(email_id: str, max_chars: EmailBodyChars = MAX_EMAIL_BODY_CH
 
 @depends_on_client("graphql")
 @tool(
-    agent=EMAILS_AGENT_NAME,
     name="get_email_attachment",
     label="Get Email Attachment",
     description=(
@@ -728,7 +726,7 @@ async def get_email(email_id: str, max_chars: EmailBodyChars = MAX_EMAIL_BODY_CH
     tags=["emails", "attachments", "read", "graphql"],
     group="Emails",
     icon="gmail",
-    source_type="emails",
+    timeline_source="emails",
 )
 async def get_email_attachment(
     attachment_id: str,
@@ -803,7 +801,6 @@ async def get_email_attachment(
 
 @depends_on_client("graphql")
 @tool(
-    agent=EMAILS_AGENT_NAME,
     name="emails",
     cache="always",
     label="Search Emails",
@@ -818,7 +815,7 @@ async def get_email_attachment(
     tags=["emails", "search", "filter", "graphql"],
     group="Emails",
     icon="gmail",
-    source_type="emails",
+    timeline_source="emails",
 )
 async def emails(
     query: str | None = None,
@@ -975,7 +972,6 @@ async def emails(
 
 @depends_on_client("graphql")
 @tool(
-    agent=EMAILS_AGENT_NAME,
     name="email_threads",
     cache="threshold",
     label="List Email Threads",
@@ -988,7 +984,7 @@ async def emails(
     tags=["emails", "threads", "records", "graphql"],
     group="Emails",
     icon="gmail",
-    source_type="emails",
+    timeline_source="emails",
 )
 async def email_threads(
     account_id: str,
@@ -1083,7 +1079,6 @@ async def email_threads(
 
 @depends_on_client("graphql")
 @tool(
-    agent=EMAILS_AGENT_NAME,
     name="manage_email",
     label="Manage Email",
     description=(
@@ -1094,7 +1089,7 @@ async def email_threads(
     tags=["emails", "triage", "manage", "graphql"],
     group="Emails",
     icon="gmail",
-    source_type="emails",
+    timeline_source="emails",
     require_approval=True,
 )
 async def manage_email(
@@ -1179,7 +1174,6 @@ async def manage_email(
 
 @depends_on_client("graphql")
 @tool(
-    agent=["MainAgent", EMAILS_AGENT_NAME],
     name="send_email",
     label="Send Email",
     description=(
@@ -1460,7 +1454,6 @@ async def _resolve_thread_participants(
 
 @depends_on_client("graphql")
 @tool(
-    agent=EMAILS_AGENT_NAME,
     name="get_thread_participants",
     label="Get Thread Participants",
     description=(
@@ -1471,7 +1464,7 @@ async def _resolve_thread_participants(
     tags=["emails", "contacts", "thread", "graphql"],
     group="Emails",
     icon="gmail",
-    source_type="emails",
+    timeline_source="emails",
 )
 async def get_thread_participants(
     thread_id: str,

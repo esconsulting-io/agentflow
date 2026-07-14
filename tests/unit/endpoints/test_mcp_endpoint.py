@@ -571,7 +571,7 @@ async def test_import_mcp_tool_invalidates_registry_before_response(monkeypatch:
             id="tool_mcp_return_policy",
             name="return_policy",
             description="Return policy",
-            tool_type="mcp",
+            source="mcp_server",
         )
 
     def _invalidate(reason: str) -> None:
@@ -589,11 +589,11 @@ async def test_import_mcp_tool_invalidates_registry_before_response(monkeypatch:
     assert response.status_code == 200, response.text
     body = response.json()
     assert body["tool_id"] == "tool_mcp_return_policy"
-    assert body["tool_type"] == "mcp"
+    assert body["source"] == "mcp_server"
     assert calls == [("import", server_id), ("invalidate", "mcp tool import")]
 
 
-async def test_import_mcp_tool_rejects_non_mcp_service_tool_type(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_import_mcp_tool_rejects_non_mcp_service_source(monkeypatch: pytest.MonkeyPatch) -> None:
     server_id = str(uuid.uuid4())
     invalidated: list[str] = []
 
@@ -602,7 +602,7 @@ async def test_import_mcp_tool_rejects_non_mcp_service_tool_type(monkeypatch: py
             id="tool_native_return_policy",
             name="return_policy",
             description="Return policy",
-            tool_type="native",
+            source="custom",
         )
 
     monkeypatch.setattr(McpService, "import_tool", _import_tool)
@@ -619,7 +619,7 @@ async def test_import_mcp_tool_rejects_non_mcp_service_tool_type(monkeypatch: py
         )
 
     assert response.status_code == 500
-    assert response.json()["detail"] == "MCP tool import returned a non-MCP tool type"
+    assert response.json()["detail"] == "MCP tool import returned a non-MCP source"
     assert invalidated == ["mcp tool import"]
 
 
@@ -660,7 +660,7 @@ async def test_import_mcp_tool_invalidation_failure_returns_server_error_and_log
             id="tool_mcp_return_policy",
             name="return_policy",
             description="Return policy",
-            tool_type="mcp",
+            source="mcp_server",
         )
 
     def _invalidate_tenant_state() -> None:

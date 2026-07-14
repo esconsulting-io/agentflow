@@ -9,10 +9,12 @@ _MODULE_SOURCE_CACHE: dict[str, str] = {}
 
 
 async def load_module_source(metadata: dict[str, object]) -> str:
-    s3_key = str(metadata.get("module_s3_key") or metadata.get("toolkit_s3_key") or "")
-    sha256 = str(metadata.get("module_sha256") or metadata.get("toolkit_sha256") or "")
-    if not s3_key:
+    s3_key = metadata.get("module_s3_key")
+    sha256 = metadata.get("module_sha256")
+    if not isinstance(s3_key, str) or not s3_key:
         raise RuntimeError("Customer toolkit tool is missing module_s3_key metadata")
+    if not isinstance(sha256, str) or not sha256:
+        raise RuntimeError("Customer toolkit tool is missing module_sha256 metadata")
     cache_key = f"{sha256}:{s3_key}"
     cached = _MODULE_SOURCE_CACHE.get(cache_key)
     if cached is not None:

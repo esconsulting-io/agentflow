@@ -18,7 +18,7 @@ from framework.prompts.builder import (
 from framework.prompts.configuration import CUSTOM_INSTRUCTIONS_BLOCK_ID
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.models import PromptResult
-from framework.registry import tool_registry
+from tests.utils.tool_defaults import code_tools_for_agent
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.smoke, pytest.mark.unit]
 
@@ -99,7 +99,11 @@ class TestBuildPrompt:
 
         register_agent_implementations()
         ask_question_tool_name = ask_question_module.ask_question.get().name
-        explicit_agent_names = tool_registry.get_decorator_tool_target_agents(ask_question_tool_name)
+        from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
+
+        explicit_agent_names = {
+            agent_name for agent_name, tools in SYSTEM_AGENT_TOOL_DEFAULTS.items() if ask_question_tool_name in tools
+        }
         registered_implementations = AgentFactory.list_implementations()
         missing_agents = sorted(explicit_agent_names - set(registered_implementations))
         assert not missing_agents, f"Question-capable agent(s) are not registered: {', '.join(missing_agents)}"
@@ -107,13 +111,7 @@ class TestBuildPrompt:
         question_agent_names = {
             agent_name
             for agent_name, implementation in registered_implementations.items()
-            if any(
-                tool.name == ask_question_tool_name
-                for tool in tool_registry.get_code_tools_for_agent(
-                    agent_name,
-                    agent_role=ExecutionType.SUB_AGENT if issubclass(implementation, SubAgent) else ExecutionType.AGENT,
-                )
-            )
+            if any(tool.name == ask_question_tool_name for tool in code_tools_for_agent(agent_name))
         }
         assert "SnowflakeAgent" in question_agent_names
         assert explicit_agent_names <= question_agent_names

@@ -64,21 +64,8 @@ class MissingActiveAgentToolAssignmentsError(RuntimeError):
 
 
 def active_tool_authority(assignments: ActiveAgentToolAssignments) -> tuple[frozenset[str], dict[str, str]]:
-    """Project one assignment snapshot to non-capability (tool names, policy fingerprints).
-
-    Capability-only tools (for example reflection) are internal flags, not
-    catalog assignments, so they are excluded from the runtime authority
-    identity shared by construction, cache validation, and dispatch recheck.
-    """
-    from framework.registry import tool_registry
-
-    names = frozenset(name for name in assignments.tool_names if not tool_registry.is_capability_tool(name))
-    fingerprints = {
-        name: fingerprint
-        for name, fingerprint in assignments.tool_fingerprints
-        if not tool_registry.is_capability_tool(name)
-    }
-    return names, fingerprints
+    """Project one assignment snapshot to tool names and policy fingerprints."""
+    return frozenset(assignments.tool_names), dict(assignments.tool_fingerprints)
 
 
 @asynccontextmanager

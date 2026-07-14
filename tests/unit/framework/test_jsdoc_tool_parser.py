@@ -4,6 +4,7 @@ import pytest
 
 from framework.tools.jsdoc_tool_parser import (
     JSDocToolParserError,
+    _parse_jsdoc_metadata,
     infer_single_export_from_source,
     parse_sandbox_tools_from_source,
     validate_module_name,
@@ -75,6 +76,23 @@ export function multiply(a, b) {
     assert [tool.export_name for tool in tools] == ["add_a_number", "multiply"]
     assert tools[0].description == "add a number"
     assert tools[1].description == "Multiply two numbers"
+
+
+def test_parse_jsdoc_metadata_reads_timeline_source_tag() -> None:
+    metadata = _parse_jsdoc_metadata(
+        {"doc": "Echo", "tags": [{"kind": "unsupported", "value": "@timelineSource emails"}]},
+        "customer_echo",
+    )
+    assert metadata["timeline_source"] == "emails"
+
+
+@pytest.mark.parametrize("removed_tag", ["@sourceType", "@source_type"])
+def test_parse_jsdoc_metadata_rejects_removed_source_tags(removed_tag: str) -> None:
+    with pytest.raises(JSDocToolParserError, match="rename it to @timelineSource"):
+        _parse_jsdoc_metadata(
+            {"doc": "Echo", "tags": [{"kind": "unsupported", "value": f"{removed_tag} emails"}]},
+            "customer_echo",
+        )
 
 
 @requires_deno

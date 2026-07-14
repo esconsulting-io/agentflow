@@ -99,7 +99,6 @@ def _validate_memory_id(raw_memory_id: object, *, tool_name: str, source: str) -
 
 
 @tool(
-    agent=[],
     name="save_memory",
     label="Remember",
     description=(
@@ -161,7 +160,6 @@ async def save_memory(
 
 
 @tool(
-    agent=[],
     name="forget_memory",
     label="Forget Memory",
     description=(
@@ -191,7 +189,6 @@ async def forget_memory(memory_id: MemoryId) -> str:
 
 
 @tool(
-    agent=[],
     name="recall_memory",
     label="Recall Memory",
     description=(

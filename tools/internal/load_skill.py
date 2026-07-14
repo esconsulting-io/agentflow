@@ -53,7 +53,7 @@ def _runtime_capability_notice(skill: Skill, available_tool_names: frozenset[str
         "Load skill content, list files, or search within a skill directory. "
         "Use when a task matches a skill listed in the available skills catalog."
     ),
-    source_type="skill",
+    timeline_source="skill",
     show_in_timeline=False,
     evictable=True,
 )

@@ -535,7 +535,7 @@ class McpService:
                 sa.text(f"""
                     SELECT *
                     FROM tools
-                    WHERE tool_type = 'mcp'
+                    WHERE source = 'mcp_server'
                       AND configuration->'mcp'->>'server_id' = :server_id
                       {deleted_filter}
                     ORDER BY created_at DESC
@@ -565,7 +565,7 @@ class McpService:
                 sa.text("""
                     SELECT id, name, configuration
                     FROM tools
-                    WHERE tool_type = 'mcp'
+                    WHERE source = 'mcp_server'
                       AND configuration->'mcp'->>'server_id' = :server_id
                 """),
                 {"server_id": server_uuid},
@@ -1076,7 +1076,7 @@ class McpService:
                 sa.text("""
                     SELECT id, name, configuration
                     FROM tools
-                    WHERE tool_type = 'mcp'
+                    WHERE source = 'mcp_server'
                       AND configuration->'mcp'->>'server_id' = :server_id
                 """),
                 {"server_id": server_uuid},

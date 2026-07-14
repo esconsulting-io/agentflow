@@ -114,7 +114,6 @@ class SavedFileResult(BaseModel):
 
 
 @tool(
-    agent=["MainAgent"],
     name=_TOOL_NAME,
     label="Save As File",
     description=(

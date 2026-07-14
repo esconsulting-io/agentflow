@@ -21,7 +21,6 @@ _BINARY_OPS = {
 
 
 @tool(
-    agent=["MainAgent"],
     name="calculator",
     label="Calculator",
     description="Performs basic calculations with two numbers using standard mathematical operators",

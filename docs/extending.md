@@ -141,7 +141,7 @@ Decorate a function under `tools/<domain>/`:
 from framework import tool
 
 
-@tool(agent="MainAgent", auth="service", supports_async=True)
+@tool(auth="service", supports_async=True)
 async def enrich_account(account_id: str) -> dict:
     ...
 ```
@@ -153,8 +153,7 @@ async def enrich_account(account_id: str) -> dict:
 Customers do not write into this repo. A tenant admin imports a JavaScript
 toolkit module through the API; AgentFlow parses JSDoc `@tool` metadata from the
 source, archives the module to that tenant's S3 bucket under `toolkits/`, and
-creates tenant-local DB-backed tools with `is_system_tool=false` and
-`tool_type="customer_toolkit"`.
+creates tenant-local DB-backed tools with `source="toolkit"`.
 
 The validate/import request body is `source`, `module_name`, and optional
 `filename` (default `module.ts`). The legacy `manifest` JSON shape is rejected
@@ -183,7 +182,7 @@ export async function customer_echo(value) {
 Flow:
 
 1. `POST /api/v1/toolkits/validate` with `{ "source": "...", "module_name": "acme-tools" }` to preview discovered tools.
-2. `POST /api/v1/toolkits/import` with the same body plus optional `target_agent_ids: ["MainAgent"]`.
+2. `POST /api/v1/toolkits/import` with the same body. Import adds tools to the tenant catalog; agents choose them separately.
 3. `GET /api/v1/toolkits` to list imported customer toolkit modules.
 4. `GET /api/v1/toolkits/{module_name}/export` to round-trip the archived source.
 5. `DELETE /api/v1/toolkits/{module_name}` to uninstall every tool in the module.

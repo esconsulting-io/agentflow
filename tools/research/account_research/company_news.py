@@ -144,7 +144,6 @@ Summarize the most important and recent news in 2-3 paragraphs."""
 
 @depends_on_client("graphql")
 @tool(
-    agent=["MainAgent"],
     description=(
         "Search for and summarize recent news and public account signals about a company. Results may be cached up to "
         "1 day; pass force_refresh=true for fresh results."

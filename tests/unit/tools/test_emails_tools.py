@@ -6,7 +6,6 @@ import pytest
 
 from config.settings import MAIN_AGENT_NAME
 from framework.exceptions import ToolError
-from framework.registry import tool_registry
 from tools.emails import emails_tools
 from tools.emails.emails_tools import EMAILS_AGENT_NAME
 
@@ -116,7 +115,10 @@ def test_email_tool_schemas_advertise_bounds_and_patterns():
 
 
 def test_send_email_is_available_to_main_and_emails_agents():
-    assert tool_registry.get_decorator_tool_target_agents("send_email") == {
+    from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
+
+    consumers = {agent_name for agent_name, tools in SYSTEM_AGENT_TOOL_DEFAULTS.items() if "send_email" in tools}
+    assert consumers == {
         MAIN_AGENT_NAME,
         EMAILS_AGENT_NAME,
     }

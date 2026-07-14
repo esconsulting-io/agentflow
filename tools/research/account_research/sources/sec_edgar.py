@@ -117,7 +117,6 @@ _SEC_NAME_TOKEN_RE = re.compile(r"[a-z0-9]+")
 
 
 @tool(
-    agent="ResearchAgent",
     label="Get SEC Filings",
     description=(
         'Fetch company financial filings from SEC EDGAR. On failure returns {"success": false, '

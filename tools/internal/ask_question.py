@@ -23,15 +23,6 @@ from framework.services.question_manager import get_question_manager
 
 logger = get_logger()
 
-_QUESTION_AGENT_NAMES = (
-    "MainAgent",
-    "MeetingsAgent",
-    "EmailsAgent",
-    "RecordsAgent",
-    "TasksAgent",
-    "ResearchAgent",
-    "SnowflakeAgent",
-)
 _MAX_QUESTIONS = 3
 _MAX_PROMPT_CHARS = 500
 _MAX_OPTIONS_PER_QUESTION = 8
@@ -144,7 +135,6 @@ def _validate_questions(raw_questions: list[QuestionPayload]) -> list[QuestionIt
 
 
 @tool(
-    agent=list(_QUESTION_AGENT_NAMES),
     label="Ask Question",
     tags=["elicitation", "clarification", "questions"],
     group="Agent Capabilities",

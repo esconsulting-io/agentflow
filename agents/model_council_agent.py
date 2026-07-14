@@ -7,7 +7,7 @@ a private building block invoked directly from ``tools/internal/model_council.py
 Each council member turn is one invocation of this sub-agent with a per-turn model
 override and the council member's specific persona + debate transcript embedded in the
 message. Read-only tools (search_web, retrieval, list_knowledge_bases,
-url_context) are scoped to this agent via their ``@tool(agent=[...])`` lists.
+url_context) are assigned to this agent by ``agents/tool_defaults.py``.
 """
 
 from framework.agents.sub_agent import SubAgent

@@ -50,7 +50,7 @@ class ParsedSandboxTool:
     tags: tuple[str, ...] = ()
     group: str | None = None
     icon: str | None = None
-    source_type: str | None = None
+    timeline_source: str | None = None
     require_approval: bool = False
 
     def args_schema(self) -> dict[str, Any]:
@@ -167,7 +167,7 @@ def _parsed_tool_from_discovered(entry: dict[str, Any]) -> ParsedSandboxTool:
         tags=metadata["tags"],
         group=metadata["group"],
         icon=metadata["icon"],
-        source_type=metadata["source_type"],
+        timeline_source=metadata["timeline_source"],
         require_approval=metadata["require_approval"],
     )
 
@@ -183,7 +183,7 @@ def _with_description(tool: ParsedSandboxTool, description: str) -> ParsedSandbo
         tags=tool.tags,
         group=tool.group,
         icon=tool.icon,
-        source_type=tool.source_type,
+        timeline_source=tool.timeline_source,
         require_approval=tool.require_approval,
     )
 
@@ -204,7 +204,7 @@ def _parse_jsdoc_metadata(jsdoc: dict[str, Any], tool_name: str) -> dict[str, An
     parsed_tags: list[str] = []
     group: str | None = None
     icon: str | None = None
-    source_type: str | None = None
+    timeline_source: str | None = None
     require_approval = False
     custom_name: str | None = None
 
@@ -244,8 +244,12 @@ def _parse_jsdoc_metadata(jsdoc: dict[str, Any], tool_name: str) -> dict[str, An
             group = tag_value
         elif tag_name == "icon" and tag_value:
             icon = tag_value
-        elif tag_name in {"sourceType", "source_type"} and tag_value:
-            source_type = tag_value
+        elif tag_name == "timelineSource" and tag_value:
+            timeline_source = tag_value
+        elif tag_name in ("sourceType", "source_type"):
+            raise JSDocToolParserError(
+                f"Tool {tool_name!r} uses removed JSDoc tag @{tag_name}; rename it to @timelineSource"
+            )
         elif tag_name == "requireApproval":
             require_approval = (tag_value or "false").lower() == "true"
         elif tag_name == "allowNet":
@@ -282,7 +286,7 @@ def _parse_jsdoc_metadata(jsdoc: dict[str, Any], tool_name: str) -> dict[str, An
         "tags": tuple(dict.fromkeys(parsed_tags)),
         "group": group,
         "icon": icon,
-        "source_type": source_type,
+        "timeline_source": timeline_source,
         "require_approval": require_approval,
         "param_descriptions": param_descriptions,
     }

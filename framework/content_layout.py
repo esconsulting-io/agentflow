@@ -29,9 +29,8 @@ def validate_agent_names(
 ) -> list[str]:
     """Validate an exact agent-name list.
 
-    ``None`` means "not scoped." Callers with an intentionally singular
-    decorator API, such as ``@tool(agent="MainAgent")``, may opt into accepting
-    one exact string via ``allow_single``.
+    ``None`` means "not scoped." Callers with an intentionally singular API may
+    opt into accepting one exact string via ``allow_single``.
     """
     if agent is None:
         return []

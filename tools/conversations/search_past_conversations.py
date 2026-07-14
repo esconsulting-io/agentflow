@@ -29,7 +29,6 @@ ConversationSearchQuery = Annotated[str, Field(min_length=1, max_length=_MAX_QUE
 
 
 @tool(
-    agent=[],
     label="Search Past Conversations",
     description=(
         "Search this agent's past conversations with the current user and return "

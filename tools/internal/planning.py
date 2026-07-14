@@ -91,7 +91,6 @@ def _validate_steps(steps: Any) -> list[str]:
 
 
 @tool(
-    agent=["MainAgent", "SlackAgent"],
     label="Create Plan",
     tags=["planning"],
     group="Plan Management",

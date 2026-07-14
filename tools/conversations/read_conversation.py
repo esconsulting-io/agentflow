@@ -41,7 +41,6 @@ ConversationLimit = Annotated[int, Field(ge=_MIN_LIMIT, le=_MAX_LIMIT)]
 
 
 @tool(
-    agent=[],
     name="read_conversation",
     label="Read Past Conversation",
     description=(

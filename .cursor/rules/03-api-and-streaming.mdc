@@ -200,7 +200,7 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   `archival_limit: int` (default `10`, range 1–50), `conversation_limit: int` (default `1`, range 1–5),
   `conversation_max_chars: int` (default `3000`, range 500–12000), and `include_user_core` /
   `include_agent_core` (both default `True`). The legacy `archival_mode` enum and `archival_min_score` field
-  were retired; tool availability for `recall_memory` is governed solely by `@tool(agent=[])` on the function,
+  were retired; tool availability for `recall_memory` is governed solely by active `agent_tools` assignments,
   not by the policy.
 - `recall_archival_for_memory_policy(...)` and `recall_conversations_for_memory_policy(...)` are best-effort
   helpers that the chat endpoint runs in parallel through `asyncio.gather`: both fall through to `None` when
@@ -219,8 +219,8 @@ Every customer-facing route lives under **`/api/v1`**. Legacy prefixes (`/agent/
   semantics and stopword-only-query guards are identical across recall paths. Archival match unit is the
   whole `memory_blocks` row (one per `(owner_user_id, subject_type, subject_id, block_type)`), not per-line
   snippets.
-- `recall_memory` / `search_past_conversations` / `read_conversation` are registered cross-agent
-  (`@tool(agent=[])`) and rely on per-`(agent, user)` filtering at the service layer.
+- `recall_memory` / `search_past_conversations` / `read_conversation` rely on per-`(agent, user)` filtering at the
+  service layer. Their bundled assignments are declared by the consuming agents in `agents/tool_defaults.py`.
   `search_past_conversations` returns a single plain string (no `{"context": ...}` wrapper) and rejects
   empty/whitespace queries with `ToolError`. `read_conversation` is the paginated drill-in companion: it
   validates both `conversation.user_id == get_user_id()` and `conversation.agent_id == get_agent_id()` and

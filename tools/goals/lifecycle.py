@@ -256,7 +256,6 @@ def _snapshot_response(snapshot: Any) -> dict[str, Any]:
 
 @tool(
     name="start_goal",
-    agent=["MainAgent"],
     label="Start Goal",
     description=(
         "Create and activate a durable goal when the user asks you to own, track, or follow up on ongoing work, "
@@ -311,7 +310,6 @@ async def start_goal(
 
 @tool(
     name="update_goal_criteria",
-    agent=["MainAgent"],
     label="Update Goal Criteria",
     description="Add new criteria or retire/update existing criteria for the active goal.",
     tags=["goal", "criteria"],
@@ -354,7 +352,6 @@ async def update_goal_criteria(
 
 @tool(
     name="update_goal",
-    agent=["MainAgent"],
     label="Update Goal",
     description="Update the active goal's objective, deadline, or operating boundaries without changing its status.",
     tags=["goal", "lifecycle"],
@@ -409,7 +406,6 @@ async def update_goal(
 
 @tool(
     name="update_goal_journal",
-    agent=["MainAgent"],
     label="Update Goal Journal",
     description="Replace the compact working journal the active goal should carry into future turns.",
     tags=["goal", "journal"],
@@ -446,7 +442,6 @@ async def update_goal_journal(
 
 @tool(
     name="cancel_wait",
-    agent=["MainAgent"],
     label="Cancel Goal Wait",
     description=(
         "Cancel the active goal's current durable wait when new user input or external evidence makes that wait moot."
@@ -497,7 +492,6 @@ async def cancel_wait(
 
 @tool(
     name="checkpoint_goal",
-    agent=["MainAgent"],
     label="Checkpoint Goal",
     description=("Record an explicit progress, block, ask-user, cancel, or completion checkpoint for the active goal."),
     tags=["goal", "checkpoint"],
@@ -533,7 +527,6 @@ async def checkpoint_goal(
 
 @tool(
     name="complete_goal",
-    agent=["MainAgent"],
     label="Complete Goal",
     description="Mark the active goal complete only when completion-grade evidence is available.",
     tags=["goal", "complete"],
@@ -614,7 +607,6 @@ async def _record_checkpoint_tool(
 
 @tool(
     name="reopen_goal",
-    agent=["MainAgent"],
     label="Reopen Goal",
     description="Reopen the latest completed or cancelled goal when new evidence shows the work is active again.",
     tags=["goal", "lifecycle"],

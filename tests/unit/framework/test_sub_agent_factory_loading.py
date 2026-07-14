@@ -257,13 +257,12 @@ async def test_user_created_agent_loads_only_active_persisted_tool_assignments(m
     )
     db.session = _FakeSession(
         relationships={"tool_parent": []},
-        tool_states={"tool_parent": {"enabled_tool": True, "disabled_tool": False, "reflection": True}},
+        tool_states={"tool_parent": {"enabled_tool": True, "disabled_tool": False}},
     )
     tools = {
         "enabled_tool": Tool(name="enabled_tool", description="Enabled", func=lambda: {"ok": True}),
         "disabled_tool": Tool(name="disabled_tool", description="Disabled", func=lambda: {"ok": True}),
         "missing_row_tool": Tool(name="missing_row_tool", description="Missing row", func=lambda: {"ok": True}),
-        "reflection": Tool(name="reflection", description="Internal reflection", func=lambda: {"ok": True}),
     }
 
     async def _get_database():

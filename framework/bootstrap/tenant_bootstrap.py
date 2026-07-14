@@ -323,7 +323,7 @@ async def _sync_tenant_tools(db: Any) -> int:
     """Converge decorator-defined system tools before denormalized counts run."""
     from framework.registry import tool_registry
 
-    return await tool_registry.sync_decorator_targets_to_db(db)
+    return await tool_registry.sync_system_tools_to_db(db)
 
 
 async def _sync_prompt_defaults(db: Any) -> int:

@@ -20,7 +20,7 @@ from typing import Annotated, Any, Literal, cast
 from pydantic import Field
 from sqlalchemy.exc import SQLAlchemyError
 
-from config.settings import DEFAULT_TOOL_LLM_MODEL, MAIN_AGENT_NAME
+from config.settings import DEFAULT_TOOL_LLM_MODEL
 from framework import ToolRuntimeContext, tool
 from framework.batch.job_store import (
     get_status,
@@ -418,8 +418,6 @@ async def _parent_wake_turn_ran(*, job_id: str, seq: int) -> bool:
 
 @tool(
     name="get_sub_agent_progress",
-    agent=MAIN_AGENT_NAME,
-    agent_role="sub_agent",
     label="Get Sub-agent Progress",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
@@ -568,8 +566,6 @@ async def get_sub_agent_progress(
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
-    agent_role="sub_agent",
     label="Message Sub-agent",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
@@ -733,7 +729,6 @@ async def _persist_child_message_in_scope(
 
 
 @tool(
-    agent_role="sub_agent",
     label="Message Parent Agent",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",
@@ -952,8 +947,6 @@ async def message_parent(
 
 
 @tool(
-    agent=MAIN_AGENT_NAME,
-    agent_role="sub_agent",
     label="Stop Sub-agent",
     tags=["sub_agent", "background", "capability"],
     group="Agent Capabilities",

@@ -34,9 +34,9 @@ def register_runtime_catalog_modules() -> None:
 
     register_agent_implementations()
 
-    from framework.tools.discovery import import_internal_capability_modules, import_tool_modules
+    from framework.tools.discovery import import_internal_tool_modules, import_tool_modules
 
-    import_internal_capability_modules()
+    import_internal_tool_modules()
     import_tool_modules("tools")
 
 

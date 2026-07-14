@@ -24,6 +24,10 @@ from framework.llm.model_registry import normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY
+from framework.services.agent_resource_tool_requirements import (
+    expand_required_tool_ids,
+    resolve_agent_tool_snapshot,
+)
 from framework.services.execution_guard import acquire_locks, relationship_lock_key, relationship_lock_keys
 from framework.services.knowledge_base_assignments import validate_knowledge_base_ids
 from framework.utils.datetime_utils import utc_now_naive
@@ -88,8 +92,14 @@ async def validate_artifact_ids(db: Any, artifact_ids: list[str] | None) -> list
     return await _validate_catalog_resource_ids(db, artifact_ids, ArtifactModel, "artifact")
 
 
-async def validate_tool_ids(db: Any, tool_ids: list[str] | None) -> list[str]:
-    """Validate exact, unique, active tool catalog IDs."""
+async def validate_tool_ids(db: Any, tool_ids: list[str] | None, *, agent_id: str | None = None) -> list[str]:
+    """Validate exact, unique tool catalog IDs.
+
+    A tool id is accepted when it is an active catalog tool, or — when ``agent_id``
+    is given — when that agent already carries an assignment row for it. The latter
+    lets an assigned-but-catalog-disabled tool survive a hydrate -> save round-trip;
+    genuinely unknown or never-assigned inactive ids still fail loudly.
+    """
     if tool_ids is None:
         return []
     if not tool_ids:
@@ -115,8 +125,25 @@ async def validate_tool_ids(db: Any, tool_ids: list[str] | None) -> list[str]:
         parsed_ids.append(parsed)
 
     async with db.async_session_factory() as session:
-        rows = await session.execute(select(ToolModel.id).where(ToolModel.id.in_(parsed_ids), ToolModel.is_active))
-        existing_ids = {str(tool_id) for tool_id in rows.scalars().all()}
+        if agent_id is None:
+            rows = await session.execute(select(ToolModel.id).where(ToolModel.id.in_(parsed_ids), ToolModel.is_active))
+            existing_ids = {str(tool_id) for tool_id in rows.scalars().all()}
+        else:
+            rows = await session.execute(
+                text("""
+                    SELECT t.id::text FROM tools t
+                    WHERE t.id = ANY(CAST(:tool_ids AS uuid[]))
+                      AND (
+                          t.is_active = true
+                          OR EXISTS (
+                              SELECT 1 FROM agent_tools at
+                              WHERE at.agent_id = :agent_id AND at.tool_id = t.id
+                          )
+                      )
+                """),
+                {"tool_ids": canonical_ids, "agent_id": agent_id},
+            )
+            existing_ids = set(rows.scalars().all())
 
     missing = [tool_id for tool_id in canonical_ids if tool_id not in existing_ids]
     if missing:
@@ -126,13 +153,21 @@ async def validate_tool_ids(db: Any, tool_ids: list[str] | None) -> list[str]:
 
 def validate_tool_approval_overrides(
     overrides: dict[str, bool] | None,
-    selected_tool_ids: list[str] | None,
+    effective_tool_ids: list[str] | None,
 ) -> dict[str, bool] | None:
+    """Validate overrides against the tool set the agent will have after the update.
+
+    Callers resolve ``effective_tool_ids`` from the request's tool selection or,
+    for approval-only requests, from the agent's current expanded assignment
+    snapshot — so overrides never require resending a resource list.
+    """
     if overrides is None:
         return None
-    if selected_tool_ids is None:
-        raise InvalidToolAssignmentsError("tool_approval_overrides requires tool_ids in the same request")
-    selected = set(selected_tool_ids)
+    if effective_tool_ids is None:
+        raise InvalidToolAssignmentsError(
+            "tool_approval_overrides could not be validated: no effective tool selection was resolved"
+        )
+    effective = set(effective_tool_ids)
     for tool_id, require_approval in overrides.items():
         try:
             canonical_id = str(uuid.UUID(tool_id))
@@ -142,8 +177,10 @@ def validate_tool_approval_overrides(
             raise InvalidToolAssignmentsError("tool_approval_overrides keys must use canonical UUID form")
         if not isinstance(require_approval, bool):
             raise InvalidToolAssignmentsError(f"tool_approval_overrides.{tool_id} must be a boolean")
-        if tool_id not in selected:
-            raise InvalidToolAssignmentsError(f"tool_approval_overrides references unselected tool id: {tool_id}")
+        if tool_id not in effective:
+            raise InvalidToolAssignmentsError(
+                f"tool_approval_overrides references a tool the agent will not have: {tool_id}"
+            )
     return dict(overrides)
 
 
@@ -193,10 +230,17 @@ class SubAgentService:
         _created_at = utc_now_naive()
         agent_label = label if label else None
         selected_tool_ids = await validate_tool_ids(db, tool_ids)
-        validated_tool_approval_overrides = validate_tool_approval_overrides(tool_approval_overrides, selected_tool_ids)
         validated_kb_ids = await validate_knowledge_base_ids(db, kb_ids)
         validated_skill_ids = await validate_skill_ids(db, skill_ids)
         validated_artifact_ids = await validate_artifact_ids(db, artifact_ids)
+        selected_tool_ids = await expand_required_tool_ids(
+            db,
+            tool_ids=selected_tool_ids,
+            kb_ids=validated_kb_ids,
+            skill_ids=validated_skill_ids,
+            artifact_ids=validated_artifact_ids,
+        )
+        validated_tool_approval_overrides = validate_tool_approval_overrides(tool_approval_overrides, selected_tool_ids)
         desired_parent_ids = parent_ids if parent_ids is not None else [parent_agent_id]
         if parent_agent_id not in desired_parent_ids:
             raise ValueError("parent_ids must include the parent agent from the request path")
@@ -327,10 +371,14 @@ class SubAgentService:
         tool_assignment_update_requested = "tool_ids" in updates
         new_tool_ids: list[str] = []
         if tool_assignment_update_requested:
-            new_tool_ids = await validate_tool_ids(db, updates.pop("tool_ids")) or []
-        tool_approval_overrides = validate_tool_approval_overrides(
-            updates.pop("tool_approval_overrides", None),
-            new_tool_ids if tool_assignment_update_requested else None,
+            new_tool_ids = await validate_tool_ids(db, updates.pop("tool_ids"), agent_id=agent_id) or []
+        raw_tool_approval_overrides = updates.pop("tool_approval_overrides", None)
+
+        resource_update_requested = (
+            kb_update_requested
+            or skill_update_requested
+            or artifact_update_requested
+            or tool_assignment_update_requested
         )
 
         if "require_approval" in updates:
@@ -363,15 +411,47 @@ class SubAgentService:
         async with db.async_session_factory() as session:
             if parent_update_requested:
                 await SubAgentService._set_parent_agent_ids_in_session(session, agent_id, new_parent_ids)
+            resolved_tool_ids: list[str] | None = None
+            preserve_existing_tool_sources = False
+            override_scope_tool_ids: list[str] | None = None
+            # Resolve the tool snapshot inside the write transaction, under the
+            # agent advisory lock, so a resource attach committed concurrently
+            # (its converged required tools) is observed instead of clobbered.
+            # Approval-only requests resolve the current effective set for
+            # validation without rewriting the assignment snapshot.
+            if resource_update_requested:
+                resolved_tool_ids, preserve_existing_tool_sources = await resolve_agent_tool_snapshot(
+                    session,
+                    agent_id,
+                    requested_tool_ids=new_tool_ids if tool_assignment_update_requested else None,
+                    requested_kb_ids=new_kb_ids if kb_update_requested else None,
+                    requested_skill_ids=new_skill_ids if skill_update_requested else None,
+                    requested_artifact_ids=new_artifact_ids if artifact_update_requested else None,
+                )
+                override_scope_tool_ids = resolved_tool_ids
+            elif raw_tool_approval_overrides is not None:
+                override_scope_tool_ids, _ = await resolve_agent_tool_snapshot(
+                    session,
+                    agent_id,
+                    requested_tool_ids=None,
+                    requested_kb_ids=None,
+                    requested_skill_ids=None,
+                    requested_artifact_ids=None,
+                )
+            tool_approval_overrides = validate_tool_approval_overrides(
+                raw_tool_approval_overrides,
+                override_scope_tool_ids,
+            )
             updated = await db.update_agent_configuration_in_session(
                 session,
                 agent_id,
                 updates,
-                tool_ids=new_tool_ids if tool_assignment_update_requested else None,
+                tool_ids=resolved_tool_ids,
                 kb_ids=new_kb_ids if kb_update_requested else None,
                 skill_ids=new_skill_ids if skill_update_requested else None,
                 artifact_ids=new_artifact_ids if artifact_update_requested else None,
                 tool_approval_overrides=tool_approval_overrides,
+                preserve_existing_tool_sources=preserve_existing_tool_sources,
             )
             if updated is None:
                 raise LookupError(f"Sub-agent '{agent_id}' no longer exists")

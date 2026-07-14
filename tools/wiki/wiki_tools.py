@@ -100,7 +100,6 @@ def _format_page(path: str, content: str, updated_at: datetime) -> str:
 
 
 @tool(
-    agent=[],
     name="load_wiki",
     label="Load Wiki",
     description=(
@@ -201,7 +200,6 @@ async def load_wiki(
 
 
 @tool(
-    agent=[],
     name="write_wiki",
     label="Write Wiki",
     description=(
@@ -245,7 +243,6 @@ async def write_wiki(
 
 
 @tool(
-    agent=[],
     name="edit_wiki",
     label="Edit Wiki",
     description=(
@@ -296,7 +293,6 @@ async def edit_wiki(
 
 
 @tool(
-    agent=[],
     name="move_wiki",
     label="Move Wiki Page",
     description=(
@@ -351,7 +347,6 @@ async def move_wiki(
 
 
 @tool(
-    agent=[],
     name="delete_wiki",
     label="Delete Wiki",
     description=(

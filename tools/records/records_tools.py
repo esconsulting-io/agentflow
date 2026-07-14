@@ -357,7 +357,6 @@ def _build_custom_field_options(
 
 @depends_on_client("graphql")
 @tool(
-    agent=RECORDS_AGENT_NAME,
     name="search_records",
     cache="threshold",
     label="Search Records",
@@ -371,7 +370,7 @@ def _build_custom_field_options(
     tags=["records", "search", "graphql"],
     group="Records",
     icon="table_cells",
-    source_type="records",
+    timeline_source="records",
 )
 async def search_records(
     query: str,
@@ -444,7 +443,6 @@ async def search_records(
 
 @depends_on_client("graphql")
 @tool(
-    agent=RECORDS_AGENT_NAME,
     name="list_records",
     cache="threshold",
     label="List Records",
@@ -456,7 +454,7 @@ async def search_records(
     tags=["records", "list", "graphql"],
     group="Records",
     icon="table_cells",
-    source_type="records",
+    timeline_source="records",
 )
 def list_records(
     object_type: RecordObjectType,
@@ -544,7 +542,6 @@ async def _list_records_stream(
 
 @depends_on_client("graphql")
 @tool(
-    agent=RECORDS_AGENT_NAME,
     name="get_record_fields",
     cache="threshold",
     label="Get Record Fields",
@@ -557,7 +554,7 @@ async def _list_records_stream(
     tags=["records", "fields", "metadata", "graphql"],
     group="Records",
     icon="list_bullet",
-    source_type="records",
+    timeline_source="records",
 )
 async def get_record_fields(object_type: RecordObjectType) -> dict[str, Any]:
     """
@@ -602,7 +599,6 @@ async def get_record_fields(object_type: RecordObjectType) -> dict[str, Any]:
 
 @depends_on_client("graphql")
 @tool(
-    agent=RECORDS_AGENT_NAME,
     name="get_record",
     label="Get Record",
     description=(
@@ -612,7 +608,7 @@ async def get_record_fields(object_type: RecordObjectType) -> dict[str, Any]:
     tags=["records", "detail", "graphql"],
     group="Records",
     icon="circle_stack",
-    source_type="records",
+    timeline_source="records",
 )
 async def get_record(
     object_type: RecordObjectType,
@@ -639,7 +635,6 @@ async def get_record(
 
 @depends_on_client("graphql")
 @tool(
-    agent=["RecordsAgent", "MainAgent"],
     name="list_views",
     cache="threshold",
     label="List Views",
@@ -652,7 +647,7 @@ async def get_record(
     tags=["records", "views", "graphql"],
     group="Records",
     icon="queue_list",
-    source_type="records",
+    timeline_source="records",
 )
 async def list_views(
     object_type: RecordObjectType | None = None,
@@ -707,7 +702,6 @@ async def list_views(
 
 @depends_on_client("graphql")
 @tool(
-    agent=RECORDS_AGENT_NAME,
     name="get_view",
     label="Get View",
     description=(
@@ -718,7 +712,7 @@ async def list_views(
     tags=["records", "views", "graphql"],
     group="Records",
     icon="eye",
-    source_type="records",
+    timeline_source="records",
 )
 async def get_view(view_uuid: str) -> dict[str, Any]:
     """
@@ -788,7 +782,6 @@ async def get_view(view_uuid: str) -> dict[str, Any]:
 
 @depends_on_client("graphql")
 @tool(
-    agent=RECORDS_AGENT_NAME,
     name="record_metric_drilldown",
     label="Metric Drilldown",
     description=(
@@ -798,7 +791,7 @@ async def get_view(view_uuid: str) -> dict[str, Any]:
     tags=["records", "metrics", "graphql"],
     group="Records",
     icon="magnifying_glass",
-    source_type="records",
+    timeline_source="records",
 )
 async def record_metric_drilldown(
     object_type: RecordObjectType,
@@ -898,7 +891,6 @@ async def record_metric_drilldown(
 
 @depends_on_client("graphql")
 @tool(
-    agent=RECORDS_AGENT_NAME,
     name="update_record_field",
     label="Update Record Field",
     description=(
@@ -908,7 +900,7 @@ async def record_metric_drilldown(
     tags=["records", "write", "graphql"],
     group="Records",
     icon="pencil_square",
-    source_type="records",
+    timeline_source="records",
     require_approval=True,
 )
 async def update_record_field(
@@ -993,14 +985,13 @@ async def update_record_field(
 
 @depends_on_client("graphql")
 @tool(
-    agent=RECORDS_AGENT_NAME,
     name="update_account_owner",
     label="Update Account Owner",
     description="Assign an account owner through the GraphQL warehouse-backed mutation.",
     tags=["records", "accounts", "write", "graphql"],
     group="Records",
     icon="user_circle",
-    source_type="records",
+    timeline_source="records",
     require_approval=True,
 )
 async def update_account_owner(account_id: str, owner_user_id: str) -> dict[str, Any]:
@@ -1048,14 +1039,13 @@ async def update_account_owner(account_id: str, owner_user_id: str) -> dict[str,
 
 @depends_on_client("graphql")
 @tool(
-    agent=RECORDS_AGENT_NAME,
     name="update_contact_account",
     label="Update Contact Account",
     description="Set or clear the account linked to a contact.",
     tags=["records", "contacts", "write", "graphql"],
     group="Records",
     icon="link",
-    source_type="records",
+    timeline_source="records",
     require_approval=True,
 )
 async def update_contact_account(
@@ -1109,7 +1099,6 @@ async def update_contact_account(
 
 @depends_on_client("graphql")
 @tool(
-    agent=RECORDS_AGENT_NAME,
     name="create_record",
     label="Create Record",
     description=(
@@ -1123,7 +1112,7 @@ async def update_contact_account(
     tags=["records", "write", "graphql"],
     group="Records",
     icon="plus_circle",
-    source_type="records",
+    timeline_source="records",
     require_approval=True,
 )
 async def create_record(object_type: RecordObjectType, fields: RecordFields) -> dict[str, Any]:
@@ -1152,7 +1141,6 @@ async def create_record(object_type: RecordObjectType, fields: RecordFields) -> 
 
 @depends_on_client("graphql")
 @tool(
-    agent=RECORDS_AGENT_NAME,
     name="update_record",
     label="Update Record",
     description=(
@@ -1165,7 +1153,7 @@ async def create_record(object_type: RecordObjectType, fields: RecordFields) -> 
     tags=["records", "write", "graphql"],
     group="Records",
     icon="pencil_square",
-    source_type="records",
+    timeline_source="records",
     require_approval=True,
 )
 async def update_record(object_type: RecordObjectType, record_id: str, fields: RecordFields) -> dict[str, Any]:
@@ -1196,7 +1184,6 @@ async def update_record(object_type: RecordObjectType, record_id: str, fields: R
 
 @depends_on_client("graphql")
 @tool(
-    agent=RECORDS_AGENT_NAME,
     name="delete_record",
     label="Delete Record",
     description=(
@@ -1208,7 +1195,7 @@ async def update_record(object_type: RecordObjectType, record_id: str, fields: R
     tags=["records", "write", "graphql"],
     group="Records",
     icon="trash",
-    source_type="records",
+    timeline_source="records",
     require_approval=True,
 )
 async def delete_record(object_type: RecordObjectType, record_id: str) -> dict[str, Any]:
@@ -1234,7 +1221,6 @@ async def delete_record(object_type: RecordObjectType, record_id: str) -> dict[s
 
 @depends_on_client("graphql")
 @tool(
-    agent=RECORDS_AGENT_NAME,
     name="batch_create_records",
     cache="always",
     label="Batch Create Records",
@@ -1247,7 +1233,7 @@ async def delete_record(object_type: RecordObjectType, record_id: str) -> dict[s
     tags=["records", "write", "graphql", "batch"],
     group="Records",
     icon="plus_circle",
-    source_type="records",
+    timeline_source="records",
     require_approval=True,
 )
 async def batch_create_records(object_type: RecordObjectType, records: BatchCreateItems) -> dict[str, Any]:
@@ -1298,7 +1284,6 @@ async def batch_create_records(object_type: RecordObjectType, records: BatchCrea
 
 @depends_on_client("graphql")
 @tool(
-    agent=RECORDS_AGENT_NAME,
     name="batch_update_records",
     cache="always",
     label="Batch Update Records",
@@ -1311,7 +1296,7 @@ async def batch_create_records(object_type: RecordObjectType, records: BatchCrea
     tags=["records", "write", "graphql", "batch"],
     group="Records",
     icon="pencil_square",
-    source_type="records",
+    timeline_source="records",
     require_approval=True,
 )
 async def batch_update_records(object_type: RecordObjectType, updates: BatchUpdateItems) -> dict[str, Any]:
@@ -1384,7 +1369,6 @@ async def batch_update_records(object_type: RecordObjectType, updates: BatchUpda
 
 @depends_on_client("graphql")
 @tool(
-    agent=RECORDS_AGENT_NAME,
     name="batch_delete_records",
     cache="always",
     label="Batch Delete Records",
@@ -1396,7 +1380,7 @@ async def batch_update_records(object_type: RecordObjectType, updates: BatchUpda
     tags=["records", "write", "graphql", "batch"],
     group="Records",
     icon="trash",
-    source_type="records",
+    timeline_source="records",
     require_approval=True,
 )
 async def batch_delete_records(object_type: RecordObjectType, record_ids: BatchRecordIds) -> dict[str, Any]:
@@ -1457,7 +1441,6 @@ async def batch_delete_records(object_type: RecordObjectType, record_ids: BatchR
 
 @depends_on_client("graphql")
 @tool(
-    agent=RECORDS_AGENT_NAME,
     name="create_custom_field",
     label="Create Custom Field",
     description=(
@@ -1468,7 +1451,7 @@ async def batch_delete_records(object_type: RecordObjectType, record_ids: BatchR
     tags=["records", "write", "graphql", "fields"],
     group="Records",
     icon="table_cells",
-    source_type="records",
+    timeline_source="records",
     require_approval=True,
 )
 async def create_custom_field(
@@ -1559,14 +1542,13 @@ async def create_custom_field(
 
 @depends_on_client("graphql")
 @tool(
-    agent=RECORDS_AGENT_NAME,
     name="describe_picklist",
     label="Describe Picklist",
     description="Get active picklist/dropdown values for a specific field by name.",
     tags=["records", "fields", "picklist", "graphql"],
     group="Records",
     icon="list_bullet",
-    source_type="records",
+    timeline_source="records",
 )
 async def describe_picklist(
     field_name: str,
@@ -1614,7 +1596,6 @@ async def describe_picklist(
 
 @depends_on_client("graphql")
 @tool(
-    agent=RECORDS_AGENT_NAME,
     name="list_custom_object_schemas",
     label="List Custom Object Schemas",
     description=(
@@ -1624,7 +1605,7 @@ async def describe_picklist(
     tags=["records", "entities", "custom", "schema", "graphql"],
     group="Records",
     icon="list_bullet",
-    source_type="records",
+    timeline_source="records",
 )
 async def list_custom_object_schemas(
     parent_schema_uuid: str | None = None,
@@ -1662,7 +1643,6 @@ async def list_custom_object_schemas(
 
 @depends_on_client("graphql")
 @tool(
-    agent=RECORDS_AGENT_NAME,
     name="search_custom_objects",
     label="Search Custom Objects",
     description=(
@@ -1673,7 +1653,7 @@ async def list_custom_object_schemas(
     tags=["records", "entities", "custom", "graphql"],
     group="Records",
     icon="table_cells",
-    source_type="records",
+    timeline_source="records",
 )
 async def search_custom_objects(
     entity_uuid: str | None = None,

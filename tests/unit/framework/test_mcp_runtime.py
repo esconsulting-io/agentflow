@@ -484,7 +484,7 @@ async def test_tool_service_create_mcp_tool_persists_null_function_code(monkeypa
 
     assert saved_tools == [created]
     assert created.function_code is None
-    assert created.tool_type == "mcp"
+    assert created.source == "mcp_server"
     assert created.is_active is False
     assert created.metadata[TOOL_INACTIVE_REASON_KEY] == TOOL_INACTIVE_REASON_GLOBAL_DISABLED
     assert created.configuration["require_approval"] is True
@@ -530,7 +530,7 @@ def test_tool_service_mcp_hydration_rejects_non_boolean_require_approval() -> No
         name="mcp_retail_demo_return_policy",
         description="Return policy",
         function_code=None,
-        tool_type="mcp",
+        source="mcp_server",
         configuration={
             "require_approval": "false",
             "mcp": {
@@ -564,7 +564,7 @@ def test_tool_service_mcp_contract_rejects_ignored_top_level_config() -> None:
                 "parameters": {},
                 "require_approval": True,
             },
-            tool_type="mcp",
+            source="mcp_server",
         )
 
 

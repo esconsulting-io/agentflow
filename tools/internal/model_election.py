@@ -440,7 +440,6 @@ def _format_answer(tally: dict[str, Any]) -> str:
 
 
 @tool(
-    agent=["MainAgent"],
     name=_TOOL_NAME,
     label="Run a Model Election",
     description=(

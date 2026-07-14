@@ -1573,10 +1573,6 @@ class McpOauthState(Base):
 class ToolModel(Base):
     """Tool table for persistent tool storage.
 
-    Tools can be:
-    - System tools: Code-based tools from tools/ directory (is_system_tool=True)
-    - User tools: Created via UI/API (is_system_tool=False)
-
     Tool-agent assignments are managed via the agent_tools junction table.
     """
 
@@ -1599,10 +1595,8 @@ class ToolModel(Base):
     # args_schema, param_descriptions, examples, secure_execution, execution_timeout,
     # llm_usage, credentials, approval_config
 
-    # Classification
-    is_system_tool = Column(Boolean, default=False, nullable=False)
-    tool_type = Column(String(50), default="custom", nullable=False)
-    # tool_type: 'custom', 'integration', 'utility', 'research', 'internal', etc.
+    # Lifecycle owner: system, mcp_server, toolkit, or custom.
+    source = Column(String(32), nullable=False)
 
     # Metadata
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
@@ -1613,10 +1607,13 @@ class ToolModel(Base):
     # Indexes
     __table_args__ = (
         Index("idx_tools_name_unique", "name", unique=True),
-        Index("idx_tools_system_tool", "is_system_tool"),
         Index("idx_tools_is_active", "is_active"),
-        Index("idx_tools_tool_type", "tool_type"),
+        Index("idx_tools_source", "source"),
         Index("idx_tools_created_by_user", "created_by_user_id"),
+        CheckConstraint(
+            "source IN ('system', 'mcp_server', 'toolkit', 'custom')",
+            name="check_tools_source",
+        ),
         CheckConstraint("jsonb_typeof(extra_metadata) = 'object'", name="check_tools_extra_metadata_object"),
     )
 

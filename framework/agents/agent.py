@@ -102,7 +102,6 @@ from framework.observability.llmobs import (
     start_llmobs_span,
 )
 from framework.prompts.templates import REFINEMENT_PROMPT, REFINEMENT_PROMPT_NO_CRITIQUE
-from framework.registry import tool_registry
 from framework.services import ServiceRegistry
 from framework.services.artifact_service import artifact_creator_part_id
 from framework.services.conversation_service import ConversationService
@@ -120,7 +119,6 @@ from framework.streaming.artifact_middleware import (
     ArtifactMiddleware,
     supersede_streamed_artifacts,
 )
-from framework.tools.discovery import import_internal_capability_modules
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE, ToolProgress, get_live_stream_content_type
 from framework.tools.runtime_context import build_tool_runtime_context
 from framework.tools.tool import TOOL_RUNTIME_VISIBILITY_GOAL_MODE, Tool
@@ -4868,16 +4866,10 @@ class Agent(PromptMixin, Executable):
         request_context: RuntimeContext | None = None,
         cancellation_token: asyncio.Event | None = None,
     ) -> AsyncIterator[Event]:
-        """Execute the reflection capability tool with standard argument threading."""
-        tool = self.tool_manager.get_tool(REFLECTION_TOOL_NAME)
-        if tool is None:
-            capability_tools = tool_registry.get_capability_tools()
-            if REFLECTION_TOOL_NAME not in capability_tools:
-                import_internal_capability_modules()
-                capability_tools = tool_registry.get_capability_tools()
-            tool = capability_tools.get(REFLECTION_TOOL_NAME)
-        if tool is None:
-            raise ValueError("Reflection tool not found")
+        """Execute the internal reflection evaluator with standard argument threading."""
+        from tools.internal.reflection import get_reflection_tool
+
+        tool = get_reflection_tool()
 
         # Reflection uses tools/internal/reflection.py's dedicated judge config;
         # per-call agent model overrides would make the quality gate inconsistent.

@@ -87,7 +87,7 @@ def _external_resolver_module_name(path: Path) -> str:
 
 def _loaded_module_for_path(path: Path) -> str | None:
     resolved = path.resolve()
-    for module_name, module in sys.modules.items():
+    for module_name, module in list(sys.modules.items()):
         origin = getattr(getattr(module, "__spec__", None), "origin", None) or getattr(module, "__file__", None)
         if origin and Path(origin).resolve() == resolved:
             return module_name

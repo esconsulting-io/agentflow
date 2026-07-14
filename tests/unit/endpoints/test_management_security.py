@@ -31,17 +31,10 @@ def test_tool_module_name_normalizes_default_from_tool_name() -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize(
-    ("role", "expected_type"),
-    [
-        (ExecutionType.TOOL, "regular"),
-        (ExecutionType.SUB_AGENT, "sub_agent"),
-    ],
-)
-async def test_tool_info_exposes_runtime_execution_type(
+@pytest.mark.parametrize("role", [ExecutionType.TOOL, ExecutionType.SUB_AGENT])
+async def test_tool_info_does_not_classify_by_runtime_execution_type(
     monkeypatch: pytest.MonkeyPatch,
     role: ExecutionType,
-    expected_type: str,
 ) -> None:
     async def no_integration_availability(_tool):
         return None
@@ -67,7 +60,8 @@ async def test_tool_info_exposes_runtime_execution_type(
         "agent-1",
     )
 
-    assert response.tool_type == expected_type
+    assert response.source == "system"
+    assert [(agent.id, agent.name) for agent in response.agents] == [("agent-1", "MainAgent")]
 
 
 def test_tool_module_name_rejects_path_segments() -> None:
@@ -242,6 +236,24 @@ def test_tool_payload_validates_integration_dependencies() -> None:
 
     with pytest.raises(ValidationError):
         ToolRegistrationRequest(**base_payload, integration_dependencies=[{"provider_id": "not_a_provider"}])
+
+
+def test_persisted_tool_mutation_allows_any_tenant_admin() -> None:
+    """Edit/delete authorization is tenant-admin, enforced upstream — not
+    creator equality. Tools created by departed users stay manageable."""
+    tool = SimpleNamespace(source="custom", created_by_user_id="auth0|departed-user")
+
+    management_endpoints._require_can_mutate_persisted_tool(tool)
+
+
+def test_persisted_tool_mutation_rejects_system_tools() -> None:
+    tool = SimpleNamespace(source="system", created_by_user_id=None)
+
+    with pytest.raises(HTTPException) as exc_info:
+        management_endpoints._require_can_mutate_persisted_tool(tool)
+
+    assert exc_info.value.status_code == 403
+    assert "System tools" in exc_info.value.detail
 
 
 def test_tool_execution_policy_payload_rejects_coerced_supports_async() -> None:

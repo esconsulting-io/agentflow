@@ -47,7 +47,6 @@ def _redact_newsapi_text(value: str) -> str:
 
 
 @tool(
-    agent="ResearchAgent",
     label="Get Company News",
     description=(
         'Fetch company news and announcements from NewsAPI. On failure returns {"success": false, '

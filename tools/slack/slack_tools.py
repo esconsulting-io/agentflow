@@ -10,7 +10,7 @@ from typing import Annotated, Any, Literal
 
 from pydantic import Field
 
-from config.settings import AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED, MAIN_AGENT_NAME
+from config.settings import AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED
 from framework.attachments import resolve_file_attachments
 from framework.base_client import depends_on_client
 from framework.context.tool_context import get_bearer_token, get_tenant_id, get_user_id
@@ -202,7 +202,7 @@ def _slack_action_payload(
     tags=["slack", "channels", "list", "graphql"],
     group="Slack",
     icon="slack",
-    source_type="slack",
+    timeline_source="slack",
     integration_dependencies=_slack_dependency("channels_read"),
 )
 async def list_slack_channels(
@@ -314,7 +314,7 @@ async def list_slack_channels(
     tags=["slack", "users", "lookup", "graphql"],
     group="Slack",
     icon="slack",
-    source_type="slack",
+    timeline_source="slack",
     integration_dependencies=_slack_dependency("users_read"),
 )
 async def find_slack_users(
@@ -381,7 +381,7 @@ async def find_slack_users(
     tags=["slack", "history", "messages", "graphql"],
     group="Slack",
     icon="slack",
-    source_type="slack",
+    timeline_source="slack",
     evictable=True,
     integration_dependencies=_slack_dependency("message_history"),
 )
@@ -464,7 +464,7 @@ async def get_slack_channel_history(
     tags=["slack", "thread", "history", "messages", "graphql"],
     group="Slack",
     icon="slack",
-    source_type="slack",
+    timeline_source="slack",
     evictable=True,
     integration_dependencies=_slack_dependency("message_history"),
 )
@@ -540,7 +540,6 @@ async def get_slack_thread_replies(
 
 @depends_on_client("graphql")
 @tool(
-    agent=[MAIN_AGENT_NAME],
     name="post_meeting_notes_to_slack",
     label="Post Meeting Notes",
     description=(
@@ -550,7 +549,7 @@ async def get_slack_thread_replies(
     tags=["slack", "notes", "meeting", "post", "graphql"],
     group="Slack",
     icon="slack",
-    source_type="slack",
+    timeline_source="slack",
     require_approval=True,
     integration_dependencies=_slack_dependency("message_send"),
 )
@@ -886,7 +885,6 @@ async def _send_slack_message_via_graphql(
 
 @depends_on_client("graphql")
 @tool(
-    agent=[MAIN_AGENT_NAME],
     name="send_slack_message",
     label="Send Slack Message",
     description=(
@@ -900,7 +898,7 @@ async def _send_slack_message_via_graphql(
     tags=["slack", "message", "send", "file", "graphql"],
     group="Slack",
     icon="slack",
-    source_type="slack",
+    timeline_source="slack",
     require_approval=True,
     integration_dependencies=_slack_dependency("message_send"),
 )
@@ -992,7 +990,6 @@ async def send_slack_message(
 
 @depends_on_client("graphql")
 @tool(
-    agent=[MAIN_AGENT_NAME],
     name="add_slack_reaction",
     label="Add Slack Reaction",
     description=(
@@ -1003,7 +1000,7 @@ async def send_slack_message(
     tags=["slack", "reaction", "graphql"],
     group="Slack",
     icon="slack",
-    source_type="slack",
+    timeline_source="slack",
     integration_dependencies=_slack_dependency("reactions_write"),
 )
 async def add_slack_reaction(
@@ -1042,7 +1039,6 @@ async def add_slack_reaction(
 
 @depends_on_client("graphql")
 @tool(
-    agent=[MAIN_AGENT_NAME],
     name="send_slack_dm",
     label="Send Slack Direct Message",
     description=(
@@ -1053,7 +1049,7 @@ async def add_slack_reaction(
     tags=["slack", "message", "send", "dm", "graphql"],
     group="Slack",
     icon="slack",
-    source_type="slack",
+    timeline_source="slack",
     require_approval=True,
     integration_dependencies=_slack_dependency("message_send"),
 )
@@ -1208,7 +1204,7 @@ async def _upload_slack_files(
     tags=["slack", "search", "messages", "graphql"],
     group="Slack",
     icon="slack",
-    source_type="slack",
+    timeline_source="slack",
     evictable=True,
     integration_dependencies=_slack_dependency("message_search"),
 )

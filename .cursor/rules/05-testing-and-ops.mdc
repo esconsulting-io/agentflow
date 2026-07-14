@@ -330,7 +330,7 @@ from framework.agents.agent_factory import AgentFactory
 ### Meta-Loop Directive
 `meta/program.md` defines the editable surface (what the meta-agent can change) and fixed boundary (what it cannot). Proposals are written to `meta/proposals/`. State persists in `meta/state.json`.
 
-**Editable surface**: agent prompts, prompt blocks, prompt registry, agent decorator params (`enable_reflection`, LLM config), tool decorator metadata (`description=`, `agent=`).
+**Editable surface**: agent prompts, prompt blocks, prompt registry, agent decorator params (`enable_reflection`, LLM config), tool decorator metadata (`description=`), and bundled tool-to-agent assignments in `agents/tool_defaults.py` (`@tool` no longer accepts an `agent=` consumer).
 
 **Fixed boundary**: `framework/agents/agent.py`, `framework/database/`, `framework/llm/`, `framework/decorators/`, `app/endpoints/`, `migrations/`, tests.
 
@@ -371,7 +371,7 @@ Dashboard API docs: `POST /api/runs` with `{dataset_id, tag, commit_sha, scores[
 
 ## Troubleshooting
 - **Import errors**: Run from project root with venv activated (`source venv/bin/activate`)
-- **Tool not found**: Check `@tool(agent=...)`, tenant bootstrap/tool sync, and agent discovery in `agents/__init__.py`
+- **Tool not found**: Check tool discovery, `agents/tool_defaults.py` for bundled defaults, and active `agent_tools` rows
 - **KB issues**: Verify PostgreSQL running and PGVector extension installed
 - **Streaming**: Check CORS settings, use `framework/utils/sse.py` helper
 - **Migration conflicts**: `alembic heads` then merge if multiple

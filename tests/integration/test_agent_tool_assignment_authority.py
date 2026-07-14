@@ -14,6 +14,7 @@ from framework.database.connection import parse_database_url
 from framework.database.migration_models import Agent, ToolModel
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.registry import TenantToolState, tool_registry
+from framework.services.agent_resource_tool_requirements import resolve_agent_tool_snapshot
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.customer_toolkit_service import _deactivate_tool, _reactivate_tool
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
@@ -44,14 +45,14 @@ async def test_canonical_reader_counts_only_active_direct_catalog_assignments() 
                     id=active_catalog_tool_id,
                     name=active_catalog_tool_name,
                     description="Active reader probe",
-                    is_system_tool=False,
+                    source="custom",
                     is_active=True,
                 ),
                 ToolModel(
                     id=deactivated_catalog_tool_id,
                     name=deactivated_catalog_tool_name,
                     description="Inactive reader probe",
-                    is_system_tool=False,
+                    source="custom",
                     is_active=True,
                 ),
             ]
@@ -120,40 +121,31 @@ async def test_noop_system_tool_convergence_leaves_updated_at_stable(monkeypatch
         "framework.tools.discovery.import_tool_modules",
         lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
     )
+    monkeypatch.setattr("agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS", {})
 
     with tool_registry._lock:
         original_tools = dict(tool_registry._tools_by_name)
         original_ids = dict(tool_registry._tools_by_id)
-        original_targets = {name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()}
-        original_role_targets = {
-            name: set(targets) for name, targets in tool_registry._decorator_declared_role_targets.items()
-        }
         tool_registry._tools_by_name = {tool_name: runtime_tool}
         tool_registry._tools_by_id = {runtime_tool.id: runtime_tool}
-        tool_registry._decorator_declared_targets.clear()
-        tool_registry._decorator_declared_role_targets.clear()
 
     try:
-        await state.sync_decorator_targets_to_db(database)
+        await state.sync_system_tools_to_db(database)
         first_updated_at = await _tool_updated_at(database, tool_name)
         assert first_updated_at is not None
 
         # No-op convergence: identical description/config/active must not touch updated_at.
-        await state.sync_decorator_targets_to_db(database)
+        await state.sync_system_tools_to_db(database)
         assert await _tool_updated_at(database, tool_name) == first_updated_at
 
         # A real change still advances updated_at (each sync runs its own transaction).
         runtime_tool.description = "Convergence probe v2"
-        await state.sync_decorator_targets_to_db(database)
+        await state.sync_system_tools_to_db(database)
         assert await _tool_updated_at(database, tool_name) > first_updated_at
     finally:
         with tool_registry._lock:
             tool_registry._tools_by_name = original_tools
             tool_registry._tools_by_id = original_ids
-            tool_registry._decorator_declared_targets.clear()
-            tool_registry._decorator_declared_targets.update(original_targets)
-            tool_registry._decorator_declared_role_targets.clear()
-            tool_registry._decorator_declared_role_targets.update(original_role_targets)
         async with database.async_session_factory() as session:
             await session.execute(text("DELETE FROM tools WHERE name = :tool_name"), {"tool_name": tool_name})
             await session.commit()
@@ -205,42 +197,35 @@ async def test_user_add_and_remove_override_seed_default_through_later_convergen
         "framework.tools.discovery.import_tool_modules",
         lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
     )
+    monkeypatch.setattr(
+        "agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS",
+        {agent_name: frozenset({tool_name})},
+    )
 
     with tool_registry._lock:
         original_tools = dict(tool_registry._tools_by_name)
         original_ids = dict(tool_registry._tools_by_id)
-        original_targets = {name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()}
-        original_role_targets = {
-            name: set(targets) for name, targets in tool_registry._decorator_declared_role_targets.items()
-        }
         tool_registry._tools_by_name = {tool_name: runtime_tool}
         tool_registry._tools_by_id = {runtime_tool.id: runtime_tool}
-        tool_registry._decorator_declared_targets.clear()
-        tool_registry._decorator_declared_targets[tool_name] = {agent_name}
-        tool_registry._decorator_declared_role_targets.clear()
 
     try:
-        await state.sync_decorator_targets_to_db(database)
+        await state.sync_system_tools_to_db(database)
         assert await _assignment(database, agent_id, tool_name) == (True, SYSTEM_DEFAULT_ASSIGNMENT_SOURCE)
         tool_id = await _tool_id(database, tool_name)
 
         await database.unassign_tool_from_agent(agent_id, tool_id)
         assert await _assignment(database, agent_id, tool_name) == (False, USER_ASSIGNMENT_SOURCE)
-        await state.sync_decorator_targets_to_db(database)
+        await state.sync_system_tools_to_db(database)
         assert await _assignment(database, agent_id, tool_name) == (False, USER_ASSIGNMENT_SOURCE)
 
         await database.assign_tool_to_agent(agent_id, tool_id)
         assert await _assignment(database, agent_id, tool_name) == (True, USER_ASSIGNMENT_SOURCE)
-        await state.sync_decorator_targets_to_db(database)
+        await state.sync_system_tools_to_db(database)
         assert await _assignment(database, agent_id, tool_name) == (True, USER_ASSIGNMENT_SOURCE)
     finally:
         with tool_registry._lock:
             tool_registry._tools_by_name = original_tools
             tool_registry._tools_by_id = original_ids
-            tool_registry._decorator_declared_targets.clear()
-            tool_registry._decorator_declared_targets.update(original_targets)
-            tool_registry._decorator_declared_role_targets.clear()
-            tool_registry._decorator_declared_role_targets.update(original_role_targets)
         async with database.async_session_factory() as session:
             await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
             await session.execute(text("DELETE FROM tools WHERE name = :tool_name"), {"tool_name": tool_name})
@@ -280,14 +265,14 @@ async def test_user_snapshot_preserves_existing_choices_and_receives_future_defa
                     id=assigned_tool_id,
                     name=assigned_tool_name,
                     description="Selected snapshot probe",
-                    is_system_tool=False,
+                    source="custom",
                     is_active=True,
                 ),
                 ToolModel(
                     id=omitted_tool_id,
                     name=omitted_tool_name,
                     description="Omitted snapshot probe",
-                    is_system_tool=False,
+                    source="custom",
                     is_active=True,
                 ),
             ]
@@ -302,27 +287,24 @@ async def test_user_snapshot_preserves_existing_choices_and_receives_future_defa
         "framework.tools.discovery.import_tool_modules",
         lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
     )
+    monkeypatch.setattr(
+        "agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS",
+        {
+            empty_agent_name: frozenset({future_tool_name}),
+            partial_agent_name: frozenset({future_tool_name}),
+            full_agent_name: frozenset({future_tool_name}),
+            control_agent_name: frozenset({future_tool_name}),
+        },
+    )
 
     with tool_registry._lock:
         original_tools = dict(tool_registry._tools_by_name)
         original_ids = dict(tool_registry._tools_by_id)
-        original_targets = {name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()}
-        original_role_targets = {
-            name: set(targets) for name, targets in tool_registry._decorator_declared_role_targets.items()
-        }
         tool_registry._tools_by_name = {future_tool_name: future_tool}
         tool_registry._tools_by_id = {future_tool.id: future_tool}
-        tool_registry._decorator_declared_targets.clear()
-        tool_registry._decorator_declared_targets[future_tool_name] = {
-            empty_agent_name,
-            partial_agent_name,
-            full_agent_name,
-            control_agent_name,
-        }
-        tool_registry._decorator_declared_role_targets.clear()
 
     try:
-        await state.sync_decorator_targets_to_db(database)
+        await state.sync_system_tools_to_db(database)
 
         for agent_id in (empty_agent_id, partial_agent_id, full_agent_id, control_agent_id):
             assert await _assignment(database, agent_id, future_tool_name) == (
@@ -333,10 +315,6 @@ async def test_user_snapshot_preserves_existing_choices_and_receives_future_defa
         with tool_registry._lock:
             tool_registry._tools_by_name = original_tools
             tool_registry._tools_by_id = original_ids
-            tool_registry._decorator_declared_targets.clear()
-            tool_registry._decorator_declared_targets.update(original_targets)
-            tool_registry._decorator_declared_role_targets.clear()
-            tool_registry._decorator_declared_role_targets.update(original_role_targets)
         async with database.async_session_factory() as session:
             await session.execute(
                 text("DELETE FROM agents WHERE id = ANY(CAST(:agent_ids AS text[]))"),
@@ -370,7 +348,7 @@ async def test_global_tool_delete_and_reactivate_preserve_default_provenance(
                 id=customer_tool_id,
                 name=customer_tool_name,
                 description="Customer tool provenance probe",
-                is_system_tool=False,
+                source="toolkit",
                 is_active=True,
             )
         )
@@ -393,7 +371,7 @@ async def test_global_tool_delete_and_reactivate_preserve_default_provenance(
         await session.commit()
 
     async with database.async_session_factory() as session:
-        await _deactivate_tool(session, str(customer_tool_id), customer_tool_name)
+        await _deactivate_tool(session, str(customer_tool_id))
         await session.commit()
     assert await _assignment(database, agent_id, customer_tool_name) == (
         False,
@@ -401,10 +379,10 @@ async def test_global_tool_delete_and_reactivate_preserve_default_provenance(
     )
 
     async with database.async_session_factory() as session:
-        await _reactivate_tool(session, str(customer_tool_id), [agent_id])
+        await _reactivate_tool(session, str(customer_tool_id))
         await session.commit()
     assert await _assignment(database, agent_id, customer_tool_name) == (
-        True,
+        False,
         SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
     )
 
@@ -412,22 +390,19 @@ async def test_global_tool_delete_and_reactivate_preserve_default_provenance(
         "framework.tools.discovery.import_tool_modules",
         lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
     )
+    monkeypatch.setattr(
+        "agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS",
+        {agent_name: frozenset({future_tool_name})},
+    )
 
     with tool_registry._lock:
         original_tools = dict(tool_registry._tools_by_name)
         original_ids = dict(tool_registry._tools_by_id)
-        original_targets = {name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()}
-        original_role_targets = {
-            name: set(targets) for name, targets in tool_registry._decorator_declared_role_targets.items()
-        }
         tool_registry._tools_by_name = {future_tool_name: future_tool}
         tool_registry._tools_by_id = {future_tool.id: future_tool}
-        tool_registry._decorator_declared_targets.clear()
-        tool_registry._decorator_declared_targets[future_tool_name] = {agent_name}
-        tool_registry._decorator_declared_role_targets.clear()
 
     try:
-        await state.sync_decorator_targets_to_db(database)
+        await state.sync_system_tools_to_db(database)
         assert await _assignment(database, agent_id, future_tool_name) == (
             True,
             SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
@@ -436,10 +411,6 @@ async def test_global_tool_delete_and_reactivate_preserve_default_provenance(
         with tool_registry._lock:
             tool_registry._tools_by_name = original_tools
             tool_registry._tools_by_id = original_ids
-            tool_registry._decorator_declared_targets.clear()
-            tool_registry._decorator_declared_targets.update(original_targets)
-            tool_registry._decorator_declared_role_targets.clear()
-            tool_registry._decorator_declared_role_targets.update(original_role_targets)
         async with database.async_session_factory() as session:
             await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
             await session.execute(
@@ -471,21 +442,21 @@ async def test_exact_empty_selection_and_invalid_names_are_atomic() -> None:
                         id=assigned_tool_id,
                         name=assigned_tool_name,
                         description="active assignment probe",
-                        is_system_tool=False,
+                        source="custom",
                         is_active=True,
                     ),
                     ToolModel(
                         id=unselected_tool_id,
                         name=unselected_tool_name,
                         description="other assignment probe",
-                        is_system_tool=False,
+                        source="custom",
                         is_active=True,
                     ),
                     ToolModel(
                         id=inactive_catalog_tool_id,
                         name=inactive_catalog_tool_name,
                         description="inactive assignment probe",
-                        is_system_tool=False,
+                        source="custom",
                         is_active=False,
                     ),
                 ]
@@ -555,7 +526,7 @@ async def test_full_agent_configuration_failure_rolls_back_every_assignment() ->
                     id=tool_id,
                     name=tool_name,
                     description="configuration transaction probe",
-                    is_system_tool=False,
+                    source="custom",
                     is_active=True,
                 )
             )
@@ -579,5 +550,289 @@ async def test_full_agent_configuration_failure_rolls_back_every_assignment() ->
         async with database.async_session_factory() as session:
             await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
             await session.execute(text("DELETE FROM tools WHERE id = :tool_id"), {"tool_id": tool_id})
+            await session.commit()
+        await database.close()
+
+
+async def _seed_active_tool(database: PostgreSQLDatabase, tool_id, tool_name: str) -> None:
+    async with database.async_session_factory() as session:
+        session.add(
+            ToolModel(
+                id=tool_id,
+                name=tool_name,
+                description="preserve-provenance probe",
+                source="custom",
+                is_active=True,
+            )
+        )
+        await session.commit()
+
+
+async def _seed_assignment(
+    database: PostgreSQLDatabase,
+    agent_id: str,
+    tool_id,
+    assignment_source: str,
+    *,
+    is_active: bool = True,
+) -> None:
+    async with database.async_session_factory() as session:
+        await session.execute(
+            text("""
+                INSERT INTO agent_tools (agent_id, tool_id, config, is_active, assignment_source)
+                VALUES (:agent_id, CAST(:tool_id AS uuid), '{}'::jsonb, :is_active, :assignment_source)
+            """),
+            {
+                "agent_id": agent_id,
+                "tool_id": str(tool_id),
+                "is_active": is_active,
+                "assignment_source": assignment_source,
+            },
+        )
+        await session.commit()
+
+
+async def test_resource_only_update_preserves_provenance_and_creates_no_off_rows(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A resource-only (preserve) snapshot keeps provenance, grants required tools,
+    creates no off-rows, and leaves later system convergence able to grant defaults."""
+    database = await _make_database()
+    suffix = uuid4().hex
+    agent_id = f"preserve-provenance-{suffix}"
+    agent_name = f"PreserveProvenance{suffix}"
+    user_tool_id = uuid4()
+    system_tool_id = uuid4()
+    unrelated_tool_id = uuid4()
+    required_tool_id = uuid4()
+    user_tool_name = f"preserve_user_{suffix}"
+    system_tool_name = f"preserve_system_{suffix}"
+    unrelated_tool_name = f"preserve_unrelated_{suffix}"
+    required_tool_name = f"preserve_required_{suffix}"
+    future_tool_name = f"preserve_future_{suffix}"
+    future_tool = Tool(name=future_tool_name, description="Future default probe", func=lambda: {"ok": True})
+    state = TenantToolState()
+
+    async with database.async_session_factory() as session:
+        session.add(Agent(id=agent_id, name=agent_name, is_system_agent=False))
+        await session.commit()
+    await _seed_active_tool(database, user_tool_id, user_tool_name)
+    await _seed_active_tool(database, system_tool_id, system_tool_name)
+    await _seed_active_tool(database, unrelated_tool_id, unrelated_tool_name)
+    await _seed_active_tool(database, required_tool_id, required_tool_name)
+    await _seed_assignment(database, agent_id, user_tool_id, USER_ASSIGNMENT_SOURCE)
+    await _seed_assignment(database, agent_id, system_tool_id, SYSTEM_DEFAULT_ASSIGNMENT_SOURCE)
+
+    try:
+        # Resource-only update: the desired set is the current active tools plus a
+        # newly-required tool (as the service computes after expanding a resource).
+        await database.update_agent_configuration(
+            agent_id,
+            {},
+            tool_ids=[str(user_tool_id), str(system_tool_id), str(required_tool_id)],
+            preserve_existing_tool_sources=True,
+        )
+
+        assert await _assignment(database, agent_id, system_tool_name) == (True, SYSTEM_DEFAULT_ASSIGNMENT_SOURCE)
+        assert await _assignment(database, agent_id, user_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
+        # Newly-required rows are stamped user-owned so default reassignment pruning cannot flap them.
+        assert await _assignment(database, agent_id, required_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
+        # No off-row is written for an unrelated catalog tool.
+        assert await _assignment(database, agent_id, unrelated_tool_name) is None
+
+        # System convergence can still grant a brand-new manifest default afterwards.
+        monkeypatch.setattr(
+            "framework.tools.discovery.import_tool_modules",
+            lambda *_args, **_kwargs: SimpleNamespace(failed_modules={}),
+        )
+        monkeypatch.setattr(
+            "agents.tool_defaults.SYSTEM_AGENT_TOOL_DEFAULTS",
+            {agent_name: frozenset({future_tool_name})},
+        )
+        with tool_registry._lock:
+            original_tools = dict(tool_registry._tools_by_name)
+            original_ids = dict(tool_registry._tools_by_id)
+            tool_registry._tools_by_name = {future_tool_name: future_tool}
+            tool_registry._tools_by_id = {future_tool.id: future_tool}
+        try:
+            await state.sync_system_tools_to_db(database)
+            assert await _assignment(database, agent_id, future_tool_name) == (True, SYSTEM_DEFAULT_ASSIGNMENT_SOURCE)
+        finally:
+            with tool_registry._lock:
+                tool_registry._tools_by_name = original_tools
+                tool_registry._tools_by_id = original_ids
+    finally:
+        async with database.async_session_factory() as session:
+            await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
+            await session.execute(
+                text("DELETE FROM tools WHERE name = ANY(CAST(:tool_names AS text[]))"),
+                {
+                    "tool_names": [
+                        user_tool_name,
+                        system_tool_name,
+                        unrelated_tool_name,
+                        required_tool_name,
+                        future_tool_name,
+                    ]
+                },
+            )
+            await session.commit()
+        await database.close()
+
+
+async def test_explicit_tool_update_flips_snapshot_to_user_owned() -> None:
+    """An explicit tool_ids update writes an exact user-owned snapshot: it deactivates
+    the omitted rows (including a prior system_default) and flips their provenance."""
+    database = await _make_database()
+    suffix = uuid4().hex
+    agent_id = f"explicit-user-owned-{suffix}"
+    agent_name = f"ExplicitUserOwned{suffix}"
+    user_tool_id = uuid4()
+    system_tool_id = uuid4()
+    user_tool_name = f"explicit_user_{suffix}"
+    system_tool_name = f"explicit_system_{suffix}"
+
+    async with database.async_session_factory() as session:
+        session.add(Agent(id=agent_id, name=agent_name, is_system_agent=False))
+        await session.commit()
+    await _seed_active_tool(database, user_tool_id, user_tool_name)
+    await _seed_active_tool(database, system_tool_id, system_tool_name)
+    await _seed_assignment(database, agent_id, user_tool_id, USER_ASSIGNMENT_SOURCE)
+    await _seed_assignment(database, agent_id, system_tool_id, SYSTEM_DEFAULT_ASSIGNMENT_SOURCE)
+
+    try:
+        await database.update_agent_configuration(
+            agent_id,
+            {},
+            tool_ids=[str(user_tool_id)],
+            preserve_existing_tool_sources=False,
+        )
+
+        assert await _assignment(database, agent_id, user_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
+        assert await _assignment(database, agent_id, system_tool_name) == (False, USER_ASSIGNMENT_SOURCE)
+    finally:
+        async with database.async_session_factory() as session:
+            await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
+            await session.execute(
+                text("DELETE FROM tools WHERE name = ANY(CAST(:tool_names AS text[]))"),
+                {"tool_names": [user_tool_name, system_tool_name]},
+            )
+            await session.commit()
+        await database.close()
+
+
+async def test_assigned_but_catalog_disabled_tool_round_trips_through_save() -> None:
+    """An assigned tool disabled at the catalog survives a hydrate -> save exact
+    snapshot, while a never-assigned inactive tool still fails loudly."""
+    database = await _make_database()
+    suffix = uuid4().hex
+    agent_id = f"disabled-round-trip-{suffix}"
+    agent_name = f"DisabledRoundTrip{suffix}"
+    active_tool_id = uuid4()
+    disabled_tool_id = uuid4()
+    never_assigned_inactive_id = uuid4()
+    active_tool_name = f"round_trip_active_{suffix}"
+    disabled_tool_name = f"round_trip_disabled_{suffix}"
+    never_assigned_inactive_name = f"round_trip_unknown_{suffix}"
+
+    async with database.async_session_factory() as session:
+        session.add(Agent(id=agent_id, name=agent_name, is_system_agent=False))
+        session.add(
+            ToolModel(
+                id=never_assigned_inactive_id,
+                name=never_assigned_inactive_name,
+                description="never assigned inactive probe",
+                source="custom",
+                is_active=False,
+            )
+        )
+        await session.commit()
+    await _seed_active_tool(database, active_tool_id, active_tool_name)
+    await _seed_active_tool(database, disabled_tool_id, disabled_tool_name)
+
+    try:
+        await database.replace_agent_tool_assignments(agent_id, [str(active_tool_id), str(disabled_tool_id)])
+        assert await _assignment(database, agent_id, disabled_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
+
+        # Disable the assigned tool at the catalog level.
+        async with database.async_session_factory() as session:
+            await session.execute(
+                text("UPDATE tools SET is_active = false WHERE id = :tool_id"),
+                {"tool_id": str(disabled_tool_id)},
+            )
+            await session.commit()
+
+        # The client hydrates the exact selection (including the disabled-but-assigned
+        # tool) and saves it again: the save must not 422, and the tool stays active.
+        await database.replace_agent_tool_assignments(agent_id, [str(active_tool_id), str(disabled_tool_id)])
+        assert await _assignment(database, agent_id, active_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
+        assert await _assignment(database, agent_id, disabled_tool_name) == (True, USER_ASSIGNMENT_SOURCE)
+        async with database.async_session_factory() as session:
+            catalog_active = await session.scalar(
+                text("SELECT is_active FROM tools WHERE id = :tool_id"),
+                {"tool_id": str(disabled_tool_id)},
+            )
+        assert catalog_active is False
+
+        # A never-assigned inactive id still fails loudly.
+        with pytest.raises(ValueError, match="not found or inactive"):
+            await database.replace_agent_tool_assignments(
+                agent_id, [str(active_tool_id), str(never_assigned_inactive_id)]
+            )
+    finally:
+        async with database.async_session_factory() as session:
+            await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
+            await session.execute(
+                text("DELETE FROM tools WHERE name = ANY(CAST(:tool_names AS text[]))"),
+                {"tool_names": [active_tool_name, disabled_tool_name, never_assigned_inactive_name]},
+            )
+            await session.commit()
+        await database.close()
+
+
+async def test_resolve_agent_tool_snapshot_merges_current_and_reports_preserve() -> None:
+    """The shared resolver reads the current snapshot under the agent lock and reports
+    preserve=True only when tools were not explicitly requested."""
+    database = await _make_database()
+    suffix = uuid4().hex
+    agent_id = f"resolve-snapshot-{suffix}"
+    agent_name = f"ResolveSnapshot{suffix}"
+    tool_id = uuid4()
+    tool_name = f"resolve_current_{suffix}"
+
+    async with database.async_session_factory() as session:
+        session.add(Agent(id=agent_id, name=agent_name, is_system_agent=False))
+        await session.commit()
+    await _seed_active_tool(database, tool_id, tool_name)
+    await _seed_assignment(database, agent_id, tool_id, USER_ASSIGNMENT_SOURCE)
+
+    try:
+        async with database.async_session_factory() as session:
+            expanded, preserve = await resolve_agent_tool_snapshot(
+                session,
+                agent_id,
+                requested_tool_ids=None,
+                requested_kb_ids=None,
+                requested_skill_ids=None,
+                requested_artifact_ids=[],
+            )
+        assert preserve is True
+        assert expanded == [str(tool_id)]
+
+        async with database.async_session_factory() as session:
+            expanded_explicit, preserve_explicit = await resolve_agent_tool_snapshot(
+                session,
+                agent_id,
+                requested_tool_ids=[],
+                requested_kb_ids=None,
+                requested_skill_ids=None,
+                requested_artifact_ids=None,
+            )
+        assert preserve_explicit is False
+        assert expanded_explicit == []
+    finally:
+        async with database.async_session_factory() as session:
+            await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
+            await session.execute(text("DELETE FROM tools WHERE name = :tool_name"), {"tool_name": tool_name})
             await session.commit()
         await database.close()

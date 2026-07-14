@@ -26,10 +26,6 @@ def _snapshot_tool_registry(tool_registry):
         global_state = {
             "tools_by_name": dict(tool_registry._tools_by_name),
             "tools_by_id": dict(tool_registry._tools_by_id),
-            "decorator_declared_targets": {
-                tool_name: set(agent_names)
-                for tool_name, agent_names in tool_registry._decorator_declared_targets.items()
-            },
             "sub_agent_evictability": dict(tool_registry._sub_agent_evictability),
             "tool_registration_hooks": list(tool_registry._tool_registration_hooks),
             "tool_descriptions": tool_descriptions,
@@ -48,8 +44,6 @@ def _restore_tool_registry(tool_registry, snapshot) -> None:
         tool_registry._tools_by_name.update(global_state["tools_by_name"])
         tool_registry._tools_by_id.clear()
         tool_registry._tools_by_id.update(global_state["tools_by_id"])
-        tool_registry._decorator_declared_targets.clear()
-        tool_registry._decorator_declared_targets.update(global_state["decorator_declared_targets"])
         tool_registry._sub_agent_evictability.clear()
         tool_registry._sub_agent_evictability.update(global_state["sub_agent_evictability"])
         tool_registry._tool_registration_hooks.clear()

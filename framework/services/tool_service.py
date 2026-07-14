@@ -16,6 +16,14 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import validate_approval_timeout_seconds
 from framework.services.execution_guard import acquire_locks, tool_lock_key
 from framework.tools.auth import validate_tool_execution_policy
+from framework.tools.catalog import (
+    CUSTOM_TOOL_SOURCE,
+    MCP_SERVER_TOOL_SOURCE,
+    SYSTEM_TOOL_SOURCE,
+    TOOLKIT_TOOL_SOURCE,
+    ToolSource,
+    validate_tool_source,
+)
 from framework.tools.integration_dependencies import (
     integration_dependencies_to_dicts,
     normalize_tool_integration_dependencies,
@@ -52,7 +60,7 @@ _MCP_TOOL_CONFIGURATION_KEYS: frozenset[str] = frozenset(
         "require_approval",
         "show_in_panel",
         "show_in_timeline",
-        "source_type",
+        "timeline_source",
         "supports_async",
         "runtime_visibility",
         "tags",
@@ -157,14 +165,14 @@ class ToolData:
     function_code: str | None
     configuration: dict[str, Any] = field(default_factory=dict)
     created_by_user_id: str | None = None  # Auth0 user ID
-    is_system_tool: bool = False
-    tool_type: str = "custom"
+    source: ToolSource = CUSTOM_TOOL_SOURCE
     created_at: datetime | None = None
     updated_at: datetime | None = None
     is_active: bool = True
     metadata: dict[str, Any] = field(default_factory=dict)
 
     def __post_init__(self):
+        self.source = validate_tool_source(self.source)
         if self.created_at is None:
             self.created_at = utc_now_naive()
         if self.updated_at is None:
@@ -181,7 +189,7 @@ def tool_runtime_from_data(tool_data: "ToolData"):
     from framework.tools.tool import Tool
 
     config = tool_data.configuration or {}
-    if tool_data.tool_type == "mcp":
+    if tool_data.source == MCP_SERVER_TOOL_SOURCE:
         from framework.mcp.models import parse_mcp_tool_configuration
         from framework.mcp.runtime_tool import McpTool
 
@@ -205,7 +213,7 @@ def tool_runtime_from_data(tool_data: "ToolData"):
             icon_color=config.get("icon_color"),
             icon_variant=config.get("icon_variant"),
             animation_type=config.get("animation_type"),
-            source_type=config.get("source_type"),
+            timeline_source=config.get("timeline_source"),
             show_in_timeline=config.get("show_in_timeline", True),
             show_in_panel=config.get("show_in_panel", False),
             evictable=config.get("evictable", False),
@@ -218,7 +226,6 @@ def tool_runtime_from_data(tool_data: "ToolData"):
         mcp_tool.version = int((tool_data.metadata or {}).get("version") or 1)
         mcp_tool.updated_at = tool_data.updated_at
         mcp_tool.persistent_metadata = dict(tool_data.metadata or {})
-        mcp_tool.persistent_tool_type = tool_data.tool_type
         return mcp_tool
 
     from framework.models.approval_models import ApprovalConfig
@@ -254,7 +261,8 @@ def tool_runtime_from_data(tool_data: "ToolData"):
         "icon_color": config.get("icon_color"),
         "icon_variant": config.get("icon_variant"),
         "animation_type": config.get("animation_type"),
-        "source_type": config.get("source_type"),
+        "timeline_source": config.get("timeline_source"),
+        "source": tool_data.source,
         "show_in_timeline": config.get("show_in_timeline", True),
         "show_in_panel": config.get("show_in_panel", False),
         "secure_execution": config.get("secure_execution", True),
@@ -287,7 +295,6 @@ def tool_runtime_from_data(tool_data: "ToolData"):
     tool.version = int((tool_data.metadata or {}).get("version") or 1)
     tool.updated_at = tool_data.updated_at
     tool.persistent_metadata = dict(tool_data.metadata or {})
-    tool.persistent_tool_type = tool_data.tool_type
     tool.runtime_configuration = dict(tool_data.configuration or {})
     from framework.integrations.tool_dependencies import register_customer_tool_integration_dependencies
 
@@ -304,11 +311,12 @@ def _validate_tool_runtime_contract(
     description: str | None,
     function_code: Any,
     configuration: dict[str, Any],
-    tool_type: str = "custom",
+    source: ToolSource = CUSTOM_TOOL_SOURCE,
 ) -> None:
     from framework.tools.tool import Tool
 
-    if tool_type == "mcp":
+    source = validate_tool_source(source)
+    if source == MCP_SERVER_TOOL_SOURCE:
         from framework.mcp.models import parse_mcp_tool_configuration
 
         if function_code is not None:
@@ -326,7 +334,7 @@ def _validate_tool_runtime_contract(
         _approval_timeout_from_config(configuration)
         parse_mcp_tool_configuration(configuration)
         return
-    if tool_type == "customer_toolkit" and (function_code or "") == "":
+    if source == TOOLKIT_TOOL_SOURCE and (function_code or "") == "":
         if not configuration.get("export_name"):
             raise ValueError("customer_toolkit tools require configuration.export_name")
         if configuration.get("sandbox_mode") != "deno":
@@ -378,7 +386,6 @@ class ToolService:
 
     @staticmethod
     async def create_tool(
-        agent_id: str,
         user_id: str,
         name: str,
         description: str | None,
@@ -391,7 +398,7 @@ class ToolService:
         icon_color: str | None = None,
         icon_variant: str | None = None,
         animation_type: str | None = None,
-        source_type: str | None = None,
+        timeline_source: str | None = None,
         show_in_timeline: bool = True,
         show_in_panel: bool = False,
         args_schema: dict[str, Any] | None = None,
@@ -408,7 +415,7 @@ class ToolService:
         evictable: bool = False,
         auth: str | None = None,
         supports_async: bool = False,
-        tool_type: str = "custom",
+        source: ToolSource = CUSTOM_TOOL_SOURCE,
         metadata: dict[str, Any] | None = None,
         network_allowlist: list[str] | None = None,
         export_name: str | None = None,
@@ -416,7 +423,10 @@ class ToolService:
         session: AsyncSession | None = None,
     ) -> ToolData:
         """Create a new user tool."""
-        if tool_type == "mcp":
+        source = validate_tool_source(source)
+        if source == SYSTEM_TOOL_SOURCE:
+            raise ValueError("source='system' is reserved for bundled tools")
+        if source == MCP_SERVER_TOOL_SOURCE:
             raise ValueError("Use ToolService.create_mcp_tool() to create MCP tools")
         tool_auth = validate_tool_execution_policy(
             tool_name=name,
@@ -433,7 +443,7 @@ class ToolService:
             "icon_color": icon_color,
             "icon_variant": icon_variant,
             "animation_type": animation_type,
-            "source_type": source_type,
+            "timeline_source": timeline_source,
             "show_in_timeline": show_in_timeline,
             "show_in_panel": show_in_panel,
             "args_schema": args_schema,
@@ -463,13 +473,12 @@ class ToolService:
             description=description,
             function_code=function_code,
             configuration=configuration,
-            tool_type=tool_type,
+            source=source,
         )
 
         metadata_payload = {
             "ui_created": True,
             "created_via": "api",
-            "created_for_agent": agent_id,
             "version": 1,
         }
         metadata_payload.update(metadata or {})
@@ -484,8 +493,7 @@ class ToolService:
             description=description,
             function_code=function_code,
             configuration=configuration,
-            is_system_tool=False,
-            tool_type=tool_type,
+            source=source,
             created_at=now,
             updated_at=now,
             is_active=True,
@@ -495,14 +503,13 @@ class ToolService:
         # Save to database
         await ToolService._save_tool(tool_data, session=session)
 
-        logger.info(f"Created persistent tool '{name}' (ID: {tool_id}) for agent {agent_id}")
+        logger.info(f"Created persistent tool '{name}' (ID: {tool_id})")
         return tool_data
 
     @staticmethod
     async def replace_deleted_user_tool(
         tool_id: str,
         *,
-        agent_id: str,
         user_id: str,
         name: str,
         description: str | None,
@@ -515,7 +522,7 @@ class ToolService:
         icon_color: str | None = None,
         icon_variant: str | None = None,
         animation_type: str | None = None,
-        source_type: str | None = None,
+        timeline_source: str | None = None,
         show_in_timeline: bool = True,
         show_in_panel: bool = False,
         args_schema: dict[str, Any] | None = None,
@@ -531,7 +538,7 @@ class ToolService:
         evictable: bool = False,
         auth: str | None = None,
         supports_async: bool = False,
-        tool_type: str = "custom",
+        source: ToolSource = CUSTOM_TOOL_SOURCE,
         metadata: dict[str, Any] | None = None,
         integration_dependencies: list[dict[str, Any]] | None = None,
         network_allowlist: list[str] | None = None,
@@ -540,7 +547,10 @@ class ToolService:
         session: AsyncSession | None = None,
     ) -> ToolData:
         """Reuse a soft-deleted tool row for a new registration with the same name."""
-        if tool_type == "mcp":
+        source = validate_tool_source(source)
+        if source == SYSTEM_TOOL_SOURCE:
+            raise ValueError("source='system' is reserved for bundled tools")
+        if source == MCP_SERVER_TOOL_SOURCE:
             raise ValueError("Use ToolService.create_mcp_tool() to create MCP tools")
 
         existing = await ToolService.get_tool(tool_id, session=session)
@@ -564,7 +574,7 @@ class ToolService:
             "icon_color": icon_color,
             "icon_variant": icon_variant,
             "animation_type": animation_type,
-            "source_type": source_type,
+            "timeline_source": timeline_source,
             "show_in_timeline": show_in_timeline,
             "show_in_panel": show_in_panel,
             "args_schema": args_schema,
@@ -594,7 +604,7 @@ class ToolService:
             description=description,
             function_code=function_code,
             configuration=configuration,
-            tool_type=tool_type,
+            source=source,
         )
 
         current_version = int((existing.metadata or {}).get("version") or 1)
@@ -604,7 +614,6 @@ class ToolService:
             {
                 "ui_created": True,
                 "created_via": "api",
-                "created_for_agent": agent_id,
                 "version": current_version + 1,
             }
         )
@@ -631,16 +640,18 @@ class ToolService:
                         description = :description,
                         function_code = :function_code,
                         configuration = CAST(:configuration AS jsonb),
+                        source = :source,
                         extra_metadata = CAST(:metadata AS jsonb),
                         is_active = true,
                         updated_at = :updated_at
                     WHERE id = :tool_id
-                      AND is_system_tool = false
+                      AND source <> 'system'
                       AND COALESCE(extra_metadata->>'inactive_reason', '') = :deleted_reason
                     """
                 ),
                 {
                     **params,
+                    "source": source,
                     "deleted_reason": TOOL_INACTIVE_REASON_DELETED,
                 },
             )
@@ -656,7 +667,7 @@ class ToolService:
         revived = await ToolService.get_tool(tool_id, session=session)
         if revived is None or not revived.is_active:
             raise RuntimeError(f"Failed to replace deleted tool {name!r}")
-        logger.info(f"Replaced deleted tool '{name}' (ID: {tool_id}) for agent {agent_id}")
+        logger.info(f"Replaced deleted tool '{name}' (ID: {tool_id})")
         return revived
 
     @staticmethod
@@ -674,7 +685,7 @@ class ToolService:
         icon_color: str | None = None,
         icon_variant: str | None = None,
         animation_type: str | None = None,
-        source_type: str | None = "mcp",
+        timeline_source: str | None = "mcp",
         show_in_timeline: bool = True,
         show_in_panel: bool = False,
         execution_timeout: float | None = 30.0,
@@ -699,7 +710,7 @@ class ToolService:
             "icon_color": icon_color,
             "icon_variant": icon_variant,
             "animation_type": animation_type,
-            "source_type": source_type,
+            "timeline_source": timeline_source,
             "show_in_timeline": show_in_timeline,
             "show_in_panel": show_in_panel,
             "execution_timeout": execution_timeout,
@@ -715,7 +726,7 @@ class ToolService:
             description=description,
             function_code=None,
             configuration=configuration,
-            tool_type="mcp",
+            source=MCP_SERVER_TOOL_SOURCE,
         )
         metadata_payload = {
             "ui_created": False,
@@ -735,8 +746,7 @@ class ToolService:
             description=description,
             function_code=None,
             configuration=configuration,
-            is_system_tool=False,
-            tool_type="mcp",
+            source=MCP_SERVER_TOOL_SOURCE,
             created_at=now,
             updated_at=now,
             is_active=False,
@@ -768,13 +778,13 @@ class ToolService:
             sa.text("""
                 INSERT INTO tools (
                     id, created_by_user_id, name, description,
-                    function_code, configuration, is_system_tool, tool_type,
+                    function_code, configuration, source,
                     created_at, updated_at, is_active, extra_metadata
                 )
                 VALUES (
                     :tool_id, :created_by_user_id, :name, :description,
                     :function_code, CAST(:configuration AS jsonb),
-                    :is_system_tool, :tool_type, :created_at, :updated_at,
+                    :source, :created_at, :updated_at,
                     :is_active, CAST(:metadata AS jsonb)
                 )
             """),
@@ -785,8 +795,7 @@ class ToolService:
                 "description": tool.description,
                 "function_code": tool.function_code,
                 "configuration": json.dumps(tool.configuration),
-                "is_system_tool": tool.is_system_tool,
-                "tool_type": tool.tool_type,
+                "source": tool.source,
                 "created_at": tool.created_at,
                 "updated_at": tool.updated_at,
                 "is_active": tool.is_active,
@@ -861,7 +870,7 @@ class ToolService:
         conditions: list[str] = []
         params: dict[str, Any] = {"limit": limit, "offset": offset}
         if not include_system:
-            conditions.append("is_system_tool = false")
+            conditions.append("source <> 'system'")
         if not include_inactive:
             conditions.append("is_active = true")
 
@@ -981,7 +990,7 @@ class ToolService:
         tool = await ToolService.get_tool(tool_id, session=session)
         if not tool:
             return None
-        if tool.is_system_tool:
+        if tool.source == SYSTEM_TOOL_SOURCE:
             raise PermissionError("Cannot edit system tools")
 
         current_metadata = dict(tool.metadata or {})
@@ -1017,7 +1026,7 @@ class ToolService:
             description=updated_description,
             function_code=updated_function_code,
             configuration=updated_configuration,
-            tool_type=tool.tool_type,
+            source=tool.source,
         )
         set_parts = [
             "configuration = CAST(:configuration AS jsonb)",
@@ -1090,7 +1099,7 @@ class ToolService:
         tool = await ToolService.get_tool(tool_id)
         if not tool:
             return False
-        if tool.is_system_tool:
+        if tool.source == SYSTEM_TOOL_SOURCE:
             raise PermissionError("Cannot delete system tools")
 
         async with (await get_database()).async_session_factory() as session:
@@ -1121,7 +1130,7 @@ class ToolService:
                             to_jsonb(CAST(:inactive_reason AS text)),
                             true
                         )
-                    WHERE id = :tool_id AND is_system_tool = false
+                    WHERE id = :tool_id AND source <> 'system'
                 """),
                 {
                     "tool_id": tool_id,
@@ -1162,8 +1171,7 @@ class ToolService:
             description=row.description,
             function_code=row.function_code,
             configuration=row.configuration or {},
-            is_system_tool=row.is_system_tool,
-            tool_type=row.tool_type,
+            source=validate_tool_source(row.source),
             created_at=row.created_at,
             updated_at=row.updated_at,
             is_active=row.is_active,

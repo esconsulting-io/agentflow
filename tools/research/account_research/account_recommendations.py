@@ -147,7 +147,6 @@ Choose the most appropriate recommendation type from the list. Use \
 
 @depends_on_client("graphql")
 @tool(
-    agent=["MainAgent"],
     label="Generate Account Recommendations",
     cache="always",
     tags=["account", "recommendations", "intelligence", "artifact"],

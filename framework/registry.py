@@ -1,8 +1,8 @@
 """
 Framework Registry
 
-This module provides centralized registration for tools.
-It maintains shared instances to prevent duplication and provides capability control.
+This module provides centralized registration for tool definitions.
+It maintains shared instances to prevent duplication.
 
 Tool state is split into two layers:
 1. GlobalToolRegistry — holds code-based tool instances (from @tool decorators).
@@ -10,10 +10,10 @@ Tool state is split into two layers:
 2. TenantToolState — holds per-tenant tool-agent assignments and user-created tools.
    Loaded lazily from the tenant's database on first access.
 
-Decorators (@tool) are the source of truth for system tool definitions and
-initial assignment defaults. On first tenant access, TenantToolState syncs
-tool metadata and seed-owned defaults to the DB without a separate seeding
-implementation. Persisted ``agent_tools`` rows are the runtime assignment
+Decorators (@tool) are the source of truth for system tool definitions. The
+consumer-owned bundled agent manifest is the source of initial assignments.
+On first tenant access, TenantToolState syncs tool metadata and seed-owned
+defaults to the DB. Persisted ``agent_tools`` rows are the runtime assignment
 authority; user-owned rows are never rewritten by later convergence.
 """
 
@@ -21,13 +21,12 @@ import asyncio
 from collections import defaultdict
 from collections.abc import Callable, Mapping
 import threading
-from typing import AbstractSet, Any
+from typing import Any
 
 from sqlalchemy.exc import SQLAlchemyError
 
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
-from framework.models.enums import ExecutionType
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE
@@ -38,7 +37,7 @@ logger = get_logger()
 
 ToolRegistrationHook = Callable[[Tool], None]
 
-# The proposed configuration for a system-tool convergence: the decorator config
+# The proposed configuration for a system-tool convergence: the registered definition
 # merged with the two operator-owned approval overrides preserved from the DB row.
 # Shared by the SET clause and the change-detection guard so a no-op convergence
 # leaves ``updated_at`` untouched (unconditional bumps busted every cached
@@ -64,14 +63,14 @@ _SYSTEM_TOOL_IS_ACTIVE_SQL = """
     END
 """
 _SYSTEM_TOOL_UPSERT_SQL = f"""
-    INSERT INTO tools (id, name, description, configuration, is_system_tool, is_active)
-    VALUES (gen_random_uuid(), :name, :description, CAST(:config AS jsonb), true, true)
+    INSERT INTO tools (id, name, description, configuration, source, is_active)
+    VALUES (gen_random_uuid(), :name, :description, CAST(:config AS jsonb), 'system', true)
     ON CONFLICT (name) DO UPDATE SET
         description = EXCLUDED.description,
         configuration = {_SYSTEM_TOOL_MERGED_CONFIGURATION_SQL},
         is_active = {_SYSTEM_TOOL_IS_ACTIVE_SQL},
         updated_at = CURRENT_TIMESTAMP
-    WHERE tools.is_system_tool = true
+    WHERE tools.source = 'system'
       AND (
         tools.description IS DISTINCT FROM EXCLUDED.description
         OR tools.configuration IS DISTINCT FROM ({_SYSTEM_TOOL_MERGED_CONFIGURATION_SQL})
@@ -98,62 +97,6 @@ def _tool_implementation_key(tool: Tool) -> tuple[str, str] | None:
     return None
 
 
-_TOOL_AGENT_ROLE_VALUES = frozenset({ExecutionType.AGENT.value, ExecutionType.SUB_AGENT.value})
-
-
-def validate_tool_agent_roles(agent_roles: str | list[str] | None) -> set[str]:
-    """Validate decorator-declared role targets for a tool."""
-    if agent_roles is None:
-        return set()
-    if isinstance(agent_roles, str):
-        raw_roles = [agent_roles]
-    elif isinstance(agent_roles, list):
-        raw_roles = agent_roles
-    else:
-        raise ValueError("agent_role must be str | list[str] | None")
-    if not raw_roles:
-        raise ValueError("agent_role=[] is ambiguous; omit agent_role to target all roles")
-
-    validated: set[str] = set()
-    for index, raw_role in enumerate(raw_roles):
-        if not isinstance(raw_role, str):
-            raise ValueError(f"agent_role at index {index} must be a string")
-        if raw_role not in _TOOL_AGENT_ROLE_VALUES:
-            raise ValueError(f"unknown agent_role {raw_role!r}; expected one of: {sorted(_TOOL_AGENT_ROLE_VALUES)}")
-        if raw_role in validated:
-            raise ValueError(f"duplicate agent_role {raw_role!r}")
-        validated.add(raw_role)
-    return validated
-
-
-def validate_runtime_tool_agent_role(agent_role: ExecutionType | str | None) -> str | None:
-    """Validate the runtime agent role used for tool lookup."""
-    if agent_role is None:
-        return None
-    value = agent_role.value if isinstance(agent_role, ExecutionType) else agent_role
-    if not isinstance(value, str):
-        raise ValueError(f"agent_role must be str | ExecutionType | None; got {type(agent_role).__name__}")
-    if value not in _TOOL_AGENT_ROLE_VALUES:
-        raise ValueError(f"unknown agent_role {value!r}; expected one of: {sorted(_TOOL_AGENT_ROLE_VALUES)}")
-    return value
-
-
-def _tool_targets_agent(
-    *,
-    agent_name: str,
-    agent_role: ExecutionType | str | None = None,
-    target_agents: AbstractSet[str] | None = None,
-    target_roles: AbstractSet[str] | None = None,
-) -> bool:
-    names = target_agents or set()
-    roles = target_roles or set()
-    if not names and not roles:
-        return True
-    if agent_name in names:
-        return True
-    return validate_runtime_tool_agent_role(agent_role) in roles
-
-
 class TenantToolState:
     """
     Per-tenant tool-agent assignments and user-created tools.
@@ -167,10 +110,10 @@ class TenantToolState:
         self._tenant_active_assignments: dict[str, set[str]] = defaultdict(set)  # tool_name -> {agent_names}
         self._user_tools: dict[str, Tool] = {}  # tool_name -> Tool
         self._loaded: bool = False
-        # ``sync_decorator_targets_to_db`` refreshes assignments as part of its
+        # ``sync_system_tools_to_db`` refreshes assignments as part of its
         # convergence contract. Keep that result so startup bootstrap does not
         # immediately repeat the same full sync when lazy state loading begins.
-        self._decorator_sync_complete: bool = False
+        self._system_tool_sync_complete: bool = False
         self._load_lock = asyncio.Lock()
 
     async def _load_tool_assignments_from_db(self, db: Any) -> int:
@@ -205,8 +148,8 @@ class TenantToolState:
                 logger.warning("Database not available for loading tenant tool state")
                 return
 
-            if not self._decorator_sync_complete:
-                await self.sync_decorator_targets_to_db(db, raise_on_error=True)
+            if not self._system_tool_sync_complete:
+                await self.sync_system_tools_to_db(db, raise_on_error=True)
             try:
                 assignment_count = self.active_tool_assignment_count()
                 logger.debug(f"Loaded {assignment_count} tool-agent assignments for tenant")
@@ -247,22 +190,22 @@ class TenantToolState:
 
             self._loaded = True
 
-    async def sync_decorator_targets_to_db(self, db: Any, *, raise_on_error: bool = True) -> int:
-        """Sync decorator-defined tools and refresh this state's assignments."""
-        return await self._sync_decorator_targets_to_db(db, raise_on_error=raise_on_error)
+    async def sync_system_tools_to_db(self, db: Any, *, raise_on_error: bool = True) -> int:
+        """Sync system tool definitions and bundled assignment defaults."""
+        return await self._sync_system_tools_to_db(db, raise_on_error=raise_on_error)
 
-    async def _sync_decorator_targets_to_db(self, db: Any, *, raise_on_error: bool = True) -> int:
+    async def _sync_system_tools_to_db(self, db: Any, *, raise_on_error: bool = True) -> int:
         """
         Sync code-based tool definitions and agent assignments to the DB.
 
-        Decorators (@tool) define system tools and their initial assignments. This:
+        Tool decorators define system tools; the bundled agent manifest defines initial assignments. This:
         1. Inserts new system tools and updates system-owned fields
            (description, configuration) on existing system tools.
            User-created tools with the same name are never overwritten.
         2. Upserts seed-owned defaults without overwriting user-owned rows
-        3. Deactivates system tools removed from code (is_system_tool=true only)
+        3. Deactivates system tools removed from code (source='system' only)
 
-        User-created tools (is_system_tool=false) are never touched.
+        Non-system tools are never touched.
         This is an idempotent convergence step; callers may invoke it whenever
         tenant registry state is loaded or invalidated.
         """
@@ -272,55 +215,34 @@ class TenantToolState:
         discovery = import_tool_modules("tools", raise_on_failure=raise_on_error)
         if discovery.failed_modules:
             logger.warning(
-                "Skipping decorator tool sync because tool discovery was incomplete",
+                "Skipping system tool sync because tool discovery was incomplete",
                 data={"failed_modules": discovery.failed_modules},
             )
             return 0
 
-        all_tools, all_targets, all_role_targets = tool_registry._code_tool_snapshot()
+        all_tools = tool_registry._code_tool_snapshot()
 
         try:
             import json
 
             from sqlalchemy import text
 
-            from framework.agents.agent_factory import AgentFactory
-            from framework.agents.sub_agent import SubAgent
+            from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS, validate_system_agent_tool_defaults
 
             active_tool_names = set(all_tools.keys())
+            validate_system_agent_tool_defaults(active_tool_names)
 
             async with db.async_session_factory() as session:
                 result = await session.execute(text("SELECT id, name FROM agents WHERE is_active = true"))
                 agent_name_to_id = {row.name: str(row.id) for row in result.fetchall()}
-                sub_agent_rows = await session.execute(
-                    text("""
-                        SELECT DISTINCT child.name
-                        FROM agent_subagents rel
-                        JOIN agents child ON child.id = rel.child_id
-                        JOIN agents parent ON parent.id = rel.parent_id
-                        WHERE rel.is_active = true
-                          AND child.is_active = true
-                          AND parent.is_active = true
-                    """)
-                )
-                system_sub_agent_names = {
-                    name for name, cls in AgentFactory.list_implementations().items() if issubclass(cls, SubAgent)
+                default_consumers_by_tool = {
+                    tool_name: {
+                        agent_name
+                        for agent_name, default_names in SYSTEM_AGENT_TOOL_DEFAULTS.items()
+                        if tool_name in default_names and agent_name in agent_name_to_id
+                    }
+                    for tool_name in all_tools
                 }
-                sub_agent_names = {row.name for row in sub_agent_rows.fetchall()} | (
-                    system_sub_agent_names & set(agent_name_to_id)
-                )
-                root_agent_names = set(agent_name_to_id) - sub_agent_names
-                expanded_targets: dict[str, set[str]] = {}
-                for tool_name in all_tools:
-                    targets = set(all_targets.get(tool_name, set()))
-                    role_targets = all_role_targets.get(tool_name, set())
-                    if ExecutionType.SUB_AGENT.value in role_targets:
-                        targets.update(sub_agent_names)
-                    if ExecutionType.AGENT.value in role_targets:
-                        targets.update(root_agent_names)
-                    if not targets and tool_name not in all_targets and not role_targets:
-                        targets.update(agent_name_to_id)
-                    expanded_targets[tool_name] = targets
 
                 await acquire_locks(
                     session,
@@ -355,7 +277,7 @@ class TenantToolState:
                         "icon_color": getattr(tool, "icon_color", None),
                         "icon_variant": getattr(tool, "icon_variant", None),
                         "animation_type": getattr(tool, "animation_type", None),
-                        "source_type": getattr(tool, "source_type", None),
+                        "timeline_source": getattr(tool, "timeline_source", None),
                         "show_prompt_to_user": getattr(tool, "show_prompt_to_user", False),
                         "show_in_timeline": getattr(tool, "show_in_timeline", True),
                         "show_in_panel": getattr(tool, "show_in_panel", False),
@@ -386,7 +308,7 @@ class TenantToolState:
                 system_tool_rows = await session.execute(
                     text("""
                         SELECT id::text, name FROM tools
-                        WHERE is_system_tool = true
+                        WHERE source = 'system'
                           AND is_active = true
                           AND name = ANY(:active_names)
                     """),
@@ -397,7 +319,7 @@ class TenantToolState:
 
                 # --- Upsert agent_tools assignments ---
                 assignments_synced = 0
-                for tool_name, agent_names in expanded_targets.items():
+                for tool_name, agent_names in default_consumers_by_tool.items():
                     if tool_name not in active_system_tool_names:
                         continue
                     for agent_name in agent_names:
@@ -432,10 +354,10 @@ class TenantToolState:
 
                 # --- Prune stale seed defaults for tools that moved between agents ---
                 # User-owned rows are the post-creation authority and are never
-                # changed by decorator convergence.
+                # changed by system convergence.
                 reassignments_pruned = 0
                 for tool_name in active_system_tool_names:
-                    agent_names = expanded_targets[tool_name]
+                    agent_names = default_consumers_by_tool[tool_name]
                     result = await session.execute(
                         text("""
                             DELETE FROM agent_tools at
@@ -461,7 +383,7 @@ class TenantToolState:
                 stale_rows = await session.execute(
                     text("""
                         SELECT name FROM tools
-                        WHERE is_system_tool = true AND is_active = true
+                        WHERE source = 'system' AND is_active = true
                           AND NOT (name = ANY(:active_names))
                     """),
                     {"active_names": list(active_tool_names)},
@@ -485,7 +407,7 @@ class TenantToolState:
                                     '"removed_from_code"'::jsonb,
                                     true
                                 )
-                            WHERE is_system_tool = true AND is_active = true
+                            WHERE source = 'system' AND is_active = true
                               AND name = ANY(:stale_names)
                         """),
                         {"stale_names": stale_names},
@@ -509,7 +431,7 @@ class TenantToolState:
                 await session.commit()
 
             await self._load_tool_assignments_from_db(db)
-            self._decorator_sync_complete = True
+            self._system_tool_sync_complete = True
             sync_count = tools_synced + assignments_synced + tools_pruned + assignments_pruned + reassignments_pruned
 
             parts = []
@@ -527,7 +449,7 @@ class TenantToolState:
                 logger.debug(f"Auto-synced tools to DB: {', '.join(parts)}")
             return sync_count
         except (ValueError, TypeError, RuntimeError, SQLAlchemyError) as e:
-            logger.warning(f"Failed to sync decorator tools to DB: {e}")
+            logger.warning(f"Failed to sync system tools to DB: {e}")
             if raise_on_error:
                 raise
             return 0
@@ -541,7 +463,7 @@ class TenantToolState:
         """
         Return active catalog tools assigned to the agent.
 
-        Decorator targets only create seed-owned initial rows. Once persisted,
+        The bundled consumer manifest only creates seed-owned initial rows. Once persisted,
         ``agent_tools`` is the sole assignment authority for both system and
         user-created tools.
         """
@@ -555,8 +477,8 @@ class TenantToolState:
 
         # Add user-created tools only when actively assigned to this agent.
         for tool_name, tool in self._user_tools.items():
-            target_agents = self._tenant_active_assignments.get(tool_name, set())
-            if agent_name in target_agents:
+            consuming_agents = self._tenant_active_assignments.get(tool_name, set())
+            if agent_name in consuming_agents:
                 available_tools.append(tool)
 
         return available_tools
@@ -576,7 +498,7 @@ class TenantToolState:
     def invalidate(self) -> None:
         """Mark state as stale so it reloads on next access."""
         self._loaded = False
-        self._decorator_sync_complete = False
+        self._system_tool_sync_complete = False
         self._tenant_active_assignments.clear()
         self._user_tools.clear()
 
@@ -590,22 +512,13 @@ class GlobalToolRegistry:
 
     Features:
     - Shared tool instances prevent memory waste and duplication logs
-    - Built-in capability tools are gated by enable_* flags on agent config
     - Thread-safe registration and retrieval
-    - Support for agent-specific tool targeting via TenantToolState
+    - Tenant-specific assignment resolution via TenantToolState
     """
 
     def __init__(self):
         self._tools_by_name: dict[str, Tool] = {}
         self._tools_by_id: dict[str, Tool] = {}
-        # Global code-based tool targets (from @tool(agent="X") decorators).
-        # These are populated at import time and are the same for all tenants.
-        self._decorator_declared_targets: dict[str, set[str]] = defaultdict(set)  # tool_name -> agent_names
-        self._decorator_declared_role_targets: dict[str, set[str]] = defaultdict(set)  # tool_name -> role values
-        # ``planning`` is a normal MainAgent/SlackAgent tool (decorator-targeted,
-        # catalog-disablable). ``reflection`` is the only true capability tool:
-        # it has no LLM-callable tool and is gated purely by ``enable_reflection``.
-        self._capability_tools: set[str] = {"reflection"}
         # Sub-agent name -> evictable flag, populated by @sub_agent at decoration time.
         # Held alongside _tools_by_name (not inside it) so the DB-sync to the
         # ``tools`` table doesn't accidentally treat sub-agents as system tools.
@@ -652,12 +565,7 @@ class GlobalToolRegistry:
         for hook in hooks:
             hook(tool)
 
-    def register_tool(
-        self,
-        tool: Tool,
-        target_agents: list[str] | None = None,
-        target_agent_roles: set[str] | None = None,
-    ) -> Tool:
+    def register_tool(self, tool: Tool) -> Tool:
         """
         Register a tool in the global registry.
 
@@ -666,9 +574,6 @@ class GlobalToolRegistry:
 
         Args:
             tool: Tool instance to register
-            target_agents: List of agent names this tool should be available to
-            target_agent_roles: ExecutionType role values this tool should be available to
-
         Returns:
             The registered tool instance (may be existing if name matches)
         """
@@ -689,12 +594,6 @@ class GlobalToolRegistry:
                     f"Tool '{tool_name}' already registered, returning existing instance (ID: {existing_tool.id})"
                 )
 
-                # Update target agents for existing tool
-                if target_agents:
-                    self._decorator_declared_targets[tool_name].update(target_agents)
-                if target_agent_roles:
-                    self._decorator_declared_role_targets[tool_name].update(target_agent_roles)
-
                 registered_tool = existing_tool
 
             else:
@@ -710,14 +609,7 @@ class GlobalToolRegistry:
                 self._tools_by_name[tool_name] = tool
                 self._tools_by_id[tool.id] = tool
 
-                # Set target agents
-                if target_agents:
-                    self._decorator_declared_targets[tool_name].update(target_agents)
-                if target_agent_roles:
-                    self._decorator_declared_role_targets[tool_name].update(target_agent_roles)
-
-                target_summary = target_agents or sorted(target_agent_roles or []) or "all"
-                logger.debug(f"Registered new tool '{tool_name}' (ID: {tool.id}) for agents: {target_summary}")
+                logger.debug(f"Registered new tool '{tool_name}' (ID: {tool.id})")
                 registered_tool = tool
 
         self._run_tool_registration_hooks(registered_tool)
@@ -742,7 +634,7 @@ class GlobalToolRegistry:
         Called from ``@sub_agent`` at decoration time. Sub-agents satisfy the
         tool-protocol surface but are tracked separately from ``_tools_by_name``
         so they don't get inserted into the ``tools`` DB table by the
-        decorator-target sync.
+        system-tool sync.
         """
         with self._lock:
             self._sub_agent_evictability[sub_agent_name] = evictable
@@ -781,52 +673,10 @@ class GlobalToolRegistry:
         user_tool = state.get_user_tool(tool_name)
         return user_tool is not None and bool(user_tool.evictable)
 
-    def get_code_tools_for_agent(self, agent_name: str, *, agent_role: Any = None) -> list[Tool]:
-        """
-        Get all code-based tools available to a specific agent.
-
-        Uses decorator-declared targets only, ignoring tenant disables and user-created tools.
-        Runtime agent construction should prefer get_effective_tools_for_agent() after tenant state is available.
-
-        Args:
-            agent_name: Name of the agent
-
-        Returns:
-            List of Tool instances available to this agent
-        """
+    def _code_tool_snapshot(self) -> dict[str, Tool]:
+        """Return copied code-tool definitions for tenant-aware resolution."""
         with self._lock:
-            available_tools = []
-
-            for tool_name, tool in self._tools_by_name.items():
-                if tool_name in self._capability_tools:
-                    continue
-                # Check if tool is targeted to this agent or has no specific target
-                target_agents = self._decorator_declared_targets.get(tool_name, set())
-                target_roles = self._decorator_declared_role_targets.get(tool_name, set())
-
-                if _tool_targets_agent(
-                    agent_name=agent_name,
-                    agent_role=agent_role,
-                    target_agents=target_agents,
-                    target_roles=target_roles,
-                ):
-                    available_tools.append(tool)
-
-            return available_tools
-
-    def _code_tool_snapshot(self) -> tuple[dict[str, Tool], dict[str, set[str]], dict[str, set[str]]]:
-        """Return copied assignable code-tool state for tenant-aware resolution."""
-        with self._lock:
-            tools = {name: tool for name, tool in self._tools_by_name.items() if name not in self._capability_tools}
-            return (
-                tools,
-                {name: set(targets) for name, targets in self._decorator_declared_targets.items() if name in tools},
-                {
-                    name: set(targets)
-                    for name, targets in self._decorator_declared_role_targets.items()
-                    if name in tools
-                },
-            )
+            return dict(self._tools_by_name)
 
     async def get_tenant_state(self) -> TenantToolState:
         """
@@ -848,8 +698,8 @@ class GlobalToolRegistry:
         await state.ensure_loaded()
         return state
 
-    async def sync_decorator_targets_to_db(self, db: Any, *, raise_on_error: bool = True) -> int:
-        """Explicitly converge code-defined tool rows/assignments for the current tenant."""
+    async def sync_system_tools_to_db(self, db: Any, *, raise_on_error: bool = True) -> int:
+        """Explicitly converge system tool rows and bundled defaults for the current tenant."""
         tenant_key = get_current_tenant() or "_default"
 
         with self._tenant_lock:
@@ -857,7 +707,7 @@ class GlobalToolRegistry:
                 self._tenant_states[tenant_key] = TenantToolState()
             state = self._tenant_states[tenant_key]
 
-        return await state.sync_decorator_targets_to_db(db, raise_on_error=raise_on_error)
+        return await state.sync_system_tools_to_db(db, raise_on_error=raise_on_error)
 
     async def get_effective_tools_for_agent(self, agent_name: str) -> list[Tool]:
         """
@@ -873,7 +723,7 @@ class GlobalToolRegistry:
             List of Tool instances available to this agent for the current tenant
         """
         tenant_state = await self.get_tenant_state()
-        code_tools, _, _ = self._code_tool_snapshot()
+        code_tools = self._code_tool_snapshot()
         tools = tenant_state._resolve_effective_tools_for_agent(
             agent_name,
             code_tools=code_tools,
@@ -919,36 +769,11 @@ class GlobalToolRegistry:
                 all_tools.append(tool)
         return all_tools
 
-    def is_capability_tool(self, tool_name: str) -> bool:
-        """Check if a tool is a capability tool."""
-        return tool_name in self._capability_tools
-
-    def get_decorator_tool_target_agents(self, tool_name: str) -> set[str]:
-        """Return decorator-declared target agents for a code-defined tool."""
-        with self._lock:
-            return set(self._decorator_declared_targets.get(tool_name, set()))
-
-    def get_decorator_tool_target_agent_roles(self, tool_name: str) -> set[str]:
-        """Return decorator-declared target agent roles for a code-defined tool."""
-        with self._lock:
-            return set(self._decorator_declared_role_targets.get(tool_name, set()))
-
-    def get_capability_tools(self) -> dict[str, Tool]:
-        """Get all capability tools."""
-        with self._lock:
-            capability_tools = {}
-            for name in self._capability_tools:
-                if name in self._tools_by_name:
-                    capability_tools[name] = self._tools_by_name[name]
-            return capability_tools
-
     def clear(self) -> None:
         """Clear all registered tools (useful for testing)."""
         with self._lock:
             self._tools_by_name.clear()
             self._tools_by_id.clear()
-            self._decorator_declared_targets.clear()
-            self._decorator_declared_role_targets.clear()
             self._sub_agent_evictability.clear()
         with self._tenant_lock:
             self._tenant_states.clear()
@@ -959,12 +784,6 @@ class GlobalToolRegistry:
         with self._lock:
             stats = {
                 "total_tools": len(self._tools_by_name),
-                "capability_tools": len(self._capability_tools & set(self._tools_by_name.keys())),
-                "tools_with_targets": sum(
-                    1
-                    for name in set(self._decorator_declared_targets) | set(self._decorator_declared_role_targets)
-                    if self._decorator_declared_targets.get(name) or self._decorator_declared_role_targets.get(name)
-                ),
                 "tool_names": list(self._tools_by_name.keys()),
             }
         with self._tenant_lock:

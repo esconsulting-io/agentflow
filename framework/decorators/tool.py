@@ -144,7 +144,6 @@ class DecoratedToolFunction(Generic[P, R]):
         {
             "func",
             "tool_instance",
-            "target_agent",
             "retry_config",
             "_tool",
         }
@@ -154,12 +153,10 @@ class DecoratedToolFunction(Generic[P, R]):
         self,
         func: Callable[P, R],
         tool_instance: Tool,
-        target_agent: str | list[str] | None = None,
         retry_config: Any | None = None,
     ):
         self.func = func
         self.tool_instance = tool_instance
-        self.target_agent = target_agent
         self.retry_config = retry_config
 
         # `updated=()` skips the default `self.__dict__.update(func.__dict__)`
@@ -200,7 +197,6 @@ class DecoratedToolFunction(Generic[P, R]):
             return DecoratedToolFunction(
                 bound_func,
                 self.tool_instance,
-                self.target_agent,
                 self.retry_config,
             )
         return self
@@ -233,8 +229,6 @@ def tool(
     name: str | None = None,
     label: str | None = None,
     description: str | None = None,
-    agent: str | list[str] | None = None,
-    agent_role: str | list[str] | None = None,
     tags: list[str] | None = None,
     group: str | None = None,
     icon: str | None = None,
@@ -249,7 +243,7 @@ def tool(
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
     integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
-    source_type: str | None = None,
+    timeline_source: str | None = None,
     show_prompt_to_user: bool | None = None,
     show_in_timeline: bool | None = None,
     show_in_panel: bool | None = None,
@@ -268,8 +262,6 @@ def tool(
     name: str | None = None,
     label: str | None = None,
     description: str | None = None,
-    agent: str | list[str] | None = None,
-    agent_role: str | list[str] | None = None,
     tags: list[str] | None = None,
     group: str | None = None,
     icon: str | None = None,
@@ -284,7 +276,7 @@ def tool(
     require_approval: ApprovalConfigInput = False,
     client_dependencies: ClientDependenciesInput = None,
     integration_dependencies: tuple[ToolIntegrationDependencyInput, ...] | list[ToolIntegrationDependencyInput] = (),
-    source_type: str | None = None,
+    timeline_source: str | None = None,
     show_prompt_to_user: bool | None = None,
     show_in_timeline: bool | None = None,
     show_in_panel: bool | None = None,
@@ -308,8 +300,6 @@ def tool(
         name: Tool name (defaults to function name)
         label: UI-friendly display label (defaults to tool name)
         description: Tool description (defaults to parsed docstring description)
-        agent: Target agent name(s) (optional, for targeting specific agents)
-        agent_role: Target agent execution role(s), e.g. "sub_agent" (optional)
         tags: Tags for categorization
         group: Group for organization
         icon: Icon identifier for UI display
@@ -324,7 +314,7 @@ def tool(
         require_approval: Whether tool requires user approval before execution.
         client_dependencies: Registered client singleton names this tool depends on.
         integration_dependencies: First-party provider integrations this tool can use.
-        source_type: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
+        timeline_source: Type of sources this tool produces for UI (e.g., "emails", "meetings", "web").
             Used by the conversation timeline builder to derive sources from tool outputs.
         show_prompt_to_user: Whether user-interaction prompt events from this tool
             are promoted to users in the timeline.
@@ -415,13 +405,6 @@ def tool(
             integration_dependencies,
             owner_label=f"Tool {func_name!r}",
         )
-        from framework.content_layout import validate_agent_names
-
-        target_agents = validate_agent_names(agent, field_name="agent", allow_single=True) or None
-        from framework.registry import validate_tool_agent_roles
-
-        target_agent_roles = validate_tool_agent_roles(agent_role)
-
         # Check if tool already exists in global registry
         existing_tool = tool_registry.get_tool(func_name)
 
@@ -442,9 +425,9 @@ def tool(
             if approval_config is not None:
                 tool_instance.approval_config = approval_config
                 logger.debug(f"Updated approval_config for existing tool '{func_name}'")
-            if source_type is not None:
-                tool_instance.source_type = source_type
-                logger.debug(f"Updated source_type for existing tool '{func_name}'")
+            if timeline_source is not None:
+                tool_instance.timeline_source = timeline_source
+                logger.debug(f"Updated timeline_source for existing tool '{func_name}'")
             if show_prompt_to_user is not None:
                 tool_instance.show_prompt_to_user = show_prompt_to_user
             if show_in_timeline is not None:
@@ -485,8 +468,7 @@ def tool(
                     # malformed ``progress_updates=`` must fail re-decoration just like
                     # first decoration. Attribute drift on an old instance remains harmless.
                     pass
-            # Keep global target-agent mapping in sync for re-decorated tools.
-            tool_instance = tool_registry.register_tool(tool_instance, target_agents, target_agent_roles)
+            tool_instance = tool_registry.register_tool(tool_instance)
         else:
             # Create new Tool instance and register it globally
             tool_instance = Tool(
@@ -502,7 +484,7 @@ def tool(
                 icon_variant=icon_variant,
                 param_descriptions=param_descriptions,
                 approval_config=approval_config,
-                source_type=source_type,
+                timeline_source=timeline_source,
                 show_prompt_to_user=bool(show_prompt_to_user) if show_prompt_to_user is not None else False,
                 show_in_timeline=bool(show_in_timeline) if show_in_timeline is not None else True,
                 show_in_panel=bool(show_in_panel) if show_in_panel is not None else False,
@@ -523,18 +505,14 @@ def tool(
             )
 
             # Register with global registry
-            tool_instance = tool_registry.register_tool(tool_instance, target_agents, target_agent_roles)
+            tool_instance = tool_registry.register_tool(tool_instance)
 
-            logger.debug(
-                f"Created and registered new tool '{func_name}' "
-                f"(ID: {tool_instance.id}) for agents: {target_agents or sorted(target_agent_roles) or 'all'}"
-            )
+            logger.debug(f"Created and registered new tool '{func_name}' (ID: {tool_instance.id})")
 
         # Create the enhanced decorated function with method binding support
         decorated_func = DecoratedToolFunction(
             func=func,
             tool_instance=tool_instance,
-            target_agent=agent,
             retry_config=retry_config,
         )
         if get_client_dependencies(tool_instance):

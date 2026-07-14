@@ -19,6 +19,7 @@ from framework.prompts import build_prompt
 from framework.prompts.block_registry import prompt_block_registry
 from framework.registry import tool_registry
 from framework.tools.discovery import import_tool_modules
+from tests.utils.tool_defaults import code_tools_for_agent
 from tools.internal import ask_question as ask_question_module
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
@@ -119,9 +120,7 @@ def test_main_agent_prompt_single_homes_cache_and_task_protocols() -> None:
 def test_main_agent_static_prompt_only_names_tools_in_catalog() -> None:
     import_tool_modules()
     prompt = _resolve_system_prompt(MAIN_AGENT_NAME)
-    main_agent_tools = {
-        tool.name for tool in tool_registry.get_code_tools_for_agent(MAIN_AGENT_NAME, agent_role=ExecutionType.AGENT)
-    }
+    main_agent_tools = {tool.name for tool in code_tools_for_agent(MAIN_AGENT_NAME)}
     registered_tool_names = {tool.name for tool in tool_registry.list_all_tools()}
     mentioned_registered_tools = set(_BACKTICKED_IDENTIFIER_RE.findall(prompt)) & registered_tool_names
 
@@ -166,7 +165,11 @@ def test_question_capable_agents_receive_ask_policy_block() -> None:
     assert "unless a required capability is unavailable" in reg.content
 
     ask_question_tool_name = ask_question_module.ask_question.get().name
-    explicit_agent_names = tool_registry.get_decorator_tool_target_agents(ask_question_tool_name)
+    from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
+
+    explicit_agent_names = {
+        agent_name for agent_name, tools in SYSTEM_AGENT_TOOL_DEFAULTS.items() if ask_question_tool_name in tools
+    }
     registered_agent_names = set(_registered_agent_names())
     missing_agents = sorted(explicit_agent_names - registered_agent_names)
     assert not missing_agents, f"Question-capable agent(s) are not registered: {', '.join(missing_agents)}"
@@ -174,10 +177,7 @@ def test_question_capable_agents_receive_ask_policy_block() -> None:
     question_agent_names = {
         agent_name
         for agent_name in registered_agent_names
-        if any(
-            tool.name == ask_question_tool_name
-            for tool in tool_registry.get_code_tools_for_agent(agent_name, agent_role=_role(agent_name))
-        )
+        if any(tool.name == ask_question_tool_name for tool in code_tools_for_agent(agent_name))
     }
     assert explicit_agent_names <= question_agent_names
 
@@ -240,9 +240,8 @@ def test_core_sub_agent_descriptions_expose_delegation_triggers() -> None:
     assert "Prefer specialized sub-agents for domain work" in configs["DefaultSubAgent"].description
 
 
-def test_throwaway_registered_sub_agent_gets_context_and_parent_message_tool() -> None:
+def test_throwaway_registered_sub_agent_gets_context_without_implicit_tools() -> None:
     from framework.decorators import sub_agent
-    from framework.registry import tool_registry
     from tools.internal import background_sub_agents  # noqa: F401
 
     @sub_agent(name="RoleTargetProbeAgent", parents=[MAIN_AGENT_NAME])
@@ -254,17 +253,11 @@ def test_throwaway_registered_sub_agent_gets_context_and_parent_message_tool() -
         AgentFactory.register_implementation("RoleTargetProbeAgent", RoleTargetProbeAgent)
 
         prompt = build_prompt(agent_name="RoleTargetProbeAgent", role=ExecutionType.SUB_AGENT).prompt
-        tools = {
-            tool.name
-            for tool in tool_registry.get_code_tools_for_agent(
-                "RoleTargetProbeAgent",
-                agent_role=ExecutionType.SUB_AGENT,
-            )
-        }
+        tools = {tool.name for tool in code_tools_for_agent("RoleTargetProbeAgent")}
     finally:
         AgentFactory.clear_registrations()
         for name, implementation in original_implementations.items():
             AgentFactory.register_implementation(name, implementation)
 
     assert "<sub_agent_context>" in prompt
-    assert "message_parent" in tools
+    assert tools == set()

@@ -187,9 +187,15 @@ class _AgentCatalogMixin:
         skill_ids: list[str] | None = None,
         artifact_ids: list[str] | None = None,
         tool_approval_overrides: dict[str, bool] | None = None,
+        preserve_existing_tool_sources: bool = False,
     ) -> None:
         if tool_ids is not None:
-            await self._replace_agent_tool_assignments_in_session(session, agent_id, tool_ids)
+            await self._replace_agent_tool_assignments_in_session(
+                session,
+                agent_id,
+                tool_ids,
+                preserve_existing_sources=preserve_existing_tool_sources,
+            )
         resources = (
             ("agent_knowledge_bases", "knowledge_base_id", kb_ids),
             ("agent_skills", "skill_id", skill_ids),
@@ -236,6 +242,7 @@ class _AgentCatalogMixin:
         skill_ids: list[str] | None = None,
         artifact_ids: list[str] | None = None,
         tool_approval_overrides: dict[str, bool] | None = None,
+        preserve_existing_tool_sources: bool = False,
     ) -> AgentConfig | None:
         db_agent = (
             await self._update_agent_in_session(session, agent_id, updates)
@@ -252,6 +259,7 @@ class _AgentCatalogMixin:
             skill_ids=skill_ids,
             artifact_ids=artifact_ids,
             tool_approval_overrides=tool_approval_overrides,
+            preserve_existing_tool_sources=preserve_existing_tool_sources,
         )
         return self._agent_to_data(db_agent)
 
@@ -265,6 +273,7 @@ class _AgentCatalogMixin:
         skill_ids: list[str] | None = None,
         artifact_ids: list[str] | None = None,
         tool_approval_overrides: dict[str, bool] | None = None,
+        preserve_existing_tool_sources: bool = False,
     ) -> AgentConfig | None:
         """Persist one exact agent configuration snapshot atomically."""
         try:
@@ -278,6 +287,7 @@ class _AgentCatalogMixin:
                     skill_ids=skill_ids,
                     artifact_ids=artifact_ids,
                     tool_approval_overrides=tool_approval_overrides,
+                    preserve_existing_tool_sources=preserve_existing_tool_sources,
                 )
                 if updated is None:
                     return None
@@ -586,6 +596,8 @@ class _AgentCatalogMixin:
         session: AsyncSession,
         agent_id: str,
         tool_ids: list[str],
+        *,
+        preserve_existing_sources: bool = False,
     ) -> None:
         desired_ids = list(tool_ids)
         seen_ids: set[str] = set()
@@ -604,12 +616,24 @@ class _AgentCatalogMixin:
             [agent_lock_key(agent_id), *(tool_lock_key(tool_id) for tool_id in sorted(desired_ids))],
         )
         if desired_ids:
+            # A tool id is acceptable when it is an active catalog tool or when the
+            # agent already carries an assignment row for it. The latter keeps an
+            # assigned-but-catalog-disabled tool surviving an exact-snapshot save
+            # (hydrate -> save round-trip) instead of hard-failing; genuinely
+            # unknown or never-assigned inactive ids still fail loudly.
             existing_result = await session.execute(
                 text("""
-                    SELECT id::text FROM tools
-                    WHERE is_active = true AND id = ANY(CAST(:tool_ids AS uuid[]))
+                    SELECT t.id::text FROM tools t
+                    WHERE t.id = ANY(CAST(:tool_ids AS uuid[]))
+                      AND (
+                          t.is_active = true
+                          OR EXISTS (
+                              SELECT 1 FROM agent_tools at
+                              WHERE at.agent_id = :agent_id AND at.tool_id = t.id
+                          )
+                      )
                 """),
-                {"tool_ids": desired_ids},
+                {"tool_ids": desired_ids, "agent_id": agent_id},
             )
             existing_ids = set(existing_result.scalars().all())
             missing_ids = [tool_id for tool_id in desired_ids if tool_id not in existing_ids]
@@ -623,25 +647,62 @@ class _AgentCatalogMixin:
         if agent_result.scalar_one_or_none() is None:
             raise ValueError(f"Active agent '{agent_id}' not found")
 
-        await session.execute(
-            text("""
-                INSERT INTO agent_tools (agent_id, tool_id, config, is_active, assignment_source)
-                SELECT :agent_id, t.id, '{}'::jsonb,
-                       t.id = ANY(CAST(:tool_ids AS uuid[])), :assignment_source
-                FROM tools t
-                WHERE t.is_active = true
-                ON CONFLICT (agent_id, tool_id) DO UPDATE SET
-                    config = COALESCE(agent_tools.config, '{}'::jsonb) - 'disabled_reason',
-                    is_active = EXCLUDED.is_active,
-                    assignment_source = EXCLUDED.assignment_source,
-                    updated_at = CURRENT_TIMESTAMP
-            """),
-            {
-                "agent_id": agent_id,
-                "tool_ids": desired_ids,
-                "assignment_source": USER_ASSIGNMENT_SOURCE,
-            },
-        )
+        if preserve_existing_sources:
+            # Resource-only updates only grant the desired (current + newly-required)
+            # tools and never create off-rows: the desired set is a superset of the
+            # current active selection, so no deactivation is needed. Touching only
+            # these ids leaves system_default/off rows for unrelated catalog tools
+            # intact so later system convergence and native provisioning can still
+            # grant them. New required rows are stamped user-owned so system-default
+            # reassignment pruning cannot flap a resource-required tool.
+            await session.execute(
+                text("""
+                    INSERT INTO agent_tools (agent_id, tool_id, config, is_active, assignment_source)
+                    SELECT :agent_id, t.id, '{}'::jsonb, true, :assignment_source
+                    FROM tools t
+                    WHERE t.id = ANY(CAST(:tool_ids AS uuid[]))
+                    ON CONFLICT (agent_id, tool_id) DO UPDATE SET
+                        config = COALESCE(agent_tools.config, '{}'::jsonb) - 'disabled_reason',
+                        is_active = true,
+                        assignment_source = agent_tools.assignment_source,
+                        updated_at = CURRENT_TIMESTAMP
+                """),
+                {
+                    "agent_id": agent_id,
+                    "tool_ids": desired_ids,
+                    "assignment_source": USER_ASSIGNMENT_SOURCE,
+                },
+            )
+        else:
+            # Exact, user-owned snapshot: every active catalog tool (plus any tool the
+            # agent already has a row for, so assigned-but-disabled tools survive the
+            # round-trip) is set active iff it is in the desired selection.
+            # ``:agent_id`` appears both in the SELECT list and in the EXISTS
+            # comparison; the explicit casts keep asyncpg's deduced parameter
+            # type consistent (it otherwise fails with AmbiguousParameterError).
+            await session.execute(
+                text("""
+                    INSERT INTO agent_tools (agent_id, tool_id, config, is_active, assignment_source)
+                    SELECT CAST(:agent_id AS text), t.id, '{}'::jsonb,
+                           t.id = ANY(CAST(:tool_ids AS uuid[])), :assignment_source
+                    FROM tools t
+                    WHERE t.is_active = true
+                       OR EXISTS (
+                           SELECT 1 FROM agent_tools at
+                           WHERE at.agent_id = CAST(:agent_id AS text) AND at.tool_id = t.id
+                       )
+                    ON CONFLICT (agent_id, tool_id) DO UPDATE SET
+                        config = COALESCE(agent_tools.config, '{}'::jsonb) - 'disabled_reason',
+                        is_active = EXCLUDED.is_active,
+                        assignment_source = EXCLUDED.assignment_source,
+                        updated_at = CURRENT_TIMESTAMP
+                """),
+                {
+                    "agent_id": agent_id,
+                    "tool_ids": desired_ids,
+                    "assignment_source": USER_ASSIGNMENT_SOURCE,
+                },
+            )
 
     async def replace_agent_tool_assignments(self, agent_id: str, tool_ids: list[str]) -> None:
         """Replace an agent's selection with an exact, user-owned catalog snapshot."""

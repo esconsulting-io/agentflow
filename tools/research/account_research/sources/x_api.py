@@ -41,7 +41,6 @@ XResultLimit = Annotated[int, Field(ge=1, le=X_MAX_RESULTS)]
 
 
 @tool(
-    agent="ResearchAgent",
     label="Search X Mentions",
     description=(
         "Provide at least one of company_name, username, or query. For query, use X recent-search syntax such as "

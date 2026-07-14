@@ -62,7 +62,7 @@ def test_internal_support_tool_schemas_are_bounded_and_explicit() -> None:
     assert planning_schema["properties"]["steps"]["maxItems"] == planning.MAX_PLAN_STEPS
     assert planning_schema["properties"]["steps"]["items"]["maxLength"] == planning.MAX_PLAN_STEP_CONTENT_CHARS
 
-    reflection_schema = _schema_for(reflection.reflection)
+    reflection_schema = reflection.get_reflection_tool().input_schema_openai
     assert reflection_schema["properties"]["response"]["maxLength"] == reflection.MAX_REFLECTION_RESPONSE_CHARS
     # original_query is a union: a bounded text string or a bounded content-part list.
     query_text_branch = _schema_branch(reflection_schema, "original_query", "string")

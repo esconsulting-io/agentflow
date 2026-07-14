@@ -268,7 +268,7 @@ class NativeIntegrationProvisioningService:
                             FROM (SELECT :tool_name AS name) requested
                             LEFT JOIN tools t
                                 ON t.name = requested.name
-                                AND t.is_system_tool = true
+                                AND t.source = 'system'
                             LEFT JOIN agents a
                                 ON a.name = :agent_name
                                 AND a.is_system_agent = true
@@ -354,7 +354,7 @@ class NativeIntegrationProvisioningService:
                         AND a.is_active = true
                     JOIN tools t
                         ON t.name = requested.tool_name
-                        AND t.is_system_tool = true
+                        AND t.source = 'system'
                         AND t.is_active = true
                     ON CONFLICT (agent_id, tool_id) DO NOTHING
                     RETURNING agent_tools.tool_id

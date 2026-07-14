@@ -46,7 +46,6 @@ RedditResultLimit = Annotated[int, Field(ge=1, le=REDDIT_MAX_RESULTS)]
 
 
 @tool(
-    agent="ResearchAgent",
     label="Search Reddit Mentions",
     description=(
         'Search Reddit for company-related discussions and sentiment. On failure returns {"success": false, '

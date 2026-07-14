@@ -6,7 +6,7 @@ from typing import Annotated, Any
 import httpx
 from pydantic import Field
 
-from config.settings import MAIN_AGENT_NAME, settings
+from config.settings import settings
 from framework import ToolRuntimeContext, tool
 from framework.artifacts import ProgressPhrase
 from framework.context.tool_context import get_tenant_context
@@ -309,7 +309,6 @@ def _extract_result(call_data: dict[str, Any]) -> dict[str, Any]:
 
 
 @tool(
-    agent=[MAIN_AGENT_NAME],
     name=_TOOL_NAME,
     label="Make Call",
     description=(

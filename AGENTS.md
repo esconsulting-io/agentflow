@@ -64,7 +64,7 @@ Every extension point is a single decorator or function call, all evaluated at i
 |---|---|---|---|
 | `@agent(...)` | Configure the main agent class | `cls._agent_config` (read by `AgentFactory`) | Import of `agents/main_agent.py` |
 | `@sub_agent(..., parents=[MAIN_AGENT_NAME])` | Configure a sub-agent + declare its parent(s) | `cls._agent_config`, `cls._parent_agent_names` | Import of `agents/<sub>.py` |
-| `@tool(..., agent=MAIN_AGENT_NAME, agent_role="sub_agent", auth=..., supports_async=..., cache="never")` | Register a callable tool with explicit runtime, execution, and result-cache contracts | `tool_registry` | Import of `tools/**.py` |
+| `@tool(..., auth=..., supports_async=..., cache="never")` | Register a callable tool definition with explicit auth/async/result-cache contracts; bundled consumers are declared in `agents/tool_defaults.py` | `tool_registry` | Import of `tools/**.py` |
 | `@artifact(type="...", ...)` in `artifacts/<type>/ARTIFACT.py` | Register an artifact type + its summarizer + its teaching prompt | `_DEFAULTS` + `_SUMMARIZERS` + `_STRICT_TYPES` | Import of the `ARTIFACT.py` during discovery |
 | `register_cached_tool(tool_name=..., summarizer=fn)` next to `@artifact` | Wire a tool's result cache to use the sibling artifact summarizer (replaces the old `@tool(cache_ref=True)` kwarg) | `_REGISTRY` in `framework.tools.result_summarizers` | Same import as `@artifact` |
 | `@prompt_block(name, agents=...)` | Register a lazy async prompt-block builder | `prompt_block_registry` | Discovery/import of `prompts/dynamic/<name>/PROMPT.py` |
@@ -75,12 +75,18 @@ Every extension point is a single decorator or function call, all evaluated at i
 
 Startup sequence: Phase 1 (tenant-agnostic) imports agent classes → tool modules → prompt/content modules → skills scan; Phase 2 (tenant-specific) runs `bootstrap_tenant()` to upsert agents / relationships / KBs into the tenant DB. Adding a new file under `tools/` or `prompts/` is auto-discovered — no manual import needed.
 
-Tool decorator scopes are initial assignment defaults, not permanent runtime eligibility. Tenant convergence owns only
-`agent_tools.assignment_source = 'system_default'`. User choices are durable per tool, so later seed/sync runs preserve
-those rows while adding new defaults that have no user decision. Runtime tool availability is read from active
-`agent_tools` rows. Flag-only internal capabilities such as reflection are not tool-catalog entries or
-`agent_tools` assignments; they are resolved internally and gated only by their agent capability setting. API
-`tool_count` fields count active direct assignments only, excluding flag-only capabilities and related sub-agents.
+Tool definitions never declare consuming agents. `agents/tool_defaults.py` owns bundled initial assignments, and
+tenant convergence owns only `agent_tools.assignment_source = 'system_default'`. User choices are durable per tool,
+so later seed/sync runs preserve those rows while adding new defaults that have no user decision. Runtime tool
+availability is read from active `agent_tools` rows. The catalog `source` contract is exactly `system`, `mcp_server`,
+`toolkit`, or `custom`; the UI labels `system` as **Default**. `framework/tools/catalog.py` separately lists the
+small recommended set preselected by new-agent and new-sub-agent creation UIs. That recommendation is not a tool type
+or eligibility rule, and the submitted user selection remains authoritative. Flag-only internal capabilities such as
+reflection are not tool-catalog entries or `agent_tools` assignments; they are resolved internally and gated only by
+their agent capability setting. API `tool_count` fields count active direct assignments only, excluding flag-only
+capabilities and related sub-agents. Resources converge their required tools: KBs require `list_knowledge_bases` and
+`retrieval`, skills require `load_skill` plus declared skill tool requirements, and artifacts require
+`load_artifact_spec`.
 
 ## Extension Layout (Content Primitives)
 | Kind | Folder | Canonical file | Discovery |
@@ -91,7 +97,7 @@ those rows while adding new defaults that have no user decision. Runtime tool av
 | Skill | `skills/<name>/` | `SKILL.md` or tenant-rendered `SKILL.md.j2` | Auto at startup |
 | Code-managed KB | `knowledge_bases/<name>/` | `KB.yaml` | Synced per tenant at bootstrap |
 | Entity resolver | `entity_resolvers/*.py` or `context/resolvers/*.py` | functions with `@entity_resolver(system)` | Auto at startup |
-| Tool | `tools/<domain>/*.py` | functions with `@tool(agent=..., auth=..., supports_async=...)` decorator | Auto at startup |
+| Tool | `tools/<domain>/*.py` | functions with `@tool(auth=..., supports_async=...)`; consumers live in agent manifests/DB assignments | Auto at startup |
 
 Folder name is the canonical identifier. Numeric prefixes on prompt folders (`10-soul/`, `20-role/`) set explicit render order — stripped from the canonical name. Underscore-prefixed folders (for example `_template/`, `_example/`) in each of `prompts/`, `artifacts/`, and `skills/` are copy-starting-points and are skipped by discovery. Skills support optional kebab-case `tags`; `skills/brand/SKILL.md.j2` is rendered per tenant from the structured brand profile and tenant brand assets.
 

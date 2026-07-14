@@ -22,7 +22,6 @@ StructuredFieldDescription = Annotated[str, Field(min_length=1, max_length=MAX_S
 
 
 @tool(
-    agent=["MainAgent"],
     icon="table",
     name="convert_text_to_structured_data",
     label="Convert Text to Structured Data",

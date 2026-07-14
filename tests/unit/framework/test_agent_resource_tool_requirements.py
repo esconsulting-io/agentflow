@@ -1,0 +1,284 @@
+from types import SimpleNamespace
+from typing import Any
+
+import pytest
+
+import framework.services.agent_resource_tool_requirements as requirements
+from framework.services.agent_resource_tool_requirements import (
+    attach_agent_resource_with_required_tools,
+    expand_required_tool_ids,
+)
+
+pytestmark = pytest.mark.unit
+
+
+class _Result:
+    def __init__(self, rows: list[SimpleNamespace]) -> None:
+        self._rows = rows
+
+    def fetchall(self) -> list[SimpleNamespace]:
+        return self._rows
+
+    def one(self) -> SimpleNamespace:
+        assert len(self._rows) == 1
+        return self._rows[0]
+
+
+class _Session:
+    def __init__(
+        self,
+        *,
+        tools: dict[str, str],
+        skills: dict[str, SimpleNamespace] | None = None,
+        resource_snapshot: SimpleNamespace | None = None,
+    ) -> None:
+        self.tools = tools
+        self.skills = skills or {}
+        self.resource_snapshot = resource_snapshot
+
+    async def __aenter__(self) -> "_Session":
+        return self
+
+    async def __aexit__(self, *_exc: object) -> bool:
+        return False
+
+    async def execute(self, statement, params=None) -> _Result:
+        sql = str(statement)
+        params = params or {}
+        if "FROM skills" in sql:
+            return _Result([self.skills[skill_id] for skill_id in params["skill_ids"] if skill_id in self.skills])
+        if "ARRAY(" in sql:
+            assert self.resource_snapshot is not None
+            return _Result([self.resource_snapshot])
+        if "id::text = ANY" in sql:
+            selected_ids = set(params["tool_ids"])
+            return _Result(
+                [
+                    SimpleNamespace(id=tool_id, name=name)
+                    for name, tool_id in self.tools.items()
+                    if tool_id in selected_ids
+                ]
+            )
+        if "name = ANY" in sql:
+            requested_names = set(params["tool_names"])
+            return _Result(
+                [
+                    SimpleNamespace(id=tool_id, name=name)
+                    for name, tool_id in self.tools.items()
+                    if name in requested_names
+                ]
+            )
+        raise AssertionError(f"Unexpected SQL: {sql}")
+
+
+class _DB:
+    def __init__(
+        self,
+        *,
+        tools: dict[str, str],
+        skills: dict[str, SimpleNamespace] | None = None,
+        resource_snapshot: SimpleNamespace | None = None,
+    ) -> None:
+        self.session = _Session(tools=tools, skills=skills, resource_snapshot=resource_snapshot)
+        self.assignments: list[tuple[str, str]] = []
+
+    def async_session_factory(self) -> _Session:
+        return self.session
+
+    async def assign_tool_to_agent(self, agent_id: str, tool_id: str) -> None:
+        self.assignments.append((agent_id, tool_id))
+
+
+class _TransactionalSession:
+    def __init__(self, events: list[str]) -> None:
+        self.events = events
+        self.exit_exception: type[BaseException] | None = None
+
+    async def __aenter__(self) -> "_TransactionalSession":
+        self.events.append("enter")
+        return self
+
+    async def __aexit__(self, exc_type, _exc, _traceback) -> bool:
+        self.exit_exception = exc_type
+        self.events.append("exit")
+        return False
+
+    async def commit(self) -> None:
+        self.events.append("commit")
+
+
+class _TransactionalDB:
+    def __init__(self, *, fail_replace: bool = False) -> None:
+        self.events: list[str] = []
+        self.session = _TransactionalSession(self.events)
+        self.fail_replace = fail_replace
+        self.replace_kwargs: dict[str, Any] | None = None
+
+    def async_session_factory(self) -> _TransactionalSession:
+        return self.session
+
+    async def replace_agent_assignments_in_session(self, _session, agent_id: str, **kwargs: Any) -> None:
+        self.events.append("replace")
+        self.replace_kwargs = {"agent_id": agent_id, **kwargs}
+        if self.fail_replace:
+            raise ValueError("replacement failed")
+
+
+@pytest.mark.asyncio
+async def test_knowledge_base_assignments_add_the_catalog_and_search_tools() -> None:
+    db = _DB(
+        tools={
+            "calculator": "tool-calculator",
+            "list_knowledge_bases": "tool-list-kbs",
+            "read_kb_document": "tool-read-kb-document",
+            "retrieval": "tool-retrieval",
+        }
+    )
+
+    result = await expand_required_tool_ids(
+        db,
+        tool_ids=["tool-calculator"],
+        kb_ids=["kb-product-docs"],
+        skill_ids=[],
+        artifact_ids=[],
+    )
+
+    assert result == ["tool-calculator", "tool-retrieval", "tool-list-kbs", "tool-read-kb-document"]
+
+
+@pytest.mark.asyncio
+async def test_skill_requirements_add_loader_exact_tools_and_first_missing_alternative() -> None:
+    db = _DB(
+        tools={
+            "load_skill": "tool-load-skill",
+            "search_web": "tool-search-web",
+            "url_context": "tool-url-context",
+            "news_search": "tool-news-search",
+        },
+        skills={
+            "skill-research": SimpleNamespace(
+                name="Research",
+                required_tools=["search_web"],
+                required_any_tools=["url_context", "news_search"],
+            )
+        },
+    )
+
+    result = await expand_required_tool_ids(
+        db,
+        tool_ids=[],
+        kb_ids=[],
+        skill_ids=["skill-research"],
+        artifact_ids=[],
+    )
+
+    assert result == ["tool-load-skill", "tool-search-web", "tool-url-context"]
+
+
+@pytest.mark.asyncio
+async def test_skill_requirements_choose_first_active_alternative() -> None:
+    db = _DB(
+        tools={
+            "load_skill": "tool-load-skill",
+            "news_search": "tool-news-search",
+        },
+        skills={
+            "skill-research": SimpleNamespace(
+                name="Research",
+                required_tools=[],
+                required_any_tools=["url_context", "news_search"],
+            )
+        },
+    )
+
+    result = await expand_required_tool_ids(
+        db,
+        tool_ids=[],
+        kb_ids=[],
+        skill_ids=["skill-research"],
+        artifact_ids=[],
+    )
+
+    assert result == ["tool-load-skill", "tool-news-search"]
+
+
+@pytest.mark.asyncio
+async def test_missing_required_tool_fails_with_exact_names() -> None:
+    db = _DB(tools={"list_knowledge_bases": "tool-list-kbs"})
+
+    with pytest.raises(ValueError, match="Required tools are missing or inactive: retrieval, read_kb_document"):
+        await expand_required_tool_ids(
+            db,
+            tool_ids=[],
+            kb_ids=["kb-product-docs"],
+            skill_ids=[],
+            artifact_ids=[],
+        )
+
+
+async def _stub_transaction_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _acquire_locks(_session, _keys) -> None:
+        return None
+
+    async def _current(_session, _agent_id: str):
+        return ["tool-current"], ["kb-current"], ["skill-current"], ["artifact-current"]
+
+    async def _expand(_session, **_kwargs):
+        return ["tool-current", "tool-required"]
+
+    monkeypatch.setattr(requirements, "acquire_locks", _acquire_locks)
+    monkeypatch.setattr(requirements, "_current_resource_ids_in_session", _current)
+    monkeypatch.setattr(requirements, "_expand_required_tool_ids_in_session", _expand)
+
+
+@pytest.mark.asyncio
+async def test_kb_attachment_is_atomic_and_leaves_capability_rows_to_the_marker_owner(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _stub_transaction_reads(monkeypatch)
+    db = _TransactionalDB()
+
+    await attach_agent_resource_with_required_tools(
+        db,
+        "agent-research",
+        resource_type="knowledge_base",
+        resource_id="kb-new",
+    )
+
+    assert db.replace_kwargs == {
+        "agent_id": "agent-research",
+        "tool_ids": None,
+        "kb_ids": ["kb-current", "kb-new"],
+        "skill_ids": None,
+        "artifact_ids": None,
+        "preserve_existing_tool_sources": True,
+    }
+    assert db.events == ["enter", "replace", "commit", "exit"]
+    assert db.session.exit_exception is None
+
+
+@pytest.mark.asyncio
+async def test_resource_and_required_tools_do_not_commit_when_snapshot_write_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _stub_transaction_reads(monkeypatch)
+    db = _TransactionalDB(fail_replace=True)
+
+    with pytest.raises(ValueError, match="replacement failed"):
+        await attach_agent_resource_with_required_tools(
+            db,
+            "agent-research",
+            resource_type="skill",
+            resource_id="skill-new",
+        )
+
+    assert db.replace_kwargs == {
+        "agent_id": "agent-research",
+        "tool_ids": ["tool-current", "tool-required"],
+        "kb_ids": None,
+        "skill_ids": ["skill-current", "skill-new"],
+        "artifact_ids": None,
+        "preserve_existing_tool_sources": True,
+    }
+    assert db.events == ["enter", "replace", "exit"]
+    assert db.session.exit_exception is ValueError

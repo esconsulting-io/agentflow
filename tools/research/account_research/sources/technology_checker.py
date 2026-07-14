@@ -34,7 +34,6 @@ TechnologyLiveMode = Literal["fetch", "browser"]
 
 
 @tool(
-    agent="ResearchAgent",
     label="Get Company Technology Stack",
     description=(
         'Fetch a company technology stack and optional firmographic data. On failure returns {"success": false, '

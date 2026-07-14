@@ -20,7 +20,12 @@ from app.endpoints.knowledge_bases.helpers import (
 )
 from app.endpoints.knowledge_bases.serialization import search_documents_payload
 from app.endpoints.principal_guards import is_tenant_admin_user_principal, require_tenant_admin_principal
-from app.endpoints.shared import MessageResponse, get_agent_by_id
+from app.endpoints.shared import (
+    MessageResponse,
+    attach_agent_resource_with_required_tools,
+    detach_agent_resource,
+    get_agent_by_id,
+)
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.schemas.knowledge_bases import AgentKBSearchRequest as KBSearchRequest
 from framework.database.connection import get_database
@@ -92,7 +97,13 @@ async def attach_knowledge_base_to_agent(
     db = await get_database()
     if await get_knowledge_base(db, knowledge_base_id) is None:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{knowledge_base_id}' not found")
-    await db.assign_knowledge_base(agent_db_id, knowledge_base_id)
+    await attach_agent_resource_with_required_tools(
+        db,
+        agent_db_id,
+        resource_type="knowledge_base",
+        resource_id=knowledge_base_id,
+        operation="knowledge base attachment",
+    )
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     return MessageResponse(message=f"Knowledge base '{knowledge_base_id}' attached to agent '{id}'")
 
@@ -111,12 +122,12 @@ async def detach_knowledge_base_from_agent(
     agent = await get_agent_by_id(id)
     agent_db_id = _require_agent_db_id(agent, id)
     db = await get_database()
-    removed = await db.unassign_knowledge_base(agent_db_id, knowledge_base_id)
-    if not removed:
-        raise HTTPException(
-            status_code=404,
-            detail=f"Knowledge base '{knowledge_base_id}' not assigned to agent '{id}'",
-        )
+    await detach_agent_resource(
+        agent_db_id,
+        unassign=lambda: db.unassign_knowledge_base(agent_db_id, knowledge_base_id),
+        not_assigned_detail=f"Knowledge base '{knowledge_base_id}' not assigned to agent '{id}'",
+        operation="knowledge base detachment",
+    )
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     return MessageResponse(message=f"Knowledge base '{knowledge_base_id}' detached from agent '{id}'")
 

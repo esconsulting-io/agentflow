@@ -46,8 +46,8 @@ async def test_register_tool_reraises_non_unique_integrity_error(monkeypatch: py
     async def fake_require_agent_control_plane_admin(_current_user):
         return None
 
-    async def fake_require_persisted_agent_id(_agent_id: str) -> None:
-        return None
+    async def fake_resolve_persisted_agent_db_id(_agent_ref: str) -> str:
+        return "agent-db-id"
 
     async def fake_create_tool(**_kwargs):
         raise IntegrityError("INSERT", {}, SimpleNamespace(sqlstate="23503"))
@@ -68,7 +68,7 @@ async def test_register_tool_reraises_non_unique_integrity_error(monkeypatch: py
         return fake_agent
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
-    monkeypatch.setattr(management, "_require_persisted_agent_id", fake_require_persisted_agent_id)
+    monkeypatch.setattr(management, "_resolve_persisted_agent_db_id", fake_resolve_persisted_agent_db_id)
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(ToolService, "get_tool_by_name", fake_get_tool_by_name)
     monkeypatch.setattr(ToolService, "create_tool", fake_create_tool)
@@ -124,7 +124,8 @@ def _runtime_tool(name: str, **overrides: Any) -> SimpleNamespace:
         "icon_variant": None,
         "icon_color": None,
         "animation_type": None,
-        "source_type": None,
+        "timeline_source": None,
+        "source": "system",
         "show_in_timeline": True,
         "show_in_panel": False,
         "client_dependencies": [],
@@ -183,9 +184,8 @@ def _assignment_row(
     is_active: bool = True,
     tool_is_active: bool = True,
     config: dict[str, Any] | None = None,
-    is_system_tool: bool = True,
+    source: str = "system",
     agent_is_system_agent: bool = True,
-    tool_type: str = "custom",
     function_code: str = "",
     metadata: dict[str, Any] | None = None,
 ) -> SimpleNamespace:
@@ -200,8 +200,7 @@ def _assignment_row(
         function_code=function_code,
         configuration={},
         created_by_user_id=None,
-        is_system_tool=is_system_tool,
-        tool_type=tool_type,
+        source=source,
         created_at=None,
         updated_at=None,
         metadata=metadata or {},
@@ -363,14 +362,9 @@ async def test_list_tools_uses_assignment_persisted_rows(monkeypatch: pytest.Mon
                     "customer_echo",
                     tool_id="persisted-tool",
                     config={"require_approval": False},
-                    is_system_tool=False,
-                    tool_type="customer_toolkit",
+                    source="toolkit",
                     function_code="def customer_echo(value: str) -> dict:\n    return {'value': value}\n",
-                    metadata={
-                        "origin": "customer_toolkit",
-                        "toolkit_id": "acme_tools",
-                        "toolkit_version": "1.0.0",
-                    },
+                    metadata={"module_name": "acme_tools"},
                 )
             ]
 
@@ -408,8 +402,7 @@ async def test_list_tools_uses_assignment_persisted_rows(monkeypatch: pytest.Mon
 
     assert len(result) == 1
     assert result[0].id == "persisted-tool"
-    assert result[0].origin == "customer_toolkit"
-    assert result[0].toolkit_id == "acme_tools"
+    assert result[0].source == "toolkit"
 
 
 @pytest.mark.asyncio
@@ -445,15 +438,15 @@ async def test_list_tools_hides_unassigned_runtime_tools_for_user_agents(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_list_tools_keeps_flag_enabled_capability_without_assignment(monkeypatch: pytest.MonkeyPatch) -> None:
-    capability_tool = _runtime_tool("reflection")
+async def test_list_tools_hides_internal_capabilities_and_unassigned_tools(monkeypatch: pytest.MonkeyPatch) -> None:
+    internal_capability = _runtime_tool("reflection")
     unassigned_tool = _runtime_tool("role_scoped_runtime_tool")
 
     class FakeToolManager:
         @staticmethod
         def list_tools(format: str):
             assert format == "objects"
-            return [capability_tool, unassigned_tool]
+            return [internal_capability, unassigned_tool]
 
     agent = SimpleNamespace(name="MainAgent", config=None, tool_manager=FakeToolManager())
 
@@ -464,18 +457,13 @@ async def test_list_tools_keeps_flag_enabled_capability_without_assignment(monke
         assert list(agent_ids or []) == ["MainAgent"]
         return _assignment_snapshot("MainAgent")
 
-    async def fake_build_tool_info(tool, *_args, **_kwargs):
-        return SimpleNamespace(id=tool.id, name=tool.name)
-
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(management, "get_database", _empty_agent_tool_assignment_db)
     monkeypatch.setattr(management, "get_active_agent_tool_assignments", fake_get_active_agent_tool_assignments)
-    monkeypatch.setattr(management, "_build_tool_info", fake_build_tool_info)
-    monkeypatch.setattr(management.tool_registry, "is_capability_tool", lambda name: name == "reflection")
 
     result = await management.list_tools(id="MainAgent", current_user=SimpleNamespace())
 
-    assert [tool.name for tool in result] == ["reflection"]
+    assert result == []
 
 
 @pytest.mark.asyncio
@@ -550,13 +538,26 @@ async def test_get_tool_info_returns_resolved_agent_db_id(monkeypatch: pytest.Mo
             function_code="def customer_echo(value: str) -> dict:\n    return {'value': value}\n",
         )
 
+    async def fake_get_agent_tool_assignments(agent_id: str):
+        assert agent_id == "agent-main-db-id"
+        return {
+            "customer_echo": management.ToolAssignmentState(
+                enabled=True,
+                config={},
+                assignment_enabled=True,
+            )
+        }
+
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(ToolService, "get_tool", fake_get_tool)
+    monkeypatch.setattr(management, "_get_agent_tool_assignments", fake_get_agent_tool_assignments)
 
     result = await management.get_tool_info(id="MainAgent", tool_identifier="persisted-tool")
 
-    assert result.agent_id == "agent-main-db-id"
+    assert [(item.id, item.name) for item in result.agents] == [("agent-main-db-id", "MainAgent")]
     assert result.id == "persisted-tool"
+    assert result.enabled is True
+    assert result.assignment_enabled is True
 
 
 @pytest.mark.asyncio
@@ -635,10 +636,6 @@ async def test_list_tools_include_disabled_returns_inactive_assignment_with_conf
                 "global_disabled_tool": global_disabled_tool,
             }.get(name)
 
-        @staticmethod
-        def get_decorator_tool_target_agents(_name: str):
-            return {"MainAgent"}
-
     agent = SimpleNamespace(name="MainAgent", tool_manager=FakeToolManager())
 
     async def fake_get_agent_by_id(_agent_id: str):
@@ -666,11 +663,16 @@ async def test_list_tools_include_disabled_returns_inactive_assignment_with_conf
     assert by_name["active_tool"].id == "active-tool-id"
     assert by_name["active_tool"].enabled is True
     assert by_name["active_tool"].requires_approval is False
+    assert [(agent.id, agent.name) for agent in by_name["active_tool"].agents] == [("MainAgent", "MainAgent")]
     assert by_name["disabled_tool"].id == "disabled-tool-id"
     assert by_name["disabled_tool"].enabled is False
     assert by_name["disabled_tool"].requires_approval is True
+    # A disabled assignment is not an active one, so the per-agent fallback
+    # must not report the agent as actively assigned.
+    assert by_name["disabled_tool"].agents == []
     assert by_name["global_disabled_tool"].id == "global-disabled-tool-id"
     assert by_name["global_disabled_tool"].enabled is False
+    assert by_name["global_disabled_tool"].agents == []
 
 
 @pytest.mark.asyncio
@@ -702,17 +704,10 @@ async def test_get_agent_tool_assignments_keeps_user_agent_system_tool_rows(
         def async_session_factory(self):
             return FakeSession()
 
-    class FakeRegistry:
-        @staticmethod
-        def get_decorator_tool_target_agents(_name: str):
-            return {"MainAgent"}
-
     async def fake_get_database():
         return FakeDB()
 
     monkeypatch.setattr(management, "get_database", fake_get_database)
-    monkeypatch.setattr(management, "tool_registry", FakeRegistry())
-
     result = await management._get_agent_tool_assignments("user-sub-agent")
 
     assert result["parent_tool"].enabled is False
@@ -757,17 +752,10 @@ async def test_get_agent_tool_assignments_skips_deleted_persisted_tools(
         def async_session_factory(self):
             return FakeSession()
 
-    class FakeRegistry:
-        @staticmethod
-        def get_decorator_tool_target_agents(_name: str):
-            return {"MainAgent"}
-
     async def fake_get_database():
         return FakeDB()
 
     monkeypatch.setattr(management, "get_database", fake_get_database)
-    monkeypatch.setattr(management, "tool_registry", FakeRegistry())
-
     result = await management._get_agent_tool_assignments("agent-main")
 
     assert "deleted_tool" not in result
@@ -810,7 +798,7 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
             name="search_web",
             description="Search the web.",
             function_code="",
-            is_system_tool=True,
+            source="system",
             is_active=False,
         ),
         ToolData(
@@ -818,7 +806,7 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
             name="customer_echo",
             description="Echo customer data.",
             function_code="def customer_echo(value: str): return value",
-            is_system_tool=False,
+            source="custom",
             is_active=True,
         ),
         ToolData(
@@ -826,7 +814,7 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
             name="disabled_customer_echo",
             description="Echo disabled customer data.",
             function_code="def disabled_customer_echo(value: str): return value",
-            is_system_tool=False,
+            source="custom",
             is_active=False,
             metadata={TOOL_INACTIVE_REASON_KEY: TOOL_INACTIVE_REASON_GLOBAL_DISABLED},
         ),
@@ -835,8 +823,7 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
             name="mcp_retail_demo_return_policy",
             description="Return policy.",
             function_code=None,
-            is_system_tool=False,
-            tool_type="mcp",
+            source="mcp_server",
             is_active=False,
             metadata={TOOL_INACTIVE_REASON_KEY: TOOL_INACTIVE_REASON_GLOBAL_DISABLED},
         ),
@@ -845,7 +832,7 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
             name="deleted_customer_echo",
             description="Deleted customer data.",
             function_code="def deleted_customer_echo(value: str): return value",
-            is_system_tool=False,
+            source="custom",
             is_active=False,
             metadata={TOOL_INACTIVE_REASON_KEY: TOOL_INACTIVE_REASON_DELETED},
         ),
@@ -854,7 +841,7 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
             name="legacy_inactive_customer_echo",
             description="Legacy inactive customer data.",
             function_code="def legacy_inactive_customer_echo(value: str): return value",
-            is_system_tool=False,
+            source="custom",
             is_active=False,
         ),
     ]
@@ -870,6 +857,9 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
         list_calls.append(kwargs)
         return persisted_rows
 
+    async def fake_active_agents_by_tool_id():
+        return {}
+
     def fake_runtime_tool(persisted):
         return {
             "search_web": system_tool,
@@ -882,6 +872,7 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
     monkeypatch.setattr(management, "_sync_tool_catalog_for_settings", fake_sync_catalog)
     monkeypatch.setattr(ToolService, "list_tools", fake_list_tools)
     monkeypatch.setattr(management, "_runtime_tool_from_catalog_row", fake_runtime_tool)
+    monkeypatch.setattr(management, "_active_agents_by_tool_id", fake_active_agents_by_tool_id)
 
     result = await management.list_global_tools(include_disabled=True, current_user=SimpleNamespace())
 
@@ -889,16 +880,15 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
     by_name = {tool.name: tool for tool in result}
     assert by_name["search_web"].id == "system-tool-id"
     assert by_name["search_web"].enabled is False
-    assert by_name["search_web"].is_system_tool is True
-    assert by_name["search_web"].agent_id is None
+    assert by_name["search_web"].source == "system"
+    assert by_name["search_web"].agents == []
     assert by_name["customer_echo"].id == "user-tool-id"
     assert by_name["customer_echo"].enabled is True
-    assert by_name["customer_echo"].is_system_tool is False
+    assert by_name["customer_echo"].source == "custom"
     assert by_name["disabled_customer_echo"].id == "disabled-user-tool-id"
     assert by_name["disabled_customer_echo"].enabled is False
     assert by_name["mcp_retail_demo_return_policy"].id == "mcp-tool-id"
-    assert by_name["mcp_retail_demo_return_policy"].origin == "mcp"
-    assert by_name["mcp_retail_demo_return_policy"].persistent_tool_type == "mcp"
+    assert by_name["mcp_retail_demo_return_policy"].source == "mcp_server"
     assert by_name["mcp_retail_demo_return_policy"].enabled is False
     assert "deleted_customer_echo" not in by_name
     assert "legacy_inactive_customer_echo" not in by_name
@@ -913,7 +903,7 @@ async def test_resolve_global_tool_for_enablement_rejects_deleted_user_tool(
         name="deleted_customer_echo",
         description="Deleted customer data.",
         function_code="def deleted_customer_echo(value: str): return value",
-        is_system_tool=False,
+        source="custom",
         is_active=False,
         metadata={TOOL_INACTIVE_REASON_KEY: TOOL_INACTIVE_REASON_DELETED},
     )
@@ -944,7 +934,7 @@ async def test_update_global_tool_enabled_updates_catalog_and_invalidates_agent_
         name="search_web",
         description="Search the web.",
         function_code="",
-        is_system_tool=True,
+        source="system",
         is_active=True,
     )
     updated = ToolData(
@@ -952,7 +942,7 @@ async def test_update_global_tool_enabled_updates_catalog_and_invalidates_agent_
         name="search_web",
         description="Search the web.",
         function_code="",
-        is_system_tool=True,
+        source="system",
         is_active=False,
     )
     set_active_calls: list[tuple[str, bool]] = []
@@ -986,6 +976,12 @@ async def test_update_global_tool_enabled_updates_catalog_and_invalidates_agent_
             assert global_invalidation is False
             cache_invalidated = True
 
+    agents_lookup_calls: list[str | None] = []
+
+    async def fake_active_agents_by_tool_id(tool_id: str | None = None):
+        agents_lookup_calls.append(tool_id)
+        return {"system-tool-id": [management.ToolAgentInfo(id="agent-1", name="MainAgent")]}
+
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_admin)
     monkeypatch.setattr(management, "_sync_tool_catalog_for_settings", fake_sync_catalog)
     monkeypatch.setattr(management, "_resolve_global_tool_for_enablement", fake_resolve_global_tool)
@@ -993,6 +989,7 @@ async def test_update_global_tool_enabled_updates_catalog_and_invalidates_agent_
     monkeypatch.setattr(management, "_runtime_tool_from_catalog_row", lambda _persisted: runtime_tool)
     monkeypatch.setattr(management, "tool_registry", FakeToolRegistry())
     monkeypatch.setattr(management, "get_agent_registry", lambda: FakeAgentRegistry())
+    monkeypatch.setattr(management, "_active_agents_by_tool_id", fake_active_agents_by_tool_id)
 
     result = await management.update_global_tool_enabled(
         management.ToolAvailabilityUpdate(enabled=False),
@@ -1006,6 +1003,10 @@ async def test_update_global_tool_enabled_updates_catalog_and_invalidates_agent_
     assert result.id == "system-tool-id"
     assert result.name == "search_web"
     assert result.enabled is False
+    # The SPA merges this response into its catalog row, so ``agents`` must be
+    # the real active assignments, not an empty placeholder.
+    assert agents_lookup_calls == ["system-tool-id"]
+    assert [(agent.id, agent.name) for agent in result.agents] == [("agent-1", "MainAgent")]
 
 
 @pytest.mark.asyncio
@@ -1018,7 +1019,7 @@ async def test_update_global_tool_enabled_ignores_post_commit_cache_invalidation
         name="search_web",
         description="Search the web.",
         function_code="",
-        is_system_tool=True,
+        source="system",
         is_active=True,
     )
     updated = ToolData(
@@ -1026,7 +1027,7 @@ async def test_update_global_tool_enabled_ignores_post_commit_cache_invalidation
         name="search_web",
         description="Search the web.",
         function_code="",
-        is_system_tool=True,
+        source="system",
         is_active=False,
     )
 
@@ -1050,6 +1051,10 @@ async def test_update_global_tool_enabled_ignores_post_commit_cache_invalidation
     def unavailable_agent_registry():
         raise RuntimeError("agent registry unavailable")
 
+    async def fake_active_agents_by_tool_id(tool_id: str | None = None):
+        assert tool_id == "system-tool-id"
+        return {}
+
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_admin)
     monkeypatch.setattr(management, "_sync_tool_catalog_for_settings", fake_sync_catalog)
     monkeypatch.setattr(management, "_resolve_global_tool_for_enablement", fake_resolve_global_tool)
@@ -1057,6 +1062,7 @@ async def test_update_global_tool_enabled_ignores_post_commit_cache_invalidation
     monkeypatch.setattr(management, "_runtime_tool_from_catalog_row", lambda _persisted: runtime_tool)
     monkeypatch.setattr(management, "tool_registry", FakeToolRegistry())
     monkeypatch.setattr(management, "get_agent_registry", unavailable_agent_registry)
+    monkeypatch.setattr(management, "_active_agents_by_tool_id", fake_active_agents_by_tool_id)
 
     result = await management.update_global_tool_enabled(
         management.ToolAvailabilityUpdate(enabled=False),
@@ -1066,6 +1072,7 @@ async def test_update_global_tool_enabled_ignores_post_commit_cache_invalidation
 
     assert result.id == "system-tool-id"
     assert result.enabled is False
+    assert result.agents == []
 
 
 @pytest.mark.asyncio
@@ -1098,7 +1105,7 @@ async def test_update_global_tool_approval_updates_catalog_and_invalidates_agent
         name="search_web",
         description="Search the web.",
         function_code="",
-        is_system_tool=True,
+        source="system",
         is_active=True,
         configuration={"require_approval": False, "approval_timeout": 300},
     )
@@ -1107,7 +1114,7 @@ async def test_update_global_tool_approval_updates_catalog_and_invalidates_agent
         name="search_web",
         description="Search the web.",
         function_code="",
-        is_system_tool=True,
+        source="system",
         is_active=True,
         configuration={"require_approval": True, "approval_timeout": 120},
     )
@@ -1145,6 +1152,12 @@ async def test_update_global_tool_approval_updates_catalog_and_invalidates_agent
             assert global_invalidation is False
             cache_invalidated = True
 
+    agents_lookup_calls: list[str | None] = []
+
+    async def fake_active_agents_by_tool_id(tool_id: str | None = None):
+        agents_lookup_calls.append(tool_id)
+        return {"system-tool-id": [management.ToolAgentInfo(id="agent-1", name="MainAgent")]}
+
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_admin)
     monkeypatch.setattr(management, "_sync_tool_catalog_for_settings", fake_sync_catalog)
     monkeypatch.setattr(management, "_resolve_global_tool_for_enablement", fake_resolve_global_tool)
@@ -1153,6 +1166,7 @@ async def test_update_global_tool_approval_updates_catalog_and_invalidates_agent
     monkeypatch.setattr(management, "get_agent_by_id", fail_get_agent_by_id)
     monkeypatch.setattr(management, "tool_registry", FakeToolRegistry())
     monkeypatch.setattr(management, "get_agent_registry", lambda: FakeAgentRegistry())
+    monkeypatch.setattr(management, "_active_agents_by_tool_id", fake_active_agents_by_tool_id)
 
     result = await management.update_global_tool_approval(
         management.ToolApprovalUpdate(enabled=True, timeout_seconds=120),
@@ -1166,6 +1180,10 @@ async def test_update_global_tool_approval_updates_catalog_and_invalidates_agent
     assert result.id == "system-tool-id"
     assert result.name == "search_web"
     assert result.requires_approval is True
+    # The SPA merges this response into its catalog row, so ``agents`` must be
+    # the real active assignments, not an empty placeholder.
+    assert agents_lookup_calls == ["system-tool-id"]
+    assert [(agent.id, agent.name) for agent in result.agents] == [("agent-1", "MainAgent")]
 
 
 @pytest.mark.asyncio
@@ -1196,7 +1214,7 @@ async def test_build_tool_info_assignment_approval_overrides_catalog_default() -
         name="search_web",
         description="Search the web.",
         function_code="",
-        is_system_tool=True,
+        source="system",
         configuration={"require_approval": True, "approval_timeout": 120},
     )
 
@@ -1220,7 +1238,7 @@ async def test_resolve_tool_for_enablement_reads_inactive_persisted_tools_by_id(
         name="archived_tool",
         description="Archived tool.",
         function_code="def archived_tool():\n    return None",
-        is_system_tool=False,
+        source="custom",
         is_active=False,
     )
     id_lookups: list[str] = []
@@ -1253,8 +1271,8 @@ async def test_resolve_tool_for_enablement_reads_inactive_persisted_tools_by_id(
 
 
 @pytest.mark.asyncio
-async def test_update_tool_enabled_allows_capability_assignments(monkeypatch: pytest.MonkeyPatch) -> None:
-    capability_tool = _runtime_tool(
+async def test_update_tool_enabled_allows_existing_system_tool_assignments(monkeypatch: pytest.MonkeyPatch) -> None:
+    system_tool = _runtime_tool(
         "planning",
         description="Plan work.",
         group="Capability",
@@ -1263,7 +1281,7 @@ async def test_update_tool_enabled_allows_capability_assignments(monkeypatch: py
     class FakeToolManager:
         @staticmethod
         def get_tool(_name: str):
-            return capability_tool
+            return system_tool
 
         @staticmethod
         def remove_tool(_name: str):
@@ -1301,7 +1319,7 @@ async def test_update_tool_enabled_allows_capability_assignments(monkeypatch: py
         return fake_db
 
     async def fake_resolve_tool_for_enablement(_agent, _tool_identifier: str):
-        return capability_tool, None
+        return system_tool, None
 
     async def fake_get_agent_tool_assignments(_agent_id: str):
         return {"planning": management.ToolAssignmentState(enabled=True, config={})}
@@ -1311,22 +1329,12 @@ async def test_update_tool_enabled_allows_capability_assignments(monkeypatch: py
         async def invalidate_cache(_agent_id: str):
             return None
 
-    class FakeToolRegistry:
-        @staticmethod
-        def is_capability_tool(_tool_name: str):
-            return True
-
-        @staticmethod
-        def invalidate_tenant_state():
-            return None
-
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(management, "get_database", fake_get_database)
     monkeypatch.setattr(management, "_resolve_tool_for_enablement", fake_resolve_tool_for_enablement)
     monkeypatch.setattr(management, "_get_agent_tool_assignments", fake_get_agent_tool_assignments)
     monkeypatch.setattr(management, "get_agent_registry", lambda: FakeRegistry())
-    monkeypatch.setattr(management, "tool_registry", FakeToolRegistry())
 
     result = await management.update_tool_enabled(
         management.ToolAvailabilityUpdate(enabled=True),
@@ -1350,7 +1358,7 @@ async def test_update_tool_enabled_allows_new_active_catalog_tool_for_customized
         name="future_tool",
         description="Future tool.",
         function_code="",
-        is_system_tool=True,
+        source="system",
         is_active=True,
     )
 
@@ -1513,7 +1521,7 @@ async def test_update_tool_enabled_rejects_stale_agent_enable_when_persisted_too
         name="search_web",
         description="Search the web.",
         function_code="",
-        is_system_tool=True,
+        source="system",
         is_active=False,
     )
 
@@ -1711,7 +1719,7 @@ async def test_update_tool_uses_persisted_tool_id(monkeypatch: pytest.MonkeyPatc
         description="Old description.",
         function_code="def customer_echo(value: str) -> dict:\n    return {'value': value}\n",
         created_by_user_id=None,
-        is_system_tool=False,
+        source="custom",
         metadata={"version": 1},
     )
     updated_data = ToolData(
@@ -1720,7 +1728,7 @@ async def test_update_tool_uses_persisted_tool_id(monkeypatch: pytest.MonkeyPatc
         description="New description.",
         function_code=persisted.function_code,
         created_by_user_id=None,
-        is_system_tool=False,
+        source="custom",
         metadata={"version": 2},
     )
     runtime_tool = _runtime_tool("customer_echo", id="customer-tool-id", description="Old description.")
@@ -1854,7 +1862,7 @@ async def test_unregister_tool_uses_persisted_tool_id(monkeypatch: pytest.Monkey
         description="Echo a value.",
         function_code="def customer_echo(value: str) -> dict:\n    return {'value': value}\n",
         created_by_user_id=None,
-        is_system_tool=False,
+        source="custom",
     )
     runtime_tool = _runtime_tool("customer_echo", id="customer-tool-id")
     get_tool_calls: list[str] = []
@@ -1940,7 +1948,7 @@ async def test_unregister_tool_permanent_deletes_when_unassigned(monkeypatch: py
         description="Echo a value.",
         function_code="def customer_echo(value: str) -> dict:\n    return {'value': value}\n",
         created_by_user_id="admin-user",
-        is_system_tool=False,
+        source="custom",
     )
     runtime_tool = _runtime_tool("customer_echo", id="customer-tool-id")
     deleted_tool_ids: list[str] = []
@@ -1979,9 +1987,8 @@ async def test_unregister_tool_permanent_deletes_when_unassigned(monkeypatch: py
     async def fake_get_database():
         return FakeDB()
 
-    async def fake_delete_persisted_user_tool_if_unassigned(tool_data, *, current_user):
+    async def fake_delete_persisted_user_tool_if_unassigned(tool_data):
         assert tool_data is persisted
-        assert current_user.user_id == "admin-user"
         deleted_tool_ids.append(tool_data.id)
 
     async def fake_invalidate_runtime_caches(*_agent_ids: str, tools: bool = False):
@@ -2024,7 +2031,7 @@ async def test_delete_catalog_tool_soft_deletes_unassigned_user_tool(monkeypatch
         description="Echo a value.",
         function_code="def customer_echo(value: str) -> dict:\n    return {'value': value}\n",
         created_by_user_id="admin-user",
-        is_system_tool=False,
+        source="custom",
     )
     deleted = False
     global_cache_invalidated = False
@@ -2032,15 +2039,13 @@ async def test_delete_catalog_tool_soft_deletes_unassigned_user_tool(monkeypatch
     async def fake_require_agent_control_plane_admin(_current_user):
         return None
 
-    async def fake_resolve_persisted_user_tool_for_delete(tool_identifier: str, current_user):
+    async def fake_resolve_persisted_user_tool_for_delete(tool_identifier: str):
         assert tool_identifier == "customer-tool-id"
-        assert current_user.user_id == "admin-user"
         return persisted
 
-    async def fake_delete_persisted_user_tool_if_unassigned(tool_data, *, current_user):
+    async def fake_delete_persisted_user_tool_if_unassigned(tool_data):
         nonlocal deleted
         assert tool_data is persisted
-        assert current_user.user_id == "admin-user"
         deleted = True
 
     async def fake_invalidate_runtime_caches(*_agent_ids: str, tools: bool = False):
@@ -2172,7 +2177,7 @@ def _fake_mcp_tool(*, server_id: str | None) -> SimpleNamespace:
         auth=None,
         supports_async=False,
         group="MCP",
-        source_type="mcp",
+        timeline_source="mcp",
         tags=[],
         icon=None,
         icon_variant=None,
@@ -2187,7 +2192,7 @@ def _fake_mcp_tool(*, server_id: str | None) -> SimpleNamespace:
         execution_timeout=10.0,
         label=None,
         persistent_metadata={},
-        persistent_tool_type="mcp",
+        source="mcp_server",
         function_code=None,
         input_schema_openai={"type": "object", "properties": {}},
         approval_config=None,
@@ -2204,7 +2209,7 @@ async def test_build_tool_info_exposes_mcp_server_from_batch_map() -> None:
         tool, agent=None, agent_id=None, enabled=True, mcp_server_names={"srv-123": "Linear"}
     )
 
-    assert info.origin == "mcp"
+    assert info.source == "mcp_server"
     assert info.mcp_server_id == "srv-123"
     assert info.mcp_server_name == "Linear"
 
@@ -2235,7 +2240,7 @@ async def test_build_tool_info_non_mcp_tool_has_no_server() -> None:
         auth=None,
         supports_async=False,
         group="Calculator",
-        source_type=None,
+        timeline_source=None,
         tags=[],
         icon=None,
         show_in_timeline=True,
@@ -2247,7 +2252,7 @@ async def test_build_tool_info_non_mcp_tool_has_no_server() -> None:
         execution_timeout=10.0,
         label=None,
         persistent_metadata={},
-        persistent_tool_type="custom",
+        source="custom",
         function_code="def calculator():\n    return 1\n",
         input_schema_openai={"type": "object", "properties": {}},
         approval_config=None,
@@ -2256,6 +2261,6 @@ async def test_build_tool_info_non_mcp_tool_has_no_server() -> None:
 
     info = await management._build_tool_info(tool, agent=None, agent_id=None, enabled=True)
 
-    assert info.origin != "mcp"
+    assert info.source != "mcp_server"
     assert info.mcp_server_id is None
     assert info.mcp_server_name is None

@@ -21,8 +21,7 @@ Coverage matrix:
    is rejected (cannot delete a single tool out of a module).
 7. ``DELETE /toolkits/{module_name}`` deactivates all tools in the module +
    clears the integration-dep registry + invalidates both caches.
-8. Import with a non-existent ``target_agent_ids`` -> 404/422, no rows
-   persisted.
+8. Import rejects the retired ``target_agent_ids`` field, with no rows persisted.
 9. ``POST /management/agents/{invalid_id}/tools`` -> 404 from
    ``get_agent_by_id``, no ``agent_tools`` row.
 10. Parametrized JSDoc args-schema parsing: string/number/string[]/Record/
@@ -95,7 +94,7 @@ def _stub_toolkit_s3(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture(autouse=True)
 async def _ensure_main_agent() -> None:
-    """Imports without ``target_agent_ids`` default to ``MainAgent``."""
+    """Ensure the main agent exists for management-route coverage."""
     db = await get_database()
     async with db.async_session_factory() as session:
         existing = await session.execute(
@@ -114,18 +113,6 @@ async def _ensure_main_agent() -> None:
             {"agent_id": f"{_TEST_MODULE_PREFIX}main-agent", "agent_name": MAIN_AGENT_NAME},
         )
         await session.commit()
-
-
-@pytest.fixture(autouse=True)
-def _patch_toolkit_cache_invalidation(monkeypatch: pytest.MonkeyPatch) -> None:
-    class _FakeRegistry:
-        async def invalidate_cache(self) -> None:
-            return None
-
-    monkeypatch.setattr(
-        "app.endpoints.toolkits.get_agent_registry",
-        lambda: _FakeRegistry(),
-    )
 
 
 @pytest.fixture(autouse=True)
@@ -261,7 +248,7 @@ async def _delete_module_rows(*, prefix: str) -> None:
                 DELETE FROM agent_tools
                 WHERE tool_id IN (
                     SELECT id FROM tools
-                    WHERE is_system_tool = false
+                    WHERE source = 'toolkit'
                       AND extra_metadata->>'module_name' LIKE :prefix
                 )
                 """
@@ -272,7 +259,7 @@ async def _delete_module_rows(*, prefix: str) -> None:
             sa.text(
                 """
                 DELETE FROM tools
-                WHERE is_system_tool = false
+                WHERE source = 'toolkit'
                   AND extra_metadata->>'module_name' LIKE :prefix
                 """
             ),
@@ -286,15 +273,12 @@ async def _import_module(
     *,
     module_name: str,
     source: str,
-    target_agent_ids: list[str] | None = None,
 ) -> Any:
     payload: dict[str, Any] = {
         "source": source,
         "module_name": module_name,
         "filename": "module.ts",
     }
-    if target_agent_ids is not None:
-        payload["target_agent_ids"] = target_agent_ids
     return await client.post("/api/v1/toolkits/import", json=payload)
 
 
@@ -304,13 +288,13 @@ async def _tool_rows_for_module(module_name: str) -> list[dict[str, Any]]:
         result = await session.execute(
             sa.text(
                 """
-                SELECT id, name, is_active, tool_type,
+                SELECT id, name, is_active, source,
                        extra_metadata->>'module_name' AS module_name,
                        extra_metadata->>'module_sha256' AS module_sha256,
                        extra_metadata->>'inactive_reason' AS inactive_reason,
                        configuration
                 FROM tools
-                WHERE is_system_tool = false
+                WHERE source = 'toolkit'
                   AND extra_metadata->>'module_name' = :module_name
                 ORDER BY name ASC
                 """
@@ -336,6 +320,13 @@ async def _agent_tool_rows(tool_name: str) -> list[dict[str, Any]]:
             {"tool_name": tool_name},
         )
         return [dict(row._mapping) for row in result.fetchall()]
+
+
+async def _assign_module_tools_to_agent(module_name: str, agent_id: str) -> None:
+    """Model the separate consumer-owned assignment workflow after import."""
+    db = await get_database()
+    for row in await _tool_rows_for_module(module_name):
+        await db.assign_tool_to_agent(agent_id, str(row["id"]))
 
 
 # ---------------------------------------------------------------------------
@@ -426,7 +417,6 @@ async def test_import_module_with_single_tool_syntax_error_fails_atomically(
 
 async def test_import_module_with_agentflow_integration_credential_request(
     admin_client: AsyncClient,
-    test_agent: str,
 ) -> None:
     """``@integrationDependencies.perplexity required`` must be persisted and
     registered in the in-process integration-dep registry."""
@@ -434,12 +424,7 @@ async def test_import_module_with_agentflow_integration_credential_request(
     tool_name = "itk_perplexity_echo"
     source = _source_for(tool_name, integration="perplexity")
 
-    response = await _import_module(
-        admin_client,
-        module_name=module_name,
-        source=source,
-        target_agent_ids=[test_agent],
-    )
+    response = await _import_module(admin_client, module_name=module_name, source=source)
 
     assert response.status_code == 200, response.text
     body = response.json()
@@ -452,7 +437,7 @@ async def test_import_module_with_agentflow_integration_credential_request(
     rows = await _tool_rows_for_module(module_name)
     assert len(rows) == 1
     row = rows[0]
-    assert row["tool_type"] == "customer_toolkit"
+    assert row["source"] == "toolkit"
     assert row["module_name"] == module_name
 
     configuration = row["configuration"]
@@ -508,9 +493,9 @@ async def test_import_updated_version_of_module_updates_existing_tool_rows(
         result = await session.execute(
             sa.text(
                 """
-                SELECT id, name, configuration, extra_metadata
+                SELECT id, name, function_code, configuration, source, extra_metadata
                 FROM tools
-                WHERE is_system_tool = false
+                WHERE source = 'toolkit'
                   AND extra_metadata->>'module_name' = :module_name
                   AND name = 'itk_rev_a'
                 """
@@ -538,13 +523,9 @@ async def test_unregister_tool_from_agent_keeps_persisted_row(
     tool_name = "itk_unreg_keep"
     source = _source_for(tool_name)
 
-    import_response = await _import_module(
-        admin_client,
-        module_name=module_name,
-        source=source,
-        target_agent_ids=[test_agent],
-    )
+    import_response = await _import_module(admin_client, module_name=module_name, source=source)
     assert import_response.status_code == 200, import_response.text
+    await _assign_module_tools_to_agent(module_name, test_agent)
 
     rows = await _tool_rows_for_module(module_name)
     tool_id = rows[0]["id"]
@@ -605,13 +586,9 @@ async def test_delete_catalog_tool_for_customer_toolkit_origin_is_rejected(
     tool_name = "itk_no_catalog_delete"
     source = _source_for(tool_name)
 
-    import_response = await _import_module(
-        admin_client,
-        module_name=module_name,
-        source=source,
-        target_agent_ids=[test_agent],
-    )
+    import_response = await _import_module(admin_client, module_name=module_name, source=source)
     assert import_response.status_code == 200, import_response.text
+    await _assign_module_tools_to_agent(module_name, test_agent)
 
     rows = await _tool_rows_for_module(module_name)
     assert len(rows) == 1
@@ -642,13 +619,9 @@ async def test_uninstall_module_deactivates_all_tools(
 ) -> None:
     module_name = _fresh_module_name()
     source = _multi_tool_source(["itk_uninst_a", "itk_uninst_b", "itk_uninst_c"])
-    import_response = await _import_module(
-        admin_client,
-        module_name=module_name,
-        source=source,
-        target_agent_ids=[test_agent],
-    )
+    import_response = await _import_module(admin_client, module_name=module_name, source=source)
     assert import_response.status_code == 200, import_response.text
+    await _assign_module_tools_to_agent(module_name, test_agent)
 
     uninstall_response = await admin_client.delete(f"/api/v1/toolkits/{module_name}")
     assert uninstall_response.status_code == 200, uninstall_response.text
@@ -671,25 +644,28 @@ async def test_uninstall_module_deactivates_all_tools(
 
 
 # ---------------------------------------------------------------------------
-# 8. Import with non-existent target_agent_ids -> 404
+# 8. Retired target_agent_ids is rejected
 # ---------------------------------------------------------------------------
 
 
-async def test_import_module_with_invalid_agent_id_returns_404(
+async def test_import_module_rejects_retired_target_agent_ids(
     admin_client: AsyncClient,
 ) -> None:
     module_name = _fresh_module_name()
     bogus_agent_id = str(uuid.uuid4())
     source = _source_for("itk_bad_agent_target")
 
-    response = await _import_module(
-        admin_client,
-        module_name=module_name,
-        source=source,
-        target_agent_ids=[bogus_agent_id],
+    response = await admin_client.post(
+        "/api/v1/toolkits/import",
+        json={
+            "source": source,
+            "module_name": module_name,
+            "filename": "module.ts",
+            "target_agent_ids": [bogus_agent_id],
+        },
     )
 
-    assert response.status_code in (404, 422, 500), response.text
+    assert response.status_code == 422, response.text
 
     rows = await _tool_rows_for_module(module_name)
     assert rows == [], f"an import that fails on a missing agent_id must not leave any persisted tools rows; got {rows}"
@@ -859,7 +835,6 @@ async def _build_tool_data(row: Any) -> Any:
 
         configuration = json.loads(configuration)
     mapping = row._mapping
-    mapping = row._mapping
     metadata = mapping.get("extra_metadata")
     if isinstance(metadata, str):
         import json
@@ -871,5 +846,6 @@ async def _build_tool_data(row: Any) -> Any:
         description=mapping.get("description"),
         function_code=mapping.get("function_code"),
         configuration=configuration or {},
+        source=mapping["source"],
         metadata=metadata or {},
     )

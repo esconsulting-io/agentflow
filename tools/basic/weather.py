@@ -86,7 +86,6 @@ def _validate_wind_payload(value: Any, *, tool_name: str, location: str) -> dict
 
 
 @tool(
-    agent=["MainAgent"],
     label="Get Current Weather",
     icon="cloud",
     icon_color="blue",
@@ -174,7 +173,6 @@ async def get_current_weather(
 
 
 @tool(
-    agent=["MainAgent"],
     label="Get Weather Forecast",
     icon="cloud",
     tags=["weather", "forecast", "future", "temperature"],

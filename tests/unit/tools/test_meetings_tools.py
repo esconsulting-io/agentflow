@@ -8,9 +8,6 @@ camelCase ``fileId`` keys; entries without a ``file_id`` are rejected at
 validation time.
 """
 
-import ast
-import inspect
-
 import pytest
 
 from framework.context.tool_context import clear_context
@@ -1313,23 +1310,6 @@ def _schema_branch(schema: dict, field_name: str, schema_type: str) -> dict:
     raise AssertionError(f"No {schema_type} schema branch found for {field_name}: {field}")
 
 
-def _tool_agent_keyword_value(function_name: str) -> ast.AST:
-    module = ast.parse(inspect.getsource(meetings_tools))
-    for node in module.body:
-        if not isinstance(node, ast.AsyncFunctionDef) or node.name != function_name:
-            continue
-        for decorator in node.decorator_list:
-            if not isinstance(decorator, ast.Call):
-                continue
-            decorator_name = decorator.func.id if isinstance(decorator.func, ast.Name) else None
-            if decorator_name != "tool":
-                continue
-            for keyword in decorator.keywords:
-                if keyword.arg == "agent":
-                    return keyword.value
-    raise AssertionError(f"No @tool(agent=...) decorator found for {function_name}")
-
-
 def test_meeting_tool_schemas_advertise_bounds_and_enums():
     search_schema = _schema_for(meetings_tools.search_meetings)
     assert search_schema["properties"]["limit"]["minimum"] == 1
@@ -1372,8 +1352,9 @@ def test_meeting_tool_schemas_advertise_bounds_and_enums():
 
 
 def test_create_meeting_remains_main_agent_only_for_approval_flow():
-    agent_value = _tool_agent_keyword_value("create_meeting")
+    from agents.tool_defaults import SYSTEM_AGENT_TOOL_DEFAULTS
 
-    assert isinstance(agent_value, ast.List), f"expected list literal, got {type(agent_value).__name__}"
-    names = [elt.value for elt in agent_value.elts if isinstance(elt, ast.Constant)]
-    assert names == ["MainAgent"]
+    consumers = {
+        agent_name for agent_name, tool_names in SYSTEM_AGENT_TOOL_DEFAULTS.items() if "create_meeting" in tool_names
+    }
+    assert consumers == {"MainAgent"}

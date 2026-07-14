@@ -60,7 +60,6 @@ YouTubeLanguages = Annotated[list[YouTubeLanguage], Field(min_length=1, max_leng
 @tool(
     name="search_youtube_videos",
     label="Search YouTube",
-    agent=["MainAgent"],
     description="Search YouTube videos and return videoId/title/description/thumbnail metadata.",
     icon="youtube",
     icon_color="red",
@@ -94,7 +93,6 @@ async def search_youtube_videos(
 @tool(
     name="list_youtube_videos",
     label="Get Video Details",
-    agent=["MainAgent"],
     description="Fetch detailed info for given video IDs (snippet, contentDetails, statistics).",
     icon="youtube",
     icon_color="red",
@@ -121,7 +119,6 @@ async def list_youtube_videos(video_ids: YouTubeVideoIds) -> dict[str, Any]:
     name="get_youtube_transcript",
     cache="threshold",
     label="Get YouTube Transcript",
-    agent=["MainAgent"],
     description="Fetch the transcript/captions for one YouTube video URL or video ID.",
     icon="youtube",
     icon_color="red",

@@ -10,6 +10,11 @@ from framework.database.connection import get_current_tenant, set_current_tenant
 from scripts import sync_system_catalog
 
 
+def test_register_runtime_catalog_modules_imports_resolve() -> None:
+    """Pin the deploy script's deferred imports so a renamed discovery symbol fails here, not in production."""
+    sync_system_catalog.register_runtime_catalog_modules()
+
+
 def test_resolve_tenant_name_prefers_tenant_env(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setenv("TENANT", "syncly")
 

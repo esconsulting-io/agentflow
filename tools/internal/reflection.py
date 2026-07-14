@@ -17,7 +17,7 @@ from typing import Annotated, Any
 from pydantic import Field
 
 from config.settings import DEFAULT_REFLECTION_LLM_CONFIG, REFLECTION_JUDGE_REQUEST_TIMEOUT_SECONDS
-from framework import ToolRuntimeContext, tool
+from framework import ToolRuntimeContext
 from framework.context.tool_context import get_tenant_id
 from framework.exceptions import ToolError
 from framework.llm.litellm_service import LiteLLMService
@@ -34,6 +34,7 @@ from framework.prompts.templates import (
 )
 from framework.prompts.utils import format_conversation_history
 from framework.services.service_registry import ServiceRegistry
+from framework.tools.tool import Tool
 from framework.utils.serialization import safe_json_loads
 from framework.vision.content_parts import (
     content_has_media,
@@ -140,15 +141,6 @@ def _build_original_request_content(
     return f"{REFLECTION_USER_PREAMBLE}\n{query_text}", False
 
 
-@tool(
-    label="Evaluate Response",
-    tags=["reflection", "evaluation"],
-    group="Agent Capabilities",
-    icon="magnifying_glass",
-    description=(
-        "Evaluate whether a draft response is adequate for the user query and return critique when revision is needed."
-    ),
-)
 async def reflection(
     response: ReflectionResponse,
     original_query: ReflectionQuery,
@@ -258,3 +250,25 @@ async def reflection(
     )
 
     yield ReflectionResult(adequate=is_adequate, critique=critique)
+
+
+_REFLECTION_TOOL: Tool | None = None
+
+
+def get_reflection_tool() -> Tool:
+    """Return the internal reflection executable without registering a catalog tool."""
+    global _REFLECTION_TOOL
+    if _REFLECTION_TOOL is None:
+        _REFLECTION_TOOL = Tool(
+            name="reflection",
+            label="Evaluate Response",
+            description=(
+                "Evaluate whether a draft response is adequate for the user query and return critique when revision "
+                "is needed."
+            ),
+            func=reflection,
+            tags=["reflection", "evaluation"],
+            group="Agent Capabilities",
+            icon="magnifying_glass",
+        )
+    return _REFLECTION_TOOL

@@ -41,7 +41,6 @@ TheirStackJobLimit = Annotated[int, Field(ge=1, le=MAX_JOB_RESULTS)]
 
 
 @tool(
-    agent="ResearchAgent",
     label="Search Company Job Postings",
     description=(
         'Search broad public job postings for a company using TheirStack. On failure returns {"success": false, '

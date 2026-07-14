@@ -1125,7 +1125,7 @@ class TestToolInfoSerialization:
         assert info.name == "sample_tool"
         assert info.display_name == "Sample Tool"
         assert info.examples == []
-        assert info.agent_id == "agent-123"
+        assert [(agent.id, agent.name) for agent in info.agents] == [("agent-123", "DummyAgent")]
 
     @pytest.mark.asyncio
     async def test_build_tool_info_exposes_parameter_type_hints(self):
@@ -1213,8 +1213,8 @@ class TestToolInfoSerialization:
         assert info.tags == []
         assert info.auth is None
         assert info.supports_async is False
-        assert info.tool_type == "sub_agent"
-        assert info.agent_id == "agent-123"
+        assert info.source == "system"
+        assert [(agent.id, agent.name) for agent in info.agents] == [("agent-123", "DummyAgent")]
 
 
 if __name__ == "__main__":

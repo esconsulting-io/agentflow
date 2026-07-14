@@ -48,8 +48,6 @@ def _remove_registered_tool(tool_name: str) -> None:
         removed_tool = tool_registry._tools_by_name.pop(tool_name, None)
         if removed_tool is not None:
             tool_registry._tools_by_id.pop(removed_tool.id, None)
-        tool_registry._decorator_declared_targets.pop(tool_name, None)
-        tool_registry._decorator_declared_role_targets.pop(tool_name, None)
 
 
 class TestToolDecorator:
@@ -191,14 +189,12 @@ class TestToolDecorator:
             # Should contain parameter information
             assert "text" in schema_str.lower() or "parameterized" in schema_str
 
-    def test_empty_agent_list_registers_global_tool_via_decorator(self, isolated_service_registry):  # noqa: ARG002
-        @tool(name="decorator_empty_global_tool", agent=[])
+    def test_tool_decorator_registers_a_definition_without_consumers(self, isolated_service_registry):  # noqa: ARG002
+        @tool(name="decorator_global_tool")
         async def empty_global_tool():
             return "empty"
 
-        assert tool_registry.get_decorator_tool_target_agents("decorator_empty_global_tool") == set()
-        agent_tool_names = {tool.name for tool in tool_registry.get_code_tools_for_agent("AnyAgent")}
-        assert empty_global_tool.get().name in agent_tool_names
+        assert tool_registry.get_tool("decorator_global_tool") is empty_global_tool.get()
 
     def test_tool_tags_preserve_exact_values(self, isolated_service_registry):  # noqa: ARG002
         @tool(name="tagged_test_tool", tags=["crm", "records"])
@@ -767,18 +763,15 @@ class TestGlobalToolRegistry:
         assert "auto_registered_tool" in tool_names
         assert len(all_tools) > initial_count
 
-    def test_none_and_empty_target_agent_lists_both_register_global_tools(self):
+    def test_registry_registers_definitions_without_consumer_arguments(self):
         registry = GlobalToolRegistry()
         none_target_tool = Tool(name="none_target_tool", description="schema", func=lambda: "none")
         empty_target_tool = Tool(name="empty_target_tool", description="schema", func=lambda: "empty")
 
-        registry.register_tool(none_target_tool, None)
-        registry.register_tool(empty_target_tool, [])
+        registry.register_tool(none_target_tool)
+        registry.register_tool(empty_target_tool)
 
-        assert registry.get_decorator_tool_target_agents("none_target_tool") == set()
-        assert registry.get_decorator_tool_target_agents("empty_target_tool") == set()
-        agent_tool_names = {tool.name for tool in registry.get_code_tools_for_agent("AnyAgent")}
-        assert {"none_target_tool", "empty_target_tool"} <= agent_tool_names
+        assert {tool.name for tool in registry.list_all_tools()} == {"none_target_tool", "empty_target_tool"}
 
     def test_tool_manager_duplicate_name_rejects_without_partial_id_insert(self):
         manager = ToolManager(agent_name="TestAgent")
@@ -1407,53 +1400,10 @@ class TestGlobalToolRegistry:
         for name in tool_names:
             assert name in existing_names
 
-    def test_agent_role_targeted_tool_registration(self, isolated_service_registry):  # noqa: ARG002
-        """Tools can target every sub-agent by role without naming the roster."""
-
-        @tool(name="sub_agent_role_targeted_tool", agent_role="sub_agent")
-        async def sub_agent_role_targeted_function():
-            return "role-targeted"
-
-        assert tool_registry.get_decorator_tool_target_agents("sub_agent_role_targeted_tool") == set()
-        assert tool_registry.get_decorator_tool_target_agent_roles("sub_agent_role_targeted_tool") == {"sub_agent"}
-
-        agent_tools = {
-            tool.name
-            for tool in tool_registry.get_code_tools_for_agent(
-                "AnyTenantSubAgent",
-                agent_role=ExecutionType.SUB_AGENT,
-            )
-        }
-        root_tools = {
-            tool.name
-            for tool in tool_registry.get_code_tools_for_agent(
-                "AnyRootAgent",
-                agent_role=ExecutionType.AGENT,
-            )
-        }
-
-        assert "sub_agent_role_targeted_tool" in agent_tools
-        assert "sub_agent_role_targeted_tool" not in root_tools
-
-    def test_agent_role_target_rejects_empty_list(self, isolated_service_registry):  # noqa: ARG002
-        """Empty role targeting is ambiguous; omit agent_role to target every role."""
-
-        with pytest.raises(ValueError, match="agent_role=\\[\\]"):
-
-            @tool(name="empty_agent_role_targeted_tool", agent_role=[])
-            async def empty_agent_role_targeted_function():
-                return "unreachable"
-
     def test_registry_clear_functionality(self, isolated_service_registry):  # noqa: ARG002
         """Test registry clear functionality."""
         original_tools_by_name = dict(tool_registry._tools_by_name)
         original_tools_by_id = dict(tool_registry._tools_by_id)
-        original_tool_targets = {
-            name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()
-        }
-        original_tool_role_targets = {
-            name: set(targets) for name, targets in tool_registry._decorator_declared_role_targets.items()
-        }
         original_sub_agent_evictability = dict(tool_registry._sub_agent_evictability)
         original_tenant_states = dict(tool_registry._tenant_states)
 
@@ -1476,10 +1426,6 @@ class TestGlobalToolRegistry:
             tool_registry._tools_by_name.update(original_tools_by_name)
             tool_registry._tools_by_id.clear()
             tool_registry._tools_by_id.update(original_tools_by_id)
-            tool_registry._decorator_declared_targets.clear()
-            tool_registry._decorator_declared_targets.update(original_tool_targets)
-            tool_registry._decorator_declared_role_targets.clear()
-            tool_registry._decorator_declared_role_targets.update(original_tool_role_targets)
             tool_registry._sub_agent_evictability.clear()
             tool_registry._sub_agent_evictability.update(original_sub_agent_evictability)
             tool_registry._tenant_states.clear()

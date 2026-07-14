@@ -105,12 +105,11 @@ def _raise_perplexity_status_error(status: int, raw: str) -> NoReturn:
 
 
 @tool(
-    agent=["MainAgent", "ResearchAgent", "ModelCouncilAgent"],
     label="Search Web",
     icon="perplexity",
     tags=["web", "search", "internet", "perplexity", "ai-enhanced"],
     group="Web & Search",
-    source_type="web",
+    timeline_source="web",
     show_in_panel=False,
     evictable=True,
     integration_dependencies=({"provider_id": "perplexity", "capability": "web_search"},),

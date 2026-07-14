@@ -305,10 +305,10 @@ top-level directory, evaluated at import time during Phase 1 startup
   Name must match the DB `agents.name` row upserted by
   `framework/bootstrap/tenant_bootstrap.py`.
 - **Tools.** Function under `tools/<domain>/*.py` decorated with
-  `@tool(agent="AgentName", ...)`. Auto-imported by
-  `framework.tools.discovery.import_tool_modules`. Tenant-level
-  assignment is an `agent_tools` DB row loaded lazily by
-  `TenantToolState` (`framework/registry.py`).
+  `@tool(...)`. Auto-imported by `framework.tools.discovery.import_tool_modules`.
+  Tool definitions never name their consumers. Bundled initial assignments live
+  in `agents/tool_defaults.py`; runtime assignment is an `agent_tools` DB row
+  loaded lazily by `TenantToolState` (`framework/registry.py`).
 - **Artifacts.** `artifacts/<type>/ARTIFACT.py` with
   `@artifact(type="...")` registers the artifact type, its
   summarizer, and its teaching prompt;

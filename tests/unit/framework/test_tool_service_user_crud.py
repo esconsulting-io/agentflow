@@ -75,7 +75,7 @@ class _FakeDB:
         return self.session
 
 
-def _tool_data(*, is_system_tool: bool = False, version: int = 1) -> ToolData:
+def _tool_data(*, source: str = "custom", version: int = 1) -> ToolData:
     return ToolData(
         id="tool-1",
         created_by_user_id="auth0|user",
@@ -83,7 +83,7 @@ def _tool_data(*, is_system_tool: bool = False, version: int = 1) -> ToolData:
         description="Lookup a thing",
         function_code="def custom_lookup():\n    return {'ok': True}\n",
         configuration={"secure_execution": True, "credentials": {"existing": "value"}},
-        is_system_tool=is_system_tool,
+        source=source,
         metadata={"version": version},
     )
 
@@ -96,8 +96,7 @@ def _tool_row(*, configuration: dict[str, object] | None = None, metadata: dict[
         description="Lookup a thing",
         function_code="def custom_lookup():\n    return {'ok': True}\n",
         configuration=configuration or {},
-        is_system_tool=False,
-        tool_type="custom",
+        source="custom",
         created_at=None,
         updated_at=None,
         is_active=True,
@@ -119,7 +118,6 @@ async def test_create_tool_persists_user_tool_with_encrypted_credentials(monkeyp
     monkeypatch.setattr(ToolService, "_save_tool", _save_tool)
 
     created = await ToolService.create_tool(
-        agent_id="agent-1",
         user_id="auth0|user",
         name="custom_lookup",
         description="Lookup a thing",
@@ -131,7 +129,7 @@ async def test_create_tool_persists_user_tool_with_encrypted_credentials(monkeyp
     )
 
     assert saved_tools == [created]
-    assert created.is_system_tool is False
+    assert created.source == "custom"
     assert created.created_by_user_id == "auth0|user"
     assert created.configuration["credentials"] == {"encrypted": {"api_key": "secret"}}
     assert created.configuration["integration_dependencies"] == [
@@ -147,7 +145,6 @@ async def test_create_tool_persists_user_tool_with_encrypted_credentials(monkeyp
     assert created.metadata == {
         "ui_created": True,
         "created_via": "api",
-        "created_for_agent": "agent-1",
         "version": 1,
     }
 
@@ -167,7 +164,6 @@ async def test_create_tool_canonicalizes_omitted_integration_dependencies(
     monkeypatch.setattr(ToolService, "_save_tool", _save_tool)
 
     created = await ToolService.create_tool(
-        agent_id="agent-1",
         user_id="auth0|user",
         name="custom_lookup",
         description="Lookup a thing",
@@ -187,7 +183,6 @@ async def test_create_tool_rejects_reserved_blocking_before_persistence(monkeypa
 
     with pytest.raises(ValueError, match="parameter 'blocking' is reserved"):
         await ToolService.create_tool(
-            agent_id="agent-1",
             user_id="auth0|user",
             name="custom_lookup",
             description="Lookup a thing",
@@ -295,7 +290,7 @@ async def test_update_tool_rejects_stale_expected_version(monkeypatch: pytest.Mo
 @pytest.mark.asyncio
 async def test_update_tool_rejects_system_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     get_database = AsyncMock()
-    monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=_tool_data(is_system_tool=True)))
+    monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=_tool_data(source="system")))
     monkeypatch.setattr(tool_service, "get_database", get_database)
 
     with pytest.raises(PermissionError, match="Cannot edit system tools"):
@@ -400,7 +395,7 @@ async def test_delete_tool_soft_deletes_unassigned_user_tool(monkeypatch: pytest
 
     sql_statements = [sql for sql, _params in fake_session.executions]
     assert any("pg_advisory_xact_lock" in sql for sql in sql_statements)
-    assert any("UPDATE tools" in sql and "is_system_tool = false" in sql for sql in sql_statements)
+    assert any("UPDATE tools" in sql and "source <> 'system'" in sql for sql in sql_statements)
     assert any(_EXPECTED_METADATA_OBJECT_SQL in sql for sql in sql_statements)
     assert all("COALESCE(extra_metadata, '{}'::jsonb)" not in sql for sql in sql_statements)
     assert any("UPDATE agent_tools" in sql for sql in sql_statements)
@@ -414,7 +409,7 @@ async def test_delete_tool_soft_deletes_unassigned_user_tool(monkeypatch: pytest
 @pytest.mark.asyncio
 async def test_delete_tool_rejects_system_tools(monkeypatch: pytest.MonkeyPatch) -> None:
     get_database = AsyncMock()
-    monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=_tool_data(is_system_tool=True)))
+    monkeypatch.setattr(ToolService, "get_tool", AsyncMock(return_value=_tool_data(source="system")))
     monkeypatch.setattr(tool_service, "get_database", get_database)
 
     with pytest.raises(PermissionError, match="Cannot delete system tools"):

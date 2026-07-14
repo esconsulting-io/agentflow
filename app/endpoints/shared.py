@@ -1,7 +1,7 @@
 """Shared components for agent endpoints."""
 
 import asyncio
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 import json
 import re
@@ -68,7 +68,7 @@ from framework.prompts.block_registry import (
     validate_prompt_tags,
 )
 from framework.prompts.configuration import validate_prompt_block_ids, validate_prompt_custom_instructions
-from framework.registry import GlobalToolRegistry
+from framework.registry import GlobalToolRegistry, tool_registry
 from framework.security.redaction import redact_text
 from framework.services.agent_chat_error_classifier import (
     classification_from_error_info,
@@ -76,6 +76,10 @@ from framework.services.agent_chat_error_classifier import (
     error_part_extra_metadata,
 )
 from framework.services.agent_chat_runtime import terminal_error_response_flags
+from framework.services.agent_resource_tool_requirements import (
+    AgentResourceType,
+    attach_agent_resource_with_required_tools as attach_agent_resource_with_required_tools_in_transaction,
+)
 from framework.services.artifact_service import ArtifactService
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_service import ExecutionService
@@ -672,6 +676,13 @@ class ToolIntegrationAvailabilityInfo(BaseModel):
     dependencies: list[ToolIntegrationDependencyAvailabilityInfo] = Field(default_factory=list)
 
 
+class ToolAgentInfo(BaseModel):
+    """Agent with an active direct assignment to a tool."""
+
+    id: str
+    name: str
+
+
 class ToolInfo(BaseModel):
     """Tool information response model.
 
@@ -695,7 +706,7 @@ class ToolInfo(BaseModel):
     icon_variant: str | None = None
     icon_color: str | None = None
     animation_type: str | None = None
-    source_type: str | None = None
+    timeline_source: str | None = None
     show_in_timeline: bool = True
     show_in_panel: bool = False
     runtime_visibility: Literal["always", "goal_mode"] = "always"
@@ -704,26 +715,29 @@ class ToolInfo(BaseModel):
     execution_timeout: float | None = None
     execution_timeout_overridden: bool = False
     enabled: bool
+    # Per-agent tool listings set ``assignment_enabled`` to the ``agent_tools`` row's
+    # ``is_active`` (the per-agent selection), so the client can tell a per-agent
+    # disabled assignment apart from a catalog-disabled tool. ``enabled`` stays the
+    # conflated ``assignment.is_active AND tool.is_active``. Global catalog surfaces,
+    # which have no per-agent assignment, leave this None.
+    assignment_enabled: bool | None = None
     auth: Literal["user", "service", "internal"] | None = None
     supports_async: StrictBool = False
     client_dependencies: list[str] = Field(default_factory=list)
     integration_dependencies: list[dict[str, Any]] = Field(default_factory=list)
     integration_availability: ToolIntegrationAvailabilityInfo | None = None
     has_credentials: bool = False
-    is_system_tool: bool = False
-    origin: Literal["system", "custom", "customer_toolkit", "mcp"] = "system"
-    # For ``origin == "mcp"`` tools: which connected MCP server the tool came from.
+    source: Literal["system", "mcp_server", "toolkit", "custom"]
+    default_for_new_agent: bool = False
+    default_for_new_sub_agent: bool = False
+    required_for: list[str] = Field(default_factory=list)
+    agents: list[ToolAgentInfo] = Field(default_factory=list)
+    # For ``source == "mcp_server"`` tools: which connected MCP server the tool came from.
     # ``mcp_server_id`` is the ``mcp_servers`` UUID (stable, for grouping/filtering);
     # ``mcp_server_name`` is its resolved display name (e.g. "Linear") for the UI.
     # Both are null for non-MCP tools.
     mcp_server_id: str | None = None
     mcp_server_name: str | None = None
-    persistent_tool_type: str | None = None
-    tool_type: Literal["regular", "sub_agent"]
-    toolkit_id: str | None = None
-    toolkit_version: str | None = None
-    agent_id: str | None = None
-    agent_name: str | None = None
     revision: int = 1
     version: int = 1
     updated_at: str | None = None
@@ -1475,7 +1489,7 @@ class ToolRegistrationRequest(BaseModel):
     icon_color: str | None = Field(default=None, max_length=64)
     icon_variant: str | None = Field(default=None, max_length=64)
     animation_type: str | None = Field(default=None, max_length=64)
-    source_type: str | None = Field(default=None, max_length=64)
+    timeline_source: str | None = Field(default=None, max_length=64)
     show_in_timeline: bool = True
     show_in_panel: bool = False
     require_approval: bool = False
@@ -1493,9 +1507,6 @@ class ToolRegistrationRequest(BaseModel):
     network_allowlist: list[str] = Field(default_factory=list)
     integration_dependencies: list[dict[str, Any]] | None = None
     execution_timeout: float | None = Field(default=None, ge=1, le=300)
-    # Registration targets
-    target_sub_agent_id: str | None = None
-    target_agent_ids: list[str] | None = None
     # Optional LLM usage inside the tool
     llm_usage: dict[str, Any] | None = None
     # Optional client credentials toggles/config
@@ -1506,11 +1517,6 @@ class ToolRegistrationRequest(BaseModel):
     @classmethod
     def validate_json_configs(cls, v: dict[str, Any] | None, info):
         return _validate_json_object(v, info.field_name, TOOL_SCHEMA_MAX_BYTES)
-
-    @field_validator("target_agent_ids")
-    @classmethod
-    def validate_target_agent_ids(cls, v: list[str] | None, info):
-        return _validate_optional_id_list(v, info.field_name)
 
     @field_validator("client_dependencies")
     @classmethod
@@ -1940,6 +1946,68 @@ async def invalidate_runtime_caches_after_commit(
             await registry.invalidate_cache(agent_id)
         except Exception as exc:  # noqa: BLE001 - the database mutation is already committed.
             warn("invalidate agent cache", "agent", exc, agent_id)
+
+
+async def invalidate_agent_resource_runtime_cache(
+    agent_id: str,
+    *,
+    tools: bool,
+    operation: str,
+) -> None:
+    """Invalidate the agent tree and tenant tool state after resource changes."""
+    await invalidate_runtime_caches_after_commit(
+        agent_id,
+        tools=tools,
+        operation=operation,
+        tool_state=tool_registry,
+        registry_factory=get_agent_registry,
+    )
+
+
+async def invalidate_tenant_runtime_caches(*, tools: bool, operation: str) -> None:
+    """Best-effort invalidation of every cached agent tree (and optionally tenant tool state)
+    after a committed tenant-wide catalog mutation."""
+    await invalidate_runtime_caches_after_commit(
+        tools=tools,
+        operation=operation,
+        tool_state=tool_registry,
+        registry_factory=get_agent_registry,
+    )
+
+
+async def attach_agent_resource_with_required_tools(
+    db: Any,
+    agent_db_id: str,
+    *,
+    operation: str,
+    resource_type: AgentResourceType,
+    resource_id: str,
+) -> None:
+    """Attach one agent resource transactionally and invalidate runtime state."""
+    try:
+        await attach_agent_resource_with_required_tools_in_transaction(
+            db,
+            agent_db_id,
+            resource_type=resource_type,
+            resource_id=resource_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+    await invalidate_agent_resource_runtime_cache(agent_db_id, tools=True, operation=operation)
+
+
+async def detach_agent_resource(
+    agent_db_id: str,
+    *,
+    operation: str,
+    unassign: Callable[[], Awaitable[bool]],
+    not_assigned_detail: str,
+) -> None:
+    """Detach or disable one agent resource and invalidate its runtime tree."""
+    removed = await unassign()
+    if not removed:
+        raise HTTPException(status_code=404, detail=not_assigned_detail)
+    await invalidate_agent_resource_runtime_cache(agent_db_id, tools=False, operation=operation)
 
 
 async def invalidate_agent_runtime_cache(

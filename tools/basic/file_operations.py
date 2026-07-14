@@ -392,7 +392,6 @@ def _resolve_workspace_path(path: str, *, allow_missing: bool = False, expect_fi
 
 
 @tool(
-    agent=["MainAgent"],
     name="read_kb_document",
     label="Read Knowledge Base Document",
     description=(
@@ -437,7 +436,6 @@ async def read_kb_document(source: FileToolPath, max_lines: FileToolMaxLines = 0
 
 
 @tool(
-    agent=["MainAgent"],
     name="read_file",
     label="Read File",
     description=(
@@ -625,7 +623,6 @@ async def read_file(path: FileToolPath, max_lines: FileToolMaxLines = 0) -> str:
 
 
 @tool(
-    agent=["MainAgent"],
     name="list_directory",
     label="List Directory",
     description=(
@@ -769,7 +766,6 @@ async def list_directory(
 
 
 @tool(
-    agent=["MainAgent"],
     name="write_file",
     label="Write File",
     description="Create or overwrite a tenant/user workspace file.",
@@ -813,7 +809,6 @@ async def write_file(path: FileToolPath, content: FileToolContent) -> str:
 
 
 @tool(
-    agent=["MainAgent"],
     name="edit_file",
     label="Edit File",
     description="Replace exact text in a tenant/user workspace file.",
@@ -865,7 +860,6 @@ async def edit_file(path: FileToolPath, old_text: FileToolContent, new_text: Fil
 
 
 @tool(
-    agent=["MainAgent"],
     name="search_attachments",
     label="Search Attachments",
     description=(

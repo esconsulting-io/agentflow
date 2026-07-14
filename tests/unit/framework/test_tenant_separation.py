@@ -308,14 +308,14 @@ class TestTenantToolState:
     def test_invalidate_resets_loaded_flag(self, tool_state):
         """invalidate() resets _loaded so ensure_loaded() re-reads from DB."""
         tool_state._loaded = True
-        tool_state._decorator_sync_complete = True
+        tool_state._system_tool_sync_complete = True
         tool_state._tenant_active_assignments["tool_x"] = {"AgentA"}
         tool_state._user_tools["user_tool"] = _make_mock_tool("user_tool")
 
         tool_state.invalidate()
 
         assert tool_state._loaded is False
-        assert tool_state._decorator_sync_complete is False
+        assert tool_state._system_tool_sync_complete is False
         assert len(tool_state._tenant_active_assignments) == 0
         assert len(tool_state._user_tools) == 0
 
@@ -369,7 +369,7 @@ class TestTenantToolState:
             return []
 
         monkeypatch.setattr("framework.database.connection.get_database", fake_get_database)
-        monkeypatch.setattr(tool_state, "sync_decorator_targets_to_db", fake_sync)
+        monkeypatch.setattr(tool_state, "sync_system_tools_to_db", fake_sync)
 
         from framework.services.tool_service import ToolService
 
@@ -384,7 +384,7 @@ class TestTenantToolState:
     @pytest.mark.asyncio
     async def test_ensure_loaded_skips_completed_decorator_sync(self, tool_state, monkeypatch):
         """Bootstrap convergence is not repeated when lazy loading follows it."""
-        tool_state._decorator_sync_complete = True
+        tool_state._system_tool_sync_complete = True
         tool_state._tenant_active_assignments["synced_tool"].add("MainAgent")
 
         class _Db:
@@ -400,7 +400,7 @@ class TestTenantToolState:
             return []
 
         monkeypatch.setattr("framework.database.connection.get_database", fake_get_database)
-        monkeypatch.setattr(tool_state, "sync_decorator_targets_to_db", unexpected_sync)
+        monkeypatch.setattr(tool_state, "sync_system_tools_to_db", unexpected_sync)
 
         from framework.services.tool_service import ToolService
 
@@ -412,7 +412,9 @@ class TestTenantToolState:
         assert tool_state._tenant_active_assignments == {"synced_tool": {"MainAgent"}}
 
     @pytest.mark.asyncio
-    async def test_decorator_sync_prunes_removed_system_tools_when_code_snapshot_is_empty(self, tool_state):
+    async def test_decorator_sync_prunes_removed_system_tools_when_code_snapshot_is_empty(
+        self, tool_state, monkeypatch
+    ):
         """An empty successful code snapshot still deactivates stale system tools."""
         from framework.registry import tool_registry
 
@@ -462,28 +464,19 @@ class TestTenantToolState:
                 return self.session
 
         db = _Db()
+        from agents import tool_defaults
+
+        monkeypatch.setattr(tool_defaults, "SYSTEM_AGENT_TOOL_DEFAULTS", {})
         with tool_registry._lock:
             original_tools = dict(tool_registry._tools_by_name)
-            original_targets = {
-                name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()
-            }
-            original_role_targets = {
-                name: set(targets) for name, targets in tool_registry._decorator_declared_role_targets.items()
-            }
             tool_registry._tools_by_name.clear()
-            tool_registry._decorator_declared_targets.clear()
-            tool_registry._decorator_declared_role_targets.clear()
 
         try:
-            synced = await tool_state.sync_decorator_targets_to_db(db)
+            synced = await tool_state.sync_system_tools_to_db(db)
         finally:
             with tool_registry._lock:
                 tool_registry._tools_by_name.clear()
                 tool_registry._tools_by_name.update(original_tools)
-                tool_registry._decorator_declared_targets.clear()
-                tool_registry._decorator_declared_targets.update(original_targets)
-                tool_registry._decorator_declared_role_targets.clear()
-                tool_registry._decorator_declared_role_targets.update(original_role_targets)
 
         assert synced == 2
         stale_update = next(sql for sql, _params in db.session.executions if "UPDATE tools" in sql)
@@ -506,7 +499,7 @@ class TestTenantToolState:
         assert [tool.name for tool in tools] == ["active_tool"]
 
     @pytest.mark.asyncio
-    async def test_explicit_decorator_sync_raises_while_lazy_sync_degrades(self, tool_state):
+    async def test_explicit_decorator_sync_raises_while_lazy_sync_degrades(self, tool_state, monkeypatch):
         """Bootstrap should see sync failures, while lazy tenant loading stays best-effort."""
         from framework.registry import tool_registry
 
@@ -524,29 +517,30 @@ class TestTenantToolState:
             def async_session_factory(self):
                 return _Session()
 
+        from agents import tool_defaults
+
+        monkeypatch.setattr(
+            tool_defaults,
+            "SYSTEM_AGENT_TOOL_DEFAULTS",
+            {"MainAgent": frozenset({"sync_failure_tool"})},
+        )
         with tool_registry._lock:
             original_tools = dict(tool_registry._tools_by_name)
-            original_targets = {
-                name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()
-            }
             tool_registry._tools_by_name.clear()
             tool_registry._tools_by_name["sync_failure_tool"] = _make_mock_tool("sync_failure_tool")
-            tool_registry._decorator_declared_targets.clear()
 
         try:
             with pytest.raises(RuntimeError, match="database unavailable"):
-                await tool_state.sync_decorator_targets_to_db(_Db())
+                await tool_state.sync_system_tools_to_db(_Db())
 
-            assert await tool_state.sync_decorator_targets_to_db(_Db(), raise_on_error=False) == 0
+            assert await tool_state.sync_system_tools_to_db(_Db(), raise_on_error=False) == 0
         finally:
             with tool_registry._lock:
                 tool_registry._tools_by_name.clear()
                 tool_registry._tools_by_name.update(original_tools)
-                tool_registry._decorator_declared_targets.clear()
-                tool_registry._decorator_declared_targets.update(original_targets)
 
     @pytest.mark.asyncio
-    async def test_decorator_sync_only_updates_system_default_assignments(self, tool_state):
+    async def test_decorator_sync_only_updates_system_default_assignments(self, tool_state, monkeypatch):
         """User-owned active or inactive rows remain authoritative during convergence."""
         from framework.registry import tool_registry
 
@@ -597,24 +591,25 @@ class TestTenantToolState:
         tool.approval_config = None
         db = _Db()
 
+        from agents import tool_defaults
+
+        monkeypatch.setattr(
+            tool_defaults,
+            "SYSTEM_AGENT_TOOL_DEFAULTS",
+            {"MainAgent": frozenset({"sync_tool"})},
+        )
+
         with tool_registry._lock:
             original_tools = dict(tool_registry._tools_by_name)
-            original_targets = {
-                name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()
-            }
             tool_registry._tools_by_name.clear()
             tool_registry._tools_by_name["sync_tool"] = tool
-            tool_registry._decorator_declared_targets.clear()
-            tool_registry._decorator_declared_targets["sync_tool"] = {"MainAgent"}
 
         try:
-            await tool_state.sync_decorator_targets_to_db(db)
+            await tool_state.sync_system_tools_to_db(db)
         finally:
             with tool_registry._lock:
                 tool_registry._tools_by_name.clear()
                 tool_registry._tools_by_name.update(original_tools)
-                tool_registry._decorator_declared_targets.clear()
-                tool_registry._decorator_declared_targets.update(original_targets)
 
         agent_tool_inserts = [sql for sql, _ in db.session.executions if "INSERT INTO agent_tools" in sql]
         assert agent_tool_inserts
@@ -632,11 +627,8 @@ class TestTenantToolState:
         assert "target_agents" not in json.loads(tool_upsert_params["config"])
 
     @pytest.mark.asyncio
-    async def test_decorator_sync_expands_role_targets_from_registered_and_db_sub_agents(self, tool_state, monkeypatch):
-        """Role-targeted system tools follow registered sub-agent classes and DB parent links."""
-        from framework.agents.agent_factory import AgentFactory
-        from framework.agents.sub_agent import SubAgent
-        from framework.models.enums import ExecutionType
+    async def test_decorator_sync_uses_explicit_consumer_manifest(self, tool_state, monkeypatch):
+        """Bundled assignments come only from the consumer-side manifest."""
         from framework.registry import tool_registry
 
         class _Result:
@@ -703,37 +695,30 @@ class TestTenantToolState:
             tool.approval_config = None
 
         db = _Db()
+        from agents import tool_defaults
+
         monkeypatch.setattr(
-            AgentFactory,
-            "list_implementations",
-            classmethod(lambda _cls: {"RegisteredSubAgent": SubAgent}),
+            tool_defaults,
+            "SYSTEM_AGENT_TOOL_DEFAULTS",
+            {
+                "MainAgent": frozenset({"root_role_tool"}),
+                "TenantRootAgent": frozenset({"root_role_tool"}),
+                "RegisteredSubAgent": frozenset({"sub_role_tool"}),
+                "DbSubAgent": frozenset({"sub_role_tool"}),
+            },
         )
 
         with tool_registry._lock:
             original_tools = dict(tool_registry._tools_by_name)
-            original_targets = {
-                name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()
-            }
-            original_role_targets = {
-                name: set(targets) for name, targets in tool_registry._decorator_declared_role_targets.items()
-            }
             tool_registry._tools_by_name.clear()
             tool_registry._tools_by_name.update({"root_role_tool": root_tool, "sub_role_tool": sub_tool})
-            tool_registry._decorator_declared_targets.clear()
-            tool_registry._decorator_declared_role_targets.clear()
-            tool_registry._decorator_declared_role_targets["root_role_tool"] = {ExecutionType.AGENT.value}
-            tool_registry._decorator_declared_role_targets["sub_role_tool"] = {ExecutionType.SUB_AGENT.value}
 
         try:
-            await tool_state.sync_decorator_targets_to_db(db)
+            await tool_state.sync_system_tools_to_db(db)
         finally:
             with tool_registry._lock:
                 tool_registry._tools_by_name.clear()
                 tool_registry._tools_by_name.update(original_tools)
-                tool_registry._decorator_declared_targets.clear()
-                tool_registry._decorator_declared_targets.update(original_targets)
-                tool_registry._decorator_declared_role_targets.clear()
-                tool_registry._decorator_declared_role_targets.update(original_role_targets)
 
         tool_names_by_id = {"root-tool-id": "root_role_tool", "sub-tool-id": "sub_role_tool"}
         inserted_agent_ids_by_tool = {}
@@ -746,8 +731,8 @@ class TestTenantToolState:
         }
 
     @pytest.mark.asyncio
-    async def test_decorator_sync_prunes_only_defaults_outside_unscoped_agent_set(self, tool_state):
-        """Unscoped defaults cover all active agents while preserving user-owned rows."""
+    async def test_decorator_sync_prunes_seed_defaults_absent_from_consumer_manifest(self, tool_state, monkeypatch):
+        """Definitions without consumers do not create implicit assignments."""
         from framework.registry import tool_registry
 
         class _Result:
@@ -797,23 +782,21 @@ class TestTenantToolState:
         tool.approval_config = None
         db = _Db()
 
+        from agents import tool_defaults
+
+        monkeypatch.setattr(tool_defaults, "SYSTEM_AGENT_TOOL_DEFAULTS", {"MainAgent": frozenset()})
+
         with tool_registry._lock:
             original_tools = dict(tool_registry._tools_by_name)
-            original_targets = {
-                name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()
-            }
             tool_registry._tools_by_name.clear()
             tool_registry._tools_by_name["global_tool"] = tool
-            tool_registry._decorator_declared_targets.clear()
 
         try:
-            await tool_state.sync_decorator_targets_to_db(db)
+            await tool_state.sync_system_tools_to_db(db)
         finally:
             with tool_registry._lock:
                 tool_registry._tools_by_name.clear()
                 tool_registry._tools_by_name.update(original_tools)
-                tool_registry._decorator_declared_targets.clear()
-                tool_registry._decorator_declared_targets.update(original_targets)
 
         prune_statements = [sql for sql in db.session.executions if "DELETE FROM agent_tools at" in sql]
         assert len(prune_statements) == 1
@@ -821,8 +804,8 @@ class TestTenantToolState:
         assert "a.name = ANY" in prune_statements[0]
 
     @pytest.mark.asyncio
-    async def test_decorator_sync_materializes_unscoped_defaults_for_all_agents(self, tool_state):
-        """Unscoped decorators seed assignments instead of bypassing persistence at runtime."""
+    async def test_decorator_sync_materializes_only_explicit_consumer_defaults(self, tool_state, monkeypatch):
+        """A registered definition without a manifest consumer remains unassigned."""
         from framework.registry import tool_registry
 
         class _Result:
@@ -881,34 +864,35 @@ class TestTenantToolState:
             tool.approval_config = None
         db = _Db()
 
+        from agents import tool_defaults
+
+        monkeypatch.setattr(
+            tool_defaults,
+            "SYSTEM_AGENT_TOOL_DEFAULTS",
+            {"MainAgent": frozenset({"scoped_tool"})},
+        )
+
         with tool_registry._lock:
             original_tools = dict(tool_registry._tools_by_name)
-            original_targets = {
-                name: set(targets) for name, targets in tool_registry._decorator_declared_targets.items()
-            }
             tool_registry._tools_by_name.clear()
             tool_registry._tools_by_name.update({"global_tool": global_tool, "scoped_tool": scoped_tool})
-            tool_registry._decorator_declared_targets.clear()
-            tool_registry._decorator_declared_targets["scoped_tool"] = {"MainAgent"}
 
         try:
-            synced = await tool_state.sync_decorator_targets_to_db(db)
+            synced = await tool_state.sync_system_tools_to_db(db)
         finally:
             with tool_registry._lock:
                 tool_registry._tools_by_name.clear()
                 tool_registry._tools_by_name.update(original_tools)
-                tool_registry._decorator_declared_targets.clear()
-                tool_registry._decorator_declared_targets.update(original_targets)
 
         assignment_inserts = [
             (sql, params)
             for sql, params in db.session.executions
             if "INSERT INTO agent_tools" in sql and "tool_id" in (params or {})
         ]
-        assert synced == 2
-        assert len(assignment_inserts) == 2
+        assert synced == 1
+        assert len(assignment_inserts) == 1
         assert all("WHERE agent_tools.assignment_source = :assignment_source" in sql for sql, _ in assignment_inserts)
-        assert {params["tool_id"] for _, params in assignment_inserts} == {"global-tool-id", "scoped-tool-id"}
+        assert {params["tool_id"] for _, params in assignment_inserts} == {"scoped-tool-id"}
         assert all(params["agent_id"] == "agent-main" for _, params in assignment_inserts)
 
 
@@ -971,29 +955,23 @@ class TestGlobalToolRegistryTenantState:
         tool_registry.invalidate_tenant_state(global_invalidation=True)
         assert len(tool_registry._tenant_states) == 0
 
-    def test_global_re_registration_without_targets_preserves_existing_targets(self, tool_registry):
-        """Idempotent duplicate registration should not erase an existing scoped target set."""
+    def test_idempotent_registration_has_no_consumer_state(self, tool_registry):
         scoped_tool = _make_mock_tool("scoped_tool")
         global_tool = _make_mock_tool("scoped_tool")
 
-        tool_registry.register_tool(scoped_tool, ["RecordsAgent"])
-        tool_registry.register_tool(global_tool, None)
+        tool_registry.register_tool(scoped_tool)
+        tool_registry.register_tool(global_tool)
 
-        assert tool_registry._decorator_declared_targets["scoped_tool"] == {"RecordsAgent"}
+        assert tool_registry.get_tool("scoped_tool") is scoped_tool
 
-    def test_flag_only_capability_is_not_assignable_code_tool(self, tool_registry):
-        from framework.tools.tool import Tool
+    def test_internal_reflection_capability_is_not_a_catalog_definition(self, tool_registry):
+        from tools.internal.reflection import get_reflection_tool
 
-        reflection = Tool(name="reflection", description="Internal reflection", func=lambda: None)
-        tool_registry.register_tool(reflection, ["MainAgent"])
+        reflection = get_reflection_tool()
 
-        tools, targets, role_targets = tool_registry._code_tool_snapshot()
-
-        assert tool_registry.get_capability_tools() == {"reflection": reflection}
-        assert tool_registry.get_code_tools_for_agent("MainAgent") == []
-        assert tools == {}
-        assert targets == {}
-        assert role_targets == {}
+        assert reflection.name == "reflection"
+        assert tool_registry.get_tool("reflection") is None
+        assert tool_registry._code_tool_snapshot() == {}
 
 
 # ===========================================================================

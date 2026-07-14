@@ -25,7 +25,6 @@ Longitude = Annotated[float | None, Field(ge=-180, le=180)]
 
 
 @tool(
-    agent=["MainAgent"],
     label="Get User Location",
     icon="map_pin",
     icon_color="green",

@@ -12,9 +12,9 @@ import re
 
 import pytest
 
-from framework.models.enums import ExecutionType
 from framework.registry import tool_registry
 from framework.tools.tool import Tool
+from tests.utils.tool_defaults import code_tools_for_agent
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -50,9 +50,7 @@ def test_main_agent_tool_catalog_descriptions_only_reference_available_sibling_t
     # so they need explicit targeted coverage rather than process-wide prose
     # matching.
     known_tool_names = {tool.name for tool in tool_registry.list_all_tools() if "_" in tool.name}
-    catalog = {
-        tool.name: tool for tool in tool_registry.get_code_tools_for_agent("MainAgent", agent_role=ExecutionType.AGENT)
-    }
+    catalog = {tool.name: tool for tool in code_tools_for_agent("MainAgent")}
     assert "meeting_purposes" in catalog
 
     missing_references = []

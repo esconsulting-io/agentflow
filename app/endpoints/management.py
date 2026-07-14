@@ -32,6 +32,7 @@ from app.endpoints.shared import (
     IntegrationDependencyRequest,
     MessageResponse,
     ResourceAvailabilityUpdate,
+    ToolAgentInfo,
     ToolDryRunRequest,
     ToolGenerationRequest,
     ToolInfo,
@@ -46,15 +47,12 @@ from app.endpoints.shared import (
     invalidate_runtime_caches_after_commit,
     logger,
     mention_type_keys_from_metadata,
-    require_sub_agent,
 )
 from app.endpoints.tool_permissions import require_tool_scope_for_machine
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import local_development_features_enabled
-from framework.agents.agent import Agent
 from framework.agents.display_name import resolve_agent_display_name, resolve_tool_display_name
 from framework.agents.identity import is_main_agent
-from framework.agents.sub_agent import SubAgent
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.exceptions import ToolError, ToolExecutionError, ToolValidationError
@@ -70,6 +68,7 @@ from framework.registry import tool_registry
 from framework.security.redaction import redact_text, redact_value
 from framework.services import ServiceRegistry
 from framework.services.admin_audit_log_service import record_audit_event
+from framework.services.agent_resource_tool_requirements import resolve_agent_tool_snapshot
 from framework.services.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
     get_active_agent_tool_assignments,
@@ -93,6 +92,14 @@ from framework.services.tool_service import (
     ToolService,
     tool_runtime_from_data,
 )
+from framework.tools.catalog import (
+    MCP_SERVER_TOOL_SOURCE,
+    SYSTEM_TOOL_SOURCE,
+    is_default_for_new_agent,
+    is_default_for_new_sub_agent,
+    required_for_resource_labels,
+    validate_tool_source,
+)
 from framework.tools.integration_dependencies import integration_dependencies_to_dicts
 
 # Router with authentication required for all routes
@@ -111,6 +118,7 @@ class ToolAssignmentState:
     enabled: bool
     config: dict[str, Any]
     tool_enabled: bool = True
+    assignment_enabled: bool = True
     tool_id: str | None = None
     persisted_tool: ToolData | None = None
 
@@ -631,9 +639,11 @@ async def _build_tool_info(
     agent,
     agent_id: str | None,
     enabled: bool = True,
+    assignment_enabled: bool | None = None,
     assignment_config: dict[str, Any] | None = None,
     persisted_tool: ToolData | None = None,
     mcp_server_names: dict[str, str] | None = None,
+    assigned_agents: list[ToolAgentInfo] | None = None,
 ) -> ToolInfo:
     """Build a ToolInfo response, honoring per-agent approval overrides.
 
@@ -692,24 +702,12 @@ async def _build_tool_info(
         name=tool.name,
         decorator_label=getattr(tool, "label", None),
     )
-    metadata = dict(getattr(tool, "persistent_metadata", None) or {})
-    persistent_tool_type = getattr(tool, "persistent_tool_type", None)
     if persisted_tool is not None:
-        metadata = dict(persisted_tool.metadata or {})
-        is_system_tool = bool(persisted_tool.is_system_tool)
-        persistent_tool_type = persisted_tool.tool_type
+        source = persisted_tool.source
     else:
-        is_system_tool = not bool(getattr(tool, "function_code", None))
+        source = validate_tool_source(getattr(tool, "source", SYSTEM_TOOL_SOURCE))
     tool_info_id = persisted_tool.id if persisted_tool is not None else tool.id
-    if persistent_tool_type == "mcp":
-        origin = "mcp"
-    elif metadata.get("origin") == "customer_toolkit" or persistent_tool_type == "customer_toolkit":
-        origin = "customer_toolkit"
-    elif is_system_tool:
-        origin = "system"
-    else:
-        origin = "custom"
-    mcp_server_id = _mcp_server_id_for_tool(tool, persisted_tool) if origin == "mcp" else None
+    mcp_server_id = _mcp_server_id_for_tool(tool, persisted_tool) if source == MCP_SERVER_TOOL_SOURCE else None
     mcp_server_name: str | None = None
     if mcp_server_id:
         if mcp_server_names is not None:
@@ -730,7 +728,7 @@ async def _build_tool_info(
         icon_variant=getattr(tool, "icon_variant", None),
         icon_color=getattr(tool, "icon_color", None),
         animation_type=getattr(tool, "animation_type", None),
-        source_type=getattr(tool, "source_type", None),
+        timeline_source=getattr(tool, "timeline_source", None),
         show_in_timeline=getattr(tool, "show_in_timeline", True),
         show_in_panel=getattr(tool, "show_in_panel", False),
         runtime_visibility=getattr(tool, "runtime_visibility", "always"),
@@ -739,47 +737,50 @@ async def _build_tool_info(
         execution_timeout=effective_execution_timeout,
         execution_timeout_overridden=execution_timeout_overridden,
         enabled=enabled,
+        assignment_enabled=assignment_enabled,
         auth=getattr(tool, "auth", None),
         supports_async=getattr(tool, "supports_async", False),
         client_dependencies=list(getattr(tool, "client_dependencies", ()) or []),
         integration_dependencies=_tool_integration_dependencies_for_response(tool),
         integration_availability=await _tool_integration_availability_for_response(tool),
         has_credentials=getattr(tool, "credentials", None) is not None,
-        is_system_tool=is_system_tool,
-        origin=origin,
+        source=source,
+        default_for_new_agent=is_default_for_new_agent(tool.name),
+        default_for_new_sub_agent=is_default_for_new_sub_agent(tool.name),
+        required_for=list(required_for_resource_labels(tool.name)),
+        # The per-agent fallback mirrors the global catalog's ``agents``
+        # contract: only an enabled assignment counts as an active one.
+        agents=assigned_agents
+        if assigned_agents is not None
+        else (
+            [ToolAgentInfo(id=agent_id, name=agent.name)]
+            if enabled and agent_id is not None and agent is not None
+            else []
+        ),
         mcp_server_id=mcp_server_id,
         mcp_server_name=mcp_server_name,
-        persistent_tool_type=persistent_tool_type,
-        tool_type="sub_agent" if getattr(tool, "role", None) == ExecutionType.SUB_AGENT else "regular",
-        toolkit_id=metadata.get("toolkit_id"),
-        toolkit_version=metadata.get("toolkit_version"),
-        agent_id=agent_id,
-        agent_name=getattr(agent, "name", None),
         revision=version,
         version=version,
         updated_at=updated_at_iso,
     )
 
 
-def _require_can_mutate_persisted_tool(tool_data, current_user: AuthenticatedPrincipal) -> None:
-    """Reject edits to system tools or user tools owned by a different user."""
-    if tool_data.is_system_tool:
+def _require_can_mutate_persisted_tool(tool_data) -> None:
+    """Reject edits to system tools.
+
+    Tenant-admin gating happens upstream in every caller, and any tenant admin
+    may manage user tools — including tools created by departed users.
+    """
+    if tool_data.source == SYSTEM_TOOL_SOURCE:
         raise HTTPException(status_code=403, detail="System tools cannot be modified through this endpoint")
-    owner = getattr(tool_data, "created_by_user_id", None)
-    if owner and owner != current_user.user_id:
-        raise HTTPException(status_code=403, detail="Not authorized to modify this tool")
 
 
-async def _delete_persisted_user_tool_if_unassigned(
-    persisted: ToolData,
-    *,
-    current_user: AuthenticatedPrincipal,
-) -> None:
+async def _delete_persisted_user_tool_if_unassigned(persisted: ToolData) -> None:
     """Soft-delete a persisted user tool when it has no active agent assignments."""
     if (persisted.metadata or {}).get(TOOL_INACTIVE_REASON_KEY) == TOOL_INACTIVE_REASON_DELETED:
         return
 
-    _require_can_mutate_persisted_tool(persisted, current_user)
+    _require_can_mutate_persisted_tool(persisted)
 
     active_assignments = await ToolService.count_active_assignments(persisted.id)
     if active_assignments > 0:
@@ -803,9 +804,7 @@ async def _delete_persisted_user_tool_if_unassigned(
         )
 
 
-async def _resolve_persisted_user_tool_for_delete(
-    tool_identifier: str, current_user: AuthenticatedPrincipal
-) -> ToolData:
+async def _resolve_persisted_user_tool_for_delete(tool_identifier: str) -> ToolData:
     persisted = await ToolService.get_tool(tool_identifier)
     if persisted is None:
         persisted = await ToolService.get_tool_by_name(tool_identifier, include_inactive=True)
@@ -813,9 +812,8 @@ async def _resolve_persisted_user_tool_for_delete(
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
     if (persisted.metadata or {}).get(TOOL_INACTIVE_REASON_KEY) == TOOL_INACTIVE_REASON_DELETED:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
-    if persisted.is_system_tool:
+    if persisted.source == SYSTEM_TOOL_SOURCE:
         raise HTTPException(status_code=403, detail="System tools cannot be deleted")
-    _require_can_mutate_persisted_tool(persisted, current_user)
     return persisted
 
 
@@ -825,9 +823,9 @@ async def _require_agent_control_plane_admin(current_user: AuthenticatedPrincipa
     )
 
 
-async def _require_persisted_agent_id(agent_id: str) -> None:
-    """Reject tool mutations when the target agent row does not exist."""
-    if not isinstance(agent_id, str) or not agent_id or agent_id != agent_id.strip():
+async def _resolve_persisted_agent_db_id(agent_ref: str) -> str:
+    """Resolve an agent path reference (DB id or name) to its persisted DB id."""
+    if not isinstance(agent_ref, str) or not agent_ref or agent_ref != agent_ref.strip():
         raise HTTPException(status_code=400, detail="Agent ID is required")
 
     db = await get_database()
@@ -841,49 +839,12 @@ async def _require_persisted_agent_id(agent_id: str) -> None:
                 LIMIT 1
                 """
             ),
-            {"agent_ref": agent_id},
+            {"agent_ref": agent_ref},
         )
-        if result.fetchone() is None:
-            raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_id}' not found")
-
-
-@dataclass(frozen=True)
-class _ValidatedRegistrationTargets:
-    additional_agents: list[tuple[str, Agent]]
-    sub_agent: SubAgent | None
-
-
-def _agents_refer_to_same_registration(
-    left: Agent,
-    left_ref: str,
-    right: Agent,
-    right_ref: str,
-) -> bool:
-    left_id = _resolve_agent_db_id(left, left_ref)
-    right_id = _resolve_agent_db_id(right, right_ref)
-    return left_id == right_id
-
-
-async def _validate_tool_registration_targets(
-    *,
-    primary_agent_id: str,
-    primary_agent: Agent,
-    target_agent_ids: list[str] | None,
-    target_sub_agent_id: str | None,
-) -> _ValidatedRegistrationTargets:
-    """Resolve every requested registration target before any DB/runtime mutation."""
-    additional_agents: list[tuple[str, Agent]] = []
-    if target_agent_ids:
-        for target_id in target_agent_ids:
-            target_agent = await get_agent_by_id(target_id)
-            if not _agents_refer_to_same_registration(primary_agent, primary_agent_id, target_agent, target_id):
-                additional_agents.append((target_id, target_agent))
-
-    sub_agent: SubAgent | None = None
-    if target_sub_agent_id:
-        sub_agent = await require_sub_agent(primary_agent, target_sub_agent_id)
-
-    return _ValidatedRegistrationTargets(additional_agents=additional_agents, sub_agent=sub_agent)
+        row = result.fetchone()
+        if row is None:
+            raise HTTPException(status_code=404, detail=f"Agent with ID '{agent_ref}' not found")
+        return str(row.id)
 
 
 def _tool_data_from_assignment_row(row) -> ToolData:
@@ -894,8 +855,7 @@ def _tool_data_from_assignment_row(row) -> ToolData:
         function_code=row.function_code,
         configuration=row.configuration or {},
         created_by_user_id=str(row.created_by_user_id) if row.created_by_user_id else None,
-        is_system_tool=bool(row.is_system_tool),
-        tool_type=row.tool_type or "custom",
+        source=validate_tool_source(row.source),
         created_at=row.created_at,
         updated_at=row.updated_at,
         is_active=bool(row.tool_is_active),
@@ -919,8 +879,7 @@ async def _get_agent_tool_assignments(agent_id: str) -> dict[str, ToolAssignment
                     t.configuration,
                     t.created_by_user_id,
                     t.is_active AS tool_is_active,
-                    t.is_system_tool,
-                    t.tool_type,
+                    t.source,
                     t.created_at,
                     t.updated_at,
                     t.extra_metadata AS metadata
@@ -945,6 +904,7 @@ async def _get_agent_tool_assignments(agent_id: str) -> dict[str, ToolAssignment
                 enabled=bool(row.is_active and row.tool_is_active),
                 config=row.config,
                 tool_enabled=bool(row.tool_is_active),
+                assignment_enabled=bool(row.is_active),
                 tool_id=persisted_tool.id,
                 persisted_tool=persisted_tool,
             )
@@ -982,7 +942,7 @@ def _runtime_tool_from_catalog_row(persisted_tool):
     if runtime_tool is not None:
         return runtime_tool
 
-    if persisted_tool.is_system_tool:
+    if persisted_tool.source == SYSTEM_TOOL_SOURCE:
         return None
 
     return tool_runtime_from_data(persisted_tool)
@@ -990,14 +950,40 @@ def _runtime_tool_from_catalog_row(persisted_tool):
 
 def _belongs_in_global_tool_catalog(persisted_tool) -> bool:
     """Return whether a tools row is part of reversible global settings."""
-    if persisted_tool.is_active or persisted_tool.is_system_tool:
+    if persisted_tool.is_active or persisted_tool.source == SYSTEM_TOOL_SOURCE:
         return True
     return (persisted_tool.metadata or {}).get(TOOL_INACTIVE_REASON_KEY) == TOOL_INACTIVE_REASON_GLOBAL_DISABLED
 
 
 async def _sync_tool_catalog_for_settings() -> None:
     db = await get_database()
-    await tool_registry.sync_decorator_targets_to_db(db, raise_on_error=False)
+    await tool_registry.sync_system_tools_to_db(db, raise_on_error=False)
+
+
+async def _active_agents_by_tool_id(tool_id: str | None = None) -> dict[str, list[ToolAgentInfo]]:
+    """Return active direct assignments for catalog display.
+
+    ``tool_id`` narrows the query to one catalog tool for single-tool
+    mutation responses; the list endpoint omits it to fetch the whole map.
+    """
+    db = await get_database()
+    async with db.async_session_factory() as session:
+        result = await session.execute(
+            text("""
+                SELECT at.tool_id::text AS tool_id, a.id::text AS agent_id, a.name AS agent_name
+                FROM agent_tools at
+                JOIN agents a ON a.id = at.agent_id
+                JOIN tools t ON t.id = at.tool_id
+                WHERE at.is_active = true AND a.is_active = true AND t.is_active = true
+                  AND (CAST(:tool_id AS text) IS NULL OR at.tool_id = CAST(:tool_id AS uuid))
+                ORDER BY lower(a.name), a.id
+            """),
+            {"tool_id": tool_id},
+        )
+    agents_by_tool_id: dict[str, list[ToolAgentInfo]] = {}
+    for row in result.fetchall():
+        agents_by_tool_id.setdefault(row.tool_id, []).append(ToolAgentInfo(id=row.agent_id, name=row.agent_name))
+    return agents_by_tool_id
 
 
 async def _resolve_global_tool_for_enablement(tool_identifier: str):
@@ -1089,15 +1075,13 @@ async def _apply_agent_config_updates(
     raw_tool_approval_overrides = updates.pop("tool_approval_overrides", None)
 
     try:
-        new_tool_ids = await validate_tool_ids(db, raw_tool_ids) if "tool_ids" in resource_fields else None
+        new_tool_ids = (
+            await validate_tool_ids(db, raw_tool_ids, agent_id=agent_id) if "tool_ids" in resource_fields else None
+        )
         new_kb_ids = await validate_knowledge_base_ids(db, raw_kb_ids) if "kb_ids" in resource_fields else None
         new_skill_ids = await validate_skill_ids(db, raw_skill_ids) if "skill_ids" in resource_fields else None
         new_artifact_ids = (
             await validate_artifact_ids(db, raw_artifact_ids) if "artifact_ids" in resource_fields else None
-        )
-        tool_approval_overrides = validate_tool_approval_overrides(
-            raw_tool_approval_overrides,
-            new_tool_ids,
         )
     except (InvalidToolAssignmentsError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc
@@ -1121,19 +1105,62 @@ async def _apply_agent_config_updates(
         current_metadata.update(metadata_updates)
         updates["metadata"] = current_metadata
 
-    updated_agent = await db.update_agent_configuration(
-        agent_id,
-        updates,
-        tool_ids=new_tool_ids,
-        kb_ids=new_kb_ids,
-        skill_ids=new_skill_ids,
-        artifact_ids=new_artifact_ids,
-        tool_approval_overrides=tool_approval_overrides,
-    )
-    if updated_agent is None:
-        raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
+    async with db.async_session_factory() as session:
+        resolved_tool_ids: list[str] | None = None
+        preserve_existing_tool_sources = False
+        override_scope_tool_ids: list[str] | None = None
+        # Resolve the tool snapshot inside the write transaction, under the agent
+        # advisory lock, so a resource attach committed concurrently is observed
+        # here instead of being clobbered by a stale desired list. Approval-only
+        # requests resolve the current effective set for validation without
+        # rewriting the assignment snapshot.
+        try:
+            if resource_fields:
+                resolved_tool_ids, preserve_existing_tool_sources = await resolve_agent_tool_snapshot(
+                    session,
+                    agent_id,
+                    requested_tool_ids=new_tool_ids if "tool_ids" in resource_fields else None,
+                    requested_kb_ids=new_kb_ids if "kb_ids" in resource_fields else None,
+                    requested_skill_ids=new_skill_ids if "skill_ids" in resource_fields else None,
+                    requested_artifact_ids=new_artifact_ids if "artifact_ids" in resource_fields else None,
+                )
+                override_scope_tool_ids = resolved_tool_ids
+            elif raw_tool_approval_overrides is not None:
+                override_scope_tool_ids, _ = await resolve_agent_tool_snapshot(
+                    session,
+                    agent_id,
+                    requested_tool_ids=None,
+                    requested_kb_ids=None,
+                    requested_skill_ids=None,
+                    requested_artifact_ids=None,
+                )
+        except ValueError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
 
-    await _invalidate_runtime_caches(agent_id, tools=new_tool_ids is not None)
+        try:
+            tool_approval_overrides = validate_tool_approval_overrides(
+                raw_tool_approval_overrides,
+                override_scope_tool_ids,
+            )
+        except (InvalidToolAssignmentsError, ValueError) as exc:
+            raise HTTPException(status_code=422, detail=str(exc)) from exc
+
+        updated_agent = await db.update_agent_configuration_in_session(
+            session,
+            agent_id,
+            updates,
+            tool_ids=resolved_tool_ids,
+            kb_ids=new_kb_ids,
+            skill_ids=new_skill_ids,
+            artifact_ids=new_artifact_ids,
+            tool_approval_overrides=tool_approval_overrides,
+            preserve_existing_tool_sources=preserve_existing_tool_sources,
+        )
+        if updated_agent is None:
+            raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
+        await session.commit()
+
+    await _invalidate_runtime_caches(agent_id, tools=bool(resource_fields))
 
     agent = await get_agent_by_id(agent_id)
     resolved_agent_id = _resolve_agent_db_id(agent, agent_id)
@@ -1170,7 +1197,7 @@ async def list_global_tools(
     await _sync_tool_catalog_for_settings()
 
     persisted_tools = await ToolService.list_tools(include_system=True, include_inactive=include_disabled)
-    mcp_server_names = await _mcp_server_name_map()
+    mcp_server_names, agents_by_tool_id = await asyncio.gather(_mcp_server_name_map(), _active_agents_by_tool_id())
     tool_infos: list[ToolInfo] = []
     for persisted in persisted_tools:
         if not _belongs_in_global_tool_catalog(persisted):
@@ -1190,6 +1217,7 @@ async def list_global_tools(
                 enabled=bool(persisted.is_active),
                 persisted_tool=persisted,
                 mcp_server_names=mcp_server_names,
+                assigned_agents=agents_by_tool_id.get(persisted.id, []),
             )
         )
 
@@ -1222,12 +1250,16 @@ async def update_global_tool_enabled(
     if runtime_tool is None:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' is not available in the runtime catalog")
 
+    # The SPA merges this response into its catalog row, so ``agents`` must
+    # carry the same active assignments the GET list reports.
+    agents_by_tool_id = await _active_agents_by_tool_id(updated.id)
     return await _build_tool_info(
         runtime_tool,
         None,
         None,
         enabled=bool(updated.is_active),
         persisted_tool=updated,
+        assigned_agents=agents_by_tool_id.get(updated.id, []),
     )
 
 
@@ -1264,12 +1296,16 @@ async def update_global_tool_approval(
     if runtime_tool is None:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' is not available in the runtime catalog")
 
+    # The SPA merges this response into its catalog row, so ``agents`` must
+    # carry the same active assignments the GET list reports.
+    agents_by_tool_id = await _active_agents_by_tool_id(updated.id)
     return await _build_tool_info(
         runtime_tool,
         None,
         None,
         enabled=bool(updated.is_active),
         persisted_tool=updated,
+        assigned_agents=agents_by_tool_id.get(updated.id, []),
     )
 
 
@@ -1282,8 +1318,8 @@ async def delete_catalog_tool(
     await _require_agent_control_plane_admin(current_user)
     require_tool_scope_for_machine(current_user, "tools:write")
 
-    persisted = await _resolve_persisted_user_tool_for_delete(tool_identifier, current_user)
-    await _delete_persisted_user_tool_if_unassigned(persisted, current_user=current_user)
+    persisted = await _resolve_persisted_user_tool_for_delete(tool_identifier)
+    await _delete_persisted_user_tool_if_unassigned(persisted)
     await _invalidate_runtime_caches(tools=True)
     return MessageResponse(message=f"Tool '{persisted.name}' deleted")
 
@@ -1411,11 +1447,7 @@ async def list_tools(
         get_active_agent_tool_assignments(db, [agent_id]),
     )
     active_assignment_names = set(require_active_agent_tool_assignments(assignments_by_agent_id, agent_id).tool_names)
-    visible_runtime_tools = [
-        tool
-        for tool in runtime_tools
-        if tool.name in active_assignment_names or tool_registry.is_capability_tool(tool.name)
-    ]
+    visible_runtime_tools = [tool for tool in runtime_tools if tool.name in active_assignment_names]
     enabled_names = {tool.name for tool in visible_runtime_tools}
     disabled_assignments = {
         name: assignment
@@ -1435,6 +1467,7 @@ async def list_tools(
                 agent,
                 agent_id,
                 enabled=assignment.enabled if assignment is not None else True,
+                assignment_enabled=assignment.assignment_enabled if assignment is not None else None,
                 assignment_config=assignment.config if assignment is not None else None,
                 persisted_tool=assignment.persisted_tool if assignment is not None else None,
                 mcp_server_names=mcp_server_names,
@@ -1460,11 +1493,16 @@ async def get_tool_info(
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
     _require_tool_entry(tool, tool_identifier)
 
+    agent_id = _resolve_agent_db_id(agent, id)
+    assignment = (await _get_agent_tool_assignments(agent_id)).get(tool.name)
     return await _build_tool_info(
         tool,
         agent,
-        _resolve_agent_db_id(agent, id),
-        persisted_tool=persisted,
+        agent_id,
+        enabled=assignment.enabled if assignment is not None else True,
+        assignment_enabled=assignment.assignment_enabled if assignment is not None else None,
+        assignment_config=assignment.config if assignment is not None else None,
+        persisted_tool=persisted if persisted is not None else (assignment.persisted_tool if assignment else None),
     )
 
 
@@ -1560,6 +1598,7 @@ async def update_tool_assignment_config(
         agent,
         agent_id,
         enabled=refreshed_assignment.enabled,
+        assignment_enabled=refreshed_assignment.assignment_enabled,
         assignment_config=refreshed_assignment.config,
         persisted_tool=persisted or refreshed_assignment.persisted_tool,
     )
@@ -1626,6 +1665,7 @@ async def update_tool_enabled(
         agent,
         agent_id,
         enabled=assignment.enabled if assignment is not None else update.enabled,
+        assignment_enabled=assignment.assignment_enabled if assignment is not None else update.enabled,
         assignment_config=assignment.config if assignment is not None else None,
         persisted_tool=assignment.persisted_tool if assignment is not None else persisted,
     )
@@ -1673,17 +1713,10 @@ async def register_tool(
     if request.secure_execution is not True:
         raise HTTPException(status_code=422, detail="Custom tools must use secure_execution=true")
 
-    await _require_persisted_agent_id(id)
+    agent_db_id = await _resolve_persisted_agent_db_id(id)
     primary_agent = await get_agent_by_id(id)
-    validated_targets = await _validate_tool_registration_targets(
-        primary_agent_id=id,
-        primary_agent=primary_agent,
-        target_agent_ids=request.target_agent_ids,
-        target_sub_agent_id=request.target_sub_agent_id,
-    )
 
     create_kwargs = {
-        "agent_id": id,
         "user_id": current_user.user_id,
         "name": request.name,
         "description": request.description,
@@ -1696,7 +1729,7 @@ async def register_tool(
         "icon_color": request.icon_color,
         "icon_variant": request.icon_variant,
         "animation_type": request.animation_type,
-        "source_type": request.source_type,
+        "timeline_source": request.timeline_source,
         "show_in_timeline": request.show_in_timeline,
         "show_in_panel": request.show_in_panel,
         "args_schema": runtime_fields.get("args_schema", request.args_schema),
@@ -1753,7 +1786,7 @@ async def register_tool(
 
     # Assign tool to agent via junction table (required for DB persistence)
     db = await get_database()
-    await db.assign_tool_to_agent(id, tool_data.id)
+    await db.assign_tool_to_agent(agent_db_id, tool_data.id)
 
     # Now register tool instance with agent for runtime use
     agent = primary_agent
@@ -1772,18 +1805,6 @@ async def register_tool(
     # Register with agent (runtime)
     agent.register_tool(tool)
 
-    for target_id, target_agent in validated_targets.additional_agents:
-        await db.assign_tool_to_agent(target_id, tool_data.id)
-        if (
-            target_agent.tool_manager.get_tool_by_id(tool.id) is None
-            and target_agent.tool_manager.get_tool(tool.name) is None
-        ):
-            target_agent.register_tool(tool)
-
-    if validated_targets.sub_agent is not None:
-        await db.assign_tool_to_agent(request.target_sub_agent_id, tool_data.id)
-        validated_targets.sub_agent.register_tool(tool)
-
     await _invalidate_runtime_caches(tools=True)
 
     logger.info(f"Registered tool '{request.name}' with agent '{id}' (persisted to DB)")
@@ -1792,7 +1813,7 @@ async def register_tool(
         "tool_id": tool.id,
         "persisted_tool_id": tool_data.id,
         "persisted": True,
-        "tool": (await _build_tool_info(tool, agent, id)).model_dump(mode="json"),
+        "tool": (await _build_tool_info(tool, agent, agent_db_id, persisted_tool=tool_data)).model_dump(mode="json"),
     }
 
 
@@ -2080,10 +2101,7 @@ async def update_tool(
     if not runtime_tool:
         raise HTTPException(status_code=404, detail=f"Tool '{tool_identifier}' not found")
     _require_tool_entry(runtime_tool, tool_identifier)
-    try:
-        _require_can_mutate_persisted_tool(persisted, current_user)
-    except PermissionError as e:
-        raise HTTPException(status_code=403, detail=str(e)) from e
+    _require_can_mutate_persisted_tool(persisted)
 
     update_data = request.model_dump(exclude_unset=True)
     expected_revision = update_data.pop("expected_revision", None)
@@ -2308,10 +2326,7 @@ async def unregister_tool(
                 persisted_for_delete = await ToolService.get_tool_by_name(tool.name, include_inactive=True)
             if persisted_for_delete is not None:
                 try:
-                    await _delete_persisted_user_tool_if_unassigned(
-                        persisted_for_delete,
-                        current_user=current_user,
-                    )
+                    await _delete_persisted_user_tool_if_unassigned(persisted_for_delete)
                     deleted = True
                 except HTTPException as exc:
                     if exc.status_code != 409:

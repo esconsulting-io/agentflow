@@ -159,15 +159,15 @@ def test_persisted_tool_runtime_restores_sandbox_mode(monkeypatch):
             "execution_timeout": 7.0,
             "export_name": "persisted_sandbox_tool",
         },
-        tool_type="customer_toolkit",
-        metadata={"origin": "customer_toolkit", "module_name": "acme-tools", "version": 3},
+        source="toolkit",
+        metadata={"module_name": "acme-tools", "version": 3},
     )
 
     tool = tool_runtime_from_data(data)
 
     assert tool.sandbox_mode == "deno"
-    assert tool.persistent_tool_type == "customer_toolkit"
-    assert tool.persistent_metadata == {"origin": "customer_toolkit", "module_name": "acme-tools", "version": 3}
+    assert tool.source == "toolkit"
+    assert tool.persistent_metadata == {"module_name": "acme-tools", "version": 3}
     assert captured == {"timeout": 7.0}
 
 

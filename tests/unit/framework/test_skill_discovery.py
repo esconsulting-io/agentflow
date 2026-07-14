@@ -691,16 +691,16 @@ class TestShippedSkillsHaveTags:
         assert untagged == [], f"Framework skills missing tags: {untagged}"
 
     def test_research_guidance_references_research_agent_tools_only(self):
-        from framework.registry import tool_registry
         from framework.skills.defaults import _default_skills_root, load_skill_defaults
         from framework.tools.discovery import import_tool_modules
+        from tests.utils.tool_defaults import code_tools_for_agent
 
         import_tool_modules()
 
         skills = load_skill_defaults(root=_default_skills_root())
         skill = next(s for s in skills if s.name == "research-agent-guidance")
         referenced_tools = set(re.findall(r"`([a-zA-Z_][a-zA-Z0-9_]*)\(", skill.body))
-        research_tools = {tool.name for tool in tool_registry.get_code_tools_for_agent("ResearchAgent")}
+        research_tools = {tool.name for tool in code_tools_for_agent("ResearchAgent")}
 
         assert referenced_tools <= research_tools
 

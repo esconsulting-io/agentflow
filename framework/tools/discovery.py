@@ -95,9 +95,9 @@ def import_tool_modules(package: str = "tools", *, raise_on_failure: bool = True
     return result
 
 
-def import_internal_capability_modules(*, raise_on_failure: bool = True) -> ToolDiscoveryResult:
+def import_internal_tool_modules(*, raise_on_failure: bool = True) -> ToolDiscoveryResult:
     """
-    Import core capability modules in a deterministic order.
+    Import core catalog tool modules in a deterministic order.
 
     This reduces reliance on lazy side-effect imports in `Agent` initialization.
     """
@@ -106,7 +106,6 @@ def import_internal_capability_modules(*, raise_on_failure: bool = True) -> Tool
     for module in (
         "tools.internal.retrieval",
         "tools.internal.planning",
-        "tools.internal.reflection",
         "tools.internal.plan_update",
         "tools.internal.ask_question",
         "tools.internal.load_skill",

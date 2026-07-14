@@ -2,7 +2,7 @@ from fastapi import Depends, Path  # type: ignore
 
 from app.endpoints.knowledge_bases import router
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
-from app.endpoints.shared import MessageResponse
+from app.endpoints.shared import MessageResponse, invalidate_tenant_runtime_caches
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.knowledge.kb_lifecycle import delete_kb_resources
 
@@ -16,4 +16,7 @@ async def delete_knowledge_base(
     # ``delete_kb_resources`` already logs the per-step outcomes; no extra
     # endpoint-level log needed.
     await delete_kb_resources(kb)
+    # The deletion dropped ``agent_knowledge_bases`` rows for every agent, so
+    # cached agent trees across the tenant must be rebuilt.
+    await invalidate_tenant_runtime_caches(tools=False, operation="knowledge base deletion")
     return MessageResponse(message=f"Knowledge base '{id}' deleted successfully")

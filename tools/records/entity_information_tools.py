@@ -309,7 +309,6 @@ async def _fetch_engagement(
 
 @depends_on_client("graphql")
 @tool(
-    agent=["RecordsAgent", "EmailsAgent", "MeetingsAgent"],
     name="get_contact_information",
     cache="threshold",
     label="Get Contact Information",
@@ -322,7 +321,7 @@ async def _fetch_engagement(
     tags=["records", "contacts", "information", "graphql"],
     group="Records",
     icon="user",
-    source_type="records",
+    timeline_source="records",
 )
 async def get_contact_information(contact_id: str, include_source_record: bool = False) -> dict[str, Any]:
     """
@@ -397,7 +396,6 @@ async def get_contact_information(contact_id: str, include_source_record: bool =
 
 @depends_on_client("graphql")
 @tool(
-    agent=["RecordsAgent", "EmailsAgent", "MeetingsAgent"],
     name="get_account_information",
     cache="always",
     label="Get Account Information",
@@ -410,7 +408,7 @@ async def get_contact_information(contact_id: str, include_source_record: bool =
     tags=["records", "accounts", "information", "graphql"],
     group="Records",
     icon="building_office",
-    source_type="records",
+    timeline_source="records",
 )
 async def get_account_information(account_id: str, include_source_record: bool = False) -> dict[str, Any]:
     """
@@ -522,7 +520,6 @@ async def get_account_information(account_id: str, include_source_record: bool =
 
 @depends_on_client("graphql")
 @tool(
-    agent=["RecordsAgent", "EmailsAgent", "MeetingsAgent"],
     name="get_opportunity_information",
     cache="threshold",
     label="Get Opportunity Information",
@@ -535,7 +532,7 @@ async def get_account_information(account_id: str, include_source_record: bool =
     tags=["records", "opportunities", "information", "graphql"],
     group="Records",
     icon="currency_dollar",
-    source_type="records",
+    timeline_source="records",
 )
 async def get_opportunity_information(opportunity_id: str, include_source_record: bool = False) -> dict[str, Any]:
     """
