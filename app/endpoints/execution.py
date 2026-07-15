@@ -115,6 +115,7 @@ from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.observability.request_debug import request_debug_capture
 from framework.observability.tracing import tag_span
+from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.db_blocks import (
     load_db_prompt_blocks,
     registered_prompt_block_overrides,
@@ -2148,6 +2149,15 @@ async def _chat_with_agent_impl(
                 agent_id=agent_db_id,
                 agent_name=agent.name,
             )
+            if root_agent_switch_requested:
+                # A switch is an explicit execution-boundary change. Rebuild
+                # this worker's target-agent prompt snapshot so stale-while-
+                # revalidate entries from an earlier turn cannot hide current
+                # artifacts, skills, KBs, memory, or prompt configuration.
+                prompt_block_registry.invalidate_agent_cache(
+                    tenant_id=current_user.tenant_name,
+                    agent_name=agent.name,
+                )
 
         if request.stream:
             runtime_call_id = _runtime_call_id(request, "agent")

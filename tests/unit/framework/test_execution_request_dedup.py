@@ -1864,6 +1864,8 @@ async def test_chat_root_switch_skips_replay_for_previous_agent_turn(monkeypatch
     monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", existing_response_mock)
     monkeypatch.setattr(exec_mod, "_switch_conversation_agent_for_turn", switch_mock)
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
+    invalidate_agent_cache = Mock()
+    monkeypatch.setattr(exec_mod.prompt_block_registry, "invalidate_agent_cache", invalidate_agent_cache)
 
     response = await exec_mod.chat_with_agent(
         _build_request(exec_mod, stream=False),
@@ -1884,6 +1886,7 @@ async def test_chat_root_switch_skips_replay_for_previous_agent_turn(monkeypatch
         agent_id="AnyAgent",
         agent_name="TestAgent",
     )
+    invalidate_agent_cache.assert_called_once_with(tenant_id="syncly", agent_name="TestAgent")
 
 
 @pytest.mark.asyncio

@@ -697,6 +697,30 @@ class PromptBlockRegistry:
             self._cache.pop(k, None)
         self._schedule_distributed_invalidation(f"{_DISTRIBUTED_TENANT_INVALIDATION_PREFIX}{tenant_id}")
 
+    def invalidate_agent_cache(self, *, tenant_id: str, agent_name: str) -> int:
+        """Evict this worker's cached blocks for one agent in one tenant.
+
+        Root-agent switching uses this before assembling the target agent's
+        first turn. The cache is process-local, so clearing the entries on the
+        worker handling that turn guarantees a fresh read without broadcasting
+        a catalog mutation that never happened.
+        """
+        resolved_tenant_id = self._validate_cache_context_value(tenant_id, "tenant_id")
+        resolved_agent_name = self._validate_cache_context_value(agent_name, "agent_name")
+        if resolved_tenant_id is None:
+            raise ValueError("tenant_id is required")
+        if resolved_agent_name is None:
+            raise ValueError("agent_name is required")
+        stale = [
+            key for key in self._cache if key.tenant_id == resolved_tenant_id and key.agent_name == resolved_agent_name
+        ]
+        self._cancel_refresh_tasks(
+            lambda key: key.tenant_id == resolved_tenant_id and key.agent_name == resolved_agent_name
+        )
+        for key in stale:
+            self._cache.pop(key, None)
+        return len(stale)
+
     def invalidate_block_cache(self, name: str, *, tenant_id: str | None = None) -> int:
         """Evict cached entries for a single prompt block and return the count."""
         block_name = _validate_prompt_block_tag_name(name)

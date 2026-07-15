@@ -9,6 +9,7 @@ pin three guarantees that matter for customer-facing behavior:
   across all users (not just the admin who made the change).
 - Other tenants are untouched.
 - User-scoped invalidation still clears only the caller's entries.
+- Agent-switch invalidation clears only the target agent on the handling worker.
 """
 
 from __future__ import annotations
@@ -114,6 +115,24 @@ def test_invalidate_tenant_cache_prefix_is_exact():
     # Structured tenant fields prevent "acme" from matching "acme-corp".
     assert _cache_key("acme:alice:MainAgent:available_skills") not in reg._cache
     assert _cache_key("acme-corp:alice:MainAgent:available_skills") in reg._cache
+
+
+def test_invalidate_agent_cache_drops_only_target_agent_in_target_tenant():
+    reg = _fresh_registry()
+    _seed(reg, "tenant-a:alice:MainAgent:available_artifacts")
+    _seed(reg, "tenant-a:bob:MainAgent:available_skills")
+    _seed(reg, "tenant-a:alice:RecordsAgent:available_artifacts")
+    _seed(reg, "tenant-a:alice:_:personalization")
+    _seed(reg, "tenant-b:alice:MainAgent:available_artifacts")
+
+    invalidated = reg.invalidate_agent_cache(tenant_id="tenant-a", agent_name="MainAgent")
+
+    assert invalidated == 2
+    assert _cache_key("tenant-a:alice:MainAgent:available_artifacts") not in reg._cache
+    assert _cache_key("tenant-a:bob:MainAgent:available_skills") not in reg._cache
+    assert _cache_key("tenant-a:alice:RecordsAgent:available_artifacts") in reg._cache
+    assert _cache_key("tenant-a:alice:_:personalization") in reg._cache
+    assert _cache_key("tenant-b:alice:MainAgent:available_artifacts") in reg._cache
 
 
 def test_invalidate_user_cache_accepts_explicit_tenant_and_user():
