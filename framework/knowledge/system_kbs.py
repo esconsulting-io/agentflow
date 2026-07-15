@@ -5,7 +5,8 @@ System knowledge base registry.
 Prefer ``knowledge_bases/<name>/KB.yaml`` for code-managed seeds; the direct
 function remains the lower-level API used by the template loader.
 ``sync_system_kb_catalog(db)`` upserts those specs into ``knowledge_bases`` and
-``agent_knowledge_bases`` — called by ``bootstrap_tenant`` on startup and first tenant access.
+creates missing default ``agent_knowledge_bases`` rows — called by
+``bootstrap_tenant`` on startup and first tenant access.
 Source indexing is intentionally separate: call ``reindex_system_kb_sources()``
 from an explicit operational job when crawling, embedding, or vector writes are allowed.
 
@@ -103,7 +104,8 @@ def system_kb(
         id: Stable UUID for this KB.
         name: Human-readable KB name (unique).
         description: What this KB contains.
-        agents: Exact agent names to assign this KB to via ``agent_knowledge_bases``.
+        agents: Agent names that receive this KB as an initial assignment default.
+            Existing tenant assignment choices are preserved.
         is_public: Whether unauthenticated access is allowed.
         source_path: Path to source file (relative to project root) for
             explicit reindexing. Deploy/catalog sync records this source but
@@ -184,7 +186,9 @@ def _validate_system_kb_tags(tags: list[str] | None) -> list[str]:
 async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = None) -> dict[str, int]:
     """Sync system KB specs into ``knowledge_bases`` and ``agent_knowledge_bases``.
 
-    Idempotent upsert — always converges DB to match code specs.
+    Catalog metadata converges to code specs. ``agents`` supplies initial
+    assignment defaults only: existing active or inactive rows are tenant-owned
+    and are never overwritten or pruned while the KB remains in the catalog.
 
     ``specs`` defaults to a snapshot of the global ``SYSTEM_KB_SPECS``. Callers
     that share the global registry across concurrent tenants should pass their
@@ -263,7 +267,6 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = Non
             if result.rowcount:
                 kbs_upserted += 1
 
-            desired_agent_ids: list[str] = []
             for agent_name in spec.agents:
                 if agent_name not in agent_id_cache:
                     agent_id_cache[agent_name] = await session.scalar(
@@ -280,47 +283,17 @@ async def sync_system_kb_catalog(db: Any, specs: list[SystemKBSpec] | None = Non
                     logger.warning(f"Agent '{agent_name}' not found, skipping KB assignment for '{spec.name}'")
                     continue
 
-                desired_agent_ids.append(str(agent_id))
                 result = await session.execute(
                     text("""
                         INSERT INTO agent_knowledge_bases
                             (agent_id, knowledge_base_id, is_active, created_at, updated_at)
                         VALUES (:agent_id, CAST(:kb_id AS uuid), true, NOW(), NOW())
                         ON CONFLICT (agent_id, knowledge_base_id)
-                            DO UPDATE SET is_active = true, updated_at = NOW()
+                            DO NOTHING
                     """),
                     {"agent_id": agent_id, "kb_id": spec.id},
                 )
                 assignments_created += result.rowcount or 0
-
-            if desired_agent_ids:
-                result = await session.execute(
-                    text("""
-                        UPDATE agent_knowledge_bases akb
-                        SET is_active = false, updated_at = NOW()
-                        FROM agents a
-                        WHERE akb.agent_id = a.id
-                          AND akb.knowledge_base_id = CAST(:kb_id AS uuid)
-                          AND akb.is_active = true
-                          AND a.is_system_agent = true
-                          AND NOT (akb.agent_id::text = ANY(CAST(:desired_agent_ids AS text[])))
-                    """),
-                    {"kb_id": spec.id, "desired_agent_ids": desired_agent_ids},
-                )
-            else:
-                result = await session.execute(
-                    text("""
-                        UPDATE agent_knowledge_bases akb
-                        SET is_active = false, updated_at = NOW()
-                        FROM agents a
-                        WHERE akb.agent_id = a.id
-                          AND akb.knowledge_base_id = CAST(:kb_id AS uuid)
-                          AND akb.is_active = true
-                          AND a.is_system_agent = true
-                    """),
-                    {"kb_id": spec.id},
-                )
-            assignments_pruned += result.rowcount or 0
 
         active_spec_ids = [spec.id for spec in specs]
         if active_spec_ids:

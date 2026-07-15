@@ -3,7 +3,8 @@
 Sub-Agent Management Endpoints
 
 Provides CRUD operations for dynamic sub-agents.
-System sub-agents (code-based) are read-only.
+System sub-agent configuration is code-managed; tenant-owned parent and
+resource assignments remain editable.
 """
 
 import asyncio
@@ -705,7 +706,8 @@ async def update_sub_agent(
     """
     Update a sub-agent.
 
-    Can only update user sub-agents (not system sub-agents).
+    System sub-agents accept tenant-owned parent and resource assignments; their
+    code-managed configuration remains immutable.
     """
     try:
         await _require_sub_agent_control_plane_admin(current_user)

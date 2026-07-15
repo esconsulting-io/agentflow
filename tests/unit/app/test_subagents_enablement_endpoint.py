@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from datetime import datetime
 from types import SimpleNamespace
+import uuid
 
 from fastapi import HTTPException, status
 import pytest
@@ -531,6 +532,7 @@ async def test_update_sub_agent_response_uses_relationship_enabled_state(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured_kwargs: dict = {}
+    tool_id, knowledge_base_id, skill_id, artifact_id = (str(uuid.uuid4()) for _ in range(4))
 
     async def fake_require_admin(_current_user):
         return None
@@ -565,8 +567,11 @@ async def test_update_sub_agent_response_uses_relationship_enabled_state(
             label="",
             description="Updated",
             require_approval=True,
-            skill_ids=[],
-            artifact_ids=[],
+            tool_ids=[tool_id],
+            kb_ids=[knowledge_base_id],
+            skill_ids=[skill_id],
+            artifact_ids=[artifact_id],
+            tool_approval_overrides={tool_id: True},
         ),
         id="parent",
         subagent_id="child",
@@ -575,10 +580,16 @@ async def test_update_sub_agent_response_uses_relationship_enabled_state(
 
     assert result.enabled is False
     assert result.require_approval is True
-    assert captured_kwargs["updates"]["label"] == ""
-    assert captured_kwargs["updates"]["require_approval"] is True
-    assert captured_kwargs["updates"]["skill_ids"] == []
-    assert captured_kwargs["updates"]["artifact_ids"] == []
+    assert captured_kwargs["updates"] == {
+        "label": "",
+        "description": "Updated",
+        "require_approval": True,
+        "tool_ids": [tool_id],
+        "kb_ids": [knowledge_base_id],
+        "skill_ids": [skill_id],
+        "artifact_ids": [artifact_id],
+        "tool_approval_overrides": {tool_id: True},
+    }
 
 
 @pytest.mark.asyncio

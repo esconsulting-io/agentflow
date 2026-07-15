@@ -641,7 +641,7 @@ async def test_update_sub_agent_rejects_an_unrelated_route_without_attachment(fa
         )
 
 
-async def test_update_system_sub_agent_allows_only_parent_assignments(fake_database):
+async def test_update_system_sub_agent_allows_parent_assignments(fake_database):
     updated = await SubAgentService.update_sub_agent(
         "child",
         {"parent_ids": ["a"]},
@@ -653,12 +653,70 @@ async def test_update_system_sub_agent_allows_only_parent_assignments(fake_datab
     assert fake_database.session.edges[("parent", "child")] is False
     assert fake_database.session.edges[("a", "child")] is True
 
-    with pytest.raises(PermissionError, match="configuration"):
-        await SubAgentService.update_sub_agent(
-            "child",
-            {"description": "Not editable"},
-            parent_agent_id="a",
-        )
+
+async def test_update_system_sub_agent_accepts_exact_resource_snapshot(fake_database, monkeypatch):
+    tool_id = fake_database.tool_ids["new_tool"]
+    old_kb_id, new_kb_id = (str(uuid.uuid4()) for _ in range(2))
+    old_skill_id, new_skill_id = (str(uuid.uuid4()) for _ in range(2))
+    old_artifact_id, new_artifact_id = (str(uuid.uuid4()) for _ in range(2))
+    fake_database.active_knowledge_bases["child"] = {old_kb_id}
+    fake_database.active_skills["child"] = {old_skill_id}
+    fake_database.active_artifacts["child"] = {old_artifact_id}
+    fake_database.active_skill_ids.add(new_skill_id)
+    fake_database.active_artifact_ids.add(new_artifact_id)
+    monkeypatch.setattr(
+        "framework.services.subagent_service.validate_knowledge_base_ids",
+        AsyncMock(return_value=[new_kb_id]),
+    )
+    resolve_snapshot = AsyncMock(return_value=([tool_id], False))
+    monkeypatch.setattr(
+        "framework.services.subagent_service.resolve_agent_tool_snapshot",
+        resolve_snapshot,
+    )
+
+    updated = await SubAgentService.update_sub_agent(
+        "child",
+        {
+            "tool_ids": [tool_id],
+            "kb_ids": [new_kb_id],
+            "skill_ids": [new_skill_id],
+            "artifact_ids": [new_artifact_id],
+            "tool_approval_overrides": {tool_id: True},
+        },
+    )
+
+    assert updated is fake_database.agents["child"]
+    resolve_snapshot.assert_awaited_once_with(
+        fake_database.session,
+        "child",
+        requested_tool_ids=[tool_id],
+        requested_kb_ids=[new_kb_id],
+        requested_skill_ids=[new_skill_id],
+        requested_artifact_ids=[new_artifact_id],
+    )
+    assert fake_database.replaced_tool_assignments == [("child", [tool_id])]
+    assert fake_database.active_knowledge_bases["child"] == {new_kb_id}
+    assert fake_database.active_skills["child"] == {new_skill_id}
+    assert fake_database.active_artifacts["child"] == {new_artifact_id}
+    assert fake_database.unassigned_knowledge_bases == [("child", old_kb_id)]
+    assert fake_database.unassigned_skills == [("child", old_skill_id)]
+    assert fake_database.unassigned_artifacts == [("child", old_artifact_id)]
+    assert fake_database.tool_approval_overrides == {tool_id: True}
+    assert fake_database.updates == []
+
+
+@pytest.mark.parametrize(
+    "updates",
+    [
+        {"description": "Tenant override"},
+        {"llm_config": {"model": "openai/gpt-5.4-mini"}},
+    ],
+)
+async def test_update_system_sub_agent_rejects_configuration_updates(fake_database, updates):
+    with pytest.raises(PermissionError, match="Cannot edit system agent configuration"):
+        await SubAgentService.update_sub_agent("child", updates)
+
+    assert fake_database.updates == []
 
 
 async def test_delete_sub_agent_refreshes_parent_count(fake_database):

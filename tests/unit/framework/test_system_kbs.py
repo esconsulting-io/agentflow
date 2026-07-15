@@ -94,7 +94,7 @@ def test_system_kb_preserves_exact_tags() -> None:
 
 
 @pytest.mark.asyncio
-async def test_sync_system_kbs_prunes_uuid_agent_ids_with_text_cast():
+async def test_sync_system_kbs_uses_insert_only_assignment_defaults():
     db = _DB()
     spec = SystemKBSpec(
         id="22222222-2222-2222-2222-222222222222",
@@ -108,13 +108,20 @@ async def test_sync_system_kbs_prunes_uuid_agent_ids_with_text_cast():
 
     await sync_system_kbs(db, specs=[spec])
 
-    prune_statements = [
+    assignment_statements = [
         statement
         for statement, params in db.session.executed
-        if params and params.get("desired_agent_ids") == ["11111111-1111-1111-1111-111111111111"]
+        if params
+        and params.get("agent_id") == "11111111-1111-1111-1111-111111111111"
+        and params.get("kb_id") == spec.id
     ]
-    assert prune_statements
-    assert "akb.agent_id::text = ANY(CAST(:desired_agent_ids AS text[]))" in prune_statements[0]
+    assert len(assignment_statements) == 1
+    assert "ON CONFLICT (agent_id, knowledge_base_id)" in assignment_statements[0]
+    assert "DO NOTHING" in assignment_statements[0]
+    assert not any(
+        "UPDATE agent_knowledge_bases" in statement and params and params.get("kb_id") == spec.id
+        for statement, params in db.session.executed
+    )
 
 
 @pytest.mark.asyncio

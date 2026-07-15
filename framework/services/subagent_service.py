@@ -1,6 +1,4 @@
-"""
-Sub-agent service for managing dynamic user-created sub-agents.
-"""
+"""Sub-agent relationships, configuration, and resource assignments."""
 
 from typing import Any
 import uuid
@@ -334,7 +332,13 @@ class SubAgentService:
             if is_main_agent(agent):
                 raise PermissionError("Cannot change MainAgent parent assignments")
 
-        if agent.is_system_agent and updates:
+        if agent.is_system_agent and updates.keys() - {
+            "tool_ids",
+            "kb_ids",
+            "skill_ids",
+            "artifact_ids",
+            "tool_approval_overrides",
+        }:
             raise PermissionError("Cannot edit system agent configuration")
 
         original_metadata = dict(agent.metadata or {})
