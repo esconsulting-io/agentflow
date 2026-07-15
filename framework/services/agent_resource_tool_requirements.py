@@ -13,6 +13,10 @@ from framework.tools.catalog import ARTIFACT_LOADER_TOOL_NAME, SKILL_LOADER_TOOL
 AgentResourceType = Literal["knowledge_base", "skill", "artifact"]
 
 
+class InvalidToolAssignmentsError(ValueError):
+    """Raised when a requested tool assignment is invalid."""
+
+
 async def _current_resource_ids_in_session(
     session: AsyncSession, agent_id: str
 ) -> tuple[list[str], list[str], list[str], list[str]]:
@@ -22,7 +26,9 @@ async def _current_resource_ids_in_session(
                 ARRAY(
                     SELECT at.tool_id::text FROM agent_tools at
                     JOIN tools t ON t.id = at.tool_id
-                    WHERE at.agent_id = :agent_id AND at.is_active = true AND t.is_active = true
+                    WHERE at.agent_id = :agent_id
+                      AND at.is_active = true
+                      AND t.is_active = true
                 ) AS tool_ids,
                 ARRAY(
                     SELECT knowledge_base_id::text FROM agent_knowledge_bases
@@ -137,7 +143,8 @@ async def _expand_required_tool_ids_in_session(
     expanded = list(tool_ids)
     selected_ids = set(expanded)
     for name in ordered_names:
-        if name in related_sub_agent_names:
+        # KB convergence owns implicit capability rows; explicit ids are already in ``expanded``.
+        if name in related_sub_agent_names or (kb_ids and name in KB_CAPABILITY_TOOL_NAMES):
             continue
         tool_id = ids_by_name[name]
         if tool_id not in selected_ids:
@@ -193,11 +200,14 @@ async def resolve_agent_tool_snapshot(
     current_tool_ids, current_kb_ids, current_skill_ids, current_artifact_ids = await _current_resource_ids_in_session(
         session, agent_id
     )
+    expansion_kb_ids = []
+    if requested_tool_ids is not None:
+        expansion_kb_ids = requested_kb_ids if requested_kb_ids is not None else current_kb_ids
     expanded = await _expand_required_tool_ids_in_session(
         session,
         agent_id=agent_id,
         tool_ids=requested_tool_ids if requested_tool_ids is not None else current_tool_ids,
-        kb_ids=requested_kb_ids if requested_kb_ids is not None else current_kb_ids,
+        kb_ids=expansion_kb_ids,
         skill_ids=requested_skill_ids if requested_skill_ids is not None else current_skill_ids,
         artifact_ids=requested_artifact_ids if requested_artifact_ids is not None else current_artifact_ids,
     )

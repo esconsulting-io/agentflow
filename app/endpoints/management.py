@@ -1108,12 +1108,9 @@ async def _apply_agent_config_updates(
     async with db.async_session_factory() as session:
         resolved_tool_ids: list[str] | None = None
         preserve_existing_tool_sources = False
-        override_scope_tool_ids: list[str] | None = None
         # Resolve the tool snapshot inside the write transaction, under the agent
         # advisory lock, so a resource attach committed concurrently is observed
-        # here instead of being clobbered by a stale desired list. Approval-only
-        # requests resolve the current effective set for validation without
-        # rewriting the assignment snapshot.
+        # here instead of being clobbered by a stale desired list.
         try:
             if resource_fields:
                 resolved_tool_ids, preserve_existing_tool_sources = await resolve_agent_tool_snapshot(
@@ -1124,38 +1121,24 @@ async def _apply_agent_config_updates(
                     requested_skill_ids=new_skill_ids if "skill_ids" in resource_fields else None,
                     requested_artifact_ids=new_artifact_ids if "artifact_ids" in resource_fields else None,
                 )
-                override_scope_tool_ids = resolved_tool_ids
-            elif raw_tool_approval_overrides is not None:
-                override_scope_tool_ids, _ = await resolve_agent_tool_snapshot(
-                    session,
-                    agent_id,
-                    requested_tool_ids=None,
-                    requested_kb_ids=None,
-                    requested_skill_ids=None,
-                    requested_artifact_ids=None,
-                )
         except ValueError as exc:
             raise HTTPException(status_code=409, detail=str(exc)) from exc
 
         try:
-            tool_approval_overrides = validate_tool_approval_overrides(
-                raw_tool_approval_overrides,
-                override_scope_tool_ids,
+            tool_approval_overrides = validate_tool_approval_overrides(raw_tool_approval_overrides)
+            updated_agent = await db.update_agent_configuration_in_session(
+                session,
+                agent_id,
+                updates,
+                tool_ids=resolved_tool_ids,
+                kb_ids=new_kb_ids,
+                skill_ids=new_skill_ids,
+                artifact_ids=new_artifact_ids,
+                tool_approval_overrides=tool_approval_overrides,
+                preserve_existing_tool_sources=preserve_existing_tool_sources,
             )
         except (InvalidToolAssignmentsError, ValueError) as exc:
             raise HTTPException(status_code=422, detail=str(exc)) from exc
-
-        updated_agent = await db.update_agent_configuration_in_session(
-            session,
-            agent_id,
-            updates,
-            tool_ids=resolved_tool_ids,
-            kb_ids=new_kb_ids,
-            skill_ids=new_skill_ids,
-            artifact_ids=new_artifact_ids,
-            tool_approval_overrides=tool_approval_overrides,
-            preserve_existing_tool_sources=preserve_existing_tool_sources,
-        )
         if updated_agent is None:
             raise HTTPException(status_code=404, detail=f"Agent {agent_id} not found")
         await session.commit()

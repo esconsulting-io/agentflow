@@ -294,6 +294,7 @@ class _FakeDB:
             for name in ("kept_tool", "new_tool", "old_tool", "stale_db_tool")
         }
         self.active_tool_ids: set[str] = set(self.tool_ids.values())
+        self.tool_assignments: dict[str, set[str]] = {}
         self.replaced_tool_assignments: list[tuple[str, list[str]]] = []
         self.active_knowledge_bases: dict[str, set[str]] = {}
         self.active_skill_ids: set[str] = set()
@@ -391,6 +392,18 @@ class _FakeDB:
             unassigned.extend((agent_id, resource_id) for resource_id in current_ids - desired_ids)
             active_by_agent[agent_id] = desired_ids
         if tool_approval_overrides is not None:
+            missing_tool_id = next(
+                (
+                    tool_id
+                    for tool_id in tool_approval_overrides
+                    if tool_id not in self.tool_assignments.get(agent_id, set())
+                ),
+                None,
+            )
+            if missing_tool_id is not None:
+                raise InvalidToolAssignmentsError(
+                    f"Active tool assignment '{missing_tool_id}' not found for agent '{agent_id}'"
+                )
             self.tool_approval_overrides = dict(tool_approval_overrides)
 
     async def delete_agent(self, agent_id: str):
@@ -404,6 +417,7 @@ class _FakeDB:
             raise RuntimeError(f"failed to assign {self.fail_assign_tool_id}")
         desired_ids = list(tool_ids)
         self.replaced_tool_assignments.append((agent_id, desired_ids))
+        self.tool_assignments[agent_id] = set(desired_ids)
 
     async def assign_knowledge_base(self, agent_id: str, knowledge_base_id: str):
         self.assigned_knowledge_bases.append((agent_id, knowledge_base_id))
@@ -948,7 +962,7 @@ async def test_create_sub_agent_rejects_approval_override_for_unselected_tool(fa
     kept_tool_id = fake_database.tool_ids["kept_tool"]
     new_tool_id = fake_database.tool_ids["new_tool"]
 
-    with pytest.raises(InvalidToolAssignmentsError, match="references a tool the agent will not have"):
+    with pytest.raises(InvalidToolAssignmentsError, match="Active tool assignment"):
         await SubAgentService.create_sub_agent(
             parent_agent_id="parent",
             user_id="user-1",

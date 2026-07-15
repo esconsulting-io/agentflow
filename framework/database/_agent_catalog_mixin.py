@@ -12,9 +12,11 @@ from sqlalchemy.ext.asyncio import AsyncSession
 from config.settings import DEFAULT_MAX_REFLECTION_ATTEMPTS
 from framework.database._postgresql_helpers import _validate_agent_name
 from framework.database.migration_models import Agent
+from framework.knowledge.kb_capabilities import KB_CAPABILITY_CONFIG_KEY
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
+from framework.services.agent_resource_tool_requirements import InvalidToolAssignmentsError
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
 from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 from framework.utils.datetime_utils import utc_now_naive
@@ -235,13 +237,6 @@ class _AgentCatalogMixin:
         preserve_existing_tool_sources: bool = False,
         add_artifact_ids: bool = False,
     ) -> None:
-        if tool_ids is not None:
-            await self._replace_agent_tool_assignments_in_session(
-                session,
-                agent_id,
-                tool_ids,
-                preserve_existing_sources=preserve_existing_tool_sources,
-            )
         resources = (
             ("agent_knowledge_bases", "knowledge_base_id", kb_ids),
             ("agent_skills", "skill_id", skill_ids),
@@ -258,6 +253,23 @@ class _AgentCatalogMixin:
                 artifact_ids,
                 additive=add_artifact_ids,
             )
+        if tool_ids is not None:
+            skipped_unselected_tool_names: tuple[str, ...] = ()
+            if kb_ids is not None:
+                from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
+
+                skipped_unselected_tool_names = KB_CAPABILITY_TOOL_NAMES
+            await self._replace_agent_tool_assignments_in_session(
+                session,
+                agent_id,
+                tool_ids,
+                preserve_existing_sources=preserve_existing_tool_sources,
+                skipped_unselected_tool_names=skipped_unselected_tool_names,
+            )
+        if kb_ids is not None:
+            from framework.knowledge.kb_capabilities import sync_knowledge_base_capability_assignments
+
+            await sync_knowledge_base_capability_assignments(self, agent_ids=[agent_id], session=session)
         if tool_approval_overrides is not None:
             for tool_id, require_approval in tool_approval_overrides.items():
                 result = await session.execute(
@@ -277,11 +289,9 @@ class _AgentCatalogMixin:
                     {"agent_id": agent_id, "tool_id": tool_id, "require_approval": require_approval},
                 )
                 if result.rowcount != 1:
-                    raise ValueError(f"Active tool assignment '{tool_id}' not found for agent '{agent_id}'")
-        if kb_ids is not None:
-            from framework.knowledge.kb_capabilities import sync_knowledge_base_capability_assignments
-
-            await sync_knowledge_base_capability_assignments(self, agent_ids=[agent_id], session=session)
+                    raise InvalidToolAssignmentsError(
+                        f"Active tool assignment '{tool_id}' not found for agent '{agent_id}'"
+                    )
 
     async def update_agent_configuration_in_session(
         self,
@@ -648,6 +658,7 @@ class _AgentCatalogMixin:
         tool_ids: list[str],
         *,
         preserve_existing_sources: bool = False,
+        skipped_unselected_tool_names: tuple[str, ...] = (),
     ) -> None:
         desired_ids = list(tool_ids)
         seen_ids: set[str] = set()
@@ -736,21 +747,34 @@ class _AgentCatalogMixin:
                     SELECT CAST(:agent_id AS text), t.id, '{}'::jsonb,
                            t.id = ANY(CAST(:tool_ids AS uuid[])), :assignment_source
                     FROM tools t
-                    WHERE t.is_active = true
-                       OR EXISTS (
+                    WHERE (
+                        t.is_active = true
+                        OR EXISTS (
                            SELECT 1 FROM agent_tools at
                            WHERE at.agent_id = CAST(:agent_id AS text) AND at.tool_id = t.id
-                       )
+                        )
+                    ) AND (
+                          t.id = ANY(CAST(:tool_ids AS uuid[]))
+                          OR NOT (t.name = ANY(CAST(:skipped_unselected_tool_names AS text[])))
+                    )
                     ON CONFLICT (agent_id, tool_id) DO UPDATE SET
                         config = COALESCE(agent_tools.config, '{}'::jsonb) - 'disabled_reason',
                         is_active = EXCLUDED.is_active,
-                        assignment_source = EXCLUDED.assignment_source,
+                        assignment_source = CASE
+                            WHEN EXCLUDED.is_active
+                             AND COALESCE(agent_tools.config, '{}'::jsonb)
+                                     ->> CAST(:kb_capability_config_key AS text) = 'true'
+                            THEN agent_tools.assignment_source
+                            ELSE EXCLUDED.assignment_source
+                        END,
                         updated_at = CURRENT_TIMESTAMP
                 """),
                 {
                     "agent_id": agent_id,
                     "tool_ids": desired_ids,
                     "assignment_source": USER_ASSIGNMENT_SOURCE,
+                    "kb_capability_config_key": KB_CAPABILITY_CONFIG_KEY,
+                    "skipped_unselected_tool_names": list(skipped_unselected_tool_names),
                 },
             )
 

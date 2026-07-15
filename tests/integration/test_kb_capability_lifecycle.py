@@ -18,11 +18,13 @@ from framework.knowledge.kb_capabilities import (
     sync_knowledge_base_capability_assignments,
 )
 from framework.models.agent_models import AgentConfig
+from framework.services.agent_resource_tool_requirements import resolve_agent_tool_snapshot
 from framework.services.agent_tool_assignment_service import (
     AgentToolAuthorityError,
     get_active_agent_tool_assignments,
     require_active_agent_tools,
 )
+from framework.services.subagent_service import SubAgentService
 
 pytestmark = [
     pytest.mark.integration,
@@ -222,6 +224,149 @@ async def test_real_owner_registry_manifest_direct_run_and_last_kb_lifecycle(lif
     assert rows["retrieval"].is_active is False
     assert "list_knowledge_bases" not in rows
     assert "read_kb_document" not in rows
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(("requested_tool_ids", "expected_preserve"), [(None, True), ([], False)])
+async def test_tool_snapshots_preserve_kb_capability_lifecycle(
+    lifecycle_state,
+    requested_tool_ids: list[str] | None,
+    expected_preserve: bool,
+):
+    db, state = lifecycle_state
+
+    async with db.async_session_factory() as session:
+        tool_ids, preserve_sources = await resolve_agent_tool_snapshot(
+            session,
+            state.agent_id,
+            requested_tool_ids=requested_tool_ids,
+            requested_kb_ids=[state.kb_id],
+            requested_skill_ids=None,
+            requested_artifact_ids=None,
+        )
+        assert tool_ids == []
+        assert preserve_sources is expected_preserve
+        await db.update_agent_configuration_in_session(
+            session,
+            state.agent_id,
+            {},
+            tool_ids=tool_ids,
+            kb_ids=[state.kb_id],
+            preserve_existing_tool_sources=preserve_sources,
+        )
+        await session.commit()
+
+    rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
+    assert set(rows) == set(KB_CAPABILITY_TOOL_NAMES)
+    assert all(row.assignment_source == "system_default" for row in rows.values())
+    assert all(row.config[KB_CAPABILITY_CONFIG_KEY] is True for row in rows.values())
+
+    # A later exact tool save includes the hydrated capability ids, but that
+    # round-trip must not convert marker-owned rows into durable user choices.
+    async with db.async_session_factory() as session:
+        current_tool_ids, _ = await resolve_agent_tool_snapshot(
+            session,
+            state.agent_id,
+            requested_tool_ids=None,
+            requested_kb_ids=None,
+            requested_skill_ids=None,
+            requested_artifact_ids=None,
+        )
+        await db.update_agent_configuration_in_session(
+            session,
+            state.agent_id,
+            {},
+            tool_ids=current_tool_ids,
+        )
+        await session.commit()
+
+    rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
+    assert all(row.assignment_source == "system_default" for row in rows.values())
+
+    async with db.async_session_factory() as session:
+        tool_ids, preserve_sources = await resolve_agent_tool_snapshot(
+            session,
+            state.agent_id,
+            requested_tool_ids=requested_tool_ids,
+            requested_kb_ids=[],
+            requested_skill_ids=None,
+            requested_artifact_ids=None,
+        )
+        await db.update_agent_configuration_in_session(
+            session,
+            state.agent_id,
+            {},
+            tool_ids=tool_ids,
+            kb_ids=[],
+            preserve_existing_tool_sources=preserve_sources,
+        )
+        await session.commit()
+
+    assert await _assignment_rows(db, state.agent_id) == []
+
+
+@pytest.mark.asyncio
+async def test_resource_update_applies_new_kb_capability_tool_approval(lifecycle_state):
+    db, state = lifecycle_state
+
+    await SubAgentService.update_sub_agent(
+        state.agent_id,
+        {
+            "kb_ids": [state.kb_id],
+            "tool_approval_overrides": {state.retrieval_id: True},
+        },
+    )
+
+    rows = {row.name: row for row in await _assignment_rows(db, state.agent_id)}
+    assert rows["retrieval"].assignment_source == "system_default"
+    assert rows["retrieval"].config == {
+        KB_CAPABILITY_CONFIG_KEY: True,
+        "require_approval": True,
+    }
+
+    await SubAgentService.update_sub_agent(state.agent_id, {"kb_ids": []})
+    assert await _assignment_rows(db, state.agent_id) == []
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_creation_keeps_kb_capability_tools_system_owned(lifecycle_state):
+    db, state = lifecycle_state
+    created = await SubAgentService.create_sub_agent(
+        parent_agent_id=state.agent_id,
+        user_id=state.agent_id,
+        name=f"KB Capability Child {uuid.uuid4().hex}",
+        description="temporary integration-test child agent",
+        kb_ids=[state.kb_id],
+    )
+    try:
+        rows = {row.name: row for row in await _assignment_rows(db, created.id)}
+        assert set(rows) == set(KB_CAPABILITY_TOOL_NAMES)
+        assert all(row.assignment_source == "system_default" for row in rows.values())
+        assert all(row.config[KB_CAPABILITY_CONFIG_KEY] is True for row in rows.values())
+    finally:
+        await _delete_lifecycle_agent(db, created.id)
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_creation_applies_kb_capability_tool_approval(lifecycle_state):
+    db, state = lifecycle_state
+    created = await SubAgentService.create_sub_agent(
+        parent_agent_id=state.agent_id,
+        user_id=state.agent_id,
+        name=f"KB Capability Approval Child {uuid.uuid4().hex}",
+        description="temporary integration-test child agent",
+        kb_ids=[state.kb_id],
+        tool_approval_overrides={state.retrieval_id: True},
+    )
+    try:
+        rows = {row.name: row for row in await _assignment_rows(db, created.id)}
+        assert rows["retrieval"].assignment_source == "system_default"
+        assert rows["retrieval"].config == {
+            KB_CAPABILITY_CONFIG_KEY: True,
+            "require_approval": True,
+        }
+    finally:
+        await _delete_lifecycle_agent(db, created.id)
 
 
 @pytest.mark.asyncio

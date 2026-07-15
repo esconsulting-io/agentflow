@@ -140,25 +140,54 @@ class _TransactionalDB:
 
 
 @pytest.mark.asyncio
-async def test_knowledge_base_assignments_add_the_catalog_and_search_tools() -> None:
+async def test_knowledge_base_capability_tools_are_left_to_marker_convergence() -> None:
     db = _DB(
         tools={
             "calculator": "tool-calculator",
+            "load_skill": "tool-load-skill",
             "list_knowledge_bases": "tool-list-kbs",
             "read_kb_document": "tool-read-kb-document",
             "retrieval": "tool-retrieval",
-        }
+            "search_web": "tool-search-web",
+        },
+        skills={
+            "skill-research": SimpleNamespace(
+                name="Research",
+                required_tools=[],
+                required_any_tools=["retrieval", "search_web"],
+            )
+        },
     )
 
     result = await expand_required_tool_ids(
         db,
         tool_ids=["tool-calculator"],
         kb_ids=["kb-product-docs"],
-        skill_ids=[],
+        skill_ids=["skill-research"],
         artifact_ids=[],
     )
 
-    assert result == ["tool-calculator", "tool-retrieval", "tool-list-kbs", "tool-read-kb-document"]
+    assert result == ["tool-calculator", "tool-load-skill"]
+
+    explicit = await expand_required_tool_ids(
+        db,
+        tool_ids=["tool-calculator", "tool-retrieval"],
+        kb_ids=["kb-product-docs"],
+        skill_ids=["skill-research"],
+        artifact_ids=[],
+    )
+
+    assert explicit == ["tool-calculator", "tool-retrieval", "tool-load-skill"]
+
+    skill_only = await expand_required_tool_ids(
+        db,
+        tool_ids=["tool-calculator"],
+        kb_ids=[],
+        skill_ids=["skill-research"],
+        artifact_ids=[],
+    )
+
+    assert skill_only == ["tool-calculator", "tool-load-skill", "tool-retrieval"]
 
 
 @pytest.mark.asyncio
@@ -280,6 +309,48 @@ async def test_related_sub_agent_satisfies_skill_alternative_without_a_tool_assi
 
     assert result == ["tool-load-skill"]
     assert preserve_sources is False
+
+
+@pytest.mark.asyncio
+async def test_resource_only_update_treats_marker_owned_kb_tool_as_a_satisfied_skill_alternative(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _acquire_locks(_session, _keys) -> None:
+        return None
+
+    monkeypatch.setattr(requirements, "acquire_locks", _acquire_locks)
+    db = _DB(
+        tools={
+            "retrieval": "tool-retrieval",
+            "load_skill": "tool-load-skill",
+            "search_web": "tool-search-web",
+        },
+        skills={
+            "skill-research": SimpleNamespace(
+                name="Research",
+                required_tools=[],
+                required_any_tools=["retrieval", "search_web"],
+            )
+        },
+        resource_snapshot=SimpleNamespace(
+            tool_ids=["tool-retrieval"],
+            kb_ids=["kb-current"],
+            skill_ids=[],
+            artifact_ids=[],
+        ),
+    )
+
+    result, preserve_sources = await requirements.resolve_agent_tool_snapshot(
+        db.session,
+        "agent-main",
+        requested_tool_ids=None,
+        requested_kb_ids=None,
+        requested_skill_ids=["skill-research"],
+        requested_artifact_ids=None,
+    )
+
+    assert result == ["tool-retrieval", "tool-load-skill"]
+    assert preserve_sources is True
 
 
 @pytest.mark.asyncio
