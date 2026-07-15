@@ -326,31 +326,8 @@ async def test_upsert_system_agents_uses_lightweight_name_lookup_before_reconcil
         "max_tokens": 20480,
     }
     assert fake_db.upserts[0]["metadata"] == {"tenant_label": "preserved", "label": "Desired Label"}
-    assert fake_db.clear_none_key_sets == [{"system_prompt"}]
-
-
-@pytest.mark.asyncio
-async def test_upsert_system_agents_marks_system_prompt_none_as_clearable(monkeypatch):
-    class _ConfiguredAgent:
-        _agent_config = _ModelDumpConfig(
-            id="314c9222-262c-4110-822f-f81e34b7859f",
-            description="Primary assistant",
-            system_prompt=None,
-            llm_config={"model": "openai/gpt-5.4-mini"},
-        )
-
-    fake_db = _FakeAgentUpsertDb([SimpleNamespace(is_system_agent=True, metadata={})])
-    monkeypatch.setattr(
-        "framework.bootstrap.tenant_bootstrap.AgentFactory.list_implementations",
-        lambda: {"MainAgent": _ConfiguredAgent},
-    )
-
-    upserted = await _upsert_system_agents(fake_db)
-
-    assert upserted == 1
-    assert fake_db.upserts[0]["name"] == "MainAgent"
-    assert fake_db.upserts[0]["system_prompt"] is None
-    assert fake_db.clear_none_key_sets == [{"system_prompt"}]
+    # Blocks-only agents carry no clearable free-text prompt fields.
+    assert fake_db.clear_none_key_sets == [None]
 
 
 @pytest.mark.asyncio

@@ -10,7 +10,6 @@ import pytest
 
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.agent_factory import AgentFactory
-from framework.execution.runtime_context import RuntimeContext
 from framework.integrations.availability import (
     IntegrationAvailability,
     clear_integration_availability_resolvers,
@@ -192,32 +191,6 @@ async def test_main_agent_registers_ui_created_sub_agent_as_callable_tool(monkey
         if definition.get("type") == "function"
     }
     assert parent.tool_manager._llm_tool_alias_for_tool(child_tool) in provider_tool_names
-
-
-async def test_user_created_agent_appends_custom_instructions_to_saved_system_prompt(monkeypatch):
-    db = _FakeDB()
-    db.agents["child"] = AgentConfig(
-        id="child",
-        name="UI Research Helper",
-        is_system_agent=False,
-        system_prompt="Base sub-agent prompt",
-        custom_instructions="You must only reply as if you were a pirate from year 3000",
-        metadata={},
-    )
-    db.session = _FakeSession(relationships={"child": []})
-
-    async def _get_database():
-        return db
-
-    monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
-
-    child = await AgentFactory.create_from_db("child")
-    content = child._build_system_messages(request_context=RuntimeContext())[0]["content"]
-
-    assert "Base sub-agent prompt" in content
-    assert (
-        "<custom_instructions>\nYou must only reply as if you were a pirate from year 3000\n</custom_instructions>"
-    ) in content
 
 
 async def test_user_created_sub_agent_metadata_require_approval_sets_dispatch_config(monkeypatch):

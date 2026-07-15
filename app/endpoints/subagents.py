@@ -12,7 +12,7 @@ from typing import Annotated, Any, cast
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationInfo, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationInfo, field_validator
 
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.shared import (
@@ -176,7 +176,6 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     name: str = Field(..., min_length=1, max_length=255, description="Sub-agent name")
     label: str | None = Field(default=None, max_length=255, description="Optional display label")
     description: str = Field(..., min_length=1, description="Sub-agent description")
-    system_prompt: str | None = Field(None, description="Custom system prompt")
     llm_config: dict[str, Any] | None = Field(default=None, description="LLM configuration")
     icon: str | None = Field(default="group", description="UI icon name")
     icon_type: str | None = Field(default="heroicon", description="Icon type (heroicon, custom, provider, emoji, url)")
@@ -187,7 +186,6 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     voice: str = Field(default="default", description="Default response voice")
     style: str = Field(default="default", description="Default response structure")
     verbosity: str = Field(default=DEFAULT_SUB_AGENT_VERBOSITY, description="Default response length/detail")
-    custom_instructions: str | None = Field(None, description="Custom instructions")
 
     @field_validator("name")
     @classmethod
@@ -214,15 +212,6 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     def normalize_llm_config_setting(cls, value: dict[str, Any] | None) -> dict[str, Any] | None:
         return normalize_llm_config(value) if value is not None else None
 
-    @model_validator(mode="after")
-    def reject_legacy_prompt_fields(self) -> "SubAgentCreateRequest":
-        if self.system_prompt is not None or self.custom_instructions is not None:
-            raise ValueError(
-                "New sub-agents are blocks-authority; omit system_prompt and custom_instructions "
-                "and publish prompt blocks after creation"
-            )
-        return self
-
 
 class SubAgentUpdateRequest(_SubAgentAssignments):
     """Request model for updating a sub-agent."""
@@ -230,7 +219,6 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
     name: str | None = None
     label: str | None = Field(default=None, max_length=255, description="Optional display label")
     description: str | None = None
-    system_prompt: str | None = None
     llm_config: dict[str, Any] | None = None
     icon: str | None = None
     icon_type: str | None = None
@@ -241,7 +229,6 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
     voice: str | None = None
     style: str | None = None
     verbosity: str | None = None
-    custom_instructions: str | None = None
 
     @field_validator("name")
     @classmethod
@@ -302,7 +289,6 @@ class SubAgentResponse(BaseModel):
     voice: str
     style: str
     verbosity: str
-    custom_instructions: str | None
     tool_ids: list[str]
     kb_ids: list[str]
     skill_ids: list[str]
@@ -320,8 +306,6 @@ class SubAgentConfigResponse(BaseModel):
     description: str | None
     icon: str | None
     llm_config: dict[str, Any]
-    system_prompt: str | None
-    custom_instructions: str | None
     max_turns: int
     voice: str
     style: str
@@ -387,7 +371,6 @@ async def _build_sub_agent_response(
         voice=agent.voice,
         style=agent.style,
         verbosity=agent.verbosity,
-        custom_instructions=agent.custom_instructions,
         tool_ids=list(tool_assignments.tool_ids),
         kb_ids=kb_ids,
         skill_ids=skill_ids,
@@ -695,8 +678,6 @@ async def get_sub_agent_config(
         description=agent.description,
         icon=agent.icon,
         llm_config=config_to_dict(sub_config.llm_config),
-        system_prompt=agent.system_prompt,
-        custom_instructions=sub_config.custom_instructions,
         max_turns=sub_config.max_turns,
         voice=sub_config.voice,
         style=sub_config.style,

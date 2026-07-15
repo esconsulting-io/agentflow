@@ -2,6 +2,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import ProgressPhrase
 from framework.decorators import sub_agent
+from framework.prompts.block_registry import static_block
 
 DEFAULT_SUB_AGENT_ICON = "cpu_chip"
 
@@ -16,6 +17,16 @@ Execution rules:
 - Use inherited tools only when they materially improve the answer or action.
 - Do not call other sub-agents unless they are explicitly available to you.
 - Return concise, decision-ready results with any caveats the parent needs to know."""
+
+
+static_block(
+    "default_sub_agent_role",
+    DEFAULT_SUB_AGENT_ROLE,
+    agents=["DefaultSubAgent"],
+    category="core",
+    order=20,
+    description="DefaultSubAgent operational role.",
+)
 
 
 @sub_agent(
@@ -35,7 +46,6 @@ Execution rules:
         "Delegate general multi-step work only when no specialized sub-agent fits and the task benefits from a scoped "
         "worker. Prefer specialized sub-agents for domain work and direct tools for single bounded calls."
     ),
-    role=DEFAULT_SUB_AGENT_ROLE,
     icon=DEFAULT_SUB_AGENT_ICON,
     icon_type="heroicon",
     label="Default Sub-Agent",

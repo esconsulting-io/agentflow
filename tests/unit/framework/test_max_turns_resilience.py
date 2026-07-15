@@ -1123,12 +1123,12 @@ async def test_forced_final_provider_request_preserves_system_prompt_after_tool_
         llm_service=llm,
         enable_reflection=False,
         max_turns=1,
-        system_prompt=system_prompt,
     )
     context = _context()
     context.conversation_history.append({"role": MessageRole.USER, "content": "Look up the renewal risk."})
     run_state = _run_state(max_turns=1)
     run_state.tools = [lookup_tool_definition]
+    run_state.request_context.system_prompt_override = system_prompt
     run_state.system_messages = agent._build_system_messages(request_context=run_state.request_context)
     assert run_state.system_messages
     assert system_prompt in run_state.system_messages[0]["content"]
@@ -1262,7 +1262,6 @@ async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_
         llm_service=llm,
         enable_reflection=False,
         max_turns=1,
-        system_prompt=system_prompt,
     )
     context = _context()
     context.conversation_history.extend(
@@ -1278,6 +1277,7 @@ async def test_forced_final_request_uses_tool_choice_none_prompt_and_keeps_tool_
     )
     run_state = _run_state(max_turns=1)
     run_state.tools = [lookup_tool_definition]
+    run_state.request_context.system_prompt_override = system_prompt
     run_state.system_messages = agent._build_system_messages(request_context=run_state.request_context)
     assert run_state.system_messages
     assert system_prompt in run_state.system_messages[0]["content"]

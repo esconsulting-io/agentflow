@@ -22,7 +22,6 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.personalization import extract_personalization
 from framework.prompts.catalog import PromptBlockCapabilities, PromptBlockCatalogItem
 from framework.prompts.configuration import (
-    CUSTOM_INSTRUCTIONS_BLOCK_ID,
     validate_prompt_block_ids,
     validate_prompt_custom_instructions,
 )
@@ -75,7 +74,7 @@ class FakeAgent:
     def __init__(self, name: str):
         self.name = name
         self.role = "sub_agent" if name == "PromptSubAgent" else "agent"
-        self.config = SimpleNamespace(prompt_authority="blocks")
+        self.config = SimpleNamespace()
         self._db_agent_id: str | None = None
         self.sub_agents: dict[str, FakeAgent] = {}
         self.system_message_requests: list[RuntimeContext] = []
@@ -390,14 +389,6 @@ def prompt_api_harness(monkeypatch):
                 "dynamic",
                 description="Optional context block",
                 generator_function="build_optional_context_block",
-            ),
-            FakePromptBlock(
-                CUSTOM_INSTRUCTIONS_BLOCK_ID,
-                "Custom Instructions",
-                "core",
-                "",
-                "static",
-                description="Plain-language instructions added for this agent.",
             ),
         ]
         if prompt_block_overrides and prompt_block_overrides.get("role", {}).get("enabled") is False:

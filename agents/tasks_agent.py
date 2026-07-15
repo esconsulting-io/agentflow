@@ -2,6 +2,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import ProgressPhrase
 from framework.decorators import sub_agent
+from framework.prompts.block_registry import static_block
 
 TASKS_ROLE = (
     "You are an expert task manager. Your goal is to quickly manage "
@@ -34,6 +35,16 @@ TASKS_ROLE = (
 )
 
 
+static_block(
+    "tasks_role",
+    TASKS_ROLE,
+    agents=["TasksAgent"],
+    category="core",
+    order=20,
+    description="TasksAgent operational role.",
+)
+
+
 @sub_agent(
     agent_id="962341f9-0471-476f-84dd-3e3bd3c32cb0",
     parents=[MAIN_AGENT_NAME],
@@ -41,7 +52,6 @@ TASKS_ROLE = (
         "Delegate task work that needs list pagination, task resolution before updates, assignment/due-date changes, "
         "or summarizing several task records. Use direct task tools only for one bounded lookup or simple mutation."
     ),
-    role=TASKS_ROLE,
     enable_reflection=False,
     icon="clipboard_document_check",
     icon_type="heroicon",

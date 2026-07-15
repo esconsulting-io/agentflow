@@ -9,13 +9,6 @@ from typing import Any
 
 from framework.prompts.errors import PromptBlockContractError
 
-CUSTOM_INSTRUCTIONS_BLOCK_ID = "custom_instructions"
-
-# Stable semantic identities for blocks materialized from legacy agent prompt
-# fields. Rendering and the import service key off these, never off block names.
-LEGACY_SYSTEM_PROMPT_ORIGIN_KEY = "legacy.system_prompt"
-LEGACY_CUSTOM_INSTRUCTIONS_ORIGIN_KEY = "legacy.custom_instructions"
-
 
 def validate_prompt_block_ids(
     value: Any,
@@ -53,20 +46,6 @@ def validate_prompt_custom_instructions(value: Any) -> str | None:
     if value != value.strip():
         raise PromptBlockContractError("custom_instructions cannot contain leading or trailing whitespace")
     return value
-
-
-def block_ids_with_custom_instructions(
-    block_ids: Any,
-    custom_instructions: Any,
-) -> list[str]:
-    """Validate ordered block IDs and sync the virtual custom-instructions block."""
-    validated_block_ids = validate_prompt_block_ids(block_ids, field_name="block_ids")
-    if validate_prompt_custom_instructions(custom_instructions) is not None:
-        if CUSTOM_INSTRUCTIONS_BLOCK_ID in validated_block_ids:
-            return validated_block_ids
-        validated_block_ids.append(CUSTOM_INSTRUCTIONS_BLOCK_ID)
-        return validated_block_ids
-    return [block_id for block_id in validated_block_ids if block_id != CUSTOM_INSTRUCTIONS_BLOCK_ID]
 
 
 def project_prompt_composition(

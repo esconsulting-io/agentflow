@@ -66,12 +66,7 @@ def _role(agent_name: str) -> ExecutionType | None:
 
 
 def _resolve_system_prompt(agent_name: str) -> str:
-    """Mirror ``PromptMixin.system_prompt``'s decorator-aware resolution."""
-    impl = AgentFactory.list_implementations().get(agent_name)
-    config = getattr(impl, "_agent_config", None) if impl is not None else None
-    decorated = getattr(config, "system_prompt", None)
-    if isinstance(decorated, str) and decorated:
-        return decorated
+    """Resolve an agent's default blocks-only system prompt."""
     return build_prompt(agent_name=agent_name, role=_role(agent_name)).prompt
 
 
@@ -131,7 +126,10 @@ def test_sub_agent_prompts_keep_worker_context_without_root_ui() -> None:
     for agent_name in _sub_agent_names():
         prompt = _resolve_system_prompt(agent_name)
 
-        assert prompt.startswith("<role>")
+        # Each built-in sub-agent leads with its own registered role block
+        # (e.g. ``<slack_role>``), which replaced the decorator ``role=`` text.
+        first_tag = prompt[: prompt.index(">") + 1]
+        assert first_tag.endswith("_role>"), first_tag
         assert "<sub_agent_context>" in prompt
         assert "<sub_agents_overview>" not in prompt
         assert "<ui>" not in prompt

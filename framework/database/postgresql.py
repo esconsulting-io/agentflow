@@ -2893,7 +2893,6 @@ class PostgreSQLDatabase(
                             id=uuid.uuid4(),
                             name=block_id,
                             owner_agent_id=agent_id,
-                            origin_key=mutation.get("origin_key"),
                             description=mutation["description"],
                             message=mutation["message"],
                             block_type=mutation["type"],
@@ -2934,8 +2933,6 @@ class PostgreSQLDatabase(
                             "body": mutation["body"],
                             "enabled": mutation["enabled"],
                         }
-                        if "origin_key" in mutation:
-                            next_values["origin_key"] = mutation["origin_key"]
                         if all(getattr(row, field) == value for field, value in next_values.items()):
                             continue
                         row.previous = self._prompt_block_previous_payload(row)
@@ -2949,8 +2946,6 @@ class PostgreSQLDatabase(
                         row.ttl = mutation["ttl"]
                         row.body = mutation["body"]
                         row.enabled = mutation["enabled"]
-                        if "origin_key" in mutation:
-                            row.origin_key = mutation["origin_key"]
                         row.created_by_user_id = actor_user_id
                         row.updated_at = now
                         row.revision += 1
@@ -3379,7 +3374,6 @@ class PostgreSQLDatabase(
             ttl=db_block.ttl,
             agents=list(db_block.agents or []),
             owner_agent_id=db_block.owner_agent_id,
-            origin_key=db_block.origin_key,
             body=db_block.body,
             previous=dict(db_block.previous) if isinstance(db_block.previous, dict) else None,
             enabled=bool(db_block.enabled),

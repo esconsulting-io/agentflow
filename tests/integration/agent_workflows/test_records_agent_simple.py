@@ -2,6 +2,8 @@ import pytest
 
 from agents.records_agent import RecordsAgent
 from framework.agents.agent import Agent
+from framework.models.enums import ExecutionType
+from framework.prompts import build_prompt
 
 pytestmark = [
     pytest.mark.integration,
@@ -33,7 +35,9 @@ class TestRecordsAgentSimple:
 
     @pytest.mark.asyncio
     async def test_records_agent_prompt(self, records_agent):
-        system_prompt = records_agent.system_prompt
+        # Blocks-only: the role text now lives in the RecordsAgent role block,
+        # so assert against the agent's default blocks-composed prompt.
+        system_prompt = build_prompt(agent_name=records_agent.name, role=ExecutionType.SUB_AGENT).prompt
 
         assert "records" in system_prompt.lower()
         assert "accounts" in system_prompt.lower()

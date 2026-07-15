@@ -2,6 +2,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import ProgressPhrase
 from framework.decorators import sub_agent
+from framework.prompts.block_registry import static_block
 
 RECORDS_ROLE = (
     "You are a precise records assistant for Syncly accounts, "
@@ -95,6 +96,16 @@ RECORDS_ROLE = (
 )
 
 
+static_block(
+    "records_role",
+    RECORDS_ROLE,
+    agents=["RecordsAgent"],
+    category="core",
+    order=20,
+    description="RecordsAgent operational role.",
+)
+
+
 @sub_agent(
     agent_id="beab2b99-2910-41b1-ac20-d97128819c39",
     name="RecordsAgent",
@@ -107,7 +118,6 @@ RECORDS_ROLE = (
         "direct CRM client, and include record creation, updates, mapped field updates, deletes, batch changes, "
         "custom-field creation, account-owner changes, and contact-account changes."
     ),
-    role=RECORDS_ROLE,
     icon="table_cells",
     icon_type="heroicon",
     label="Records",

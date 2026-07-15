@@ -2,6 +2,7 @@ from config.settings import DEFAULT_AGENT_LLM_CONFIG, MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import ProgressPhrase
 from framework.decorators import sub_agent
+from framework.prompts.block_registry import static_block
 
 SLACK_ROLE = (
     "You are a focused Slack assistant. Help users interpret Slack threads, draft concise replies, "
@@ -16,6 +17,16 @@ SLACK_ROLE = (
 )
 
 
+static_block(
+    "slack_role",
+    SLACK_ROLE,
+    agents=["SlackAgent"],
+    category="core",
+    order=20,
+    description="SlackAgent operational role.",
+)
+
+
 @sub_agent(
     agent_id="67029aec-da5c-4895-8855-0bb6a725c503",
     name="SlackAgent",
@@ -24,7 +35,6 @@ SLACK_ROLE = (
         "Delegate Slack work that needs channel/message search, thread interpretation, participant resolution, "
         "drafting, sending, or follow-up extraction. Use direct Slack tools only for one bounded lookup or send action."
     ),
-    role=SLACK_ROLE,
     llm_config=DEFAULT_AGENT_LLM_CONFIG,
     enable_reflection=False,
     icon="slack",

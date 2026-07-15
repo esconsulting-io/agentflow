@@ -35,8 +35,6 @@ class _PrefixHost(PromptMixin):
         self.role = ExecutionType.AGENT
         self._db_agent_id = "agent-db-id"
         self.config = SimpleNamespace(
-            system_prompt="<AGENT_STATIC_BASE_PROMPT>",
-            custom_instructions=None,
             voice="default",
             style="default",
             verbosity="medium",
@@ -54,8 +52,9 @@ def test_warm_prefix_is_byte_prefix_of_real_system_message() -> None:
     """
     host = _PrefixHost()
 
-    warm_context = RuntimeContext()
+    warm_context = RuntimeContext(system_prompt_override="<AGENT_STATIC_BASE_PROMPT>")
     real_context = RuntimeContext(
+        system_prompt_override="<AGENT_STATIC_BASE_PROMPT>",
         user_name="Ada Lovelace",
         user_email="ada@example.com",
         runtime_prompt_blocks={

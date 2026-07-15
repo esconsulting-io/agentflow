@@ -334,7 +334,6 @@ async def _build_prompt_block_sources_for_agent(
             "prompt_config": prompt_config if isinstance(prompt_config, dict) else None,
             "role": agent.role,
             "owner_agent_id": getattr(agent, "_db_agent_id", None),
-            "prompt_authority": getattr(getattr(agent, "config", None), "prompt_authority", "legacy"),
         }
         if db_prompt_blocks is not None:
             build_kwargs["db_prompt_blocks"] = db_prompt_blocks
@@ -1688,7 +1687,6 @@ async def _prepare_agent_chat_run(
         prompt_config=prompt_config_for_agent,
         prompt_block_overrides=prompt_block_overrides,
         db_prompt_blocks=db_prompt_blocks,
-        prompt_authority=getattr(getattr(agent, "config", None), "prompt_authority", "legacy"),
     )
     if memory_reminder_blocks:
         runtime_prompt_groups.add_reminders(memory_reminder_blocks, name_prefix="memory_reminder")

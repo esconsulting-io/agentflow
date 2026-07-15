@@ -289,10 +289,3 @@ class TestAgentConfiguration:
     def test_non_object_llm_config_is_rejected(self, full_test_environment):  # noqa: ARG002
         with pytest.raises(ValueError, match="llm_config must be an object"):
             Agent(name="TestAgent", llm_config="")
-
-    def test_system_prompt_configuration(self, full_test_environment):  # noqa: ARG002
-        """Test system prompt configuration."""
-        custom_prompt = "You are a helpful test assistant."
-        agent = Agent(name="TestAgent", system_prompt=custom_prompt)
-
-        assert agent.config.system_prompt == custom_prompt

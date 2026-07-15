@@ -385,9 +385,7 @@ async def test_agent_config_rejects_invalid_knowledge_base_ids_before_scalar_upd
     shared = importlib.import_module("app.endpoints.shared")
 
     db = SimpleNamespace(
-        get_agent=AsyncMock(
-            return_value=SimpleNamespace(metadata={}, is_system_agent=False, name="agent-1", prompt_authority="legacy")
-        ),
+        get_agent=AsyncMock(return_value=SimpleNamespace(metadata={}, is_system_agent=False, name="agent-1")),
         update_agent_configuration_in_session=AsyncMock(),
     )
     monkeypatch.setattr(management, "get_database", AsyncMock(return_value=db))
@@ -400,7 +398,7 @@ async def test_agent_config_rejects_invalid_knowledge_base_ids_before_scalar_upd
     with pytest.raises(management.HTTPException) as exc:
         await management._apply_agent_config_updates(
             "agent-1",
-            shared.AgentConfigUpdate(system_prompt="new prompt", kb_ids=[str(uuid.uuid4())]),
+            shared.AgentConfigUpdate(description="new description", kb_ids=[str(uuid.uuid4())]),
         )
 
     assert exc.value.status_code == 422
@@ -435,9 +433,7 @@ async def test_agent_config_update_persists_icon_color_in_metadata(monkeypatch: 
 
     db = SimpleNamespace(
         get_agent=AsyncMock(
-            return_value=SimpleNamespace(
-                metadata={"existing": "value"}, is_system_agent=True, name="MainAgent", prompt_authority="legacy"
-            )
+            return_value=SimpleNamespace(metadata={"existing": "value"}, is_system_agent=True, name="MainAgent")
         ),
         update_agent_configuration_in_session=AsyncMock(return_value=SimpleNamespace(id="agent-1")),
         async_session_factory=lambda: _FakeSessionFactory(),

@@ -266,9 +266,6 @@ class SubAgentService:
             is_system_agent=False,
             sub_agent_count=0,
             llm_config=normalize_llm_config(llm_config or {}, defaults=DEFAULT_TOOL_LLM_CONFIG),
-            system_prompt=None,
-            custom_instructions=None,
-            prompt_authority="blocks",
             additional_context=None,
             max_turns=10,
             voice=voice,
@@ -339,11 +336,6 @@ class SubAgentService:
 
         if agent.is_system_agent and updates:
             raise PermissionError("Cannot edit system agent configuration")
-
-        if agent.prompt_authority == "blocks" and any(
-            updates.get(field_name) is not None for field_name in ("system_prompt", "custom_instructions")
-        ):
-            raise ValueError("This agent is blocks-authority; edit prompt blocks instead of legacy prompt fields.")
 
         original_metadata = dict(agent.metadata or {})
         kb_update_requested = "kb_ids" in updates

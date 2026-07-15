@@ -204,7 +204,6 @@ class PromptConfigService:
                     "ttl": mutation["ttl"],
                     "agents": [],
                     "owner_agent_id": agent_id,
-                    "origin_key": mutation.get("origin_key"),
                     "enabled": mutation["enabled"],
                     "revision": mutation.get("expected_revision") or 1,
                     "created_by": None,
@@ -332,12 +331,6 @@ class PromptConfigService:
                 "ttl": default_ttl,
                 "enabled": default_enabled if mutation.get("enabled") is None else mutation["enabled"],
             }
-            # Editing an imported block must not shed its legacy identity: the
-            # owned row's origin_key survives the upsert. Publish never mints
-            # origin keys — only the import service does.
-            owned = owned_by_name.get(block_id)
-            if owned is not None and owned.origin_key is not None:
-                materialized_mutation["origin_key"] = owned.origin_key
             materialized.append(materialized_mutation)
         return materialized
 

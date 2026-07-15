@@ -606,7 +606,6 @@ class Agent(PromptMixin, Executable):
         voice: str | None = None,
         style: str | None = None,
         verbosity: str | None = None,
-        system_prompt: str | None = None,
         enable_reflection: bool | None = None,
         max_reflection_attempts: int | None = None,
         max_turns: int | None = None,
@@ -635,7 +634,6 @@ class Agent(PromptMixin, Executable):
             voice: Default response voice for this agent
             style: Default response structure for this agent
             verbosity: Default response length/detail level for this agent
-            system_prompt: Custom system prompt
             enable_reflection: Enable reflection capabilities
             max_turns: Maximum conversation turns before stopping
             max_conversation_messages: Maximum total messages before pruning
@@ -654,7 +652,6 @@ class Agent(PromptMixin, Executable):
             "voice": voice,
             "style": style,
             "verbosity": verbosity,
-            "system_prompt": system_prompt,
             "enable_reflection": enable_reflection,
             "max_reflection_attempts": max_reflection_attempts,
             "max_turns": max_turns,
@@ -4957,5 +4954,4 @@ class Agent(PromptMixin, Executable):
             "capabilities": self.get_capabilities(),
             "icon_color": self.config.icon_color,
             "llm_config": self.config.llm_config,
-            "system_prompt": self.system_prompt,
         }

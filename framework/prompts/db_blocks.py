@@ -52,7 +52,7 @@ _PROMPT_BLOCK_ROW_REQUIRED_KEYS = {
     "updated_at",
     "body",
 }
-_PROMPT_BLOCK_ROW_OPTIONAL_KEYS = {"content", "previous", "origin_key"}
+_PROMPT_BLOCK_ROW_OPTIONAL_KEYS = {"content", "previous"}
 
 
 class PromptBlockRowsLoadError(RuntimeError):
@@ -86,7 +86,6 @@ def prompt_block_data_to_dict(block: PromptBlockData, *, include_body: bool = Tr
         "ttl": block.ttl,
         "agents": block.agents,
         "owner_agent_id": block.owner_agent_id,
-        "origin_key": block.origin_key,
         "enabled": block.enabled,
         "revision": block.revision,
         "created_by": block.created_by_user_id,
@@ -140,8 +139,6 @@ def _prompt_block_row_error(block: dict[str, Any]) -> str | None:
         return "created_by must be a string"
     if block["owner_agent_id"] is not None and not isinstance(block["owner_agent_id"], str):
         return "owner_agent_id must be a string"
-    if block.get("origin_key") is not None and not isinstance(block["origin_key"], str):
-        return "origin_key must be a string"
     if not isinstance(block["revision"], int) or isinstance(block["revision"], bool) or block["revision"] < 1:
         return "revision must be a positive integer"
     if block["body"] is not None and not isinstance(block["body"], str):
@@ -350,7 +347,6 @@ async def build_registered_prompt_blocks(
     names: list[str] | None = None,
     prompt_config: dict[str, Any] | None = None,
     db_prompt_blocks: list[dict[str, Any]] | None = None,
-    prompt_authority: str = "blocks",
 ) -> tuple[dict[str, str], list[dict[str, Any]]]:
     """Build local dynamic blocks using DB metadata overrides plus DB static rows."""
     if db_prompt_blocks is None:
@@ -390,7 +386,6 @@ async def build_registered_prompt_blocks(
             prompt_block_overrides=metadata_overrides,
             db_prompt_blocks=agent_db_prompt_blocks,
             registry=registry,
-            prompt_authority=prompt_authority,
         )
     context_blocks = await registry.build_blocks(
         agent_name,

@@ -69,9 +69,6 @@ class PromptBlockCatalogItem(BaseModel):
     enabled: bool
     revision: int | None = Field(default=None, ge=1)
     owner_agent_id: str | None
-    # Semantic identity for blocks materialized by the legacy prompt import;
-    # null for every publish-created and shared block.
-    origin_key: str | None = None
     # True when a code registration or an active shared (non-agent-owned) row
     # backs this block, so an agent-owned shadow can be reset to that baseline.
     has_shared_baseline: bool
@@ -129,7 +126,6 @@ def prompt_block_catalog_item(
     ttl = row_value("ttl", registration.ttl if registration is not None else None)
     enabled = bool(row_value("enabled", registration.enabled if registration is not None else True))
     owner_agent_id = row_value("owner_agent_id", None)
-    origin_key = row_value("origin_key", None)
     configurable = registration.configurable if registration is not None else True
     ownership = "agent" if owner_agent_id is not None else ("tenant" if row is not None else "framework")
     managed_runtime = block_type == "dynamic" and body is None
@@ -159,7 +155,6 @@ def prompt_block_catalog_item(
         enabled=enabled,
         revision=int(row["revision"]) if row is not None and "revision" in row else None,
         owner_agent_id=str(owner_agent_id) if owner_agent_id is not None else None,
-        origin_key=str(origin_key) if origin_key is not None else None,
         has_shared_baseline=has_shared_baseline,
         slot_id="",
         slot_index=0,
@@ -276,55 +271,15 @@ def project_prompt_block_ids(
 def resolve_effective_prompt_block_ids(
     items: list[PromptBlockCatalogItem],
     selected_block_ids: list[str],
-    *,
-    prompt_authority: str,
-    agent_name: str,
-) -> list[str] | None:
-    """Project a persisted composition with authority-appropriate strictness.
+) -> list[str]:
+    """Project a persisted composition exactly.
 
-    Blocks authority is exact: any stale, managed, disabled, or misordered
-    selection raises ``PromptBlockContractError``. Legacy authority tolerates
-    drift in migration-backfilled rows: unknown, managed, disabled, and
-    duplicate selections are dropped and cross-slot order is repaired, each
-    with a warning. ``None`` means no valid composition remains and callers
-    must degrade to their default composition.
+    Any stale, managed, disabled, or misordered selection raises
+    ``PromptBlockContractError``.
     """
     if not isinstance(selected_block_ids, list):
         raise PromptBlockContractError("block_ids must be a list")
-    if prompt_authority == "blocks":
-        return project_prompt_block_ids(items, selected_block_ids)
-    by_id = {item.id: item for item in items}
-    salvaged: list[str] = []
-    for block_id in selected_block_ids:
-        item = by_id.get(block_id) if isinstance(block_id, str) else None
-        if item is None or not item.capabilities.can_remove or not item.enabled or block_id in salvaged:
-            continue
-        salvaged.append(block_id)
-    slot_rank: dict[str, int] = {}
-    for item in items:
-        slot_rank.setdefault(item.slot_id, len(slot_rank))
-    salvaged.sort(key=lambda block_id: slot_rank[by_id[block_id].slot_id])
-    if salvaged != selected_block_ids:
-        logger.warning(
-            f"Legacy prompt config for {agent_name!r} references stale prompt blocks; salvaging composition",
-            event="prompt_blocks.legacy_selection_salvaged",
-            data={
-                "agent_name": agent_name,
-                "saved_block_ids": list(selected_block_ids),
-                "salvaged_block_ids": salvaged,
-            },
-        )
-    if not salvaged:
-        return None
-    try:
-        return project_prompt_block_ids(items, salvaged)
-    except PromptBlockContractError as exc:
-        logger.warning(
-            f"Legacy prompt config for {agent_name!r} could not be projected; using defaults: {exc}",
-            event="prompt_blocks.legacy_selection_unprojectable",
-            data={"agent_name": agent_name, "saved_block_ids": list(selected_block_ids)},
-        )
-        return None
+    return project_prompt_block_ids(items, selected_block_ids)
 
 
 __all__ = [

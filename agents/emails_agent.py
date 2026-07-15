@@ -2,6 +2,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import ProgressPhrase
 from framework.decorators import sub_agent
+from framework.prompts.block_registry import static_block
 
 EMAILS_ROLE = (
     "You are an expert email assistant. For retrieval and lookup questions, "
@@ -51,6 +52,16 @@ EMAILS_ROLE = (
 )
 
 
+static_block(
+    "emails_role",
+    EMAILS_ROLE,
+    agents=["EmailsAgent"],
+    category="core",
+    order=20,
+    description="EmailsAgent operational role.",
+)
+
+
 @sub_agent(
     agent_id="a8f3c521-9d4e-4f2a-b8c7-1e6d5a4b9f3c",
     parents=[MAIN_AGENT_NAME],
@@ -58,7 +69,6 @@ EMAILS_ROLE = (
         "Delegate email work that needs mailbox/thread search, attachment review, drafting or sending, inbox triage, "
         "or follow-up synthesis. Use direct email tools only for one bounded lookup or action."
     ),
-    role=EMAILS_ROLE,
     enable_reflection=False,
     icon="gmail",
     icon_type="custom",

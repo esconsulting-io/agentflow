@@ -92,8 +92,6 @@ def _build_agent_data(name: str, config: dict[str, Any]) -> dict[str, Any]:
         "description": config.get("description", f"System agent: {name}"),
         "icon": config.get("icon") or "cpu_chip",
         "icon_type": config.get("icon_type", "heroicon"),
-        "system_prompt": config.get("system_prompt"),
-        "custom_instructions": config.get("custom_instructions"),
         "is_system_agent": True,
         "is_active": True,
         "voice": config.get("voice", "default"),
@@ -187,7 +185,7 @@ async def _upsert_system_agents(db: Any) -> int:
 
         if existing:
             _merge_existing_agent_metadata(agent_data, existing)
-        await db.upsert_agent(agent_data, clear_none_keys={"system_prompt"})
+        await db.upsert_agent(agent_data)
         upserted += 1
 
     return upserted

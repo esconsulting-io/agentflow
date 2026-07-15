@@ -12,6 +12,7 @@ url_context) are assigned to this agent by ``agents/tool_defaults.py``.
 
 from framework.agents.sub_agent import SubAgent
 from framework.decorators import sub_agent
+from framework.prompts.block_registry import static_block
 
 COUNCIL_ROLE = """You are a member of the Model Council, a panel of distinct \
 historical thinker personas convened to reason about a question. Each of you \
@@ -36,6 +37,16 @@ rather than theatrical.
 Return only your contribution. No preamble, no name tag."""
 
 
+static_block(
+    "model_council_role",
+    COUNCIL_ROLE,
+    agents=["ModelCouncilAgent"],
+    category="core",
+    order=20,
+    description="ModelCouncilAgent operational role.",
+)
+
+
 @sub_agent(
     agent_id="c0dec0de-dead-beef-cafe-5ed1c0de0001",
     parents=[],  # intentionally hidden — invoked only by the model_council tool
@@ -43,7 +54,6 @@ Return only your contribution. No preamble, no name tag."""
         "Individual Model Council debater. Internal-only — invoked by the "
         "model_council tool, never by MainAgent directly."
     ),
-    role=COUNCIL_ROLE,
     icon="user_circle",
     icon_type="heroicon",
     label="Council Member",

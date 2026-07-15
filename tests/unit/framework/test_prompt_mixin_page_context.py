@@ -50,7 +50,7 @@ class _MixinHost(PromptMixin):
         self.name = "PromptAgent"
         self.role = ExecutionType.AGENT
         self._db_agent_id = "agent-db-id"
-        self.config = SimpleNamespace(prompt_authority="blocks")
+        self.config = SimpleNamespace()
 
 
 # ---------------------------------------------------------------------------

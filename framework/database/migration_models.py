@@ -81,9 +81,6 @@ class Agent(Base):
     is_system_agent = Column(Boolean, default=True, nullable=False)
     sub_agent_count = Column(Integer, default=0, nullable=False)
     llm_config = Column(JSON)
-    system_prompt = Column(Text)
-    custom_instructions = Column(Text)
-    prompt_authority = Column(String(16), nullable=False, server_default="legacy")
     additional_context = Column(JSON)
     max_turns = Column(Integer, default=10, nullable=False)
     voice = Column(String(50), default="default", nullable=False)
@@ -109,7 +106,6 @@ class Agent(Base):
         Index("idx_agents_icon_type", "icon_type"),
         Index("idx_agents_enable_reflection", "enable_reflection"),
         Index("idx_agents_system_agent", "is_system_agent"),
-        CheckConstraint("prompt_authority IN ('legacy', 'blocks')", name="ck_agents_prompt_authority"),
         Index("idx_agents_created_by", "created_by_user_id"),
     )
 
@@ -1404,10 +1400,6 @@ class PromptBlock(Base):
     ttl = Column(Integer, nullable=True)
     agents = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     owner_agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), nullable=True)
-    # Stable semantic identity for imported agent-owned blocks, independent of
-    # ``name``. Reserved for the legacy import service; publish-created and
-    # shared blocks leave it null.
-    origin_key = Column(String(255), nullable=True)
     body = Column(Text, nullable=True)
     previous = Column(postgresql.JSONB, nullable=True)
     enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
@@ -1445,67 +1437,9 @@ class PromptBlock(Base):
             postgresql_where=sa.text("is_active IS TRUE AND owner_agent_id IS NOT NULL"),
         ),
         Index("idx_prompt_blocks_owner_agent_id", "owner_agent_id"),
-        Index(
-            "uq_prompt_blocks_active_owner_origin",
-            "owner_agent_id",
-            "origin_key",
-            unique=True,
-            postgresql_where=sa.text("is_active IS TRUE AND owner_agent_id IS NOT NULL AND origin_key IS NOT NULL"),
-        ),
         Index("idx_prompt_blocks_enabled_active", "enabled", "is_active"),
         Index("idx_prompt_blocks_created_by", "created_by_user_id"),
         Index("idx_prompt_blocks_order", "order_index"),
-    )
-
-
-class PromptLegacyDisposition(Base):
-    """Durable archive of rows/fields consumed by a legacy prompt import.
-
-    A transition archives every legacy prompt-config row before deleting it,
-    so per-user overrides that blocks-authority runtime intentionally ignores
-    remain auditable and recoverable instead of silently dropped.
-    """
-
-    __tablename__ = "prompt_legacy_dispositions"
-    __mapper_args__ = {"eager_defaults": True}
-
-    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, server_default=sa.text("gen_random_uuid()"))
-    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), nullable=False)
-    source_kind = Column(String(64), nullable=False)
-    source_user_id = Column(String(255), nullable=True)
-    payload = Column(postgresql.JSONB, nullable=False)
-    disposition = Column(String(32), nullable=False, server_default="archived")
-    imported_block_ids = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    created_by_user_id = Column(String(255), nullable=False)
-    created_at = Column(DateTime, server_default=func.now(), nullable=False)
-
-    __table_args__ = (
-        CheckConstraint(
-            "source_kind IN ("
-            "'agent_system_prompt', 'agent_custom_instructions', "
-            "'tenant_prompt_config', 'user_prompt_config'"
-            ")",
-            name="ck_prompt_legacy_dispositions_source_kind",
-        ),
-        CheckConstraint(
-            "disposition IN ('archived', 'materialized', 'skipped')", name="ck_prompt_legacy_dispositions_disposition"
-        ),
-        Index("idx_prompt_legacy_dispositions_agent", "agent_id"),
-        Index(
-            "uq_prompt_legacy_dispositions_source_null",
-            "agent_id",
-            "source_kind",
-            unique=True,
-            postgresql_where=sa.text("source_user_id IS NULL"),
-        ),
-        Index(
-            "uq_prompt_legacy_dispositions_source_present",
-            "agent_id",
-            "source_kind",
-            "source_user_id",
-            unique=True,
-            postgresql_where=sa.text("source_user_id IS NOT NULL"),
-        ),
     )
 
 

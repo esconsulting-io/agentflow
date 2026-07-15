@@ -98,7 +98,6 @@ def test_root_agent_renders_its_own_response_defaults():
     a root agent's configured voice/style/verbosity render from its config."""
     agent = Agent(
         name="RootDefaultsAgent",
-        system_prompt="Base root prompt",
         voice="candid",
         style="narrative",
         verbosity="high",
@@ -106,7 +105,6 @@ def test_root_agent_renders_its_own_response_defaults():
 
     content = agent._build_system_messages(request_context=RuntimeContext())[0]["content"]
 
-    assert "Base root prompt" in content
     assert "Voice: Candid - Plainspoken, direct, and honest." in content
     assert "Style: Narrative - Use smooth prose paragraphs rather than lists." in content
     assert "Verbosity: High - Provide thorough detail, nuance, and examples when helpful." in content
@@ -115,7 +113,6 @@ def test_root_agent_renders_its_own_response_defaults():
 def test_sub_agent_uses_configured_response_defaults_and_call_overrides():
     sub_agent = SubAgent(
         name="StyleSubAgent",
-        system_prompt="Base sub-agent prompt",
         voice="friendly",
         style="balanced",
         verbosity="low",
@@ -123,7 +120,6 @@ def test_sub_agent_uses_configured_response_defaults_and_call_overrides():
 
     content = sub_agent._build_system_messages(request_context=RuntimeContext())[0]["content"]
 
-    assert "Base sub-agent prompt" in content
     assert "Voice: Friendly - Warm, approachable, and encouraging." in content
     assert "Style: Balanced - Use a natural mix of short prose and scannable lists." in content
     assert "Verbosity: Low - Keep responses brief and direct." in content
@@ -138,19 +134,3 @@ def test_sub_agent_uses_configured_response_defaults_and_call_overrides():
     assert "Style: Step-by-Step - Break work into numbered sequential steps." in overridden
     assert "Verbosity: High - Provide thorough detail, nuance, and examples when helpful." in overridden
     assert "Voice: Friendly - Warm, approachable, and encouraging." not in overridden
-
-
-def test_sub_agent_appends_custom_instructions_to_saved_system_prompt():
-    sub_agent = SubAgent(
-        name="CustomInstructionSubAgent",
-        system_prompt="Base sub-agent prompt",
-        custom_instructions="You must only reply as if you were a pirate from year 3000",
-    )
-
-    content = sub_agent._build_system_messages(request_context=RuntimeContext())[0]["content"]
-
-    assert "Base sub-agent prompt" in content
-    assert (
-        "<custom_instructions>\nYou must only reply as if you were a pirate from year 3000\n</custom_instructions>"
-    ) in content
-    assert content.index("Base sub-agent prompt") < content.index("<custom_instructions>")

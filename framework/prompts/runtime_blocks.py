@@ -307,12 +307,11 @@ def resolve_configured_prompt_composition(
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
     db_prompt_blocks: list[Mapping[str, Any]] | None = None,
     registry: PromptBlockRegistry = prompt_block_registry,
-    prompt_authority: str = "blocks",
 ) -> tuple[list[str] | None, list[str] | None]:
     """Resolve ``(effective_block_ids, dynamic_block_names)`` from saved config.
 
-    ``(None, None)`` means no saved composition applies — the config is unset,
-    or a legacy-authority config degraded — so runtime uses registry defaults.
+    ``(None, None)`` means no saved composition applies — the config is unset —
+    so runtime uses registry defaults.
     """
     if not isinstance(prompt_config, Mapping) or "block_ids" not in prompt_config:
         return None, None
@@ -324,14 +323,7 @@ def resolve_configured_prompt_composition(
         db_prompt_blocks=db_prompt_blocks,
         registry=registry,
     )
-    effective_block_ids = resolve_effective_prompt_block_ids(
-        catalog,
-        prompt_config["block_ids"],
-        prompt_authority=prompt_authority,
-        agent_name=agent_name,
-    )
-    if effective_block_ids is None:
-        return None, None
+    effective_block_ids = resolve_effective_prompt_block_ids(catalog, prompt_config["block_ids"])
     catalog_by_id = {item.id: item for item in catalog}
     dynamic_block_names = [
         block_id for block_id in effective_block_ids if catalog_by_id[block_id].block_type == "dynamic"
@@ -347,7 +339,6 @@ def configured_dynamic_block_names(
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
     db_prompt_blocks: list[Mapping[str, Any]] | None = None,
     registry: PromptBlockRegistry = prompt_block_registry,
-    prompt_authority: str = "blocks",
 ) -> list[str] | None:
     """Return dynamic block names selected by prompt config.
 
@@ -361,7 +352,6 @@ def configured_dynamic_block_names(
         prompt_block_overrides=prompt_block_overrides,
         db_prompt_blocks=db_prompt_blocks,
         registry=registry,
-        prompt_authority=prompt_authority,
     )
     return dynamic_block_names
 
@@ -375,7 +365,6 @@ def route_configured_registered_prompt_blocks(
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
     db_prompt_blocks: list[Mapping[str, Any]] | None = None,
     registry: PromptBlockRegistry = prompt_block_registry,
-    prompt_authority: str = "blocks",
 ) -> RuntimePromptBlockGroups:
     """Filter and route rendered dynamic blocks using prompt config semantics."""
     effective_block_ids, selected_names = resolve_configured_prompt_composition(
@@ -385,7 +374,6 @@ def route_configured_registered_prompt_blocks(
         prompt_block_overrides=prompt_block_overrides,
         db_prompt_blocks=db_prompt_blocks,
         registry=registry,
-        prompt_authority=prompt_authority,
     )
     filtered_blocks = blocks
     if selected_names is not None and blocks:

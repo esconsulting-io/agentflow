@@ -251,50 +251,11 @@ def test_catalog_projects_mixed_registered_and_db_only_blocks_in_one_order(
     ) == ["db_static", "registered_first", "locked_anchor", "db_dynamic", "registered_dynamic"]
 
 
-def test_resolve_effective_prompt_block_ids_blocks_authority_raises_on_stale_selection() -> None:
+def test_resolve_effective_prompt_block_ids_raises_on_stale_selection() -> None:
     catalog = assign_prompt_block_slots([_item("first", configurable=True), _item("locked", configurable=False)])
 
     with pytest.raises(PromptBlockContractError, match="unavailable"):
-        resolve_effective_prompt_block_ids(
-            catalog,
-            ["first", "deleted-block"],
-            prompt_authority="blocks",
-            agent_name="PromptAgent",
-        )
-
-
-def test_resolve_effective_prompt_block_ids_legacy_authority_salvages_backfilled_drift() -> None:
-    catalog = assign_prompt_block_slots(
-        [
-            _item("first", configurable=True),
-            _item("locked", configurable=False),
-            _item("second", configurable=True),
-            _item("disabled", configurable=True, enabled=False),
-        ]
-    )
-
-    # Unknown ids, managed anchors, disabled blocks, duplicates, and
-    # cross-slot order drift are all salvaged instead of failing the turn.
-    assert resolve_effective_prompt_block_ids(
-        catalog,
-        ["second", "deleted-block", "locked", "first", "disabled", "first"],
-        prompt_authority="legacy",
-        agent_name="PromptAgent",
-    ) == ["first", "locked", "second"]
-
-
-def test_resolve_effective_prompt_block_ids_legacy_authority_degrades_when_nothing_valid() -> None:
-    catalog = assign_prompt_block_slots([_item("first", configurable=True), _item("locked", configurable=False)])
-
-    assert (
-        resolve_effective_prompt_block_ids(
-            catalog,
-            ["deleted-block", "locked"],
-            prompt_authority="legacy",
-            agent_name="PromptAgent",
-        )
-        is None
-    )
+        resolve_effective_prompt_block_ids(catalog, ["first", "deleted-block"])
 
 
 def test_catalog_items_carry_shared_baseline_for_registered_shared_and_shadowed_blocks() -> None:

@@ -29,13 +29,12 @@ def _agent(
     name: str = "PromptAgent",
     agent_id: str = "agent-1",
     role: ExecutionType = ExecutionType.AGENT,
-    authority: str = "blocks",
 ) -> SimpleNamespace:
     return SimpleNamespace(
         name=name,
         role=role,
         _db_agent_id=agent_id,
-        config=SimpleNamespace(prompt_authority=authority, system_prompt=None, custom_instructions=None),
+        config=SimpleNamespace(),
         resolve_selected_tool_names=Mock(return_value=set()),
     )
 
@@ -191,38 +190,6 @@ def test_prompt_configuration_response_requires_effective_projection_and_catalog
                 "configuration_source": "builtin_default",
             }
         )
-
-
-@pytest.mark.asyncio
-async def test_legacy_authority_returns_structured_conflict(monkeypatch: pytest.MonkeyPatch) -> None:
-    class _FakeConfigService:
-        async def get_tenant_prompt_config(self, *, agent_id: str) -> None:
-            return None
-
-    async def fake_get_config_service() -> _FakeConfigService:
-        return _FakeConfigService()
-
-    monkeypatch.setattr(prompts_endpoint, "get_prompt_config_service", fake_get_config_service)
-    with pytest.raises(HTTPException) as exc_info:
-        await prompts_endpoint._require_blocks_prompt_authority(_agent(authority="legacy"), "agent-1")
-
-    assert exc_info.value.status_code == 409
-    assert exc_info.value.detail == {
-        "code": "prompt_builder_legacy_authority",
-        "message": "Prompt Builder is unavailable until this agent's legacy prompt is imported.",
-        "prompt_authority": "legacy",
-        "legacy_fields": {"system_prompt": False, "custom_instructions": False},
-        "import": {
-            "method": "POST",
-            "path": "/api/v1/agent/{id}/prompts/import-legacy",
-            "preview_path": "/api/v1/agent/{id}/prompts/import-legacy/status",
-        },
-    }
-
-
-@pytest.mark.asyncio
-async def test_blocks_authority_passes_gate() -> None:
-    await prompts_endpoint._require_blocks_prompt_authority(_agent(authority="blocks"), "agent-1")
 
 
 def test_default_config_is_configurable_only_in_canonical_cross_lane_order(

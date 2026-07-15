@@ -69,9 +69,10 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # route. Usage diagnostics add the admin budget enforcement reconciliation
 # route. Cross-Wiki search and atomic page moves add two Wiki routes. Durable
 # knowledge-base refresh adds the persisted refresh-status route. The prompt
-# builder adds the sub-agent prompt-blocks config route and the four legacy
-# prompt import routes (root + sub-agent status/import).
-EXPECTED_NON_DOC_ROUTE_COUNT = 395
+# builder adds the sub-agent prompt-blocks config route. The blocks-only
+# prompt teardown removed the four legacy import routes (root + sub-agent
+# GET status / POST import), dropping the surface by four.
+EXPECTED_NON_DOC_ROUTE_COUNT = 391
 
 # The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
 _DOC_ROUTE_COUNT = 4

@@ -2,6 +2,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.artifacts import ProgressPhrase
 from framework.decorators import sub_agent
+from framework.prompts.block_registry import static_block
 
 MEETINGS_ROLE = (
     "You are a fast, precise meetings assistant. Do your best to "
@@ -49,6 +50,16 @@ MEETINGS_ROLE = (
 )
 
 
+static_block(
+    "meetings_role",
+    MEETINGS_ROLE,
+    agents=["MeetingsAgent"],
+    category="core",
+    order=20,
+    description="MeetingsAgent operational role.",
+)
+
+
 @sub_agent(
     agent_id="038f1be6-fe25-4fc2-af2b-6c9666705ec1",
     parents=[MAIN_AGENT_NAME],
@@ -57,7 +68,6 @@ MEETINGS_ROLE = (
         "review, or adding/removing recording bots. Use direct meeting tools only for a single bounded lookup you can "
         "answer immediately."
     ),
-    role=MEETINGS_ROLE,
     enable_reflection=False,
     icon="google_calendar",
     icon_type="custom",

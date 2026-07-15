@@ -68,7 +68,6 @@ class _DbAgent:
     max_turns: int = 10
     voice: str = "default"
     style: str = "default"
-    prompt_authority: str = "legacy"
     verbosity: str = "medium"
     enable_reflection: bool = False
     max_reflection_attempts: int = 3
@@ -92,13 +91,10 @@ class _DbAgent:
             is_system_agent=agent.is_system_agent,
             sub_agent_count=agent.sub_agent_count,
             llm_config=agent.llm_config,
-            system_prompt=agent.system_prompt,
-            custom_instructions=agent.custom_instructions,
             additional_context=agent.additional_context,
             max_turns=agent.max_turns,
             voice=agent.voice,
             style=agent.style,
-            prompt_authority=agent.prompt_authority,
             verbosity=agent.verbosity,
             enable_reflection=agent.enable_reflection,
             max_reflection_attempts=agent.max_reflection_attempts,

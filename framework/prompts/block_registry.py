@@ -589,8 +589,18 @@ class PromptBlockRegistry:
         should be no such blocks, but the flag is kept for defence-in-depth
         against partially-registered entries.
         """
+        # Ensure agent implementations are registered up front, whose agent
+        # imports register the built-in ``*_role`` static blocks. This runs for
+        # every ``list()`` call — both agent-scoped and ``agent_name=None``
+        # (overrides) callers — so the snapshot below is complete (role blocks
+        # present in the results) and stable (no mutation of ``self._blocks``
+        # mid-iteration). Idempotent and a no-op after startup has already
+        # registered everything, so calling it unconditionally is safe.
+        from framework.agents.agent_factory import AgentFactory
+
+        AgentFactory.ensure_implementations_registered()
         results = []
-        for reg in self._blocks.values():
+        for reg in list(self._blocks.values()):
             if not reg.enabled:
                 continue
             if block_type is not None and reg.block_type != block_type:

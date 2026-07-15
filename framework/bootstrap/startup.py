@@ -268,8 +268,6 @@ class Application:
                 agent_count = await self.registry.get_agent_count()
                 logger.info(f"Registry initialized with {agent_count} agents")
 
-                await self._materialize_legacy_prompts(tenant_name)
-
                 # Pre-warm tenant tool state
                 try:
                     from framework.registry import tool_registry
@@ -301,87 +299,6 @@ class Application:
         except (AgentRegistryUnavailable, ImportError, RuntimeError, ValueError, OSError, SQLAlchemyError) as e:
             self._record_tenant_unready(tenant_name, str(e))
             logger.error(f"Pre-warming failed for tenant '{tenant_name}': {e}")
-
-    async def _materialize_legacy_prompts(self, tenant_name: str) -> None:
-        """Backfill every active legacy-authority agent into Prompt Builder blocks.
-
-        Prod deploys are push-only with no manual lane to run
-        ``scripts/import_legacy_prompts.py`` against tenants, so per-tenant boot
-        reuses the same tested ``PromptAuthorityService.import_legacy`` transition
-        the script and the import endpoint use. ``import_legacy`` no-ops for
-        agents already on ``blocks`` authority, so once a tenant is fully
-        migrated this query returns nothing and every subsequent boot is a cheap
-        no-op. Transitional: removed by the legacy-teardown PR alongside the
-        service.
-        """
-        from sqlalchemy import select
-        from sqlalchemy.exc import IntegrityError
-
-        from framework.database.migration_models import Agent
-        from framework.prompts.agent_targets import validate_agent_execution_role
-        from framework.prompts.errors import PromptBlockContractError
-        from framework.services.prompt_authority_service import (
-            PromptAuthorityService,
-            PromptAuthorityTransitionError,
-        )
-
-        async with self.db.async_session_factory() as session:
-            legacy_agents = (
-                (
-                    await session.execute(
-                        select(Agent)
-                        .where(Agent.prompt_authority == "legacy", Agent.is_active.is_(True))
-                        .order_by(Agent.id.asc())
-                    )
-                )
-                .scalars()
-                .all()
-            )
-
-        if not legacy_agents:
-            return
-
-        materialized = 0
-        failed = 0
-        for agent in legacy_agents:
-            try:
-                runtime_agent = await self.registry.get_agent_by_id(agent.id)
-                if runtime_agent is None:
-                    raise LookupError(
-                        f"runtime agent could not be resolved from the registry for agent_id={agent.id!r}"
-                    )
-                role = validate_agent_execution_role(runtime_agent.role)
-                await PromptAuthorityService.import_legacy(
-                    agent.id, actor_user_id="system:legacy-prompt-import", role=role
-                )
-                materialized += 1
-            except (
-                AgentRegistryUnavailable,
-                PromptAuthorityTransitionError,
-                PromptBlockContractError,
-                LookupError,
-                IntegrityError,
-            ) as e:
-                failed += 1
-                logger.error(
-                    f"Failed to materialize legacy prompt for agent '{agent.id}' during tenant boot: {e}",
-                    event="legacy_prompt_materialize_agent_failed",
-                    data={"tenant": tenant_name, "agent_id": agent.id},
-                )
-
-        summary = f"materialized={materialized} failed={failed}"
-        if failed:
-            logger.error(
-                f"Legacy prompt materialization completed with failures for tenant '{tenant_name}': {summary}",
-                event="legacy_prompt_materialize_summary",
-                data={"tenant": tenant_name, "materialized": materialized, "failed": failed},
-            )
-        else:
-            logger.info(
-                f"Legacy prompt materialization completed for tenant '{tenant_name}': {summary}",
-                event="legacy_prompt_materialize_summary",
-                data={"tenant": tenant_name, "materialized": materialized, "failed": failed},
-            )
 
     async def _create_litellm_service(self) -> None:
         """Create and register LiteLLM service and BatchLLMService."""

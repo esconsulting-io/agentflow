@@ -15,7 +15,6 @@ from framework.prompts.builder import (
     list_prompt_blocks,
     validate_prompt_configuration,
 )
-from framework.prompts.configuration import CUSTOM_INSTRUCTIONS_BLOCK_ID
 from framework.prompts.errors import PromptBlockContractError
 from framework.prompts.models import PromptResult
 from tests.utils.tool_defaults import code_tools_for_agent
@@ -52,16 +51,11 @@ class TestBuildPrompt:
         assert result.token_count > 0
 
     def test_build_with_overrides(self):
-        """Test building with specific blocks and custom instructions."""
-        result = build_prompt(
-            blocks=["role", "communication"],
-            custom_instructions="Be helpful and concise.",
-        )
+        """Test building with a specific block selection."""
+        result = build_prompt(blocks=["role", "communication"])
 
         assert "role" in result.blocks_used
         assert "communication" in result.blocks_used
-        assert "custom_instructions" in result.blocks_used
-        assert "Be helpful and concise" in result.prompt
 
     def test_unknown_agent_without_role_is_rejected(self):
         """Role-targeted prompt lookup requires the caller to provide runtime role."""
@@ -323,7 +317,6 @@ class TestPromptValidation:
             agent_name="MainAgent",
             role=ExecutionType.AGENT,
             static_block_ids=["role", "communication"],
-            custom_instructions="Test",
         )
 
         assert "preview" in preview
@@ -438,7 +431,7 @@ class TestPromptValidation:
             },
         )
 
-        assert [block.id for block in blocks] == ["retargeted_context", "role", CUSTOM_INSTRUCTIONS_BLOCK_ID]
+        assert [block.id for block in blocks] == ["retargeted_context", "role"]
         assert blocks[0].agents == ["TestAgent"]
         assert blocks[0].order == 10
 
@@ -461,7 +454,7 @@ class TestPromptValidation:
             prompt_block_overrides={"shared_context": {"agents": ["OtherAgent"], "enabled": False, "order": 1}},
         )
 
-        assert [block.id for block in blocks] == ["shared_context", CUSTOM_INSTRUCTIONS_BLOCK_ID]
+        assert [block.id for block in blocks] == ["shared_context"]
         assert blocks[0].agents == ["TestAgent"]
         assert blocks[0].order == 20
 
@@ -580,51 +573,6 @@ class TestPromptValidation:
         assert details["content"] == "Tenant role."
         assert details["description"] == "DB role"
         assert details["order"] == 10
-
-    def test_decorator_role_requires_role_block(self):
-        from framework.decorators._prompt_assembly import build_system_prompt_from_decorator
-
-        with pytest.raises(ValueError, match="role="):
-            build_system_prompt_from_decorator(
-                agent_name="MainAgent",
-                system_prompt=None,
-                role="Custom role",
-                blocks=["communication"],
-                block_overrides=None,
-            )
-
-    def test_decorator_role_without_explicit_blocks_includes_role_block(self):
-        from framework.decorators._prompt_assembly import build_system_prompt_from_decorator
-
-        prompt = build_system_prompt_from_decorator(
-            agent_name="RecordsAgent",
-            execution_role=ExecutionType.SUB_AGENT.value,
-            system_prompt=None,
-            role="Custom delegated role",
-            blocks=None,
-            block_overrides=None,
-        )
-
-        assert prompt is not None
-        assert "Custom delegated role" in prompt
-
-    def test_decorator_role_without_explicit_blocks_rejects_duplicate_role_block(self, monkeypatch):
-        from framework.decorators._prompt_assembly import build_system_prompt_from_decorator
-        from framework.prompts.errors import PromptBlockContractError
-
-        monkeypatch.setattr(
-            "framework.prompts.agent_blocks.get_agent_blocks",
-            lambda _agent_name, **_kwargs: ["role", "role"],
-        )
-
-        with pytest.raises(PromptBlockContractError, match="duplicate blocks value 'role'"):
-            build_system_prompt_from_decorator(
-                agent_name="RecordsAgent",
-                system_prompt=None,
-                role="Custom delegated role",
-                blocks=None,
-                block_overrides=None,
-            )
 
 
 if __name__ == "__main__":

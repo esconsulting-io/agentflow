@@ -29,13 +29,7 @@ from framework.prompts.agent_blocks import (
 )
 from framework.prompts.block_registry import PromptBlockRegistration, prompt_block_registry
 from framework.prompts.builder.prompt import Prompt
-from framework.prompts.configuration import (
-    CUSTOM_INSTRUCTIONS_BLOCK_ID,
-    LEGACY_CUSTOM_INSTRUCTIONS_ORIGIN_KEY,
-    LEGACY_SYSTEM_PROMPT_ORIGIN_KEY,
-    block_ids_with_custom_instructions,
-    validate_prompt_block_ids,
-)
+from framework.prompts.configuration import validate_prompt_block_ids
 from framework.prompts.metadata_overrides import (
     PROMPT_BLOCK_METADATA_OVERRIDE_FIELDS,
     prompt_block_registrations_with_overrides,
@@ -46,11 +40,20 @@ from framework.prompts.runtime_blocks import get_configurable_dynamic_block_ids,
 
 logger = get_logger()
 
+# Legacy prompt imports (materialized by the retired
+# ``scripts/import_legacy_prompts.py`` before the blocks-only teardown) live in
+# these named blocks. They keep the byte-exact render contract of the free-text
+# fields they replaced: a system prompt renders as raw text, custom instructions
+# inside a ``<custom_instructions>`` wrapper regardless of the block's own id —
+# so importing a legacy prompt never changed a tenant's effective prompt.
+_LEGACY_SYSTEM_BLOCK_ID = "legacy_system_prompt"
+_LEGACY_CUSTOM_BLOCK_ID = "legacy_custom_instructions"
+_CUSTOM_INSTRUCTIONS_WRAPPER = "custom_instructions"
+
 
 def build_prompt(
     blocks: list[str] | None = None,
     agent_name: str = "default",
-    custom_instructions: str | None = None,
     block_overrides: dict[str, dict[str, Any]] | None = None,
     token_count_model: str | None = None,
     *,
@@ -61,7 +64,6 @@ def build_prompt(
     Args:
         blocks: List of block IDs to include. If None, uses agent defaults.
         agent_name: Agent name for getting default blocks.
-        custom_instructions: Custom instructions to append.
         block_overrides: Override content for specific blocks.
 
     Returns:
@@ -70,10 +72,9 @@ def build_prompt(
     builder = PromptBuilder(agent_name, role=role)
     if blocks is not None:
         builder.set_enabled_blocks(
-            block_ids_with_custom_instructions(blocks, custom_instructions),
+            validate_prompt_block_ids(blocks, field_name="block_ids"),
             load_missing_known_blocks=True,
         )
-    builder.set_custom_instructions(custom_instructions)
 
     if block_overrides:
         builder.set_block_contents(
@@ -125,24 +126,6 @@ def _reg_to_prompt_block(reg: PromptBlockRegistration) -> PromptBlock:
     )
 
 
-def _custom_instructions_prompt_block() -> PromptBlock:
-    return PromptBlock(
-        id=CUSTOM_INSTRUCTIONS_BLOCK_ID,
-        name="Custom Instructions",
-        description="Plain-language instructions added for this agent.",
-        category="core",
-        content="",
-        body="",
-        block_type="static",
-        message="system",
-        mode="cached",
-        scope="conversation",
-        tags=[],
-        order=9_900,
-        enabled=True,
-    )
-
-
 def _apply_prompt_block_override(
     block: PromptBlock,
     override: Mapping[str, Any] | None,
@@ -186,7 +169,6 @@ def list_available_blocks(
         if not reg.configurable:
             continue
         blocks.append(_apply_prompt_block_override(_reg_to_prompt_block(reg), override))
-    blocks.append(_custom_instructions_prompt_block())
     return sorted(blocks, key=_prompt_block_sort_key)
 
 
@@ -220,7 +202,6 @@ def get_agent_defaults(agent_name: str, *, role: Any = None) -> dict[str, Any]:
 def build_prompt_preview(
     agent_name: str,
     static_block_ids: list[str],
-    custom_instructions: str | None = None,
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
     *,
     role: Any = None,
@@ -239,16 +220,13 @@ def build_prompt_preview(
         raise ValueError(f"Invalid prompt preview configuration: {validation['errors']}")
 
     builder = PromptBuilder(agent_name, role=role)
-    selected_static_block_ids = block_ids_with_custom_instructions(static_block_ids, custom_instructions)
+    selected_static_block_ids = validate_prompt_block_ids(static_block_ids, field_name="block_ids")
     builder.add_db_static_blocks(overrides)
     builder.set_enabled_blocks(selected_static_block_ids, load_missing_known_blocks=bool(overrides))
     if overrides:
         builder.set_block_contents(
             get_agent_static_content_overrides(agent_name, role=role, prompt_block_overrides=overrides)
         )
-
-    if custom_instructions:
-        builder.set_custom_instructions(custom_instructions)
 
     result = builder.build()
 
@@ -303,7 +281,6 @@ def validate_prompt_configuration(agent_name: str, blocks_config: dict[str, Any]
         )
         if block.enabled
     }
-    allowed_block_ids.add(CUSTOM_INSTRUCTIONS_BLOCK_ID)
     allowed_block_ids.update(
         block_id
         for block_id in get_configurable_dynamic_block_ids(
@@ -325,7 +302,13 @@ def validate_prompt_configuration(agent_name: str, blocks_config: dict[str, Any]
     if invalid_block_ids:
         errors.append(f"Unknown prompt blocks: {invalid_block_ids}")
 
-    missing_core = [b for b in ["role", "communication"] if b not in block_ids]
+    # Blocks-only: MainAgent leads with the shared ``role`` block, every
+    # built-in sub-agent with its own ``<name>_role`` block. Either satisfies
+    # the role recommendation, so don't warn when an agent-specific role is set.
+    has_role_block = any(block_id == "role" or block_id.endswith("_role") for block_id in block_ids)
+    missing_core = [b for b in ["communication"] if b not in block_ids]
+    if not has_role_block:
+        missing_core.insert(0, "role")
     if missing_core:
         warnings.append(f"Missing recommended core blocks: {missing_core}")
 
@@ -378,8 +361,6 @@ class PromptBuilder:
         self.agent_name = agent_name
         self.role = role
         self.blocks: dict[str, PromptBlock] = {}
-        self.custom_instructions: str | None = None
-        self._include_custom_instructions = True
         self._ordered_block_ids: list[str] = []
         self._load_default_blocks()
 
@@ -398,10 +379,6 @@ class PromptBuilder:
                 self.blocks[block_id] = _reg_to_prompt_block(reg)
         self.blocks = dict(sorted(self.blocks.items(), key=self._canonical_sort_key))
         self._ordered_block_ids = list(self.blocks)
-
-    def set_custom_instructions(self, instructions: str | None) -> "PromptBuilder":
-        self.custom_instructions = instructions
-        return self
 
     def set_block_content(self, block_id: str, content: str | None) -> "PromptBuilder":
         block = self.blocks.get(block_id)
@@ -440,7 +417,6 @@ class PromptBuilder:
                 order=override.get("order"),
                 ttl=override.get("ttl"),
                 enabled=bool(override.get("enabled", True)),
-                origin_key=override.get("origin_key"),
             )
         return self
 
@@ -458,20 +434,15 @@ class PromptBuilder:
         """
         if load_missing_known_blocks:
             self._ensure_known_blocks(enabled_block_ids)
-        allowed_block_ids = set(self.blocks) | {CUSTOM_INSTRUCTIONS_BLOCK_ID}
+        allowed_block_ids = set(self.blocks)
         requested = validate_prompt_block_ids(enabled_block_ids, field_name="block_ids")
         ignored = [block_id for block_id in requested if block_id not in allowed_block_ids]
         if ignored:
             raise ValueError(f"Unknown static prompt block ids for agent {self.agent_name!r}: {ignored}")
         selected = {block_id for block_id in requested if block_id in allowed_block_ids}
-        self._include_custom_instructions = CUSTOM_INSTRUCTIONS_BLOCK_ID in selected
         for block_id, block in self.blocks.items():
             block.enabled = block_id in selected
-        self.blocks = {
-            block_id: self.blocks[block_id]
-            for block_id in requested
-            if block_id != CUSTOM_INSTRUCTIONS_BLOCK_ID and block_id in self.blocks
-        }
+        self.blocks = {block_id: self.blocks[block_id] for block_id in requested if block_id in self.blocks}
         self._ordered_block_ids = requested
         return self
 
@@ -514,24 +485,18 @@ class PromptBuilder:
         blocks_used: list[str] = []
 
         for block_id in self._ordered_block_ids:
-            if block_id == CUSTOM_INSTRUCTIONS_BLOCK_ID:
-                if self.custom_instructions and self._include_custom_instructions:
-                    prompt.add_block(CUSTOM_INSTRUCTIONS_BLOCK_ID, self.custom_instructions)
-                    blocks_used.append(CUSTOM_INSTRUCTIONS_BLOCK_ID)
-                continue
             block = self.blocks.get(block_id)
             if block is None or not block.enabled:
                 continue
             content = self._render_block_content(block)
             if content:
-                # Legacy imports are real blocks but keep the exact byte
-                # contract of the legacy fields they replace: system_prompt
-                # was raw text, custom instructions used the
-                # <custom_instructions> wrapper regardless of block name.
-                if block.origin_key == LEGACY_SYSTEM_PROMPT_ORIGIN_KEY:
+                # Preserve the legacy import render contract (raw system prompt,
+                # <custom_instructions>-wrapped instructions) so the teardown
+                # doesn't silently rewrite already-imported tenant prompts.
+                if block.id == _LEGACY_SYSTEM_BLOCK_ID:
                     prompt.add(content)
-                elif block.origin_key == LEGACY_CUSTOM_INSTRUCTIONS_ORIGIN_KEY:
-                    prompt.add_block(CUSTOM_INSTRUCTIONS_BLOCK_ID, content)
+                elif block.id == _LEGACY_CUSTOM_BLOCK_ID:
+                    prompt.add_block(_CUSTOM_INSTRUCTIONS_WRAPPER, content)
                 else:
                     prompt.add_block(block.id, content)
                 blocks_used.append(block.id)

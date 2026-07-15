@@ -915,7 +915,7 @@ async def test_sub_agent_prompt_block_build_has_bounded_timeout(monkeypatch):
     assert execution_context.get_custom_metrics()["sub_agent_prompt_block_build_timeout"] is True
 
 
-def test_configured_dynamic_block_names_legacy_authority_salvages_stale_selection():
+def test_configured_dynamic_block_names_raises_on_stale_selection():
     registry = PromptBlockRegistry()
     registry._register(
         PromptBlockRegistration(
@@ -928,36 +928,7 @@ def test_configured_dynamic_block_names_legacy_authority_salvages_stale_selectio
     stale_config = {"block_ids": ["valid_context", "deleted_block"]}
 
     with pytest.raises(PromptBlockContractError, match="unavailable"):
-        configured_dynamic_block_names("TestAgent", stale_config, registry=registry, prompt_authority="blocks")
-
-    assert configured_dynamic_block_names(
-        "TestAgent",
-        stale_config,
-        registry=registry,
-        prompt_authority="legacy",
-    ) == ["valid_context"]
-
-
-def test_configured_dynamic_block_names_legacy_authority_degrades_to_defaults_when_nothing_valid():
-    registry = PromptBlockRegistry()
-    registry._register(
-        PromptBlockRegistration(
-            name="valid_context",
-            agents=["TestAgent"],
-            builder=lambda: None,
-            configurable=True,
-        )
-    )
-
-    assert (
-        configured_dynamic_block_names(
-            "TestAgent",
-            {"block_ids": ["deleted_block"]},
-            registry=registry,
-            prompt_authority="legacy",
-        )
-        is None
-    )
+        configured_dynamic_block_names("TestAgent", stale_config, registry=registry)
 
 
 def test_route_prompt_blocks_orders_unconfigured_blocks_after_the_configured_composition():
