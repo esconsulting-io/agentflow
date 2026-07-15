@@ -1798,7 +1798,7 @@ class KnowledgeBase:
             "updated_at": self.updated_at.isoformat(),
         }
 
-    async def save_to_database(self) -> str:
+    async def save_to_database(self, *, is_active: bool | None = None) -> str:
         """Save KB to PostgreSQL."""
         from framework.database.connection import get_database
         from framework.knowledge.kb_persistence import build_kb_config_dict
@@ -1832,6 +1832,8 @@ class KnowledgeBase:
                 existing.s3_bucket = s3_bucket
                 existing.s3_prefix = s3_prefix
                 existing.extra_metadata = self.kb_metadata
+                if is_active is not None:
+                    existing.is_active = is_active
                 # ``enrichment_completed_at`` is owned by ``mark_enrichment_completed``;
                 # writing it here from ``self`` would clobber a fresh DB value with a
                 # stale in-memory snapshot whenever a concurrent build_or_load races
@@ -1849,10 +1851,15 @@ class KnowledgeBase:
                     s3_prefix=s3_prefix,
                     extra_metadata=self.kb_metadata,
                     enrichment_completed_at=self.enrichment_completed_at,
+                    is_active=True if is_active is None else is_active,
                 )
                 session.add(kb_record)
 
             await session.commit()
+
+        self._db_backed = True
+        self._s3_bucket = s3_bucket
+        self._s3_prefix = s3_prefix
 
         return self._id
 

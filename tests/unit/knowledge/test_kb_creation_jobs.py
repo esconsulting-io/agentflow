@@ -1,0 +1,385 @@
+from __future__ import annotations
+
+import asyncio
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import AsyncMock
+import uuid
+
+import pytest
+
+from framework.batch import job_store
+from framework.knowledge import creation, creation_runtime
+
+pytestmark = [pytest.mark.unit, pytest.mark.fast, pytest.mark.asyncio]
+
+
+class _KB:
+    def __init__(self) -> None:
+        self._id = ""
+        self.id = ""
+
+        self.saved_is_active: bool | None = None
+
+    async def save_to_database(self, *, is_active: bool | None = None) -> None:
+        self.saved_is_active = is_active
+        self.id = self._id
+
+
+async def test_worker_uses_durable_stages_and_publishes_once(monkeypatch, tmp_path) -> None:
+    source = tmp_path / "source.txt"
+    source.write_text("enterprise readiness")
+    operation_id = str(uuid.uuid4())
+    target_kb_id = uuid.uuid4()
+    attempt_id = str(uuid.uuid4())
+    settings = {
+        "name": "Enterprise KB",
+        "description": "",
+        "source_type": "file",
+        "tags_list": [],
+        "group": "Knowledge Bases",
+        "icon": None,
+        "icon_color": None,
+        "animation_type": None,
+        "chunk_size": 1000,
+        "overlap_percentage": 0.1,
+        "chunking_strategy": "recursive",
+        "vector_db_type": "pgvector",
+        "kb_meta": None,
+        "chunk_context_model": None,
+        "enrichment_schema": None,
+        "multi_vector_fields": None,
+        "reranker_model": None,
+        "default_title_alpha": None,
+        "default_field_alphas_map": None,
+        "is_public": True,
+        "created_by_user_id": "user-1",
+    }
+    operation = SimpleNamespace(id=uuid.UUID(operation_id), target_kb_id=target_kb_id, settings=settings)
+    manifest = SimpleNamespace(
+        object_key=str(source),
+        checksum_sha256=creation.hashlib.sha256(source.read_bytes()).hexdigest(),
+        source_definition={},
+    )
+    kb = _KB()
+    stages: list[str] = []
+    tenant_contexts: list[str] = []
+
+    monkeypatch.setattr(creation, "set_current_tenant", tenant_contexts.append)
+    monkeypatch.setattr(job_store, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(job_store, "mark_completed", AsyncMock(return_value=True))
+    monkeypatch.setattr(job_store, "mark_failed", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        creation,
+        "lease_operation",
+        AsyncMock(return_value=({"attempt": {"id": attempt_id}}, settings)),
+    )
+    monkeypatch.setattr(creation, "operation_execution_context", AsyncMock(return_value=(operation, [manifest])))
+    monkeypatch.setattr(creation, "_register_provisional_ledger", AsyncMock())
+    monkeypatch.setattr(creation, "_mark_provisional_present", AsyncMock())
+    monkeypatch.setattr(creation_runtime, "create_kb_instance", lambda **_kwargs: kb)
+    monkeypatch.setattr(creation_runtime, "process_and_index_kb", AsyncMock(return_value={"files_uploaded": 1}))
+
+    async def advance(_operation_id, _tenant_id, _lease_token, stage):
+        stages.append(stage)
+
+    monkeypatch.setattr(creation, "advance_worker_stage", advance)
+    monkeypatch.setattr(creation, "publish_operation", AsyncMock())
+    monkeypatch.setattr(creation, "finalize_ready_operation", AsyncMock())
+    monkeypatch.setattr(creation, "get_operation", AsyncMock(return_value={"status": "queued"}))
+
+    await creation.process_kb_creation_job(job_id="job-1", operation_id=operation_id, tenant_id="tenant-1")
+
+    assert kb.id == str(target_kb_id)
+    assert tenant_contexts == ["tenant-1"]
+    assert kb.saved_is_active is False
+    assert stages == ["validating", "publishing"]
+    creation.publish_operation.assert_awaited_once()
+    creation.finalize_ready_operation.assert_awaited_once_with(operation_id, "tenant-1")
+    assert creation_runtime.process_and_index_kb.await_args.kwargs["force_rebuild"] is True
+    assert creation_runtime.process_and_index_kb.await_args.kwargs["persist_metadata"] is False
+    job_store.mark_completed.assert_awaited_once_with("job-1")
+    assert source.exists()
+
+
+@pytest.mark.parametrize("processing_fails", [False, True])
+async def test_worker_removes_owned_s3_download_directory(monkeypatch, tmp_path, processing_fails) -> None:
+    from framework.services import s3_service
+
+    operation_id = str(uuid.uuid4())
+    target_kb_id = uuid.uuid4()
+    attempt_id = str(uuid.uuid4())
+    settings = {"name": "Enterprise KB", "source_type": "file", "vector_db_type": "pgvector"}
+    operation = SimpleNamespace(id=uuid.UUID(operation_id), target_kb_id=target_kb_id, settings=settings)
+    source_bytes = b"enterprise readiness"
+    manifest = SimpleNamespace(
+        object_key="temp/kb_creation_operations/operation-1/sources/source.txt",
+        checksum_sha256=creation.hashlib.sha256(source_bytes).hexdigest(),
+        source_definition={"storage": "s3"},
+    )
+    kb = _KB()
+    downloaded_paths: list[Path] = []
+
+    class _S3Service:
+        async def download_file(self, _object_key: str, local_file_path: str) -> str:
+            path = Path(local_file_path)
+            downloaded_paths.append(path)
+            path.write_bytes(source_bytes)
+            return str(path)
+
+    async def process_and_index(_kb, source_paths, *_args, **_kwargs):
+        assert source_paths == [str(downloaded_paths[0])]
+        assert downloaded_paths[0].exists()
+        if processing_fails:
+            raise RuntimeError("indexing failed")
+        return {"files_uploaded": 1}
+
+    get_operation_results = [{"status": "queued"}]
+    if processing_fails:
+        get_operation_results.append({"status": "processing"})
+
+    monkeypatch.setattr(creation, "set_current_tenant", lambda _tenant_id: None)
+    monkeypatch.setattr(job_store, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(job_store, "mark_completed", AsyncMock(return_value=True))
+    monkeypatch.setattr(job_store, "mark_failed", AsyncMock(return_value=True))
+    monkeypatch.setattr(creation, "get_operation", AsyncMock(side_effect=get_operation_results))
+    monkeypatch.setattr(
+        creation,
+        "lease_operation",
+        AsyncMock(return_value=({"attempt": {"id": attempt_id}}, settings)),
+    )
+    monkeypatch.setattr(creation, "operation_execution_context", AsyncMock(return_value=(operation, [manifest])))
+    monkeypatch.setattr(creation, "_register_provisional_ledger", AsyncMock())
+    monkeypatch.setattr(creation, "_mark_provisional_present", AsyncMock())
+    monkeypatch.setattr(creation_runtime, "create_kb_instance", lambda **_kwargs: kb)
+    monkeypatch.setattr(creation_runtime, "process_and_index_kb", process_and_index)
+    monkeypatch.setattr(creation, "advance_worker_stage", AsyncMock())
+    monkeypatch.setattr(creation, "publish_operation", AsyncMock())
+    monkeypatch.setattr(creation, "finalize_ready_operation", AsyncMock())
+    monkeypatch.setattr(creation, "fail_operation", AsyncMock())
+    monkeypatch.setattr(creation, "compensate_operation", AsyncMock())
+    monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant_id: _S3Service())
+
+    await creation.process_kb_creation_job(
+        job_id=f"job-s3-{'failure' if processing_fails else 'success'}",
+        operation_id=operation_id,
+        tenant_id="tenant-1",
+    )
+
+    assert len(downloaded_paths) == 1
+    assert not downloaded_paths[0].parent.exists()
+
+
+async def test_stale_worker_does_not_compensate_replaced_attempt(monkeypatch) -> None:
+    operation_id = str(uuid.uuid4())
+    operation = SimpleNamespace(id=uuid.UUID(operation_id), target_kb_id=uuid.uuid4(), settings={})
+    fail_operation = AsyncMock(side_effect=creation.CreationConflictError("Creation worker lease was replaced"))
+    compensate_operation = AsyncMock()
+    tenant_contexts: list[str] = []
+
+    monkeypatch.setattr(creation, "set_current_tenant", tenant_contexts.append)
+    monkeypatch.setattr(job_store, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(job_store, "mark_completed", AsyncMock(return_value=True))
+    monkeypatch.setattr(job_store, "mark_failed", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        creation,
+        "get_operation",
+        AsyncMock(side_effect=[{"status": "queued"}, {"status": "processing"}]),
+    )
+    monkeypatch.setattr(
+        creation,
+        "lease_operation",
+        AsyncMock(return_value=({"attempt": {"id": str(uuid.uuid4())}}, {})),
+    )
+    monkeypatch.setattr(creation, "operation_execution_context", AsyncMock(return_value=(operation, [])))
+    monkeypatch.setattr(creation, "fail_operation", fail_operation)
+    monkeypatch.setattr(creation, "compensate_operation", compensate_operation)
+
+    await creation.process_kb_creation_job(job_id="job-stale", operation_id=operation_id, tenant_id="tenant-1")
+
+    assert tenant_contexts == ["tenant-1"]
+    assert fail_operation.await_args.kwargs["expected_lease_token"].startswith("job-stale:")
+    compensate_operation.assert_not_awaited()
+    job_store.mark_failed.assert_awaited_once()
+
+
+async def test_prelease_cancel_compensates_without_claiming_lease_ownership(monkeypatch) -> None:
+    operation_id = str(uuid.uuid4())
+    compensate_operation = AsyncMock(return_value={"status": "failed_clean"})
+
+    monkeypatch.setattr(creation, "set_current_tenant", lambda _tenant_id: None)
+    monkeypatch.setattr(job_store, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(job_store, "mark_completed", AsyncMock(return_value=True))
+    monkeypatch.setattr(job_store, "mark_failed", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        creation,
+        "get_operation",
+        AsyncMock(
+            side_effect=[
+                {"status": "queued", "terminal_intent": None},
+                {"status": "cleanup_pending", "terminal_intent": "cancelled"},
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        creation,
+        "lease_operation",
+        AsyncMock(side_effect=creation.CreationConflictError("Creation was cancelled")),
+    )
+    monkeypatch.setattr(creation, "fail_operation", AsyncMock())
+    monkeypatch.setattr(creation, "compensate_operation", compensate_operation)
+
+    await creation.process_kb_creation_job(job_id="job-cancelled", operation_id=operation_id, tenant_id="tenant-1")
+
+    creation.fail_operation.assert_not_awaited()
+    compensate_operation.assert_awaited_once_with(operation_id, "tenant-1")
+    job_store.mark_failed.assert_awaited_once()
+
+
+async def test_prelease_conflict_with_active_worker_does_not_mutate_attempt(monkeypatch) -> None:
+    operation_id = str(uuid.uuid4())
+
+    monkeypatch.setattr(creation, "set_current_tenant", lambda _tenant_id: None)
+    monkeypatch.setattr(job_store, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(job_store, "mark_completed", AsyncMock(return_value=True))
+    monkeypatch.setattr(job_store, "mark_failed", AsyncMock(return_value=True))
+    monkeypatch.setattr(
+        creation,
+        "get_operation",
+        AsyncMock(
+            side_effect=[
+                {"status": "queued", "terminal_intent": None},
+                {"status": "processing", "terminal_intent": None},
+            ]
+        ),
+    )
+    monkeypatch.setattr(
+        creation,
+        "lease_operation",
+        AsyncMock(side_effect=creation.CreationConflictError("Creation attempt is not queued")),
+    )
+    monkeypatch.setattr(creation, "fail_operation", AsyncMock())
+    monkeypatch.setattr(creation, "compensate_operation", AsyncMock())
+
+    await creation.process_kb_creation_job(job_id="job-duplicate", operation_id=operation_id, tenant_id="tenant-1")
+
+    creation.fail_operation.assert_not_awaited()
+    creation.compensate_operation.assert_not_awaited()
+    job_store.mark_failed.assert_awaited_once()
+
+
+async def test_force_rebuild_bypasses_provisional_chunk_cache(monkeypatch) -> None:
+    kb = SimpleNamespace(
+        name="Recovered KB",
+        id="kb-1",
+        save_to_database=AsyncMock(),
+        initialize=AsyncMock(),
+        build_or_load=AsyncMock(return_value={"document-1"}),
+    )
+    s3_service = SimpleNamespace(upload_kb_file=AsyncMock(return_value=("kb/key", "etag")))
+    monkeypatch.setattr(creation_runtime, "get_s3_service", lambda _tenant: s3_service)
+
+    await creation_runtime.process_and_index_kb(
+        kb,
+        ["/tmp/source.txt"],
+        "pgvector",
+        "tenant-1",
+        force_rebuild=True,
+    )
+
+    kb.initialize.assert_awaited_once_with(load_source=False)
+    kb.build_or_load.assert_awaited_once_with(force_rebuild=True)
+
+
+async def test_force_rebuild_rejects_an_empty_rebuilt_index(monkeypatch) -> None:
+    kb = SimpleNamespace(
+        name="Recovered KB",
+        id="kb-1",
+        save_to_database=AsyncMock(),
+        initialize=AsyncMock(),
+        build_or_load=AsyncMock(return_value=set()),
+    )
+    s3_service = SimpleNamespace(upload_kb_file=AsyncMock(return_value=("kb/key", "etag")))
+    monkeypatch.setattr(creation_runtime, "get_s3_service", lambda _tenant: s3_service)
+
+    with pytest.raises(ValueError, match="empty_source"):
+        await creation_runtime.process_and_index_kb(
+            kb,
+            ["/tmp/source.txt"],
+            "pgvector",
+            "tenant-1",
+            force_rebuild=True,
+        )
+
+
+async def test_provisional_indexing_does_not_persist_metadata_twice(monkeypatch) -> None:
+    kb = SimpleNamespace(
+        name="Provisional KB",
+        id="kb-1",
+        save_to_database=AsyncMock(),
+        initialize=AsyncMock(),
+        build_or_load=AsyncMock(return_value={"document-1"}),
+    )
+    s3_service = SimpleNamespace(upload_kb_file=AsyncMock(return_value=("kb/key", "etag")))
+    monkeypatch.setattr(creation_runtime, "get_s3_service", lambda _tenant: s3_service)
+
+    await creation_runtime.process_and_index_kb(
+        kb,
+        ["/tmp/source.txt"],
+        "pgvector",
+        "tenant-1",
+        force_rebuild=True,
+        persist_metadata=False,
+    )
+
+    kb.save_to_database.assert_not_awaited()
+    kb.initialize.assert_awaited_once_with(load_source=False)
+    kb.build_or_load.assert_awaited_once_with(force_rebuild=True)
+
+
+async def test_strict_runtime_registration_propagates_failures(monkeypatch) -> None:
+    kb = SimpleNamespace(name="Published KB", id="kb-1")
+    monkeypatch.setattr(
+        creation_runtime.kb_registry,
+        "register",
+        AsyncMock(side_effect=RuntimeError("registry unavailable")),
+    )
+
+    with pytest.raises(RuntimeError, match="registry unavailable"):
+        await creation_runtime.register_kb_in_registry(kb, strict=True)
+
+
+async def test_heartbeat_renews_lease_during_long_work(monkeypatch) -> None:
+    renew = AsyncMock()
+    monkeypatch.setattr(creation, "renew_operation_lease", renew)
+    monkeypatch.setattr(creation, "KB_CREATION_STALE_SECONDS", 0.03)
+
+    async def slow_work() -> str:
+        await asyncio.sleep(0.035)
+        return "done"
+
+    result = await creation._run_with_lease_heartbeat(slow_work(), "operation-1", "tenant-1", "lease-1")
+
+    assert result == "done"
+    assert renew.await_count >= 1
+
+
+async def test_heartbeat_wrapper_cancels_child_work_when_worker_is_cancelled(monkeypatch) -> None:
+    monkeypatch.setattr(creation, "renew_operation_lease", AsyncMock())
+    work_started = asyncio.Event()
+    work_cancelled = asyncio.Event()
+
+    async def slow_work() -> None:
+        work_started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            work_cancelled.set()
+
+    task = asyncio.create_task(creation._run_with_lease_heartbeat(slow_work(), "operation-1", "tenant-1", "lease-1"))
+    await work_started.wait()
+    task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert work_cancelled.is_set()

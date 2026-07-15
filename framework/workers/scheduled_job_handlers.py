@@ -47,6 +47,7 @@ DEFAULT_SCHEDULED_JOBS: tuple[dict[str, Any], ...] = (
     {"job_type": "account_news_refresh", "schedule": "0 7 * * *", "timezone": "UTC"},
     {"job_type": "recommendation_generation", "schedule": "0 8 * * *", "timezone": "UTC"},
     {"job_type": "kb_processing_reaper", "schedule": "*/10 * * * *", "timezone": "UTC"},
+    {"job_type": "kb_creation_recovery", "schedule": "*/5 * * * *", "timezone": "UTC"},
     {"job_type": "llm_request_snapshot_reaper", "schedule": "30 3 * * *", "timezone": "UTC"},
     {"job_type": "agent_lab_trace_phase_reaper", "schedule": "45 3 * * *", "timezone": "UTC"},
 )
@@ -425,10 +426,26 @@ async def handle_agent_lab_trace_phase_reaper(tenant_id: str, config: dict[str, 
     }
 
 
+async def handle_kb_creation_recovery(tenant_id: str, _config: dict[str, Any]) -> dict[str, int]:
+    """Recover stale creation leases and enforce retained-input expiry."""
+    from framework.knowledge.creation import creation_operations_enabled, recover_creation_operations
+
+    if not creation_operations_enabled():
+        return {"recovered": 0, "cleaned": 0, "expired": 0, "escalated": 0}
+    result = await recover_creation_operations(tenant_id)
+    logger.info(
+        "Knowledge-base creation recovery scan completed",
+        event="knowledge_base_creation_recovery_completed",
+        data={"tenant_id": tenant_id, **result},
+    )
+    return result
+
+
 def register_all_handlers() -> None:
     register_job_handler("account_summary_refresh", handle_account_summary_refresh)
     register_job_handler("account_news_refresh", handle_account_news_refresh)
     register_job_handler("recommendation_generation", handle_recommendation_generation)
     register_job_handler("kb_processing_reaper", handle_kb_processing_reaper)
+    register_job_handler("kb_creation_recovery", handle_kb_creation_recovery)
     register_job_handler("llm_request_snapshot_reaper", handle_llm_request_snapshot_reaper)
     register_job_handler("agent_lab_trace_phase_reaper", handle_agent_lab_trace_phase_reaper)

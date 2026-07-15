@@ -6,16 +6,20 @@ Supports individual files and zip archives.
 """
 
 import contextlib
+import hashlib
 import mimetypes
 from pathlib import Path
 import shutil
 import tempfile
 from typing import Any
+import uuid
 
-from fastapi import Depends, File, Form, HTTPException, UploadFile
+from fastapi import Depends, File, Form, Header, HTTPException, Response, UploadFile, status
+from fastapi.responses import JSONResponse
 from starlette.datastructures import Headers
 
 from app.endpoints.knowledge_bases import logger, router
+from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
 from app.endpoints.knowledge_bases.processors import (
     apply_adaptive_chunking_defaults,
     assign_kb_to_main_agent,
@@ -30,7 +34,11 @@ from app.endpoints.knowledge_bases.processors import (
     validate_kb_config,
     validate_kb_icon_request,
 )
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseCreateResponse
+from app.endpoints.knowledge_bases.response_models import (
+    KnowledgeBaseCreateResponse,
+    KnowledgeBaseCreationOperationResponse,
+)
+from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
@@ -50,6 +58,15 @@ MAX_ARCHIVE_BYTES = 25 * 1024 * 1024
 MAX_ARCHIVE_ENTRIES = 500
 MAX_ARCHIVE_UNCOMPRESSED_BYTES = 100 * 1024 * 1024
 MAX_ARCHIVE_COMPRESSION_RATIO = MAX_ZIP_COMPRESSION_RATIO
+
+
+def _accepted_creation_operation_response(operation: dict[str, Any]) -> JSONResponse:
+    payload = KnowledgeBaseCreationOperationResponse.model_validate(operation)
+    return JSONResponse(
+        status_code=status.HTTP_202_ACCEPTED,
+        headers={"Location": f"/api/v1/knowledge-base-operations/{payload.id}"},
+        content=payload.model_dump(mode="json", exclude_none=True),
+    )
 
 
 def _append_extracted_archive_files(
@@ -132,6 +149,84 @@ def _cleanup_archive_temps(temp_paths: list[str], temp_dirs: list[str]) -> None:
     temp_dirs.clear()
 
 
+def _prepare_durable_source_manifests(
+    saved_files: list[str],
+    *,
+    source_type: str,
+    operation_id: uuid.UUID,
+    staging_root: Path = Path("uploads/kb_creation_operations"),
+) -> tuple[Path, list[Path], list[Any]]:
+    from framework.knowledge.creation import ManifestInput
+    from framework.services.s3_service import build_s3_key
+
+    staging_root.mkdir(parents=True, exist_ok=True)
+    staging_dir = Path(tempfile.mkdtemp(prefix=f"{operation_id}-", dir=staging_root)) / "sources"
+    staging_dir.mkdir()
+    manifests: list[ManifestInput] = []
+    staged_paths: list[Path] = []
+    try:
+        for index, source_path in enumerate(saved_files):
+            source = Path(source_path)
+            destination = staging_dir / f"{index:04d}-{source.name}"
+            if source.resolve() != destination.resolve():
+                destination.parent.mkdir(parents=True, exist_ok=True)
+                source.replace(destination)
+            digest = hashlib.sha256()
+            with destination.open("rb") as source_file:
+                for chunk in iter(lambda: source_file.read(1024 * 1024), b""):
+                    digest.update(chunk)
+            object_key = build_s3_key(
+                "temp",
+                "kb_creation_operations",
+                str(operation_id),
+                "sources",
+                destination.name,
+            )
+            staged_paths.append(destination)
+            manifests.append(
+                ManifestInput(
+                    source_type=source_type,
+                    source_definition={"filename": source.name, "storage": "s3"},
+                    object_key=object_key,
+                    checksum_sha256=digest.hexdigest(),
+                    media_type=mimetypes.guess_type(destination)[0],
+                    size_bytes=destination.stat().st_size,
+                )
+            )
+    except Exception:
+        shutil.rmtree(staging_dir.parent, ignore_errors=True)
+        raise
+    return staging_dir, staged_paths, manifests
+
+
+async def _transition_failed_staging_operation(
+    operation: dict[str, Any],
+    *,
+    tenant_id: str,
+    diagnostic_ref: str,
+) -> dict[str, Any]:
+    """Move a durable staging operation into immediate, pollable cleanup."""
+    from framework.knowledge.creation import compensate_operation, fail_operation
+
+    try:
+        failed_operation = await fail_operation(
+            operation["id"],
+            tenant_id,
+            category="source_unavailable",
+            diagnostic_ref=diagnostic_ref,
+            retain_inputs=False,
+        )
+    except Exception:  # noqa: BLE001 - preserve the pollable operation on lifecycle infrastructure failure
+        logger.exception(f"Failed to record KB staging failure; diagnostic_ref={diagnostic_ref}")
+        return operation
+
+    try:
+        return await compensate_operation(operation["id"], tenant_id)
+    except Exception:  # noqa: BLE001 - preserve the recorded failure when compensation must be retried
+        logger.exception(f"Failed to compensate KB staging failure; diagnostic_ref={diagnostic_ref}")
+        return failed_operation
+
+
 async def _generate_and_persist_description(
     *,
     kb_id: str,
@@ -172,8 +267,15 @@ async def _generate_and_persist_description(
         invalidate_tenant_prompt_block_cache(tenant_name)
 
 
-@router.post("", status_code=201, response_model=KnowledgeBaseCreateResponse)
+@router.post(
+    "",
+    status_code=201,
+    response_model=KnowledgeBaseCreateResponse,
+    response_model_exclude_none=True,
+    responses={202: {"model": KnowledgeBaseCreationOperationResponse, "description": "Creation operation accepted"}},
+)
 async def create_kb_from_files(
+    response: Response,
     files: list[UploadFile] = File(...),
     archive: UploadFile | None = File(None),
     archive_bytes: bytes | None = File(None),
@@ -205,6 +307,7 @@ async def create_kb_from_files(
     default_field_alphas: str | None = Form(None),
     # Auth - needed for tenant-scoped S3
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
     """
     Create knowledge base from uploaded files.
@@ -216,6 +319,14 @@ async def create_kb_from_files(
 
     Returns KB immediately with optional async enrichment queued in background.
     """
+    from framework.knowledge.creation import creation_operations_enabled
+
+    operations_enabled = creation_operations_enabled()
+    if operations_enabled:
+        await require_tenant_admin_principal(
+            current_user, detail="Tenant admin permission required to create a knowledge base."
+        )
+
     opened_archive_files: list[Any] = []
     archive_temp_paths: list[str] = []
     archive_temp_dirs: list[str] = []
@@ -318,6 +429,99 @@ async def create_kb_from_files(
             overlap_percentage=overlap_percentage,
             chunking_strategy=chunking_strategy,
         )
+
+        from framework.knowledge.creation import (
+            CreationConflictError,
+            CreationLimitError,
+            begin_operation,
+            compensate_operation,
+            finalize_staging_operation,
+        )
+
+        if operations_enabled:
+            idempotency_key = require_idempotency_key(idempotency_key)
+            operation_id = uuid.uuid5(uuid.NAMESPACE_URL, f"{current_user.tenant_name}:kb-create:{idempotency_key}")
+            staging_dir, staged_paths, manifests = _prepare_durable_source_manifests(
+                saved_files,
+                source_type=source_type,
+                operation_id=operation_id,
+            )
+            settings = {
+                "name": name,
+                "description": description,
+                "source_type": source_type,
+                "tags_list": tags_list,
+                "group": group,
+                "icon": icon,
+                "icon_color": icon_color,
+                "animation_type": animation_type,
+                "chunk_size": chunk_size,
+                "overlap_percentage": overlap_percentage,
+                "chunking_strategy": chunking_strategy,
+                "vector_db_type": vector_db_type,
+                "kb_meta": kb_meta,
+                "chunk_context_model": chunk_context_model,
+                "enrichment_schema": parsed_enrichment_schema,
+                "multi_vector_fields": fields_list,
+                "reranker_model": reranker_model,
+                "default_title_alpha": default_title_alpha,
+                "default_field_alphas_map": default_field_alphas_map,
+                "is_public": True,
+                "created_by_user_id": current_user.user_id,
+            }
+            try:
+                from framework.services.s3_service import get_s3_service
+
+                s3_service = get_s3_service(current_user.tenant_name)
+                operation = await begin_operation(
+                    tenant_id=current_user.tenant_name,
+                    actor_id=current_user.user_id,
+                    idempotency_key=idempotency_key,
+                    name=name,
+                    source_type="archive" if archive is not None or archive_bytes is not None else "files",
+                    settings=settings,
+                    manifests=manifests,
+                    runtime_context={"tenant_id": current_user.tenant_name},
+                    operation_id=operation_id,
+                )
+                if operation["status"] == "staging":
+                    try:
+                        for staged_path, manifest in zip(staged_paths, manifests, strict=True):
+                            uploaded_key = await s3_service.upload_file(
+                                str(staged_path),
+                                "temp",
+                                "kb_creation_operations",
+                                str(operation_id),
+                                "sources",
+                                staged_path.name,
+                                metadata={"operation_id": str(operation_id), "ownership": "retained_input"},
+                            )
+                            if uploaded_key != manifest.object_key:
+                                raise RuntimeError("Source staging returned an unexpected object key")
+                            staged_path.unlink(missing_ok=True)
+                        operation = await finalize_staging_operation(
+                            operation_id=operation["id"],
+                            tenant_id=current_user.tenant_name,
+                            actor_id=current_user.user_id,
+                            manifests=manifests,
+                        )
+                        if operation["status"] == "cleanup_pending":
+                            operation = await compensate_operation(operation["id"], current_user.tenant_name)
+                    except Exception:  # noqa: BLE001 - all post-commit staging failures enter the durable lifecycle
+                        diagnostic_ref = uuid.uuid4().hex
+                        logger.exception(f"KB source staging failed; diagnostic_ref={diagnostic_ref}")
+                        operation = await _transition_failed_staging_operation(
+                            operation,
+                            tenant_id=current_user.tenant_name,
+                            diagnostic_ref=diagnostic_ref,
+                        )
+            except CreationConflictError as exc:
+                raise HTTPException(status_code=409, detail=str(exc)) from exc
+            except CreationLimitError as exc:
+                raise HTTPException(status_code=429, detail=str(exc)) from exc
+            finally:
+                shutil.rmtree(staging_dir.parent, ignore_errors=True)
+            return _accepted_creation_operation_response(operation)
 
         # Create KB instance
         kb = create_kb_instance(

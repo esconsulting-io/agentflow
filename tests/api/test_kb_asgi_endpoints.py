@@ -1089,3 +1089,110 @@ async def test_create_from_files_processes_only_supported_files_from_zip(
         assert saved_filenames == ["keep.txt"]
     finally:
         app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_create_from_files_initializes_the_committed_kb(
+    monkeypatch: pytest.MonkeyPatch,
+    auth_user: AuthenticatedPrincipal,
+    tmp_path,
+) -> None:
+    class EmptyResult:
+        @staticmethod
+        def scalar_one_or_none() -> None:
+            return None
+
+    class Session:
+        def __init__(self) -> None:
+            self.commit_count = 0
+
+        async def execute(self, _statement: object) -> EmptyResult:
+            return EmptyResult()
+
+        @staticmethod
+        def add(_record: object) -> None:
+            return None
+
+        async def commit(self) -> None:
+            self.commit_count += 1
+
+    class SessionContext:
+        def __init__(self, session: Session) -> None:
+            self.session = session
+
+        async def __aenter__(self) -> Session:
+            return self.session
+
+        async def __aexit__(self, _exc_type: object, _exc: object, _tb: object) -> bool:
+            return False
+
+    class Database:
+        def __init__(self, session: Session) -> None:
+            self.session = session
+
+        def async_session_factory(self) -> SessionContext:
+            return SessionContext(self.session)
+
+    class S3Service:
+        @staticmethod
+        async def upload_kb_file(*, kb_id: str, local_file_path: str, original_filename: str) -> tuple[str, str]:
+            assert local_file_path == str(saved_file)
+            return f"knowledge_bases/{kb_id}/{original_filename}", "etag"
+
+    class Embedder:
+        @staticmethod
+        async def initialize() -> None:
+            return None
+
+    async def _noop_validate_kb_config(**_kwargs: object) -> None:
+        return None
+
+    async def _noop_validate_uploaded_files(_files: list[Any]) -> None:
+        return None
+
+    saved_file = tmp_path / "source.txt"
+    saved_file.write_text("enterprise-ready content")
+
+    async def _save_uploaded_files(_files: list[Any], _name: str) -> list[str]:
+        return [str(saved_file)]
+
+    async def _build_or_load(kb: KnowledgeBase, *, force_rebuild: bool = False) -> set[str]:
+        assert force_rebuild is False
+        if not kb._db_backed:
+            raise RuntimeError(f"KnowledgeBase '{kb.id}' must be persisted before source documents can be indexed")
+        return {"source-document"}
+
+    async def _noop_async(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    from framework.database import connection as connection_module
+    from framework.knowledge import creation_runtime
+    from framework.services import s3_service as s3_service_module
+
+    session = Session()
+    monkeypatch.setattr(connection_module, "get_database", AsyncMock(return_value=Database(session)))
+    monkeypatch.setattr(s3_service_module, "get_tenant_s3_bucket_name", lambda tenant: f"bucket-{tenant}")
+    monkeypatch.setattr(creation_runtime, "get_s3_service", lambda _tenant: S3Service())
+    monkeypatch.setattr(KnowledgeBase, "embedder", property(lambda _kb: Embedder()))
+    monkeypatch.setattr(KnowledgeBase, "build_or_load", _build_or_load)
+    monkeypatch.setattr(create_from_files_endpoints, "validate_kb_config", _noop_validate_kb_config)
+    monkeypatch.setattr(create_from_files_endpoints, "validate_uploaded_files", _noop_validate_uploaded_files)
+    monkeypatch.setattr(create_from_files_endpoints, "save_uploaded_files", _save_uploaded_files)
+    monkeypatch.setattr(create_from_files_endpoints, "register_kb_in_registry", _noop_async)
+    monkeypatch.setattr(create_from_files_endpoints, "assign_kb_to_main_agent", _noop_async)
+
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.post(
+                "/api/v1/knowledge-bases",
+                files=[("files", ("source.txt", b"enterprise-ready content", "text/plain"))],
+                data={"name": "persisted-kb", "description": "Persistence regression", "vector_db_type": "pgvector"},
+            )
+
+        assert response.status_code == 201, response.text
+        assert response.json()["status"] == "completed"
+        assert session.commit_count == 1
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)

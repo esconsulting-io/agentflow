@@ -646,6 +646,72 @@ async def test_build_or_load_rejects_transient_kb_before_indexing_documents(
 
 
 @pytest.mark.asyncio
+async def test_save_to_database_marks_kb_as_persisted_only_after_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    class EmptyResult:
+        @staticmethod
+        def scalar_one_or_none() -> None:
+            return None
+
+    class Session:
+        def __init__(self, *, commit_error: Exception | None = None) -> None:
+            self.commit_error = commit_error
+            self.added: list[object] = []
+
+        async def execute(self, _statement: object) -> EmptyResult:
+            return EmptyResult()
+
+        def add(self, record: object) -> None:
+            self.added.append(record)
+
+        async def commit(self) -> None:
+            if self.commit_error is not None:
+                raise self.commit_error
+
+    class SessionContext:
+        def __init__(self, session: Session) -> None:
+            self.session = session
+
+        async def __aenter__(self) -> Session:
+            return self.session
+
+        async def __aexit__(self, _exc_type: object, _exc: object, _tb: object) -> bool:
+            return False
+
+    class Database:
+        def __init__(self, session: Session) -> None:
+            self.session = session
+
+        def async_session_factory(self) -> SessionContext:
+            return SessionContext(self.session)
+
+    from framework.database import connection as connection_module
+    from framework.services import s3_service as s3_service_module
+
+    committed_session = Session()
+    monkeypatch.setattr(connection_module, "get_database", AsyncMock(return_value=Database(committed_session)))
+    monkeypatch.setattr(s3_service_module, "get_tenant_s3_bucket_name", lambda tenant: f"bucket-{tenant}")
+
+    kb = KnowledgeBase(name="persisted", description="test", tenant="tenant-a")
+    await kb.save_to_database()
+
+    assert kb._db_backed is True
+    assert kb._s3_bucket == "bucket-tenant-a"
+    assert kb._s3_prefix == f"knowledge_bases/{kb.id}/"
+    assert len(committed_session.added) == 1
+
+    failed_session = Session(commit_error=RuntimeError("commit failed"))
+    monkeypatch.setattr(connection_module, "get_database", AsyncMock(return_value=Database(failed_session)))
+    failed_kb = KnowledgeBase(name="transient", description="test", tenant="tenant-a")
+
+    with pytest.raises(RuntimeError, match="commit failed"):
+        await failed_kb.save_to_database()
+
+    assert failed_kb._db_backed is False
+    assert failed_kb._s3_bucket is None
+    assert failed_kb._s3_prefix is None
+
+
+@pytest.mark.asyncio
 async def test_website_force_rebuild_aborts_before_vector_write_on_crawl_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

@@ -15,12 +15,15 @@ from typing import Any
 from fastapi import HTTPException
 
 from app.endpoints.knowledge_bases import logger
-from framework.knowledge import kb_registry
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE, MAX_CONFIGURABLE_CHUNK_SIZE, MIN_CONFIGURABLE_CHUNK_SIZE
+from framework.knowledge.creation_runtime import (
+    assign_kb_to_main_agent,
+    create_kb_instance,
+    process_and_index_kb,
+    register_kb_in_registry,
+)
 from framework.knowledge.icon_contract import validate_kb_icon
-from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.services import ServiceRegistry
-from framework.services.s3_service import get_s3_service
 
 _UNSAFE_KB_NAME_RE = re.compile(r"[/\\\x00-\x1f]")
 MIN_KB_CHUNK_SIZE = MIN_CONFIGURABLE_CHUNK_SIZE
@@ -285,138 +288,6 @@ def apply_adaptive_chunking_defaults(
     return DEFAULT_CHUNK_SIZE, overlap_percentage, "recursive"
 
 
-def create_kb_instance(
-    name: str,
-    description: str,
-    source_paths: list[str],
-    source_type: str,
-    tags_list: list[str],
-    group: str,
-    icon: str | None,
-    icon_color: str | None,
-    animation_type: str | None,
-    chunk_size: int,
-    overlap_percentage: float,
-    chunking_strategy: str | None,
-    vector_db_type: str,
-    kb_meta: dict[str, Any] | None,
-    # Advanced features (implicit enable if provided)
-    chunk_context_model: str | None,
-    enrichment_schema: Any | None,
-    multi_vector_fields: list[str] | None,
-    reranker_model: str | None,
-    default_title_alpha: float | None,
-    default_field_alphas_map: dict[str, float] | None,
-    # Ownership / Tenant
-    is_public: bool = False,
-    created_by_user_id: str | None = None,
-    tenant: str | None = None,
-    **kwargs,
-) -> KnowledgeBase:
-    """
-    Create KnowledgeBase instance with all configuration.
-
-    Implicit enable pattern: KnowledgeBase.__init__ derives enable flags from models/schemas.
-    No redundant enable flag computation here - single source of truth in KnowledgeBase.
-
-    Returns:
-        Configured KnowledgeBase instance (not yet saved to database)
-    """
-    return KnowledgeBase(
-        name=name,
-        description=description,
-        source_paths=source_paths,
-        is_public=is_public,
-        created_by_user_id=created_by_user_id,
-        tenant=tenant,
-        # Basic config
-        tags=tags_list,
-        group=group,
-        icon=icon or "circle_stack",
-        icon_color=icon_color or "blue",
-        icon_variant="outline",
-        animation_type=animation_type or "none",
-        source_type=source_type,
-        chunk_size=chunk_size,
-        overlap_percentage=overlap_percentage,
-        chunking_strategy=chunking_strategy,
-        vector_db_type=vector_db_type or "pgvector",
-        kb_metadata=kb_meta,
-        chunk_context_model=chunk_context_model,
-        enrichment_schema=enrichment_schema,
-        contextual_mode="field",
-        multi_vector_fields=multi_vector_fields,
-        default_title_alpha=default_title_alpha,
-        default_field_alphas=default_field_alphas_map,
-        reranker_model=reranker_model,
-        **kwargs,
-    )
-
-
-async def process_and_index_kb(
-    kb: KnowledgeBase,
-    saved_files: list[str],
-    vector_db_type: str,
-    tenant: str,
-) -> dict[str, Any]:
-    """
-    Process files, upload to S3, and index in PGVector.
-
-    Enrichment is integrated into the chunking pipeline (before embedding).
-
-    Args:
-        kb: KnowledgeBase instance to process
-        saved_files: List of local file paths
-        vector_db_type: Vector DB type
-        tenant: Tenant name for S3 bucket scoping
-
-    Returns:
-        Processing result dict with file count and status
-    """
-    if vector_db_type != "pgvector" or not saved_files:
-        # Non-PGVector path or no files (e.g., website crawl)
-        logger.warning("Non-PGVector processing not fully implemented in new flow")
-        return {
-            "files_uploaded": 0,
-            "status": "completed",
-        }
-
-    s3_service = get_s3_service(tenant)
-
-    logger.info(f"Uploading {len(saved_files)} files to S3 for KB '{kb.name}'")
-
-    # Upload files to S3
-    s3_keys = []
-    for file_path in saved_files:
-        try:
-            s3_key, etag = await s3_service.upload_kb_file(
-                kb_id=kb.id, local_file_path=file_path, original_filename=Path(file_path).name
-            )
-            s3_keys.append(s3_key)
-            logger.info(f"Uploaded {Path(file_path).name} → {s3_key}")
-        except OSError as e:
-            logger.error(f"Failed to upload {file_path} to S3: {e}", exc_info=True)
-
-    # Save KB metadata to database
-    await kb.save_to_database()
-    logger.info(f"Saved KB '{kb.name}' metadata to database")
-
-    # Initialize KB (this calls build_or_load which processes from source_paths)
-    await kb.initialize()
-    logger.info(f"KB '{kb.name}' initialized and indexed from source_paths")
-
-    # NOTE: We skip the incremental S3 processing loop to avoid double-processing
-    # build_or_load() already processed all files from source_paths
-    # The incremental loop is only needed for refresh operations, not initial creation
-
-    logger.info(f"PGVector KB '{kb.name}' indexed with {len(saved_files)} files")
-
-    return {
-        "files_uploaded": len(s3_keys),
-        "status": "completed",
-    }
-
-
 def parse_json_field(field_value: str | None, field_name: str) -> Any:
     """
     Parse JSON string field safely.
@@ -575,41 +446,6 @@ async def generate_kb_description_if_missing(
         logger.warning(f"Failed to auto-generate KB description: {e}")
 
     return description or ""
-
-
-async def assign_kb_to_main_agent(kb_id: str) -> None:
-    """Assign a newly created KB to the MainAgent via agent_knowledge_bases junction table."""
-    from sqlalchemy import text
-
-    from framework.database.connection import get_database
-
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        main_agent_id = await session.scalar(
-            text(
-                "SELECT id FROM agents WHERE name = 'MainAgent' AND is_system_agent = true AND is_active = true LIMIT 1"
-            )
-        )
-        if not main_agent_id:
-            logger.warning("MainAgent not found in database, skipping KB assignment")
-            return
-
-    await db.assign_knowledge_base(main_agent_id, kb_id)
-    logger.info(f"Assigned KB {kb_id} to MainAgent ({main_agent_id})")
-
-
-async def register_kb_in_registry(kb: KnowledgeBase) -> None:
-    """
-    Register KB in in-process registry for immediate availability.
-
-    Args:
-        kb: KnowledgeBase instance
-    """
-    try:
-        await kb_registry.register(kb, auto_initialize=False)
-        logger.info(f"Registered KB '{kb.name}' (ID: {kb.id}) in registry")
-    except (RuntimeError, OSError) as e:
-        logger.warning(f"Failed to register KB in registry: {e}")
 
 
 __all__ = [

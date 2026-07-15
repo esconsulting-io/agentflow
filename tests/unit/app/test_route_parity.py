@@ -74,8 +74,9 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # prompt teardown removed the four legacy import routes (root + sub-agent
 # GET status / POST import), dropping the surface by four. Tenant-wide mention
 # availability adds the mention-type enabled route. Eval run-context enrichment
-# adds GET /internal/evals/runs/{run_id}.
-EXPECTED_NON_DOC_ROUTE_COUNT = 393
+# adds GET /internal/evals/runs/{run_id}. Durable knowledge-base creation adds
+# capabilities, operation-list/detail, cancel, retry, and dismiss routes.
+EXPECTED_NON_DOC_ROUTE_COUNT = 399
 
 # The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
 _DOC_ROUTE_COUNT = 4

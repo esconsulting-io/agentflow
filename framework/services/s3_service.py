@@ -88,6 +88,13 @@ def _normalize_s3_key_part(part: str) -> str:
     return "/".join(segments)
 
 
+def build_s3_key(file_type: str, *path_parts: str) -> str:
+    """Build the canonical object key used by S3 uploads."""
+    if file_type not in ["attachments", "knowledge_bases", "query_results", "temp", "toolkits"]:
+        raise ValueError(f"Invalid file_type '{file_type}'")
+    return "/".join(part for part in (_normalize_s3_key_part(part) for part in (file_type, *path_parts)) if part)
+
+
 def _to_ascii(value: str) -> str:
     try:
         value.encode("ascii")
@@ -224,9 +231,7 @@ class S3Service:
 
     def _get_s3_key(self, file_type: str, *path_parts: str) -> str:
         """Generate standardized S3 key."""
-        if file_type not in ["attachments", "knowledge_bases", "query_results", "temp", "toolkits"]:
-            raise ValueError(f"Invalid file_type '{file_type}'")
-        return "/".join(part for part in (_normalize_s3_key_part(part) for part in (file_type, *path_parts)) if part)
+        return build_s3_key(file_type, *path_parts)
 
     async def upload_bytes(
         self,

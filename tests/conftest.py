@@ -342,7 +342,9 @@ async def cleanup_created_knowledge_bases(monkeypatch):
             set_current_tenant(tenant or os.getenv("TENANT") or previous_tenant)
             kb = await KnowledgeBase.load_from_database(kb_id)
             if kb is None:
-                kb_registry.unregister(kb_id=kb_id)
+                registered_kb = kb_registry.get_by_id(kb_id)
+                if registered_kb is not None:
+                    kb_registry.unregister(kb_id=kb_id, kb_name=registered_kb.name)
                 continue
             await delete_kb_resources(kb)
     finally:

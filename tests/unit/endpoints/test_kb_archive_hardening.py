@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 import io
+import json
 from pathlib import Path
+from unittest.mock import AsyncMock
+import uuid
 import zipfile
 
-from fastapi import HTTPException, UploadFile
+from fastapi import HTTPException, Response, UploadFile
 import pytest
 
 from app.endpoints.knowledge_bases import create_from_files
@@ -12,6 +15,41 @@ from framework.utils.file_utils import ZipExtractionError, safe_extract_zip
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit]
+
+
+def test_durable_source_prep_cleans_staging_directory_on_hash_failure(monkeypatch, tmp_path) -> None:
+    source = tmp_path / "source.txt"
+    source.write_text("enterprise readiness")
+    staging_root = tmp_path / "staging"
+    monkeypatch.setattr(create_from_files.hashlib, "sha256", lambda: (_ for _ in ()).throw(OSError("hash failed")))
+
+    with pytest.raises(OSError, match="hash failed"):
+        create_from_files._prepare_durable_source_manifests(
+            [str(source)],
+            source_type="file",
+            operation_id=uuid.uuid4(),
+            staging_root=staging_root,
+        )
+
+    assert list(staging_root.iterdir()) == []
+
+
+def test_durable_source_manifest_uses_canonical_s3_key_normalization(tmp_path: Path) -> None:
+    source = tmp_path / "ﬁle.txt"
+    source.write_text("enterprise readiness")
+    operation_id = uuid.uuid4()
+
+    staging_dir, _staged_paths, manifests = create_from_files._prepare_durable_source_manifests(
+        [str(source)],
+        source_type="file",
+        operation_id=operation_id,
+        staging_root=tmp_path / "staging",
+    )
+
+    try:
+        assert manifests[0].object_key == f"temp/kb_creation_operations/{operation_id}/sources/0000-file.txt"
+    finally:
+        create_from_files.shutil.rmtree(staging_dir.parent, ignore_errors=True)
 
 
 def test_safe_zip_extraction_rejects_path_traversal(tmp_path: Path) -> None:
@@ -162,6 +200,7 @@ async def test_create_from_files_releases_archive_resources_after_save(
     monkeypatch.setattr(create_from_files, "assign_kb_to_main_agent", _noop_async)
 
     response = await create_from_files.create_kb_from_files(
+        response=Response(),
         files=[UploadFile(file=io.BytesIO(archive_buffer.getvalue()), filename="archive.zip")],
         archive=None,
         archive_bytes=None,
@@ -191,3 +230,256 @@ async def test_create_from_files_releases_archive_resources_after_save(
     )
 
     assert response["status"] == "completed"
+
+
+@pytest.mark.asyncio
+async def test_create_from_files_returns_pollable_failure_after_durable_staging_error(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from framework.knowledge import creation
+    from framework.services import s3_service
+
+    operation_id = uuid.uuid5(uuid.NAMESPACE_URL, "test:kb-create:create-once")
+
+    def _operation(status: str, *, diagnostic_ref: str | None = None) -> dict[str, object]:
+        now = "2026-07-15T12:00:00Z"
+        return {
+            "id": str(operation_id),
+            "name": "durable-kb",
+            "source_type": "files",
+            "status": status,
+            "terminal_intent": "failed" if status != "staging" else None,
+            "attempt": {
+                "id": str(uuid.uuid4()),
+                "number": 1,
+                "stage": status,
+                "progress_percent": 100 if status == "failed_clean" else 5,
+            },
+            "allowed_actions": ["dismiss"] if status == "failed_clean" else ["cancel"],
+            "safe_error": (
+                {
+                    "category": "source_unavailable",
+                    "message": "The source could not be read. Check access and retry.",
+                    "diagnostic_ref": diagnostic_ref,
+                }
+                if diagnostic_ref
+                else None
+            ),
+            "retention_expires_at": None,
+            "version": 2,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    async def _noop_async(*_args, **_kwargs) -> None:
+        return None
+
+    async def _save_uploaded_files(_files: list[UploadFile], _name: str) -> list[str]:
+        source = tmp_path / "saved.txt"
+        source.write_text("durable source")
+        return [str(source)]
+
+    class _FailingS3Service:
+        async def upload_file(self, *_args, **_kwargs) -> str:
+            raise RuntimeError("raw storage failure must not reach the response")
+
+    captured: dict[str, object] = {}
+
+    async def _begin_operation(**_kwargs) -> dict[str, object]:
+        return _operation("staging")
+
+    async def _fail_operation(
+        operation_id_arg: str,
+        tenant_id: str,
+        *,
+        category: str,
+        diagnostic_ref: str,
+        retain_inputs: bool,
+        **_kwargs,
+    ) -> dict[str, object]:
+        captured.update(
+            operation_id=operation_id_arg,
+            tenant_id=tenant_id,
+            category=category,
+            diagnostic_ref=diagnostic_ref,
+            retain_inputs=retain_inputs,
+        )
+        return _operation("cleanup_pending", diagnostic_ref=diagnostic_ref)
+
+    async def _compensate_operation(operation_id_arg: str, tenant_id: str) -> dict[str, object]:
+        assert operation_id_arg == str(operation_id)
+        assert tenant_id == "test"
+        return _operation("failed_clean", diagnostic_ref=str(captured["diagnostic_ref"]))
+
+    original_prepare = create_from_files._prepare_durable_source_manifests
+    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
+    monkeypatch.setattr(create_from_files, "require_tenant_admin_principal", _noop_async)
+    monkeypatch.setattr(create_from_files, "validate_kb_config", _noop_async)
+    monkeypatch.setattr(create_from_files, "validate_uploaded_files", _noop_async)
+    monkeypatch.setattr(create_from_files, "save_uploaded_files", _save_uploaded_files)
+    monkeypatch.setattr(
+        create_from_files,
+        "_prepare_durable_source_manifests",
+        lambda saved_files, *, source_type, operation_id: original_prepare(
+            saved_files,
+            source_type=source_type,
+            operation_id=operation_id,
+            staging_root=tmp_path / "staging",
+        ),
+    )
+    monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: _FailingS3Service())
+    monkeypatch.setattr(creation, "begin_operation", _begin_operation)
+    monkeypatch.setattr(creation, "fail_operation", _fail_operation)
+    monkeypatch.setattr(creation, "compensate_operation", _compensate_operation)
+
+    response = await create_from_files.create_kb_from_files(
+        response=Response(),
+        files=[UploadFile(file=io.BytesIO(b"durable source"), filename="source.txt")],
+        archive=None,
+        archive_bytes=None,
+        name="durable-kb",
+        description="Durable KB",
+        tags="",
+        group="Knowledge Bases",
+        icon=None,
+        icon_color=None,
+        animation_type=None,
+        chunk_size=1000,
+        overlap_percentage=0.15,
+        chunk_overlap=None,
+        chunking_strategy=None,
+        vector_db_type="pgvector",
+        enable_llm_enrichment=True,
+        enrichment_schema=None,
+        chunk_context_model=None,
+        reranker_model=None,
+        multi_vector_fields=None,
+        kb_metadata=None,
+        default_title_alpha=None,
+        default_field_alphas=None,
+        current_user=authenticated_principal_fixture(
+            user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name="test"
+        ),
+        idempotency_key="create-once",
+    )
+
+    payload = json.loads(response.body)
+    assert response.status_code == 202
+    assert response.headers["location"] == f"/api/v1/knowledge-base-operations/{operation_id}"
+    assert payload["status"] == "failed_clean"
+    assert payload["safe_error"]["category"] == "source_unavailable"
+    assert "raw storage failure" not in response.body.decode()
+    assert captured == {
+        "operation_id": str(operation_id),
+        "tenant_id": "test",
+        "category": "source_unavailable",
+        "diagnostic_ref": payload["safe_error"]["diagnostic_ref"],
+        "retain_inputs": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_create_from_files_compensates_after_cancelled_staging_finalizes(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from framework.knowledge import creation
+    from framework.services import s3_service
+
+    operation_id = uuid.uuid5(uuid.NAMESPACE_URL, "test:kb-create:cancel-during-staging")
+
+    def _operation(status: str) -> dict[str, object]:
+        now = "2026-07-15T12:00:00Z"
+        return {
+            "id": str(operation_id),
+            "name": "cancelled-kb",
+            "source_type": "files",
+            "status": status,
+            "terminal_intent": "cancelled" if status != "staging" else None,
+            "attempt": {
+                "id": str(uuid.uuid4()),
+                "number": 1,
+                "stage": status,
+                "progress_percent": 100 if status == "failed_clean" else 5,
+            },
+            "allowed_actions": [],
+            "safe_error": None,
+            "retention_expires_at": None,
+            "version": 2,
+            "created_at": now,
+            "updated_at": now,
+        }
+
+    async def _noop_async(*_args, **_kwargs) -> None:
+        return None
+
+    async def _save_uploaded_files(_files: list[UploadFile], _name: str) -> list[str]:
+        source = tmp_path / "saved.txt"
+        source.write_text("durable source")
+        return [str(source)]
+
+    class _SuccessfulS3Service:
+        async def upload_file(self, local_file_path: str, *parts: str, **_kwargs) -> str:
+            return "/".join(parts)
+
+    compensate = AsyncMock(return_value=_operation("failed_clean"))
+    original_prepare = create_from_files._prepare_durable_source_manifests
+    monkeypatch.setattr(creation, "creation_operations_enabled", lambda: True)
+    monkeypatch.setattr(create_from_files, "require_tenant_admin_principal", _noop_async)
+    monkeypatch.setattr(create_from_files, "validate_kb_config", _noop_async)
+    monkeypatch.setattr(create_from_files, "validate_uploaded_files", _noop_async)
+    monkeypatch.setattr(create_from_files, "save_uploaded_files", _save_uploaded_files)
+    monkeypatch.setattr(
+        create_from_files,
+        "_prepare_durable_source_manifests",
+        lambda saved_files, *, source_type, operation_id: original_prepare(
+            saved_files,
+            source_type=source_type,
+            operation_id=operation_id,
+            staging_root=tmp_path / "staging",
+        ),
+    )
+    monkeypatch.setattr(s3_service, "get_s3_service", lambda _tenant: _SuccessfulS3Service())
+    monkeypatch.setattr(creation, "begin_operation", AsyncMock(return_value=_operation("staging")))
+    monkeypatch.setattr(
+        creation,
+        "finalize_staging_operation",
+        AsyncMock(return_value=_operation("cleanup_pending")),
+    )
+    monkeypatch.setattr(creation, "compensate_operation", compensate)
+
+    response = await create_from_files.create_kb_from_files(
+        response=Response(),
+        files=[UploadFile(file=io.BytesIO(b"durable source"), filename="source.txt")],
+        archive=None,
+        archive_bytes=None,
+        name="cancelled-kb",
+        description="Cancelled KB",
+        tags="",
+        group="Knowledge Bases",
+        icon=None,
+        icon_color=None,
+        animation_type=None,
+        chunk_size=1000,
+        overlap_percentage=0.15,
+        chunk_overlap=None,
+        chunking_strategy=None,
+        vector_db_type="pgvector",
+        enable_llm_enrichment=True,
+        enrichment_schema=None,
+        chunk_context_model=None,
+        reranker_model=None,
+        multi_vector_fields=None,
+        kb_metadata=None,
+        default_title_alpha=None,
+        default_field_alphas=None,
+        current_user=authenticated_principal_fixture(
+            user_id=canonical_test_user_id("auth0|test"), email="test@example.com", tenant_name="test"
+        ),
+        idempotency_key="cancel-during-staging",
+    )
+
+    payload = json.loads(response.body)
+    assert payload["status"] == "failed_clean"
+    compensate.assert_awaited_once_with(str(operation_id), "test")

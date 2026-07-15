@@ -7,7 +7,7 @@ Handles, in this order:
 2. Database: drops ``kb_documents`` chunks, ``agent_knowledge_bases`` rows,
    and the ``knowledge_bases`` row in one transaction so a partial state
    never persists.
-3. S3: deletes per-KB objects (no-op when there's no tenant context).
+3. S3: deletes per-KB objects (unverified when there's no tenant context).
 4. Local filesystem: ``cleanup_kb_data`` for any on-disk vector data.
 5. Prompt block cache: invalidates the tenant's cached blocks (no-op when
    there's no tenant context).
@@ -19,6 +19,8 @@ propagates so the caller knows the row may still exist.
 """
 
 from __future__ import annotations
+
+from dataclasses import dataclass
 
 import sqlalchemy as sa
 
@@ -33,14 +35,32 @@ from framework.utils.file_utils import cleanup_kb_data
 logger = get_logger()
 
 
-async def delete_kb_resources(kb: KnowledgeBase) -> None:
+@dataclass(frozen=True)
+class ResourceCleanupOutcome:
+    resource: str
+    status: str
+    detail: str | None = None
+
+
+@dataclass(frozen=True)
+class KBCleanupResult:
+    outcomes: tuple[ResourceCleanupOutcome, ...]
+
+    @property
+    def verified(self) -> bool:
+        return all(outcome.status in {"deleted", "absent"} for outcome in self.outcomes)
+
+
+async def delete_kb_resources(kb: KnowledgeBase) -> KBCleanupResult:
     """Tear down every resource owned by ``kb`` across registry, DB, S3, fs, and cache.
 
     Idempotent: safe to call on a partially-initialized KB whose DB rows
     weren't fully written. ``kb.id`` and ``kb.name`` are populated in
     ``KnowledgeBase.__init__`` so the cleanup queries are always well-formed.
     """
+    outcomes: list[ResourceCleanupOutcome] = []
     kb_registry.unregister(kb_id=kb.id, kb_name=kb.name)
+    outcomes.append(ResourceCleanupOutcome("registry", "absent"))
 
     db = await get_database()
     async with db.async_session_factory() as session:
@@ -51,6 +71,15 @@ async def delete_kb_resources(kb: KnowledgeBase) -> None:
         )
         await session.execute(sa.delete(KnowledgeBaseModel).where(KnowledgeBaseModel.id == kb.id))
         await session.commit()
+        remaining = int(
+            (
+                await session.execute(
+                    sa.text("SELECT count(*) FROM knowledge_bases WHERE id = CAST(:kb_id AS uuid)"),
+                    {"kb_id": kb.id},
+                )
+            ).scalar_one()
+        )
+        outcomes.append(ResourceCleanupOutcome("database", "absent" if remaining == 0 else "failed"))
     logger.info(f"Deleted KB '{kb.name}' (ID: {kb.id}) from database")
 
     tenant = get_current_tenant()
@@ -59,15 +88,23 @@ async def delete_kb_resources(kb: KnowledgeBase) -> None:
             from framework.services.s3_service import get_s3_service
 
             deleted = await get_s3_service(tenant).delete_kb_files(kb.id)
+            outcomes.append(ResourceCleanupOutcome("s3", "deleted" if deleted else "absent"))
             if deleted:
                 logger.info(f"Deleted {deleted} S3 files for KB '{kb.id}'")
         except (ConnectionError, TimeoutError, OSError) as e:
             logger.warning(f"Could not delete S3 files for KB '{kb.id}': {e}")
+            outcomes.append(ResourceCleanupOutcome("s3", "failed", type(e).__name__))
+    else:
+        outcomes.append(ResourceCleanupOutcome("s3", "failed", "tenant_unavailable"))
 
     try:
         await cleanup_kb_data(kb.name)
+        outcomes.append(ResourceCleanupOutcome("filesystem", "absent"))
     except (OSError, RuntimeError) as e:
         logger.warning(f"Could not clean up local kb_data for KB '{kb.name}': {e}")
+        outcomes.append(ResourceCleanupOutcome("filesystem", "failed", type(e).__name__))
 
     if tenant:
         invalidate_tenant_prompt_block_cache(tenant)
+    outcomes.append(ResourceCleanupOutcome("cache", "absent"))
+    return KBCleanupResult(tuple(outcomes))

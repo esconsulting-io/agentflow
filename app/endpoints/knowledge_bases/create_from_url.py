@@ -7,10 +7,11 @@ Crawls websites and extracts content for indexing.
 
 import contextlib
 
-from fastapi import BackgroundTasks, Depends, Form, HTTPException
+from fastapi import BackgroundTasks, Depends, Form, Header, HTTPException, Response, status
 import sqlalchemy as sa
 
 from app.endpoints.knowledge_bases import logger, router
+from app.endpoints.knowledge_bases.idempotency import require_idempotency_key
 from app.endpoints.knowledge_bases.processors import (
     assign_kb_to_main_agent,
     create_kb_instance,
@@ -24,7 +25,11 @@ from app.endpoints.knowledge_bases.processors import (
     validate_kb_icon_request,
     validate_website_crawl_config,
 )
-from app.endpoints.knowledge_bases.response_models import KnowledgeBaseUrlCreateResponse
+from app.endpoints.knowledge_bases.response_models import (
+    KnowledgeBaseCreationOperationResponse,
+    KnowledgeBaseUrlCreateResponse,
+)
+from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import DEFAULT_CHUNK_CONTEXT_MODEL
 from framework.knowledge.constants import DEFAULT_CHUNK_SIZE
@@ -144,9 +149,15 @@ async def _process_url_kb_in_background(kb, tenant_name: str) -> None:  # noqa: 
             logger.info(f"Background URL KB '{kb.name}' completed")
 
 
-@router.post("/create-from-url", status_code=202, response_model=KnowledgeBaseUrlCreateResponse)
+@router.post(
+    "/create-from-url",
+    status_code=202,
+    response_model=KnowledgeBaseUrlCreateResponse | KnowledgeBaseCreationOperationResponse,
+    response_model_exclude_none=True,
+)
 async def create_kb_from_url(
     background_tasks: BackgroundTasks,
+    response: Response,
     # Basic configuration
     name: str = Form(...),
     description: str = Form(""),
@@ -182,6 +193,7 @@ async def create_kb_from_url(
     default_field_alphas: str | None = Form(None),
     # Auth - needed for tenant-scoped operations
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    idempotency_key: str | None = Header(None, alias="Idempotency-Key"),
 ):
     """
     Create knowledge base from website URL.
@@ -198,6 +210,14 @@ async def create_kb_from_url(
     "queued" processing status and the endpoint returns 202 immediately so the
     caller never blocks on the crawl.
     """
+    from framework.knowledge.creation import creation_operations_enabled
+
+    operations_enabled = creation_operations_enabled()
+    if operations_enabled:
+        await require_tenant_admin_principal(
+            current_user, detail="Tenant admin permission required to create a knowledge base."
+        )
+
     # Validate URL format
     if not website_url or not website_url.strip():
         raise HTTPException(status_code=400, detail="website_url is required")
@@ -235,6 +255,78 @@ async def create_kb_from_url(
         vector_db_type=vector_db_type,
         chunking_strategy=chunking_strategy,
     )
+
+    from framework.knowledge.creation import (
+        CreationConflictError,
+        CreationLimitError,
+        ManifestInput,
+        submit_operation,
+    )
+
+    if operations_enabled:
+        idempotency_key = require_idempotency_key(idempotency_key)
+        settings = {
+            "name": name,
+            "description": description,
+            "source_type": "website",
+            "tags_list": tags_list,
+            "group": group,
+            "icon": icon,
+            "icon_color": icon_color,
+            "animation_type": animation_type,
+            "chunk_size": chunk_size,
+            "overlap_percentage": overlap_percentage,
+            "chunking_strategy": chunking_strategy,
+            "vector_db_type": vector_db_type,
+            "kb_meta": kb_meta,
+            "chunk_context_model": chunk_context_model,
+            "enrichment_schema": parsed_enrichment_schema,
+            "multi_vector_fields": fields_list,
+            "reranker_model": reranker_model,
+            "default_title_alpha": default_title_alpha,
+            "default_field_alphas_map": default_field_alphas_map,
+            "is_public": True,
+            "created_by_user_id": current_user.user_id,
+            "source_config": {
+                "website": {
+                    "max_crawl_depth": max_crawl_depth,
+                    "max_crawl_pages": max_crawl_pages,
+                    "crawl_delay": crawl_delay,
+                    "exclude_patterns": exclude_list,
+                    "include_patterns": include_list,
+                }
+            },
+        }
+        try:
+            operation = await submit_operation(
+                tenant_id=current_user.tenant_name,
+                actor_id=current_user.user_id,
+                idempotency_key=idempotency_key,
+                name=name,
+                source_type="website",
+                settings=settings,
+                manifests=[
+                    ManifestInput(
+                        source_type="website",
+                        source_definition={
+                            "url": website_url,
+                            "max_crawl_depth": max_crawl_depth,
+                            "max_crawl_pages": max_crawl_pages,
+                            "crawl_delay": crawl_delay,
+                            "exclude_patterns": exclude_list,
+                            "include_patterns": include_list,
+                        },
+                    )
+                ],
+                runtime_context={"tenant_id": current_user.tenant_name},
+            )
+        except CreationConflictError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        except CreationLimitError as exc:
+            raise HTTPException(status_code=429, detail=str(exc)) from exc
+        response.status_code = status.HTTP_202_ACCEPTED
+        response.headers["Location"] = f"/api/v1/knowledge-base-operations/{operation['id']}"
+        return operation
 
     # Create KB instance
     kb = create_kb_instance(

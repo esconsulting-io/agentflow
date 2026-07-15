@@ -1252,6 +1252,204 @@ class KnowledgeBaseModel(Base):
     )
 
 
+class KBCreationOperationModel(Base):
+    """Stable, tenant-local identity for one knowledge-base creation request."""
+
+    __tablename__ = "kb_creation_operations"
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    tenant_id = Column(String(255), nullable=False)
+    target_kb_id = Column(postgresql.UUID(as_uuid=True), nullable=False, unique=True)
+    name = Column(String(255), nullable=False)
+    normalized_name = Column(String(255), nullable=False)
+    source_type = Column(String(32), nullable=False)
+    created_by_user_id = Column(String(255), nullable=False)
+    idempotency_key = Column(String(255), nullable=False)
+    request_fingerprint = Column(String(64), nullable=False)
+    status = Column(String(32), nullable=False, server_default="staging")
+    terminal_intent = Column(String(16), nullable=True)
+    settings = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    runtime_context = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    retention_expires_at = Column(DateTime(timezone=True), nullable=True)
+    dismissed_at = Column(DateTime(timezone=True), nullable=True)
+    version = Column(Integer, nullable=False, server_default="1")
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+
+    attempts = orm_relationship("KBCreationAttemptModel", back_populates="operation", cascade="all, delete-orphan")
+
+    __table_args__ = (
+        UniqueConstraint("tenant_id", "idempotency_key", name="uq_kb_creation_operation_idempotency"),
+        CheckConstraint(
+            "status IN ('staging','queued','processing','validating','publishing','ready',"
+            "'cleanup_pending','failed_clean','escalated','expired')",
+            name="ck_kb_creation_operations_status",
+        ),
+        CheckConstraint(
+            "terminal_intent IS NULL OR terminal_intent IN ('failed','cancelled')",
+            name="ck_kb_creation_operations_terminal_intent",
+        ),
+        Index("idx_kb_creation_operations_feed", "tenant_id", "dismissed_at", "updated_at"),
+        Index(
+            "uq_kb_creation_operations_active_name",
+            "tenant_id",
+            "normalized_name",
+            unique=True,
+            postgresql_where=sa.text("dismissed_at IS NULL AND status NOT IN ('ready', 'expired')"),
+        ),
+    )
+
+
+class KBCreationAttemptModel(Base):
+    """Append-only execution attempt for a creation operation."""
+
+    __tablename__ = "kb_creation_attempts"
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    operation_id = Column(
+        postgresql.UUID(as_uuid=True),
+        ForeignKey("kb_creation_operations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    number = Column(Integer, nullable=False)
+    status = Column(String(32), nullable=False, server_default="staging")
+    stage = Column(String(32), nullable=False, server_default="staging")
+    progress_percent = Column(Integer, nullable=False, server_default="0")
+    version = Column(Integer, nullable=False, server_default="1")
+    lease_token = Column(String(255), nullable=True)
+    lease_expires_at = Column(DateTime(timezone=True), nullable=True)
+    heartbeat_at = Column(DateTime(timezone=True), nullable=True)
+    cancel_requested_at = Column(DateTime(timezone=True), nullable=True)
+    safe_error_category = Column(String(64), nullable=True)
+    safe_error_message = Column(String(500), nullable=True)
+    diagnostic_ref = Column(String(255), nullable=True)
+    cleanup_retry_count = Column(Integer, nullable=False, server_default="0")
+    budget_counters = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    checkpoint = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+    completed_at = Column(DateTime(timezone=True), nullable=True)
+
+    operation = orm_relationship("KBCreationOperationModel", back_populates="attempts")
+
+    __table_args__ = (
+        UniqueConstraint("operation_id", "number", name="uq_kb_creation_attempt_number"),
+        CheckConstraint("progress_percent BETWEEN 0 AND 100", name="ck_kb_creation_attempt_progress"),
+        CheckConstraint(
+            "status IN ('staging','queued','processing','validating','publishing','ready',"
+            "'cleanup_pending','failed_clean','escalated','expired')",
+            name="ck_kb_creation_attempt_status",
+        ),
+        Index("idx_kb_creation_attempts_recovery", "status", "lease_expires_at", "heartbeat_at"),
+    )
+
+
+class KBCreationTransitionModel(Base):
+    """Immutable audit record for one operation transition."""
+
+    __tablename__ = "kb_creation_transitions"
+
+    id = Column(BigInteger, primary_key=True, autoincrement=True)
+    operation_id = Column(
+        postgresql.UUID(as_uuid=True),
+        ForeignKey("kb_creation_operations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    attempt_id = Column(
+        postgresql.UUID(as_uuid=True),
+        ForeignKey("kb_creation_attempts.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    from_status = Column(String(32), nullable=True)
+    to_status = Column(String(32), nullable=False)
+    actor_type = Column(String(16), nullable=False)
+    actor_id = Column(String(255), nullable=True)
+    correlation_id = Column(String(255), nullable=True)
+    expected_version = Column(Integer, nullable=True)
+    result_version = Column(Integer, nullable=False)
+    stage = Column(String(32), nullable=False)
+    outcome_code = Column(String(64), nullable=True)
+    diagnostic_ref = Column(String(255), nullable=True)
+    action_idempotency_key = Column(String(255), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        Index("idx_kb_creation_transitions_operation", "operation_id", "created_at"),
+        Index(
+            "uq_kb_creation_transition_action_key",
+            "operation_id",
+            "action_idempotency_key",
+            unique=True,
+            postgresql_where=sa.text("action_idempotency_key IS NOT NULL"),
+        ),
+    )
+
+
+class KBCreationSourceManifestModel(Base):
+    """Operation-owned source definition and retained input metadata."""
+
+    __tablename__ = "kb_creation_source_manifests"
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    operation_id = Column(
+        postgresql.UUID(as_uuid=True),
+        ForeignKey("kb_creation_operations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    source_type = Column(String(32), nullable=False)
+    source_definition = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
+    object_key = Column(String(1000), nullable=True)
+    checksum_sha256 = Column(String(64), nullable=True)
+    media_type = Column(String(255), nullable=True)
+    size_bytes = Column(BigInteger, nullable=True)
+    finalized_at = Column(DateTime(timezone=True), nullable=True)
+    expires_at = Column(DateTime(timezone=True), nullable=True)
+    deleted_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+
+    __table_args__ = (
+        Index("idx_kb_creation_manifests_operation", "operation_id"),
+        CheckConstraint("size_bytes IS NULL OR size_bytes >= 0", name="ck_kb_creation_manifest_size"),
+    )
+
+
+class KBCreationResourceLedgerModel(Base):
+    """Durable ownership and compensation checkpoint for an external side effect."""
+
+    __tablename__ = "kb_creation_resource_ledger"
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True, default=uuid.uuid4)
+    operation_id = Column(
+        postgresql.UUID(as_uuid=True),
+        ForeignKey("kb_creation_operations.id", ondelete="CASCADE"),
+        nullable=False,
+    )
+    attempt_id = Column(
+        postgresql.UUID(as_uuid=True),
+        ForeignKey("kb_creation_attempts.id", ondelete="CASCADE"),
+        nullable=True,
+    )
+    resource_type = Column(String(32), nullable=False)
+    resource_key = Column(String(1000), nullable=False)
+    ownership = Column(String(16), nullable=False, server_default="generated")
+    status = Column(String(32), nullable=False, server_default="intended")
+    cleanup_attempts = Column(Integer, nullable=False, server_default="0")
+    last_error_category = Column(String(64), nullable=True)
+    verified_at = Column(DateTime(timezone=True), nullable=True)
+    created_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now())
+    updated_at = Column(DateTime(timezone=True), nullable=False, server_default=func.now(), onupdate=func.now())
+
+    __table_args__ = (
+        UniqueConstraint("operation_id", "resource_type", "resource_key", name="uq_kb_creation_resource"),
+        CheckConstraint("ownership IN ('input','generated')", name="ck_kb_creation_resource_ownership"),
+        CheckConstraint(
+            "status IN ('intended','present','cleanup_pending','deleted','absent','failed')",
+            name="ck_kb_creation_resource_status",
+        ),
+        Index("idx_kb_creation_resource_cleanup", "status", "updated_at"),
+    )
+
+
 class KBDocumentModel(Base):
     """Knowledge base document chunks with vector embeddings."""
 

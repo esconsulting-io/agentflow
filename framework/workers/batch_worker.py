@@ -343,6 +343,35 @@ class BatchJobWorker(PollingWorker):
                 )
                 self._async_job_tasks[job_id] = task
                 logger.info("Dispatched KB ingest job", extra={"job_id": job_id, "tenant": self.tenant})
+            elif operation == "kb_create":
+                if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
+                    return
+                if not self._has_background_capacity():
+                    return
+                if not isinstance(request_payload, dict) or not isinstance(request_payload.get("operation_id"), str):
+                    raise ValueError("KB creation job is missing operation_id")
+                from framework.knowledge.creation import creation_operations_enabled, process_kb_creation_job
+
+                if not creation_operations_enabled():
+                    logger.info(
+                        "Deferring KB creation job while lifecycle capability is disabled",
+                        extra={"job_id": job_id, "tenant": self.tenant},
+                    )
+                    return
+                task = asyncio.create_task(
+                    self._run_background_job(
+                        job_id,
+                        "kb_create",
+                        process_kb_creation_job(
+                            job_id=job_id,
+                            operation_id=request_payload["operation_id"],
+                            tenant_id=self.tenant,
+                        ),
+                    ),
+                    name=f"kb_create_{job_id}",
+                )
+                self._async_job_tasks[job_id] = task
+                logger.info("Dispatched KB creation job", extra={"job_id": job_id, "tenant": self.tenant})
             elif operation == "kb_refresh":
                 if job_id in self._async_job_tasks and not self._async_job_tasks[job_id].done():
                     return

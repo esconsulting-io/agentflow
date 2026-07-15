@@ -187,6 +187,44 @@ class KnowledgeBaseCreateResponse(BaseModel):
     source_type: str = Field(..., description="Detected source type")
 
 
+class KnowledgeBaseCreationAttemptResponse(BaseModel):
+    id: str
+    number: int
+    stage: str
+    progress_percent: int = Field(ge=0, le=100)
+
+
+class KnowledgeBaseCreationSafeErrorResponse(BaseModel):
+    category: str
+    message: str
+    diagnostic_ref: str | None = None
+
+
+class KnowledgeBaseCreationOperationResponse(BaseModel):
+    id: str
+    name: str
+    source_type: str
+    knowledge_base_id: str | None = None
+    status: str
+    terminal_intent: str | None = None
+    attempt: KnowledgeBaseCreationAttemptResponse
+    allowed_actions: list[str]
+    safe_error: KnowledgeBaseCreationSafeErrorResponse | None = None
+    retention_expires_at: datetime | None = None
+    version: int
+    created_at: datetime
+    updated_at: datetime
+
+
+class KnowledgeBaseCreationOperationListResponse(BaseModel):
+    items: list[KnowledgeBaseCreationOperationResponse]
+    next_cursor: datetime | None = None
+
+
+class KnowledgeBaseCreationActionRequest(BaseModel):
+    expected_version: int = Field(ge=1)
+
+
 class KnowledgeBaseUrlCreateResponse(BaseModel):
     """Response returned after creating a website-backed knowledge base."""
 
