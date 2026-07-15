@@ -38,7 +38,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
 _TENANT = "test-tenant"
 _USER_ID = canonical_test_user_id("auth0|regenerate-tester")
-_AGENT_ID = "test-agent"
+_AGENT_ID = "agent-db-id"
 _CONVERSATION_ID = "conv-regen-1"
 _OTHER_CONVERSATION_ID = "conv-regen-other"
 

@@ -724,7 +724,7 @@ async def test_agent_chat_returns_403_when_requested_kbs_are_not_assigned(
         assert patched["agent"].run_calls == 0
         patched["release_lock"].assert_awaited_once_with(
             "test-tenant",
-            "conv-denied-kb",
+            "conv-denied-kb:agent:test-agent",
             "msg-denied-kb",
             owner_token=None,
         )
@@ -765,7 +765,7 @@ async def test_agent_chat_returns_403_when_any_requested_kb_is_not_assigned(
         assert patched["agent"].run_calls == 0
         patched["release_lock"].assert_awaited_once_with(
             "test-tenant",
-            "conv-mixed-kb",
+            "conv-mixed-kb:agent:test-agent",
             "msg-mixed-kb",
             owner_token=None,
         )

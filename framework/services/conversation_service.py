@@ -370,6 +370,7 @@ class ConversationService:
         title: str | None = None,
         metadata: dict[str, Any] | None = None,
         is_active: bool | None = None,
+        agent_id: str | None = None,
         return_updated: bool = True,
     ) -> ConversationData | None:
         """Update a conversation.
@@ -387,6 +388,8 @@ class ConversationService:
             scalar_updates["title"] = title
         if is_active is not None:
             scalar_updates["is_active"] = is_active
+        if agent_id is not None:
+            scalar_updates["agent_id"] = agent_id
 
         # Merge metadata atomically (no pre-read required)
         if metadata is not None:

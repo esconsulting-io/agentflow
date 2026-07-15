@@ -65,6 +65,145 @@ async def test_continuation_returns_existing_conversation(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_user_chat_continuation_allows_root_agent_switch(monkeypatch):
+    existing = _conversation(id="conv_abc12345", user_id=canonical_test_user_id("auth0|alice"), agent_id="OtherAgent")
+    monkeypatch.setattr(
+        execution_module.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=existing),
+    )
+    monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
+
+    result = await execution_module._resolve_or_create_conversation(
+        requested_conversation_id="conv_abc12345",
+        current_user=_user(),
+        agent_id="MainAgent",
+        origin_type="user_chat",
+        allow_root_agent_switch=True,
+    )
+
+    assert result.was_created is False
+    assert result.conversation is existing
+
+
+@pytest.mark.asyncio
+async def test_stored_user_chat_origin_allows_switch_when_chat_surface_is_enabled(monkeypatch):
+    existing = _conversation(
+        id="conv_abc12345",
+        agent_id="OtherAgent",
+        origin_type="user_chat",
+    )
+    monkeypatch.setattr(
+        execution_module.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=existing),
+    )
+
+    result = await execution_module._resolve_or_create_conversation(
+        requested_conversation_id="conv_abc12345",
+        current_user=_user(),
+        agent_id="MainAgent",
+        origin_type="workflow_chat",
+        allow_root_agent_switch=True,
+    )
+
+    assert result.was_created is False
+    assert result.conversation is existing
+
+
+@pytest.mark.asyncio
+async def test_direct_execution_cannot_switch_stored_user_chat_origin(monkeypatch):
+    existing = _conversation(
+        id="conv_abc12345",
+        agent_id="OtherAgent",
+        origin_type="user_chat",
+    )
+    monkeypatch.setattr(
+        execution_module.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=existing),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await execution_module._resolve_or_create_conversation(
+            requested_conversation_id="conv_abc12345",
+            current_user=_user(),
+            agent_id="MainAgent",
+            origin_type="user_chat",
+        )
+
+    assert exc.value.status_code == 409
+    assert exc.value.detail["error_code"] == "conversation_agent_mismatch"
+
+
+@pytest.mark.asyncio
+async def test_user_chat_does_not_switch_workflow_conversation_agent(monkeypatch):
+    existing = _conversation(
+        id="conv_abc12345",
+        user_id=canonical_test_user_id("auth0|alice"),
+        agent_id="OtherAgent",
+        origin_type="workflow_chat",
+    )
+    monkeypatch.setattr(
+        execution_module.ConversationService,
+        "get_conversation",
+        AsyncMock(return_value=existing),
+    )
+    monkeypatch.setattr(execution_module, "require_conversation_access", AsyncMock(return_value=None))
+
+    with pytest.raises(HTTPException) as exc:
+        await execution_module._resolve_or_create_conversation(
+            requested_conversation_id="conv_abc12345",
+            current_user=_user(),
+            agent_id="MainAgent",
+            origin_type="user_chat",
+            allow_root_agent_switch=True,
+        )
+
+    assert exc.value.status_code == 409
+    assert exc.value.detail["error_code"] == "conversation_agent_mismatch"
+
+
+@pytest.mark.asyncio
+async def test_switch_conversation_agent_for_turn_persists_selected_agent(monkeypatch):
+    existing = _conversation(id="conv_abc12345", agent_id="OtherAgent")
+    updated = _conversation(id="conv_abc12345", agent_id="MainAgent")
+    update_mock = AsyncMock(return_value=updated)
+    monkeypatch.setattr(execution_module.ConversationService, "update_conversation", update_mock)
+
+    result = await execution_module._switch_conversation_agent_for_turn(
+        existing,
+        agent_id="MainAgent",
+        agent_name="MainAgent",
+    )
+
+    assert result is updated
+    update_mock.assert_awaited_once_with("conv_abc12345", agent_id="MainAgent")
+
+
+@pytest.mark.asyncio
+async def test_switch_conversation_agent_for_turn_rejects_sub_agent(monkeypatch):
+    existing = _conversation(id="conv_abc12345", agent_id="MainAgent")
+    update_mock = AsyncMock()
+    monkeypatch.setattr(execution_module.ConversationService, "update_conversation", update_mock)
+    monkeypatch.setattr(execution_module.AgentFactory, "inherits_parent_tools", lambda name: name == "DefaultSubAgent")
+
+    with pytest.raises(HTTPException) as exc:
+        await execution_module._switch_conversation_agent_for_turn(
+            existing,
+            agent_id="sub_agent_db_id",
+            agent_name="DefaultSubAgent",
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail == {
+        "error_code": "agent_not_chat_root",
+        "message": "Agent DefaultSubAgent cannot be selected as a chat root.",
+    }
+    update_mock.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_continuation_rejects_wrong_agent_scope(monkeypatch):
     existing = _conversation(id="conv_abc12345", user_id=canonical_test_user_id("auth0|alice"), agent_id="OtherAgent")
     monkeypatch.setattr(
@@ -79,7 +218,7 @@ async def test_continuation_rejects_wrong_agent_scope(monkeypatch):
             requested_conversation_id="conv_abc12345",
             current_user=_user(),
             agent_id="MainAgent",
-            origin_type="user_chat",
+            origin_type="workflow_chat",
         )
 
     assert exc.value.status_code == 409
@@ -105,7 +244,7 @@ async def test_continuation_rejects_agent_scope_requiring_whitespace_repair(monk
             requested_conversation_id="conv_abc12345",
             current_user=_user(),
             agent_id="MainAgent",
-            origin_type="user_chat",
+            origin_type="workflow_chat",
         )
 
     assert exc.value.status_code == 409
@@ -129,7 +268,7 @@ async def test_continuation_rejects_unscoped_conversation(monkeypatch):
             requested_conversation_id="conv_abc12345",
             current_user=_user(),
             agent_id="MainAgent",
-            origin_type="user_chat",
+            origin_type="workflow_chat",
         )
 
     assert exc.value.status_code == 409
@@ -153,7 +292,7 @@ async def test_continuation_rejects_conversation_missing_agent_scope(monkeypatch
             requested_conversation_id="conv_abc12345",
             current_user=_user(),
             agent_id="MainAgent",
-            origin_type="user_chat",
+            origin_type="workflow_chat",
         )
 
     assert exc.value.status_code == 409

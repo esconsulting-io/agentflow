@@ -73,6 +73,7 @@ from app.endpoints.sse_event_shapes import stream_accepted_event, stream_progres
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user, security
 
 # Third-party / framework imports
+from framework.agents.agent_factory import AgentFactory
 from framework.agents.conversation_memory import (
     HistoryBudgetExceeded,
 )
@@ -195,8 +196,9 @@ MANUAL_COMPRESSION_MAX_WAIT_SECONDS = 45.0
 #   first-message retry (no conversation_id yet) is still deduped on its
 #   message_id, instead of bypassing the lock and creating a second
 #   conversation + double-billing. It is further qualified with the requesting
-#   user's id (see ``_chat_request_lock_conversation_id``) so two different
-#   users in one tenant who reuse the same client message_id don't collide.
+#   user's id and target agent (see ``_chat_request_lock_conversation_id``) so
+#   two different users or agent targets in one tenant who reuse the same
+#   client message_id don't collide.
 # - ``_CONVERSATION_TURN_LOCK_MESSAGE`` slots into the message-id position to
 #   key a conversation-scoped (message-id-independent) lock that serializes
 #   turn submission on a single conversation.
@@ -206,25 +208,27 @@ _NEW_THREAD_LOCK_NAMESPACE = "__agentflow_new_thread__"
 _CONVERSATION_TURN_LOCK_MESSAGE = "__agentflow_conversation_turn__"
 
 
-def _chat_request_lock_conversation_id(requested_conversation_id: str | None, *, user_id: str) -> str:
+def _chat_request_lock_conversation_id(
+    requested_conversation_id: str | None,
+    *,
+    user_id: str,
+    agent_id: str,
+) -> str:
     """Conversation segment for the per-turn dedup lock.
 
-    Continuations key on their real conversation id — already globally
-    unique, so no extra user segment is needed (and continuation access is
-    authorized separately).
+    Continuations key on their real conversation id plus target agent. The
+    conversation id is globally unique, so no extra user segment is needed
+    (and continuation access is authorized separately).
 
     First messages have no conversation id yet, so they key on the
     new-thread namespace. The namespace is qualified with the requesting
-    user's id so two DIFFERENT users in the same tenant who happen to
-    submit the same client-supplied ``message_id`` get independent locks.
-    Without the user segment the lock key would be
-    ``{tenant}:__agentflow_new_thread__:{message_id}`` and user B's first
-    message would collide with user A's in-flight one and be rejected as a
-    duplicate — a cross-user denial, not a real retry.
+    user's id so two DIFFERENT users in the same tenant who happen to submit
+    the same client-supplied ``message_id`` get independent locks. The target
+    agent is included so an agent switch cannot reuse a lock acquired for a
+    different execution target.
     """
-    if requested_conversation_id is not None:
-        return requested_conversation_id
-    return f"{_NEW_THREAD_LOCK_NAMESPACE}:{user_id}"
+    conversation_key = requested_conversation_id or f"{_NEW_THREAD_LOCK_NAMESPACE}:{user_id}"
+    return f"{conversation_key}:agent:{agent_id}"
 
 
 async def _init_authenticated_request(
@@ -641,18 +645,38 @@ class ConversationResolveResult(NamedTuple):
     conversation: ConversationData
 
 
+def _conversation_allows_root_agent_switch(
+    conversation: ConversationData,
+    *,
+    allow_root_agent_switch: bool,
+) -> bool:
+    """Allow switching for the public chat surface and legacy user-chat rows.
+
+    Older user-chat conversations predate ``origin_type`` and therefore have
+    ``None`` here. Explicit non-user origins remain pinned to their stored
+    agent through the normal scope check.
+    """
+    origin_type = getattr(conversation, "origin_type", None)
+    return allow_root_agent_switch and origin_type in (None, "user_chat")
+
+
 async def _require_existing_origin_conversation_access(
     conversation: ConversationData,
     *,
     current_user: AuthenticatedPrincipal,
     agent_id: str,
+    allow_root_agent_switch: bool = False,
 ) -> None:
     await require_conversation_access(
         conversation.id,
         current_user.user_id,
         required_access_level="editor",
     )
-    require_conversation_agent_scope(conversation, agent_id)
+    if not _conversation_allows_root_agent_switch(
+        conversation,
+        allow_root_agent_switch=allow_root_agent_switch,
+    ):
+        require_conversation_agent_scope(conversation, agent_id)
 
 
 async def _sync_existing_origin_conversation(
@@ -686,6 +710,7 @@ async def _resolve_origin_conversation_before_sync(
     origin_metadata: dict[str, Any] | None,
     access_grants: list[dict[str, Any]] | None,
     context_refs: list[dict[str, Any]] | None,
+    allow_root_agent_switch: bool = False,
     before_origin_create: Callable[[], Awaitable[None]] | None = None,
 ) -> ConversationResolveResult:
     """Resolve an origin row without mutating an existing conversation before staged sync."""
@@ -701,6 +726,7 @@ async def _resolve_origin_conversation_before_sync(
             existing,
             current_user=current_user,
             agent_id=agent_id,
+            allow_root_agent_switch=allow_root_agent_switch,
         )
         return ConversationResolveResult(was_created=False, conversation=existing)
 
@@ -722,6 +748,7 @@ async def _resolve_origin_conversation_before_sync(
             conversation,
             current_user=current_user,
             agent_id=agent_id,
+            allow_root_agent_switch=allow_root_agent_switch,
         )
     return ConversationResolveResult(was_created=was_created, conversation=conversation)
 
@@ -739,6 +766,7 @@ async def _resolve_or_create_conversation(
     access_grants: list[dict[str, Any]] | None = None,
     context_refs: list[dict[str, Any]] | None = None,
     managed_access_grant_sources: frozenset[str] | None = None,
+    allow_root_agent_switch: bool = False,
 ) -> ConversationResolveResult:
     """Resolve a conversation handle for a request, creating it when absent.
 
@@ -754,7 +782,11 @@ async def _resolve_or_create_conversation(
                 status_code=404,
                 detail=f"Conversation {requested_conversation_id} not found.",
             )
-        require_conversation_agent_scope(existing, agent_id)
+        if not _conversation_allows_root_agent_switch(
+            existing,
+            allow_root_agent_switch=allow_root_agent_switch,
+        ):
+            require_conversation_agent_scope(existing, agent_id)
         requested_agent_lab_origin = origin_type == AGENT_LAB_ORIGIN_TYPE
         existing_agent_lab_origin = getattr(existing, "origin_type", None) == AGENT_LAB_ORIGIN_TYPE
         if (requested_agent_lab_origin or existing_agent_lab_origin) and not is_agent_lab_child_conversation(existing):
@@ -784,6 +816,7 @@ async def _resolve_or_create_conversation(
                 conv,
                 current_user=current_user,
                 agent_id=agent_id,
+                allow_root_agent_switch=allow_root_agent_switch,
             )
             await _sync_existing_origin_conversation(
                 conv,
@@ -805,6 +838,33 @@ async def _resolve_or_create_conversation(
         context_refs=context_refs,
     )
     return ConversationResolveResult(was_created=True, conversation=conv)
+
+
+async def _switch_conversation_agent_for_turn(
+    conversation: ConversationData,
+    *,
+    agent_id: str,
+    agent_name: str,
+) -> ConversationData:
+    """Persist the root agent selected for the next user-chat turn."""
+    if AgentFactory.inherits_parent_tools(agent_name):
+        raise HTTPException(
+            status_code=400,
+            detail={
+                "error_code": "agent_not_chat_root",
+                "message": f"Agent {agent_name} cannot be selected as a chat root.",
+            },
+        )
+    if getattr(conversation, "agent_id", None) == agent_id:
+        return conversation
+
+    updated = await ConversationService.update_conversation(
+        conversation.id,
+        agent_id=agent_id,
+    )
+    if updated is None:
+        raise HTTPException(status_code=404, detail=f"Conversation {conversation.id} not found.")
+    return updated
 
 
 async def _chat_response_payload(
@@ -1669,6 +1729,7 @@ async def chat_with_agent(
         id=id,
         current_user=current_user,
         credentials=credentials,
+        allow_root_agent_switch=True,
     )
 
 
@@ -1823,6 +1884,7 @@ async def _chat_with_agent_impl(
     credentials: HTTPAuthorizationCredentials | None,
     machine_scope_overrides: tuple[str, ...] | None = None,
     eval_fixture_set: str | None = None,
+    allow_root_agent_switch: bool = False,
 ) -> Any:
     """Execute an agent with the given message (tenant-scoped, user or machine auth).
 
@@ -1853,7 +1915,9 @@ async def _chat_with_agent_impl(
             current_user=current_user,
             stream=request.stream,
             lock_conversation_id=_chat_request_lock_conversation_id(
-                requested_conversation_id, user_id=current_user.user_id
+                requested_conversation_id,
+                user_id=current_user.user_id,
+                agent_id=id,
             ),
             lock_message_id=message_id,
             lock_ttl_sec=request_lock_ttl_sec,
@@ -1983,6 +2047,7 @@ async def _chat_with_agent_impl(
                 origin_metadata=origin_metadata,
                 access_grants=access_grants,
                 context_refs=context_refs,
+                allow_root_agent_switch=allow_root_agent_switch,
                 before_origin_create=before_origin_create,
             )
             origin_sync_pending = _stage_existing_origin_sync(
@@ -2002,10 +2067,16 @@ async def _chat_with_agent_impl(
                 access_grants=access_grants,
                 context_refs=context_refs,
                 managed_access_grant_sources=_managed_access_grant_sources_for_request(request),
+                allow_root_agent_switch=allow_root_agent_switch,
             )
         is_new_conversation = resolve_result.was_created
         conversation = resolve_result.conversation
         conversation_id = conversation.id
+        root_agent_switch_requested = (
+            not is_new_conversation
+            and allow_root_agent_switch
+            and getattr(conversation, "agent_id", None) != agent_db_id
+        )
         # Detailed debug capture (phase-trace rows + durable LLM request
         # snapshots) is opt-in: only for Agent Lab child lanes or when the
         # request explicitly asks for it. The same effective flag propagates to
@@ -2021,7 +2092,7 @@ async def _chat_with_agent_impl(
         # a direct replay/recovery response via _existing_chat_turn_response,
         # whose shape differs from the background _recover_duplicate_detached_stream
         # relay path — deferring it would change the duplicate-response contract.
-        if not is_new_conversation and not request.regenerate_after_user_part_id:
+        if not is_new_conversation and not request.regenerate_after_user_part_id and not root_agent_switch_requested:
             existing_response = await _existing_chat_response_payload(conversation_id, message_id)
             if existing_response is not None:
                 await _cancel_and_drain_tasks(chat_setup_tasks)
@@ -2067,6 +2138,16 @@ async def _chat_with_agent_impl(
             allowed_kb_ids = await allowed_kb_ids_task
             if allowed_kb_ids is not None:
                 set_knowledge_bases(allowed_kb_ids)
+
+        # Persist a root-agent change only after request-level validation has
+        # succeeded. A failed tool/goal/KB preflight must not retarget the
+        # conversation for a turn that never ran.
+        if not is_new_conversation and allow_root_agent_switch:
+            conversation = await _switch_conversation_agent_for_turn(
+                conversation,
+                agent_id=agent_db_id,
+                agent_name=agent.name,
+            )
 
         if request.stream:
             runtime_call_id = _runtime_call_id(request, "agent")
@@ -2355,6 +2436,9 @@ async def _chat_with_agent_impl(
         except HTTPException as exc:
             await _assign_non_stream_run_id_after_preflight_failure(exc)
             if request.regenerate_after_user_part_id or not _is_duplicate_user_message_error(exc):
+                await lifecycle.fail(status="failed", error_info=_error_info(exc, lifecycle.runtime_call_id))
+                raise
+            if root_agent_switch_requested:
                 await lifecycle.fail(status="failed", error_info=_error_info(exc, lifecycle.runtime_call_id))
                 raise
             existing_response = await _existing_chat_response_payload(conversation_id, message_id)

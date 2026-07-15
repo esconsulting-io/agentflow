@@ -15,6 +15,7 @@ from fastapi import APIRouter, Depends
 
 from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.sub_agent import SubAgent
 from framework.database.connection import get_database
@@ -124,6 +125,7 @@ async def list_agents() -> list[dict]:
         )
         agent_dict["id"] = cfg.id
         agent_dict["tool_count"] = tool_assignments.tool_count
+        agent_dict["can_be_chat_root"] = not AgentFactory.inherits_parent_tools(agent.name)
         agent_dict["status"] = "active"
         response_agents.append(agent_dict)
 

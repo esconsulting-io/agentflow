@@ -1207,7 +1207,7 @@ async def test_chat_releases_lock_on_http_exception_before_handoff(monkeypatch):
         )
 
     assert exc_info.value.status_code == 400
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -1231,7 +1231,7 @@ async def test_chat_cancels_started_pre_llm_tasks_when_prompt_configs_fail(monke
     assert exc_info.value.status_code == 500
     assert attachment_task_started.is_set()
     assert attachment_task_cancelled.is_set()
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -1248,7 +1248,7 @@ async def test_chat_releases_lock_after_non_stream_completion(monkeypatch):
     )
 
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -1457,7 +1457,7 @@ async def test_chat_non_stream_client_disconnect_lets_run_complete(monkeypatch):
     await asyncio.wait_for(orphaned[0], timeout=2)
 
     finish_run_mock.assert_awaited_once_with(run_id="run-chat-test", status="completed", error_info=None)
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -1510,7 +1510,7 @@ async def test_chat_non_stream_orphaned_failure_finalizes_run(monkeypatch):
     assert finish_run_mock.await_args.kwargs["status"] == "failed"
     assert finish_run_mock.await_args.kwargs["error_info"]["error_type"] == "RuntimeError"
     persist_error_mock.assert_awaited_once()
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -1739,7 +1739,12 @@ async def test_chat_auto_skips_pending_question_for_fresh_prompt(monkeypatch):
         lock_acquired=True,
         ensure_conversation_result=exec_mod.ConversationResolveResult(
             was_created=False,
-            conversation=SimpleNamespace(id="conv-lock", origin_type="user_chat", metadata={}),
+            conversation=SimpleNamespace(
+                id="conv-lock",
+                agent_id="AnyAgent",
+                origin_type="user_chat",
+                metadata={},
+            ),
         ),
     )
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
@@ -1803,7 +1808,12 @@ async def test_chat_existing_conversation_runs_dedup_replay_query(monkeypatch):
         lock_acquired=True,
         ensure_conversation_result=exec_mod.ConversationResolveResult(
             was_created=False,
-            conversation=SimpleNamespace(id="conv-lock", origin_type="user_chat", metadata={}),
+            conversation=SimpleNamespace(
+                id="conv-lock",
+                agent_id="AnyAgent",
+                origin_type="user_chat",
+                metadata={},
+            ),
         ),
     )
     existing_response_mock = AsyncMock(return_value=None)
@@ -1822,6 +1832,61 @@ async def test_chat_existing_conversation_runs_dedup_replay_query(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_chat_root_switch_skips_replay_for_previous_agent_turn(monkeypatch):
+    from app.endpoints import execution as exec_mod
+    from framework.agents.agent import Agent
+
+    _patch_common_chat_dependencies(
+        monkeypatch,
+        exec_mod,
+        lock_acquired=True,
+        ensure_conversation_result=exec_mod.ConversationResolveResult(
+            was_created=False,
+            conversation=SimpleNamespace(
+                id="conv-lock",
+                agent_id="OtherAgent",
+                origin_type="user_chat",
+                metadata={},
+            ),
+        ),
+    )
+    existing_response_mock = AsyncMock(
+        return_value={"already_processed": True, "conversation_id": "conv-lock", "message_id": "msg-lock"}
+    )
+    switch_mock = AsyncMock(
+        return_value=SimpleNamespace(
+            id="conv-lock",
+            agent_id="AnyAgent",
+            origin_type="user_chat",
+            metadata={},
+        )
+    )
+    monkeypatch.setattr(exec_mod, "_existing_chat_response_payload", existing_response_mock)
+    monkeypatch.setattr(exec_mod, "_switch_conversation_agent_for_turn", switch_mock)
+    monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
+
+    response = await exec_mod.chat_with_agent(
+        _build_request(exec_mod, stream=False),
+        id="AnyAgent",
+        current_user=TEST_USER,
+        credentials=None,
+    )
+
+    _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
+    existing_response_mock.assert_not_awaited()
+    switch_mock.assert_awaited_once_with(
+        SimpleNamespace(
+            id="conv-lock",
+            agent_id="OtherAgent",
+            origin_type="user_chat",
+            metadata={},
+        ),
+        agent_id="AnyAgent",
+        agent_name="TestAgent",
+    )
+
+
+@pytest.mark.asyncio
 async def test_chat_duplicate_insert_replays_existing_response(monkeypatch):
     from app.endpoints import execution as exec_mod
     from framework.agents.agent import Agent
@@ -1832,7 +1897,12 @@ async def test_chat_duplicate_insert_replays_existing_response(monkeypatch):
         lock_acquired=True,
         ensure_conversation_result=exec_mod.ConversationResolveResult(
             was_created=False,
-            conversation=SimpleNamespace(id="conv-lock", origin_type="user_chat", metadata={}),
+            conversation=SimpleNamespace(
+                id="conv-lock",
+                agent_id="AnyAgent",
+                origin_type="user_chat",
+                metadata={},
+            ),
         ),
     )
     existing_response = {
@@ -1887,7 +1957,12 @@ async def test_chat_stream_duplicate_insert_returns_recovery_event_after_loading
         lock_acquired=True,
         ensure_conversation_result=exec_mod.ConversationResolveResult(
             was_created=False,
-            conversation=SimpleNamespace(id="conv-lock", origin_type="user_chat", metadata={}),
+            conversation=SimpleNamespace(
+                id="conv-lock",
+                agent_id="AnyAgent",
+                origin_type="user_chat",
+                metadata={},
+            ),
         ),
     )
     existing_response = {
@@ -1958,7 +2033,7 @@ async def test_chat_stream_duplicate_insert_returns_recovery_event_after_loading
     # Existing conversation → the turn-serialization guard also acquires and
     # releases its conversation-scoped lease, so the per-turn request lock
     # release is one of two awaited releases.
-    release_lock_mock.assert_any_await("syncly", "conv-lock", "msg-lock", owner_token=None)
+    release_lock_mock.assert_any_await("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
     persist_user_message_mock.assert_awaited_once()
     gather_attachments_mock.assert_awaited_once()
     start_run_mock.assert_awaited_once()
@@ -2077,7 +2152,7 @@ async def test_chat_stream_duplicate_insert_race_returns_recovery_event(monkeypa
     # First message (conversation_id=None) now locks on the per-user new-thread
     # namespace keyed on the client message_id, so a retried first submit can't
     # double-bill — while a different user reusing the same message_id won't collide.
-    new_thread_key = f"{exec_mod._NEW_THREAD_LOCK_NAMESPACE}:{TEST_USER.user_id}"
+    new_thread_key = f"{exec_mod._NEW_THREAD_LOCK_NAMESPACE}:{TEST_USER.user_id}:agent:AnyAgent"
     # The first-message lock keys on the per-user new-thread namespace. Resolution
     # reports was_created=False (the losing side of an origin-dedup race), so the
     # turn-serialization guard also acquires its conversation-scoped lock — two
@@ -2324,7 +2399,11 @@ async def test_chat_schedules_title_for_existing_placeholder_conversation(monkey
         ensure_conversation_result=exec_mod.ConversationResolveResult(
             was_created=False,
             conversation=SimpleNamespace(
-                id="conv_untitled", origin_type="user_chat", metadata={}, title="New Conversation"
+                id="conv_untitled",
+                agent_id="AnyAgent",
+                origin_type="user_chat",
+                metadata={},
+                title="New Conversation",
             ),
         ),
     )
@@ -2360,7 +2439,13 @@ async def test_chat_does_not_regenerate_existing_custom_title(monkeypatch):
         lock_acquired=True,
         ensure_conversation_result=exec_mod.ConversationResolveResult(
             was_created=False,
-            conversation=SimpleNamespace(id="conv_titled", origin_type="user_chat", metadata={}, title="QBR Prep"),
+            conversation=SimpleNamespace(
+                id="conv_titled",
+                agent_id="AnyAgent",
+                origin_type="user_chat",
+                metadata={},
+                title="QBR Prep",
+            ),
         ),
     )
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
@@ -2395,7 +2480,12 @@ async def test_existing_conversation_origin_controls_day_at_a_glance_side_effect
         lock_acquired=True,
         ensure_conversation_result=exec_mod.ConversationResolveResult(
             was_created=False,
-            conversation=SimpleNamespace(id="conv_test", origin_type="user_chat", metadata={}),
+            conversation=SimpleNamespace(
+                id="conv_test",
+                agent_id="AnyAgent",
+                origin_type="user_chat",
+                metadata={},
+            ),
         ),
     )
     monkeypatch.setattr(Agent, "_rebuild_llm_history_from_parts", AsyncMock(return_value=([], [])))
@@ -2499,7 +2589,7 @@ async def test_chat_stream_reports_conversation_run_start_failure_after_early_ha
     assert events[-1]["type"] == "error"
     assert events[-1]["content"]["error_type"] == "HTTPException"
     assert "conversation run tracking could not start" in events[-1]["content"]["error_message"]
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
     persist_error_mock.assert_awaited_once()
 
 
@@ -2670,7 +2760,7 @@ async def test_chat_stream_preflight_failure_cancels_setup_tasks_when_fire_and_f
 
     assert kb_cancelled.is_set()
     assert artifact_cancelled.is_set()
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -2909,7 +2999,7 @@ async def test_chat_kb_search_rejects_mixed_assigned_and_denied_kbs(monkeypatch)
     )
     search_knowledge_bases.assert_not_awaited()
     assert fake_agent.run_kwargs == []
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -3173,7 +3263,7 @@ async def test_chat_streaming_rejects_capacity_before_persisting_user_message(mo
     assert exc_info.value.status_code == 503
     acquire_sse_mock.assert_awaited_once()
     persist_user_message_mock.assert_not_awaited()
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -3440,7 +3530,7 @@ async def test_chat_releases_lock_on_unexpected_error_before_handoff(monkeypatch
         )
 
     assert exc_info.value.status_code == 500
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
 
 
 @pytest.mark.asyncio
@@ -3645,7 +3735,7 @@ async def test_chat_finalizes_conversation_run_on_cancellation_before_handoff(mo
             credentials=None,
         )
 
-    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token=None)
+    release_lock_mock.assert_awaited_once_with("syncly", "conv-lock:agent:AnyAgent", "msg-lock", owner_token=None)
     finish_run_mock.assert_awaited_once_with(
         run_id="run-chat-cancelled",
         status="cancelled",
@@ -3657,7 +3747,12 @@ def _continuation_conversation_result(exec_mod, *, conversation_id: str = "conv-
     """Resolve to an existing (not newly created) conversation for serialization tests."""
     return exec_mod.ConversationResolveResult(
         was_created=False,
-        conversation=SimpleNamespace(id=conversation_id, origin_type="user_chat", metadata={}),
+        conversation=SimpleNamespace(
+            id=conversation_id,
+            agent_id="AnyAgent",
+            origin_type="user_chat",
+            metadata={},
+        ),
     )
 
 
@@ -3803,7 +3898,7 @@ async def test_chat_first_message_without_conversation_id_locks_on_message_id(mo
     # The first message locked on the per-user new-thread namespace, not the
     # conversation id — the user segment keeps two users in one tenant who reuse
     # the same client message_id from colliding.
-    new_thread_key = f"{exec_mod._NEW_THREAD_LOCK_NAMESPACE}:{TEST_USER.user_id}"
+    new_thread_key = f"{exec_mod._NEW_THREAD_LOCK_NAMESPACE}:{TEST_USER.user_id}:agent:AnyAgent"
     assert (new_thread_key, "msg-lock") in captured_keys
 
     # A retry with the same message_id and no conversation_id is rejected before it
@@ -3924,10 +4019,18 @@ async def test_chat_new_thread_lock_is_per_user_so_two_users_same_message_id_bot
     assert len(resolved_ids) == 2
 
     # The two new-thread lock keys differ only by user segment.
-    key_a = exec_mod._chat_request_lock_conversation_id(None, user_id=TEST_USER.user_id)
-    key_b = exec_mod._chat_request_lock_conversation_id(None, user_id=SECOND_TENANT_USER.user_id)
+    key_a = exec_mod._chat_request_lock_conversation_id(
+        None,
+        user_id=TEST_USER.user_id,
+        agent_id="MainAgent",
+    )
+    key_b = exec_mod._chat_request_lock_conversation_id(
+        None,
+        user_id=SECOND_TENANT_USER.user_id,
+        agent_id="MainAgent",
+    )
     assert key_a != key_b
-    assert key_a == f"{exec_mod._NEW_THREAD_LOCK_NAMESPACE}:{TEST_USER.user_id}"
+    assert key_a == f"{exec_mod._NEW_THREAD_LOCK_NAMESPACE}:{TEST_USER.user_id}:agent:MainAgent"
 
 
 @pytest.mark.asyncio

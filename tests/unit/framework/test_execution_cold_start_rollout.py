@@ -578,6 +578,7 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
             was_created=False,
             conversation=SimpleNamespace(
                 id="conv_test",
+                agent_id="agent-db-id",
                 origin_type="user_chat",
                 metadata={},
                 title="Existing Conversation",
@@ -754,6 +755,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
 
     class _FakeConversation:
         id = "conv_test"
+        agent_id = "AnyAgent"
         title = "Existing Conversation"
         metadata = {}
 
@@ -922,7 +924,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     # per-turn dedup lock is released only when the stream finishes.
     assert release_calls == [
         ("syncly", "conv_test", exec_mod._CONVERSATION_TURN_LOCK_MESSAGE),
-        ("syncly", "conv-stream-dedup", "msg-stream-dedup"),
+        ("syncly", "conv-stream-dedup:agent:AnyAgent", "msg-stream-dedup"),
     ]
 
 

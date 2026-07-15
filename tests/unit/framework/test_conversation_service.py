@@ -232,6 +232,19 @@ async def test_read_filter_services_default_viewer_to_user_id_for_access_level()
 
 
 @pytest.mark.asyncio
+async def test_update_conversation_can_change_agent() -> None:
+    db = AsyncMock()
+    updated = SimpleNamespace(id="conv_1", agent_id="agent_new")
+    db.update_conversation.return_value = updated
+
+    with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
+        result = await ConversationService.update_conversation("conv_1", agent_id="agent_new")
+
+    assert result is updated
+    db.update_conversation.assert_awaited_once_with("conv_1", {"agent_id": "agent_new"})
+
+
+@pytest.mark.asyncio
 async def test_read_filter_services_reject_distinct_attention_and_viewer_users() -> None:
     db = AsyncMock()
     db.list_conversations.return_value = []
