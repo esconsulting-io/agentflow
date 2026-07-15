@@ -14,6 +14,22 @@ _TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _CLASS_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+$")
 
 
+def _validate_mention_key(value: str) -> str:
+    if value != value.strip():
+        raise ValueError("cannot include leading or trailing whitespace")
+    if not _KEY_RE.fullmatch(value):
+        raise ValueError(f"must match {MENTION_KEY_PATTERN}")
+    return value
+
+
+def _validate_mention_trigger(value: str) -> str:
+    if value != value.strip():
+        raise ValueError("trigger cannot include leading or trailing whitespace")
+    if any(ch.isspace() for ch in value):
+        raise ValueError("trigger cannot contain whitespace")
+    return value
+
+
 class MentionDisplayConfig(BaseModel):
     """Stable UI contract for rendering a mention type in pickers and badges."""
 
@@ -196,22 +212,12 @@ class MentionDefinition(BaseModel):
     @field_validator("key", "provider_key")
     @classmethod
     def _validate_key(cls, value: str) -> str:
-        if value != value.strip():
-            raise ValueError("cannot include leading or trailing whitespace")
-        if not _KEY_RE.fullmatch(value):
-            raise ValueError(f"must match {MENTION_KEY_PATTERN}")
-        return value
+        return _validate_mention_key(value)
 
     @field_validator("trigger")
     @classmethod
     def _validate_trigger(cls, value: str) -> str:
-        if value != value.strip():
-            raise ValueError("trigger cannot include leading or trailing whitespace")
-        if not value:
-            raise ValueError("trigger cannot be empty")
-        if any(ch.isspace() for ch in value):
-            raise ValueError("trigger cannot contain whitespace")
-        return value
+        return _validate_mention_trigger(value)
 
     @field_validator("display_config")
     @classmethod
@@ -227,6 +233,40 @@ class MentionDefinition(BaseModel):
     @classmethod
     def _validate_hover_config(cls, value: dict[str, Any]) -> dict[str, Any]:
         return MentionHoverConfig(**value).model_dump(mode="python", exclude_none=True)
+
+
+class MentionSource(BaseModel):
+    """Developer-authored template for one tenant-configurable live source."""
+
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    key: str = Field(min_length=1, max_length=64, pattern=MENTION_KEY_PATTERN)
+    label: str = Field(min_length=1, max_length=255)
+    description: str = Field(default="", max_length=1024)
+    trigger: str = Field(default="@", min_length=1, max_length=MENTION_TRIGGER_MAX_CHARS)
+    icon: str = Field(default="keyword-tag", max_length=100)
+    icon_color: str = Field(default="gray", max_length=64)
+    source_config: dict[str, Any]
+    display_config: MentionDisplayConfig = Field(default_factory=MentionDisplayConfig)
+    drawer_config: MentionDrawerConfig = Field(default_factory=MentionDrawerConfig)
+    hover_config: MentionHoverConfig = Field(default_factory=MentionHoverConfig)
+    enrichment_config: dict[str, Any] = Field(default_factory=dict)
+
+    @field_validator("key")
+    @classmethod
+    def _validate_source_key(cls, value: str) -> str:
+        return _validate_mention_key(value)
+
+    @field_validator("trigger")
+    @classmethod
+    def _validate_source_trigger(cls, value: str) -> str:
+        return _validate_mention_trigger(value)
+
+
+class MentionSourceCatalogEntry(MentionSource):
+    provider_key: str = Field(min_length=1, max_length=64, pattern=MENTION_KEY_PATTERN)
+    integration_id: str | None = None
+    group: str = Field(min_length=1, max_length=255)
 
 
 class MentionOption(BaseModel):

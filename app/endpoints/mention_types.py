@@ -18,8 +18,23 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from framework.database.connection import get_database
 from framework.mentions.catalog import get_mention_type, list_mention_types, mention_type_to_dict
-from framework.mentions.models import MENTION_KEY_PATTERN, MentionDefinition, MentionSearchContext
-from framework.mentions.providers import MentionProviderError, get_provider, list_provider_metadata, search_mentions
+from framework.mentions.defaults import get_builtin_mention_definitions
+from framework.mentions.models import (
+    MENTION_KEY_PATTERN,
+    MentionDefinition,
+    MentionSearchContext,
+    MentionSourceCatalogEntry,
+)
+from framework.mentions.providers import (
+    MentionProviderError,
+    MentionSourceUnavailableError,
+    filter_available_mention_definitions,
+    get_provider,
+    list_available_mention_sources,
+    list_provider_metadata,
+    require_mention_provider_available,
+    search_mentions,
+)
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 
 router = APIRouter(tags=["mention-types"])
@@ -73,7 +88,7 @@ def _validate_definition_payload(
     payload: MentionTypeCreateRequest | MentionTypeUpdateRequest,
     *,
     existing_definition: MentionDefinition | None = None,
-) -> None:
+) -> MentionDefinition:
     if isinstance(payload, MentionTypeCreateRequest):
         data = {"id": "preview", **payload.model_dump()}
     elif existing_definition is not None:
@@ -98,9 +113,17 @@ def _validate_definition_payload(
             detail=f"Mention provider '{provider.key}' is not available for tenant-configured mention types yet.",
         )
     try:
-        provider.validate_source_config(candidate.source_config)
+        provider.validate_configurable_source(candidate.source_config)
     except MentionProviderError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
+    return candidate
+
+
+async def _require_source_available(definition: MentionDefinition) -> None:
+    try:
+        await require_mention_provider_available(get_provider(definition.provider_key))
+    except MentionSourceUnavailableError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
 
 
 async def _definition_response(db, id_or_key: str) -> dict[str, Any]:
@@ -143,13 +166,15 @@ async def _list_agent_mention_types(db: Any, agent: Any) -> list[MentionDefiniti
     definitions = await list_mention_types(db, enabled_only=False)
     mention_type_keys = _agent_mention_type_keys(agent)
     if mention_type_keys is None:
-        return [definition for definition in definitions if definition.is_enabled]
+        selected = [definition for definition in definitions if definition.is_enabled]
+        return await filter_available_mention_definitions(selected)
 
     by_key = {definition.key: definition for definition in definitions}
     missing_keys = [key for key in mention_type_keys if key not in by_key]
     if missing_keys:
         raise HTTPException(status_code=500, detail=f"Agent mention type keys not found: {', '.join(missing_keys)}")
-    return [by_key[key] for key in mention_type_keys if by_key[key].is_enabled]
+    selected = [by_key[key] for key in mention_type_keys if by_key[key].is_enabled]
+    return await filter_available_mention_definitions(selected)
 
 
 async def _search_definition_options(
@@ -167,6 +192,8 @@ async def _search_definition_options(
             limit=limit,
             context=MentionSearchContext(current_user=current_user, agent_id=agent_id),
         )
+    except MentionSourceUnavailableError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from None
     except MentionProviderError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
@@ -180,7 +207,19 @@ async def get_mention_types(enabled_only: bool = Query(False)):
 
 @router.get("/mention-types/providers", summary="List Mention Type Providers", dependencies=[Depends(get_current_user)])
 async def get_mention_type_providers():
+    get_builtin_mention_definitions()
     return list_provider_metadata()
+
+
+@router.get(
+    "/mention-types/sources",
+    summary="List Available Mention Sources",
+    response_model=list[MentionSourceCatalogEntry],
+    dependencies=[Depends(get_current_user)],
+)
+async def get_mention_sources():
+    get_builtin_mention_definitions()
+    return await list_available_mention_sources()
 
 
 @router.get("/mention-types/{id_or_key}", summary="Get Mention Type", dependencies=[Depends(get_current_user)])
@@ -194,7 +233,8 @@ async def create_mention_type(
     request: MentionTypeCreateRequest, current_user: AuthenticatedPrincipal = Depends(get_current_user)
 ):
     await _require_mention_type_admin(current_user)
-    _validate_definition_payload(request)
+    candidate = _validate_definition_payload(request)
+    await _require_source_available(candidate)
     db = await get_database()
     if await get_mention_type(db, request.key) is not None:
         raise HTTPException(status_code=409, detail=f"Mention type '{request.key}' already exists.")
@@ -229,7 +269,9 @@ async def update_mention_type(
     if definition is None:
         raise HTTPException(status_code=404, detail=f"Mention type '{id_or_key}' not found.")
     _guard_system_definition(definition)
-    _validate_definition_payload(request, existing_definition=definition)
+    candidate = _validate_definition_payload(request, existing_definition=definition)
+    if {"provider_key", "source_config"} & request.model_fields_set:
+        await _require_source_available(candidate)
     row = await db.update_db_mention_type(
         definition.id,
         label=request.label,

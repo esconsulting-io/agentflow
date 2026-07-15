@@ -3,10 +3,23 @@ from __future__ import annotations
 from html import escape
 from typing import Any
 
-from framework.mentions.models import MentionDefinition, MentionHydrationResult, MentionOption, MentionSearchContext
+from framework.integrations.availability import get_integration_availability
+from framework.integrations.manifests import get_integration_manifest, is_integration_provider_id
+from framework.mentions.models import (
+    MentionDefinition,
+    MentionHydrationResult,
+    MentionOption,
+    MentionSearchContext,
+    MentionSource,
+    MentionSourceCatalogEntry,
+)
 
 
 class MentionProviderError(RuntimeError):
+    pass
+
+
+class MentionSourceUnavailableError(MentionProviderError):
     pass
 
 
@@ -20,9 +33,16 @@ class MentionSearchProvider:
     generic_hydration_available = True
     custom_config_available = True
     config_schema: dict[str, Any] = {}
+    integration_id: str | None = None
+    sources: tuple[MentionSource, ...] = ()
 
     def validate_source_config(self, source_config: dict[str, Any]) -> None:
         _ = source_config
+
+    def validate_configurable_source(self, source_config: dict[str, Any]) -> None:
+        self.validate_source_config(source_config)
+        if self.sources and not any(source.source_config == source_config for source in self.sources):
+            raise MentionProviderError(f"Mention provider '{self.key}' does not expose that configurable source.")
 
     async def search(
         self,
@@ -198,6 +218,10 @@ def register_placeholder_mention_provider(key: str, label: str, description: str
 
 
 def register_mention_provider(provider: MentionSearchProvider) -> None:
+    if provider.integration_id is not None and not is_integration_provider_id(provider.integration_id):
+        raise ValueError(
+            f"Mention provider '{provider.key}' references unknown integration id '{provider.integration_id}'."
+        )
     _PROVIDERS[provider.key] = provider
 
 
@@ -222,6 +246,7 @@ def list_provider_metadata() -> list[dict[str, Any]]:
             "generic_hydration_available": provider.generic_hydration_available,
             "custom_config_available": provider.custom_config_available,
             "config_schema": provider.config_schema,
+            "integration_id": provider.integration_id,
         }
         for provider in sorted(_PROVIDERS.values(), key=lambda item: item.label.lower())
     ]
@@ -234,6 +259,68 @@ def get_provider(provider_key: str) -> MentionSearchProvider:
     return provider
 
 
+async def _mention_provider_unavailable_reason(provider: MentionSearchProvider) -> str | None:
+    if provider.integration_id is None:
+        return None
+    availability = await get_integration_availability(provider.integration_id)
+    if availability.configured:
+        return None
+    if availability.reason is not None:
+        return availability.reason
+    integration = get_integration_manifest(provider.integration_id)
+    return f"{integration.display_name} integration is not configured."
+
+
+async def require_mention_provider_available(provider: MentionSearchProvider) -> None:
+    reason = await _mention_provider_unavailable_reason(provider)
+    if reason is not None:
+        raise MentionSourceUnavailableError(reason)
+
+
+async def list_available_mention_sources() -> list[MentionSourceCatalogEntry]:
+    sources: list[MentionSourceCatalogEntry] = []
+    for provider in sorted(
+        _PROVIDERS.values(),
+        key=lambda item: (item.integration_id is not None, item.label.casefold()),
+    ):
+        if not provider.sources:
+            continue
+        if await _mention_provider_unavailable_reason(provider) is not None:
+            continue
+        group = (
+            get_integration_manifest(provider.integration_id).display_name
+            if provider.integration_id is not None
+            else "Workspace data"
+        )
+        sources.extend(
+            MentionSourceCatalogEntry(
+                **source.model_dump(mode="python"),
+                provider_key=provider.key,
+                integration_id=provider.integration_id,
+                group=group,
+            )
+            for source in provider.sources
+        )
+    return sources
+
+
+async def filter_available_mention_definitions(
+    definitions: list[MentionDefinition],
+) -> list[MentionDefinition]:
+    availability_by_provider: dict[str, bool] = {}
+    for definition in definitions:
+        provider = get_provider(definition.provider_key)
+        if provider.integration_id is None or provider.key in availability_by_provider:
+            continue
+        availability_by_provider[provider.key] = await _mention_provider_unavailable_reason(provider) is None
+    return [
+        definition
+        for definition in definitions
+        if get_provider(definition.provider_key).integration_id is None
+        or availability_by_provider[definition.provider_key]
+    ]
+
+
 async def search_mentions(
     definition: MentionDefinition,
     *,
@@ -242,6 +329,7 @@ async def search_mentions(
     context: MentionSearchContext | None = None,
 ) -> list[dict[str, Any]]:
     provider = get_provider(definition.provider_key)
+    await require_mention_provider_available(provider)
     results = await provider.search(definition, query=query, limit=limit, context=context)
     return [result.model_dump(mode="json") for result in results]
 
@@ -265,6 +353,7 @@ async def hydrate_mention_context(
     ref: dict[str, Any] | None = None,
 ) -> dict[str, Any] | None:
     provider = get_provider(definition.provider_key)
+    await require_mention_provider_available(provider)
     hydrated = await provider.hydrate(definition, ref_id=ref_id, ref_name=ref_name, ref=ref)
     if hydrated is None:
         return None

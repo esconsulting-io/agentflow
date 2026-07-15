@@ -57,6 +57,7 @@ BUILTIN_UI_ICON_KEYS = frozenset(
         "google_drive",
         "group",
         "keyword-tag",
+        "kpi",
         "linear",
         "link",
         "list_bullet",

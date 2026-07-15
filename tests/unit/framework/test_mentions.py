@@ -14,6 +14,7 @@ from app.endpoints.mention_types import (
     _guard_unreferenced_definition,
     _list_agent_mention_types,
     _validate_definition_payload,
+    get_mention_sources,
     update_mention_type_availability,
 )
 from app.endpoints.shared import AgentConfigUpdate
@@ -21,7 +22,12 @@ from framework.context.resolvers.dynamic_mentions import resolve_dynamic_mention
 from framework.mentions.catalog import get_mention_type, mention_type_to_dict
 from framework.mentions.defaults import get_builtin_mention_definitions
 from framework.mentions.models import MentionDefinition, MentionSearchContext
-from framework.mentions.providers import MentionProviderError, get_provider, hydrate_mention_context, search_mentions
+from framework.mentions.providers import (
+    MentionProviderError,
+    get_provider,
+    hydrate_mention_context,
+    search_mentions,
+)
 
 
 class _MentionDb:
@@ -645,6 +651,82 @@ async def test_slack_user_search_uses_current_api_schema(monkeypatch):
 
 
 @pytest.mark.asyncio
+async def test_available_sources_follow_integration_availability(monkeypatch):
+    _load_syncly_mention_pack()
+
+    async def disconnected_slack(integration_id):
+        assert integration_id == "slack_agent"
+        return SimpleNamespace(configured=False, reason="Slack integration is not configured.")
+
+    monkeypatch.setattr("framework.mentions.providers.get_integration_availability", disconnected_slack)
+
+    sources = await get_mention_sources()
+
+    assert [source.key for source in sources] == ["active_kpis"]
+    assert sources[0].group == "Workspace data"
+    assert sources[0].provider_key == "syncly_kpi"
+
+
+@pytest.mark.asyncio
+async def test_syncly_kpi_source_searches_active_kpis_and_hydrates_current_overview(monkeypatch):
+    _load_syncly_mention_pack()
+    calls: list[tuple[str, dict]] = []
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        calls.append((operation_name, variables))
+        assert kwargs["prefer_internal_auth"] is True
+        if operation_name == "SearchSynclyKpis":
+            assert "includeArchived: false" in query
+            return {
+                "initiatives": [
+                    {
+                        "uuid": "kpi-1",
+                        "type": "engagement",
+                        "name": "Executive sponsor coverage",
+                        "description": "Accounts with an executive sponsor",
+                        "goal": 90,
+                        "threshold": 75,
+                        "syncStatus": "completed",
+                    }
+                ]
+            }
+        assert operation_name == "ResolveSynclyKpi"
+        return {
+            "initiative": {
+                "uuid": "kpi-1",
+                "type": "engagement",
+                "name": "Executive sponsor coverage",
+                "description": "Accounts with an executive sponsor",
+                "goal": 90,
+                "threshold": 75,
+                "syncStatus": "completed",
+            },
+            "getInitiativeOverview": {"overview": {"compliance": 82}},
+        }
+
+    monkeypatch.setattr("content_packs.syncly.mentions.providers.execute_graphql", fake_execute_graphql)
+    definition = MentionDefinition(
+        id="9f07e681-ae50-4719-96bc-92ddc08723e8",
+        key="priority_kpi",
+        label="Priority KPI",
+        provider_key="syncly_kpi",
+        source_config={"scope": "active"},
+    )
+
+    options = await search_mentions(definition, query="sponsor", limit=5)
+    hydrated = await hydrate_mention_context(definition, ref_id="kpi-1")
+
+    assert [option["id"] for option in options] == ["kpi-1"]
+    assert hydrated is not None
+    assert "Executive sponsor coverage" in hydrated["content"]
+    assert "compliance" in hydrated["content"]
+    assert calls == [
+        ("SearchSynclyKpis", {}),
+        ("ResolveSynclyKpi", {"uuid": "kpi-1", "overviewInput": {"uuid": "kpi-1"}}),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_agent_mention_manifest_uses_configured_keys_in_order():
     _load_syncly_mention_pack()
     agent = SimpleNamespace(config=SimpleNamespace(metadata={"mention_type_keys": ["account", "support_ticket"]}))
@@ -665,6 +747,24 @@ async def test_agent_mention_manifest_filters_tenant_disabled_system_and_custom_
     )
 
     assert definitions == []
+
+
+@pytest.mark.asyncio
+async def test_agent_mention_manifest_excludes_mentions_for_disconnected_integrations(monkeypatch):
+    _load_syncly_mention_pack()
+    agent = SimpleNamespace(
+        config=SimpleNamespace(metadata={"mention_type_keys": ["public_channel", "support_ticket"]})
+    )
+
+    async def disconnected_slack(integration_id):
+        assert integration_id == "slack_agent"
+        return SimpleNamespace(configured=False, reason="Slack integration is not configured.")
+
+    monkeypatch.setattr("framework.mentions.providers.get_integration_availability", disconnected_slack)
+
+    definitions = await _list_agent_mention_types(_ListMentionDb(), agent)
+
+    assert [definition.key for definition in definitions] == ["support_ticket"]
 
 
 @pytest.mark.asyncio
@@ -949,6 +1049,22 @@ def test_mention_type_validation_rejects_placeholder_provider_for_custom_types()
 
     assert exc_info.value.status_code == 400
     assert "not available for tenant-configured mention types" in str(exc_info.value.detail)
+
+
+def test_mention_type_validation_accepts_only_declared_live_sources():
+    _load_syncly_mention_pack()
+    request = MentionTypeCreateRequest(
+        key="priority_kpi",
+        label="Priority KPI",
+        provider_key="syncly_kpi",
+        source_config={"scope": "archived"},
+    )
+
+    with pytest.raises(HTTPException) as exc_info:
+        _validate_definition_payload(request)
+
+    assert exc_info.value.status_code == 400
+    assert "scope" in str(exc_info.value.detail)
 
 
 def test_standalone_agentflow_has_generic_mention_providers():
