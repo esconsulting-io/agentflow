@@ -30,12 +30,13 @@ from framework.services.website_to_brand import (
     _TYPOGRAPHY_STYLE_SCHEMA,
     BrandLinkSuggestion,
     BrandSuggestion,
+    CompanyInformation,
     DesignTokensSuggestion,
     TypographyStyleSuggestion,
     _company_name_from_url,
     _extract_assets,
     _extract_color_hexes,
-    _extract_company_name_hint,
+    _extract_company_information,
     _extract_design_tokens,
     _extract_hero_image_url,
     _extract_profile_with_llm,
@@ -117,6 +118,15 @@ def test_brand_overview_prompt_requires_declarative_agent_context() -> None:
     assert "Write declarative third-person context, not a research summary" in prompt
     assert "Do not describe the research process" in prompt
     assert "leave uncertain details out" in prompt
+
+
+def test_brand_prompt_directs_model_to_reconcile_company_identity_evidence() -> None:
+    prompt = " ".join(_SYSTEM_PROMPT.split())
+    assert "Make a best-effort determination" in prompt
+    assert "Website identity evidence contains source_url and domain and may include company_name_candidate" in prompt
+    assert "Treat company_name_candidate as evidence, not as an authoritative value" in prompt
+    assert "return it instead of null" in prompt
+    assert "A domain-derived candidate is acceptable evidence" in prompt
 
 
 def _fake_llm_response(payload: dict[str, Any]):
@@ -278,8 +288,8 @@ async def test_extract_profile_drops_malformed_entries_keeps_valid() -> None:
 
 
 @pytest.mark.asyncio
-async def test_extract_profile_does_not_force_company_name_hint_when_llm_omits_name() -> None:
-    """Metadata is evidence for the LLM, not a stored company-name fallback."""
+async def test_company_information_invokes_model_without_becoming_fallback() -> None:
+    """Company information is sufficient LLM evidence even without page text."""
     payload = {
         "company_name": None,
         "overview": "Acme builds delightful things.",
@@ -304,15 +314,22 @@ async def test_extract_profile_does_not_force_company_name_hint_when_llm_omits_n
     ):
         mock_service_cls.return_value.create_chat_completion = AsyncMock(return_value=_fake_llm_response(payload))
         suggestion = await _extract_profile_with_llm(
-            "Acme is a company.",
+            "",
             [],
-            company_name_hint="Acme",
+            company_information=CompanyInformation(
+                source_url="https://www.acme.com/",
+                domain="acme.com",
+                company_name_candidate="Acme",
+            ),
         )
 
     assert suggestion.company_name is None
     assert suggestion.overview == "Acme builds delightful things."
     messages = mock_service_cls.return_value.create_chat_completion.await_args.kwargs["messages"]
-    assert "Likely company name from website metadata/domain: Acme" in messages[1]["content"]
+    assert "(page text unavailable)" in messages[1]["content"]
+    assert '"source_url":"https://www.acme.com/"' in messages[1]["content"]
+    assert '"domain":"acme.com"' in messages[1]["content"]
+    assert '"company_name_candidate":"Acme"' in messages[1]["content"]
 
 
 @pytest.mark.asyncio
@@ -479,11 +496,11 @@ async def test_extract_profile_returns_empty_on_non_json_body() -> None:
 
 
 # ---------------------------------------------------------------------------
-# company-name hints — deterministic metadata/domain fallback
+# company information — deterministic website identity evidence
 # ---------------------------------------------------------------------------
 
 
-def test_extract_company_name_hint_prefers_site_metadata() -> None:
+def test_extract_company_information_prefers_site_metadata() -> None:
     html = """
     <html>
       <head>
@@ -493,10 +510,16 @@ def test_extract_company_name_hint_prefers_site_metadata() -> None:
     </html>
     """
 
-    assert _extract_company_name_hint(html, "https://acme.example/") == "Acme Labs"
+    information = _extract_company_information(html, "https://acme.example/")
+
+    assert information == CompanyInformation(
+        source_url="https://acme.example/",
+        domain="acme.example",
+        company_name_candidate="Acme Labs",
+    )
 
 
-def test_extract_company_name_hint_prefers_schema_org_organization() -> None:
+def test_extract_company_information_prefers_schema_org_organization() -> None:
     html = """
     <html>
       <head>
@@ -515,19 +538,25 @@ def test_extract_company_name_hint_prefers_schema_org_organization() -> None:
     metadata = _extract_semantic_metadata(html, "https://acme-robotics.co.uk/")
 
     assert (
-        _extract_company_name_hint(
+        _extract_company_information(
             html,
             "https://acme-robotics.co.uk/",
             semantic_metadata=metadata,
-        )
+        ).company_name_candidate
         == "Acme Robotics"
     )
 
 
-def test_extract_company_name_hint_uses_title_segment_matching_domain() -> None:
+def test_extract_company_information_uses_title_segment_matching_domain() -> None:
     html = "<title>Customer Success Revenue Intelligence | Syncly</title>"
 
-    assert _extract_company_name_hint(html, "https://syncly.us/") == "Syncly"
+    assert _extract_company_information(html, "https://syncly.us/").company_name_candidate == "Syncly"
+
+
+def test_extract_company_information_removes_logo_label_from_alt_text() -> None:
+    html = '<title>Home</title><img class="header-logo" alt="Acme Labs Logo" src="/logo.svg">'
+
+    assert _extract_company_information(html, "https://acme.example/").company_name_candidate == "Acme Labs"
 
 
 def test_company_name_from_url_handles_public_and_private_suffixes() -> None:
@@ -741,8 +770,8 @@ def test_extract_design_tokens_caps_shadow_tokens() -> None:
 
 
 @pytest.mark.asyncio
-async def test_suggest_brand_profile_keeps_company_name_blank_when_llm_omits_it() -> None:
-    """End-to-end suggestion path leaves company_name editable when extraction cannot confirm it."""
+async def test_suggest_brand_profile_passes_website_identity_without_forcing_company_name() -> None:
+    """The full sweep gives identity evidence to the model without overriding its output."""
     html = """
     <html>
       <head>
@@ -796,7 +825,9 @@ async def test_suggest_brand_profile_keeps_company_name_blank_when_llm_omits_it(
 
     assert suggestion.profile.company_name is None
     messages = mock_service_cls.return_value.create_chat_completion.await_args.kwargs["messages"]
-    assert "Likely company name from website metadata/domain: Syncly" in messages[1]["content"]
+    assert '"source_url":"https://syncly.us/"' in messages[1]["content"]
+    assert '"domain":"syncly.us"' in messages[1]["content"]
+    assert '"company_name_candidate":"Syncly"' in messages[1]["content"]
 
 
 @pytest.mark.asyncio
@@ -885,7 +916,13 @@ async def test_suggest_brand_profile_passes_search_context_to_llm() -> None:
     ):
         await suggest_brand_profile_from_url("https://syncly.us/")
 
-    mock_search.assert_awaited_once_with(company_name_hint="Syncly", source_url="https://syncly.us/")
+    mock_search.assert_awaited_once_with(
+        company_information=CompanyInformation(
+            source_url="https://syncly.us/",
+            domain="syncly.us",
+            company_name_candidate="Syncly",
+        )
+    )
     assert mock_llm.await_args.kwargs["web_context"] == "Search says Syncly helps post-sales teams."
 
 
@@ -1075,8 +1112,11 @@ async def test_fetch_brand_search_context_ignores_unexpected_shape(monkeypatch: 
     with patch("tools.research.search_web.search_web_text", new_callable=AsyncMock) as mock_search:
         mock_search.return_value = "not a result dict"
         result = await _fetch_brand_search_context(
-            company_name_hint="Acme Corp",
-            source_url="https://acme.test",
+            company_information=CompanyInformation(
+                source_url="https://acme.test",
+                domain="acme.test",
+                company_name_candidate="Acme Corp",
+            )
         )
 
     assert result is None

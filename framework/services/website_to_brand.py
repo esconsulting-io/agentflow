@@ -244,6 +244,14 @@ class DesignTokensSuggestion(BaseModel):
     shadow_tokens: list[str] = Field(default_factory=list, max_length=8)
 
 
+class CompanyInformation(BaseModel):
+    """Deterministic website identity evidence supplied to search and the LLM."""
+
+    source_url: str = Field(min_length=1, max_length=2048)
+    domain: str = Field(min_length=1, max_length=255)
+    company_name_candidate: str | None = Field(default=None, max_length=255)
+
+
 class BrandSuggestion(BaseModel):
     """Subset of brand_profile fields the LLM extracts from a website.
 
@@ -449,7 +457,13 @@ search context only to clarify company identity, overview, and official
 company-owned links when page text is sparse. Prefer official website
 evidence when sources conflict. Do not invent unsupported values.
 
-- company_name: the company's name as displayed on the site.
+- company_name: Return the company's most likely official name.
+  Make a best-effort determination from the page, search context, and website identity evidence.
+  Website identity evidence contains source_url and domain and may include company_name_candidate.
+  Treat company_name_candidate as evidence, not as an authoritative value.
+  Reconcile it with the source URL, domain, and stronger official website evidence.
+  If the candidate aligns with the website and nothing contradicts it, return it instead of null.
+  A domain-derived candidate is acceptable evidence, not an unsupported invention.
 - overview: 2-3 paragraphs (~150-300 words) of durable model context that
   will be saved into the tenant brand profile and used in future agent
   prompts. Explain what the company does, who they serve, what makes them
@@ -510,8 +524,9 @@ evidence when sources conflict. Do not invent unsupported values.
 - design_tokens: CSS-derived radius, spacing, and shadow values. Preserve
   only explicit CSS evidence; do not infer a design system from prose.
 
-For every nullable field, return null when you cannot determine it. For
-every list, return an empty array when no high-confidence entries exist.
+For every nullable field, return null only when the field-specific evidence
+rules above do not support a value. For every list, return an empty array when
+no high-confidence entries exist.
 """
 
 
@@ -538,12 +553,12 @@ async def suggest_brand_profile_from_url(url: str) -> WebsiteSuggestion:
     assets = _extract_assets(html, final_url, semantic_metadata=semantic_metadata)
     text = _extract_main_text(html)
     color_hexes = _extract_color_hexes(html)
-    company_name_hint = _extract_company_name_hint(html, final_url, semantic_metadata=semantic_metadata)
+    company_information = _extract_company_information(html, final_url, semantic_metadata=semantic_metadata)
     social_links, company_links = _extract_site_links(html, final_url, semantic_metadata=semantic_metadata)
     hero_image_url = _extract_hero_image_url(html, final_url, semantic_metadata=semantic_metadata)
     stylesheet_texts, web_context = await asyncio.gather(
         _fetch_linked_stylesheet_texts(html=html, base_url=final_url),
-        _fetch_brand_search_context(company_name_hint=company_name_hint, source_url=final_url),
+        _fetch_brand_search_context(company_information=company_information),
     )
 
     # Real-world pages rarely inline brand colors in HTML — they're
@@ -575,7 +590,7 @@ async def suggest_brand_profile_from_url(url: str) -> WebsiteSuggestion:
         profile = await _extract_profile_with_llm(
             text,
             color_hexes,
-            company_name_hint=company_name_hint,
+            company_information=company_information,
             typography_hints=typography_hints,
             web_context=web_context,
             social_links=social_links,
@@ -755,20 +770,15 @@ def _extract_semantic_metadata(html: str, base_url: str) -> dict[str, Any]:
     return metadata if isinstance(metadata, dict) else {}
 
 
-def _extract_company_name_hint(
+def _extract_company_information(
     html: str,
     base_url: str,
     *,
     semantic_metadata: dict[str, Any] | None = None,
-) -> str | None:
-    """Infer a likely company name from deterministic website metadata.
-
-    The hint is passed to the LLM/search path as evidence. It is not written
-    as a fallback company name; if extraction still can't identify the name,
-    the profile stays blank so the user can fill it in.
-    """
+) -> CompanyInformation:
+    """Collect deterministic website identity evidence for search and the LLM."""
     soup = BeautifulSoup(html, "html.parser")
-    domain_hint = _company_name_from_url(base_url)
+    domain_name_candidate = _company_name_from_url(base_url)
     candidates: list[str | None] = [*_semantic_company_name_candidates(semantic_metadata or {})]
 
     for attr_name, attr_value in (
@@ -784,20 +794,26 @@ def _extract_company_name_hint(
         cls = " ".join(str(c) for c in cls_attr).lower()
         src = str(img.get("src") or "").lower()
         if alt and ("logo" in alt.lower() or "logo" in cls or "logo" in src):
-            candidates.append(alt)
+            candidates.append(re.sub(r"\blogo\b", "", alt, flags=re.IGNORECASE))
 
     for attr_name, attr_value in (("property", "og:title"), ("name", "twitter:title")):
-        candidates.extend(_title_company_candidates(_meta_content(soup, attr_name, attr_value), domain_hint))
+        candidates.extend(_title_company_candidates(_meta_content(soup, attr_name, attr_value), domain_name_candidate))
 
     title_text = soup.title.string if soup.title and soup.title.string else None
-    candidates.extend(_title_company_candidates(title_text, domain_hint))
-    candidates.append(domain_hint)
+    candidates.extend(_title_company_candidates(title_text, domain_name_candidate))
+    candidates.append(domain_name_candidate)
 
+    company_name_candidate = None
     for candidate in candidates:
         cleaned = _clean_company_name_candidate(candidate)
         if cleaned:
-            return cleaned
-    return None
+            company_name_candidate = cleaned
+            break
+    return CompanyInformation(
+        source_url=base_url,
+        domain=_host_without_www(base_url),
+        company_name_candidate=company_name_candidate,
+    )
 
 
 def _semantic_company_name_candidates(semantic_metadata: dict[str, Any]) -> list[str]:
@@ -1615,9 +1631,9 @@ def _default_favicon_url(base_url: str) -> str:
     return f"{parsed.scheme}://{parsed.netloc}/favicon.ico"
 
 
-async def _fetch_brand_search_context(*, company_name_hint: str | None, source_url: str) -> str | None:
+async def _fetch_brand_search_context(*, company_information: CompanyInformation) -> str | None:
     """Use search_web as optional identity context."""
-    query = _build_brand_search_query(company_name_hint=company_name_hint, source_url=source_url)
+    query = _build_brand_search_query(company_information)
 
     try:
         from framework.services.tenant_external_api_key_service import resolve_external_api_key
@@ -1635,20 +1651,18 @@ async def _fetch_brand_search_context(*, company_name_hint: str | None, source_u
         logger.info(
             f"Brand web-search enrichment skipped: {exc}",
             event="website_to_brand.search_context_skipped",
-            data={"error": str(exc), "source_url": source_url},
+            data={"error": str(exc), "source_url": company_information.source_url},
         )
         return None
 
     return context[:_SEARCH_CONTEXT_CHAR_CAP] if context else None
 
 
-def _build_brand_search_query(*, company_name_hint: str | None, source_url: str) -> str:
-    parsed = urlparse(source_url)
-    domain = (parsed.hostname or "").removeprefix("www.")
-    subject = company_name_hint or domain or source_url
-    domain_clause = f" Domain: {domain}." if domain else ""
+def _build_brand_search_query(company_information: CompanyInformation) -> str:
+    subject = company_information.company_name_candidate or company_information.domain or company_information.source_url
     return (
-        f"Find the company profile for {subject}. Official website: {source_url}.{domain_clause} "
+        f"Find the company profile for {subject}. Official website: {company_information.source_url}. "
+        f"Domain: {company_information.domain}. "
         "Return the exact company name, what it does, target customers, core product or service, "
         "value proposition, official social profiles, and high-signal company pages. "
         "Prefer official/company-owned and reputable sources. "
@@ -1692,7 +1706,7 @@ async def _extract_profile_with_llm(
     text: str,
     color_hexes: list[str],
     *,
-    company_name_hint: str | None = None,
+    company_information: CompanyInformation | None = None,
     typography_hints: list[TypographyStyleSuggestion] | None = None,
     web_context: str | None = None,
     social_links: list[BrandLinkSuggestion] | None = None,
@@ -1711,6 +1725,7 @@ async def _extract_profile_with_llm(
     if (
         not text.strip()
         and not color_hexes
+        and company_information is None
         and not typography_hints
         and not web_context
         and not social_links
@@ -1723,10 +1738,17 @@ async def _extract_profile_with_llm(
     from config.settings import DEFAULT_TITLE_LLM_MODEL
 
     user_content = text or "(page text unavailable)"
+    if company_information is not None:
+        user_content += (
+            "\n\nWebsite identity evidence (evaluate alongside the page and search context):\n"
+            + json.dumps(
+                company_information.model_dump(exclude_none=True),
+                ensure_ascii=False,
+                separators=(",", ":"),
+            )
+        )
     if web_context:
         user_content += "\n\nExternal web-search context for identity/overview/official links only:\n" + web_context
-    if company_name_hint:
-        user_content += f"\n\nLikely company name from website metadata/domain: {company_name_hint}"
     if color_hexes:
         user_content += "\n\nCSS color hex sample (first-seen order):\n" + ", ".join(color_hexes)
     if typography_hints:
