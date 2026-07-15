@@ -53,11 +53,12 @@ from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS, Summari
 if TYPE_CHECKING:
     from pydantic import BaseModel
 
-# Snake-case, matching ``app/endpoints/artifact_types.py::_NAME_PATTERN``.
+# Snake-case, matching ``app/endpoints/artifact_types.py``.
 # Artifact names double as XML tag names the LLM emits (``<my_type>...``)
 # and as keys for the Python summarizer registry — underscores keep both
 # uses clean; hyphens would force tag quoting + block Python identifier pairing.
-_NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
+_ARTIFACT_NAME_PATTERN = re.compile(r"^[a-z_][a-z0-9_]*$")
+_ACTION_NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
 _MAX_NAME_LENGTH = 64
 _AUTO_OPEN_VALUES = {"never", "on_start", "on_progress", "on_output", "on_complete"}
 _DISPLAY_MODE_VALUES = {"panel", "inline"}
@@ -267,10 +268,10 @@ def artifact(
             f"@artifact received conflicting artifact_type={artifact_type!r} and type={type!r}; "
             "provide only artifact_type."
         )
-    if not type_name or not _NAME_PATTERN.match(type_name):
+    if not type_name or not _ARTIFACT_NAME_PATTERN.match(type_name):
         raise ValueError(
             f"@artifact(artifact_type={type_name!r}) must be lowercase alphanumeric with underscores "
-            f"(pattern: {_NAME_PATTERN.pattern}); the type doubles as the LLM-emitted XML tag name."
+            f"(pattern: {_ARTIFACT_NAME_PATTERN.pattern}); the type doubles as the LLM-emitted XML tag name."
         )
     if len(type_name) > _MAX_NAME_LENGTH:
         raise ValueError(f"@artifact(artifact_type={type_name!r}) exceeds {_MAX_NAME_LENGTH} chars.")
@@ -295,10 +296,10 @@ def artifact(
         raise ValueError(
             f"@artifact(artifact_type={type_name!r}) progress_update_interval_bytes must be greater than zero."
         )
-    if content_edit_action is not None and not _NAME_PATTERN.match(content_edit_action.action_name):
+    if content_edit_action is not None and not _ACTION_NAME_PATTERN.match(content_edit_action.action_name):
         raise ValueError(
             f"@artifact(artifact_type={type_name!r}) content_edit_action.action_name must match "
-            f"{_NAME_PATTERN.pattern}."
+            f"{_ACTION_NAME_PATTERN.pattern}."
         )
 
     # Split the unified ``actions`` dict into the two concrete trigger modes.
@@ -310,9 +311,10 @@ def artifact(
     event_schemas: dict[str, type[BaseModel]] = {}
     event_follow_up_actions: set[str] = set()
     for action_name, spec in (actions or {}).items():
-        if not _NAME_PATTERN.match(action_name):
+        if not _ACTION_NAME_PATTERN.match(action_name):
             raise ValueError(
-                f"@artifact(artifact_type={type_name!r}) actions[{action_name!r}] must match {_NAME_PATTERN.pattern}."
+                f"@artifact(artifact_type={type_name!r}) actions[{action_name!r}] must match "
+                f"{_ACTION_NAME_PATTERN.pattern}."
             )
         if isinstance(spec, StateAction):
             state_actions[action_name] = spec.timestamp_key
@@ -335,10 +337,10 @@ def artifact(
         )
     known_action_names = set(state_actions) | event_action_names
     for action_name in review_action_names:
-        if not _NAME_PATTERN.match(action_name):
+        if not _ACTION_NAME_PATTERN.match(action_name):
             raise ValueError(
                 f"@artifact(artifact_type={type_name!r}) review_resolves_on entry {action_name!r} must match "
-                f"{_NAME_PATTERN.pattern}."
+                f"{_ACTION_NAME_PATTERN.pattern}."
             )
         if action_name not in known_action_names:
             raise ValueError(
@@ -350,8 +352,8 @@ def artifact(
     normalized_progress_updates = normalize_progress_phrases(
         progress_updates, owner_label=f"@artifact(artifact_type={type_name!r})"
     )
-    normalized_backend_actions = tuple(
-        _normalize_action_name(type_name, action, field_name="backend_actions") for action in backend_actions
+    validated_backend_actions = tuple(
+        _validate_action_name(type_name, action, field_name="backend_actions") for action in backend_actions
     )
 
     def decorator(fn: Summarizer) -> Summarizer:
@@ -397,7 +399,7 @@ def artifact(
                 progress_update_interval_bytes=progress_update_interval_bytes,
                 summarizer_name=type_name,
                 default_agents=default_agents,
-                backend_actions=normalized_backend_actions,
+                backend_actions=validated_backend_actions,
             )
         )
         return fn
@@ -405,14 +407,13 @@ def artifact(
     return decorator
 
 
-def _normalize_action_name(type_name: str, action_name: str, *, field_name: str) -> str:
-    normalized = str(action_name).strip()
-    if not _NAME_PATTERN.match(normalized):
+def _validate_action_name(type_name: str, action_name: str, *, field_name: str) -> str:
+    if not isinstance(action_name, str) or not _ACTION_NAME_PATTERN.match(action_name):
         raise ValueError(
             f"@artifact(artifact_type={type_name!r}) {field_name} entry {action_name!r} must match "
-            f"{_NAME_PATTERN.pattern}."
+            f"{_ACTION_NAME_PATTERN.pattern}."
         )
-    return normalized
+    return action_name
 
 
 def _validate_default_agents(type_name: str, agent: str | list[str] | None) -> list[str]:

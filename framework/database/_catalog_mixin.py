@@ -345,6 +345,7 @@ class _ContentCatalogMixin:
         display_mode: str = "panel",
         summarizer_name: str | None = None,
         created_by_user_id: str | None = None,
+        available: bool = True,
     ) -> dict[str, Any]:
         """Idempotent upsert of an artifact catalog row."""
         try:
@@ -368,7 +369,7 @@ class _ContentCatalogMixin:
                         "display_mode": display_mode,
                         "summarizer_name": summarizer_name,
                         "created_by_user_id": created_by_user_id,
-                        "enabled": True,
+                        "available": available,
                         "is_active": True,
                     },
                     jsonb_fields=frozenset({"actions", "review_resolves_on"}),
@@ -392,7 +393,10 @@ class _ContentCatalogMixin:
                     ),
                 )
                 await session.commit()
-            return await self.get_db_artifact(id=id, include_disabled=True) or {}
+            artifact = await self.get_db_artifact(id=id, include_unavailable=True)
+            if artifact is None:
+                raise RuntimeError(f"Upserted artifact {id!r} not found")
+            return artifact
         except SQLAlchemyError as e:
             logger.error(f"Failed to upsert artifact {id!r}: {e}")
             raise
@@ -402,30 +406,33 @@ class _ContentCatalogMixin:
         *,
         id: str | None = None,
         name: str | None = None,
-        include_disabled: bool = False,
+        include_unavailable: bool = False,
     ) -> dict[str, Any] | None:
         if not (id or name):
             raise ValueError("get_db_artifact requires id= or name=")
         try:
             async with self.async_session_factory() as session:
-                enabled_filter = "" if include_disabled else " AND enabled = true"
+                availability_filter = "" if include_unavailable else " AND available = true"
                 cols = (
                     "id::text, name, description, body, label, icon, default_status, "
                     "in_progress_status, actions, requires_review, review_resolves_on, "
-                    "supports_streaming, display_mode, summarizer_name, enabled, "
+                    "supports_streaming, display_mode, summarizer_name, available, "
                     "created_by_user_id, created_at, updated_at"
                 )
                 if id:
                     result = await session.execute(
                         text(
                             f"SELECT {cols} FROM artifacts "
-                            "WHERE id = CAST(:id AS uuid) AND is_active = true" + enabled_filter
+                            "WHERE id = CAST(:id AS uuid) AND is_active = true" + availability_filter
                         ),
                         {"id": id},
                     )
                 else:
                     result = await session.execute(
-                        text(f"SELECT {cols} FROM artifacts WHERE name = :name AND is_active = true" + enabled_filter),
+                        text(
+                            f"SELECT {cols} FROM artifacts WHERE name = :name AND is_active = true"
+                            + availability_filter
+                        ),
                         {"name": name},
                     )
                 row = result.fetchone()
@@ -434,18 +441,20 @@ class _ContentCatalogMixin:
             logger.error(f"Failed to get artifact ({id=}, {name=}): {e}")
             raise
 
-    async def list_db_artifacts(self, *, include_disabled: bool = False) -> list[dict[str, Any]]:
+    async def list_db_artifacts(self, *, include_unavailable: bool = False) -> list[dict[str, Any]]:
         try:
             async with self.async_session_factory() as session:
-                enabled_filter = "" if include_disabled else " AND enabled = true"
+                availability_filter = "" if include_unavailable else " AND available = true"
                 cols = (
                     "id::text, name, description, body, label, icon, default_status, "
                     "in_progress_status, actions, requires_review, review_resolves_on, "
-                    "supports_streaming, display_mode, summarizer_name, enabled, "
+                    "supports_streaming, display_mode, summarizer_name, available, "
                     "created_by_user_id, created_at, updated_at"
                 )
                 result = await session.execute(
-                    text(f"SELECT {cols} FROM artifacts WHERE is_active = true" + enabled_filter + " ORDER BY name")
+                    text(
+                        f"SELECT {cols} FROM artifacts WHERE is_active = true" + availability_filter + " ORDER BY name"
+                    )
                 )
                 return [dict(row._mapping) for row in result.fetchall()]
         except SQLAlchemyError as e:
@@ -486,124 +495,8 @@ class _ContentCatalogMixin:
             display_mode=display_mode,
             summarizer_name=summarizer_name,
             created_by_user_id=created_by_user_id,
+            available=False,
         )
-
-    async def create_db_artifact_assigned_to_agent(
-        self,
-        *,
-        agent_id: str,
-        name: str,
-        description: str,
-        body: str,
-        label: str,
-        icon: str = "sparkles",
-        default_status: str = "Draft",
-        in_progress_status: str = "",
-        actions: dict[str, str | None] | None = None,
-        requires_review: bool = False,
-        review_resolves_on: Sequence[str] | None = None,
-        supports_streaming: bool = True,
-        display_mode: str = "panel",
-        summarizer_name: str | None = None,
-        created_by_user_id: str | None,
-    ) -> dict[str, Any]:
-        artifact_id = str(uuid.uuid4())
-        try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
-                    text(
-                        """
-                        WITH inserted_artifact AS (
-                            INSERT INTO artifacts (
-                                id, name, description, body, label, icon,
-                                default_status, in_progress_status, actions,
-                                requires_review, review_resolves_on, supports_streaming,
-                                display_mode, summarizer_name, created_by_user_id, enabled, is_active
-                            )
-                            VALUES (
-                                CAST(:id AS uuid), :name, :description, :body, :label, :icon,
-                                :default_status, :in_progress_status, CAST(:actions AS jsonb),
-                                :requires_review, CAST(:review_resolves_on AS jsonb), :supports_streaming,
-                                :display_mode, :summarizer_name, :created_by, true, true
-                            )
-                            RETURNING
-                                id,
-                                id::text AS text_id,
-                                name,
-                                description,
-                                body,
-                                label,
-                                icon,
-                                default_status,
-                                in_progress_status,
-                                actions,
-                                requires_review,
-                                review_resolves_on,
-                                supports_streaming,
-                                display_mode,
-                                summarizer_name,
-                                enabled,
-                                created_by_user_id,
-                                created_at,
-                                updated_at
-                        ),
-                        assigned_artifact AS (
-                            INSERT INTO agent_artifacts (agent_id, artifact_id, is_active)
-                            SELECT CAST(:agent_id AS uuid), id, true
-                            FROM inserted_artifact
-                            ON CONFLICT (agent_id, artifact_id) DO UPDATE SET
-                                is_active = true,
-                                updated_at = CURRENT_TIMESTAMP
-                            RETURNING artifact_id
-                        )
-                        SELECT
-                            ia.text_id AS id,
-                            ia.name,
-                            ia.description,
-                            ia.body,
-                            ia.label,
-                            ia.icon,
-                            ia.default_status,
-                            ia.in_progress_status,
-                            ia.actions,
-                            ia.requires_review,
-                            ia.review_resolves_on,
-                            ia.supports_streaming,
-                            ia.display_mode,
-                            ia.summarizer_name,
-                            ia.enabled,
-                            ia.created_by_user_id,
-                            ia.created_at,
-                            ia.updated_at
-                        FROM inserted_artifact ia
-                        JOIN assigned_artifact aa ON aa.artifact_id = ia.id
-                        """
-                    ),
-                    {
-                        "id": artifact_id,
-                        "agent_id": agent_id,
-                        "name": name,
-                        "description": description,
-                        "body": body,
-                        "label": label,
-                        "icon": icon,
-                        "default_status": default_status,
-                        "in_progress_status": in_progress_status,
-                        "actions": json.dumps(actions or {}),
-                        "requires_review": requires_review,
-                        "review_resolves_on": json.dumps(list(review_resolves_on or ())),
-                        "supports_streaming": supports_streaming,
-                        "display_mode": display_mode,
-                        "summarizer_name": summarizer_name,
-                        "created_by": created_by_user_id,
-                    },
-                )
-                row = result.fetchone()
-                await session.commit()
-                return dict(row._mapping) if row else {}
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to create artifact {artifact_id!r} assigned to agent {agent_id!r}: {e}")
-            raise
 
     async def update_db_artifact(
         self,
@@ -661,7 +554,7 @@ class _ContentCatalogMixin:
             sets.append("summarizer_name = :summarizer_name")
             params["summarizer_name"] = summarizer_name
         if not sets:
-            return await self.get_db_artifact(id=artifact_id, include_disabled=True)
+            return await self.get_db_artifact(id=artifact_id, include_unavailable=True)
         sets.append("updated_at = CURRENT_TIMESTAMP")
 
         try:
@@ -671,7 +564,7 @@ class _ContentCatalogMixin:
                     params,
                 )
                 await session.commit()
-            return await self.get_db_artifact(id=artifact_id, include_disabled=True)
+            return await self.get_db_artifact(id=artifact_id, include_unavailable=True)
         except SQLAlchemyError as e:
             logger.error(f"Failed to update artifact {artifact_id!r}: {e}")
             raise
@@ -730,13 +623,13 @@ class _ContentCatalogMixin:
             async with self.async_session_factory() as session:
                 await session.execute(
                     text(
-                        "UPDATE artifacts SET enabled = :enabled, updated_at = CURRENT_TIMESTAMP "
+                        "UPDATE artifacts SET available = :available, updated_at = CURRENT_TIMESTAMP "
                         "WHERE id = CAST(:id AS uuid) AND is_active = true"
                     ),
-                    {"id": artifact_id, "enabled": available},
+                    {"id": artifact_id, "available": available},
                 )
                 await session.commit()
-            return await self.get_db_artifact(id=artifact_id, include_disabled=True)
+            return await self.get_db_artifact(id=artifact_id, include_unavailable=True)
         except SQLAlchemyError as e:
             logger.error(f"Failed to set artifact {artifact_id!r} available={available}: {e}")
             raise

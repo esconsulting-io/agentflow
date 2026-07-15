@@ -9,6 +9,7 @@ import asyncio
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
+import uuid
 
 from fastapi import HTTPException
 from pydantic import ValidationError
@@ -161,6 +162,17 @@ class TestRemovedFieldsRejected:
 
         assert request.enable_reflection is False
         assert request.max_reflection_attempts == 2
+
+    def test_agent_config_update_accepts_full_tool_catalog(self):
+        tool_ids = [str(uuid.uuid4()) for _ in range(90)]
+
+        assert AgentConfigUpdate(tool_ids=tool_ids).tool_ids == tool_ids
+
+        with pytest.raises(
+            ValidationError,
+            match=f"cannot contain more than {AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS} entries",
+        ):
+            AgentConfigUpdate(tool_ids=[str(uuid.uuid4()) for _ in range(AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS + 1)])
 
     def test_max_reflection_attempts_clamps_above_ceiling(self):
         """A config write above the ceiling saturates down (does not fail)."""

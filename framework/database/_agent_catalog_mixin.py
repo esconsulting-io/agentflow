@@ -16,7 +16,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 from framework.services.execution_guard import acquire_locks, agent_lock_key, tool_lock_key
-from framework.tools.assignment import USER_ASSIGNMENT_SOURCE
+from framework.tools.assignment import SYSTEM_DEFAULT_ASSIGNMENT_SOURCE, USER_ASSIGNMENT_SOURCE
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -175,6 +175,53 @@ class _AgentCatalogMixin:
             {"agent_id": agent_id, "resource_ids": resource_ids},
         )
 
+    async def _replace_agent_artifact_assignments_in_session(
+        self,
+        session: AsyncSession,
+        agent_id: str,
+        artifact_ids: list[str],
+        *,
+        additive: bool = False,
+    ) -> None:
+        """Persist an exact user selection or add explicit user assignments."""
+        if additive:
+            await session.execute(
+                text("""
+                INSERT INTO agent_artifacts (
+                    agent_id, artifact_id, is_active, assignment_source
+                )
+                SELECT CAST(:agent_id AS VARCHAR), desired.artifact_id, true,
+                       CAST(:assignment_source AS VARCHAR)
+                FROM unnest(CAST(:artifact_ids AS uuid[])) AS desired(artifact_id)
+                ON CONFLICT (agent_id, artifact_id) DO UPDATE SET
+                    is_active = true,
+                    assignment_source = EXCLUDED.assignment_source,
+                    updated_at = CURRENT_TIMESTAMP
+                """),
+                {
+                    "agent_id": agent_id,
+                    "artifact_ids": artifact_ids,
+                    "assignment_source": USER_ASSIGNMENT_SOURCE,
+                },
+            )
+        else:
+            await self._replace_agent_resource_assignments_in_session(
+                session,
+                agent_id,
+                "agent_artifacts",
+                "artifact_id",
+                artifact_ids,
+            )
+            await session.execute(
+                text("""
+                    UPDATE agent_artifacts
+                    SET assignment_source = :assignment_source, updated_at = CURRENT_TIMESTAMP
+                    WHERE agent_id = :agent_id
+                      AND assignment_source IS DISTINCT FROM :assignment_source
+                """),
+                {"agent_id": agent_id, "assignment_source": USER_ASSIGNMENT_SOURCE},
+            )
+
     async def replace_agent_assignments_in_session(
         self,
         session: AsyncSession,
@@ -186,6 +233,7 @@ class _AgentCatalogMixin:
         artifact_ids: list[str] | None = None,
         tool_approval_overrides: dict[str, bool] | None = None,
         preserve_existing_tool_sources: bool = False,
+        add_artifact_ids: bool = False,
     ) -> None:
         if tool_ids is not None:
             await self._replace_agent_tool_assignments_in_session(
@@ -197,13 +245,19 @@ class _AgentCatalogMixin:
         resources = (
             ("agent_knowledge_bases", "knowledge_base_id", kb_ids),
             ("agent_skills", "skill_id", skill_ids),
-            ("agent_artifacts", "artifact_id", artifact_ids),
         )
         for table, column, resource_ids in resources:
             if resource_ids is not None:
                 await self._replace_agent_resource_assignments_in_session(
                     session, agent_id, table, column, resource_ids
                 )
+        if artifact_ids is not None:
+            await self._replace_agent_artifact_assignments_in_session(
+                session,
+                agent_id,
+                artifact_ids,
+                additive=add_artifact_ids,
+            )
         if tool_approval_overrides is not None:
             for tool_id, require_approval in tool_approval_overrides.items():
                 result = await session.execute(
@@ -785,13 +839,31 @@ class _AgentCatalogMixin:
         return await self._get_resource_ids("agent_skills", "skill_id", agent_id)
 
     async def assign_artifact(self, agent_id: str, artifact_id: str) -> bool:
-        return await self._assign_resource("agent_artifacts", "artifact_id", agent_id, artifact_id)
+        return await self._assign_resource(
+            "agent_artifacts",
+            "artifact_id",
+            agent_id,
+            artifact_id,
+            assignment_source=USER_ASSIGNMENT_SOURCE,
+        )
 
     async def assign_artifact_if_absent(self, agent_id: str, artifact_id: str) -> bool:
-        return await self._assign_resource_if_absent("agent_artifacts", "artifact_id", agent_id, artifact_id)
+        return await self._assign_resource_if_absent(
+            "agent_artifacts",
+            "artifact_id",
+            agent_id,
+            artifact_id,
+            assignment_source=SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+        )
 
     async def unassign_artifact(self, agent_id: str, artifact_id: str) -> bool:
-        return await self._unassign_resource("agent_artifacts", "artifact_id", agent_id, artifact_id)
+        return await self._unassign_resource(
+            "agent_artifacts",
+            "artifact_id",
+            agent_id,
+            artifact_id,
+            assignment_source=USER_ASSIGNMENT_SOURCE,
+        )
 
     async def get_artifacts(self, agent_id: str) -> list[str]:
         return await self._get_resource_ids("agent_artifacts", "artifact_id", agent_id)
@@ -802,17 +874,26 @@ class _AgentCatalogMixin:
         resource_col: str,
         agent_id: str,
         resource_id: str,
+        *,
+        assignment_source: str | None = None,
     ) -> bool:
+        source_column = ", assignment_source" if assignment_source is not None else ""
+        source_value = ", :assignment_source" if assignment_source is not None else ""
+        source_update = ", assignment_source = EXCLUDED.assignment_source" if assignment_source is not None else ""
         try:
             async with self.async_session_factory() as session:
                 await session.execute(
                     text(
-                        f"INSERT INTO {table} (agent_id, {resource_col}, is_active) "
-                        f"VALUES (:agent_id, CAST(:resource_id AS uuid), true) "
+                        f"INSERT INTO {table} (agent_id, {resource_col}, is_active{source_column}) "
+                        f"VALUES (:agent_id, CAST(:resource_id AS uuid), true{source_value}) "
                         f"ON CONFLICT (agent_id, {resource_col}) DO UPDATE SET "
-                        f"is_active = true, updated_at = CURRENT_TIMESTAMP"
+                        f"is_active = true{source_update}, updated_at = CURRENT_TIMESTAMP"
                     ),
-                    {"agent_id": agent_id, "resource_id": resource_id},
+                    {
+                        "agent_id": agent_id,
+                        "resource_id": resource_id,
+                        **({"assignment_source": assignment_source} if assignment_source is not None else {}),
+                    },
                 )
                 if table == "agent_knowledge_bases":
                     from framework.knowledge.kb_capabilities import sync_knowledge_base_capability_assignments
@@ -830,16 +911,24 @@ class _AgentCatalogMixin:
         resource_col: str,
         agent_id: str,
         resource_id: str,
+        *,
+        assignment_source: str | None = None,
     ) -> bool:
+        source_column = ", assignment_source" if assignment_source is not None else ""
+        source_value = ", :assignment_source" if assignment_source is not None else ""
         try:
             async with self.async_session_factory() as session:
                 result = await session.execute(
                     text(
-                        f"INSERT INTO {table} (agent_id, {resource_col}, is_active) "
-                        f"VALUES (:agent_id, CAST(:resource_id AS uuid), true) "
+                        f"INSERT INTO {table} (agent_id, {resource_col}, is_active{source_column}) "
+                        f"VALUES (:agent_id, CAST(:resource_id AS uuid), true{source_value}) "
                         f"ON CONFLICT (agent_id, {resource_col}) DO NOTHING"
                     ),
-                    {"agent_id": agent_id, "resource_id": resource_id},
+                    {
+                        "agent_id": agent_id,
+                        "resource_id": resource_id,
+                        **({"assignment_source": assignment_source} if assignment_source is not None else {}),
+                    },
                 )
                 if table == "agent_knowledge_bases":
                     from framework.knowledge.kb_capabilities import sync_knowledge_base_capability_assignments
@@ -851,15 +940,28 @@ class _AgentCatalogMixin:
             logger.error(f"Failed to assign missing {resource_col}={resource_id!r} to agent {agent_id}: {e}")
             raise
 
-    async def _unassign_resource(self, table: str, resource_col: str, agent_id: str, resource_id: str) -> bool:
+    async def _unassign_resource(
+        self,
+        table: str,
+        resource_col: str,
+        agent_id: str,
+        resource_id: str,
+        *,
+        assignment_source: str | None = None,
+    ) -> bool:
+        source_update = ", assignment_source = :assignment_source" if assignment_source is not None else ""
         try:
             async with self.async_session_factory() as session:
                 result = await session.execute(
                     text(
-                        f"UPDATE {table} SET is_active = false, updated_at = CURRENT_TIMESTAMP "
+                        f"UPDATE {table} SET is_active = false{source_update}, updated_at = CURRENT_TIMESTAMP "
                         f"WHERE agent_id = :agent_id AND {resource_col} = CAST(:resource_id AS uuid)"
                     ),
-                    {"agent_id": agent_id, "resource_id": resource_id},
+                    {
+                        "agent_id": agent_id,
+                        "resource_id": resource_id,
+                        **({"assignment_source": assignment_source} if assignment_source is not None else {}),
+                    },
                 )
                 if table == "agent_knowledge_bases":
                     from framework.knowledge.kb_capabilities import sync_knowledge_base_capability_assignments

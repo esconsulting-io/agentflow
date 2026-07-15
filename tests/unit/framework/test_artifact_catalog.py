@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from dataclasses import dataclass
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -24,22 +25,28 @@ def _artifact_row(
     supports_streaming: bool = True,
     display_mode: str = "panel",
     summarizer_name: str | None = None,
-) -> tuple[Any, ...]:
-    return (
-        artifact_id,
-        name,
-        f"{label} description",
-        label,
-        "article",
-        f"{label} body",
-        default_status,
-        "Streaming",
-        actions or {},
-        requires_review,
-        review_resolves_on,
-        supports_streaming,
-        display_mode,
-        summarizer_name,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        _mapping={
+            "id": artifact_id,
+            "name": name,
+            "description": f"{label} description",
+            "label": label,
+            "icon": "article",
+            "body": f"{label} body",
+            "default_status": default_status,
+            "in_progress_status": "Streaming",
+            "actions": actions if actions is not None else {},
+            "requires_review": requires_review,
+            "review_resolves_on": review_resolves_on,
+            "supports_streaming": supports_streaming,
+            "display_mode": display_mode,
+            "summarizer_name": summarizer_name,
+            "available": True,
+            "created_by_user_id": None,
+            "created_at": None,
+            "updated_at": None,
+        }
     )
 
 
@@ -47,16 +54,16 @@ class _FakeResult:
     def __init__(
         self,
         *,
-        rows: list[tuple[Any, ...]] | None = None,
-        first_row: tuple[Any, ...] | None = None,
+        rows: list[SimpleNamespace] | None = None,
+        first_row: SimpleNamespace | None = None,
     ) -> None:
         self._rows = rows or []
         self._first_row = first_row
 
-    def all(self) -> list[tuple[Any, ...]]:
+    def all(self) -> list[SimpleNamespace]:
         return self._rows
 
-    def first(self) -> tuple[Any, ...] | None:
+    def first(self) -> SimpleNamespace | None:
         return self._first_row
 
 
@@ -147,6 +154,8 @@ class TestListArtifacts:
         assert [artifact.id for artifact in artifacts] == ["id-report"]
         assert session.executed[0].params == {"agent_id": "agent-123"}
         assert "JOIN agent_artifacts" in session.executed[0].statement
+        assert "j.is_active = true" in session.executed[0].statement
+        assert "a.available = true" in session.executed[0].statement
 
     @pytest.mark.asyncio
     async def test_without_agent_id_queries_active_catalog(self) -> None:
@@ -164,7 +173,7 @@ class TestListArtifacts:
 
         assert [artifact.name for artifact in artifacts] == ["calendar", "report"]
         assert session.executed[0].params is None
-        assert "WHERE is_active = true AND enabled = true ORDER BY name" in session.executed[0].statement
+        assert "WHERE is_active = true AND available = true ORDER BY name" in session.executed[0].statement
 
     @pytest.mark.asyncio
     async def test_scope_empty_list_returns_empty_result(self) -> None:

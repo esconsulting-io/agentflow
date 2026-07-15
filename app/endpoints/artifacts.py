@@ -729,7 +729,9 @@ async def list_artifact_types() -> list[dict]:
     """
     db = await get_database()
     result = []
-    for spec in await _list_artifacts(db=db):
+    # Availability gates new agent use, not rendering of artifacts already in
+    # conversation history.
+    for spec in await _list_artifacts(db=db, include_unavailable=True):
         runtime_config = get_artifact_runtime_config(spec.name, supports_streaming=spec.supports_streaming)
         action_surface = resolve_artifact_action_surface(spec.name, spec.actions)
         result.append(

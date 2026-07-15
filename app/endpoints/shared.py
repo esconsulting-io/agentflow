@@ -32,6 +32,7 @@ from config.settings import REFLECTION_ATTEMPTS_CEILING
 
 # Import framework components
 from framework.agent_request_options import (
+    AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
     SELECTED_TOOLS_FIELD_DESCRIPTION,
     ToolApprovalPoliciesRequest,
     validate_reasoning_effort_override as _validate_reasoning_effort_override,
@@ -1742,12 +1743,27 @@ class AgentConfigUpdate(BaseModel):
     tool_approval_overrides: dict[str, StrictBool] | None = None
     mention_type_keys: list[str] | None = None
 
-    @field_validator("tool_ids", "kb_ids", "skill_ids", "artifact_ids")
+    @field_validator("tool_ids")
     @classmethod
-    def validate_resource_ids(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
+    def validate_tool_ids(cls, value: list[str] | None, info: ValidationInfo) -> list[str] | None:
+        return cls.validate_resource_ids(
+            value,
+            info,
+            max_items=AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
+        )
+
+    @field_validator("kb_ids", "skill_ids", "artifact_ids")
+    @classmethod
+    def validate_resource_ids(
+        cls,
+        value: list[str] | None,
+        info: ValidationInfo,
+        *,
+        max_items: int = REQUEST_ID_LIST_MAX_ITEMS,
+    ) -> list[str] | None:
         if value is None:
             raise ValueError(f"'{info.field_name}' cannot be null; omit it or send a list")
-        validated = _validate_optional_id_list(value, info.field_name)
+        validated = _validate_optional_id_list(value, info.field_name, max_items=max_items)
         for resource_id in validated or []:
             try:
                 parsed = uuid.UUID(resource_id)

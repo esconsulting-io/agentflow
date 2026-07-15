@@ -1162,13 +1162,13 @@ class ArtifactModel(Base):
     created_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
-    enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
+    available = Column(Boolean, nullable=False, server_default=sa.text("true"))
     is_active = Column(Boolean, default=True, nullable=False)
 
     __table_args__ = (
         sa.CheckConstraint("display_mode IN ('panel', 'inline')", name="check_artifacts_display_mode"),
         Index("idx_artifacts_name", "name", unique=True),
-        Index("idx_artifacts_enabled_active", "enabled", "is_active"),
+        Index("idx_artifacts_available_active", "available", "is_active"),
         Index("idx_artifacts_is_active", "is_active"),
         Index("idx_artifacts_created_at", "created_at"),
         Index("idx_artifacts_created_by", "created_by_user_id"),
@@ -1949,10 +1949,15 @@ class AgentArtifacts(Base):
         postgresql.UUID(as_uuid=True), ForeignKey("artifacts.id", ondelete="CASCADE"), primary_key=True
     )
     is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
+    assignment_source = Column(String(32), server_default="user", nullable=False)
     created_at = Column(DateTime, server_default=func.now(), nullable=False)
     updated_at = Column(DateTime, server_default=func.now(), nullable=False)
 
     __table_args__ = (
+        CheckConstraint(
+            "assignment_source IN ('system_default', 'user')",
+            name="check_agent_artifacts_assignment_source",
+        ),
         Index("idx_agent_artifacts_agent", "agent_id"),
         Index("idx_agent_artifacts_artifact", "artifact_id"),
         Index("idx_agent_artifacts_active", "is_active"),

@@ -11,7 +11,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 
 from framework.database.connection import parse_database_url
-from framework.database.migration_models import Agent, ToolModel
+from framework.database.migration_models import Agent, ArtifactModel, ToolModel
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.registry import TenantToolState, tool_registry
 from framework.services.agent_resource_tool_requirements import resolve_agent_tool_snapshot
@@ -176,6 +176,26 @@ async def _tool_id(database: PostgreSQLDatabase, tool_name: str) -> str:
         )
     assert value is not None
     return str(value)
+
+
+async def _artifact_assignment(
+    database: PostgreSQLDatabase,
+    agent_id: str,
+    artifact_id,
+) -> tuple[bool, str] | None:
+    async with database.async_session_factory() as session:
+        row = (
+            await session.execute(
+                text("""
+                    SELECT is_active, assignment_source
+                    FROM agent_artifacts
+                    WHERE agent_id = :agent_id
+                      AND artifact_id = CAST(:artifact_id AS uuid)
+                """),
+                {"agent_id": agent_id, "artifact_id": str(artifact_id)},
+            )
+        ).first()
+    return (bool(row.is_active), str(row.assignment_source)) if row is not None else None
 
 
 async def test_user_add_and_remove_override_seed_default_through_later_convergence(
@@ -517,6 +537,7 @@ async def test_full_agent_configuration_failure_rolls_back_every_assignment() ->
     agent_id = f"configuration-update-atomic-{suffix}"
     tool_id = uuid4()
     tool_name = f"configuration_update_tool_{suffix}"
+    missing_artifact_id = uuid4()
 
     try:
         async with database.async_session_factory() as session:
@@ -539,7 +560,7 @@ async def test_full_agent_configuration_failure_rolls_back_every_assignment() ->
                 agent_id,
                 {"description": "Must roll back"},
                 tool_ids=[],
-                artifact_ids=[str(uuid4())],
+                artifact_ids=[str(missing_artifact_id)],
             )
 
         persisted_agent = await database.get_agent(agent_id)
@@ -550,6 +571,85 @@ async def test_full_agent_configuration_failure_rolls_back_every_assignment() ->
         async with database.async_session_factory() as session:
             await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
             await session.execute(text("DELETE FROM tools WHERE id = :tool_id"), {"tool_id": tool_id})
+            await session.commit()
+        await database.close()
+
+
+async def test_artifact_attach_snapshot_preserves_existing_assignment_provenance() -> None:
+    database = await _make_database()
+    suffix = uuid4().hex
+    agent_id = f"artifact-preserve-source-{suffix}"
+    existing_artifact_id = uuid4()
+    new_artifact_id = uuid4()
+
+    try:
+        async with database.async_session_factory() as session:
+            session.add(Agent(id=agent_id, name=f"ArtifactPreserveSource{suffix}"))
+            session.add_all(
+                [
+                    ArtifactModel(
+                        id=existing_artifact_id,
+                        name=f"artifact_preserve_existing_{suffix}",
+                        description="Existing system artifact",
+                        label="Existing artifact",
+                        available=True,
+                        is_active=True,
+                    ),
+                    ArtifactModel(
+                        id=new_artifact_id,
+                        name=f"artifact_preserve_new_{suffix}",
+                        description="New user artifact",
+                        label="New artifact",
+                        available=True,
+                        is_active=True,
+                    ),
+                ]
+            )
+            await session.flush()
+            await session.execute(
+                text("""
+                    INSERT INTO agent_artifacts (
+                        agent_id, artifact_id, is_active, assignment_source
+                    )
+                    VALUES (
+                        :agent_id, CAST(:artifact_id AS uuid), true, :assignment_source
+                    ), (
+                        :agent_id, CAST(:reactivated_artifact_id AS uuid), false, :assignment_source
+                    )
+                """),
+                {
+                    "agent_id": agent_id,
+                    "artifact_id": str(existing_artifact_id),
+                    "reactivated_artifact_id": str(new_artifact_id),
+                    "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+                },
+            )
+            await session.commit()
+
+        async with database.async_session_factory() as session:
+            await database.replace_agent_assignments_in_session(
+                session,
+                agent_id,
+                artifact_ids=[str(new_artifact_id)],
+                add_artifact_ids=True,
+            )
+            await session.commit()
+
+        assert await _artifact_assignment(database, agent_id, existing_artifact_id) == (
+            True,
+            SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+        )
+        assert await _artifact_assignment(database, agent_id, new_artifact_id) == (
+            True,
+            USER_ASSIGNMENT_SOURCE,
+        )
+    finally:
+        async with database.async_session_factory() as session:
+            await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
+            await session.execute(
+                text("DELETE FROM artifacts WHERE id = ANY(CAST(:artifact_ids AS uuid[]))"),
+                {"artifact_ids": [str(existing_artifact_id), str(new_artifact_id)]},
+            )
             await session.commit()
         await database.close()
 

@@ -10,9 +10,6 @@ from framework.execution.runtime_context import RuntimeContext
 def _artifact(
     artifact_id: str,
     name: str,
-    *,
-    enabled: bool = True,
-    registered: bool = True,
 ) -> Artifact:
     return Artifact(
         id=artifact_id,
@@ -23,8 +20,6 @@ def _artifact(
         body="",
         default_status="Done",
         in_progress_status="Working",
-        is_available_in_catalog=enabled,
-        is_registered_to_agent=registered,
     )
 
 
@@ -39,11 +34,7 @@ async def test_resolve_allowed_artifact_types_uses_agent_catalog_and_request_sco
 
     async def fake_list_artifacts(*, db, agent_id: str, scope: list[str] | None):
         observed.update({"db": db, "agent_id": agent_id, "scope": scope})
-        return [
-            _artifact("artifact-report", "report"),
-            _artifact("artifact-disabled", "disabled_artifact", enabled=False),
-            _artifact("artifact-unregistered", "unregistered_artifact", registered=False),
-        ]
+        return [_artifact("artifact-report", "report")]
 
     monkeypatch.setattr("framework.agents.agent.get_database", fake_get_database)
     monkeypatch.setattr("framework.agents.agent.list_artifacts", fake_list_artifacts)

@@ -903,9 +903,7 @@ class Agent(PromptMixin, Executable):
             scope=request_context.artifacts,
         )
         return frozenset(
-            artifact.name
-            for artifact in artifacts
-            if artifact.is_available and artifact.name not in NON_LLM_AUTHORED_ARTIFACT_TYPES
+            artifact.name for artifact in artifacts if artifact.name not in NON_LLM_AUTHORED_ARTIFACT_TYPES
         )
 
     async def list_knowledge_bases(self) -> list[KnowledgeBase]:

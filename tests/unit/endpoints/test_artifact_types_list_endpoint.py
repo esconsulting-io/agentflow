@@ -15,7 +15,11 @@ from pydantic import ValidationError
 import pytest
 from sqlalchemy.exc import IntegrityError
 
-from app.endpoints import artifact_types as artifact_types_endpoint, shared as shared_endpoint
+from app.endpoints import (
+    artifact_types as artifact_types_endpoint,
+    artifacts as artifacts_endpoint,
+    shared as shared_endpoint,
+)
 from framework.artifacts import Artifact
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -28,7 +32,7 @@ def _spec(
     actions: dict[str, str | None] | None = None,
     requires_review: bool = False,
     review_resolves_on: tuple[str, ...] = (),
-    enabled: bool = True,
+    available: bool = True,
     created_by_user_id: str | None = None,
 ) -> Artifact:
     return Artifact(
@@ -43,7 +47,7 @@ def _spec(
         actions=dict(actions or {}),
         requires_review=requires_review,
         review_resolves_on=review_resolves_on,
-        is_available_in_catalog=enabled,
+        available=available,
         created_by_user_id=created_by_user_id,
     )
 
@@ -70,8 +74,8 @@ async def test_list_endpoint_populates_agents_per_artifact_type(monkeypatch: pyt
     unbound = _spec(id="22222222-3333-4444-5555-666666666666", name="email_draft")
     multi = _spec(id="33333333-4444-5555-6666-777777777777", name="meeting_recap")
 
-    async def _list_artifacts(*, db, include_disabled: bool = False) -> list[Artifact]:
-        assert include_disabled is False
+    async def _list_artifacts(*, db, include_unavailable: bool = False) -> list[Artifact]:
+        assert include_unavailable is False
         return [bound, unbound, multi]
 
     monkeypatch.setattr(artifact_types_endpoint, "list_artifacts", _list_artifacts)
@@ -105,6 +109,62 @@ def test_artifact_type_requests_reject_retired_canvas_display_mode() -> None:
         artifact_types_endpoint.ArtifactTypeUpdateRequest(display_mode="canvas")
 
 
+def test_artifact_type_requests_reject_retired_enabled_field() -> None:
+    with pytest.raises(ValidationError):
+        artifact_types_endpoint.ArtifactTypeCreateRequest(
+            name="custom_summary",
+            description="Summarize a customer record.",
+            label="Customer summary",
+            enabled=True,
+        )
+
+    with pytest.raises(ValidationError):
+        artifact_types_endpoint.ArtifactTypeAvailabilityUpdate(enabled=True)
+
+
+def test_artifact_type_requests_reject_names_that_are_not_xml_tags() -> None:
+    with pytest.raises(ValidationError):
+        artifact_types_endpoint.ArtifactTypeCreateRequest(
+            name="2026_summary",
+            description="Summarize the year.",
+            label="2026 summary",
+        )
+
+
+@pytest.mark.parametrize("field", ["description", "label"])
+def test_artifact_type_requests_reject_blank_required_text(field: str) -> None:
+    create_values = {
+        "name": "custom_summary",
+        "description": "Summarize a customer record.",
+        "label": "Customer summary",
+        field: "   ",
+    }
+    with pytest.raises(ValidationError):
+        artifact_types_endpoint.ArtifactTypeCreateRequest(**create_values)
+
+    with pytest.raises(ValidationError):
+        artifact_types_endpoint.ArtifactTypeUpdateRequest(**{field: "   "})
+
+
+@pytest.mark.asyncio
+async def test_runtime_type_specs_include_unavailable_artifacts(monkeypatch: pytest.MonkeyPatch) -> None:
+    unavailable = _spec(id="44444444-5555-6666-7777-888888888888", name="custom_summary", available=False)
+
+    async def _list_artifacts(*, db, include_unavailable: bool = False) -> list[Artifact]:
+        assert include_unavailable is True
+        return [unavailable]
+
+    async def _get_database():
+        return object()
+
+    monkeypatch.setattr(artifacts_endpoint, "_list_artifacts", _list_artifacts)
+    monkeypatch.setattr(artifacts_endpoint, "get_database", _get_database)
+
+    response = await artifacts_endpoint.list_artifact_types()
+
+    assert [item["name"] for item in response] == ["custom_summary"]
+
+
 @pytest.mark.asyncio
 async def test_list_endpoint_includes_code_registered_actions(monkeypatch: pytest.MonkeyPatch) -> None:
     event_only = _spec(id="44444444-5555-6666-7777-888888888888", name="tasks_table")
@@ -113,8 +173,8 @@ async def test_list_endpoint_includes_code_registered_actions(monkeypatch: pytes
         name="automation",
     )
 
-    async def _list_artifacts(*, db, include_disabled: bool = False) -> list[Artifact]:
-        assert include_disabled is False
+    async def _list_artifacts(*, db, include_unavailable: bool = False) -> list[Artifact]:
+        assert include_unavailable is False
         return [event_only, backend_routed]
 
     monkeypatch.setattr(artifact_types_endpoint, "list_artifacts", _list_artifacts)
@@ -152,8 +212,8 @@ async def test_list_endpoint_does_not_advertise_missing_db_state_actions(monkeyp
         name="automation",
     )
 
-    async def _list_artifacts(*, db, include_disabled: bool = False) -> list[Artifact]:
-        assert include_disabled is False
+    async def _list_artifacts(*, db, include_unavailable: bool = False) -> list[Artifact]:
+        assert include_unavailable is False
         return [backend_routed]
 
     monkeypatch.setattr(artifact_types_endpoint, "list_artifacts", _list_artifacts)
@@ -168,8 +228,8 @@ async def test_list_endpoint_does_not_advertise_missing_db_state_actions(monkeyp
 
 @pytest.mark.asyncio
 async def test_list_endpoint_returns_empty_list_when_no_artifact_types(monkeypatch: pytest.MonkeyPatch) -> None:
-    async def _list_artifacts(*, db, include_disabled: bool = False) -> list[Artifact]:
-        assert include_disabled is False
+    async def _list_artifacts(*, db, include_unavailable: bool = False) -> list[Artifact]:
+        assert include_unavailable is False
         return []
 
     monkeypatch.setattr(artifact_types_endpoint, "list_artifacts", _list_artifacts)
@@ -184,8 +244,8 @@ async def test_list_endpoint_returns_empty_list_when_no_artifact_types(monkeypat
 async def test_detail_endpoint_includes_agents(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = _spec(id="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", name="tasks_table")
 
-    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
-        assert include_disabled is False
+    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
+        assert include_unavailable is False
         return spec
 
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
@@ -218,11 +278,11 @@ async def test_manifest_endpoint_returns_generated_artifact_manifests(monkeypatc
 
 
 @pytest.mark.asyncio
-async def test_list_endpoint_passes_include_disabled_after_admin_guard(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_list_endpoint_passes_include_unavailable_after_admin_guard(monkeypatch: pytest.MonkeyPatch) -> None:
     disabled = _spec(
         id="66666666-7777-8888-9999-aaaaaaaaaaaa",
         name="disabled_artifact",
-        enabled=False,
+        available=False,
     )
     admin_checks = 0
 
@@ -230,8 +290,8 @@ async def test_list_endpoint_passes_include_disabled_after_admin_guard(monkeypat
         nonlocal admin_checks
         admin_checks += 1
 
-    async def _list_artifacts(*, db, include_disabled: bool = False) -> list[Artifact]:
-        assert include_disabled is True
+    async def _list_artifacts(*, db, include_unavailable: bool = False) -> list[Artifact]:
+        assert include_unavailable is True
         return [disabled]
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_admin", _require_artifact_type_admin)
@@ -239,14 +299,13 @@ async def test_list_endpoint_passes_include_disabled_after_admin_guard(monkeypat
     _patch_db(monkeypatch, {})
 
     response = await artifact_types_endpoint.get_artifact_types(
-        include_disabled=True,
+        include_unavailable=True,
         current_user=SimpleNamespace(),
     )
 
     assert admin_checks == 1
     assert response[0]["name"] == "disabled_artifact"
     assert response[0]["available"] is False
-    assert response[0]["available_in_catalog"] is False
 
 
 @pytest.mark.asyncio
@@ -260,7 +319,7 @@ async def test_update_artifact_type_availability_toggles_catalog_row(monkeypatch
             nonlocal enabled_state
             set_calls.append((row_id, available))
             enabled_state = available
-            return {"id": row_id, "enabled": available}
+            return {"id": row_id, "available": available}
 
         async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
             return {row_id: [] for row_id in ids}
@@ -268,12 +327,12 @@ async def test_update_artifact_type_availability_toggles_catalog_row(monkeypatch
     async def _get_database():
         return _FakeDB()
 
-    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
-        assert include_disabled is True
+    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
+        assert include_unavailable is True
         return _spec(
             id=artifact_id,
             name="custom_artifact",
-            enabled=enabled_state,
+            available=enabled_state,
             created_by_user_id="auth0|user",
         )
 
@@ -288,14 +347,13 @@ async def test_update_artifact_type_availability_toggles_catalog_row(monkeypatch
     monkeypatch.setattr(artifact_types_endpoint, "invalidate_tenant_runtime_caches", runtime_invalidation)
 
     response = await artifact_types_endpoint.update_artifact_type_availability(
-        artifact_types_endpoint.ArtifactTypeAvailabilityUpdate(enabled=False),
+        artifact_types_endpoint.ArtifactTypeAvailabilityUpdate(available=False),
         id_or_name="custom_artifact",
         current_user=SimpleNamespace(tenant_name="tenant-a"),
     )
 
     assert set_calls == [(artifact_id, False)]
     runtime_invalidation.assert_awaited_once_with(tools=False, operation="artifact type availability update")
-    assert response["available_in_catalog"] is False
     assert response["available"] is False
 
 
@@ -309,8 +367,8 @@ async def test_system_artifact_type_update_is_rejected(monkeypatch: pytest.Monke
     async def _get_database():
         return SimpleNamespace()
 
-    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
-        assert include_disabled is True
+    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
+        assert include_unavailable is True
         return system_spec
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
@@ -369,9 +427,9 @@ async def test_update_artifact_type_resolves_review_markers_when_review_is_disab
     async def _get_database():
         return _FakeDB()
 
-    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
+    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
         nonlocal get_calls
-        assert include_disabled is True
+        assert include_unavailable is True
         get_calls += 1
         return initial_spec if get_calls == 1 else fresh_spec
 
@@ -431,8 +489,8 @@ async def test_update_artifact_type_keeps_review_markers_when_review_remains_req
     async def _get_database():
         return _FakeDB()
 
-    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
-        assert include_disabled is True
+    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
+        assert include_unavailable is True
         return spec
 
     async def _resolve_artifact_review_markers(artifact_type: str) -> int:
@@ -476,8 +534,8 @@ async def test_delete_artifact_type_uses_catalog_delete_cleanup(monkeypatch: pyt
     async def _get_database():
         return _FakeDB()
 
-    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
-        assert include_disabled is True
+    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
+        assert include_unavailable is True
         return _spec(id=artifact_id, name="custom_artifact", created_by_user_id="auth0|user")
 
     async def _resolve_artifact_review_markers(artifact_type: str) -> int:
@@ -524,8 +582,8 @@ async def test_delete_artifact_type_raises_when_catalog_delete_misses(monkeypatc
     async def _get_database():
         return _FakeDB()
 
-    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
-        assert include_disabled is True
+    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
+        assert include_unavailable is True
         return _spec(id=artifact_id, name="custom_artifact", created_by_user_id="auth0|user")
 
     async def _resolve_artifact_review_markers(_artifact_type: str) -> int:
@@ -560,11 +618,7 @@ async def test_create_artifact_type_returns_conflict_when_name_is_reserved_by_de
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     class _FakeDB:
-        async def get_agent_by_name(self, name: str):
-            assert name == artifact_types_endpoint.MAIN_AGENT_NAME
-            return SimpleNamespace(id="agent-main-id")
-
-        async def create_db_artifact_assigned_to_agent(self, **_kwargs):
+        async def create_db_artifact(self, **_kwargs):
             raise IntegrityError("INSERT", {}, SimpleNamespace(sqlstate="23505"))
 
     async def _require_artifact_type_write(_current_user) -> None:
@@ -573,8 +627,8 @@ async def test_create_artifact_type_returns_conflict_when_name_is_reserved_by_de
     async def _get_database():
         return _FakeDB()
 
-    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False):
-        assert include_disabled is True
+    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False):
+        assert include_unavailable is True
         return None
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
@@ -598,11 +652,7 @@ async def test_create_artifact_type_returns_conflict_when_name_is_reserved_by_de
 @pytest.mark.asyncio
 async def test_create_artifact_type_reraises_non_unique_integrity_error(monkeypatch: pytest.MonkeyPatch) -> None:
     class _FakeDB:
-        async def get_agent_by_name(self, name: str):
-            assert name == artifact_types_endpoint.MAIN_AGENT_NAME
-            return SimpleNamespace(id="agent-main-id")
-
-        async def create_db_artifact_assigned_to_agent(self, **_kwargs):
+        async def create_db_artifact(self, **_kwargs):
             raise IntegrityError("INSERT", {}, SimpleNamespace(sqlstate="23503"))
 
     async def _require_artifact_type_write(_current_user) -> None:
@@ -611,8 +661,8 @@ async def test_create_artifact_type_reraises_non_unique_integrity_error(monkeypa
     async def _get_database():
         return _FakeDB()
 
-    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False):
-        assert include_disabled is True
+    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False):
+        assert include_unavailable is True
         return None
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
@@ -631,21 +681,17 @@ async def test_create_artifact_type_reraises_non_unique_integrity_error(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_create_artifact_type_assigns_main_agent(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_create_artifact_type_starts_unavailable_and_unassigned(monkeypatch: pytest.MonkeyPatch) -> None:
     artifact_id = "cccccccc-dddd-eeee-ffff-000000000000"
     create_calls: list[dict[str, object]] = []
 
     class _FakeDB:
-        async def get_agent_by_name(self, name: str):
-            assert name == artifact_types_endpoint.MAIN_AGENT_NAME
-            return SimpleNamespace(id="agent-main-id")
-
-        async def create_db_artifact_assigned_to_agent(self, **kwargs):
+        async def create_db_artifact(self, **kwargs):
             create_calls.append(kwargs)
             return {"id": artifact_id}
 
         async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
-            return {row_id: [artifact_types_endpoint.MAIN_AGENT_NAME] for row_id in ids}
+            return {row_id: [] for row_id in ids}
 
     async def _require_artifact_type_write(_current_user) -> None:
         return None
@@ -653,12 +699,17 @@ async def test_create_artifact_type_assigns_main_agent(monkeypatch: pytest.Monke
     async def _get_database():
         return _FakeDB()
 
-    async def _get_artifact(_db, id_or_name: str, *, include_disabled: bool = False):
-        assert include_disabled is True
+    async def _get_artifact(_db, id_or_name: str, *, include_unavailable: bool = False):
+        assert include_unavailable is True
         if id_or_name == "custom_artifact":
             return None
         assert id_or_name == artifact_id
-        return _spec(id=artifact_id, name="custom_artifact", created_by_user_id="auth0|user")
+        return _spec(
+            id=artifact_id,
+            name="custom_artifact",
+            available=False,
+            created_by_user_id="auth0|user",
+        )
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
     monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
@@ -675,62 +726,19 @@ async def test_create_artifact_type_assigns_main_agent(monkeypatch: pytest.Monke
     )
 
     assert create_calls
-    assert create_calls[0]["agent_id"] == "agent-main-id"
     assert create_calls[0]["name"] == "custom_artifact"
-    assert response["agents"] == [artifact_types_endpoint.MAIN_AGENT_NAME]
+    assert "available" not in create_calls[0]
+    assert response["agents"] == []
+    assert response["available"] is False
     assert response["origin"] == "user"
 
 
 @pytest.mark.asyncio
-async def test_create_artifact_type_rejects_missing_main_agent_before_create(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    create_called = False
-
-    class _FakeDB:
-        async def get_agent_by_name(self, name: str):
-            assert name == artifact_types_endpoint.MAIN_AGENT_NAME
-            return None
-
-        async def create_db_artifact_assigned_to_agent(self, **_kwargs):
-            nonlocal create_called
-            create_called = True
-            return {"id": "cccccccc-dddd-eeee-ffff-000000000000"}
-
-    async def _require_artifact_type_write(_current_user) -> None:
-        return None
-
-    async def _get_database():
-        return _FakeDB()
-
-    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False):
-        assert include_disabled is True
-        return None
-
-    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
-    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
-    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
-
-    with pytest.raises(HTTPException) as exc:
-        await artifact_types_endpoint.create_artifact_type(
-            artifact_types_endpoint.ArtifactTypeCreateRequest(
-                name="custom_artifact",
-                description="Custom artifact",
-                label="Custom artifact",
-            ),
-            current_user=SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
-        )
-
-    assert exc.value.status_code == 500
-    assert create_called is False
-
-
-@pytest.mark.asyncio
-async def test_agent_artifact_availability_rejects_globally_disabled_type(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_attach_artifact_rejects_globally_unavailable_type(monkeypatch: pytest.MonkeyPatch) -> None:
     disabled = _spec(
         id="99999999-aaaa-bbbb-cccc-dddddddddddd",
         name="disabled_artifact",
-        enabled=False,
+        available=False,
     )
 
     async def _require_artifact_type_write(_current_user) -> None:
@@ -742,8 +750,8 @@ async def test_agent_artifact_availability_rejects_globally_disabled_type(monkey
     async def _get_database():
         return SimpleNamespace()
 
-    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
-        assert include_disabled is True
+    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
+        assert include_unavailable is True
         return disabled
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
@@ -752,19 +760,18 @@ async def test_agent_artifact_availability_rejects_globally_disabled_type(monkey
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
 
     with pytest.raises(HTTPException) as exc:
-        await artifact_types_endpoint.update_agent_artifact_registration(
-            artifact_types_endpoint.ArtifactTypeRegistrationUpdate(enabled=True),
+        await artifact_types_endpoint.attach_artifact_to_agent(
             id="agent-1",
             artifact_id=disabled.id,
             current_user=SimpleNamespace(),
         )
 
     assert exc.value.status_code == 409
-    assert "unavailable in the catalog" in exc.value.detail
+    assert "unavailable" in exc.value.detail
 
 
 @pytest.mark.asyncio
-async def test_attach_artifact_allows_main_agent_as_root_catalog_owner(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_attach_artifact_allows_assignment_to_main_agent(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = _spec(id="cccccccc-dddd-eeee-ffff-000000000000", name="custom_artifact")
     db = object()
 
@@ -772,14 +779,14 @@ async def test_attach_artifact_allows_main_agent_as_root_catalog_owner(monkeypat
         return None
 
     async def _get_agent_by_id(_id: str):
-        return SimpleNamespace(name=artifact_types_endpoint.MAIN_AGENT_NAME, _db_agent_id="agent-main-id")
+        return SimpleNamespace(name="MainAgent", _db_agent_id="agent-main-id")
 
     async def _get_database():
         return db
 
-    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
+    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
         assert _id_or_name == "custom_artifact"
-        assert include_disabled is True
+        assert include_unavailable is True
         return spec
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
@@ -826,8 +833,8 @@ async def test_attach_artifact_409_leaves_assignment_unpersisted(monkeypatch: py
     async def _get_database():
         return db
 
-    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
-        assert include_disabled is True
+    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
+        assert include_unavailable is True
         return spec
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
@@ -857,106 +864,6 @@ async def test_attach_artifact_409_leaves_assignment_unpersisted(monkeypatch: py
 
 
 @pytest.mark.asyncio
-async def test_agent_artifact_availability_rejects_disabling_main_agent(monkeypatch: pytest.MonkeyPatch) -> None:
-    spec = _spec(id="bbbbbbbb-cccc-dddd-eeee-ffffffffffff", name="custom_artifact")
-
-    async def _require_artifact_type_write(_current_user) -> None:
-        return None
-
-    async def _get_agent_by_id(_id: str):
-        return SimpleNamespace(name=artifact_types_endpoint.MAIN_AGENT_NAME, _db_agent_id="agent-main-id")
-
-    async def _get_database():
-        return SimpleNamespace()
-
-    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
-        assert include_disabled is True
-        return spec
-
-    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
-    monkeypatch.setattr(artifact_types_endpoint, "get_agent_by_id", _get_agent_by_id)
-    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
-    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
-
-    with pytest.raises(HTTPException) as exc:
-        await artifact_types_endpoint.update_agent_artifact_registration(
-            artifact_types_endpoint.ArtifactTypeRegistrationUpdate(enabled=False),
-            id="agent-main-id",
-            artifact_id=spec.id,
-            current_user=SimpleNamespace(),
-        )
-
-    assert exc.value.status_code == 409
-    assert "must remain registered" in exc.value.detail
-
-
-def test_main_agent_artifact_guard_uses_resolved_agent_name_only() -> None:
-    artifact_types_endpoint._guard_main_agent_artifact_assignment(
-        SimpleNamespace(name="OtherAgent", _db_agent_id=artifact_types_endpoint.MAIN_AGENT_NAME)
-    )
-
-    with pytest.raises(HTTPException) as exc:
-        artifact_types_endpoint._guard_main_agent_artifact_assignment(
-            SimpleNamespace(name=artifact_types_endpoint.MAIN_AGENT_NAME, _db_agent_id="agent-main-id")
-        )
-
-    assert exc.value.status_code == 409
-    assert "must remain registered" in exc.value.detail
-
-
-@pytest.mark.asyncio
-async def test_agent_artifact_availability_uses_resolved_db_id(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    spec = _spec(id="bbbbbbbb-cccc-dddd-eeee-ffffffffffff", name="custom_artifact")
-    unassign_calls: list[tuple[str, str]] = []
-
-    class _FakeDB:
-        async def unassign_artifact(self, agent_id: str, artifact_id: str) -> bool:
-            unassign_calls.append((agent_id, artifact_id))
-            return True
-
-        async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
-            return {row_id: ["OtherAgent"] for row_id in ids}
-
-    async def _require_artifact_type_write(_current_user) -> None:
-        return None
-
-    async def _get_agent_by_id(_id: str):
-        assert _id == "agent-other-id"
-        return SimpleNamespace(name="OtherAgent", _db_agent_id="agent-other-db-id")
-
-    async def _get_database():
-        return _FakeDB()
-
-    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
-        assert include_disabled is True
-        return spec
-
-    async def _list_artifacts(*, db, agent_id: str, include_disabled: bool):  # noqa: ARG001
-        assert agent_id == "agent-other-db-id"
-        assert include_disabled is True
-        return [spec]
-
-    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
-    monkeypatch.setattr(artifact_types_endpoint, "get_agent_by_id", _get_agent_by_id)
-    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
-    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
-    monkeypatch.setattr(artifact_types_endpoint, "list_artifacts", _list_artifacts)
-    monkeypatch.setattr(artifact_types_endpoint, "_invalidate_artifact_catalog_caches", lambda _tenant: None)
-
-    response = await artifact_types_endpoint.update_agent_artifact_registration(
-        artifact_types_endpoint.ArtifactTypeRegistrationUpdate(enabled=False),
-        id="agent-other-id",
-        artifact_id=spec.id,
-        current_user=SimpleNamespace(tenant_name="tenant-a"),
-    )
-
-    assert unassign_calls == [("agent-other-db-id", spec.id)]
-    assert response["agents"] == ["OtherAgent"]
-
-
-@pytest.mark.asyncio
 async def test_detach_artifact_resolves_name_before_updating_junction(monkeypatch: pytest.MonkeyPatch) -> None:
     spec = _spec(id="aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee", name="custom_artifact")
     unassign_calls: list[tuple[str, str]] = []
@@ -975,9 +882,9 @@ async def test_detach_artifact_resolves_name_before_updating_junction(monkeypatc
     async def _get_database():
         return _FakeDB()
 
-    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
+    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
         assert _id_or_name == "custom_artifact"
-        assert include_disabled is True
+        assert include_unavailable is True
         return spec
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
@@ -994,39 +901,6 @@ async def test_detach_artifact_resolves_name_before_updating_junction(monkeypatc
 
     assert unassign_calls == [("agent-db-id", spec.id)]
     assert response.message == "Artifact type 'custom_artifact' detached from agent 'agent-1'"
-
-
-@pytest.mark.asyncio
-async def test_detach_artifact_rejects_main_agent(monkeypatch: pytest.MonkeyPatch) -> None:
-    spec = _spec(id="dddddddd-eeee-ffff-0000-111111111111", name="custom_artifact")
-
-    async def _require_artifact_type_write(_current_user) -> None:
-        return None
-
-    async def _get_agent_by_id(_id: str):
-        return SimpleNamespace(name=artifact_types_endpoint.MAIN_AGENT_NAME, _db_agent_id="agent-main-id")
-
-    async def _get_database():
-        return SimpleNamespace()
-
-    async def _get_artifact(_db, _id_or_name: str, *, include_disabled: bool = False) -> Artifact:
-        assert include_disabled is True
-        return spec
-
-    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
-    monkeypatch.setattr(artifact_types_endpoint, "get_agent_by_id", _get_agent_by_id)
-    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
-    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
-
-    with pytest.raises(HTTPException) as exc:
-        await artifact_types_endpoint.detach_artifact_from_agent(
-            id="agent-main-id",
-            artifact_id="custom_artifact",
-            current_user=SimpleNamespace(tenant_name="tenant-a"),
-        )
-
-    assert exc.value.status_code == 409
-    assert "must remain registered" in exc.value.detail
 
 
 def test_artifact_type_requests_reject_db_overflow_fields() -> None:

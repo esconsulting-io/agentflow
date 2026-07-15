@@ -1079,7 +1079,9 @@ async def _apply_agent_config_updates(
         new_kb_ids = await validate_knowledge_base_ids(db, raw_kb_ids) if "kb_ids" in resource_fields else None
         new_skill_ids = await validate_skill_ids(db, raw_skill_ids) if "skill_ids" in resource_fields else None
         new_artifact_ids = (
-            await validate_artifact_ids(db, raw_artifact_ids) if "artifact_ids" in resource_fields else None
+            await validate_artifact_ids(db, raw_artifact_ids, agent_id=agent_id)
+            if "artifact_ids" in resource_fields
+            else None
         )
     except (InvalidToolAssignmentsError, ValueError) as exc:
         raise HTTPException(status_code=422, detail=str(exc)) from exc

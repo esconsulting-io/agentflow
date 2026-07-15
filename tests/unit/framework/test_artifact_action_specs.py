@@ -268,6 +268,29 @@ def test_state_schema_and_backend_actions_register():
         _teardown(type_name)
 
 
+@pytest.mark.parametrize("artifact_type", ["1_report", "report-name"])
+def test_artifact_type_must_be_a_valid_xml_tag(artifact_type: str):
+    with pytest.raises(ValueError, match="XML tag name"):
+
+        @artifact(description="Test fixture artifact.", type=artifact_type, label="Test")
+        def summarize(content):
+            return {"x": 1}
+
+
+@pytest.mark.parametrize("backend_action", [" create", "create ", 1])
+def test_backend_actions_are_validated_without_coercion(backend_action):
+    with pytest.raises(ValueError, match="backend_actions"):
+
+        @artifact(
+            description="Test fixture artifact.",
+            type="test_invalid_backend_action",
+            label="Test",
+            backend_actions=(backend_action,),
+        )
+        def summarize(content):
+            return {"x": 1}
+
+
 def test_get_all_schemas_aggregates_types_with_schemas():
     type_name_a = "test_schema_a"
     type_name_b = "test_schema_b"

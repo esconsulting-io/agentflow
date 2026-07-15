@@ -3,8 +3,8 @@
 These exercise real save round-trips through the sub-agents service and the
 management config route:
 
-* Disabled-but-assigned skills/artifacts must survive a hydrate -> save round
-  trip (catalog ``enabled = false`` is runtime visibility, not referential
+* Unavailable-but-assigned artifacts and disabled-but-assigned skills must survive a hydrate -> save round
+  trip (catalog availability is runtime visibility, not referential
   integrity), while genuinely missing/inactive ids still fail loudly.
 * MainAgent cannot be reparented through the ``parent_ids``-only path, but a
   non-MainAgent system sub-agent still can.
@@ -70,7 +70,7 @@ async def _catalog_skill_and_artifact(db, suffix: str) -> tuple[str, str]:
                 name=f"handoff_artifact_{suffix}",
                 description="Handoff round-trip artifact probe",
                 label="Handoff Probe",
-                enabled=True,
+                available=True,
                 is_active=True,
             )
         )
@@ -85,8 +85,8 @@ async def _set_catalog_enabled(db, *, skill_id: str, artifact_id: str, enabled: 
             {"enabled": enabled, "id": skill_id},
         )
         await session.execute(
-            text("UPDATE artifacts SET enabled = :enabled WHERE id = CAST(:id AS uuid)"),
-            {"enabled": enabled, "id": artifact_id},
+            text("UPDATE artifacts SET available = :available WHERE id = CAST(:id AS uuid)"),
+            {"available": enabled, "id": artifact_id},
         )
         await session.commit()
 
@@ -184,7 +184,8 @@ async def test_disabled_catalog_ids_validate_for_management_config_route() -> No
         await _set_catalog_enabled(db, skill_id=skill_id, artifact_id=artifact_id, enabled=False)
 
         assert await validate_skill_ids(db, [skill_id]) == [skill_id]
-        assert await validate_artifact_ids(db, [artifact_id]) == [artifact_id]
+        with pytest.raises(ValueError, match="unavailable"):
+            await validate_artifact_ids(db, [artifact_id])
 
         with pytest.raises(ValueError, match="not found or inactive"):
             await validate_skill_ids(db, [str(uuid4())])
@@ -232,6 +233,12 @@ async def test_management_config_round_trip_persists_disabled_assignments(monkey
             )
             await session.commit()
 
+        await db.update_agent_configuration(
+            agent_id,
+            {},
+            skill_ids=[skill_id],
+            artifact_ids=[artifact_id],
+        )
         await _set_catalog_enabled(db, skill_id=skill_id, artifact_id=artifact_id, enabled=False)
 
         await management._apply_agent_config_updates(

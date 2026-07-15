@@ -31,10 +31,12 @@ class _Session:
         tools: dict[str, str],
         skills: dict[str, SimpleNamespace] | None = None,
         resource_snapshot: SimpleNamespace | None = None,
+        related_agents: list[str] | None = None,
     ) -> None:
         self.tools = tools
         self.skills = skills or {}
         self.resource_snapshot = resource_snapshot
+        self.related_agents = related_agents or []
 
     async def __aenter__(self) -> "_Session":
         return self
@@ -47,6 +49,8 @@ class _Session:
         params = params or {}
         if "FROM skills" in sql:
             return _Result([self.skills[skill_id] for skill_id in params["skill_ids"] if skill_id in self.skills])
+        if "FROM agent_subagents" in sql:
+            return _Result([SimpleNamespace(name=name) for name in self.related_agents])
         if "ARRAY(" in sql:
             assert self.resource_snapshot is not None
             return _Result([self.resource_snapshot])
@@ -78,8 +82,14 @@ class _DB:
         tools: dict[str, str],
         skills: dict[str, SimpleNamespace] | None = None,
         resource_snapshot: SimpleNamespace | None = None,
+        related_agents: list[str] | None = None,
     ) -> None:
-        self.session = _Session(tools=tools, skills=skills, resource_snapshot=resource_snapshot)
+        self.session = _Session(
+            tools=tools,
+            skills=skills,
+            resource_snapshot=resource_snapshot,
+            related_agents=related_agents,
+        )
         self.assignments: list[tuple[str, str]] = []
 
     def async_session_factory(self) -> _Session:
@@ -203,6 +213,32 @@ async def test_skill_requirements_choose_first_active_alternative() -> None:
 
 
 @pytest.mark.asyncio
+async def test_related_subagent_satisfies_required_any_callable() -> None:
+    db = _DB(
+        tools={"load_skill": "tool-load-skill"},
+        skills={
+            "skill-communications": SimpleNamespace(
+                name="Customer communications",
+                required_tools=[],
+                required_any_tools=["RecordsAgent", "MeetingsAgent", "EmailsAgent"],
+            )
+        },
+        related_agents=["RecordsAgent"],
+    )
+
+    result = await expand_required_tool_ids(
+        db,
+        agent_id="agent-main",
+        tool_ids=[],
+        kb_ids=[],
+        skill_ids=["skill-communications"],
+        artifact_ids=[],
+    )
+
+    assert result == ["tool-load-skill"]
+
+
+@pytest.mark.asyncio
 async def test_missing_required_tool_fails_with_exact_names() -> None:
     db = _DB(tools={"list_knowledge_bases": "tool-list-kbs"})
 
@@ -252,6 +288,7 @@ async def test_kb_attachment_is_atomic_and_leaves_capability_rows_to_the_marker_
         "skill_ids": None,
         "artifact_ids": None,
         "preserve_existing_tool_sources": True,
+        "add_artifact_ids": False,
     }
     assert db.events == ["enter", "replace", "commit", "exit"]
     assert db.session.exit_exception is None
@@ -279,6 +316,32 @@ async def test_resource_and_required_tools_do_not_commit_when_snapshot_write_fai
         "skill_ids": ["skill-current", "skill-new"],
         "artifact_ids": None,
         "preserve_existing_tool_sources": True,
+        "add_artifact_ids": False,
     }
     assert db.events == ["enter", "replace", "exit"]
     assert db.session.exit_exception is ValueError
+
+
+@pytest.mark.asyncio
+async def test_artifact_attachment_preserves_existing_assignment_sources(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    await _stub_transaction_reads(monkeypatch)
+    db = _TransactionalDB()
+
+    await attach_agent_resource_with_required_tools(
+        db,
+        "agent-research",
+        resource_type="artifact",
+        resource_id="artifact-new",
+    )
+
+    assert db.replace_kwargs == {
+        "agent_id": "agent-research",
+        "tool_ids": ["tool-current", "tool-required"],
+        "kb_ids": None,
+        "skill_ids": None,
+        "artifact_ids": ["artifact-new"],
+        "preserve_existing_tool_sources": True,
+        "add_artifact_ids": True,
+    }

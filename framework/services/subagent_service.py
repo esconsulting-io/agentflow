@@ -37,14 +37,13 @@ class InvalidToolAssignmentsError(ValueError):
     """Raised when tool assignments are malformed, duplicated, or outside the active catalog."""
 
 
-async def _validate_catalog_resource_ids(db: Any, raw_ids: list[str] | None, model: Any, label: str) -> list[str]:
-    """Validate exact, unique, active catalog UUIDs before assignment."""
+def _parse_catalog_resource_ids(raw_ids: list[str] | None, label: str) -> tuple[list[str], list[uuid.UUID]]:
     if raw_ids is None:
-        return []
+        return [], []
     if not isinstance(raw_ids, list):
         raise ValueError(f"{label.capitalize()} ids must be a list")
     if not raw_ids:
-        return []
+        return [], []
 
     validated_ids: list[str] = []
     seen: set[str] = set()
@@ -66,6 +65,15 @@ async def _validate_catalog_resource_ids(db: Any, raw_ids: list[str] | None, mod
         validated_ids.append(resource_id)
         uuid_ids.append(parsed)
 
+    return validated_ids, uuid_ids
+
+
+async def _validate_catalog_resource_ids(db: Any, raw_ids: list[str] | None, model: Any, label: str) -> list[str]:
+    """Validate exact, unique, active catalog UUIDs before assignment."""
+    validated_ids, uuid_ids = _parse_catalog_resource_ids(raw_ids, label)
+    if not validated_ids:
+        return []
+
     async with db.async_session_factory() as session:
         rows = await session.execute(
             sa.select(model.id).where(
@@ -86,8 +94,51 @@ async def validate_skill_ids(db: Any, skill_ids: list[str] | None) -> list[str]:
     return await _validate_catalog_resource_ids(db, skill_ids, SkillModel, "skill")
 
 
-async def validate_artifact_ids(db: Any, artifact_ids: list[str] | None) -> list[str]:
-    return await _validate_catalog_resource_ids(db, artifact_ids, ArtifactModel, "artifact")
+async def validate_artifact_ids(
+    db: Any,
+    artifact_ids: list[str] | None,
+    *,
+    agent_id: str | None = None,
+) -> list[str]:
+    """Validate available artifacts, retaining assigned unavailable artifacts on edits."""
+    validated_ids, uuid_ids = _parse_catalog_resource_ids(artifact_ids, "artifact")
+    if not validated_ids:
+        return []
+
+    async with db.async_session_factory() as session:
+        if agent_id is None:
+            rows = await session.execute(
+                select(ArtifactModel.id).where(
+                    ArtifactModel.id.in_(uuid_ids),
+                    ArtifactModel.is_active.is_(True),
+                    ArtifactModel.available.is_(True),
+                )
+            )
+        else:
+            rows = await session.execute(
+                text("""
+                    SELECT a.id::text
+                    FROM artifacts a
+                    WHERE a.id = ANY(CAST(:artifact_ids AS uuid[]))
+                      AND a.is_active = true
+                      AND (
+                          a.available = true
+                          OR EXISTS (
+                              SELECT 1 FROM agent_artifacts aa
+                              WHERE aa.agent_id = :agent_id
+                                AND aa.artifact_id = a.id
+                                AND aa.is_active = true
+                          )
+                      )
+                """),
+                {"artifact_ids": validated_ids, "agent_id": agent_id},
+            )
+        existing = {str(resource_id) for resource_id in rows.scalars().all()}
+
+    missing = [resource_id for resource_id in validated_ids if resource_id not in existing]
+    if missing:
+        raise ValueError(f"Artifact ids not found, inactive, or unavailable: {', '.join(missing)}")
+    return validated_ids
 
 
 async def validate_tool_ids(db: Any, tool_ids: list[str] | None, *, agent_id: str | None = None) -> list[str]:
@@ -366,7 +417,7 @@ class SubAgentService:
         artifact_update_requested = "artifact_ids" in updates
         new_artifact_ids: list[str] = []
         if artifact_update_requested:
-            new_artifact_ids = await validate_artifact_ids(db, updates.pop("artifact_ids"))
+            new_artifact_ids = await validate_artifact_ids(db, updates.pop("artifact_ids"), agent_id=agent_id)
 
         tool_assignment_update_requested = "tool_ids" in updates
         new_tool_ids: list[str] = []

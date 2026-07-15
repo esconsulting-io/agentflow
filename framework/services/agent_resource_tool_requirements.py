@@ -46,6 +46,7 @@ async def _current_resource_ids_in_session(
 async def _expand_required_tool_ids_in_session(
     session: AsyncSession,
     *,
+    agent_id: str | None = None,
     tool_ids: list[str],
     kb_ids: list[str],
     skill_ids: list[str],
@@ -85,6 +86,19 @@ async def _expand_required_tool_ids_in_session(
         {"tool_ids": tool_ids},
     )
     selected_names = {row.name for row in selected_rows.fetchall()}
+    if agent_id is not None and required_any_groups:
+        related_agent_rows = await session.execute(
+            text("""
+                SELECT child.name
+                FROM agent_subagents relationship
+                JOIN agents child ON child.id = relationship.child_id
+                WHERE relationship.parent_id = :agent_id
+                  AND relationship.is_active = true
+                  AND child.is_active = true
+            """),
+            {"agent_id": agent_id},
+        )
+        selected_names.update(row.name for row in related_agent_rows.fetchall())
 
     ordered_names = list(dict.fromkeys(required_names))
     # A ``required_any`` group is satisfied by any alternative the agent already
@@ -134,6 +148,7 @@ async def _expand_required_tool_ids_in_session(
 async def expand_required_tool_ids(
     db: Any,
     *,
+    agent_id: str | None = None,
     tool_ids: list[str],
     kb_ids: list[str],
     skill_ids: list[str],
@@ -143,6 +158,7 @@ async def expand_required_tool_ids(
     async with db.async_session_factory() as session:
         return await _expand_required_tool_ids_in_session(
             session,
+            agent_id=agent_id,
             tool_ids=tool_ids,
             kb_ids=kb_ids,
             skill_ids=skill_ids,
@@ -178,6 +194,7 @@ async def resolve_agent_tool_snapshot(
     )
     expanded = await _expand_required_tool_ids_in_session(
         session,
+        agent_id=agent_id,
         tool_ids=requested_tool_ids if requested_tool_ids is not None else current_tool_ids,
         kb_ids=requested_kb_ids if requested_kb_ids is not None else current_kb_ids,
         skill_ids=requested_skill_ids if requested_skill_ids is not None else current_skill_ids,
@@ -210,6 +227,7 @@ async def attach_agent_resource_with_required_tools(
         )
         expanded_tool_ids = await _expand_required_tool_ids_in_session(
             session,
+            agent_id=agent_id,
             tool_ids=tool_ids,
             kb_ids=proposed_kb_ids,
             skill_ids=proposed_skill_ids,
@@ -226,7 +244,8 @@ async def attach_agent_resource_with_required_tools(
             tool_ids=None if resource_type == "knowledge_base" else expanded_tool_ids,
             kb_ids=proposed_kb_ids if resource_type == "knowledge_base" else None,
             skill_ids=proposed_skill_ids if resource_type == "skill" else None,
-            artifact_ids=proposed_artifact_ids if resource_type == "artifact" else None,
+            artifact_ids=[resource_id] if resource_type == "artifact" else None,
             preserve_existing_tool_sources=True,
+            add_artifact_ids=resource_type == "artifact",
         )
         await session.commit()
