@@ -7,12 +7,14 @@ import pytest
 
 from app.endpoints.management import _validate_agent_mention_type_keys
 from app.endpoints.mention_types import (
+    MentionTypeAvailabilityUpdate,
     MentionTypeCreateRequest,
     MentionTypeUpdateRequest,
     _definition_response,
     _guard_unreferenced_definition,
     _list_agent_mention_types,
     _validate_definition_payload,
+    update_mention_type_availability,
 )
 from app.endpoints.shared import AgentConfigUpdate
 from framework.context.resolvers.dynamic_mentions import resolve_dynamic_mention_entities
@@ -23,6 +25,10 @@ from framework.mentions.providers import MentionProviderError, get_provider, hyd
 
 
 class _MentionDb:
+    async def get_db_mention_type_availability(self, mention_type_key: str):
+        assert mention_type_key == "support_ticket"
+        return None
+
     async def get_db_mention_type(self, *, id: str | None = None, key: str | None = None):
         if id is not None:
             raise AssertionError("key lookups should not be cast as UUID ids")
@@ -42,7 +48,6 @@ class _MentionDb:
             "drawer_config": {"kind": "record", "record_type": "support_ticket"},
             "hover_config": {},
             "enrichment_config": {},
-            "is_enabled": True,
             "created_by_user_id": "auth0|user",
             "created_at": None,
             "updated_at": None,
@@ -73,7 +78,6 @@ class _DynamicMentionDb:
             "drawer_config": {"kind": "record", "record_type": "support_ticket"},
             "hover_config": {},
             "enrichment_config": {"template": "Ticket {id}: {name} ({status})"},
-            "is_enabled": True,
             "created_by_user_id": "auth0|user",
             "created_at": None,
             "updated_at": None,
@@ -89,8 +93,18 @@ class _DynamicMentionDb:
             return next((row for row in self.rows.values() if row["key"] == key), None)
         return None
 
+    async def get_db_mention_type_availability(self, mention_type_key: str):
+        assert mention_type_key == "support_ticket"
+        return None
+
 
 class _ListMentionDb:
+    def __init__(self, availability: dict[str, bool] | None = None):
+        self.availability = availability or {}
+
+    async def list_db_mention_type_availability(self):
+        return self.availability
+
     async def list_db_mention_types(self):
         return [
             {
@@ -107,7 +121,6 @@ class _ListMentionDb:
                 "drawer_config": {"kind": "record", "record_type": "support_ticket"},
                 "hover_config": {},
                 "enrichment_config": {},
-                "is_enabled": True,
                 "created_by_user_id": "auth0|user",
                 "created_at": None,
                 "updated_at": None,
@@ -145,6 +158,19 @@ async def test_get_mention_type_supports_custom_key_lookup_without_uuid_cast():
 async def test_get_mention_type_requires_exact_key_match():
     assert await get_mention_type(_MentionDb(), "Support_Ticket") is None
     assert await get_mention_type(_MentionDb(), " support_ticket ") is None
+
+
+@pytest.mark.asyncio
+async def test_get_mention_type_applies_tenant_availability_override():
+    class _DisabledMentionDb(_MentionDb):
+        async def get_db_mention_type_availability(self, mention_type_key: str):
+            assert mention_type_key == "support_ticket"
+            return False
+
+    definition = await get_mention_type(_DisabledMentionDb(), "support_ticket")
+
+    assert definition is not None
+    assert definition.is_enabled is False
 
 
 @pytest.mark.asyncio
@@ -629,6 +655,56 @@ async def test_agent_mention_manifest_uses_configured_keys_in_order():
 
 
 @pytest.mark.asyncio
+async def test_agent_mention_manifest_filters_tenant_disabled_system_and_custom_mentions():
+    _load_syncly_mention_pack()
+    agent = SimpleNamespace(config=SimpleNamespace(metadata={"mention_type_keys": ["account", "support_ticket"]}))
+
+    definitions = await _list_agent_mention_types(
+        _ListMentionDb({"account": False, "support_ticket": False}),
+        agent,
+    )
+
+    assert definitions == []
+
+
+@pytest.mark.asyncio
+async def test_update_mention_type_availability_accepts_system_mentions(monkeypatch: pytest.MonkeyPatch):
+    _load_syncly_mention_pack()
+    availability: dict[str, bool] = {}
+    set_calls: list[tuple[str, bool]] = []
+
+    class _AvailabilityDb:
+        async def get_db_mention_type_availability(self, mention_type_key: str):
+            return availability.get(mention_type_key)
+
+        async def set_db_mention_type_enabled(self, mention_type_key: str, enabled: bool):
+            set_calls.append((mention_type_key, enabled))
+            availability[mention_type_key] = enabled
+
+    async def _get_database():
+        return _AvailabilityDb()
+
+    async def _require_admin(_current_user):
+        return None
+
+    monkeypatch.setattr("app.endpoints.mention_types.get_database", _get_database)
+    monkeypatch.setattr("app.endpoints.mention_types._require_mention_type_admin", _require_admin)
+    monkeypatch.setattr("app.endpoints.mention_types.invalidate_tenant_prompt_block_cache", lambda _tenant: None)
+
+    response = await update_mention_type_availability(
+        MentionTypeAvailabilityUpdate(enabled=False),
+        id_or_key="system:account",
+        current_user=SimpleNamespace(tenant_name="tenant-a"),
+    )
+
+    assert set_calls == [("account", False)]
+    assert response is None
+    definition = await get_mention_type(_AvailabilityDb(), "system:account")
+    assert definition is not None
+    assert definition.is_enabled is False
+
+
+@pytest.mark.asyncio
 async def test_delete_guard_blocks_mention_type_assigned_to_agents():
     definition = MentionDefinition(
         id="9f07e681-ae50-4719-96bc-92ddc08723e8",
@@ -751,6 +827,18 @@ def test_mention_type_create_uses_keyword_tag_default_icon():
     )
 
     assert request.icon == "keyword-tag"
+
+
+def test_mention_type_create_rejects_availability_field():
+    with pytest.raises(ValueError, match="is_enabled"):
+        MentionTypeCreateRequest.model_validate(
+            {"key": "support_ticket", "label": "Support ticket", "is_enabled": False}
+        )
+
+
+def test_mention_type_availability_rejects_extra_fields():
+    with pytest.raises(ValueError, match="unexpected"):
+        MentionTypeAvailabilityUpdate.model_validate({"enabled": False, "unexpected": True})
 
 
 def test_mention_type_validation_rejects_invalid_static_options():

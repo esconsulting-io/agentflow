@@ -23,6 +23,7 @@ import json
 from typing import Any
 
 from framework.logging.enhanced_logger import get_logger
+from framework.mentions.defaults import get_builtin_mention_definitions
 
 logger = get_logger()
 
@@ -65,13 +66,20 @@ def entity_resolver(system: str) -> Callable[[EntityResolverFn], EntityResolverF
     return decorator
 
 
-async def resolve_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+async def resolve_entities(refs: list[dict[str, Any]], *, db: Any) -> list[dict[str, Any]]:
     """Group refs by system and run matching resolvers in parallel.
 
     Unknown systems are logged and skipped. Resolver failures are non-fatal.
     """
     if not refs:
         return []
+
+    availability = await db.list_db_mention_type_availability()
+    disabled_ref_types = {
+        (definition.ref_config["system"], definition.ref_config["type"])
+        for definition in get_builtin_mention_definitions()
+        if availability.get(definition.key) is False
+    }
 
     by_system: dict[str, list[dict[str, Any]]] = {}
     seen: set[tuple[str, ...]] = set()
@@ -91,6 +99,8 @@ async def resolve_entities(refs: list[dict[str, Any]]) -> list[dict[str, Any]]:
         if not isinstance(ref_id, str) or not ref_id.strip():
             continue
         normalized_system = system.strip()
+        if (normalized_system, ref_type.strip()) in disabled_ref_types:
+            continue
         if normalized_system == "dynamic":
             # Dynamic mentions of the same id can still resolve to distinct
             # context when they carry different mention_type_id/metadata, so

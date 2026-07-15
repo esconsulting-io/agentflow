@@ -215,7 +215,7 @@ async def test_meeting_entity_resolver_formats_meeting_context(monkeypatch):
     monkeypatch.setattr(meetings, "execute_graphql", fake_execute_graphql)
 
     result = await meetings.resolve_meeting_entities(
-        [{"ref_system": "meetings", "ref_type": "calendar-event", "ref_id": "meeting-1", "label": "Discovery Call"}]
+        [{"ref_system": "meetings", "ref_type": "meeting", "ref_id": "meeting-1", "label": "Discovery Call"}]
     )
 
     assert len(result) == 1

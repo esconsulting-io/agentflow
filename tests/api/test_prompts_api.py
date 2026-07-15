@@ -703,7 +703,7 @@ def prompt_api_harness(monkeypatch):
             request_context.user_title = user_profile.get("title")
         return request_context
 
-    async def _resolve_entities(_context_refs: list[dict[str, str]] | None) -> list[dict[str, Any]]:
+    async def _resolve_entities(_context_refs: list[dict[str, str]] | None, *, db: Any) -> list[dict[str, Any]]:  # noqa: ARG001
         return [{"id": "entity-1"}] if _context_refs else []
 
     async def _build_registered_prompt_blocks(_agent_name: str, **_kwargs: Any) -> tuple[dict[str, str], list[Any]]:

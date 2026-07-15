@@ -20,6 +20,11 @@ from framework.prompts.block_registry import (
 )
 
 
+class _AvailabilityDb:
+    async def list_db_mention_type_availability(self) -> dict[str, bool]:
+        return {}
+
+
 @pytest.fixture
 def fresh_registry():
     """Provide a clean registry for each test."""
@@ -223,7 +228,7 @@ class TestEntityResolvers:
                 {"ref_system": "crm", "ref_type": "account", "ref_id": "001"},
                 {"ref_system": "slack", "ref_type": "channel", "ref_id": "C123"},
             ]
-            result = await resolve_entities(refs)
+            result = await resolve_entities(refs, db=_AvailabilityDb())
 
         assert len(result) == 2
         crm_resolver.assert_called_once()
@@ -242,7 +247,7 @@ class TestEntityResolvers:
                 {"ref_system": "", "ref_type": "account", "ref_id": "004"},
                 "not-a-ref",
             ]
-            await resolve_entities(refs)
+            await resolve_entities(refs, db=_AvailabilityDb())
 
         crm_resolver.assert_called_once_with(
             [
@@ -256,7 +261,7 @@ class TestEntityResolvers:
 
         with patch.dict("framework.context.entity_resolvers._resolvers", {"crm": crm_resolver}, clear=True):
             refs = [{"ref_system": "crm", "ref_type": "account", "ref_id": str(i)} for i in range(30)]
-            await resolve_entities(refs)
+            await resolve_entities(refs, db=_AvailabilityDb())
 
         crm_resolver.assert_called_once()
         assert len(crm_resolver.call_args.args[0]) == 25
@@ -270,14 +275,16 @@ class TestEntityResolvers:
             patch.dict("framework.context.entity_resolvers._resolvers", {"crm": slow_resolver}, clear=True),
             patch("framework.context.entity_resolvers.RESOLVER_TIMEOUT_SEC", 0.01),
         ):
-            result = await resolve_entities([{"ref_system": "crm", "ref_type": "account", "ref_id": "001"}])
+            result = await resolve_entities(
+                [{"ref_system": "crm", "ref_type": "account", "ref_id": "001"}], db=_AvailabilityDb()
+            )
 
         assert result == []
 
     async def test_resolve_entities_handles_unknown_system(self):
         with patch.dict("framework.context.entity_resolvers._resolvers", {}, clear=True):
             refs = [{"ref_system": "unknown", "ref_type": "thing", "ref_id": "1"}]
-            result = await resolve_entities(refs)
+            result = await resolve_entities(refs, db=_AvailabilityDb())
 
         assert result == []
 
@@ -286,12 +293,12 @@ class TestEntityResolvers:
 
         with patch.dict("framework.context.entity_resolvers._resolvers", {"crm": failing_resolver}):
             refs = [{"ref_system": "crm", "ref_type": "account", "ref_id": "001"}]
-            result = await resolve_entities(refs)
+            result = await resolve_entities(refs, db=_AvailabilityDb())
 
         assert result == []
 
     async def test_resolve_entities_empty_refs(self):
-        result = await resolve_entities([])
+        result = await resolve_entities([], db=_AvailabilityDb())
         assert result == []
 
 

@@ -7,6 +7,14 @@ import pytest
 from framework.context import entity_resolvers
 
 
+class _AvailabilityDb:
+    def __init__(self, availability: dict[str, bool] | None = None):
+        self.availability = availability or {}
+
+    async def list_db_mention_type_availability(self) -> dict[str, bool]:
+        return self.availability
+
+
 @pytest.fixture(autouse=True)
 def _isolate_resolvers():
     snapshot = dict(entity_resolvers._resolvers)
@@ -85,7 +93,7 @@ async def test_dynamic_mentions_with_distinct_metadata_are_not_collapsed():
         {"ref_system": "dynamic", "ref_type": "mention", "ref_id": "abc", "metadata": {"period": "Q2"}},
     ]
 
-    await entity_resolvers.resolve_entities(refs)
+    await entity_resolvers.resolve_entities(refs, db=_AvailabilityDb())
 
     assert received, "dynamic resolver should have been invoked"
     assert len(received[0]) == 2, "distinct-metadata dynamic mentions must not be deduped away"
@@ -105,7 +113,25 @@ async def test_dynamic_mentions_with_identical_metadata_are_deduped():
         {"ref_system": "dynamic", "ref_type": "mention", "ref_id": "abc", "metadata": {"period": "Q1"}},
     ]
 
-    await entity_resolvers.resolve_entities(refs)
+    await entity_resolvers.resolve_entities(refs, db=_AvailabilityDb())
 
     assert received
     assert len(received[0]) == 1, "identical dynamic mentions must still dedupe"
+
+
+@pytest.mark.asyncio
+async def test_disabled_builtin_mentions_are_not_resolved():
+    called = False
+
+    @entity_resolvers.entity_resolver("knowledge_base")
+    async def resolver(_refs: list[dict]):
+        nonlocal called
+        called = True
+        return []
+
+    await entity_resolvers.resolve_entities(
+        [{"ref_system": "knowledge_base", "ref_type": "knowledge_base", "ref_id": "kb-1"}],
+        db=_AvailabilityDb({"knowledge_base": False}),
+    )
+
+    assert called is False

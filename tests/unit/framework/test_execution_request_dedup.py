@@ -2840,7 +2840,7 @@ async def test_chat_surfaces_explicit_context_ref_resolution_failure(monkeypatch
         persisted_user_parts.append(kwargs)
         return 0, None
 
-    async def _failing_resolve_entities(_context_refs):
+    async def _failing_resolve_entities(_context_refs, *, db):  # noqa: ARG001
         raise RuntimeError("crm resolver unavailable")
 
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _capture_user_message)

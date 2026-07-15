@@ -1196,7 +1196,6 @@ class MentionTypeModel(Base):
     created_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
-    is_enabled = Column(Boolean, default=True, nullable=False)
     is_active = Column(Boolean, default=True, nullable=False)
 
     __table_args__ = (
@@ -1208,6 +1207,17 @@ class MentionTypeModel(Base):
         Index("idx_mention_types_trigger", "trigger"),
         Index("idx_mention_types_provider", "provider_key"),
     )
+
+
+class MentionTypeAvailabilityModel(Base):
+    """Tenant-wide mention availability override keyed by canonical mention key."""
+
+    __tablename__ = "mention_type_availability"
+
+    mention_type_key = Column(String(64), primary_key=True)
+    enabled = Column(Boolean, nullable=False)
+
+    __table_args__ = (CheckConstraint("mention_type_key ~ '^[a-z0-9_]+$'", name="check_mention_type_availability_key"),)
 
 
 class KnowledgeBaseModel(Base):

@@ -171,7 +171,7 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         captured["events"].append("rebuild_history")
         return []
 
-    async def _stub_resolve_entities(_refs: list[Any]) -> list[Any]:
+    async def _stub_resolve_entities(_refs: list[Any], *, db: Any) -> list[Any]:  # noqa: ARG001
         return []
 
     async def _stub_search_knowledge_bases_by_ids(*_args: Any, **_kwargs: Any) -> dict[str, Any]:

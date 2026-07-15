@@ -53,6 +53,7 @@ from framework.context.tool_context import (
     set_tools,
 )
 from framework.database.base import ConversationRecallMatch
+from framework.database.connection import get_database
 from framework.execution.attachments import build_user_content
 from framework.execution.request_preparation import (
     _build_request_context,
@@ -686,7 +687,7 @@ async def _preview_system_prompt_for_agent(
             if not request.context_refs:
                 return []
             try:
-                return await resolve_entities(request.context_refs)
+                return await resolve_entities(request.context_refs, db=await get_database())
             except Exception as exc:  # noqa: BLE001
                 logger.warning(f"Context reference resolution failed for preview: {exc}")
                 return []

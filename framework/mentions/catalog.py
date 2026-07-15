@@ -29,13 +29,6 @@ def _row_json_object(row: dict[str, Any], key: str) -> dict[str, Any]:
     return value
 
 
-def _row_bool(row: dict[str, Any], key: str) -> bool:
-    value = row.get(key)
-    if not isinstance(value, bool):
-        raise ValueError(f"mention_types.{key} must be a boolean")
-    return value
-
-
 def _row_to_definition(row: dict[str, Any]) -> MentionDefinition:
     definition_id = _row_string(row, "id")
     key = _row_string(row, "key")
@@ -55,7 +48,6 @@ def _row_to_definition(row: dict[str, Any]) -> MentionDefinition:
         enrichment_config=_row_json_object(row, "enrichment_config"),
         ref_config=_custom_ref_config(definition_id, key),
         is_system=False,
-        is_enabled=_row_bool(row, "is_enabled"),
         created_by_user_id=row.get("created_by_user_id"),
         created_at=row.get("created_at"),
         updated_at=row.get("updated_at"),
@@ -71,9 +63,17 @@ def mention_type_to_dict(definition: MentionDefinition, *, include_source_config
     return data
 
 
+def _with_availability(definition: MentionDefinition, enabled: bool | None) -> MentionDefinition:
+    return definition if enabled is None else definition.model_copy(update={"is_enabled": enabled})
+
+
 async def list_mention_types(db, *, enabled_only: bool = False) -> list[MentionDefinition]:
     custom_rows = await db.list_db_mention_types()
     definitions = [*get_builtin_mention_definitions(), *(_row_to_definition(row) for row in custom_rows)]
+    availability_by_key = await db.list_db_mention_type_availability()
+    definitions = [
+        _with_availability(definition, availability_by_key.get(definition.key)) for definition in definitions
+    ]
     if enabled_only:
         definitions = [definition for definition in definitions if definition.is_enabled]
     return sorted(definitions, key=lambda definition: (definition.trigger, definition.label.lower(), definition.key))
@@ -82,12 +82,10 @@ async def list_mention_types(db, *, enabled_only: bool = False) -> list[MentionD
 async def get_mention_type(db, id_or_key: str) -> MentionDefinition | None:
     # System IDs use "system:<key>" and tenant row IDs are UUIDs. Mention keys cannot contain ":" or "-",
     # so this preserves direct ID lookups without creating a valid key/ID ambiguity.
-    builtin_by_id = get_builtin_mention_by_id()
-    if id_or_key in builtin_by_id:
-        return builtin_by_id[id_or_key]
-    builtin_by_key = get_builtin_mention_by_key()
-    if id_or_key in builtin_by_key:
-        return builtin_by_key[id_or_key]
+    definition = get_builtin_mention_by_id().get(id_or_key) or get_builtin_mention_by_key().get(id_or_key)
+    if definition is not None:
+        enabled = await db.get_db_mention_type_availability(definition.key)
+        return _with_availability(definition, enabled)
     try:
         UUID(id_or_key)
         row = await db.get_db_mention_type(id=id_or_key)
@@ -95,4 +93,8 @@ async def get_mention_type(db, id_or_key: str) -> MentionDefinition | None:
         row = None
     if row is None:
         row = await db.get_db_mention_type(key=id_or_key)
-    return _row_to_definition(row) if row else None
+    if row is None:
+        return None
+    definition = _row_to_definition(row)
+    enabled = await db.get_db_mention_type_availability(definition.key)
+    return _with_availability(definition, enabled)

@@ -49,6 +49,7 @@ from framework.database.base import (
     ConversationData,
     ConversationPartData,
 )
+from framework.database.connection import get_database
 from framework.execution.attachments import build_user_content
 from framework.execution.request_preparation import _build_request_context, _fetch_user_profile, _load_prompt_configs
 from framework.execution.runtime_context import RuntimeContext
@@ -684,7 +685,7 @@ async def _resolve_context_refs_best_effort(
     try:
         if not context_refs:
             return ContextResolutionOutcome([], [])
-        return ContextResolutionOutcome(await resolve_entities(context_refs), [])
+        return ContextResolutionOutcome(await resolve_entities(context_refs, db=await get_database()), [])
     except Exception as e:  # noqa: BLE001 — non-fatal; entity resolution can fail for many reasons
         logger.warning(f"{failure_label} failed (non-fatal): {e}")
         return ContextResolutionOutcome(

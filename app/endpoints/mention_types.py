@@ -2,13 +2,19 @@ from __future__ import annotations
 
 from typing import Any
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query
+from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from fastapi.security import HTTPAuthorizationCredentials
-from pydantic import BaseModel, Field, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.endpoints.request_context import set_request_tool_context
-from app.endpoints.shared import MessageResponse, _resolve_agent_db_id, get_agent_by_id, mention_type_keys_from_metadata
+from app.endpoints.shared import (
+    MessageResponse,
+    ResourceAvailabilityUpdate,
+    _resolve_agent_db_id,
+    get_agent_by_id,
+    mention_type_keys_from_metadata,
+)
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from framework.database.connection import get_database
 from framework.mentions.catalog import get_mention_type, list_mention_types, mention_type_to_dict
@@ -27,6 +33,8 @@ async def _require_mention_type_admin(current_user: AuthenticatedPrincipal) -> N
 
 
 class MentionTypeCreateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     key: str = Field(min_length=1, max_length=64, pattern=MENTION_KEY_PATTERN)
     label: str = Field(min_length=1, max_length=255)
     description: str = Field(default="", max_length=1024)
@@ -39,10 +47,11 @@ class MentionTypeCreateRequest(BaseModel):
     drawer_config: dict[str, Any] = Field(default_factory=dict)
     hover_config: dict[str, Any] = Field(default_factory=dict)
     enrichment_config: dict[str, Any] = Field(default_factory=dict)
-    is_enabled: bool = True
 
 
 class MentionTypeUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
     label: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=1024)
     trigger: str | None = Field(default=None, min_length=1, max_length=4)
@@ -54,7 +63,10 @@ class MentionTypeUpdateRequest(BaseModel):
     drawer_config: dict[str, Any] | None = None
     hover_config: dict[str, Any] | None = None
     enrichment_config: dict[str, Any] | None = None
-    is_enabled: bool | None = None
+
+
+class MentionTypeAvailabilityUpdate(ResourceAvailabilityUpdate):
+    model_config = ConfigDict(extra="forbid")
 
 
 def _validate_definition_payload(
@@ -199,7 +211,6 @@ async def create_mention_type(
         drawer_config=request.drawer_config,
         hover_config=request.hover_config,
         enrichment_config=request.enrichment_config,
-        is_enabled=request.is_enabled,
         created_by_user_id=current_user.user_id,
     )
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
@@ -232,12 +243,30 @@ async def update_mention_type(
         drawer_config=request.drawer_config,
         hover_config=request.hover_config,
         enrichment_config=request.enrichment_config,
-        is_enabled=request.is_enabled,
     )
     if not row:
         raise HTTPException(status_code=404, detail=f"Mention type '{id_or_key}' not found.")
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     return await _definition_response(db, definition.id)
+
+
+@router.patch(
+    "/mention-types/{id_or_key}/enabled",
+    summary="Set Mention Type Availability",
+    status_code=status.HTTP_204_NO_CONTENT,
+)
+async def update_mention_type_availability(
+    request: MentionTypeAvailabilityUpdate,
+    id_or_key: str = Path(...),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> None:
+    await _require_mention_type_admin(current_user)
+    db = await get_database()
+    definition = await get_mention_type(db, id_or_key)
+    if definition is None:
+        raise HTTPException(status_code=404, detail=f"Mention type '{id_or_key}' not found.")
+    await db.set_db_mention_type_enabled(definition.key, request.enabled)
+    invalidate_tenant_prompt_block_cache(current_user.tenant_name)
 
 
 @router.delete("/mention-types/{id_or_key}", summary="Delete Mention Type", response_model=MessageResponse)
