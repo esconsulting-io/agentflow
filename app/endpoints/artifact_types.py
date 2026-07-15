@@ -96,6 +96,7 @@ class ArtifactTypeCreateRequest(BaseModel):
     description: str = Field(min_length=1, max_length=1024, pattern=r"\S")
     body: str = ""  # teaching prompt
     label: str = Field(min_length=1, max_length=255, pattern=r"\S")
+    available: bool = Field(default=False, strict=True)
     icon: str = Field(default="sparkles", min_length=1, max_length=100)
     default_status: str = Field(default="Draft", min_length=1, max_length=64)
     in_progress_status: str = Field(default="", max_length=64)
@@ -127,7 +128,7 @@ class ArtifactTypeUpdateRequest(BaseModel):
 class ArtifactTypeAvailabilityUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    available: bool
+    available: bool = Field(strict=True)
 
 
 def _spec_to_dict(spec: Artifact, *, agents: list[str], include_body: bool = False) -> dict:
@@ -334,6 +335,7 @@ async def create_artifact_type(
             display_mode=request.display_mode,
             summarizer_name=request.summarizer_name,
             created_by_user_id=current_user.user_id,
+            available=request.available,
         )
     except IntegrityError as exc:
         if sqlstate(exc) != PG_UNIQUE_VIOLATION:

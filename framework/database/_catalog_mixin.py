@@ -478,6 +478,7 @@ class _ContentCatalogMixin:
         display_mode: str = "panel",
         summarizer_name: str | None = None,
         created_by_user_id: str | None,
+        available: bool,
     ) -> dict[str, Any]:
         return await self.upsert_db_artifact(
             id=str(uuid.uuid4()),
@@ -495,7 +496,7 @@ class _ContentCatalogMixin:
             display_mode=display_mode,
             summarizer_name=summarizer_name,
             created_by_user_id=created_by_user_id,
-            available=False,
+            available=available,
         )
 
     async def update_db_artifact(

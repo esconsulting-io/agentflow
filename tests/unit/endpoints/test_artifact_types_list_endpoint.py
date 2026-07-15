@@ -122,6 +122,20 @@ def test_artifact_type_requests_reject_retired_enabled_field() -> None:
         artifact_types_endpoint.ArtifactTypeAvailabilityUpdate(enabled=True)
 
 
+@pytest.mark.parametrize("available", ["true", 1])
+def test_artifact_type_requests_reject_non_boolean_availability(available: object) -> None:
+    with pytest.raises(ValidationError):
+        artifact_types_endpoint.ArtifactTypeCreateRequest(
+            name="custom_summary",
+            description="Summarize a customer record.",
+            label="Customer summary",
+            available=available,
+        )
+
+    with pytest.raises(ValidationError):
+        artifact_types_endpoint.ArtifactTypeAvailabilityUpdate(available=available)
+
+
 def test_artifact_type_requests_reject_names_that_are_not_xml_tags() -> None:
     with pytest.raises(ValidationError):
         artifact_types_endpoint.ArtifactTypeCreateRequest(
@@ -681,7 +695,11 @@ async def test_create_artifact_type_reraises_non_unique_integrity_error(monkeypa
 
 
 @pytest.mark.asyncio
-async def test_create_artifact_type_starts_unavailable_and_unassigned(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize("available", [False, True])
+async def test_create_artifact_type_uses_requested_availability_and_starts_unassigned(
+    monkeypatch: pytest.MonkeyPatch,
+    available: bool,
+) -> None:
     artifact_id = "cccccccc-dddd-eeee-ffff-000000000000"
     create_calls: list[dict[str, object]] = []
 
@@ -707,7 +725,7 @@ async def test_create_artifact_type_starts_unavailable_and_unassigned(monkeypatc
         return _spec(
             id=artifact_id,
             name="custom_artifact",
-            available=False,
+            available=available,
             created_by_user_id="auth0|user",
         )
 
@@ -721,15 +739,16 @@ async def test_create_artifact_type_starts_unavailable_and_unassigned(monkeypatc
             name="custom_artifact",
             description="Custom artifact",
             label="Custom artifact",
+            available=available,
         ),
         current_user=SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
     )
 
     assert create_calls
     assert create_calls[0]["name"] == "custom_artifact"
-    assert "available" not in create_calls[0]
+    assert create_calls[0]["available"] is available
     assert response["agents"] == []
-    assert response["available"] is False
+    assert response["available"] is available
     assert response["origin"] == "user"
 
 
