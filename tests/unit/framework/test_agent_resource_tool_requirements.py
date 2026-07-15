@@ -30,11 +30,13 @@ class _Session:
         *,
         tools: dict[str, str],
         skills: dict[str, SimpleNamespace] | None = None,
+        related_sub_agent_names: set[str] | None = None,
         resource_snapshot: SimpleNamespace | None = None,
         related_agents: list[str] | None = None,
     ) -> None:
         self.tools = tools
         self.skills = skills or {}
+        self.related_sub_agent_names = related_sub_agent_names or set()
         self.resource_snapshot = resource_snapshot
         self.related_agents = related_agents or []
 
@@ -50,7 +52,8 @@ class _Session:
         if "FROM skills" in sql:
             return _Result([self.skills[skill_id] for skill_id in params["skill_ids"] if skill_id in self.skills])
         if "FROM agent_subagents" in sql:
-            return _Result([SimpleNamespace(name=name) for name in self.related_agents])
+            names = self.related_sub_agent_names or set(self.related_agents)
+            return _Result([SimpleNamespace(name=name) for name in names])
         if "ARRAY(" in sql:
             assert self.resource_snapshot is not None
             return _Result([self.resource_snapshot])
@@ -81,12 +84,14 @@ class _DB:
         *,
         tools: dict[str, str],
         skills: dict[str, SimpleNamespace] | None = None,
+        related_sub_agent_names: set[str] | None = None,
         resource_snapshot: SimpleNamespace | None = None,
         related_agents: list[str] | None = None,
     ) -> None:
         self.session = _Session(
             tools=tools,
             skills=skills,
+            related_sub_agent_names=related_sub_agent_names,
             resource_snapshot=resource_snapshot,
             related_agents=related_agents,
         )
@@ -236,6 +241,45 @@ async def test_related_subagent_satisfies_required_any_callable() -> None:
     )
 
     assert result == ["tool-load-skill"]
+
+
+@pytest.mark.asyncio
+async def test_related_sub_agent_satisfies_skill_alternative_without_a_tool_assignment(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _acquire_locks(_session, _keys) -> None:
+        return None
+
+    monkeypatch.setattr(requirements, "acquire_locks", _acquire_locks)
+    db = _DB(
+        tools={"load_skill": "tool-load-skill"},
+        skills={
+            "skill-communications": SimpleNamespace(
+                name="Customer communications",
+                required_tools=[],
+                required_any_tools=["RecordsAgent", "MeetingsAgent", "EmailsAgent"],
+            )
+        },
+        related_sub_agent_names={"EmailsAgent"},
+        resource_snapshot=SimpleNamespace(
+            tool_ids=[],
+            kb_ids=[],
+            skill_ids=[],
+            artifact_ids=[],
+        ),
+    )
+
+    result, preserve_sources = await requirements.resolve_agent_tool_snapshot(
+        db.session,
+        "agent-main",
+        requested_tool_ids=[],
+        requested_kb_ids=[],
+        requested_skill_ids=["skill-communications"],
+        requested_artifact_ids=[],
+    )
+
+    assert result == ["tool-load-skill"]
+    assert preserve_sources is False
 
 
 @pytest.mark.asyncio

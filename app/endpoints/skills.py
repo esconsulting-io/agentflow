@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
-from pydantic import BaseModel, Field, StrictStr, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictStr, field_validator, model_validator
 from sqlalchemy.exc import IntegrityError
 
 from app.endpoints.control_plane_permissions import require_skill_scope_for_machine
@@ -32,7 +32,16 @@ from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.admin_audit_log_service import record_audit_event
 from framework.skills import Skill, get_skill, list_skills
-from framework.skills.validation import SKILL_NAME_PATTERN_TEXT, validate_skill_tags
+from framework.skills.draft import SkillDraftContent, parse_skill_import
+from framework.skills.validation import (
+    MAX_DESCRIPTION_LENGTH,
+    MAX_SKILL_BODY_LENGTH,
+    MAX_SKILL_FILE_PATH_LENGTH,
+    validate_skill_description,
+    validate_skill_file_path,
+    validate_skill_files,
+    validate_skill_tags,
+)
 
 router = APIRouter(tags=["skills"])
 
@@ -41,19 +50,11 @@ async def _require_skill_admin(current_user: AuthenticatedPrincipal) -> None:
     await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for skill changes.")
 
 
-# Kebab-case, matching the Anthropic Claude Skills convention. Skill names
-# are used as filenames (skills/<name>/SKILL.md) and in URL paths, never as
-# XML tags or Python identifiers, so hyphens are fine.
-_NAME_PATTERN = SKILL_NAME_PATTERN_TEXT
-
 # The brand skill is rendered from brand_profile + tenant_config assets at
 # bootstrap and on profile writes. Direct edits via /skills would be
 # silently overwritten on the next render — block them and route admins
 # to the brand-profile endpoints instead.
 _MANAGED_SKILL_NAMES = frozenset({"brand"})
-_MAX_SKILL_BODY_LENGTH = 200_000
-_MAX_SKILL_FILE_CONTENT_LENGTH = 200_000
-_MAX_SKILL_FILE_PATH_LENGTH = 500
 
 
 def _is_managed_skill(skill: Skill) -> bool:
@@ -77,46 +78,6 @@ def _guard_editable_skill(skill: Skill) -> None:
         )
 
 
-def _validate_tag_list(value: list[str] | None) -> list[str] | None:
-    """Validate skill tags exactly while preserving PATCH "leave alone" semantics."""
-    return validate_skill_tags(value, allow_none=True)
-
-
-def _validate_description(value: str | None) -> str | None:
-    if value is None:
-        return None
-    if not value:
-        raise ValueError("description must be a non-empty string")
-    if value != value.strip():
-        raise ValueError("description cannot contain leading or trailing whitespace")
-    return value
-
-
-def _validate_skill_file_path(path: str) -> str:
-    if not path:
-        raise ValueError("skill support file paths must be non-empty")
-    if len(path) > _MAX_SKILL_FILE_PATH_LENGTH:
-        raise ValueError(f"skill support file path '{path}' exceeds {_MAX_SKILL_FILE_PATH_LENGTH} chars")
-    if path.startswith("/") or "\\" in path or "SKILL.md" in path.split("/"):
-        raise ValueError(f"skill support file path '{path}' must be a relative POSIX support-file path")
-    if any(part in {"", ".", ".."} for part in path.split("/")):
-        raise ValueError(f"skill support file path '{path}' must not contain empty, '.', or '..' segments")
-    return path
-
-
-def _validate_skill_files(value: dict[str, str] | None) -> dict[str, str] | None:
-    if value is None:
-        return None
-    validated: dict[str, str] = {}
-    for path, content in value.items():
-        if not isinstance(path, str) or not isinstance(content, str):
-            raise ValueError("files must map string paths to string contents")
-        if len(content) > _MAX_SKILL_FILE_CONTENT_LENGTH:
-            raise ValueError(f"skill support file '{path}' exceeds {_MAX_SKILL_FILE_CONTENT_LENGTH} chars")
-        validated[_validate_skill_file_path(path)] = content
-    return validated
-
-
 def _validate_delete_file_paths(value: list[str] | None) -> list[str] | None:
     if value is None:
         return None
@@ -125,7 +86,7 @@ def _validate_delete_file_paths(value: list[str] | None) -> list[str] | None:
     for path in value:
         if not isinstance(path, str):
             raise ValueError("delete_files must be strings")
-        validated_path = _validate_skill_file_path(path)
+        validated_path = validate_skill_file_path(path)
         if validated_path in seen:
             raise ValueError(f"duplicate delete_files path '{validated_path}'")
         validated.append(validated_path)
@@ -133,34 +94,15 @@ def _validate_delete_file_paths(value: list[str] | None) -> list[str] | None:
     return validated
 
 
-class SkillCreateRequest(BaseModel):
-    name: str = Field(min_length=1, max_length=64, pattern=_NAME_PATTERN)
-    description: str = Field(min_length=1, max_length=1024)
-    body: str = Field(default="", max_length=_MAX_SKILL_BODY_LENGTH)
-    tags: list[str] = Field(default_factory=list)
-    files: dict[str, StrictStr] = Field(default_factory=dict)
-
-    @field_validator("description")
-    @classmethod
-    def _validate_description(cls, value: str) -> str:
-        return _validate_description(value) or ""
-
-    @field_validator("tags")
-    @classmethod
-    def _validate_tags(cls, value: list[str]) -> list[str]:
-        validated = _validate_tag_list(value)
-        return validated if validated is not None else []
-
-    @field_validator("files")
-    @classmethod
-    def _validate_files(cls, value: dict[str, str]) -> dict[str, str]:
-        validated = _validate_skill_files(value)
-        return validated if validated is not None else {}
+class SkillCreateRequest(SkillDraftContent):
+    """Persist the same exact shape produced by upload and agent drafting."""
 
 
 class SkillUpdateRequest(BaseModel):
-    description: str | None = Field(default=None, max_length=1024)
-    body: str | None = Field(default=None, max_length=_MAX_SKILL_BODY_LENGTH)
+    model_config = ConfigDict(extra="forbid")
+
+    description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_LENGTH)
+    body: str | None = Field(default=None, max_length=MAX_SKILL_BODY_LENGTH)
     tags: list[str] | None = None
     files: dict[str, StrictStr] | None = None
     delete_files: list[StrictStr] | None = None
@@ -169,17 +111,17 @@ class SkillUpdateRequest(BaseModel):
     @field_validator("description")
     @classmethod
     def _validate_description(cls, value: str | None) -> str | None:
-        return _validate_description(value)
+        return None if value is None else validate_skill_description(value)
 
     @field_validator("tags")
     @classmethod
     def _validate_tags(cls, value: list[str] | None) -> list[str] | None:
-        return _validate_tag_list(value)
+        return None if value is None else validate_skill_tags(value)
 
     @field_validator("files")
     @classmethod
     def _validate_files(cls, value: dict[str, str] | None) -> dict[str, str] | None:
-        return _validate_skill_files(value)
+        return None if value is None else validate_skill_files(value)
 
     @field_validator("delete_files")
     @classmethod
@@ -207,6 +149,24 @@ class SkillAvailabilityUpdate(ResourceAvailabilityUpdate):
 
 class SkillRegistrationUpdate(ResourceAvailabilityUpdate):
     pass
+
+
+class SkillImportPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    files: dict[str, StrictStr] = Field(min_length=1)
+
+    @field_validator("files")
+    @classmethod
+    def _validate_upload_paths(cls, files: dict[str, str]) -> dict[str, str]:
+        for path in files:
+            if not path or path.startswith("/") or "\\" in path:
+                raise ValueError(f"Upload path '{path}' must be a relative POSIX path")
+            if len(path) > MAX_SKILL_FILE_PATH_LENGTH:
+                raise ValueError(f"Upload path '{path}' exceeds {MAX_SKILL_FILE_PATH_LENGTH} chars")
+            if any(part in {"", ".", ".."} for part in path.split("/")):
+                raise ValueError(f"Upload path '{path}' must not contain empty, '.', or '..' segments")
+        return files
 
 
 async def _require_skill_write(current_user: AuthenticatedPrincipal) -> None:
@@ -290,6 +250,23 @@ async def get_skills(
             )
         )
     return result
+
+
+@router.post(
+    "/skills/import-preview",
+    summary="Parse Skill Upload",
+    response_model=SkillDraftContent,
+)
+async def preview_skill_import(
+    request: SkillImportPreviewRequest,
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> SkillDraftContent:
+    """Parse one uploaded skill directory or Markdown file without persisting it."""
+    await _require_skill_write(current_user)
+    try:
+        return parse_skill_import(request.files)
+    except ValueError as exc:
+        raise HTTPException(status_code=422, detail=str(exc)) from exc
 
 
 @router.get("/skills/{id_or_name}", summary="Get Skill Details")
@@ -407,18 +384,24 @@ async def update_skill(
         delete_file_paths=request.delete_files,
         expected_revision=request.expected_revision,
     )
-    if updated is None and request.expected_revision is not None:
+    if updated is None:
         fresh = await get_skill(db, skill.id, include_disabled=True)
-        raise HTTPException(
-            status_code=409,
-            detail={
-                "message": "Skill revision conflict",
-                "current_revision": fresh.revision if fresh else skill.revision,
-            },
-        )
+        if fresh is None:
+            raise HTTPException(status_code=404, detail=f"Skill '{id_or_name}' not found.")
+        if request.expected_revision is not None:
+            raise HTTPException(
+                status_code=409,
+                detail={
+                    "message": "Skill revision conflict",
+                    "current_revision": fresh.revision,
+                },
+            )
+        raise HTTPException(status_code=500, detail="Skill update failed")
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     fresh = await get_skill(db, skill.id, include_disabled=True)
-    response = await _skill_detail_dict(db, fresh or skill)
+    if fresh is None:
+        raise HTTPException(status_code=500, detail="Updated row not found")
+    response = await _skill_detail_dict(db, fresh)
     await record_audit_event(
         tenant_name=current_user.tenant_name,
         actor_user_id=current_user.user_id,
@@ -478,7 +461,9 @@ async def update_skill_availability(
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     await invalidate_tenant_runtime_caches(tools=False, operation="skill availability update")
     fresh = await get_skill(db, skill.id, include_disabled=True)
-    response = await _skill_detail_dict(db, fresh or skill)
+    if fresh is None:
+        raise HTTPException(status_code=500, detail="Updated row not found")
+    response = await _skill_detail_dict(db, fresh)
     await record_audit_event(
         tenant_name=current_user.tenant_name,
         actor_user_id=current_user.user_id,

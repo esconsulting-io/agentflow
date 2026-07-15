@@ -9,16 +9,65 @@ MAX_DESCRIPTION_LENGTH = 1024
 MAX_TAG_LENGTH = 64
 MAX_TAGS_PER_SKILL = 10
 MAX_REQUIRED_TOOLS_PER_SKILL = 20
+MAX_SKILL_BODY_LENGTH = 200_000
+MAX_SKILL_FILE_CONTENT_LENGTH = 200_000
+MAX_SKILL_FILE_PATH_LENGTH = 500
 SKILL_NAME_PATTERN_TEXT = r"^[a-z0-9]+(-[a-z0-9]+)*$"
 SKILL_NAME_PATTERN = re.compile(SKILL_NAME_PATTERN_TEXT)
 
 
-def validate_skill_tags(value: object, *, allow_none: bool = False) -> list[str] | None:
-    if value is None:
-        if allow_none:
-            return None
-        return []
+def validate_skill_name(value: object) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError("Skill name must be a non-empty string")
+    if value != value.strip():
+        raise ValueError("Skill name cannot contain leading or trailing whitespace")
+    if len(value) > MAX_SKILL_NAME_LENGTH:
+        raise ValueError(f"Skill name exceeds {MAX_SKILL_NAME_LENGTH} chars")
+    if not SKILL_NAME_PATTERN.fullmatch(value):
+        raise ValueError(
+            f"Skill name must be lowercase alphanumeric with single hyphens (matches {SKILL_NAME_PATTERN_TEXT})"
+        )
+    return value
 
+
+def validate_skill_description(value: object) -> str:
+    if not isinstance(value, str) or not value:
+        raise ValueError("Skill description must be a non-empty string")
+    if value != value.strip():
+        raise ValueError("Skill description cannot contain leading or trailing whitespace")
+    if len(value) > MAX_DESCRIPTION_LENGTH:
+        raise ValueError(f"Skill description exceeds {MAX_DESCRIPTION_LENGTH} chars")
+    return value
+
+
+def validate_skill_file_path(path: object) -> str:
+    if not isinstance(path, str) or not path:
+        raise ValueError("Skill support file paths must be non-empty strings")
+    if len(path) > MAX_SKILL_FILE_PATH_LENGTH:
+        raise ValueError(f"Skill support file path '{path}' exceeds {MAX_SKILL_FILE_PATH_LENGTH} chars")
+    parts = path.split("/")
+    if path.startswith("/") or "\\" in path or "SKILL.md" in parts:
+        raise ValueError(f"Skill support file path '{path}' must be a relative POSIX support-file path")
+    if any(part in {"", ".", ".."} for part in parts):
+        raise ValueError(f"Skill support file path '{path}' must not contain empty, '.', or '..' segments")
+    return path
+
+
+def validate_skill_files(value: object) -> dict[str, str]:
+    if not isinstance(value, dict):
+        raise ValueError("Skill files must map string paths to string contents")
+    validated: dict[str, str] = {}
+    for path, content in value.items():
+        validated_path = validate_skill_file_path(path)
+        if not isinstance(content, str):
+            raise ValueError("Skill files must map string paths to string contents")
+        if len(content) > MAX_SKILL_FILE_CONTENT_LENGTH:
+            raise ValueError(f"Skill support file '{path}' exceeds {MAX_SKILL_FILE_CONTENT_LENGTH} chars")
+        validated[validated_path] = content
+    return validated
+
+
+def validate_skill_tags(value: object) -> list[str]:
     if not isinstance(value, list):
         raise ValueError("Field 'tags' must be a list")
 
@@ -33,7 +82,7 @@ def validate_skill_tags(value: object, *, allow_none: bool = False) -> list[str]
             raise ValueError(f"Tag '{tag}' cannot contain surrounding whitespace")
         if len(tag) > MAX_TAG_LENGTH:
             raise ValueError(f"Tag '{tag}' exceeds {MAX_TAG_LENGTH} chars")
-        if not SKILL_NAME_PATTERN.match(tag):
+        if not SKILL_NAME_PATTERN.fullmatch(tag):
             raise ValueError(
                 f"Tag '{tag}' must be lowercase alphanumeric with single hyphens (matches {SKILL_NAME_PATTERN_TEXT})"
             )

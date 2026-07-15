@@ -86,26 +86,25 @@ async def _expand_required_tool_ids_in_session(
         {"tool_ids": tool_ids},
     )
     selected_names = {row.name for row in selected_rows.fetchall()}
-    if agent_id is not None and required_any_groups:
-        related_agent_rows = await session.execute(
+    related_sub_agent_names: set[str] = set()
+    if agent_id is not None:
+        related_sub_agent_rows = await session.execute(
             text("""
                 SELECT child.name
                 FROM agent_subagents relationship
-                JOIN agents child ON child.id = relationship.child_id
-                WHERE relationship.parent_id = :agent_id
-                  AND relationship.is_active = true
-                  AND child.is_active = true
+                JOIN agents child ON child.id = relationship.child_id AND child.is_active = true
+                WHERE relationship.parent_id = :agent_id AND relationship.is_active = true
             """),
             {"agent_id": agent_id},
         )
-        selected_names.update(row.name for row in related_agent_rows.fetchall())
+        related_sub_agent_names = {row.name for row in related_sub_agent_rows.fetchall()}
 
     ordered_names = list(dict.fromkeys(required_names))
     # A ``required_any`` group is satisfied by any alternative the agent already
     # gets, whether selected directly or guaranteed via the required set (e.g. a
     # KB attaching ``retrieval``), so an already-guaranteed alternative must not
     # trigger a redundant extra assignment.
-    satisfied_names = selected_names.union(ordered_names)
+    satisfied_names = selected_names.union(related_sub_agent_names, ordered_names)
     alternative_names = [
         name
         for alternatives in required_any_groups
@@ -121,7 +120,7 @@ async def _expand_required_tool_ids_in_session(
     )
     ids_by_name = {row.name: row.id for row in tool_rows.fetchall()}
 
-    missing_names = [name for name in ordered_names if name not in ids_by_name]
+    missing_names = [name for name in ordered_names if name not in ids_by_name and name not in related_sub_agent_names]
     missing_alternatives: list[str] = []
     for alternatives in required_any_groups:
         if satisfied_names.intersection(alternatives):
@@ -138,6 +137,8 @@ async def _expand_required_tool_ids_in_session(
     expanded = list(tool_ids)
     selected_ids = set(expanded)
     for name in ordered_names:
+        if name in related_sub_agent_names:
+            continue
         tool_id = ids_by_name[name]
         if tool_id not in selected_ids:
             expanded.append(tool_id)

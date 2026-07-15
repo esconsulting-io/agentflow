@@ -26,7 +26,6 @@ import gzip
 import os
 from pathlib import Path
 import re
-import unicodedata
 import uuid
 
 from framework.content_frontmatter import parse_frontmatter
@@ -34,8 +33,8 @@ from framework.content_layout import split_order_prefix
 from framework.content_paths import base_skill_roots, extension_skill_roots
 from framework.logging.enhanced_logger import get_logger
 from framework.skills.validation import (
-    MAX_DESCRIPTION_LENGTH,
-    MAX_SKILL_NAME_LENGTH,
+    validate_skill_description,
+    validate_skill_name,
     validate_skill_required_any_tools,
     validate_skill_required_tools,
     validate_skill_tags,
@@ -193,7 +192,7 @@ def _load_one(skill_dir: Path, *, strict: bool = False) -> SkillDefault:
 
     is_templated = skill_md.name.endswith(".j2")
 
-    name, _ = split_order_prefix(unicodedata.normalize("NFKC", skill_dir.name))
+    name, _ = split_order_prefix(skill_dir.name)
     metadata, raw_body = parse_frontmatter(skill_md)
     errors = _validate(metadata, name)
     if errors:
@@ -201,7 +200,7 @@ def _load_one(skill_dir: Path, *, strict: bool = False) -> SkillDefault:
 
     description = str(metadata["description"])
     default_agents = _validate_default_agents(metadata.get("agents"))
-    tags = validate_skill_tags(metadata.get("tags"))
+    tags = validate_skill_tags(metadata.get("tags", []))
     required_tools = validate_skill_required_tools(metadata.get("requires_tools"))
     required_any_tools = validate_skill_required_any_tools(metadata.get("requires_any_tools"))
     enabled_env = _validated_enabled_env(metadata.get("enabled_env"))
@@ -251,19 +250,20 @@ def _read_support_file(path: Path) -> str:
 
 
 def _find_skill_md(skill_dir: Path) -> Path | None:
-    for filename in ("SKILL.md.j2", "skill.md.j2", "SKILL.md", "skill.md"):
-        candidate = skill_dir / filename
-        if candidate.is_file():
-            return candidate
+    # Inspect directory entries by their exact names. Direct ``is_file``
+    # probes accept ``skill.md`` as ``SKILL.md`` on case-insensitive filesystems.
+    files = {path.name: path for path in skill_dir.iterdir() if path.is_file()}
+    for filename in ("SKILL.md.j2", "SKILL.md"):
+        if filename in files:
+            return files[filename]
     return None
 
 
 def _validate(metadata: dict, folder_name: str) -> list[str]:
     """Validate frontmatter and the folder-derived canonical name.
 
-    ``folder_name`` is already NFKC-normalized and prefix-stripped. Rejecting
-    ``name:`` in frontmatter keeps the folder as the single source of truth
-    for the canonical identifier.
+    Rejecting ``name:`` in frontmatter keeps the folder as the single source
+    of truth for the canonical identifier.
     """
     errors: list[str] = []
 
@@ -273,22 +273,16 @@ def _validate(metadata: dict, folder_name: str) -> list[str]:
             f"Unexpected frontmatter fields: {sorted(extras)}. Allowed: {sorted(ALLOWED_FRONTMATTER_FIELDS)}."
         )
 
-    if len(folder_name) > MAX_SKILL_NAME_LENGTH:
-        errors.append(f"Skill folder '{folder_name}' exceeds {MAX_SKILL_NAME_LENGTH} chars")
-    if folder_name != folder_name.lower():
-        errors.append(f"Skill folder '{folder_name}' must be lowercase")
-    if folder_name.startswith("-") or folder_name.endswith("-") or "--" in folder_name:
-        errors.append(f"Invalid hyphen placement in skill folder '{folder_name}'")
-    if not all(c.isalnum() or c == "-" for c in folder_name):
-        errors.append(f"Skill folder '{folder_name}' contains invalid characters")
+    try:
+        validate_skill_name(folder_name)
+    except ValueError as exc:
+        errors.append(str(exc))
 
     description = metadata.get("description")
-    if not isinstance(description, str) or not description:
-        errors.append("Field 'description' must be a non-empty string")
-    elif description != description.strip():
-        errors.append("Field 'description' cannot contain surrounding whitespace")
-    elif len(description) > MAX_DESCRIPTION_LENGTH:
-        errors.append(f"Description exceeds {MAX_DESCRIPTION_LENGTH} chars ({len(description)})")
+    try:
+        validate_skill_description(description)
+    except ValueError as exc:
+        errors.append(str(exc))
 
     agents = metadata.get("agents")
     try:
@@ -296,7 +290,7 @@ def _validate(metadata: dict, folder_name: str) -> list[str]:
     except ValueError as exc:
         errors.append(str(exc))
 
-    tags = metadata.get("tags")
+    tags = metadata.get("tags", [])
     try:
         validate_skill_tags(tags)
     except ValueError as exc:

@@ -1,10 +1,4 @@
-"""Tests for ``GET /skills`` — the catalog list payload.
-
-The list endpoint surfaces ``agents`` alongside ``tags`` so the SPA's
-settings/skills page can render the agent-binding chip column. The agent
-names come from the ``agent_skills`` junction joined to ``agents`` and
-must arrive sorted, with an empty list for unbound skills.
-"""
+"""Tests for the skill catalog and mutation endpoints."""
 
 from __future__ import annotations
 
@@ -65,6 +59,32 @@ def test_skill_update_request_rejects_revision_only_noop():
 def test_skill_update_request_rejects_empty_file_noop():
     with pytest.raises(ValueError, match="At least one skill field change"):
         skills_endpoint.SkillUpdateRequest(files={}, delete_files=[])
+
+
+@pytest.mark.asyncio
+async def test_skill_import_preview_parses_without_persisting(monkeypatch: pytest.MonkeyPatch) -> None:
+    guard_calls = 0
+
+    async def _require_skill_write(_current_user) -> None:
+        nonlocal guard_calls
+        guard_calls += 1
+
+    monkeypatch.setattr(skills_endpoint, "_require_skill_write", _require_skill_write)
+
+    response = await skills_endpoint.preview_skill_import(
+        skills_endpoint.SkillImportPreviewRequest(
+            files={
+                "support-playbook/SKILL.md": (
+                    "---\ndescription: Guide support response workflows.\ntags: [support]\n---\n# Instructions"
+                )
+            }
+        ),
+        current_user=SimpleNamespace(),
+    )
+
+    assert guard_calls == 1
+    assert response.name == "support-playbook"
+    assert response.tags == ["support"]
 
 
 def _patch_db(monkeypatch: pytest.MonkeyPatch, agents: dict[str, list[str]]) -> None:

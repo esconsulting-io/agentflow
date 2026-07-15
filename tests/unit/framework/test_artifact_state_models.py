@@ -100,3 +100,9 @@ def test_normalize_artifact_state_raises_typed_automation_validation_error():
 
     assert exc_info.value.type_name == "automation"
     assert exc_info.value.errors[0]["loc"] == ("last_operation",)
+
+
+def test_draft_skill_state_accepts_stream_completion():
+    normalized = normalize_artifact_state("draft_skill", {"stream_status": "complete"})
+
+    assert normalized["stream_status"] == "complete"

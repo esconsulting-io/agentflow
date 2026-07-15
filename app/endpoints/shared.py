@@ -1763,6 +1763,9 @@ class AgentConfigUpdate(BaseModel):
     ) -> list[str] | None:
         if value is None:
             raise ValueError(f"'{info.field_name}' cannot be null; omit it or send a list")
+        max_items = (
+            AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS if info.field_name == "tool_ids" else REQUEST_ID_LIST_MAX_ITEMS
+        )
         validated = _validate_optional_id_list(value, info.field_name, max_items=max_items)
         for resource_id in validated or []:
             try:

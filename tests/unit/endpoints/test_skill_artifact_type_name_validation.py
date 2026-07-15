@@ -9,10 +9,14 @@ from __future__ import annotations
 from pydantic import ValidationError
 import pytest
 
-from app.endpoints import skills as skills_endpoint
 from app.endpoints.artifact_types import ArtifactTypeCreateRequest
 from app.endpoints.skills import SkillCreateRequest, SkillUpdateRequest
-from framework.skills.validation import MAX_TAG_LENGTH, MAX_TAGS_PER_SKILL
+from framework.skills.validation import (
+    MAX_SKILL_BODY_LENGTH,
+    MAX_SKILL_FILE_CONTENT_LENGTH,
+    MAX_TAG_LENGTH,
+    MAX_TAGS_PER_SKILL,
+)
 
 pytestmark = [pytest.mark.unit]
 
@@ -78,7 +82,7 @@ def test_skill_body_size_is_bounded() -> None:
         SkillCreateRequest(
             name="my-skill",
             description="ok",
-            body="x" * (skills_endpoint._MAX_SKILL_BODY_LENGTH + 1),
+            body="x" * (MAX_SKILL_BODY_LENGTH + 1),
         )
 
 
@@ -87,7 +91,7 @@ def test_skill_support_file_content_size_is_bounded() -> None:
         SkillCreateRequest(
             name="my-skill",
             description="ok",
-            files={"references/huge.md": "x" * (skills_endpoint._MAX_SKILL_FILE_CONTENT_LENGTH + 1)},
+            files={"references/huge.md": "x" * (MAX_SKILL_FILE_CONTENT_LENGTH + 1)},
         )
 
 

@@ -75,10 +75,11 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # GET status / POST import), dropping the surface by four. Tenant-wide mention
 # availability adds the mention-type enabled route. Eval run-context enrichment
 # adds GET /internal/evals/runs/{run_id}. Durable knowledge-base creation adds
-# capabilities, operation-list/detail, cancel, retry, and dismiss routes.
+# capabilities, operation-list/detail, cancel, retry, and dismiss routes. Skill
+# authoring adds the tenant-admin skill import-preview route.
 # Artifact assignment authority removes the per-agent PATCH toggle, reducing
 # the surface by one.
-EXPECTED_NON_DOC_ROUTE_COUNT = 398
+EXPECTED_NON_DOC_ROUTE_COUNT = 399
 
 # The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
 _DOC_ROUTE_COUNT = 4

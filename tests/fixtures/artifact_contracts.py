@@ -11,6 +11,13 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
     },
     "draft_slack_message": {"channel": "#general", "text": "hello"},
     "draft_linear_issue": {"version": 1, "title": "Investigate churn risk"},
+    "draft_skill": {
+        "name": "customer-communications",
+        "description": "Draft clear customer communications.",
+        "body": "Use this skill when drafting customer communications.",
+        "tags": [],
+        "files": [],
+    },
     "draft_task": {"name": "Follow up"},
     "crm_change": {
         "operation": "update",

@@ -126,18 +126,14 @@ class TestExplicitRoot:
         with pytest.raises(ValueError, match="same tool cannot appear"):
             load_skill_defaults(root=tmp_path, strict=True)
 
-    def test_folder_name_is_nfkc_normalized(self, tmp_path: Path):
-        # A filesystem can hand us a decomposed form (``e`` + combining acute)
-        # while a user types the precomposed form (``é``). NFKC normalization
-        # makes the canonical name stable across those two spellings so
-        # ``skill_id_for`` produces the same UUID either way.
+    def test_folder_name_must_match_the_exact_contract(self, tmp_path: Path):
         decomposed = "café-skill"  # "café-skill" with combining acute
         _write_skill(tmp_path, decomposed, "NFKC stability.")
 
         from framework.skills.defaults import load_skill_defaults
 
-        skills = load_skill_defaults(root=tmp_path)
-        assert [s.name for s in skills] == ["café-skill"]
+        with pytest.raises(ValueError, match="lowercase alphanumeric"):
+            load_skill_defaults(root=tmp_path, strict=True)
 
     def test_underscore_folders_are_skipped(self, tmp_path: Path):
         _write_skill(tmp_path, "real-skill", "Real.")
@@ -161,6 +157,32 @@ class TestExplicitRoot:
         from framework.skills.defaults import load_skill_defaults
 
         with pytest.raises(ValueError, match="description"):
+            load_skill_defaults(root=tmp_path, strict=True)
+
+    def test_strict_rejects_explicit_null_tags(self, tmp_path: Path):
+        skill_dir = tmp_path / "bad-tags"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "---\ndescription: Invalid tags.\ntags: null\n---\nBody.\n",
+            encoding="utf-8",
+        )
+
+        from framework.skills.defaults import load_skill_defaults
+
+        with pytest.raises(ValueError, match="Field 'tags' must be a list"):
+            load_skill_defaults(root=tmp_path, strict=True)
+
+    def test_canonical_filename_is_case_sensitive(self, tmp_path: Path):
+        skill_dir = tmp_path / "lowercase-file"
+        skill_dir.mkdir()
+        (skill_dir / "skill.md").write_text(
+            "---\ndescription: Lowercase filename.\n---\nBody.\n",
+            encoding="utf-8",
+        )
+
+        from framework.skills.defaults import load_skill_defaults
+
+        with pytest.raises(ValueError, match="Missing SKILL.md"):
             load_skill_defaults(root=tmp_path, strict=True)
 
     @pytest.mark.asyncio
@@ -245,6 +267,19 @@ def test_goal_management_skill_is_shipped_for_main_agent():
         "examples/user-review-and-approval.md",
         "examples/research-and-delivery.md",
     } <= set(skill.files)
+
+
+def test_skill_authoring_skill_is_shipped_for_main_agent():
+    from framework.skills import defaults as skill_defaults_module
+    from framework.skills.defaults import load_skill_defaults
+
+    skills = {skill.name: skill for skill in load_skill_defaults(root=skill_defaults_module._default_skills_root())}
+    skill = skills["skill-authoring"]
+
+    assert skill.default_agents == ["MainAgent"]
+    assert skill.tags == ["skills", "authoring"]
+    assert "draft_skill" in skill.body
+    assert "Never persist" in skill.body
 
 
 def test_podcast_skill_requires_podcast_tool():
@@ -469,7 +504,7 @@ def test_padded_skill_description_is_rejected(monkeypatch, tmp_path: Path):
 
     warnings = _spy_on_warnings(monkeypatch, skill_defaults_module)
     assert load_skill_defaults(root=tmp_path) == []
-    assert any("description' cannot contain surrounding whitespace" in m for m in warnings)
+    assert any("description cannot contain leading or trailing whitespace" in m for m in warnings)
 
 
 class TestTagsField:
