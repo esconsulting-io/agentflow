@@ -26,7 +26,9 @@ from scripts.eval.judge_prompts import JUDGE_RESPONSE_FORMAT, JUDGE_RUBRIC, JUDG
 from scripts.eval.models import DimensionScores
 from scripts.eval.utils import (
     build_turn_lookup,
+    compute_tool_f1,
     dashboard_scenario_id,
+    format_tool_f1,
     load_eval_scenarios,
     load_local_eval_scenarios,
     parse_logged_calls,
@@ -117,8 +119,8 @@ async def _judge_single(
 
 # TSV column order for scored output
 SCORED_TSV_HEADER = (
-    "eval_id\trun_index\tagent_id\tagent_name\tquality\tcorrectness\tcompleteness\ttool_selection\tformatting\tsafety"
-    "\tpassed\tprimary_failure\tlatency_ms\tcost_usd\tstatus\tdescription\tcritique"
+    "eval_id\trun_index\tagent_id\tagent_name\tquality\tcorrectness\tcompleteness\ttool_selection\ttool_f1"
+    "\tformatting\tsafety\tpassed\tprimary_failure\tlatency_ms\tcost_usd\tstatus\tdescription\tcritique"
 )
 
 
@@ -177,6 +179,7 @@ async def main():
 
         expected_tools = ref.get("reference_tool_calls", [])
         actual_tool_log = parse_logged_calls(log_entry, "tools_called")
+        tool_f1 = compute_tool_f1(expected_tools, actual_tool_log)
 
         print(f"  Judging {eval_id}...", end=" ", flush=True)
         try:
@@ -195,9 +198,10 @@ async def main():
 
         quality = scores.mean_quality
         verdict = "PASS" if scores.passed else "FAIL"
+        tool_f1_label = "n/a" if tool_f1 is None else f"{tool_f1:.2f}"
         print(
             f"{verdict} q={quality:.2f} (c={scores.correctness:.2f} cm={scores.completeness:.2f} "
-            f"ts={scores.tool_selection:.2f} f={scores.formatting:.2f} s={scores.safety:.2f} "
+            f"ts={scores.tool_selection:.2f} f1={tool_f1_label} f={scores.formatting:.2f} s={scores.safety:.2f} "
             f"fail={scores.primary_failure})"
         )
 
@@ -206,7 +210,7 @@ async def main():
             f.write(
                 f"{eval_id}\t{run_index}\t{row.get('agent_id', '')}\t{row.get('agent_name', '')}"
                 f"\t{quality:.3f}\t{scores.correctness:.3f}\t{scores.completeness:.3f}"
-                f"\t{scores.tool_selection:.3f}\t{scores.formatting:.3f}\t{scores.safety:.3f}"
+                f"\t{scores.tool_selection:.3f}\t{format_tool_f1(tool_f1)}\t{scores.formatting:.3f}\t{scores.safety:.3f}"
                 f"\t{str(scores.passed).lower()}\t{scores.primary_failure}"
                 f"\t{row.get('latency_ms', 0)}\t{row.get('cost_usd', 0)}"
                 f"\t{row.get('status', '')}\t{row.get('description', '')}\t{critique_clean}\n"

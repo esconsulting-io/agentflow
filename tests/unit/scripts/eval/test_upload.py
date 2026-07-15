@@ -92,6 +92,7 @@ def test_build_run_payload_preserves_turn_index_and_uploads_call_families(tmp_pa
                         "correctness",
                         "completeness",
                         "tool_selection",
+                        "tool_f1",
                         "formatting",
                         "safety",
                         "passed",
@@ -109,6 +110,7 @@ def test_build_run_payload_preserves_turn_index_and_uploads_call_families(tmp_pa
                         "0.9",
                         "0.92",
                         "0.93",
+                        "0.875",
                         "0.94",
                         "0.95",
                         "true",
@@ -158,6 +160,7 @@ def test_build_run_payload_preserves_turn_index_and_uploads_call_families(tmp_pa
     assert score["actual_response"] == "Done"
     assert score["passed"] is True
     assert score["primary_failure"] == "none"
+    assert score["tool_f1"] == pytest.approx(0.875)
     assert score["critique"] == "Looks correct."
     assert score["error"] == "transient failure"
     assert payload["status"] == "running"

@@ -680,6 +680,50 @@ async def test_core_fixture_load_wiki_list_matches_flexible_arguments():
 
 
 @pytest.mark.asyncio
+async def test_core_fixture_create_task_followup_does_not_ambiguous_match():
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-task-followup",
+        tool_name="create_task",
+        arguments={
+            "name": "Follow up if Adams Group does not reply within 3 days",
+            "due_at": "2026-07-18T17:00:00Z",
+            "record_uuid": "acc-adams-001",
+            "record_type": "Account",
+        },
+    )
+    assert result["task"]["name"] == "Follow up if Adams Group does not reply within 3 days"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_create_task_adams_record_uuid_does_not_match_followup():
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-task-email-triage",
+        tool_name="create_task",
+        arguments={
+            "name": "Follow up on Adams Group email commitments",
+            "due_at": "2026-07-18T17:00:00Z",
+            "record_uuid": "acc-adams-001",
+            "record_type": "Account",
+        },
+    )
+    assert result["task"]["name"] != "Follow up if Adams Group does not reply within 3 days"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_get_task_rejects_unknown_uuid():
+    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
+        await dispatcher.dispatch_fixture_tool(
+            fixture_set="core",
+            conversation_id="core-task-get-unknown",
+            tool_name="get_task",
+            arguments={"uuid": "00000000-0000-4000-8000-000000000000"},
+        )
+    assert exc_info.value.error_type == "EVAL_FIXTURE_ARGUMENT_MISMATCH"
+
+
+@pytest.mark.asyncio
 async def test_core_fixture_returns_account_specific_contacts():
     acme_search = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",

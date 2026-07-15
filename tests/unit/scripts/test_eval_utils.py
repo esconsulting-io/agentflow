@@ -11,14 +11,17 @@ from scripts.eval.models import EvalDataset
 from scripts.eval.utils import (
     SCORED_REQUIRED_COLUMNS,
     base_eval_scenario_id,
+    compute_tool_f1,
     dashboard_scenario_id,
     filter_eval_scenarios,
+    format_tool_f1,
     load_eval_scenarios,
     load_local_eval_scenarios,
     normalize_dataset_id,
     parse_logged_calls,
     parse_run_log,
     parse_scored_tsv,
+    parse_tool_f1,
     require_columns,
     resolve_reference_for_eval_id,
     split_eval_turn_suffix,
@@ -34,6 +37,40 @@ def test_parse_logged_calls_drops_none_sentinel_and_trims():
         "search_records",
         "agent.task",
     ]
+
+
+def test_compute_tool_f1_perfect_match():
+    tools = ["EmailsAgent", "get_email", "get_email_attachment"]
+    assert compute_tool_f1(tools, tools) == 1.0
+
+
+def test_compute_tool_f1_partial_overlap():
+    expected = ["EmailsAgent", "get_email", "get_email_attachment"]
+    actual = ["EmailsAgent", "get_email"]
+    assert compute_tool_f1(expected, actual) == pytest.approx(0.8)
+
+
+def test_compute_tool_f1_both_empty():
+    assert compute_tool_f1([], []) is None
+
+
+def test_format_tool_f1_blank_for_not_applicable():
+    assert format_tool_f1(None) == ""
+    assert format_tool_f1(0.875) == "0.875"
+
+
+def test_parse_tool_f1_blank_for_not_applicable():
+    assert parse_tool_f1("") is None
+    assert parse_tool_f1(None) is None
+    assert parse_tool_f1("0.875") == 0.875
+
+
+def test_compute_tool_f1_expected_empty_actual_not():
+    assert compute_tool_f1([], ["get_email"]) == 0.0
+
+
+def test_compute_tool_f1_expected_not_actual_empty():
+    assert compute_tool_f1(["get_email"], []) == 0.0
 
 
 def test_base_eval_scenario_id_strips_root_suffix_and_turn_index():

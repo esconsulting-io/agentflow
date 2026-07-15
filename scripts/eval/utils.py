@@ -385,6 +385,39 @@ def parse_logged_calls(log_entry: dict[str, str], key: str) -> list[str]:
     return [item.strip() for item in raw.split(",") if item.strip() and item.strip() != "none"]
 
 
+def compute_tool_f1(expected: list[str], actual: list[str]) -> float | None:
+    """Set-based F1 between reference and replayed tool trajectories.
+
+    Returns ``None`` when both sides are empty so no-tool scenarios are not
+    scored as a perfect tool-path match.
+    """
+    expected_set = {item.strip() for item in expected if item and item.strip()}
+    actual_set = {item.strip() for item in actual if item and item.strip()}
+    if not expected_set and not actual_set:
+        return None
+    if not expected_set or not actual_set:
+        return 0.0
+    true_positive = len(expected_set & actual_set)
+    precision = true_positive / len(actual_set)
+    recall = true_positive / len(expected_set)
+    denominator = precision + recall
+    if denominator == 0:
+        return 0.0
+    return 2 * precision * recall / denominator
+
+
+def format_tool_f1(value: float | None) -> str:
+    """Format tool F1 for scored TSV output; empty means not applicable."""
+    return "" if value is None else f"{value:.3f}"
+
+
+def parse_tool_f1(value: str | None) -> float | None:
+    """Parse tool F1 from scored TSV; blank values mean not applicable."""
+    if value is None or not str(value).strip():
+        return None
+    return float(value)
+
+
 def build_turn_lookup(datasets: list[EvalDataset]) -> dict[str, dict]:
     """Build a lookup from `<dataset_id>_t<turn_index>` to reference data for that turn."""
     lookup: dict[str, dict] = {}

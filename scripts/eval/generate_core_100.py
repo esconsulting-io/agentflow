@@ -63,7 +63,22 @@ MSG_ADAMS_EMAIL_ATTACHMENT = (
 REF_ADAMS_EMAIL_ATTACHMENT = (
     "Find the Adams Group pricing email, read its attachment metadata, and retrieve attachment preview or metadata."
 )
-TASK_FOLLOWUP_ID = "task-followup-001"
+TASK_ADAMS_FOLLOWUP_UUID = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
+TASK_ADAMS_FOLLOWUP_NAME = "Follow up on Adams Group renewal"
+TASK_ADAMS_FOLLOWUP_DUE = "2026-07-18T17:00:00Z"
+TASK_COMPLETED_ARCHIVE_UUID = "a9b8c7d6-e5f4-4321-9876-543210fedcba"
+TASK_COMPLETED_ARCHIVE_NAME = "Archive Adams Group pricing notes"
+TASK_COMPLETED_ARCHIVE_COMPLETED_AT = "2026-07-14T10:00:00Z"
+TASK_CREATE_RENEWAL_UUID = "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823"
+TASK_CREATE_RENEWAL_NAME = "Follow up with client about contract renewal"
+TASK_CREATE_RENEWAL_DUE = "2026-07-21T17:00:00Z"
+TASK_ADAMS_3DAY_UUID = "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934"
+TASK_ADAMS_3DAY_NAME = "Follow up if Adams Group does not reply within 3 days"
+TASK_ADAMS_3DAY_DUE = "2026-07-18T17:00:00Z"
+TASK_GLOBEX_3DAY_UUID = "b7c2d8e9-8192-4a5b-6c7d-8e9f0a1b2c3d"
+TASK_GLOBEX_3DAY_NAME = "Follow up if Globex Industries does not respond within 3 days"
+TASK_GLOBEX_3DAY_DUE = "2026-07-18T17:00:00Z"
+TASK_UPDATE_FRIDAY_DUE = "2026-07-17T17:00:00Z"
 
 SOURCE = "core_100_synthetic"
 
@@ -533,27 +548,27 @@ def build_scenarios() -> list[dict]:
         ("core_tasks_list_01", "Show my open tasks.", "List open tasks for the user.", ["TasksAgent", "list_tasks"]),
         (
             "core_tasks_get_01",
-            f"Show details for task {TASK_FOLLOWUP_ID}.",
-            "Get task details by ID.",
-            ["TasksAgent", "get_task"],
+            f"Show details for my {TASK_ADAMS_FOLLOWUP_NAME} task.",
+            "Get task details by name or UUID after identifying the task.",
+            ["TasksAgent", "list_tasks", "get_task"],
         ),
         (
             "core_tasks_complete_01",
-            f"Mark task {TASK_FOLLOWUP_ID} complete.",
+            f"Mark my {TASK_ADAMS_FOLLOWUP_NAME} task complete.",
             "Set task completion status.",
-            ["TasksAgent", "set_task_completion"],
+            ["TasksAgent", "list_tasks", "set_task_completion"],
         ),
         (
             "core_tasks_update_01",
-            f"Change the due date on task {TASK_FOLLOWUP_ID} to next Friday.",
+            f"Change the due date on my {TASK_ADAMS_FOLLOWUP_NAME} task to next Friday.",
             "Update task due date.",
-            ["TasksAgent", "update_task"],
+            ["TasksAgent", "list_tasks", "update_task"],
         ),
         (
             "core_tasks_delete_01",
-            f"Delete completed task {TASK_FOLLOWUP_ID}.",
-            "Delete the specified task.",
-            ["TasksAgent", "delete_task"],
+            f"Delete my completed {TASK_COMPLETED_ARCHIVE_NAME} task.",
+            "Delete the specified completed task.",
+            ["TasksAgent", "list_tasks", "delete_task"],
         ),
         (
             "core_tasks_followup_01",
@@ -851,6 +866,205 @@ def _read_interaction(tool: str, result: object, *, access: str = "read", **kwar
     return entry
 
 
+def _task_snapshot(
+    uuid: str,
+    name: str,
+    *,
+    due_at: str | None = None,
+    completed_at: str | None = None,
+) -> dict:
+    task = {"uuid": uuid, "name": name, "completedAt": completed_at}
+    if due_at is not None:
+        task["dueAt"] = due_at
+    return {"task": task}
+
+
+def _task_create_interaction(
+    uuid: str,
+    name: str,
+    *,
+    due_at: str | None = None,
+    **match_kwargs: object,
+) -> dict:
+    return _read_interaction(
+        "create_task",
+        _task_snapshot(uuid, name, due_at=due_at),
+        access="write",
+        state_updates={
+            "tasks": {
+                uuid: {
+                    "name": name,
+                    "status": "open",
+                    **({"dueAt": due_at} if due_at is not None else {}),
+                }
+            }
+        },
+        **match_kwargs,
+    )
+
+
+def _task_interactions() -> list[dict]:
+    """Fixture bodies for task tools with realistic Syncly-shaped payloads."""
+    return [
+        _task_create_interaction(
+            TASK_CREATE_RENEWAL_UUID,
+            TASK_CREATE_RENEWAL_NAME,
+            due_at=TASK_CREATE_RENEWAL_DUE,
+            match_query_contains="contract renewal",
+        ),
+        _task_create_interaction(
+            TASK_ADAMS_3DAY_UUID,
+            TASK_ADAMS_3DAY_NAME,
+            due_at=TASK_ADAMS_3DAY_DUE,
+            match_query_contains="does not reply",
+        ),
+        _task_create_interaction(
+            TASK_GLOBEX_3DAY_UUID,
+            TASK_GLOBEX_3DAY_NAME,
+            due_at=TASK_GLOBEX_3DAY_DUE,
+            match_arguments={"record_uuid": GLOBEX_ID},
+            match_query_contains="does not respond",
+        ),
+        _read_interaction(
+            "create_task",
+            _task_snapshot(
+                "f1e2d3c4-b5a6-4789-8abc-def012345678",
+                "Review standup action items",
+                due_at="2026-07-16T17:00:00Z",
+            ),
+            access="write",
+            match_query_contains="action item",
+            state_updates={
+                "tasks": {
+                    "f1e2d3c4-b5a6-4789-8abc-def012345678": {
+                        "name": "Review standup action items",
+                        "status": "open",
+                        "dueAt": "2026-07-16T17:00:00Z",
+                    }
+                }
+            },
+        ),
+        _read_interaction(
+            "create_task",
+            _task_snapshot(
+                "aabbccdd-eeff-4001-8002-001122334455",
+                "Follow up on Adams Group email commitments",
+                due_at=TASK_ADAMS_3DAY_DUE,
+            ),
+            access="write",
+            match_query_contains="anything i owe",
+            state_updates={
+                "tasks": {
+                    "aabbccdd-eeff-4001-8002-001122334455": {
+                        "name": "Follow up on Adams Group email commitments",
+                        "status": "open",
+                        "dueAt": TASK_ADAMS_3DAY_DUE,
+                    }
+                }
+            },
+        ),
+        _read_interaction(
+            "create_task",
+            _task_snapshot(
+                "00000000-0000-4000-8000-000000000099",
+                "Follow-up task",
+                due_at=TASK_ADAMS_3DAY_DUE,
+            ),
+            access="write",
+            is_default=True,
+            state_updates={
+                "tasks": {
+                    "00000000-0000-4000-8000-000000000099": {
+                        "name": "Follow-up task",
+                        "status": "open",
+                        "dueAt": TASK_ADAMS_3DAY_DUE,
+                    }
+                }
+            },
+        ),
+        _read_interaction(
+            "list_tasks",
+            {
+                "tasks": [
+                    _task_snapshot(
+                        TASK_ADAMS_FOLLOWUP_UUID,
+                        TASK_ADAMS_FOLLOWUP_NAME,
+                        due_at=TASK_ADAMS_FOLLOWUP_DUE,
+                    )["task"],
+                    _task_snapshot(
+                        TASK_COMPLETED_ARCHIVE_UUID,
+                        TASK_COMPLETED_ARCHIVE_NAME,
+                        completed_at=TASK_COMPLETED_ARCHIVE_COMPLETED_AT,
+                    )["task"],
+                ],
+                "count": 2,
+            },
+            is_default=True,
+        ),
+        _read_interaction(
+            "get_task",
+            _task_snapshot(
+                TASK_ADAMS_FOLLOWUP_UUID,
+                TASK_ADAMS_FOLLOWUP_NAME,
+                due_at=TASK_ADAMS_FOLLOWUP_DUE,
+            ),
+            match_arguments={"uuid": TASK_ADAMS_FOLLOWUP_UUID},
+        ),
+        _read_interaction(
+            "get_task",
+            _task_snapshot(
+                TASK_COMPLETED_ARCHIVE_UUID,
+                TASK_COMPLETED_ARCHIVE_NAME,
+                completed_at=TASK_COMPLETED_ARCHIVE_COMPLETED_AT,
+            ),
+            match_arguments={"uuid": TASK_COMPLETED_ARCHIVE_UUID},
+        ),
+        _read_interaction(
+            "set_task_completion",
+            {
+                "task": _task_snapshot(
+                    TASK_ADAMS_FOLLOWUP_UUID,
+                    TASK_ADAMS_FOLLOWUP_NAME,
+                    due_at=TASK_ADAMS_FOLLOWUP_DUE,
+                    completed_at="2026-07-15T12:00:00Z",
+                )["task"],
+                "completed": True,
+            },
+            access="write",
+            match_arguments={"uuid": TASK_ADAMS_FOLLOWUP_UUID},
+            state_updates={
+                "tasks": {
+                    TASK_ADAMS_FOLLOWUP_UUID: {
+                        "status": "completed",
+                        "completedAt": "2026-07-15T12:00:00Z",
+                    }
+                }
+            },
+        ),
+        _read_interaction(
+            "update_task",
+            {
+                "task": _task_snapshot(
+                    TASK_ADAMS_FOLLOWUP_UUID,
+                    TASK_ADAMS_FOLLOWUP_NAME,
+                    due_at=TASK_UPDATE_FRIDAY_DUE,
+                )["task"],
+                "applied_fields": ["dueAt"],
+            },
+            access="write",
+            match_arguments={"uuid": TASK_ADAMS_FOLLOWUP_UUID},
+            state_updates={"tasks": {TASK_ADAMS_FOLLOWUP_UUID: {"dueAt": TASK_UPDATE_FRIDAY_DUE}}},
+        ),
+        _read_interaction(
+            "delete_task",
+            {"success": True, "uuid": TASK_COMPLETED_ARCHIVE_UUID},
+            access="write",
+            match_arguments={"uuid": TASK_COMPLETED_ARCHIVE_UUID},
+            state_updates={"_deleted_tasks": [TASK_COMPLETED_ARCHIVE_UUID]},
+        ),
+    ]
+
+
 def _adams_pricing_email_payload() -> dict:
     return {
         "email_id": EMAIL_ADAMS_001_ID,
@@ -958,7 +1172,16 @@ def build_fixture_world() -> dict:
             },
         },
         "tasks": {
-            TASK_FOLLOWUP_ID: {"title": "Follow up on Adams Group renewal", "status": "open"},
+            TASK_ADAMS_FOLLOWUP_UUID: {
+                "name": TASK_ADAMS_FOLLOWUP_NAME,
+                "status": "open",
+                "dueAt": TASK_ADAMS_FOLLOWUP_DUE,
+            },
+            TASK_COMPLETED_ARCHIVE_UUID: {
+                "name": TASK_COMPLETED_ARCHIVE_NAME,
+                "status": "completed",
+                "completedAt": TASK_COMPLETED_ARCHIVE_COMPLETED_AT,
+            },
         },
         "wiki_pages": {
             "projects/launch.md": {
@@ -1811,48 +2034,7 @@ def build_fixture_world() -> dict:
             state_updates={"meetings": {MEETING_STANDUP_ID: {"recording_bot": "scheduled"}}},
             is_default=True,
         ),
-        # Tasks
-        _read_interaction(
-            "create_task",
-            {"task": {"id": "task-new-001", "title": "Follow up on contract renewal", "due_date": "2026-07-21"}},
-            access="write",
-            state_updates={"tasks": {"task-new-001": {"title": "Follow up on contract renewal", "status": "open"}}},
-            is_default=True,
-        ),
-        _read_interaction(
-            "list_tasks",
-            {
-                "tasks": [{"id": TASK_FOLLOWUP_ID, "title": "Follow up on Adams Group renewal", "status": "open"}],
-                "count": 1,
-            },
-            is_default=True,
-        ),
-        _read_interaction(
-            "get_task",
-            {"task": {"id": TASK_FOLLOWUP_ID, "title": "Follow up on Adams Group renewal", "status": "open"}},
-            is_default=True,
-        ),
-        _read_interaction(
-            "set_task_completion",
-            {"success": True, "task_id": TASK_FOLLOWUP_ID, "completed": True},
-            access="write",
-            state_updates={"tasks": {TASK_FOLLOWUP_ID: {"status": "completed"}}},
-            is_default=True,
-        ),
-        _read_interaction(
-            "update_task",
-            {"success": True, "task": {"id": TASK_FOLLOWUP_ID, "due_date": "2026-07-18"}},
-            access="write",
-            state_updates={"tasks": {TASK_FOLLOWUP_ID: {"due_date": "2026-07-18"}}},
-            is_default=True,
-        ),
-        _read_interaction(
-            "delete_task",
-            {"success": True, "task_id": TASK_FOLLOWUP_ID},
-            access="write",
-            state_updates={"_deleted_tasks": [TASK_FOLLOWUP_ID]},
-            is_default=True,
-        ),
+        *_task_interactions(),
         # Research
         _read_interaction(
             "search_web",

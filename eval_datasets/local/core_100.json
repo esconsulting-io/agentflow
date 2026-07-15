@@ -914,10 +914,11 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Show details for task task-followup-001.",
-        "reference_response": "Get task details by ID.",
+        "user_message": "Show details for my Follow up on Adams Group renewal task.",
+        "reference_response": "Get task details by name or UUID after identifying the task.",
         "reference_tool_calls": [
           "TasksAgent",
+          "list_tasks",
           "get_task"
         ]
       }
@@ -929,10 +930,11 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Mark task task-followup-001 complete.",
+        "user_message": "Mark my Follow up on Adams Group renewal task complete.",
         "reference_response": "Set task completion status.",
         "reference_tool_calls": [
           "TasksAgent",
+          "list_tasks",
           "set_task_completion"
         ]
       }
@@ -944,10 +946,11 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Change the due date on task task-followup-001 to next Friday.",
+        "user_message": "Change the due date on my Follow up on Adams Group renewal task to next Friday.",
         "reference_response": "Update task due date.",
         "reference_tool_calls": [
           "TasksAgent",
+          "list_tasks",
           "update_task"
         ]
       }
@@ -959,10 +962,11 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Delete completed task task-followup-001.",
-        "reference_response": "Delete the specified task.",
+        "user_message": "Delete my completed Archive Adams Group pricing notes task.",
+        "reference_response": "Delete the specified completed task.",
         "reference_tool_calls": [
           "TasksAgent",
+          "list_tasks",
           "delete_task"
         ]
       }
