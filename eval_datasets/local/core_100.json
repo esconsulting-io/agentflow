@@ -550,8 +550,8 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Show me the full content of email em-adams-001.",
-        "reference_response": "Retrieve full email by ID.",
+        "user_message": "Show me the full content of the email from Sarah Chen with subject \"Re: Pricing question for Adams Group\".",
+        "reference_response": "Find the Adams Group pricing email and retrieve full body.",
         "reference_tool_calls": [
           "EmailsAgent",
           "get_email"
@@ -595,8 +595,8 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Mark email em-adams-001 as read.",
-        "reference_response": "Mark the specified email as read.",
+        "user_message": "Mark the email from Sarah Chen about Adams Group pricing as read.",
+        "reference_response": "Find the Adams Group pricing email and mark it as read.",
         "reference_tool_calls": [
           "EmailsAgent",
           "manage_email"
@@ -644,8 +644,8 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Open the attachment on email em-adams-001.",
-        "reference_response": "Retrieve attachment preview or metadata.",
+        "user_message": "Open the attachment on the email from Sarah Chen with subject \"Re: Pricing question for Adams Group\".",
+        "reference_response": "Find the Adams Group pricing email and retrieve attachment preview or metadata.",
         "reference_tool_calls": [
           "EmailsAgent",
           "get_email_attachment"

@@ -33,6 +33,7 @@ pytestmark = [pytest.mark.unit, pytest.mark.fast]
 EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = frozenset(
     {
         ("GET", "/internal/evals/agents", "list_eval_agents_internal", None),
+        ("GET", "/internal/evals/runs/{run_id}", "get_eval_conversation_run_context", None),
         ("POST", "/api/v1/agent/context/preload", "preload_context", "preload_current_user_context"),
         ("POST", "/api/v1/agent/{id}/chat", "chat_with_agent", None),
         ("POST", "/api/v1/agent/{id}/prewarm", "prewarm_agent_cache", None),
@@ -72,8 +73,9 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # builder adds the sub-agent prompt-blocks config route. The blocks-only
 # prompt teardown removed the four legacy import routes (root + sub-agent
 # GET status / POST import), dropping the surface by four. Tenant-wide mention
-# availability adds the mention-type enabled route.
-EXPECTED_NON_DOC_ROUTE_COUNT = 392
+# availability adds the mention-type enabled route. Eval run-context enrichment
+# adds GET /internal/evals/runs/{run_id}.
+EXPECTED_NON_DOC_ROUTE_COUNT = 393
 
 # The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
 _DOC_ROUTE_COUNT = 4

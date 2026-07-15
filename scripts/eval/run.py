@@ -744,7 +744,7 @@ def _run_log_path_for_results(results_path: str) -> str:
 
 def _trace_record(result: EvalRunResult) -> dict:
     """Build the complete, parseable trace persisted for one replayed turn."""
-    return {
+    record = {
         "scenario_id": result.eval_id,
         "turn_index": result.turn_index,
         "run_index": result.run_index,
@@ -772,6 +772,11 @@ def _trace_record(result: EvalRunResult) -> dict:
         "task_calls": result.task_calls,
         "events": result.events,
     }
+    if result.conversation_run_id:
+        record["conversation_run_id"] = result.conversation_run_id
+    if result.run_context is not None:
+        record["run_context"] = result.run_context
+    return record
 
 
 def _append_trace_jsonl(path: str, result: EvalRunResult) -> None:
@@ -1040,7 +1045,7 @@ async def _replay_turn(
 
     elapsed_ms = (time.perf_counter() - start) * 1000
 
-    return EvalRunResult(
+    result = EvalRunResult(
         eval_id=eval_id,
         turn_index=turn_index,
         run_index=run_index,
@@ -1066,6 +1071,124 @@ async def _replay_turn(
         message_id=message_id,
         events=events,
     )
+    if auth_context.endpoint_prefix == "/internal/evals":
+        await _enrich_result_run_context(client, base_url, auth_context, result)
+    return result
+
+
+_GUARDRAIL_ENRICH_MAX_WAIT_SECONDS = 12.0
+_GUARDRAIL_ENRICH_POLL_INTERVAL_SECONDS = 0.25
+_GUARDRAIL_ENRICH_TERMINAL_SETTLE_SECONDS = 2.5
+_RUN_CONTEXT_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
+
+
+def _extract_conversation_run_id(events: list[dict]) -> str | None:
+    """Read conversation_run_id from the stream_run_started envelope event."""
+    for event in events:
+        if event.get("type") != "stream_run_started":
+            continue
+        content = event.get("content")
+        if not isinstance(content, dict):
+            continue
+        run_id = content.get("conversation_run_id")
+        if isinstance(run_id, str) and run_id.strip():
+            return run_id.strip()
+    return None
+
+
+def _guardrail_evaluation_ready(run_context: dict | None) -> bool:
+    if not isinstance(run_context, dict):
+        return False
+    guardrails = run_context.get("guardrails")
+    if not isinstance(guardrails, dict):
+        return False
+    evaluation = guardrails.get("evaluation")
+    return isinstance(evaluation, dict) and bool(evaluation.get("status"))
+
+
+def _run_context_is_terminal(run_context: dict) -> bool:
+    status = run_context.get("status")
+    return isinstance(status, str) and status in _RUN_CONTEXT_TERMINAL_STATUSES
+
+
+def _run_context_has_guardrails(run_context: dict) -> bool:
+    return isinstance(run_context.get("guardrails"), dict)
+
+
+async def _fetch_eval_conversation_run_context(
+    client: httpx.AsyncClient,
+    base_url: str,
+    auth_context: AuthContext,
+    conversation_run_id: str,
+) -> dict | None:
+    """Poll the internal eval run-context endpoint until guardrails finish or timeout."""
+    url = f"{base_url.rstrip('/')}{auth_context.endpoint_prefix}/runs/{conversation_run_id}"
+    deadline = time.perf_counter() + _GUARDRAIL_ENRICH_MAX_WAIT_SECONDS
+    last_payload: dict | None = None
+    terminal_without_guardrails_at: float | None = None
+
+    while time.perf_counter() < deadline:
+        try:
+            resp = await client.get(url, headers=auth_context.headers, timeout=10.0)
+        except httpx.HTTPError:
+            await asyncio.sleep(_GUARDRAIL_ENRICH_POLL_INTERVAL_SECONDS)
+            continue
+
+        if resp.status_code == 404:
+            await asyncio.sleep(_GUARDRAIL_ENRICH_POLL_INTERVAL_SECONDS)
+            continue
+        if resp.status_code != 200:
+            await asyncio.sleep(_GUARDRAIL_ENRICH_POLL_INTERVAL_SECONDS)
+            continue
+
+        try:
+            payload = resp.json()
+        except ValueError:
+            await asyncio.sleep(_GUARDRAIL_ENRICH_POLL_INTERVAL_SECONDS)
+            continue
+        if not isinstance(payload, dict):
+            await asyncio.sleep(_GUARDRAIL_ENRICH_POLL_INTERVAL_SECONDS)
+            continue
+        last_payload = payload
+        if _guardrail_evaluation_ready(payload):
+            return payload
+        if _run_context_is_terminal(payload) and not _run_context_has_guardrails(payload):
+            if terminal_without_guardrails_at is None:
+                terminal_without_guardrails_at = time.perf_counter()
+            elif time.perf_counter() - terminal_without_guardrails_at >= _GUARDRAIL_ENRICH_TERMINAL_SETTLE_SECONDS:
+                return payload
+        else:
+            terminal_without_guardrails_at = None
+        await asyncio.sleep(_GUARDRAIL_ENRICH_POLL_INTERVAL_SECONDS)
+
+    return last_payload
+
+
+async def _enrich_result_run_context(
+    client: httpx.AsyncClient,
+    base_url: str,
+    auth_context: AuthContext,
+    result: EvalRunResult,
+) -> None:
+    """Attach conversation-run guardrail metadata for eval trace debugging."""
+    conversation_run_id = _extract_conversation_run_id(result.events)
+    if not conversation_run_id:
+        return
+
+    result.conversation_run_id = conversation_run_id
+    try:
+        run_context = await _fetch_eval_conversation_run_context(
+            client,
+            base_url,
+            auth_context,
+            conversation_run_id,
+        )
+    except Exception as exc:  # noqa: BLE001 - enrichment must never fail the eval turn
+        print(f"  {_WARN} Failed to fetch run context for {result.eval_id}: {exc}")
+        return
+
+    if run_context is not None:
+        result.run_context = run_context
 
 
 def _headers_for_agent_lookup(auth: AuthContext | EvalRequestAuth | None) -> tuple[str, dict[str, str]]:

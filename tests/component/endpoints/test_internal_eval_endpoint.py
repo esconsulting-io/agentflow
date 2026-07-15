@@ -294,3 +294,67 @@ def test_internal_eval_agents_rejects_user_principal(monkeypatch):
 
     assert response.status_code == 403
     assert response.json() == {"detail": "Internal eval agents endpoint requires a machine principal."}
+
+
+def test_internal_eval_run_context_returns_guardrails(monkeypatch):
+    from datetime import UTC, datetime
+
+    from framework.database.base import ConversationRunData
+
+    app = _build_test_app()
+    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    client = TestClient(app)
+
+    run = ConversationRunData(
+        id="run_abc123",
+        conversation_id="conv_123",
+        status="cancelled",
+        started_at=datetime.now(tz=UTC),
+        updated_at=datetime.now(tz=UTC),
+        metadata={
+            "guardrails": {
+                "evaluation": {
+                    "status": "blocked",
+                    "label": "sensitive_email_content_request",
+                    "triggered_guardrail_ids": ["pii_detection"],
+                }
+            }
+        },
+    )
+    monkeypatch.setattr(
+        internal_evals.ConversationService,
+        "get_run",
+        AsyncMock(return_value=run),
+    )
+
+    response = client.get("/internal/evals/runs/run_abc123")
+
+    assert response.status_code == 200
+    assert response.json() == {
+        "id": "run_abc123",
+        "conversation_id": "conv_123",
+        "status": "cancelled",
+        "guardrails": {
+            "evaluation": {
+                "status": "blocked",
+                "label": "sensitive_email_content_request",
+                "triggered_guardrail_ids": ["pii_detection"],
+            }
+        },
+    }
+
+
+def test_internal_eval_run_context_404_when_missing(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    client = TestClient(app)
+
+    monkeypatch.setattr(
+        internal_evals.ConversationService,
+        "get_run",
+        AsyncMock(return_value=None),
+    )
+
+    response = client.get("/internal/evals/runs/run_missing")
+
+    assert response.status_code == 404

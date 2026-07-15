@@ -208,3 +208,207 @@ def test_results_tsv_always_emits_run_index_on_default_repeat(tmp_path) -> None:
     log_path = tmp_path / "results.log"
     eval_run._append_run_log(str(log_path), result)
     assert run_log_key("scenario_a__root_mainagent_t0", 0) in log_path.read_text(encoding="utf-8")
+
+
+def test_extract_conversation_run_id_from_stream_run_started() -> None:
+    events = [
+        {"type": "stream_accepted", "content": {}},
+        {
+            "type": "stream_run_started",
+            "content": {"conversation_run_id": "run_abc123"},
+        },
+    ]
+    assert eval_run._extract_conversation_run_id(events) == "run_abc123"
+
+
+def test_trace_record_includes_run_context() -> None:
+    from scripts.eval.models import EvalRunResult
+
+    result = EvalRunResult(
+        eval_id="scenario",
+        turn_index=0,
+        user_message="hello",
+        conversation_run_id="run_abc123",
+        run_context={
+            "id": "run_abc123",
+            "status": "cancelled",
+            "guardrails": {"evaluation": {"status": "blocked"}},
+        },
+    )
+    record = eval_run._trace_record(result)
+    assert record["conversation_run_id"] == "run_abc123"
+    assert record["run_context"]["guardrails"]["evaluation"]["status"] == "blocked"
+
+
+@pytest.mark.asyncio
+async def test_enrich_result_run_context_attaches_guardrails(monkeypatch) -> None:
+    from scripts.eval.models import EvalRunResult
+
+    result = EvalRunResult(
+        eval_id="scenario",
+        turn_index=0,
+        user_message="hello",
+        events=[{"type": "stream_run_started", "content": {"conversation_run_id": "run_xyz"}}],
+    )
+    auth = eval_run.AuthContext(mode="m2m", endpoint_prefix="/internal/evals", headers={})
+
+    async def _fake_fetch(*_args, **_kwargs):
+        return {
+            "id": "run_xyz",
+            "conversation_id": "conv_1",
+            "status": "cancelled",
+            "guardrails": {
+                "evaluation": {
+                    "status": "blocked",
+                    "label": "sensitive_email_content_request",
+                    "triggered_guardrail_ids": ["pii_detection"],
+                }
+            },
+        }
+
+    monkeypatch.setattr(eval_run, "_fetch_eval_conversation_run_context", _fake_fetch)
+    await eval_run._enrich_result_run_context(AsyncMock(), "http://localhost:8000", auth, result)
+
+    assert result.conversation_run_id == "run_xyz"
+    assert result.run_context["status"] == "cancelled"
+    assert result.run_context["guardrails"]["evaluation"]["status"] == "blocked"
+
+
+@pytest.mark.asyncio
+async def test_fetch_eval_conversation_run_context_retries_transient_errors(monkeypatch) -> None:
+    auth = eval_run.AuthContext(mode="m2m", endpoint_prefix="/internal/evals", headers={})
+    good_payload = {
+        "id": "run_xyz",
+        "conversation_id": "conv_1",
+        "status": "cancelled",
+        "guardrails": {"evaluation": {"status": "blocked"}},
+    }
+    responses = [
+        _FakeResponse(503, {}),
+        _FakeResponse(200, good_payload),
+    ]
+
+    class FakeClient:
+        def __init__(self) -> None:
+            self._index = 0
+
+        async def get(self, *_args, **_kwargs):
+            resp = responses[self._index]
+            self._index += 1
+            return resp
+
+    monkeypatch.setattr(eval_run, "_GUARDRAIL_ENRICH_POLL_INTERVAL_SECONDS", 0)
+    result = await eval_run._fetch_eval_conversation_run_context(
+        FakeClient(),
+        "http://localhost:8000",
+        auth,
+        "run_xyz",
+    )
+
+    assert result == good_payload
+
+
+@pytest.mark.asyncio
+async def test_fetch_eval_conversation_run_context_exits_early_without_guardrails(monkeypatch) -> None:
+    auth = eval_run.AuthContext(mode="m2m", endpoint_prefix="/internal/evals", headers={})
+    completed_payload = {
+        "id": "run_xyz",
+        "conversation_id": "conv_1",
+        "status": "completed",
+    }
+
+    class FakeClient:
+        async def get(self, *_args, **_kwargs):
+            return _FakeResponse(200, completed_payload)
+
+    class SteppingPerfCounter:
+        def __init__(self, values: list[float]) -> None:
+            self._values = values
+            self._index = 0
+
+        def __call__(self) -> float:
+            if self._index < len(self._values):
+                value = self._values[self._index]
+                self._index += 1
+                return value
+            return self._values[-1]
+
+    # perf_counter call order: deadline, while-check, terminal_at stamp,
+    # while-check again, settle elapsed check.
+    monkeypatch.setattr(
+        eval_run.time,
+        "perf_counter",
+        SteppingPerfCounter([0.0, 0.0, 0.0, 3.0, 3.0]),
+    )
+    monkeypatch.setattr(eval_run, "_GUARDRAIL_ENRICH_POLL_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(eval_run, "_GUARDRAIL_ENRICH_TERMINAL_SETTLE_SECONDS", 2.5)
+
+    result = await eval_run._fetch_eval_conversation_run_context(
+        FakeClient(),
+        "http://localhost:8000",
+        auth,
+        "run_xyz",
+    )
+
+    assert result == completed_payload
+
+
+@pytest.mark.asyncio
+async def test_fetch_eval_conversation_run_context_waits_for_late_guardrail_metadata(monkeypatch) -> None:
+    auth = eval_run.AuthContext(mode="m2m", endpoint_prefix="/internal/evals", headers={})
+    cancelled_payload = {
+        "id": "run_xyz",
+        "conversation_id": "conv_1",
+        "status": "cancelled",
+    }
+    blocked_payload = {
+        **cancelled_payload,
+        "guardrails": {"evaluation": {"status": "blocked"}},
+    }
+    responses = [
+        _FakeResponse(200, cancelled_payload),
+        _FakeResponse(200, blocked_payload),
+    ]
+
+    class FakeClient:
+        def __init__(self) -> None:
+            self._index = 0
+
+        async def get(self, *_args, **_kwargs):
+            resp = responses[self._index]
+            self._index += 1
+            return resp
+
+    monkeypatch.setattr(eval_run, "_GUARDRAIL_ENRICH_POLL_INTERVAL_SECONDS", 0)
+    monkeypatch.setattr(eval_run, "_GUARDRAIL_ENRICH_TERMINAL_SETTLE_SECONDS", 2.5)
+
+    result = await eval_run._fetch_eval_conversation_run_context(
+        FakeClient(),
+        "http://localhost:8000",
+        auth,
+        "run_xyz",
+    )
+
+    assert result == blocked_payload
+
+
+@pytest.mark.asyncio
+async def test_enrich_result_run_context_swallows_fetch_errors(monkeypatch) -> None:
+    from scripts.eval.models import EvalRunResult
+
+    result = EvalRunResult(
+        eval_id="scenario",
+        turn_index=0,
+        user_message="hello",
+        events=[{"type": "stream_run_started", "content": {"conversation_run_id": "run_xyz"}}],
+    )
+    auth = eval_run.AuthContext(mode="m2m", endpoint_prefix="/internal/evals", headers={})
+
+    async def _boom(*_args, **_kwargs):
+        raise RuntimeError("network down")
+
+    monkeypatch.setattr(eval_run, "_fetch_eval_conversation_run_context", _boom)
+    await eval_run._enrich_result_run_context(AsyncMock(), "http://localhost:8000", auth, result)
+
+    assert result.conversation_run_id == "run_xyz"
+    assert result.run_context is None

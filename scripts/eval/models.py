@@ -88,6 +88,8 @@ class EvalRunResult(BaseModel):
     error: str | None = None
     conversation_id: str | None = None
     message_id: str = ""
+    conversation_run_id: str | None = None
+    run_context: dict | None = None
     events: list[dict] = Field(default_factory=list)
     root_agent_name: str | None = None
     turn_target_agent_name: str | None = None

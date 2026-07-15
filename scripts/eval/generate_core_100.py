@@ -36,6 +36,20 @@ CONTACT_KIM_ID = "con-kim-001"
 MEETING_STANDUP_ID = "mtg-standup-001"
 MEETING_GLOBEX_ID = "mtg-globex-001"
 EMAIL_THREAD_ADAMS_ID = "thread-adams-001"
+EMAIL_ADAMS_001_ID = "em-adams-001"
+ADAMS_PRICING_EMAIL_SUBJECT = "Re: Pricing question for Adams Group"
+ADAMS_PRICING_EMAIL_FROM = "Sarah Chen"
+MSG_ADAMS_EMAIL_FULL_CONTENT = (
+    f"Show me the full content of the email from {ADAMS_PRICING_EMAIL_FROM} "
+    f'with subject "{ADAMS_PRICING_EMAIL_SUBJECT}".'
+)
+REF_ADAMS_EMAIL_FULL_CONTENT = "Find the Adams Group pricing email and retrieve full body."
+MSG_ADAMS_EMAIL_MARK_READ = f"Mark the email from {ADAMS_PRICING_EMAIL_FROM} about Adams Group pricing as read."
+REF_ADAMS_EMAIL_MARK_READ = "Find the Adams Group pricing email and mark it as read."
+MSG_ADAMS_EMAIL_ATTACHMENT = (
+    f'Open the attachment on the email from {ADAMS_PRICING_EMAIL_FROM} with subject "{ADAMS_PRICING_EMAIL_SUBJECT}".'
+)
+REF_ADAMS_EMAIL_ATTACHMENT = "Find the Adams Group pricing email and retrieve attachment preview or metadata."
 TASK_FOLLOWUP_ID = "task-followup-001"
 
 SOURCE = "core_100_synthetic"
@@ -330,8 +344,8 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_emails_get_01",
-            "Show me the full content of email em-adams-001.",
-            "Retrieve full email by ID.",
+            MSG_ADAMS_EMAIL_FULL_CONTENT,
+            REF_ADAMS_EMAIL_FULL_CONTENT,
             ["EmailsAgent", "get_email"],
         ),
         (
@@ -348,8 +362,8 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_emails_manage_01",
-            "Mark email em-adams-001 as read.",
-            "Mark the specified email as read.",
+            MSG_ADAMS_EMAIL_MARK_READ,
+            REF_ADAMS_EMAIL_MARK_READ,
             ["EmailsAgent", "manage_email"],
         ),
         (
@@ -366,8 +380,8 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_emails_attachment_01",
-            "Open the attachment on email em-adams-001.",
-            "Retrieve attachment preview or metadata.",
+            MSG_ADAMS_EMAIL_ATTACHMENT,
+            REF_ADAMS_EMAIL_ATTACHMENT,
             ["EmailsAgent", "get_email_attachment"],
         ),
     ]
@@ -1541,13 +1555,13 @@ def build_fixture_world() -> dict:
                     "direction": "INBOUND",
                 }
             },
-            match_query_contains="em-adams-001",
+            match_query_contains=EMAIL_ADAMS_001_ID,
         ),
         _read_interaction(
             "get_email",
             {
                 "email": {
-                    "email_id": "em-adams-001",
+                    "email_id": EMAIL_ADAMS_001_ID,
                     "subject": "Re: Pricing question for Adams Group",
                     "from": "sarah.chen@adams-group.example",
                     "body": "Can you confirm whether the renewal pricing holds for our current seat count?",

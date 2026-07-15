@@ -1,11 +1,12 @@
 """Internal eval endpoints for agent chat and agent listing."""
 
 import asyncio
-from typing import Literal
+from typing import Any, Literal
 import uuid
 
 from fastapi import Depends, Header, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials
+from pydantic import BaseModel
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -19,7 +20,46 @@ from app.endpoints.shared import BaseAgentRequest, get_agent_registry, logger
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, security
 from framework.agents.display_name import resolve_agent_display_name
 from framework.database.connection import get_database
+from framework.services.conversation_service import ConversationService
 from framework.services.tenant_config_service import get_agent_display_name_overrides
+
+
+class EvalConversationRunContextResponse(BaseModel):
+    """Post-run context for eval trace enrichment (guardrails, lifecycle status)."""
+
+    id: str
+    conversation_id: str
+    status: str
+    guardrails: dict[str, Any] | None = None
+
+
+@internal_router.get("/runs/{run_id}", response_model=EvalConversationRunContextResponse)
+async def get_eval_conversation_run_context(
+    run_id: str = Path(..., description="The conversation run ID from stream_run_started"),
+    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
+):
+    """Return conversation-run metadata for eval trace enrichment."""
+    require_scoped_machine_principal(
+        current_principal,
+        required_scope=MACHINE_EVAL_CHAT_SCOPE,
+        detail="Internal eval run context endpoint requires a machine principal.",
+    )
+    run = await ConversationService.get_run(run_id)
+    if run is None:
+        raise HTTPException(status_code=404, detail=f"Conversation run {run_id} not found")
+
+    guardrails: dict[str, Any] | None = None
+    if isinstance(run.metadata, dict):
+        raw_guardrails = run.metadata.get("guardrails")
+        if isinstance(raw_guardrails, dict):
+            guardrails = raw_guardrails
+
+    return EvalConversationRunContextResponse(
+        id=run.id,
+        conversation_id=run.conversation_id,
+        status=run.status,
+        guardrails=guardrails,
+    )
 
 
 @internal_router.post("/{id}/chat")
