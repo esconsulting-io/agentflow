@@ -645,9 +645,11 @@
     "turns": [
       {
         "user_message": "Open the attachment on the email from Sarah Chen with subject \"Re: Pricing question for Adams Group\".",
-        "reference_response": "Find the Adams Group pricing email and retrieve attachment preview or metadata.",
+        "reference_response": "Find the Adams Group pricing email, read its attachment metadata, and retrieve attachment preview or metadata.",
         "reference_tool_calls": [
           "EmailsAgent",
+          "emails",
+          "get_email",
           "get_email_attachment"
         ]
       }

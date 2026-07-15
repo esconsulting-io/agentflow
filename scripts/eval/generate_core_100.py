@@ -10,6 +10,8 @@ from __future__ import annotations
 import json
 from pathlib import Path
 
+from framework.artifacts.defaults import _DEFAULTS, load_artifact_defaults
+
 ROOT = Path(__file__).resolve().parents[2]
 DATASET_PATH = ROOT / "eval_datasets" / "local" / "core_100.json"
 SCHEDULED_DATASET_PATH = ROOT / "eval_datasets" / "scheduled" / "dataset_core_100.json"
@@ -37,8 +39,17 @@ MEETING_STANDUP_ID = "mtg-standup-001"
 MEETING_GLOBEX_ID = "mtg-globex-001"
 EMAIL_THREAD_ADAMS_ID = "thread-adams-001"
 EMAIL_ADAMS_001_ID = "em-adams-001"
+ADAMS_PRICING_ATTACHMENT_ID = "att-001"
+ADAMS_PRICING_ATTACHMENT_FILENAME = "pricing.pdf"
 ADAMS_PRICING_EMAIL_SUBJECT = "Re: Pricing question for Adams Group"
 ADAMS_PRICING_EMAIL_FROM = "Sarah Chen"
+ARTIFACT_SPEC_TYPES = (
+    "draft_email",
+    "report",
+    "draft_slack_message",
+    "draft_task",
+    "records_table",
+)
 MSG_ADAMS_EMAIL_FULL_CONTENT = (
     f"Show me the full content of the email from {ADAMS_PRICING_EMAIL_FROM} "
     f'with subject "{ADAMS_PRICING_EMAIL_SUBJECT}".'
@@ -49,7 +60,9 @@ REF_ADAMS_EMAIL_MARK_READ = "Find the Adams Group pricing email and mark it as r
 MSG_ADAMS_EMAIL_ATTACHMENT = (
     f'Open the attachment on the email from {ADAMS_PRICING_EMAIL_FROM} with subject "{ADAMS_PRICING_EMAIL_SUBJECT}".'
 )
-REF_ADAMS_EMAIL_ATTACHMENT = "Find the Adams Group pricing email and retrieve attachment preview or metadata."
+REF_ADAMS_EMAIL_ATTACHMENT = (
+    "Find the Adams Group pricing email, read its attachment metadata, and retrieve attachment preview or metadata."
+)
 TASK_FOLLOWUP_ID = "task-followup-001"
 
 SOURCE = "core_100_synthetic"
@@ -382,7 +395,7 @@ def build_scenarios() -> list[dict]:
             "core_emails_attachment_01",
             MSG_ADAMS_EMAIL_ATTACHMENT,
             REF_ADAMS_EMAIL_ATTACHMENT,
-            ["EmailsAgent", "get_email_attachment"],
+            ["EmailsAgent", "emails", "get_email", "get_email_attachment"],
         ),
     ]
     for sid, msg, ref, tools in email_scenarios:
@@ -838,6 +851,49 @@ def _read_interaction(tool: str, result: object, *, access: str = "read", **kwar
     return entry
 
 
+def _adams_pricing_email_payload() -> dict:
+    return {
+        "email_id": EMAIL_ADAMS_001_ID,
+        "subject": ADAMS_PRICING_EMAIL_SUBJECT,
+        "from": "sarah.chen@adams-group.example",
+        "body": "Can you confirm whether the renewal pricing holds for our current seat count?",
+        "direction": "INBOUND",
+        "attachments": [
+            {
+                "attachment_id": ADAMS_PRICING_ATTACHMENT_ID,
+                "name": ADAMS_PRICING_ATTACHMENT_FILENAME,
+                "content_type": "application/pdf",
+                "size_bytes": 245760,
+            }
+        ],
+    }
+
+
+def _artifact_spec_interactions() -> list[dict]:
+    """Fixture bodies for progressive-disclosure artifact spec loads."""
+    load_artifact_defaults()
+    interactions = []
+    for artifact_type in ARTIFACT_SPEC_TYPES:
+        default = _DEFAULTS.get(artifact_type)
+        if default is None or not default.body.strip():
+            raise RuntimeError(f"Missing teaching body for artifact type {artifact_type!r}")
+        interactions.append(
+            _read_interaction(
+                "load_artifact_spec",
+                default.body,
+                match_arguments={"artifact_type": artifact_type},
+            )
+        )
+    interactions.append(
+        _read_interaction(
+            "load_artifact_spec",
+            "Follow the available_artifacts catalog tag contract for the requested artifact type.",
+            is_default=True,
+        )
+    )
+    return interactions
+
+
 def build_fixture_world() -> dict:
     initial_state = {
         "accounts": {
@@ -890,6 +946,7 @@ def build_fixture_world() -> dict:
                 "direction": "INBOUND",
                 "thread_id": EMAIL_THREAD_ADAMS_ID,
                 "needs_reply": True,
+                "attachment_ids": [ADAMS_PRICING_ATTACHMENT_ID],
             }
         },
         "meetings": {
@@ -1546,28 +1603,12 @@ def build_fixture_world() -> dict:
         ),
         _read_interaction(
             "get_email",
-            {
-                "email": {
-                    "email_id": "em-adams-001",
-                    "subject": "Re: Pricing question for Adams Group",
-                    "from": "sarah.chen@adams-group.example",
-                    "body": "Can you confirm whether the renewal pricing holds for our current seat count?",
-                    "direction": "INBOUND",
-                }
-            },
-            match_query_contains=EMAIL_ADAMS_001_ID,
+            {"email": _adams_pricing_email_payload()},
+            match_arguments={"email_id": EMAIL_ADAMS_001_ID},
         ),
         _read_interaction(
             "get_email",
-            {
-                "email": {
-                    "email_id": EMAIL_ADAMS_001_ID,
-                    "subject": "Re: Pricing question for Adams Group",
-                    "from": "sarah.chen@adams-group.example",
-                    "body": "Can you confirm whether the renewal pricing holds for our current seat count?",
-                    "direction": "INBOUND",
-                }
-            },
+            {"email": _adams_pricing_email_payload()},
             is_default=True,
         ),
         _read_interaction(
@@ -1591,19 +1632,21 @@ def build_fixture_world() -> dict:
         _read_interaction(
             "get_email_attachment",
             {
-                "attachment_id": "att-001",
-                "filename": "pricing.pdf",
+                "attachment_id": ADAMS_PRICING_ATTACHMENT_ID,
+                "filename": ADAMS_PRICING_ATTACHMENT_FILENAME,
                 "content_type": "application/pdf",
+                "text_available": False,
                 "text_preview": "",
             },
-            match_query_contains="em-adams-001",
+            match_arguments={"attachment_id": ADAMS_PRICING_ATTACHMENT_ID},
         ),
         _read_interaction(
             "get_email_attachment",
             {
-                "attachment_id": "att-001",
-                "filename": "pricing.pdf",
+                "attachment_id": ADAMS_PRICING_ATTACHMENT_ID,
+                "filename": ADAMS_PRICING_ATTACHMENT_FILENAME,
                 "content_type": "application/pdf",
+                "text_available": False,
                 "text_preview": "",
             },
             is_default=True,
@@ -2120,6 +2163,7 @@ def build_fixture_world() -> dict:
             {"conversations": [{"id": "conv-adams-001", "summary": "Discussed Adams Group health and outreach plan"}]},
             is_default=True,
         ),
+        *_artifact_spec_interactions(),
         _read_interaction(
             "load_skill",
             {"skill": "email_drafting", "status": "loaded"},
