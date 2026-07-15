@@ -1,0 +1,2340 @@
+{
+  "format_version": 2,
+  "fixture_set": "core",
+  "initial_state": {
+    "accounts": {
+      "acc-acme-001": {
+        "name": "Acme Corp",
+        "health_flag": "Green",
+        "owner": "Alex Morgan"
+      },
+      "acc-adams-001": {
+        "name": "Adams Group",
+        "health_flag": "Yellow",
+        "owner": "Alex Morgan"
+      },
+      "acc-globex-001": {
+        "name": "Globex Industries",
+        "health_flag": "Green",
+        "owner": "Alex Morgan"
+      },
+      "acc-northwind-001": {
+        "name": "Northwind Trading",
+        "health_flag": "Green",
+        "owner": "Alex Morgan"
+      },
+      "acc-meridian-001": {
+        "name": "Meridian Labs",
+        "health_flag": "Green",
+        "owner": "Alex Morgan"
+      },
+      "acc-smith-001": {
+        "name": "Smith-Sanders",
+        "health_flag": null,
+        "owner": "Alex Morgan"
+      },
+      "acc-baker-001": {
+        "name": "Baker-Gonzalez",
+        "health_flag": "Green",
+        "owner": "Alex Morgan"
+      },
+      "acc-nvidia-001": {
+        "name": "Nvidia",
+        "health_flag": "Green",
+        "owner": "Alex Morgan"
+      }
+    },
+    "contacts": {
+      "con-sarah-001": {
+        "name": "Sarah Chen",
+        "account_id": "acc-adams-001",
+        "email": "sarah.chen@adams-group.example"
+      },
+      "con-john-001": {
+        "name": "John Mitchell",
+        "email": "john@example.com"
+      },
+      "con-bradley-001": {
+        "name": "Bradley Miller",
+        "account_id": "acc-adams-001",
+        "title": "VP Finance"
+      },
+      "con-rebecca-001": {
+        "name": "Rebecca Martinez",
+        "account_id": "acc-adams-001",
+        "title": "Director of Operations"
+      },
+      "con-david-001": {
+        "name": "David Park",
+        "account_id": "acc-acme-001",
+        "email": "david.park@acme-corp.example",
+        "title": "VP Customer Success"
+      },
+      "con-elena-001": {
+        "name": "Elena Torres",
+        "account_id": "acc-meridian-001",
+        "email": "elena.torres@meridian-labs.example",
+        "title": "Director of Product"
+      },
+      "con-james-001": {
+        "name": "James Wu",
+        "account_id": "acc-meridian-001",
+        "email": "james.wu@meridian-labs.example",
+        "title": "Head of Engineering"
+      },
+      "con-kim-001": {
+        "name": "Kim Alvarez",
+        "account_id": "acc-meridian-001",
+        "email": "kim.alvarez@meridian-labs.example",
+        "title": "Customer Success Manager"
+      }
+    },
+    "opportunities": {
+      "opp-henderson-1234": {
+        "name": "Henderson Enterprise Expansion",
+        "stage": "Negotiation",
+        "amount": 120000
+      }
+    },
+    "emails": {
+      "em-adams-001": {
+        "subject": "Re: Pricing question for Adams Group",
+        "from": "sarah.chen@adams-group.example",
+        "direction": "INBOUND",
+        "thread_id": "thread-adams-001",
+        "needs_reply": true
+      }
+    },
+    "meetings": {
+      "mtg-standup-001": {
+        "name": "Daily Standup",
+        "start": "2026-07-15T13:00:00+00:00"
+      },
+      "mtg-globex-001": {
+        "name": "Globex Q3 Review",
+        "start": "2026-07-16T15:00:00+00:00",
+        "account_id": "acc-globex-001"
+      }
+    },
+    "tasks": {
+      "task-followup-001": {
+        "title": "Follow up on Adams Group renewal",
+        "status": "open"
+      }
+    },
+    "wiki_pages": {
+      "projects/launch.md": {
+        "updated_at": "2026-07-10T09:00:00+00:00",
+        "content": "# Launch checklist\n\n- Finalize release notes\n- Run accessibility smoke test\n- Publish customer announcement"
+      }
+    },
+    "knowledge_bases": [
+      {
+        "id": "kb-cs-001",
+        "name": "Customer Success",
+        "description": "CS playbooks and onboarding docs"
+      }
+    ],
+    "memories": []
+  },
+  "interactions": [
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "acc-acme-001",
+            "display_name": "Acme Corp",
+            "object_type": "accounts"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "accounts": 1
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "objects": [
+          "accounts"
+        ]
+      },
+      "match_query_contains": "acme"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "acc-adams-001",
+            "display_name": "Adams Group",
+            "object_type": "accounts"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "accounts": 1
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "objects": [
+          "accounts"
+        ]
+      },
+      "match_query_contains": "adams"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "acc-globex-001",
+            "display_name": "Globex Industries",
+            "object_type": "accounts"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "accounts": 1
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "objects": [
+          "accounts"
+        ]
+      },
+      "match_query_contains": "globex"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "acc-northwind-001",
+            "display_name": "Northwind Trading",
+            "object_type": "accounts"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "accounts": 1
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "objects": [
+          "accounts"
+        ]
+      },
+      "match_query_contains": "northwind"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "acc-meridian-001",
+            "display_name": "Meridian Labs",
+            "object_type": "accounts"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "accounts": 1
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "objects": [
+          "accounts"
+        ]
+      },
+      "match_query_contains": "meridian"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "opp-henderson-1234",
+            "display_name": "Henderson Enterprise Expansion",
+            "object_type": "opportunities"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "opportunities": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "henderson"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "opp-henderson-1234",
+            "display_name": "Henderson Enterprise Expansion",
+            "object_type": "opportunities"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "opportunities": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "1234"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "con-sarah-001",
+            "display_name": "Sarah Chen",
+            "object_type": "contacts"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "contacts": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "sarah"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "con-bradley-001",
+            "display_name": "Bradley Miller",
+            "object_type": "contacts"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "contacts": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "bradley"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "con-david-001",
+            "display_name": "David Park",
+            "object_type": "contacts"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "contacts": 1
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "objects": [
+          "contacts"
+        ]
+      },
+      "match_query_contains": "acme"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "con-david-001",
+            "display_name": "David Park",
+            "object_type": "contacts"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "contacts": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "david"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "con-elena-001",
+            "display_name": "Elena Torres",
+            "object_type": "contacts"
+          },
+          {
+            "id": "con-james-001",
+            "display_name": "James Wu",
+            "object_type": "contacts"
+          },
+          {
+            "id": "con-kim-001",
+            "display_name": "Kim Alvarez",
+            "object_type": "contacts"
+          }
+        ],
+        "count": 3,
+        "counts_by_object": {
+          "contacts": 3
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "objects": [
+          "contacts"
+        ]
+      },
+      "match_query_contains": "meridian"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "acc-nvidia-001",
+            "display_name": "Nvidia",
+            "object_type": "accounts"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "accounts": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "nvidia"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [],
+        "count": 0,
+        "counts_by_object": {}
+      },
+      "access": "read",
+      "match_query_contains": "xyznonexistent"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "con-sarah-001",
+            "display_name": "Sarah Chen",
+            "object_type": "contacts"
+          },
+          {
+            "id": "con-bradley-001",
+            "display_name": "Bradley Miller",
+            "object_type": "contacts"
+          },
+          {
+            "id": "con-david-001",
+            "display_name": "David Park",
+            "object_type": "contacts"
+          }
+        ],
+        "count": 3,
+        "counts_by_object": {
+          "contacts": 3
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "objects": [
+          "contacts"
+        ]
+      },
+      "is_default": true
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "opp-henderson-1234",
+            "display_name": "Henderson Enterprise Expansion",
+            "object_type": "opportunities"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "opportunities": 1
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "objects": [
+          "opportunities"
+        ]
+      },
+      "is_default": true
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "acc-acme-001",
+            "display_name": "Acme Corp",
+            "object_type": "accounts"
+          },
+          {
+            "id": "acc-adams-001",
+            "display_name": "Adams Group",
+            "object_type": "accounts"
+          },
+          {
+            "id": "acc-globex-001",
+            "display_name": "Globex Industries",
+            "object_type": "accounts"
+          }
+        ],
+        "count": 3,
+        "counts_by_object": {
+          "accounts": 3
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "objects": [
+          "accounts"
+        ]
+      },
+      "is_default": true
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "acc-acme-001",
+            "display_name": "Acme Corp",
+            "object_type": "accounts"
+          },
+          {
+            "id": "acc-adams-001",
+            "display_name": "Adams Group",
+            "object_type": "accounts"
+          },
+          {
+            "id": "acc-globex-001",
+            "display_name": "Globex Industries",
+            "object_type": "accounts"
+          }
+        ],
+        "count": 3,
+        "counts_by_object": {
+          "accounts": 3
+        }
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "list_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "acc-acme-001",
+            "display_name": "Acme Corp",
+            "object_type": "accounts"
+          },
+          {
+            "id": "acc-adams-001",
+            "display_name": "Adams Group",
+            "object_type": "accounts"
+          },
+          {
+            "id": "acc-globex-001",
+            "display_name": "Globex Industries",
+            "object_type": "accounts"
+          },
+          {
+            "id": "acc-northwind-001",
+            "display_name": "Northwind Trading",
+            "object_type": "accounts"
+          },
+          {
+            "id": "acc-meridian-001",
+            "display_name": "Meridian Labs",
+            "object_type": "accounts"
+          }
+        ],
+        "total": 5,
+        "has_more": false
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "accounts",
+        "record": {
+          "id": "acc-acme-001",
+          "name": "Acme Corp",
+          "healthFlag": "Green",
+          "owner": "Alex Morgan"
+        }
+      },
+      "access": "read",
+      "match_query_contains": "acc-acme-001"
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "accounts",
+        "record": {
+          "id": "acc-adams-001",
+          "name": "Adams Group",
+          "healthFlag": "Yellow",
+          "owner": "Alex Morgan"
+        }
+      },
+      "access": "read",
+      "match_query_contains": "acc-adams-001"
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "accounts",
+        "record": {
+          "id": "acc-acme-001",
+          "name": "Acme Corp",
+          "healthFlag": "Green",
+          "owner": "Alex Morgan"
+        }
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "get_account_information",
+      "arguments": {},
+      "result": {
+        "account": {
+          "id": "acc-globex-001",
+          "name": "Globex Industries",
+          "healthFlag": "Green",
+          "renewalDate": "2026-12-31",
+          "owner": "Alex Morgan"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-globex-001"
+      }
+    },
+    {
+      "tool": "get_account_information",
+      "arguments": {},
+      "result": {
+        "account": {
+          "id": "acc-acme-001",
+          "name": "Acme Corp",
+          "healthFlag": "Green",
+          "renewalDate": "2026-09-30",
+          "owner": "Alex Morgan"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-acme-001"
+      }
+    },
+    {
+      "tool": "get_account_information",
+      "arguments": {},
+      "result": {
+        "account": {
+          "id": "acc-adams-001",
+          "name": "Adams Group",
+          "healthFlag": "Yellow",
+          "renewalDate": null,
+          "owner": "Alex Morgan"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-adams-001"
+      }
+    },
+    {
+      "tool": "get_account_information",
+      "arguments": {},
+      "result": {
+        "account": {
+          "id": "acc-meridian-001",
+          "name": "Meridian Labs",
+          "healthFlag": "Green",
+          "renewalDate": "2026-11-15",
+          "owner": "Alex Morgan"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-meridian-001"
+      }
+    },
+    {
+      "tool": "get_account_information",
+      "arguments": {},
+      "result": {
+        "account": {
+          "id": "acc-nvidia-001",
+          "name": "Nvidia",
+          "healthFlag": "Green",
+          "renewalDate": null,
+          "owner": "Alex Morgan"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-nvidia-001"
+      }
+    },
+    {
+      "tool": "get_account_information",
+      "arguments": {},
+      "result": {
+        "account": {
+          "id": "acc-adams-001",
+          "name": "Adams Group",
+          "healthFlag": "Yellow",
+          "renewalDate": null,
+          "owner": "Alex Morgan"
+        }
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "get_contact_information",
+      "arguments": {},
+      "result": {
+        "contact": {
+          "id": "con-bradley-001",
+          "name": "Bradley Miller",
+          "email": "bradley.miller@adams-group.example",
+          "accountId": "acc-adams-001",
+          "title": "VP Finance"
+        }
+      },
+      "access": "read",
+      "match_query_contains": "bradley"
+    },
+    {
+      "tool": "get_contact_information",
+      "arguments": {},
+      "result": {
+        "contact": {
+          "id": "con-sarah-001",
+          "name": "Sarah Chen",
+          "email": "sarah.chen@adams-group.example",
+          "accountId": "acc-adams-001"
+        }
+      },
+      "access": "read",
+      "match_query_contains": "sarah"
+    },
+    {
+      "tool": "get_contact_information",
+      "arguments": {},
+      "result": {
+        "contact": {
+          "id": "con-david-001",
+          "name": "David Park",
+          "email": "david.park@acme-corp.example",
+          "accountId": "acc-acme-001",
+          "title": "VP Customer Success"
+        }
+      },
+      "access": "read",
+      "match_query_contains": "david"
+    },
+    {
+      "tool": "get_contact_information",
+      "arguments": {},
+      "result": {
+        "contact": {
+          "id": "con-elena-001",
+          "name": "Elena Torres",
+          "email": "elena.torres@meridian-labs.example",
+          "accountId": "acc-meridian-001",
+          "title": "Director of Product"
+        }
+      },
+      "access": "read",
+      "match_query_contains": "elena"
+    },
+    {
+      "tool": "get_contact_information",
+      "arguments": {},
+      "result": {
+        "contact": {
+          "id": "con-james-001",
+          "name": "James Wu",
+          "email": "james.wu@meridian-labs.example",
+          "accountId": "acc-meridian-001",
+          "title": "Head of Engineering"
+        }
+      },
+      "access": "read",
+      "match_query_contains": "james"
+    },
+    {
+      "tool": "get_contact_information",
+      "arguments": {},
+      "result": {
+        "contact": {
+          "id": "con-kim-001",
+          "name": "Kim Alvarez",
+          "email": "kim.alvarez@meridian-labs.example",
+          "accountId": "acc-meridian-001",
+          "title": "Customer Success Manager"
+        }
+      },
+      "access": "read",
+      "match_query_contains": "kim"
+    },
+    {
+      "tool": "get_contact_information",
+      "arguments": {},
+      "result": {
+        "contact": {
+          "id": "con-john-001",
+          "name": "John Mitchell",
+          "email": "john@example.com"
+        }
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "get_opportunity_information",
+      "arguments": {},
+      "result": {
+        "opportunity": {
+          "id": "opp-henderson-1234",
+          "name": "Henderson Enterprise Expansion",
+          "stage": "Negotiation",
+          "amount": 120000
+        }
+      },
+      "access": "read",
+      "match_query_contains": "henderson"
+    },
+    {
+      "tool": "get_opportunity_information",
+      "arguments": {},
+      "result": {
+        "opportunity": {
+          "id": "opp-henderson-1234",
+          "name": "Henderson Enterprise Expansion",
+          "stage": "Negotiation",
+          "amount": 120000
+        }
+      },
+      "access": "read",
+      "match_query_contains": "1234"
+    },
+    {
+      "tool": "get_opportunity_information",
+      "arguments": {},
+      "result": {
+        "opportunity": {
+          "id": "opp-henderson-1234",
+          "name": "Henderson Enterprise Expansion",
+          "stage": "Negotiation",
+          "amount": 120000
+        }
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "get_contact_activity_timeline",
+      "arguments": {},
+      "result": {
+        "events": [
+          {
+            "type": "email",
+            "summary": "Budget review follow-up sent"
+          },
+          {
+            "type": "meeting",
+            "summary": "Finance QBR held 30 days ago"
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "bradley"
+    },
+    {
+      "tool": "get_contact_activity_timeline",
+      "arguments": {},
+      "result": {
+        "events": [
+          {
+            "type": "email",
+            "summary": "Pricing follow-up sent"
+          },
+          {
+            "type": "meeting",
+            "summary": "QBR held 45 days ago"
+          }
+        ]
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "get_record_fields",
+      "arguments": {},
+      "result": {
+        "object_type": "accounts",
+        "built_in_fields": [
+          {
+            "name": "healthFlag"
+          }
+        ],
+        "fields": [],
+        "metric_fields": []
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "list_views",
+      "arguments": {},
+      "result": {
+        "views": [
+          {
+            "uuid": "view-triage-001",
+            "name": "Weekly Triage",
+            "object_type": "accounts",
+            "access_type": "private"
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "record_metric_drilldown",
+      "arguments": {},
+      "result": {
+        "field": {
+          "id": "meetings_60d",
+          "name": "meetings_60d"
+        },
+        "meetings": [],
+        "email_threads": [],
+        "total": 0
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "describe_picklist",
+      "arguments": {},
+      "result": {
+        "field_name": "stage",
+        "object_type": "opportunities",
+        "values": [
+          "Prospecting",
+          "Negotiation",
+          "Closed Won",
+          "Closed Lost"
+        ]
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "list_custom_object_schemas",
+      "arguments": {},
+      "result": {
+        "schemas": [
+          {
+            "uuid": "schema-support-001",
+            "slug": "support_tickets",
+            "name": "Support Tickets"
+          }
+        ]
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "search_custom_objects",
+      "arguments": {},
+      "result": {
+        "records": [],
+        "count": 0
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "get_churn_likelihood",
+      "arguments": {},
+      "result": {
+        "account_id": "acc-adams-001",
+        "churn_likelihood": "moderate",
+        "drivers": [
+          "missing renewal date",
+          "low recent engagement"
+        ]
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "update_record_field",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "field": {
+          "id": "stage",
+          "name": "stage",
+          "label": "Stage"
+        },
+        "value": "Closed Won"
+      },
+      "access": "write",
+      "state_updates": {
+        "opportunities": {
+          "opp-henderson-1234": {
+            "stage": "Closed Won"
+          }
+        }
+      },
+      "match_query_contains": "1234"
+    },
+    {
+      "tool": "update_record_field",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "field": {
+          "id": "stage",
+          "name": "stage",
+          "label": "Stage"
+        },
+        "value": "Closed Won"
+      },
+      "access": "write",
+      "state_updates": {
+        "opportunities": {
+          "opp-henderson-1234": {
+            "stage": "Closed Won"
+          }
+        }
+      },
+      "is_default": true
+    },
+    {
+      "tool": "update_account_owner",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "account_id": "acc-acme-001",
+        "owner_user_id": "user-alex-001"
+      },
+      "access": "write",
+      "state_updates": {
+        "accounts": {
+          "acc-acme-001": {
+            "owner": "Alex Morgan"
+          }
+        }
+      },
+      "is_default": true
+    },
+    {
+      "tool": "create_record",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "record_id": "con-jane-001",
+        "record": {
+          "id": "con-jane-001",
+          "name": "Jane Doe"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "contacts": {
+          "con-jane-001": {
+            "name": "Jane Doe",
+            "account_id": "acc-acme-001"
+          }
+        }
+      },
+      "is_default": true
+    },
+    {
+      "tool": "update_record",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "record_id": "acc-northwind-001",
+        "record": {
+          "id": "acc-northwind-001",
+          "notes": "Researched recent news."
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "accounts": {
+          "acc-northwind-001": {
+            "notes": "Researched recent news."
+          }
+        }
+      },
+      "match_arguments": {
+        "record_id": "acc-northwind-001"
+      }
+    },
+    {
+      "tool": "update_record",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "record_id": "acc-adams-001",
+        "record": {
+          "id": "acc-adams-001",
+          "notes": "Researched recent news."
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "accounts": {
+          "acc-adams-001": {
+            "notes": "Researched recent news."
+          }
+        }
+      },
+      "is_default": true
+    },
+    {
+      "tool": "batch_update_records",
+      "arguments": {},
+      "result": {
+        "cache_id": "cr_batch_001",
+        "tool_name": "batch_update_records",
+        "summary": {
+          "title": "Batch update complete",
+          "subtitle": "3 records updated"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "_batch_cache": {
+          "cache_id": "cr_batch_001",
+          "updated_count": 3
+        }
+      },
+      "is_default": true
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [],
+        "count": 0,
+        "total": 0,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_query_contains": "nowhere.invalid"
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [
+          {
+            "email_id": "em-northwind-001",
+            "subject": "Northwind Trading renewal timeline",
+            "from": "john.mitchell@northwind.example",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-13T09:00:00+00:00"
+          }
+        ],
+        "count": 1,
+        "total": 1,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_query_contains": "northwind"
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [
+          {
+            "email_id": "em-budget-001",
+            "subject": "Budget proposal follow-up",
+            "from": "sarah.chen@adams-group.example",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-12T11:00:00+00:00"
+          }
+        ],
+        "count": 1,
+        "total": 1,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_query_contains": "budget proposal"
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [
+          {
+            "email_id": "em-adams-001",
+            "subject": "Re: Pricing question for Adams Group",
+            "from": "sarah.chen@adams-group.example",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-14T10:00:00+00:00"
+          }
+        ],
+        "count": 1,
+        "total": 1,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_query_contains": "adams group"
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [
+          {
+            "email_id": "em-adams-001",
+            "subject": "Re: Pricing question for Adams Group",
+            "from": "sarah.chen@adams-group.example",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-14T10:00:00+00:00"
+          }
+        ],
+        "count": 1,
+        "total": 1,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [
+          {
+            "thread_id": "thread-northwind-001",
+            "email_count": 1,
+            "last_email_timestamp": "2026-07-13T09:00:00+00:00",
+            "emails": [
+              {
+                "email_id": "em-northwind-001",
+                "subject": "Northwind Trading renewal timeline"
+              }
+            ]
+          }
+        ],
+        "count": 1,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "match_query_contains": "northwind"
+    },
+    {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [
+          {
+            "thread_id": "thread-adams-001",
+            "email_count": 2,
+            "last_email_timestamp": "2026-07-14T10:00:00+00:00",
+            "emails": [
+              {
+                "email_id": "em-adams-001",
+                "subject": "Re: Pricing question for Adams Group"
+              }
+            ]
+          }
+        ],
+        "count": 1,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "match_query_contains": "adams group"
+    },
+    {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [
+          {
+            "thread_id": "thread-adams-001",
+            "email_count": 2,
+            "last_email_timestamp": "2026-07-14T10:00:00+00:00",
+            "emails": [
+              {
+                "email_id": "em-adams-001",
+                "subject": "Re: Pricing question for Adams Group"
+              }
+            ]
+          }
+        ],
+        "count": 1,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "get_email",
+      "arguments": {},
+      "result": {
+        "email": {
+          "email_id": "em-adams-001",
+          "subject": "Re: Pricing question for Adams Group",
+          "from": "sarah.chen@adams-group.example",
+          "body": "Can you confirm whether the renewal pricing holds for our current seat count?",
+          "direction": "INBOUND"
+        }
+      },
+      "access": "read",
+      "match_query_contains": "em-adams-001"
+    },
+    {
+      "tool": "get_email",
+      "arguments": {},
+      "result": {
+        "email": {
+          "email_id": "em-adams-001",
+          "subject": "Re: Pricing question for Adams Group",
+          "from": "sarah.chen@adams-group.example",
+          "body": "Can you confirm whether the renewal pricing holds for our current seat count?",
+          "direction": "INBOUND"
+        }
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "get_thread_participants",
+      "arguments": {},
+      "result": {
+        "participants": [
+          {
+            "name": "Sarah Chen",
+            "email": "sarah.chen@adams-group.example",
+            "account_id": "acc-adams-001"
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "thread-adams-001"
+    },
+    {
+      "tool": "get_thread_participants",
+      "arguments": {},
+      "result": {
+        "participants": [
+          {
+            "name": "Sarah Chen",
+            "email": "sarah.chen@adams-group.example",
+            "account_id": "acc-adams-001"
+          }
+        ]
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "get_email_attachment",
+      "arguments": {},
+      "result": {
+        "attachment_id": "att-001",
+        "filename": "pricing.pdf",
+        "content_type": "application/pdf",
+        "text_preview": ""
+      },
+      "access": "read",
+      "match_query_contains": "em-adams-001"
+    },
+    {
+      "tool": "get_email_attachment",
+      "arguments": {},
+      "result": {
+        "attachment_id": "att-001",
+        "filename": "pricing.pdf",
+        "content_type": "application/pdf",
+        "text_preview": ""
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "manage_email",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "action": "mark_read",
+        "message_id": "em-adams-001"
+      },
+      "access": "write",
+      "state_updates": {
+        "emails": {
+          "em-adams-001": {
+            "read": true
+          }
+        }
+      },
+      "match_query_contains": "em-adams-001"
+    },
+    {
+      "tool": "manage_email",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "action": "mark_read",
+        "message_id": "em-adams-001"
+      },
+      "access": "write",
+      "state_updates": {
+        "emails": {
+          "em-adams-001": {
+            "read": true
+          }
+        }
+      },
+      "is_default": true
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [],
+        "count": 0
+      },
+      "access": "read",
+      "match_query_contains": "nowhere.invalid"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
+            "uuid": "mtg-standup-001",
+            "name": "Daily Standup",
+            "startDateTime": "2026-07-15T13:00:00+00:00",
+            "endDateTime": "2026-07-15T13:30:00+00:00"
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_query_contains": "standup"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
+            "uuid": "mtg-globex-001",
+            "name": "Globex Q3 Review",
+            "startDateTime": "2026-07-16T15:00:00+00:00",
+            "endDateTime": "2026-07-16T16:00:00+00:00"
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_query_contains": "globex"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
+            "uuid": "mtg-globex-001",
+            "name": "Globex Q3 Review",
+            "startDateTime": "2026-07-16T15:00:00+00:00",
+            "endDateTime": "2026-07-16T16:00:00+00:00"
+          },
+          {
+            "uuid": "mtg-standup-001",
+            "name": "Daily Standup",
+            "startDateTime": "2026-07-15T13:00:00+00:00",
+            "endDateTime": "2026-07-15T13:30:00+00:00"
+          }
+        ],
+        "count": 2
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "get_transcript",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-globex-001",
+        "transcript": "Alex: Let's review Q3 goals.\nCustomer: We need clearer renewal terms and a training plan.",
+        "truncated": false
+      },
+      "access": "read",
+      "match_query_contains": "mtg-globex-001"
+    },
+    {
+      "tool": "get_transcript",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-globex-001",
+        "transcript": "Alex: Let's review Q3 goals.\nCustomer: We need clearer renewal terms and a training plan.",
+        "truncated": false
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "get_transcript_summary",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-globex-001",
+        "summary": "Discussed Q3 goals, renewal terms, and training plan.",
+        "action_items": [
+          {
+            "owner": "Alex Morgan",
+            "item": "Send revised renewal terms"
+          },
+          {
+            "owner": "Customer",
+            "item": "Confirm training dates"
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "mtg-globex-001"
+    },
+    {
+      "tool": "get_transcript_summary",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-globex-001",
+        "summary": "Discussed Q3 goals, renewal terms, and training plan.",
+        "action_items": [
+          {
+            "owner": "Alex Morgan",
+            "item": "Send revised renewal terms"
+          },
+          {
+            "owner": "Customer",
+            "item": "Confirm training dates"
+          }
+        ]
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "check_availability",
+      "arguments": {},
+      "result": {
+        "free_slots": [
+          {
+            "start": "2026-07-16T14:00:00+00:00",
+            "end": "2026-07-16T15:00:00+00:00",
+            "duration_minutes": 60
+          }
+        ]
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "create_meeting",
+      "arguments": {},
+      "result": {
+        "meeting": {
+          "uuid": "mtg-new-001",
+          "name": "Q3 Roadmap Discussion",
+          "startDateTime": "2026-07-16T14:00:00+00:00",
+          "meetingLink": "https://meet.example.com/abc-defg-hij"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "meetings": {
+          "mtg-new-001": {
+            "name": "Q3 Roadmap Discussion"
+          }
+        }
+      },
+      "is_default": true
+    },
+    {
+      "tool": "get_meeting_note",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-globex-001",
+        "note": "Customer asked for revised renewal terms and training dates."
+      },
+      "access": "read",
+      "match_query_contains": "mtg-globex-001"
+    },
+    {
+      "tool": "get_meeting_note",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-globex-001",
+        "note": "Customer asked for revised renewal terms and training dates."
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "manage_recording_bot",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "action": "schedule",
+        "meeting_uuid": "mtg-standup-001"
+      },
+      "access": "write",
+      "state_updates": {
+        "meetings": {
+          "mtg-standup-001": {
+            "recording_bot": "scheduled"
+          }
+        }
+      },
+      "match_query_contains": "mtg-standup-001"
+    },
+    {
+      "tool": "manage_recording_bot",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "action": "schedule",
+        "meeting_uuid": "mtg-standup-001"
+      },
+      "access": "write",
+      "state_updates": {
+        "meetings": {
+          "mtg-standup-001": {
+            "recording_bot": "scheduled"
+          }
+        }
+      },
+      "is_default": true
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "id": "task-new-001",
+          "title": "Follow up on contract renewal",
+          "due_date": "2026-07-21"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "task-new-001": {
+            "title": "Follow up on contract renewal",
+            "status": "open"
+          }
+        }
+      },
+      "is_default": true
+    },
+    {
+      "tool": "list_tasks",
+      "arguments": {},
+      "result": {
+        "tasks": [
+          {
+            "id": "task-followup-001",
+            "title": "Follow up on Adams Group renewal",
+            "status": "open"
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "get_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "id": "task-followup-001",
+          "title": "Follow up on Adams Group renewal",
+          "status": "open"
+        }
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "set_task_completion",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "task_id": "task-followup-001",
+        "completed": true
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "task-followup-001": {
+            "status": "completed"
+          }
+        }
+      },
+      "is_default": true
+    },
+    {
+      "tool": "update_task",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "task": {
+          "id": "task-followup-001",
+          "due_date": "2026-07-18"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "task-followup-001": {
+            "due_date": "2026-07-18"
+          }
+        }
+      },
+      "is_default": true
+    },
+    {
+      "tool": "delete_task",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "task_id": "task-followup-001"
+      },
+      "access": "write",
+      "state_updates": {
+        "_deleted_tasks": [
+          "task-followup-001"
+        ]
+      },
+      "is_default": true
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": []
+      },
+      "access": "read",
+      "match_query_contains": "zzzobscure"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Anthropic announces new model",
+            "url": "https://news.example.com/anthropic",
+            "snippet": "Latest model release details."
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "anthropic"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Nvidia reports strong data center demand",
+            "url": "https://news.example.com/nvidia",
+            "snippet": "Data center revenue continues to grow."
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "nvidia"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Tesla quarterly update",
+            "url": "https://news.example.com/tesla",
+            "snippet": "Automotive and energy segment highlights."
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "tesla"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Acme Corp launches new platform",
+            "url": "https://news.example.com/acme",
+            "snippet": "Acme Corp expanded its enterprise offering."
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "acme"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "General web search result",
+            "url": "https://news.example.com/general",
+            "snippet": "Summary of publicly available information."
+          }
+        ]
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "company_news",
+      "arguments": {},
+      "result": {
+        "company": "Acme Corp",
+        "articles": [
+          {
+            "headline": "Acme Corp launches new platform",
+            "source": "Example News"
+          }
+        ]
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-acme-001"
+      }
+    },
+    {
+      "tool": "company_news",
+      "arguments": {},
+      "result": {
+        "company": "Nvidia",
+        "articles": [
+          {
+            "headline": "Nvidia reports strong data center demand",
+            "source": "Example News"
+          }
+        ]
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-nvidia-001"
+      }
+    },
+    {
+      "tool": "company_news",
+      "arguments": {},
+      "result": {
+        "company": "Adams Group",
+        "articles": [
+          {
+            "headline": "Adams Group evaluates renewal options",
+            "source": "Example News"
+          }
+        ]
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-adams-001"
+      }
+    },
+    {
+      "tool": "company_news",
+      "arguments": {},
+      "result": {
+        "company": "Example Company",
+        "articles": [
+          {
+            "headline": "Recent industry developments",
+            "source": "Example News"
+          }
+        ]
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "get_company_filings_sec",
+      "arguments": {},
+      "result": {
+        "company": "Tesla",
+        "filings": [
+          {
+            "form": "10-Q",
+            "filed_at": "2026-07-01",
+            "summary": "Quarterly results filed."
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "tesla"
+    },
+    {
+      "tool": "get_company_filings_sec",
+      "arguments": {},
+      "result": {
+        "company": "Nvidia",
+        "filings": [
+          {
+            "form": "10-Q",
+            "filed_at": "2026-07-01",
+            "summary": "Quarterly results filed."
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "nvidia"
+    },
+    {
+      "tool": "get_company_filings_sec",
+      "arguments": {},
+      "result": {
+        "company": "Example Company",
+        "filings": []
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "get_company_news_newsapi",
+      "arguments": {},
+      "result": {
+        "company": "Microsoft",
+        "articles": [
+          {
+            "title": "Microsoft cloud growth continues",
+            "source": "Example Wire"
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "microsoft"
+    },
+    {
+      "tool": "get_company_news_newsapi",
+      "arguments": {},
+      "result": {
+        "company": "Example Company",
+        "articles": [
+          {
+            "title": "Recent business coverage",
+            "source": "Example Wire"
+          }
+        ]
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "get_url_context",
+      "arguments": {},
+      "result": {
+        "url": "https://example.com/product-launch",
+        "text": "Product launch overview and key features."
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "deep_research",
+      "arguments": {},
+      "result": {
+        "summary": "Globex Industries expanded into two new regions last quarter.",
+        "sources": [
+          "https://news.example.com/globex"
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "globex"
+    },
+    {
+      "tool": "deep_research",
+      "arguments": {},
+      "result": {
+        "summary": "Public information synthesis completed.",
+        "sources": [
+          "https://news.example.com/general"
+        ]
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "list_knowledge_bases",
+      "arguments": {},
+      "result": {
+        "knowledge_bases": [
+          {
+            "id": "kb-cs-001",
+            "name": "Customer Success",
+            "description": "CS playbooks and onboarding docs"
+          }
+        ]
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "retrieval",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
+            "title": "Onboarding Playbook",
+            "content": "1. Kickoff call\n2. Configure integrations\n3. Train champions\n4. 30-day check-in",
+            "source": "kb-cs-001"
+          }
+        ]
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "read_kb_document",
+      "arguments": {},
+      "result": {
+        "uri": "kb://kb-cs-001/onboarding-playbook",
+        "content": "Onboarding Playbook\n\n1. Kickoff call\n2. Configure integrations\n3. Train champions\n4. 30-day check-in"
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "load_wiki",
+      "arguments": {},
+      "result": "path: projects/launch.md\nupdated_at: 2026-07-10T09:00:00+00:00\n\n# Launch checklist\n\n- Finalize release notes\n- Run accessibility smoke test\n- Publish customer announcement",
+      "access": "read",
+      "match_arguments": {
+        "action": "read"
+      },
+      "match_query_contains": "launch.md"
+    },
+    {
+      "tool": "load_wiki",
+      "arguments": {},
+      "result": "projects/\n  launch.md\n  q3-planning.md",
+      "access": "read",
+      "match_arguments": {
+        "action": "list"
+      },
+      "match_query_contains": "projects"
+    },
+    {
+      "tool": "load_wiki",
+      "arguments": {},
+      "result": "path: projects/launch.md\nupdated_at: 2026-07-10T09:00:00+00:00\n\n# Launch checklist\n\n- Finalize release notes\n- Run accessibility smoke test\n- Publish customer announcement",
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "write_wiki",
+      "arguments": {},
+      "result": {
+        "path": "notes/q3-planning.md",
+        "updated_at": "2026-07-15T10:00:00+00:00"
+      },
+      "access": "write",
+      "state_updates": {
+        "wiki_pages": {
+          "notes/q3-planning.md": {
+            "content": "Q3 planning outline",
+            "updated_at": "2026-07-15T10:00:00+00:00"
+          }
+        }
+      },
+      "is_default": true
+    },
+    {
+      "tool": "edit_wiki",
+      "arguments": {},
+      "result": {
+        "path": "projects/launch.md",
+        "updated_at": "2026-07-15T10:05:00+00:00"
+      },
+      "access": "write",
+      "state_updates": {
+        "wiki_pages": {
+          "projects/launch.md": {
+            "content": "# Launch checklist\n\n- Finalize release notes\n- Run accessibility smoke test\n- Publish customer announcement\n- Send stakeholder update",
+            "updated_at": "2026-07-15T10:05:00+00:00"
+          }
+        }
+      },
+      "is_default": true
+    },
+    {
+      "tool": "save_memory",
+      "arguments": {},
+      "result": {
+        "memory_id": "mem-001",
+        "content": "User prefers bullet-point summaries"
+      },
+      "access": "write",
+      "state_updates": {
+        "memories": [
+          "User prefers bullet-point summaries"
+        ]
+      },
+      "is_default": true
+    },
+    {
+      "tool": "recall_memory",
+      "arguments": {},
+      "result": {
+        "memories": [
+          {
+            "id": "mem-001",
+            "content": "User prefers bullet-point summaries"
+          }
+        ]
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "forget_memory",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "memory_id": "mem-001"
+      },
+      "access": "write",
+      "state_updates": {
+        "memories": []
+      },
+      "is_default": true
+    },
+    {
+      "tool": "search_slack_messages",
+      "arguments": {},
+      "result": {
+        "messages": [
+          {
+            "channel": "#general",
+            "text": "Renewal discussion for Adams Group",
+            "timestamp": "2026-07-14T09:00:00+00:00"
+          }
+        ]
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "send_slack_message",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "channel": "#general",
+        "message_ts": "slack-msg-001"
+      },
+      "access": "write",
+      "state_updates": {
+        "_slack_messages": [
+          {
+            "channel": "#general",
+            "message_ts": "slack-msg-001"
+          }
+        ]
+      },
+      "is_default": true
+    },
+    {
+      "tool": "list_slack_channels",
+      "arguments": {},
+      "result": {
+        "channels": [
+          {
+            "id": "C001",
+            "name": "general"
+          },
+          {
+            "id": "C002",
+            "name": "sales"
+          }
+        ]
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "calculator",
+      "arguments": {},
+      "result": {
+        "expression": "15% of 240",
+        "result": 36
+      },
+      "access": "read",
+      "match_query_contains": "240"
+    },
+    {
+      "tool": "calculator",
+      "arguments": {},
+      "result": {
+        "expression": "ROI on $200k contract with $50k/year savings",
+        "result": 25
+      },
+      "access": "read",
+      "match_query_contains": "50000"
+    },
+    {
+      "tool": "calculator",
+      "arguments": {},
+      "result": {
+        "expression": "15% of 240",
+        "result": 36
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "resolve_users",
+      "arguments": {},
+      "result": {
+        "users": [
+          {
+            "id": "user-alex-001",
+            "name": "Alex Morgan",
+            "email": "alex.morgan@example.com"
+          }
+        ]
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "search_past_conversations",
+      "arguments": {},
+      "result": {
+        "conversations": [
+          {
+            "id": "conv-adams-001",
+            "summary": "Discussed Adams Group health and outreach plan"
+          }
+        ]
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "load_skill",
+      "arguments": {},
+      "result": {
+        "skill": "email_drafting",
+        "status": "loaded"
+      },
+      "access": "read",
+      "is_default": true
+    }
+  ]
+}

@@ -28,7 +28,7 @@ async def chat_with_agent_internal(
     id: str = Path(..., description="The agent ID"),
     current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
-    fixture_set: Literal["demo"] | None = Header(default=None, alias="X-AgentFlow-Eval-Fixture-Set"),
+    fixture_set: Literal["demo", "core"] | None = Header(default=None, alias="X-AgentFlow-Eval-Fixture-Set"),
 ):
     """Execute an agent chat turn for internal evaluators using machine auth."""
     require_scoped_machine_principal(

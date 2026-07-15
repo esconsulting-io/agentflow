@@ -45,7 +45,7 @@ _RUN_LOG_FIELDS = {
 }
 
 _EVAL_ROOT_SUFFIX_RE = re.compile(r"__root_[a-zA-Z0-9-]+$")
-_EVAL_TURN_SUFFIX_RE = re.compile(r"_t(?P<turn_index>\d+)$")
+_EVAL_TURN_SUFFIX_RE = re.compile(r"(?<!__root)_t(?P<turn_index>\d+)$")
 
 
 def strip_eval_root_suffix(scenario_id: str) -> str:
@@ -65,6 +65,17 @@ def base_eval_scenario_id(eval_id: str) -> str:
     """Return the dashboard scenario id for a scored eval id."""
     scenario, _turn_index = split_eval_turn_suffix(eval_id)
     return strip_eval_root_suffix(scenario)
+
+
+def dashboard_scenario_id(eval_id: str) -> str:
+    """Map a replay eval id to the scenario id stored in the evals dashboard."""
+    scenario_id = base_eval_scenario_id(eval_id)
+    if not scenario_id.startswith(LOCAL_DATASET_NAMESPACE):
+        return scenario_id
+    remainder = scenario_id[len(LOCAL_DATASET_NAMESPACE) :]
+    if "/" not in remainder:
+        return scenario_id
+    return remainder.split("/", 1)[1]
 
 
 def run_log_key(eval_id: str, run_index: int) -> str:
@@ -399,7 +410,12 @@ def resolve_reference_for_eval_id(eval_id: str, turn_lookup: dict[str, dict]) ->
     _scenario, turn_idx = split_eval_turn_suffix(eval_id)
     if turn_idx is None:
         turn_idx = 0
-    return turn_lookup.get(f"{base_eval_scenario_id(eval_id)}_t{turn_idx}", {})
+    dash_id = dashboard_scenario_id(eval_id)
+    base_id = base_eval_scenario_id(eval_id)
+    for key in (f"{dash_id}_t{turn_idx}", f"{base_id}_t{turn_idx}"):
+        if key in turn_lookup:
+            return turn_lookup[key]
+    return {}
 
 
 def parse_scored_tsv(path: str) -> list[dict]:

@@ -76,6 +76,23 @@ def test_internal_eval_chat_allows_machine_principal(monkeypatch):
     assert kwargs["eval_fixture_set"] is None
 
 
+def test_internal_eval_chat_accepts_core_fixture_header(monkeypatch):
+    app = _build_test_app()
+    app.dependency_overrides[execution.get_current_principal] = _machine_principal
+    client = TestClient(app)
+    chat_mock = AsyncMock(return_value={"events": []})
+    monkeypatch.setattr(internal_evals, "_chat_with_agent_impl", chat_mock)
+
+    response = client.post(
+        "/internal/evals/agent-123/chat",
+        headers={"X-AgentFlow-Eval-Fixture-Set": "core"},
+        json={"message": "fixture turn", "message_id": "msg-fixture-core", "stream": False},
+    )
+
+    assert response.status_code == 200
+    assert chat_mock.await_args.kwargs["eval_fixture_set"] == "core"
+
+
 def test_internal_eval_chat_accepts_validated_fixture_header(monkeypatch):
     app = _build_test_app()
     app.dependency_overrides[execution.get_current_principal] = _machine_principal

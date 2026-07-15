@@ -1241,7 +1241,7 @@ def _build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--temperature", type=float, default=None, help="Temperature override")
     parser.add_argument(
         "--fixture-set",
-        choices=["demo"],
+        choices=["demo", "core"],
         default=None,
         help=(
             "Use deterministic fixtures through protected /internal/evals chat "

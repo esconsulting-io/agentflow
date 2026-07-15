@@ -138,6 +138,7 @@ async def test_fixture_write_updates_session_state_and_unfixtureed_write_is_bloc
     )
     dispatcher._world_cache["state-test"] = dispatcher.FixtureWorld(
         fixture_set="state-test",
+        format_version=1,
         initial_state={"status": "pending"},
         interactions=(interaction,),
         known_tools=frozenset({"fixture_write"}),
@@ -174,6 +175,7 @@ async def test_fixture_sessions_expire_after_idle_ttl(monkeypatch: pytest.Monkey
     monkeypatch.setattr(dispatcher, "_SESSION_TTL_SECONDS", 60)
     world = dispatcher.FixtureWorld(
         fixture_set="ttl-test",
+        format_version=1,
         initial_state={},
         interactions=(),
         known_tools=frozenset(),
@@ -195,6 +197,7 @@ async def test_fixture_sessions_evict_least_recently_used_at_capacity(monkeypatc
     monkeypatch.setattr(dispatcher, "_MAX_FIXTURE_SESSIONS", 2)
     world = dispatcher.FixtureWorld(
         fixture_set="capacity-test",
+        format_version=1,
         initial_state={},
         interactions=(),
         known_tools=frozenset(),
@@ -212,6 +215,531 @@ async def test_fixture_sessions_evict_least_recently_used_at_capacity(monkeypatc
         ("capacity-test", "oldest"),
         ("capacity-test", "new"),
     }
+
+
+@pytest.mark.asyncio
+async def test_lookup_fixture_matches_by_default_and_query():
+    contacts_default = dispatcher.FixtureInteraction(
+        tool="search_records",
+        arguments={},
+        result={"records": [], "count": 0},
+        access="read",
+        match_arguments={"objects": ["contacts"]},
+        is_default=True,
+    )
+    accounts_default = dispatcher.FixtureInteraction(
+        tool="search_records",
+        arguments={"_default": True},
+        result={"records": [], "count": 0},
+        access="read",
+        match_arguments={"objects": ["accounts"]},
+        is_default=True,
+    )
+    specific = dispatcher.FixtureInteraction(
+        tool="search_records",
+        arguments={"query": "Acme Corp", "objects": ["accounts"], "limit": 10},
+        result={"records": [{"id": "acc-1", "display_name": "Acme Corp"}], "count": 1},
+        access="read",
+        match_query_contains="acme",
+        match_arguments={"objects": ["accounts"]},
+    )
+    dispatcher._world_cache["lookup-test"] = dispatcher.FixtureWorld(
+        fixture_set="lookup-test",
+        format_version=2,
+        initial_state={},
+        interactions=(specific, accounts_default, contacts_default),
+        known_tools=frozenset({"search_records"}),
+    )
+
+    exact = await dispatcher.dispatch_fixture_tool(
+        fixture_set="lookup-test",
+        conversation_id="lookup-exact",
+        tool_name="search_records",
+        arguments={"query": "Acme Corp", "objects": ["accounts"], "limit": 10},
+    )
+    assert exact["count"] == 1
+
+    fuzzy = await dispatcher.dispatch_fixture_tool(
+        fixture_set="lookup-test",
+        conversation_id="lookup-fuzzy",
+        tool_name="search_records",
+        arguments={"query": "Acme", "objects": ["accounts"], "limit": 10},
+    )
+    assert fuzzy["count"] == 1
+
+    default = await dispatcher.dispatch_fixture_tool(
+        fixture_set="lookup-test",
+        conversation_id="lookup-default",
+        tool_name="search_records",
+        arguments={"query": "Unknown Co", "objects": ["contacts"], "limit": 5},
+    )
+    assert default["count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_lookup_fixture_matches_query_only_without_match_arguments():
+    henderson = dispatcher.FixtureInteraction(
+        tool="search_records",
+        arguments={},
+        result={"records": [{"id": "opp-1", "display_name": "Henderson Deal"}], "count": 1},
+        access="read",
+        match_query_contains="henderson",
+    )
+    not_found = dispatcher.FixtureInteraction(
+        tool="search_records",
+        arguments={},
+        result={"records": [], "count": 0},
+        access="read",
+        match_query_contains="xyznonexistent",
+    )
+    fallback = dispatcher.FixtureInteraction(
+        tool="search_records",
+        arguments={"_default": True},
+        result={"records": [{"id": "acc-1"}], "count": 1},
+        access="read",
+        is_default=True,
+    )
+    dispatcher._world_cache["query-only-test"] = dispatcher.FixtureWorld(
+        fixture_set="query-only-test",
+        format_version=2,
+        initial_state={},
+        interactions=(henderson, not_found, fallback),
+        known_tools=frozenset({"search_records"}),
+    )
+
+    henderson_result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="query-only-test",
+        conversation_id="query-only-henderson",
+        tool_name="search_records",
+        arguments={"query": "Henderson Enterprise Expansion", "limit": 10},
+    )
+    assert henderson_result["count"] == 1
+
+    empty_result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="query-only-test",
+        conversation_id="query-only-missing",
+        tool_name="search_records",
+        arguments={"query": "xyznonexistent account", "limit": 10},
+    )
+    assert empty_result["count"] == 0
+
+
+@pytest.mark.asyncio
+async def test_lookup_fixture_rejects_ambiguous_partial_matches():
+    acme_rule = dispatcher.FixtureInteraction(
+        tool="search_records",
+        arguments={},
+        result={"records": [{"id": "acc-1"}], "count": 1},
+        access="read",
+        match_query_contains="acme",
+    )
+    corp_rule = dispatcher.FixtureInteraction(
+        tool="search_records",
+        arguments={},
+        result={"records": [{"id": "acc-2"}], "count": 1},
+        access="read",
+        match_query_contains="corp",
+    )
+    dispatcher._world_cache["ambiguous-test"] = dispatcher.FixtureWorld(
+        fixture_set="ambiguous-test",
+        format_version=2,
+        initial_state={},
+        interactions=(acme_rule, corp_rule),
+        known_tools=frozenset({"search_records"}),
+    )
+
+    with pytest.raises(dispatcher.FixtureDispatchError) as exc_info:
+        await dispatcher.dispatch_fixture_tool(
+            fixture_set="ambiguous-test",
+            conversation_id="ambiguous-match",
+            tool_name="search_records",
+            arguments={"query": "Acme Corp", "objects": ["accounts"], "limit": 10},
+        )
+    assert exc_info.value.error_type == "EVAL_FIXTURE_AMBIGUOUS_MATCH"
+
+
+@pytest.mark.asyncio
+async def test_lookup_fixture_selects_object_scoped_default():
+    contacts_default = dispatcher.FixtureInteraction(
+        tool="search_records",
+        arguments={},
+        result={"records": [{"id": "con-1", "object_type": "contacts"}], "count": 1},
+        access="read",
+        match_arguments={"objects": ["contacts"]},
+        is_default=True,
+    )
+    accounts_default = dispatcher.FixtureInteraction(
+        tool="search_records",
+        arguments={},
+        result={"records": [{"id": "acc-1", "object_type": "accounts"}], "count": 1},
+        access="read",
+        match_arguments={"objects": ["accounts"]},
+        is_default=True,
+    )
+    global_default = dispatcher.FixtureInteraction(
+        tool="search_records",
+        arguments={},
+        result={"records": [{"id": "acc-fallback", "object_type": "accounts"}], "count": 1},
+        access="read",
+        is_default=True,
+    )
+    dispatcher._world_cache["scoped-default-test"] = dispatcher.FixtureWorld(
+        fixture_set="scoped-default-test",
+        format_version=2,
+        initial_state={},
+        interactions=(contacts_default, accounts_default, global_default),
+        known_tools=frozenset({"search_records"}),
+    )
+
+    contacts = await dispatcher.dispatch_fixture_tool(
+        fixture_set="scoped-default-test",
+        conversation_id="scoped-default-contacts",
+        tool_name="search_records",
+        arguments={"query": "unknown person", "objects": ["contacts"], "limit": 10},
+    )
+    assert contacts["records"][0]["id"] == "con-1"
+
+    accounts = await dispatcher.dispatch_fixture_tool(
+        fixture_set="scoped-default-test",
+        conversation_id="scoped-default-accounts",
+        tool_name="search_records",
+        arguments={"query": "unknown company", "objects": ["accounts"], "limit": 10},
+    )
+    assert accounts["records"][0]["id"] == "acc-1"
+
+    fallback = await dispatcher.dispatch_fixture_tool(
+        fixture_set="scoped-default-test",
+        conversation_id="scoped-default-global",
+        tool_name="search_records",
+        arguments={"query": "anything", "limit": 10},
+    )
+    assert fallback["records"][0]["id"] == "acc-fallback"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_search_records_default_respects_object_type():
+    contacts = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-search-contacts-default",
+        tool_name="search_records",
+        arguments={"query": "unknown contact", "objects": ["contacts"], "limit": 10},
+    )
+    assert contacts["counts_by_object"] == {"contacts": 3}
+    assert all(record["object_type"] == "contacts" for record in contacts["records"])
+
+    opportunities = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-search-opportunities-default",
+        tool_name="search_records",
+        arguments={"query": "unknown deal", "objects": ["opportunities"], "limit": 10},
+    )
+    assert opportunities["records"][0]["id"] == "opp-henderson-1234"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_write_defaults_apply_state_updates():
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-write-test",
+        tool_name="create_record",
+        arguments={"object_type": "contacts", "fields": {"name": "Jane Doe"}},
+    )
+    assert result["success"] is True
+    state = await dispatcher.fixture_state_snapshot("core", "core-write-test")
+    assert "con-jane-001" in state["contacts"]
+    assert "con-sarah-001" in state["contacts"]
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_write_deep_merge_preserves_sibling_entities():
+    dispatcher.reset_fixture_runtime_for_testing()
+    await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-deep-merge",
+        tool_name="create_record",
+        arguments={"object_type": "contacts", "fields": {"name": "Jane Doe"}},
+    )
+    state = await dispatcher.fixture_state_snapshot("core", "core-deep-merge")
+    assert "con-jane-001" in state["contacts"]
+    assert "con-sarah-001" in state["contacts"]
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_returns_entity_specific_account_information():
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-globex-account",
+        tool_name="get_account_information",
+        arguments={"account_id": "acc-globex-001"},
+    )
+    assert result["account"]["name"] == "Globex Industries"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_returns_empty_email_search_for_unknown_sender():
+    by_sender = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-email-miss-sender",
+        tool_name="emails",
+        arguments={"sender_email": "nobody@nowhere.invalid"},
+    )
+    assert by_sender["count"] == 0
+    assert by_sender["emails"] == []
+
+    by_query = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-email-miss-query",
+        tool_name="emails",
+        arguments={"query": "emails from nobody@nowhere.invalid"},
+    )
+    assert by_query["count"] == 0
+    assert by_query["emails"] == []
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_returns_empty_meeting_search_for_unknown_attendee():
+    by_attendee = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-meeting-miss-attendee",
+        tool_name="search_meetings",
+        arguments={"attendee_email": "nobody@nowhere.invalid"},
+    )
+    assert by_attendee["count"] == 0
+    assert by_attendee["meetings"] == []
+
+    by_query = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-meeting-miss-query",
+        tool_name="search_meetings",
+        arguments={"query": "meetings with nobody@nowhere.invalid"},
+    )
+    assert by_query["count"] == 0
+    assert by_query["meetings"] == []
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_empty_arguments_fall_through_to_default_not_first_rule():
+    meetings = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-meetings-today",
+        tool_name="search_meetings",
+        arguments={},
+    )
+    assert meetings["count"] == 2
+    assert {meeting["uuid"] for meeting in meetings["meetings"]} == {"mtg-standup-001", "mtg-globex-001"}
+
+    emails = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-emails-unscoped",
+        tool_name="emails",
+        arguments={},
+    )
+    assert emails["count"] == 1
+    assert emails["emails"][0]["email_id"] == "em-adams-001"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_returns_bradley_contact_and_timeline():
+    search = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-bradley-search",
+        tool_name="search_records",
+        arguments={"query": "Bradley Miller", "objects": ["contacts"], "limit": 10},
+    )
+    assert search["records"][0]["id"] == "con-bradley-001"
+
+    contact = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-bradley-contact",
+        tool_name="get_contact_information",
+        arguments={"contact_id": "con-bradley-001"},
+    )
+    assert contact["contact"]["name"] == "Bradley Miller"
+
+    timeline = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-bradley-timeline",
+        tool_name="get_contact_activity_timeline",
+        arguments={"contact_id": "con-bradley-001"},
+    )
+    assert timeline["events"][0]["summary"] == "Budget review follow-up sent"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_returns_meeting_specific_search_results():
+    standup = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-meeting-standup",
+        tool_name="search_meetings",
+        arguments={"name": "daily standup"},
+    )
+    assert standup["meetings"][0]["uuid"] == "mtg-standup-001"
+
+    globex = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-meeting-globex",
+        tool_name="search_meetings",
+        arguments={"name": "Globex Q3 Review"},
+    )
+    assert globex["meetings"][0]["uuid"] == "mtg-globex-001"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_returns_entity_specific_research_results():
+    anthropic = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-research-anthropic",
+        tool_name="search_web",
+        arguments={"query": "latest Anthropic news"},
+    )
+    assert "Anthropic" in anthropic["results"][0]["title"]
+
+    acme = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-research-acme",
+        tool_name="search_web",
+        arguments={"query": "Acme Corp recent news"},
+    )
+    assert "Acme" in acme["results"][0]["title"]
+
+    northwind_emails = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-email-northwind",
+        tool_name="emails",
+        arguments={"query": "Northwind Trading"},
+    )
+    assert northwind_emails["emails"][0]["email_id"] == "em-northwind-001"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_henderson_deal_accepts_overlapping_match_rules():
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-deal-overlap",
+        tool_name="search_records",
+        arguments={"query": "Henderson deal #1234", "objects": ["opportunities"], "limit": 10},
+    )
+    assert result["records"][0]["id"] == "opp-henderson-1234"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_resolves_deal_search_by_number():
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-deal-1234",
+        tool_name="search_records",
+        arguments={"query": "deal 1234", "objects": ["opportunities"], "limit": 10},
+    )
+    assert result["records"][0]["id"] == "opp-henderson-1234"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_email_rules_avoid_budget_adams_ambiguity():
+    budget = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-email-budget",
+        tool_name="emails",
+        arguments={"query": "Sarah budget proposal"},
+    )
+    assert budget["emails"][0]["email_id"] == "em-budget-001"
+
+    adams = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-email-adams",
+        tool_name="emails",
+        arguments={"query": "recent emails from Adams Group"},
+    )
+    assert adams["emails"][0]["email_id"] == "em-adams-001"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_load_wiki_list_matches_flexible_arguments():
+    with_trailing_slash = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-wiki-list-slash",
+        tool_name="load_wiki",
+        arguments={"action": "list", "path": "projects/", "limit": 20},
+    )
+    assert "launch.md" in with_trailing_slash
+
+    without_trailing_slash = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-wiki-list-no-slash",
+        tool_name="load_wiki",
+        arguments={"action": "list", "path": "projects", "limit": 50},
+    )
+    assert "q3-planning.md" in without_trailing_slash
+
+    read = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-wiki-read-launch",
+        tool_name="load_wiki",
+        arguments={"action": "read", "path": "projects/launch.md"},
+    )
+    assert "Launch checklist" in read
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_returns_account_specific_contacts():
+    acme_search = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-acme-contact-search",
+        tool_name="search_records",
+        arguments={"query": "Acme Corp contacts", "objects": ["contacts"], "limit": 10},
+    )
+    assert acme_search["records"][0]["id"] == "con-david-001"
+
+    david = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-acme-contact-info",
+        tool_name="get_contact_information",
+        arguments={"contact_id": "con-david-001"},
+    )
+    assert david["contact"]["accountId"] == "acc-acme-001"
+
+    meridian_search = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-meridian-contact-search",
+        tool_name="search_records",
+        arguments={"query": "Meridian Labs contacts", "objects": ["contacts"], "limit": 10},
+    )
+    assert meridian_search["count"] == 3
+    assert {record["id"] for record in meridian_search["records"]} == {
+        "con-elena-001",
+        "con-james-001",
+        "con-kim-001",
+    }
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_company_news_matches_nvidia_by_account_id():
+    search = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-nvidia-search",
+        tool_name="search_records",
+        arguments={"query": "Nvidia", "objects": ["accounts"], "limit": 10},
+    )
+    assert search["records"][0]["id"] == "acc-nvidia-001"
+
+    news = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-nvidia-news",
+        tool_name="company_news",
+        arguments={"account_id": "acc-nvidia-001"},
+    )
+    assert news["company"] == "Nvidia"
+    assert "data center" in news["articles"][0]["headline"].lower()
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_world_loads_from_disk():
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-load-test",
+        tool_name="list_knowledge_bases",
+        arguments={},
+    )
+    assert result["knowledge_bases"]
 
 
 @pytest.mark.asyncio

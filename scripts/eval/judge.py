@@ -25,9 +25,10 @@ from scripts.eval.judge_client import EvalJudgeLLMClient
 from scripts.eval.judge_prompts import JUDGE_RESPONSE_FORMAT, JUDGE_RUBRIC, JUDGE_SYSTEM_PROMPT
 from scripts.eval.models import DimensionScores
 from scripts.eval.utils import (
-    base_eval_scenario_id,
     build_turn_lookup,
+    dashboard_scenario_id,
     load_eval_scenarios,
+    load_local_eval_scenarios,
     parse_logged_calls,
     parse_run_log,
     parse_scored_tsv,
@@ -58,7 +59,7 @@ def _requested_scenario_ids(result_rows: list[dict[str, str]], explicit_ids: lis
     requested: list[str] = []
     seen: set[str] = set()
     for row in result_rows:
-        scenario_id = base_eval_scenario_id(row.get("eval_id", ""))
+        scenario_id = dashboard_scenario_id(row.get("eval_id", ""))
         if scenario_id and scenario_id not in seen:
             seen.add(scenario_id)
             requested.append(scenario_id)
@@ -123,7 +124,12 @@ SCORED_TSV_HEADER = (
 
 async def main():
     parser = argparse.ArgumentParser(description="Score eval results with a holistic LLM judge")
-    parser.add_argument("--dataset", required=True, help="Remote eval dataset id from the CF dashboard")
+    dataset_source = parser.add_mutually_exclusive_group(required=True)
+    dataset_source.add_argument("--dataset", help="Remote eval dataset id from the evals dashboard")
+    dataset_source.add_argument(
+        "--dataset-file",
+        help="Local EvalDataset JSON file (for runs produced with --dataset-file)",
+    )
     parser.add_argument("--results", required=True, help="Path to results.tsv from eval run")
     parser.add_argument("--output", default="scored_results.tsv", help="Output scored TSV")
     parser.add_argument("--judge-model", default=DEFAULT_JUDGE_MODEL, help="Model for judging")
@@ -142,7 +148,11 @@ async def main():
     requested_scenarios = _requested_scenario_ids(result_rows, args.scenario_id)
 
     try:
-        datasets = load_eval_scenarios(args.dataset, requested_scenarios)
+        if args.dataset_file:
+            file_scenario_ids = requested_scenarios or None
+            datasets = load_local_eval_scenarios(args.dataset_file, file_scenario_ids)
+        else:
+            datasets = load_eval_scenarios(args.dataset, requested_scenarios)
     except ValueError as exc:
         print(f"ERROR: {exc}", file=sys.stderr)
         sys.exit(1)

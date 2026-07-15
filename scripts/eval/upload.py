@@ -30,9 +30,9 @@ import httpx
 from framework.security.redaction import redact_value
 from scripts.eval.utils import (
     SCORED_REQUIRED_COLUMNS,
-    base_eval_scenario_id,
     build_dashboard_headers,
     dashboard_api_base,
+    dashboard_scenario_id,
     normalize_dataset_id,
     parse_logged_calls,
     parse_passed,
@@ -41,7 +41,6 @@ from scripts.eval.utils import (
     require_columns,
     run_log_key,
     split_eval_turn_suffix,
-    strip_eval_root_suffix,
 )
 
 load_dotenv(override=True)
@@ -67,7 +66,7 @@ class TraceUploadBatchError(RuntimeError):
 def _eval_id_scenario_and_turn(eval_id: str) -> tuple[str, int]:
     """Return the dashboard scenario id and turn index for a scored eval id."""
     _scenario, turn_index = split_eval_turn_suffix(eval_id)
-    return base_eval_scenario_id(eval_id), turn_index if turn_index is not None else 0
+    return dashboard_scenario_id(eval_id), turn_index if turn_index is not None else 0
 
 
 def build_run_payload(
@@ -83,7 +82,7 @@ def build_run_payload(
     log_entries = parse_run_log(run_log) if run_log else {}
     score_identity_counts = Counter(
         (
-            base_eval_scenario_id(row["eval_id"]),
+            dashboard_scenario_id(row["eval_id"]),
             _eval_id_scenario_and_turn(row["eval_id"])[1],
             int(row["run_index"]),
         )
@@ -198,7 +197,7 @@ def _trace_upload_identity(trace: dict, *, preserve_root: bool = False) -> tuple
     raw_scenario_id = trace.get("scenario_id") or trace.get("eval_id")
     if not isinstance(raw_scenario_id, str) or not raw_scenario_id:
         raise ValueError("Trace is missing scenario_id")
-    scenario_id = raw_scenario_id if preserve_root else strip_eval_root_suffix(raw_scenario_id)
+    scenario_id = raw_scenario_id if preserve_root else dashboard_scenario_id(raw_scenario_id)
     try:
         turn_index = int(trace.get("turn_index", 0))
         run_index = int(trace.get("run_index", 0))

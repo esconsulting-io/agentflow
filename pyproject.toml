@@ -280,6 +280,7 @@ dummy-variable-rgx = "^(_+|(_[a-zA-Z0-9_]*[a-zA-Z0-9]+?))$"
 "framework/prompts/blocks/__init__.py" = ["E402"]
 "tests/**/*.py" = ["ARG001", "ARG002"]
 "artifacts/**/ARTIFACT.py" = ["E501"]
+"scripts/eval/generate_core_100.py" = ["E501"]
 
 [tool.ruff.lint.isort]
 known-first-party = ["framework", "app", "tools", "agents", "config"]

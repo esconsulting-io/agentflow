@@ -11,6 +11,7 @@ from scripts.eval.models import EvalDataset
 from scripts.eval.utils import (
     SCORED_REQUIRED_COLUMNS,
     base_eval_scenario_id,
+    dashboard_scenario_id,
     filter_eval_scenarios,
     load_eval_scenarios,
     load_local_eval_scenarios,
@@ -20,6 +21,7 @@ from scripts.eval.utils import (
     parse_scored_tsv,
     require_columns,
     resolve_reference_for_eval_id,
+    split_eval_turn_suffix,
 )
 
 pytestmark = [pytest.mark.unit]
@@ -38,6 +40,25 @@ def test_base_eval_scenario_id_strips_root_suffix_and_turn_index():
     assert base_eval_scenario_id("automated_latest_news_nvidia__root_mainagent_t0") == "automated_latest_news_nvidia"
     assert base_eval_scenario_id("customer__retention_t2") == "customer__retention"
     assert base_eval_scenario_id("customer_tier") == "customer_tier"
+
+
+def test_dashboard_scenario_id_strips_local_dataset_namespace():
+    namespaced = "local/core_100/core_greeting_01__root_mainagent_t0"
+    assert dashboard_scenario_id(namespaced) == "core_greeting_01"
+    assert dashboard_scenario_id("customer_tier__root_mainagent_t0") == "customer_tier"
+    assert dashboard_scenario_id("customer_tier__root_t0") == "customer_tier"
+
+
+def test_split_eval_turn_suffix_does_not_strip_root_slug_turn_marker():
+    assert split_eval_turn_suffix("customer_tier__root_t0") == ("customer_tier__root_t0", None)
+    assert split_eval_turn_suffix("customer_tier__root_mainagent_t2") == ("customer_tier__root_mainagent", 2)
+
+
+def test_resolve_reference_for_eval_id_matches_dashboard_id_for_local_runs():
+    reference = {"user_message": "hello"}
+    lookup = {"local/core_100/core_greeting_01_t0": reference}
+    eval_id = "local/core_100/core_greeting_01__root_mainagent_t0"
+    assert resolve_reference_for_eval_id(eval_id, lookup) is reference
 
 
 def test_resolve_reference_for_eval_id_matches_root_suffixed_id_to_base_turn():
