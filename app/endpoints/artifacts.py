@@ -16,6 +16,11 @@ from pydantic.alias_generators import to_camel
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from app.endpoints._artifact_action_helpers import (
+    queue_goal_progress_for_artifact_state_actions as _queue_goal_progress_for_artifact_state_actions,
+    try_queue_goal_progress_after_artifact_action as _try_queue_goal_progress_after_artifact_action,
+)
+from app.endpoints._artifact_response import ArtifactResponse, artifact_to_response as _artifact_to_response
 from app.endpoints.artifact_action_routes import register_artifact_action_routes
 from app.endpoints.request_context import (
     set_request_tool_context as _set_request_tool_context,
@@ -27,7 +32,6 @@ from framework.artifacts.action_metadata import resolve_artifact_action_surface
 from framework.artifacts.context_writer import write_artifact_action_part
 from framework.artifacts.defaults import get_artifact_runtime_config
 from framework.artifacts.follow_up import ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY, artifact_action_follow_up_part_id
-from framework.artifacts.preview import compute_artifact_preview
 from framework.artifacts.specs import (
     ArtifactContentValidationError,
     ArtifactStateValidationError,
@@ -39,7 +43,6 @@ from framework.database.base import ArtifactData
 from framework.database.connection import get_database
 from framework.exceptions import OptimisticLockError, ToolError
 from framework.logging.enhanced_logger import get_logger
-from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_review_markers import resolve_review_marker_for_action
@@ -51,7 +54,6 @@ from framework.services.artifact_service import (
 )
 from framework.services.outbox_handlers import (
     HANDLER_ARTIFACT_ACTION_FOLLOW_UP,
-    HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
 )
 from framework.services.outbox_service import enqueue_outbox
 from framework.utils.graphql_helper import execute_graphql
@@ -75,8 +77,6 @@ async def _require_artifact(artifact_id: str) -> ArtifactData:
 router = APIRouter(prefix="/artifacts", tags=["artifacts"])
 _CREATE_TASK_LOCKS: dict[str, asyncio.Lock] = {}
 _CREATE_TASK_LOCKS_GUARD = asyncio.Lock()
-_SCHEDULE_MEETING_LOCKS: dict[str, asyncio.Lock] = {}
-_SCHEDULE_MEETING_LOCKS_GUARD = asyncio.Lock()
 _CREATING_STALE_SECONDS = 300
 _MAX_ARTIFACT_STATE_UPDATE_BYTES = 16 * 1024
 
@@ -400,71 +400,6 @@ async def _queue_artifact_action_follow_up(
     return seed_part_id
 
 
-async def _queue_goal_progress_for_artifact_state_actions(
-    *,
-    conversation_id: str,
-    action_events: list[dict[str, Any]],
-    current_user: AuthenticatedPrincipal,
-    credentials: HTTPAuthorizationCredentials | None,
-    source: str,
-) -> None:
-    if not action_events:
-        return
-
-    await _set_request_tool_context(current_user=current_user, credentials=credentials)
-    for event in action_events:
-        artifact_action_part_id = str(event["part_id"])
-        await _try_queue_goal_progress_after_artifact_action(
-            conversation_id=conversation_id,
-            user_id=current_user.user_id,
-            artifact_action_part_id=artifact_action_part_id,
-            source=source,
-        )
-
-
-async def _try_queue_goal_progress_after_artifact_action(
-    *,
-    conversation_id: str,
-    user_id: str,
-    artifact_action_part_id: str,
-    source: str,
-) -> None:
-    try:
-        await _queue_goal_progress_after_artifact_action(
-            conversation_id=conversation_id,
-            user_id=user_id,
-            artifact_action_part_id=artifact_action_part_id,
-        )
-    except SQLAlchemyError:
-        logger.warning(
-            "Failed to queue goal progress after artifact action; artifact action already committed.",
-            event="artifact.goal_progress.enqueue_failed",
-            data={
-                "conversation_id": conversation_id,
-                ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
-                "source": source,
-            },
-            exc_info=True,
-        )
-        safe_increment("artifact.goal_progress.enqueue_failed", tags=[f"source:{source}"])
-
-
-async def _queue_goal_progress_after_artifact_action(
-    *,
-    conversation_id: str,
-    user_id: str,
-    artifact_action_part_id: str,
-) -> None:
-    await enqueue_outbox(
-        HANDLER_GOAL_PROGRESS_AFTER_ARTIFACT_ACTION,
-        {
-            "conversation_id": conversation_id,
-            "user_id": user_id,
-            ARTIFACT_ACTION_PART_ID_PAYLOAD_KEY: artifact_action_part_id,
-        },
-    )
-
-
 class TaskAssigneeInput(BaseModel):
     """Task assignee payload."""
 
@@ -512,121 +447,11 @@ class CreateLinearIssueFromArtifactResponse(BaseModel):
     url: str
 
 
-class ScheduleMeetingFromArtifactRequest(BaseModel):
-    """Request body for scheduling a meeting from a draft_meeting_invite artifact.
-
-    The SPA payload uses camelCase JSON aliases (``startDateTime`` /
-    ``attendeeEmails``), then this endpoint maps to the snake_case
-    ``create_meeting`` tool signature. ``attendees`` remains accepted as the
-    older artifact-content field name, but the endpoint does not split, trim, or
-    drop values before calling the tool validator.
-
-    ``extra="forbid"`` rejects unknown keys with a 422 so misnamed fields
-    surface immediately instead of being silently dropped.
-    """
-
-    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
-
-    name: str
-    start_date_time: str
-    end_date_time: str
-    timezone: str | None = None
-    description: str | None = None
-    attendees: list[str] | None = None
-    attendee_emails: list[str] | None = Field(default=None, alias="attendeeEmails")
-    # Authoritative attachment file_ids live on ``artifact.content.attachments``
-    # (materialized by the streaming middleware from ``art_id`` references).
-    # This field is declared so the SPA payload — which echoes the artifact
-    # content for symmetry — is accepted rather than silently dropped by
-    # Pydantic. The endpoint reads from ``artifact.content`` regardless.
-    attachments: list[dict[str, Any]] | None = None
-
-    @model_validator(mode="after")
-    def _reject_ambiguous_attendee_fields(self) -> Self:
-        if self.attendees is not None and self.attendee_emails is not None:
-            raise ValueError("Use either attendeeEmails or attendees, not both")
-        return self
-
-    def attendee_email_values(self) -> list[str] | None:
-        return self.attendee_emails if self.attendee_emails is not None else self.attendees
-
-
-class ScheduleMeetingFromArtifactResponse(BaseModel):
-    """Response for scheduling a meeting from artifact content."""
-
-    success: bool
-    message: str | None = None
-    error: str | None = None
-    meeting_uuid: str | None = None
-    meeting_link: str | None = None
-
-
-class ArtifactResponse(BaseModel):
-    """Response model for artifact data."""
-
-    id: str
-    conversation_id: str
-    artifact_type: str
-    content: dict[str, Any]
-    state: dict[str, Any]
-    # Backend-computed display preview: ``{"title": str, "subtitle": str?, ...}``.
-    # Frontends read ``preview.title`` / ``preview.subtitle`` directly for the
-    # inline card chip so the title/subtitle contract stays owned by the
-    # artifact's summarizer. ``None`` when no summarizer is registered for
-    # the type (tenant-created types without a framework definition) or the
-    # summarizer returned falsy.
-    preview: dict[str, Any] | None = None
-    created_by_part_id: str | None = None
-    updated_by_part_id: str | None = None
-    created_at: str | None = None
-    updated_at: str | None = None
-
-
 class ArtifactListResponse(BaseModel):
     artifacts: list[ArtifactResponse]
     total: int
     limit: int
     offset: int
-
-
-def _artifact_to_response(artifact: ArtifactData) -> ArtifactResponse:
-    """Convert ArtifactData to API response.
-
-    Computes the display ``preview`` inline so every response surface
-    (GET, PATCH /state, PATCH /content, list) carries a consistent
-    chip-ready payload. The summarizer runs per call — that's cheap
-    (dict manipulation) and keeps the preview fresh against the latest
-    content without a stale-cache story.
-
-    If the summarizer raises ``ValueError`` / ``TypeError`` (malformed
-    summarizer output detected by ``validate_preview``), we log + return
-    the response without a preview rather than fail the request — the
-    frontend has a fallback and a blank chip beats a 500 on an otherwise
-    healthy artifact fetch. Other exceptions bubble as summarizer bugs.
-    """
-    try:
-        preview = compute_artifact_preview(artifact.artifact_type, artifact.content)
-    except (ValueError, TypeError):
-        logger.warning(
-            f"Artifact preview computation failed for type={artifact.artifact_type!r}; "
-            "returning response without preview.",
-            event="artifact.preview.validation_failed",
-            data={"artifact_id": artifact.id, "artifact_type": artifact.artifact_type},
-            exc_info=True,
-        )
-        preview = None
-    return ArtifactResponse(
-        id=artifact.id,
-        conversation_id=artifact.conversation_id,
-        artifact_type=artifact.artifact_type,
-        content=artifact.content,
-        state=artifact.state,
-        preview=preview,
-        created_by_part_id=artifact.created_by_part_id,
-        updated_by_part_id=artifact.updated_by_part_id,
-        created_at=artifact.created_at.isoformat() if artifact.created_at else None,
-        updated_at=artifact.updated_at.isoformat() if artifact.updated_at else None,
-    )
 
 
 _TASK_RECORD_TYPES = frozenset({"Account", "Opportunity", "Contact", "Lead"})
@@ -1390,200 +1215,6 @@ async def create_linear_issue_from_artifact(
             data={"artifact_id": artifact_id, "error": redact_text(str(error), max_chars=500)},
         )
         raise HTTPException(status_code=502, detail="Failed to create Linear issue") from None
-
-
-@router.post("/{artifact_id}/schedule-meeting", response_model=ScheduleMeetingFromArtifactResponse)
-async def schedule_meeting_from_artifact(
-    artifact_id: str = Path(..., description="Artifact ID"),
-    body: ScheduleMeetingFromArtifactRequest = Body(...),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> ScheduleMeetingFromArtifactResponse:
-    """Schedule a calendar meeting from a draft_meeting_invite artifact.
-
-    Calls the ``create_meeting`` tool with the user-edited fields, then flips
-    the artifact's ``state.scheduled`` so the SPA renders the post-schedule
-    view (and the agent sees the action on the next turn).
-
-    Idempotent: if ``state.scheduled`` is already true the existing meeting
-    UUID/link are returned without a second calendar write. The whole
-    read-check-create-write flow is serialized per artifact via a
-    process-local ``asyncio.Lock`` (mirrors ``create_task_from_artifact``)
-    so two concurrent clicks cannot both observe ``scheduled=False`` and
-    each fire a calendar invite.
-    """
-    artifact_for_authz = await _require_artifact(artifact_id)
-
-    await require_conversation_access(
-        artifact_for_authz.conversation_id,
-        current_user.user_id,
-        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
-    )
-
-    if artifact_for_authz.artifact_type != "draft_meeting_invite":
-        raise HTTPException(
-            status_code=400,
-            detail=f"Artifact {artifact_id} is not a draft_meeting_invite artifact",
-        )
-
-    name = body.name.strip()
-    if not name:
-        raise HTTPException(status_code=400, detail="Meeting name is required")
-
-    scheduling_lock = await get_artifact_lock(
-        artifact_id,
-        locks=_SCHEDULE_MEETING_LOCKS,
-        guard=_SCHEDULE_MEETING_LOCKS_GUARD,
-    )
-    try:
-        async with scheduling_lock:
-
-            def _scheduled_response(state: dict[str, Any]) -> ScheduleMeetingFromArtifactResponse:
-                meeting_uuid = state.get("meeting_uuid")
-                if not isinstance(meeting_uuid, str) or not meeting_uuid:
-                    raise HTTPException(status_code=500, detail="meeting_uuid not set in scheduled state")
-                return ScheduleMeetingFromArtifactResponse(
-                    success=False,
-                    error="Meeting has already been scheduled from this draft",
-                    meeting_uuid=meeting_uuid,
-                    meeting_link=state.get("meeting_link"),
-                )
-
-            async def _clear_scheduling_flag() -> None:
-                await _clear_backend_artifact_action_flag(
-                    artifact_id,
-                    in_progress_key="scheduling",
-                    failed_at_key="schedule_failed_at",
-                )
-
-            artifact, early_response = await _claim_backend_artifact_action(
-                artifact_id,
-                completed_key="scheduled",
-                in_progress_key="scheduling",
-                in_progress_at_key="scheduling_at",
-                completed_response=_scheduled_response,
-                in_progress_response=lambda state: ScheduleMeetingFromArtifactResponse(
-                    success=False,
-                    error="Meeting scheduling is already in progress for this draft",
-                    meeting_uuid=state.get("meeting_uuid"),
-                    meeting_link=state.get("meeting_link"),
-                ),
-            )
-            if early_response is not None:
-                return early_response
-            assert artifact is not None
-
-            scheduled_meeting_uuid: str | None = None
-            try:
-                # Web-request entry points must seed the tool-context ContextVars
-                # (``framework.context.tool_context.current_tenant_id`` etc.) that
-                # ``execute_graphql`` reads. The auth middleware only sets the
-                # database-connection ContextVar, so without this call the downstream
-                # ``create_meeting`` GraphQL request would 500. Same regression PR #560
-                # fixed for the DOCX-export path.
-                await _set_request_tool_context(current_user=current_user, credentials=credentials)
-
-                # Import lazily — the tools package pulls in heavy graph + LLM modules
-                # at import time; deferring keeps cold-start cost off the artifacts
-                # router for tenants that never schedule meetings.
-                from tools.meetings.meetings_tools import create_meeting
-
-                artifact_content = artifact.content if isinstance(artifact.content, dict) else {}
-                content_attachments = artifact_content.get("attachments")
-                attachments = content_attachments if isinstance(content_attachments, list) else None
-
-                result = await create_meeting(
-                    name=name,
-                    start_date_time=body.start_date_time,
-                    end_date_time=body.end_date_time,
-                    timezone=body.timezone,
-                    description=body.description,
-                    attendee_emails=body.attendee_email_values(),
-                    attachments=attachments,
-                )
-
-                meeting = result.get("meeting") if isinstance(result, dict) else None
-                if not isinstance(meeting, dict):
-                    await _clear_scheduling_flag()
-                    return ScheduleMeetingFromArtifactResponse(
-                        success=False,
-                        error="Meeting scheduling failed: invalid backend response",
-                    )
-
-                meeting_uuid_raw = meeting.get("uuid")
-                meeting_uuid = (
-                    meeting_uuid_raw.strip() if isinstance(meeting_uuid_raw, str) and meeting_uuid_raw.strip() else None
-                )
-                if meeting_uuid is None:
-                    await _clear_scheduling_flag()
-                    return ScheduleMeetingFromArtifactResponse(
-                        success=False,
-                        error="Meeting scheduling failed: missing meeting UUID",
-                    )
-                scheduled_meeting_uuid = meeting_uuid
-
-                meeting_link_raw = meeting.get("meeting_link")
-                meeting_link = (
-                    meeting_link_raw.strip() if isinstance(meeting_link_raw, str) and meeting_link_raw.strip() else None
-                )
-
-                scheduled_state: dict[str, Any] = {
-                    "scheduled": True,
-                    "scheduled_at": datetime.now(timezone.utc).isoformat(),
-                    "meeting_uuid": meeting_uuid,
-                    "meeting_link": meeting_link,
-                    "scheduling": False,
-                }
-                (
-                    updated_artifact,
-                    action_events,
-                ) = await ArtifactService.update_artifact_state_and_record_action_events_with_events(
-                    artifact_id,
-                    scheduled_state,
-                )
-                if updated_artifact is None:
-                    raise HTTPException(status_code=404, detail=f"Artifact {artifact_id} not found")
-                await _queue_goal_progress_for_artifact_state_actions(
-                    conversation_id=updated_artifact.conversation_id,
-                    action_events=action_events,
-                    current_user=current_user,
-                    credentials=credentials,
-                    source="schedule_meeting",
-                )
-
-                return ScheduleMeetingFromArtifactResponse(
-                    success=True,
-                    message="Meeting scheduled successfully",
-                    meeting_uuid=meeting_uuid,
-                    meeting_link=meeting_link,
-                )
-            except HTTPException:
-                if scheduled_meeting_uuid is None:
-                    await _clear_scheduling_flag()
-                raise
-            except ToolError as exc:
-                if scheduled_meeting_uuid is None:
-                    await _clear_scheduling_flag()
-                return ScheduleMeetingFromArtifactResponse(
-                    success=False,
-                    error=_tool_error_message(exc),
-                )
-            except Exception:
-                if scheduled_meeting_uuid is None:
-                    await _clear_scheduling_flag()
-                logger.error(
-                    f"Failed to schedule meeting from artifact artifact_id={artifact_id} "
-                    f"user_id={current_user.user_id}",
-                    exc_info=True,
-                )
-                raise HTTPException(status_code=500, detail="Failed to schedule meeting from artifact") from None
-    finally:
-        await release_artifact_lock(
-            artifact_id,
-            scheduling_lock,
-            locks=_SCHEDULE_MEETING_LOCKS,
-            guard=_SCHEDULE_MEETING_LOCKS_GUARD,
-        )
 
 
 register_artifact_action_routes(router)

@@ -1,74 +1,7 @@
-import json
-from typing import Any, Literal
+from typing import Any
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
-
-from framework.artifacts import StateAction, artifact
-
-
-class CrmFieldChange(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-    field: str = Field(min_length=1)
-    label: str | None = None
-    old_value: Any | None = None
-    new_value: Any | None = None
-
-    @field_validator("field")
-    @classmethod
-    def validate_field(cls, value: str) -> str:
-        if value.strip() != value:
-            raise ValueError("field cannot contain surrounding whitespace")
-        return value
-
-
-class CrmChangeContent(BaseModel):
-    """Reviewed CRM draft lifecycle.
-
-    The agent emits this artifact and stops. The SPA confirms by directly running the matching approval-gated write
-    tool with ``tool_approval_policies``; the confirm click is the approval. On success the SPA marks
-    ``state.applied = true`` and records an ``applied`` action so future agent turns can see the write outcome.
-    """
-
-    model_config = ConfigDict(extra="forbid")
-
-    operation: Literal["create", "update", "delete"]
-    object_type: Literal["accounts", "contacts", "opportunities"]
-    record_id: str | None = None
-    record_name: str = Field(min_length=1)
-    changes: list[CrmFieldChange] = Field(default_factory=list)
-    target_crms: list[str] = Field(default_factory=list)
-
-    @field_validator("changes", "target_crms", mode="before")
-    @classmethod
-    def parse_json_list_fields(cls, value: Any) -> Any:
-        if isinstance(value, str):
-            try:
-                return json.loads(value)
-            except json.JSONDecodeError:
-                return value
-        return value
-
-    @field_validator("record_id")
-    @classmethod
-    def validate_record_id(cls, value: str | None) -> str | None:
-        if value is None:
-            return None
-        if value.strip() != value:
-            raise ValueError("record_id cannot contain surrounding whitespace")
-        return value
-
-    @model_validator(mode="after")
-    def validate_operation_contract(self) -> "CrmChangeContent":
-        if self.operation == "create" and self.record_id is not None:
-            raise ValueError("record_id must be omitted for create")
-        if self.operation in {"update", "delete"} and not self.record_id:
-            raise ValueError("record_id is required for update and delete")
-        if self.operation in {"create", "update"} and not self.changes:
-            raise ValueError("changes are required for create and update")
-        if self.operation == "delete" and self.changes:
-            raise ValueError("changes must be empty for delete")
-        return self
+from artifacts.crm_change.schema import CrmChangeContent
+from framework.artifacts import StateAction, ToolAction, artifact
 
 
 @artifact(
@@ -87,6 +20,14 @@ class CrmChangeContent(BaseModel):
         "applied": StateAction(timestamp_key="applied_at"),
         "discarded": StateAction(timestamp_key="discarded_at"),
     },
+    backend_actions=("apply", "discard"),
+    tool_actions={
+        "apply": ToolAction(
+            tool_names=("get_record", "create_record", "update_record", "delete_record"),
+            completed_state="applied",
+            in_progress_state="applying",
+        )
+    },
     agent=["MainAgent", "RecordsAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
@@ -98,8 +39,6 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
     subtitle_bits: list[str] = []
     if content.get("changes"):
         subtitle_bits.append(f"{len(content['changes'])} field(s)")
-    if content.get("target_crms"):
-        subtitle_bits.append("syncs to " + ", ".join(content["target_crms"]))
     return {
         "title": f"{verb} {object_label}: {record_name}",
         "subtitle": " · ".join(subtitle_bits) or str(operation or "review required"),

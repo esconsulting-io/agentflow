@@ -11,6 +11,7 @@ from sqlalchemy.exc import SQLAlchemyError
 
 from framework.artifacts import specs as artifact_specs
 from framework.artifacts.defaults import get_artifact_default
+from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.specs import ArtifactContentValidationError, ArtifactStateValidationError
 from framework.database import postgresql as postgresql_module
 from framework.database.base import ArtifactData, DatabaseConfig
@@ -141,9 +142,12 @@ class _FakeArtifactDatabase:
         expected_state: dict[str, Any],
         system_events: Sequence[dict[str, Any]] = (),
         *,
+        expected_content: dict[str, Any] | None = None,
         system_event_builder=None,
     ) -> tuple[ArtifactData | None, dict[str, Any], bool]:
         previous = dict(self.artifact.state)
+        if expected_content is not None and not json_values_equal(self.artifact.content, expected_content):
+            return self.artifact, previous, False
         if not all(previous.get(key) == value for key, value in expected_state.items()):
             return self.artifact, previous, False
         self.artifact = await self._apply_state_with_events(
@@ -299,6 +303,35 @@ async def test_artifact_service_conditional_action_state_records_events_when_sta
     assert db.system_events[1]["part_id"] == "ctx_action_art_1_explicit"
 
 
+async def test_artifact_service_conditional_action_state_returns_recorded_events(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = _FakeArtifactDatabase(artifact_type="draft_email")
+    db.artifact = _artifact({"sent": False, "sending": True}, artifact_type="draft_email")
+    _patch_artifact_service_database(monkeypatch, db)
+    spec = SimpleNamespace(label="Email draft", actions={"sent": "sent_at"})
+
+    async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _artifact_type: str):
+        return spec, lambda _content: {"subject": "Hello"}
+
+    monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
+
+    (
+        artifact,
+        _previous,
+        updated,
+        action_events,
+    ) = await ArtifactService.update_artifact_state_and_record_action_events_if_matches_with_events(
+        "art_1",
+        {"sent": True, "sent_at": "2026-03-29T12:00:00Z", "sending": False},
+        {"sending": True},
+    )
+
+    assert updated is True
+    assert artifact is not None
+    assert [event["part_id"] for event in action_events] == ["ctx_action_art_1_sent"]
+
+
 async def test_artifact_service_conditional_action_state_skips_events_when_state_changed(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -345,6 +378,30 @@ async def test_artifact_service_action_state_skips_unchanged_action(monkeypatch:
     assert db.system_events == []
 
 
+def test_tool_backed_action_event_records_artifact_review_authority() -> None:
+    artifact = _artifact({}, artifact_type="crm_change")
+    spec = SimpleNamespace(label="CRM change", actions={"applied": "applied_at"})
+
+    events = artifact_service_module._build_artifact_action_events_from_spec(
+        spec,
+        lambda _content: {"title": "Update account: Acme"},
+        artifact,
+        {},
+        {
+            "applied": True,
+            "applied_at": "2026-07-16T12:00:00+00:00",
+            "applied_tool_name": "update_record",
+            "applied_approval_source": "artifact_review",
+            "applied_content_hash": "abc123",
+        },
+    )
+
+    assert len(events) == 1
+    assert '"tool_name": "update_record"' in events[0]["content"]
+    assert '"approval_source": "artifact_review"' in events[0]["content"]
+    assert '"content_hash": "abc123"' in events[0]["content"]
+
+
 async def test_artifact_service_user_state_update_passes_only_delta_after_access_check(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -368,6 +425,13 @@ async def test_artifact_service_user_state_update_passes_only_delta_after_access
         ("automation", {"deleted": False}, ["deleted"]),
         ("automation", {"sync_status": "synced"}, ["sync_status"]),
         ("automation", {"last_error": "Failed"}, ["last_error"]),
+        ("crm_change", {"applied": True}, ["applied"]),
+        ("crm_change", {"applying": True}, ["applying"]),
+        ("crm_change", {"discarded": True}, ["discarded"]),
+        ("crm_change", {"apply_outcome_unknown": True}, ["apply_outcome_unknown"]),
+        ("draft_custom_field", {"created": True}, ["created"]),
+        ("draft_custom_field", {"creating": True}, ["creating"]),
+        ("draft_custom_field", {"discarded": True}, ["discarded"]),
         ("draft_email", {"stream_status": "complete"}, ["stream_status"]),
         ("draft_email", {"status_label": "Done"}, ["status_label"]),
         ("draft_email", {"progress_phase": "finalizing"}, ["progress_phase"]),
@@ -482,14 +546,19 @@ def _artifact_with(base: ArtifactData, *, content: dict[str, Any]) -> ArtifactDa
     )
 
 
-def _content_artifact(artifact_type: str, content: dict[str, Any]) -> ArtifactData:
+def _content_artifact(
+    artifact_type: str,
+    content: dict[str, Any],
+    *,
+    state: dict[str, Any] | None = None,
+) -> ArtifactData:
     now = datetime.now(timezone.utc)
     return ArtifactData(
         id="art_1",
         conversation_id="conv_1",
         artifact_type=artifact_type,
         content=content,
-        state={},
+        state=state or {},
         created_by_part_id="part_1",
         updated_by_part_id=None,
         created_at=now,
@@ -515,6 +584,79 @@ async def test_user_content_update_rejects_server_managed_content_keys(
 
     assert exc_info.value.forbidden_keys == ["audio_file_id"]
     assert db.verify_calls == [("conv_1", "user_1", "editor")]
+    assert db.persisted_content is None
+
+
+async def test_user_content_update_allows_tool_backed_draft_edits_before_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = _FakeContentDatabase(
+        _content_artifact(
+            "crm_change",
+            {
+                "operation": "update",
+                "object_type": "accounts",
+                "record_id": "acct-1",
+                "record_name": "Acme",
+                "changes": [
+                    {
+                        "field": "renewalDate",
+                        "old_value": None,
+                        "new_value": "2026-07-31",
+                    }
+                ],
+            },
+        ),
+    )
+    _patch_artifact_service_database(monkeypatch, db)
+
+    updated = await ArtifactService.update_artifact_content_for_user(
+        artifact_id="art_1",
+        content={
+            **db.artifact.content,
+            "record_id": "acct-2",
+        },
+        updated_by_part_id="user_1",
+        user_id="user_1",
+    )
+
+    assert updated is not None
+    assert updated.content["record_id"] == "acct-2"
+
+
+async def test_user_content_update_rejects_tool_backed_edits_after_claim(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db = _FakeContentDatabase(
+        _content_artifact(
+            "crm_change",
+            {
+                "operation": "update",
+                "object_type": "accounts",
+                "record_id": "acct-1",
+                "record_name": "Acme",
+                "changes": [
+                    {
+                        "field": "renewalDate",
+                        "old_value": None,
+                        "new_value": "2026-07-31",
+                    }
+                ],
+            },
+            state={"applying": True},
+        ),
+    )
+    _patch_artifact_service_database(monkeypatch, db)
+
+    with pytest.raises(ArtifactContentPermissionError) as exc_info:
+        await ArtifactService.update_artifact_content_for_user(
+            artifact_id="art_1",
+            content={**db.artifact.content, "record_id": "acct-2"},
+            updated_by_part_id="user_1",
+            user_id="user_1",
+        )
+
+    assert exc_info.value.forbidden_keys == ["record_id"]
     assert db.persisted_content is None
 
 
@@ -918,6 +1060,83 @@ async def test_postgres_conditional_state_update_normalizes_after_matched_merge(
     }
     assert artifact is not None
     assert artifact.state == db_artifact.state
+
+
+async def test_postgres_conditional_state_update_rejects_changed_reviewed_content() -> None:
+    db_artifact = _db_artifact(
+        artifact_type="crm_change",
+        content={"record_id": "acct-2"},
+        state={"applying": False},
+    )
+    session = _FakeSession(db_artifact)
+    database = PostgreSQLDatabase(
+        DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
+    )
+    database._async_session_factory = lambda: session
+
+    artifact, previous, updated = await database.update_artifact_state_if_matches(
+        "art_1",
+        {"applying": True},
+        {"applying": False},
+        expected_content={"record_id": "acct-1"},
+    )
+
+    assert updated is False
+    assert previous == {"applying": False}
+    assert artifact is not None
+    assert artifact.content == {"record_id": "acct-2"}
+    assert db_artifact.state == {"applying": False}
+    assert session.committed is False
+
+
+async def test_postgres_conditional_state_update_uses_strict_json_identity() -> None:
+    db_artifact = _db_artifact(
+        artifact_type="crm_change",
+        content={"old_value": True},
+        state={"applying": False},
+    )
+    session = _FakeSession(db_artifact)
+    database = PostgreSQLDatabase(
+        DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
+    )
+    database._async_session_factory = lambda: session
+
+    artifact, previous, updated = await database.update_artifact_state_if_matches(
+        "art_1",
+        {"applying": True},
+        {"applying": False},
+        expected_content={"old_value": 1},
+    )
+
+    assert artifact is not None
+    assert previous == {"applying": False}
+    assert updated is False
+    assert session.committed is False
+
+
+async def test_postgres_conditional_state_update_uses_strict_state_identity() -> None:
+    db_artifact = _db_artifact(
+        artifact_type="crm_change",
+        content={"record_id": "acct-1"},
+        state={"applying": 1},
+    )
+    session = _FakeSession(db_artifact)
+    database = PostgreSQLDatabase(
+        DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
+    )
+    database._async_session_factory = lambda: session
+
+    artifact, previous, updated = await database.update_artifact_state_if_matches(
+        "art_1",
+        {"applying": False},
+        {"applying": True},
+        expected_content={"record_id": "acct-1"},
+    )
+
+    assert artifact is not None
+    assert previous == {"applying": 1}
+    assert updated is False
+    assert session.committed is False
 
 
 async def test_postgres_content_update_appends_explicit_system_events_to_builder_events(

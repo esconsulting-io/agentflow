@@ -1,0 +1,410 @@
+from __future__ import annotations
+
+from datetime import datetime, timezone
+from unittest.mock import AsyncMock
+
+import pytest
+
+from framework import tool
+from framework.artifacts import tool_action_execution as action_execution
+from framework.artifacts.action_specs import ArtifactToolActionConfig
+from framework.database.base import ArtifactData
+from framework.exceptions import ToolError
+from framework.services.tool_service import ToolData
+
+pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
+
+
+def _artifact(*, content: dict | None = None, state: dict | None = None) -> ArtifactData:
+    now = datetime.now(timezone.utc)
+    return ArtifactData(
+        id="art_review_1",
+        conversation_id="conv_1",
+        artifact_type="review_test",
+        content=content or {"value": 3},
+        state=state or {},
+        created_at=now,
+        updated_at=now,
+    )
+
+
+def _config(
+    tool_name: str = "artifact_review_requires_approval",
+    *,
+    lease_timeout_seconds: int = 900,
+) -> ArtifactToolActionConfig:
+    return ArtifactToolActionConfig(
+        artifact_type="review_test",
+        action_name="execute",
+        tool_names=(tool_name,),
+        completed_state="completed",
+        in_progress_state="executing",
+        lease_timeout_seconds=lease_timeout_seconds,
+    )
+
+
+@tool(
+    name="artifact_review_requires_approval",
+    description="Approval-gated test tool.",
+    require_approval=True,
+)
+async def _approval_gated_tool(value: int) -> dict[str, int]:
+    return {"value": value + 1}
+
+
+@tool(
+    name="artifact_review_validation_error",
+    description="Artifact review validation test tool.",
+)
+async def _validation_error_tool(value: int) -> dict[str, int]:
+    raise ToolError(
+        f"value {value} is invalid",
+        tool_name="artifact_review_validation_error",
+        error_type="VALIDATION_ERROR",
+    )
+
+
+@pytest.mark.asyncio
+async def test_artifact_review_executes_approval_gated_tool_without_second_prompt(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(action_execution, "get_artifact_tool_action_config", lambda *_args: _config())
+    monkeypatch.setattr(
+        action_execution.ToolService,
+        "get_tool_by_name",
+        AsyncMock(
+            return_value=ToolData(
+                id="tool-1",
+                name="artifact_review_requires_approval",
+                description="Approval-gated test tool.",
+                function_code=None,
+                source="system",
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        action_execution,
+        "renew_artifact_tool_action_lease",
+        AsyncMock(side_effect=lambda artifact, **_kwargs: artifact),
+    )
+
+    assert _approval_gated_tool.get().requires_approval() is True
+    result = await action_execution.execute_artifact_tool(
+        artifact=_artifact(),
+        action_name="execute",
+        tool_name="artifact_review_requires_approval",
+        arguments={"value": 3},
+        tenant_id="tenant-a",
+        user_id="auth0|reviewer",
+    )
+
+    assert result == {"value": 4}
+
+
+@pytest.mark.asyncio
+async def test_artifact_review_preserves_tool_error_type(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(
+        action_execution,
+        "get_artifact_tool_action_config",
+        lambda *_args: _config("artifact_review_validation_error"),
+    )
+    monkeypatch.setattr(
+        action_execution.ToolService,
+        "get_tool_by_name",
+        AsyncMock(
+            return_value=ToolData(
+                id="tool-2",
+                name="artifact_review_validation_error",
+                description="Artifact review validation test tool.",
+                function_code=None,
+                source="system",
+            )
+        ),
+    )
+    monkeypatch.setattr(
+        action_execution,
+        "renew_artifact_tool_action_lease",
+        AsyncMock(side_effect=lambda artifact, **_kwargs: artifact),
+    )
+
+    with pytest.raises(action_execution.ArtifactToolExecutionError, match="value 3 is invalid") as exc_info:
+        await action_execution.execute_artifact_tool(
+            artifact=_artifact(),
+            action_name="execute",
+            tool_name="artifact_review_validation_error",
+            arguments={"value": 3},
+            tenant_id="tenant-a",
+            user_id="auth0|reviewer",
+        )
+
+    assert exc_info.value.error_type == "VALIDATION_ERROR"
+
+
+@pytest.mark.asyncio
+async def test_artifact_review_requires_declared_tool_attachment(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(action_execution, "get_artifact_tool_action_config", lambda *_args: None)
+
+    with pytest.raises(action_execution.ArtifactToolActionConfigurationError, match="not declared"):
+        await action_execution.execute_artifact_tool(
+            artifact=_artifact(),
+            action_name="execute",
+            tool_name="artifact_review_requires_approval",
+            arguments={"value": 3},
+            tenant_id="tenant-a",
+            user_id="auth0|reviewer",
+        )
+
+
+@pytest.mark.asyncio
+async def test_artifact_review_respects_tenant_global_tool_deactivation(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(action_execution, "get_artifact_tool_action_config", lambda *_args: _config())
+    monkeypatch.setattr(
+        action_execution.ToolService,
+        "get_tool_by_name",
+        AsyncMock(return_value=None),
+    )
+
+    with pytest.raises(action_execution.ArtifactToolUnavailableError, match="not active"):
+        await action_execution.execute_artifact_tool(
+            artifact=_artifact(),
+            action_name="execute",
+            tool_name="artifact_review_requires_approval",
+            arguments={"value": 3},
+            tenant_id="tenant-a",
+            user_id="auth0|reviewer",
+        )
+
+
+@pytest.mark.asyncio
+async def test_artifact_review_rejects_lease_shorter_than_tool_budget(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        action_execution,
+        "get_artifact_tool_action_config",
+        lambda *_args: _config(lease_timeout_seconds=300),
+    )
+    monkeypatch.setattr(
+        action_execution.ToolService,
+        "get_tool_by_name",
+        AsyncMock(
+            return_value=ToolData(
+                id="tool-1",
+                name="artifact_review_requires_approval",
+                description="Approval-gated test tool.",
+                function_code=None,
+                source="system",
+            )
+        ),
+    )
+
+    with pytest.raises(action_execution.ArtifactToolActionConfigurationError, match="lease_timeout_seconds"):
+        await action_execution.execute_artifact_tool(
+            artifact=_artifact(),
+            action_name="execute",
+            tool_name="artifact_review_requires_approval",
+            arguments={"value": 3},
+            tenant_id="tenant-a",
+            user_id="auth0|reviewer",
+        )
+
+
+@pytest.mark.asyncio
+async def test_claim_binds_action_to_exact_reviewed_content(monkeypatch: pytest.MonkeyPatch) -> None:
+    artifact = _artifact(content={"value": 4})
+    monkeypatch.setattr(
+        action_execution.ArtifactService,
+        "update_artifact_state_if_matches",
+        AsyncMock(return_value=(artifact, {}, False)),
+    )
+
+    with pytest.raises(action_execution.ArtifactToolActionContentChangedError):
+        await action_execution.claim_artifact_tool_action(
+            _artifact(content={"value": 3}),
+            config=_config(),
+            expected_content={"value": 3},
+        )
+
+
+@pytest.mark.asyncio
+async def test_claim_rejects_python_equal_but_json_distinct_content() -> None:
+    artifact = _artifact(content={"value": True})
+
+    with pytest.raises(action_execution.ArtifactToolActionContentChangedError):
+        await action_execution.claim_artifact_tool_action(
+            artifact,
+            config=_config(),
+            expected_content={"value": 1},
+        )
+
+
+@pytest.mark.asyncio
+async def test_completed_replay_still_requires_the_reviewed_snapshot() -> None:
+    artifact = _artifact(content={"value": 3}, state={"completed": True})
+
+    with pytest.raises(action_execution.ArtifactToolActionContentChangedError):
+        await action_execution.claim_artifact_tool_action(
+            artifact,
+            config=_config(),
+            expected_content={"value": 4},
+        )
+
+
+@pytest.mark.asyncio
+async def test_claim_canonicalizes_nonterminal_lifecycle_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    artifact = _artifact(
+        state={
+            "completed": False,
+            "executing": False,
+            "execute_outcome_unknown": False,
+            "execute_failed_at": "2026-07-01T00:00:00+00:00",
+        }
+    )
+    claimed = _artifact(
+        state={
+            "completed": None,
+            "executing": True,
+            "execute_outcome_unknown": None,
+            "execute_failed_at": None,
+        }
+    )
+    update = AsyncMock(return_value=(claimed, artifact.state, True))
+    monkeypatch.setattr(action_execution.ArtifactService, "update_artifact_state_if_matches", update)
+
+    result = await action_execution.claim_artifact_tool_action(
+        artifact,
+        config=_config(),
+        expected_content=artifact.content,
+    )
+
+    assert result.artifact is claimed
+    claim_state = update.await_args.args[1]
+    assert claim_state["completed"] is None
+    assert claim_state["executing"] is True
+    assert claim_state["execute_outcome_unknown"] is None
+    assert claim_state["execute_failed_at"] is None
+    assert claim_state["discarded"] is None
+
+
+@pytest.mark.asyncio
+async def test_completion_rejects_domain_overwrite_of_managed_state() -> None:
+    with pytest.raises(action_execution.ArtifactToolActionConfigurationError, match="framework-managed"):
+        await action_execution.complete_artifact_tool_action(
+            "art_review_1",
+            config=_config(),
+            expected_content={"value": 3},
+            tool_name="artifact_review_requires_approval",
+            result_state={"completed": False},
+        )
+
+
+@pytest.mark.asyncio
+async def test_completion_returns_exact_recorded_action_events(monkeypatch: pytest.MonkeyPatch) -> None:
+    artifact = _artifact(state={"completed": True, "executing": False})
+    event = {"part_id": "ctx_action_art_review_1_completed"}
+    update = AsyncMock(return_value=(artifact, {"executing": True}, True, [event]))
+    monkeypatch.setattr(
+        action_execution.ArtifactService,
+        "update_artifact_state_and_record_action_events_if_matches_with_events",
+        update,
+    )
+
+    completion = await action_execution.complete_artifact_tool_action(
+        artifact.id,
+        config=_config(),
+        expected_content=artifact.content,
+        tool_name="artifact_review_requires_approval",
+        result_state={"domain_result": "ok"},
+    )
+
+    assert completion.artifact is artifact
+    assert completion.action_events == (event,)
+
+
+@pytest.mark.asyncio
+async def test_unknown_outcome_does_not_overwrite_completed_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    completed = _artifact(state={"completed": True, "executing": False})
+    update = AsyncMock(return_value=(completed, completed.state, False))
+    monkeypatch.setattr(action_execution.ArtifactService, "update_artifact_state_if_matches", update)
+
+    await action_execution.mark_artifact_tool_action_outcome_unknown(
+        completed.id,
+        config=_config(),
+        tool_name="artifact_review_requires_approval",
+        expected_content=completed.content,
+    )
+
+    update.assert_awaited_once()
+    assert update.await_args.args[1]["execute_outcome_unknown"] is True
+    assert update.await_args.args[2] == {
+        "completed": None,
+        "executing": True,
+        "execute_outcome_unknown": None,
+        "discarded": None,
+    }
+
+
+@pytest.mark.asyncio
+async def test_prewrite_failure_release_is_snapshot_and_claim_bound(monkeypatch: pytest.MonkeyPatch) -> None:
+    released = _artifact(state={"completed": None, "executing": False})
+    update = AsyncMock(return_value=(released, {"executing": True}, True))
+    monkeypatch.setattr(action_execution.ArtifactService, "update_artifact_state_if_matches", update)
+
+    await action_execution.release_artifact_tool_action_claim(
+        released.id,
+        config=_config(),
+        expected_content=released.content,
+    )
+
+    assert update.await_args.args[2] == {
+        "completed": None,
+        "executing": True,
+        "execute_outcome_unknown": None,
+    }
+    assert update.await_args.kwargs["expected_content"] == released.content
+
+
+@pytest.mark.asyncio
+async def test_stale_claim_becomes_unknown_instead_of_retrying(monkeypatch: pytest.MonkeyPatch) -> None:
+    artifact = _artifact(
+        state={
+            "executing": True,
+            "executing_at": "2026-01-01T00:00:00+00:00",
+        }
+    )
+    update = AsyncMock(return_value=(artifact, artifact.state, True))
+    monkeypatch.setattr(action_execution.ArtifactService, "update_artifact_state_if_matches", update)
+
+    with pytest.raises(action_execution.ArtifactToolActionOutcomeUnknownError):
+        await action_execution.claim_artifact_tool_action(
+            artifact,
+            config=_config(),
+            expected_content=artifact.content,
+        )
+
+    assert update.await_args.args[1]["execute_outcome_unknown"] is True
+
+
+@pytest.mark.asyncio
+async def test_stale_claim_race_returns_concurrent_completion(monkeypatch: pytest.MonkeyPatch) -> None:
+    stale = _artifact(
+        state={
+            "executing": True,
+            "executing_at": "2026-01-01T00:00:00+00:00",
+        }
+    )
+    completed = _artifact(state={"completed": True, "executing": False})
+    monkeypatch.setattr(
+        action_execution.ArtifactService,
+        "update_artifact_state_if_matches",
+        AsyncMock(return_value=(completed, completed.state, False)),
+    )
+
+    claim = await action_execution.claim_artifact_tool_action(
+        stale,
+        config=_config(),
+        expected_content=stale.content,
+    )
+
+    assert claim.artifact is completed
+    assert claim.already_completed is True

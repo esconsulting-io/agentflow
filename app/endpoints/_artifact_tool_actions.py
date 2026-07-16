@@ -1,0 +1,306 @@
+"""Shared HTTP contracts and lifecycle helpers for tool-backed artifact actions."""
+
+from __future__ import annotations
+
+import asyncio
+from contextlib import suppress
+from typing import Any, Literal
+
+from fastapi import HTTPException
+from fastapi.security import HTTPAuthorizationCredentials
+from pydantic import BaseModel, ConfigDict
+from pydantic.alias_generators import to_camel
+from sqlalchemy.exc import SQLAlchemyError
+
+from app.endpoints._artifact_action_helpers import RequireArtifact, queue_goal_progress_for_artifact_state_actions
+from app.endpoints._artifact_response import ArtifactResponse, artifact_to_response
+from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.artifacts.action_specs import ArtifactToolActionConfig
+from framework.artifacts.json_contract import json_values_equal
+from framework.artifacts.specs import (
+    ArtifactContentValidationError,
+    artifact_tool_action_configs_for_type,
+    get_artifact_tool_action_config,
+    normalize_artifact_content,
+)
+from framework.artifacts.tool_action_execution import (
+    ArtifactToolActionConfigurationError,
+    ArtifactToolActionConflictError,
+    ArtifactToolActionContentChangedError,
+    ArtifactToolActionError,
+    ArtifactToolActionOutcomeUnknownError,
+    ArtifactToolExecutionError,
+    ArtifactToolInputValidationError,
+    ArtifactToolPreparationError,
+    ArtifactToolUnavailableError,
+    discard_artifact_tool_action,
+    execute_artifact_tool,
+    mark_artifact_tool_action_outcome_unknown,
+    release_artifact_tool_action_claim,
+)
+from framework.database.base import ArtifactData
+from framework.logging.enhanced_logger import get_logger
+from framework.security.redaction import redact_text
+from framework.services.access_control_service import require_conversation_access
+from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
+
+logger = get_logger()
+
+
+class ArtifactReviewDiscardRequest(BaseModel):
+    """Discard one exact reviewed snapshot for a declared tool-backed action."""
+
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
+
+    expected_content: dict[str, Any]
+
+
+class ArtifactReviewDiscardResponse(BaseModel):
+    model_config = ConfigDict(alias_generator=to_camel, populate_by_name=True, extra="forbid")
+
+    success: Literal[True]
+    artifact_id: str
+    discarded: bool
+    already_discarded: bool = False
+    artifact: ArtifactResponse
+
+
+def require_artifact_tool_action_config(artifact_type: str, action_name: str) -> ArtifactToolActionConfig:
+    config = get_artifact_tool_action_config(artifact_type, action_name)
+    if config is None:
+        raise HTTPException(status_code=400, detail=f"{artifact_type}.{action_name} is not a tool-backed action")
+    return config
+
+
+def require_discardable_artifact_tool_action_config(artifact_type: str) -> ArtifactToolActionConfig:
+    """Return the unique tool action that owns reviewed discard for an artifact type."""
+    matches = [
+        config for config in artifact_tool_action_configs_for_type(artifact_type) if config.discarded_state is not None
+    ]
+    if not matches:
+        raise HTTPException(status_code=400, detail=f"{artifact_type} does not support reviewed discard")
+    if len(matches) > 1:
+        raise HTTPException(status_code=500, detail="Artifact discard configuration is ambiguous.")
+    return matches[0]
+
+
+async def require_writable_artifact(
+    *,
+    artifact_id: str,
+    current_user: AuthenticatedPrincipal,
+    require_artifact: RequireArtifact,
+    artifact_type: str | None = None,
+) -> ArtifactData:
+    artifact = await require_artifact(artifact_id)
+    await require_conversation_access(
+        artifact.conversation_id,
+        current_user.user_id,
+        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+    )
+    if artifact_type is not None and artifact.artifact_type != artifact_type:
+        raise HTTPException(status_code=400, detail=f"Artifact {artifact_id} is not a {artifact_type} artifact")
+    return artifact
+
+
+def to_artifact_action_http_error(exc: Exception) -> HTTPException:
+    if isinstance(
+        exc,
+        (
+            ArtifactToolActionContentChangedError,
+            ArtifactToolActionOutcomeUnknownError,
+            ArtifactToolActionConflictError,
+            ArtifactToolUnavailableError,
+        ),
+    ):
+        return HTTPException(status_code=409, detail=str(exc))
+    if isinstance(exc, ArtifactToolInputValidationError):
+        return HTTPException(status_code=400, detail=redact_text(str(exc), max_chars=500))
+    if isinstance(exc, ArtifactToolPreparationError):
+        return HTTPException(status_code=503, detail="Artifact action is temporarily unavailable.")
+    if isinstance(exc, ArtifactToolActionConfigurationError):
+        return HTTPException(status_code=500, detail="Artifact action configuration is invalid.")
+    if isinstance(exc, ArtifactToolExecutionError):
+        return HTTPException(status_code=502, detail=redact_text(str(exc), max_chars=500))
+    if isinstance(exc, ArtifactToolActionError):
+        return HTTPException(status_code=500, detail="Artifact action failed.")
+    return HTTPException(status_code=500, detail="Artifact action failed.")
+
+
+def require_exact_tool_result_string(value: Any, *, field_name: str) -> str:
+    """Return one required exact string from a tool result."""
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise ArtifactToolExecutionError(
+            f"Tool result is missing {field_name}.",
+            error_type="INVALID_RESULT",
+        )
+    return value
+
+
+def optional_exact_tool_result_string(value: Any, *, field_name: str) -> str | None:
+    """Return one optional exact string from a tool result."""
+    if value is None:
+        return None
+    return require_exact_tool_result_string(value, field_name=field_name)
+
+
+async def try_release_artifact_tool_action_claim(
+    artifact_id: str,
+    config: ArtifactToolActionConfig,
+    expected_content: dict[str, Any],
+) -> None:
+    try:
+        await release_artifact_tool_action_claim(
+            artifact_id,
+            config=config,
+            expected_content=expected_content,
+        )
+    except (RuntimeError, OSError, SQLAlchemyError):
+        logger.warning(
+            f"Failed to release artifact action claim artifact_id={artifact_id}",
+            exc_info=True,
+        )
+
+
+async def try_mark_artifact_tool_action_outcome_unknown(
+    artifact_id: str,
+    config: ArtifactToolActionConfig,
+    tool_name: str,
+    expected_content: dict[str, Any],
+) -> None:
+    try:
+        await mark_artifact_tool_action_outcome_unknown(
+            artifact_id,
+            config=config,
+            tool_name=tool_name,
+            expected_content=expected_content,
+        )
+    except (RuntimeError, OSError, SQLAlchemyError):
+        logger.warning(
+            f"Failed to mark artifact action outcome unknown artifact_id={artifact_id}",
+            exc_info=True,
+        )
+
+
+async def execute_artifact_tool_mutation(
+    *,
+    artifact: ArtifactData,
+    config: ArtifactToolActionConfig,
+    tool_name: str,
+    arguments: dict[str, Any],
+    tenant_id: str,
+    user_id: str,
+) -> Any:
+    """Execute one artifact tool mutation and persist its outcome classification."""
+    try:
+        return await execute_artifact_tool(
+            artifact=artifact,
+            action_name=config.action_name,
+            tool_name=tool_name,
+            arguments=arguments,
+            tenant_id=tenant_id,
+            user_id=user_id,
+        )
+    except (
+        ArtifactToolActionConfigurationError,
+        ArtifactToolUnavailableError,
+        ArtifactToolInputValidationError,
+        ArtifactToolPreparationError,
+    ) as exc:
+        await try_release_artifact_tool_action_claim(artifact.id, config, artifact.content)
+        raise to_artifact_action_http_error(exc) from exc
+    except ArtifactToolActionConflictError as exc:
+        raise to_artifact_action_http_error(exc) from exc
+    except ArtifactToolActionError as exc:
+        await try_mark_artifact_tool_action_outcome_unknown(artifact.id, config, tool_name, artifact.content)
+        raise to_artifact_action_http_error(exc) from exc
+    except asyncio.CancelledError:
+        cleanup = asyncio.create_task(
+            try_mark_artifact_tool_action_outcome_unknown(
+                artifact.id,
+                config,
+                tool_name,
+                artifact.content,
+            )
+        )
+        with suppress(asyncio.CancelledError):
+            await asyncio.shield(cleanup)
+        raise
+    except Exception as exc:
+        await try_mark_artifact_tool_action_outcome_unknown(artifact.id, config, tool_name, artifact.content)
+        raise to_artifact_action_http_error(exc) from exc
+
+
+async def discard_reviewed_artifact(
+    *,
+    artifact_id: str,
+    body: ArtifactReviewDiscardRequest,
+    current_user: AuthenticatedPrincipal,
+    credentials: HTTPAuthorizationCredentials | None,
+    require_artifact: RequireArtifact,
+) -> ArtifactReviewDiscardResponse:
+    artifact = await require_writable_artifact(
+        artifact_id=artifact_id,
+        current_user=current_user,
+        require_artifact=require_artifact,
+    )
+    config = require_discardable_artifact_tool_action_config(artifact.artifact_type)
+    try:
+        expected_content = normalize_artifact_content(artifact.artifact_type, body.expected_content)
+    except ArtifactContentValidationError as exc:
+        raise HTTPException(
+            status_code=400,
+            detail={"message": str(exc), "errors": exc.errors},
+        ) from exc
+    try:
+        content_is_canonical = json_values_equal(expected_content, body.expected_content)
+    except (TypeError, ValueError) as exc:
+        raise HTTPException(status_code=400, detail="expectedContent must contain valid JSON values.") from exc
+    if not content_is_canonical:
+        raise HTTPException(
+            status_code=400,
+            detail="expectedContent must use the artifact's canonical JSON shape.",
+        )
+
+    already_discarded = bool(
+        config.discarded_state is not None
+        and isinstance(artifact.state, dict)
+        and artifact.state.get(config.discarded_state) is True
+    )
+    try:
+        completion = await discard_artifact_tool_action(
+            artifact,
+            config=config,
+            expected_content=expected_content,
+        )
+    except Exception as exc:
+        raise to_artifact_action_http_error(exc) from exc
+    await queue_goal_progress_for_artifact_state_actions(
+        conversation_id=completion.artifact.conversation_id,
+        action_events=completion.action_events,
+        current_user=current_user,
+        credentials=credentials,
+        source="discard_reviewed_artifact",
+    )
+    return ArtifactReviewDiscardResponse(
+        success=True,
+        artifact_id=artifact_id,
+        discarded=True,
+        already_discarded=already_discarded,
+        artifact=artifact_to_response(completion.artifact),
+    )
+
+
+__all__ = [
+    "ArtifactReviewDiscardRequest",
+    "ArtifactReviewDiscardResponse",
+    "discard_reviewed_artifact",
+    "execute_artifact_tool_mutation",
+    "optional_exact_tool_result_string",
+    "require_artifact_tool_action_config",
+    "require_discardable_artifact_tool_action_config",
+    "require_exact_tool_result_string",
+    "require_writable_artifact",
+    "to_artifact_action_http_error",
+    "try_mark_artifact_tool_action_outcome_unknown",
+    "try_release_artifact_tool_action_claim",
+]

@@ -40,7 +40,14 @@ from pydantic import ValidationError
 from pydantic_core import ErrorDetails
 
 from config.settings import MAIN_AGENT_NAME
-from framework.artifacts.action_specs import ActionSpec, ContentEditAction, EventAction, StateAction
+from framework.artifacts.action_specs import (
+    ActionSpec,
+    ArtifactToolActionConfig,
+    ContentEditAction,
+    EventAction,
+    StateAction,
+    ToolAction,
+)
 from framework.artifacts.defaults import (
     ArtifactAutoOpen,
     ArtifactDefault,
@@ -74,6 +81,7 @@ _EVENT_FOLLOW_UP_ACTIONS: dict[str, frozenset[str]] = {}
 _CONTENT_SCHEMAS: dict[str, type[BaseModel]] = {}
 _STATE_SCHEMAS: dict[str, type[BaseModel]] = {}
 _CONTENT_EDIT_ACTIONS: dict[str, ContentEditAction] = {}
+_TOOL_ACTIONS: dict[tuple[str, str], ArtifactToolActionConfig] = {}
 
 
 class ArtifactStateValidationError(ValueError):
@@ -122,6 +130,51 @@ def get_state_schema(type_name: str) -> type[BaseModel] | None:
 def get_content_edit_action(type_name: str) -> ContentEditAction | None:
     """Return the content-edit promotion contract for an artifact type."""
     return _CONTENT_EDIT_ACTIONS.get(type_name)
+
+
+def get_artifact_tool_action_config(
+    artifact_type: str,
+    action_name: str,
+) -> ArtifactToolActionConfig | None:
+    """Return the declared tool execution contract for an artifact action."""
+    return _TOOL_ACTIONS.get((artifact_type, action_name))
+
+
+def artifact_tool_action_configs_for_type(artifact_type: str) -> tuple[ArtifactToolActionConfig, ...]:
+    """Return every tool-backed action declared for one artifact type."""
+    return tuple(
+        config for (configured_type, _action_name), config in _TOOL_ACTIONS.items() if configured_type == artifact_type
+    )
+
+
+def artifact_tool_action_config_for_completed_state(
+    artifact_type: str,
+    completed_state: str,
+) -> ArtifactToolActionConfig | None:
+    """Resolve the tool action whose successful transition owns a state key."""
+    matches = [
+        config
+        for config in artifact_tool_action_configs_for_type(artifact_type)
+        if config.completed_state == completed_state
+    ]
+    if len(matches) > 1:
+        raise ValueError(
+            f"Artifact type {artifact_type!r} declares multiple tool actions for completed state {completed_state!r}"
+        )
+    return matches[0] if matches else None
+
+
+def artifact_tool_action_managed_state_keys(artifact_type: str) -> frozenset[str]:
+    """Return state keys reserved by tool-backed actions for one artifact type."""
+    keys: set[str] = set()
+    for config in artifact_tool_action_configs_for_type(artifact_type):
+        keys.update(config.managed_state_keys)
+    return frozenset(keys)
+
+
+def is_tool_backed_artifact_type(artifact_type: str) -> bool:
+    """Whether any backend action on this artifact type executes a tool."""
+    return bool(artifact_tool_action_configs_for_type(artifact_type))
 
 
 def normalize_artifact_state(type_name: str, state: dict) -> dict:
@@ -206,6 +259,7 @@ def artifact(
     progress_updates: Sequence[ProgressPhrase | tuple[str, str] | dict[str, str]] = (),
     progress_update_interval_bytes: int = 1600,
     backend_actions: Sequence[str] = (),
+    tool_actions: dict[str, ToolAction] | None = None,
     description: str,
     agent: str | list[str] | None = None,
 ) -> Callable[[Summarizer], Summarizer]:
@@ -255,6 +309,12 @@ def artifact(
     ``backend_actions`` names actions handled by specialized backend routes
     rather than the generic state/event endpoints. They appear in generated
     manifests so dev docs reflect the complete action surface.
+
+    ``tool_actions`` declares which backend actions execute tools after an
+    authenticated user reviews and confirms the artifact. The declared tools
+    are independent of agent assignments. Their normal runtime policy remains
+    active, except the artifact review itself is the approval ceremony for that
+    exact action invocation.
 
     ``stream_progress`` and ``progress_updates`` declare artifact-generation
     progress emitted as ``ArtifactProgress`` live deltas. ``stream_result``
@@ -355,6 +415,107 @@ def artifact(
     validated_backend_actions = tuple(
         _validate_action_name(type_name, action, field_name="backend_actions") for action in backend_actions
     )
+    if len(validated_backend_actions) != len(set(validated_backend_actions)):
+        raise ValueError(f"@artifact(artifact_type={type_name!r}) backend_actions cannot contain duplicates.")
+    validated_tool_actions: dict[str, ArtifactToolActionConfig] = {}
+    managed_state_owners: dict[str, str] = {}
+    for action_name, tool_action in (tool_actions or {}).items():
+        validated_action_name = _validate_action_name(type_name, action_name, field_name="tool_actions")
+        if validated_action_name not in validated_backend_actions:
+            raise ValueError(
+                f"@artifact(artifact_type={type_name!r}) tool_actions[{action_name!r}] must also be declared in "
+                "backend_actions."
+            )
+        if not isinstance(tool_action, ToolAction):
+            raise TypeError(
+                f"@artifact(artifact_type={type_name!r}) tool_actions[{action_name!r}] must be ToolAction(...); "
+                f"got {tool_action.__class__.__name__}."
+            )
+        if not tool_action.tool_names:
+            raise ValueError(
+                f"@artifact(artifact_type={type_name!r}) tool_actions[{action_name!r}].tool_names cannot be empty."
+            )
+        validated_tool_names: list[str] = []
+        for tool_name in tool_action.tool_names:
+            if (
+                not isinstance(tool_name, str)
+                or not _ACTION_NAME_PATTERN.match(tool_name)
+                or tool_name != tool_name.strip()
+            ):
+                raise ValueError(
+                    f"@artifact(artifact_type={type_name!r}) tool_actions[{action_name!r}] contains invalid "
+                    f"tool name {tool_name!r}."
+                )
+            if tool_name in validated_tool_names:
+                raise ValueError(
+                    f"@artifact(artifact_type={type_name!r}) tool_actions[{action_name!r}] contains duplicate "
+                    f"tool name {tool_name!r}."
+                )
+            validated_tool_names.append(tool_name)
+        state_names = {
+            "completed_state": tool_action.completed_state,
+            "in_progress_state": tool_action.in_progress_state,
+            "discarded_state": tool_action.discarded_state,
+        }
+        for field_name, state_name in state_names.items():
+            if state_name is None and field_name == "discarded_state":
+                continue
+            _validate_action_name(
+                type_name,
+                state_name,
+                field_name=f"tool_actions[{action_name!r}].{field_name}",
+            )
+        if (
+            isinstance(tool_action.lease_timeout_seconds, bool)
+            or not isinstance(tool_action.lease_timeout_seconds, int)
+            or tool_action.lease_timeout_seconds <= 0
+        ):
+            raise ValueError(
+                f"@artifact(artifact_type={type_name!r}) "
+                f"tool_actions[{action_name!r}].lease_timeout_seconds must be a positive integer."
+            )
+        if tool_action.completed_state not in state_actions:
+            raise ValueError(
+                f"@artifact(artifact_type={type_name!r}) tool_actions[{action_name!r}].completed_state must also "
+                "be declared as a StateAction."
+            )
+        if tool_action.discarded_state is not None and tool_action.discarded_state not in state_actions:
+            raise ValueError(
+                f"@artifact(artifact_type={type_name!r}) tool_actions[{action_name!r}].discarded_state must also "
+                "be declared as a StateAction."
+            )
+        config = ArtifactToolActionConfig(
+            artifact_type=type_name,
+            action_name=action_name,
+            tool_names=tuple(validated_tool_names),
+            completed_state=tool_action.completed_state,
+            in_progress_state=tool_action.in_progress_state,
+            discarded_state=tool_action.discarded_state,
+            lease_timeout_seconds=tool_action.lease_timeout_seconds,
+        )
+        local_state_owners: dict[str, str] = {}
+        for field_name, state_key in config.managed_state_fields:
+            existing_field = local_state_owners.get(state_key)
+            if existing_field is not None:
+                raise ValueError(
+                    f"@artifact(artifact_type={type_name!r}) tool_actions[{action_name!r}] derives state key "
+                    f"{state_key!r} from both {existing_field} and {field_name}."
+                )
+            local_state_owners[state_key] = field_name
+        for state_key in config.managed_state_keys:
+            existing_owner = managed_state_owners.get(state_key)
+            if existing_owner is not None:
+                raise ValueError(
+                    f"@artifact(artifact_type={type_name!r}) tool actions {existing_owner!r} and "
+                    f"{action_name!r} both manage state key {state_key!r}."
+                )
+            managed_state_owners[state_key] = action_name
+        validated_tool_actions[action_name] = config
+    if validated_tool_actions and content_schema is None:
+        raise ValueError(
+            f"@artifact(artifact_type={type_name!r}) tool_actions requires a content_schema so reviewed "
+            "snapshots have an exact contract."
+        )
 
     def decorator(fn: Summarizer) -> Summarizer:
         existing = _SUMMARIZERS.get(type_name)
@@ -378,6 +539,16 @@ def artifact(
             _STATE_SCHEMAS[type_name] = state_schema
         if content_edit_action is not None:
             _CONTENT_EDIT_ACTIONS[type_name] = content_edit_action
+        for key in tuple(_TOOL_ACTIONS):
+            if key[0] == type_name and key[1] not in validated_tool_actions:
+                _TOOL_ACTIONS.pop(key)
+        for action_name, tool_action_config in validated_tool_actions.items():
+            existing_tool_action = _TOOL_ACTIONS.get((type_name, action_name))
+            if existing_tool_action is not None and existing_tool_action != tool_action_config:
+                raise ValueError(
+                    f"Duplicate tool action registration for {type_name}.{action_name} with a different contract."
+                )
+            _TOOL_ACTIONS[(type_name, action_name)] = tool_action_config
         register_default(
             ArtifactDefault(
                 name=type_name,
@@ -485,11 +656,18 @@ __all__ = [
     "ArtifactContentValidationError",
     "ArtifactStateValidationError",
     "artifact",
+    "artifact_tool_action_config_for_completed_state",
+    "artifact_tool_action_configs_for_type",
+    "artifact_tool_action_managed_state_keys",
     "get_all_schemas",
+    "get_artifact_tool_action_config",
+    "get_content_edit_action",
     "get_content_schema",
+    "get_event_action_triggers_follow_up",
     "get_event_actions",
     "get_event_schema",
     "get_state_schema",
+    "is_tool_backed_artifact_type",
     "normalize_artifact_content",
     "normalize_artifact_state",
 ]

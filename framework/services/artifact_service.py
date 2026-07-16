@@ -19,9 +19,13 @@ from framework.artifacts.context_writer import (
     build_artifact_summary_event_payload,
 )
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
+from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.specs import (
     ArtifactContentValidationError,
     ArtifactStateValidationError,
+    artifact_tool_action_config_for_completed_state,
+    artifact_tool_action_configs_for_type,
+    artifact_tool_action_managed_state_keys,
     get_content_edit_action,
     normalize_artifact_content,
     normalize_artifact_state,
@@ -72,6 +76,20 @@ _SERVER_MANAGED_STATE_KEYS_BY_TYPE: dict[str, frozenset[str]] = {
             "deleted",
             "sync_status",
             "last_error",
+        }
+    ),
+    "crm_change": frozenset(
+        {
+            "applied_record_id",
+            "writeback_status",
+            "writeback_target_crms",
+        }
+    ),
+    "draft_custom_field": frozenset(
+        {
+            "created_field_id",
+            "created_field_name",
+            "warehouse_synced",
         }
     ),
 }
@@ -128,7 +146,11 @@ class ArtifactContentPermissionError(ValueError):
 
 
 def _reject_server_managed_user_state(artifact_type: str, state: dict[str, Any]) -> None:
-    managed_keys = _SERVER_MANAGED_STATE_KEYS | _SERVER_MANAGED_STATE_KEYS_BY_TYPE.get(artifact_type, frozenset())
+    managed_keys = (
+        _SERVER_MANAGED_STATE_KEYS
+        | _SERVER_MANAGED_STATE_KEYS_BY_TYPE.get(artifact_type, frozenset())
+        | artifact_tool_action_managed_state_keys(artifact_type)
+    )
     forbidden = sorted(managed_keys.intersection(state))
     if forbidden:
         raise ArtifactStatePermissionError(artifact_type, forbidden)
@@ -138,13 +160,39 @@ def _preserve_server_managed_content(
     artifact_type: str,
     current_content: dict[str, Any],
     next_content: dict[str, Any],
+    current_state: dict[str, Any],
 ) -> dict[str, Any]:
+    content_locked = any(
+        current_state.get(state_key) is True
+        for config in artifact_tool_action_configs_for_type(artifact_type)
+        for state_key in (
+            config.completed_state,
+            config.in_progress_state,
+            config.outcome_unknown_state,
+            config.discarded_state,
+        )
+        if state_key is not None
+    )
+    if content_locked and not json_values_equal(next_content, current_content):
+        changed_keys = sorted(
+            key
+            for key in set(current_content) | set(next_content)
+            if key not in current_content
+            or key not in next_content
+            or not json_values_equal(current_content[key], next_content[key])
+        )
+        raise ArtifactContentPermissionError(artifact_type, changed_keys)
+
     managed_keys = _SERVER_MANAGED_CONTENT_KEYS_BY_TYPE.get(artifact_type, frozenset())
     if not managed_keys:
         return next_content
 
     incoming_managed = sorted(managed_keys.intersection(next_content))
-    changed = [key for key in incoming_managed if next_content.get(key) != current_content.get(key)]
+    changed = [
+        key
+        for key in incoming_managed
+        if key not in current_content or not json_values_equal(next_content[key], current_content[key])
+    ]
     if changed:
         raise ArtifactContentPermissionError(artifact_type, changed)
 
@@ -249,6 +297,14 @@ def _build_artifact_action_events_from_spec(
             summary_dict["value"] = new_flag
             if timestamp:
                 summary_dict["at"] = str(timestamp)
+            tool_action = artifact_tool_action_config_for_completed_state(
+                artifact.artifact_type,
+                action_name,
+            )
+            if new_flag and tool_action is not None:
+                summary_dict["tool_name"] = new_state.get(tool_action.tool_name_state)
+                summary_dict["approval_source"] = new_state.get(tool_action.approval_source_state)
+                summary_dict["content_hash"] = new_state.get(tool_action.content_hash_state)
         summary = _serialize_replay_summary(summary_dict) if summary_dict else spec.label
         events.append(
             build_artifact_action_event_payload(
@@ -651,26 +707,57 @@ class ArtifactService:
         state: dict[str, Any],
         expected_state: dict[str, Any],
         system_events: Sequence[dict[str, Any]] = (),
+        *,
+        expected_content: dict[str, Any] | None = None,
     ) -> tuple[ArtifactData | None, dict[str, Any], bool]:
         """Merge backend action state and record derived action events when current state matches."""
-        return await ArtifactService._update_state_with_events_core(
+        (
+            artifact,
+            previous_state,
+            matched,
+            _action_events,
+        ) = await ArtifactService.update_artifact_state_and_record_action_events_if_matches_with_events(
+            artifact_id,
+            state,
+            expected_state,
+            system_events=system_events,
+            expected_content=expected_content,
+        )
+        return artifact, previous_state, matched
+
+    @staticmethod
+    async def update_artifact_state_and_record_action_events_if_matches_with_events(
+        artifact_id: str,
+        state: dict[str, Any],
+        expected_state: dict[str, Any],
+        system_events: Sequence[dict[str, Any]] = (),
+        *,
+        expected_content: dict[str, Any] | None = None,
+    ) -> tuple[ArtifactData | None, dict[str, Any], bool, list[dict[str, Any]]]:
+        """Conditionally merge backend action state and return the exact action events recorded."""
+        result, action_events = await ArtifactService._update_state_with_events_core_and_action_events(
             artifact_id,
             lambda db, event_builder: db.update_artifact_state_and_system_events_if_matches(
                 artifact_id,
                 state,
                 expected_state,
                 system_events=system_events,
+                expected_content=expected_content,
                 system_event_builder=event_builder,
             ),
             lambda result: result[0] if result[2] else None,
             (None, {}, False),
         )
+        artifact, previous_state, matched = result
+        return artifact, previous_state, matched, action_events
 
     @staticmethod
     async def update_artifact_state_if_matches(
         artifact_id: str,
         state: dict[str, Any],
         expected_state: dict[str, Any],
+        *,
+        expected_content: dict[str, Any] | None = None,
     ) -> tuple[ArtifactData | None, dict[str, Any], bool]:
         """Update artifact state only when selected current state values match."""
         db = await get_database()
@@ -678,6 +765,7 @@ class ArtifactService:
             artifact_id,
             state,
             expected_state,
+            expected_content=expected_content,
         )
         await ArtifactService._sync_review_marker(artifact if updated else None)
         return artifact, previous, updated
@@ -998,7 +1086,13 @@ class ArtifactService:
             return None
 
         current_content = artifact.content if isinstance(artifact.content, dict) else {}
-        safe_content = _preserve_server_managed_content(artifact.artifact_type, current_content, content)
+        current_state = artifact.state if isinstance(artifact.state, dict) else {}
+        safe_content = _preserve_server_managed_content(
+            artifact.artifact_type,
+            current_content,
+            content,
+            current_state,
+        )
         normalized_content = _normalize_content_for_persistence(artifact.artifact_type, safe_content)
         server_managed_content_keys = tuple(
             _SERVER_MANAGED_CONTENT_KEYS_BY_TYPE.get(artifact.artifact_type, frozenset())

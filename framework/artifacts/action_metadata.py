@@ -8,13 +8,29 @@ from dataclasses import dataclass
 from typing import Any, Literal
 
 from framework.artifacts.defaults import get_artifact_default
-from framework.artifacts.specs import get_event_action_triggers_follow_up, get_event_actions
+from framework.artifacts.specs import (
+    get_artifact_tool_action_config,
+    get_event_action_triggers_follow_up,
+    get_event_actions,
+)
 
 ArtifactActionRoute = Literal["state", "event", "backend"]
 BackendActionMode = Literal["append", "replace"]
 BackendRouteMetadata = dict[str, dict[str, Any]]
+ARTIFACT_REVIEW_APPROVAL_SOURCE = "artifact_review"
 
 _BACKEND_ACTION_ROUTE_METADATA: dict[str, BackendRouteMetadata] = {
+    "crm_change": {
+        "apply": {"method": "POST", "path": "/artifacts/{artifact_id}/crm-change/apply"},
+        "discard": {"method": "POST", "path": "/artifacts/{artifact_id}/review/discard"},
+    },
+    "draft_custom_field": {
+        "create": {"method": "POST", "path": "/artifacts/{artifact_id}/custom-field/create"},
+        "discard": {"method": "POST", "path": "/artifacts/{artifact_id}/review/discard"},
+    },
+    "draft_meeting_invite": {
+        "schedule": {"method": "POST", "path": "/artifacts/{artifact_id}/schedule-meeting"},
+    },
     "automation": {
         "update": {"method": "POST", "path": "/artifacts/{artifact_id}/automation"},
         "launch": {"method": "POST", "path": "/artifacts/{artifact_id}/automation/launch"},
@@ -91,6 +107,10 @@ def resolve_artifact_action_surface(
             raise ValueError(f"Missing backend action route metadata for {type_name}.{action_name}")
         metadata: dict[str, Any] = {"route": "backend", "triggers_follow_up": False}
         metadata.update(route_metadata)
+        tool_action = get_artifact_tool_action_config(type_name, action_name)
+        if tool_action is not None:
+            metadata["tool_names"] = list(tool_action.tool_names)
+            metadata["approval_source"] = ARTIFACT_REVIEW_APPROVAL_SOURCE
         action_metadata[action_name] = metadata
 
     return ArtifactActionSurface(
@@ -115,6 +135,7 @@ def backend_action_route_metadata_for(type_name: str) -> BackendRouteMetadata:
 
 
 __all__ = [
+    "ARTIFACT_REVIEW_APPROVAL_SOURCE",
     "ArtifactActionRoute",
     "ArtifactActionSurface",
     "BackendActionMode",

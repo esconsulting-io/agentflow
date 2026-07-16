@@ -82,6 +82,37 @@ Structured inputs are exact contracts, not repair suggestions.
   explicitly asked for a compatibility window. This repo defaults to current-schema/current-contract code.
 - Tests for contract changes should prove invalid variants are rejected, not normalized into success.
 
+## Canonical Symbol Naming
+Treat a naming family as a small contract. Choose one vocabulary and grammar before renaming individual symbols.
+
+- Name from the caller-visible operation and domain concept, not implementation history, transport, exception
+  plumbing, or the scenario of one caller.
+- Choose one canonical noun phrase per concept and preserve its word order everywhere. Functions use
+  `<verb>_<canonical_noun_phrase>[_<owned_resource>]`; types use the same phrase in PascalCase.
+  - `execute_artifact_tool_mutation`, not `execute_mutating_artifact_tool`
+  - `renew_artifact_tool_action_lease`, not `refresh_artifact_action_tool_lease`
+  - `ArtifactToolActionClaim`, not the scope-ambiguous `ArtifactActionClaim`
+- Keep distinct concepts distinct. For example, an `artifact_tool_action` is the declared action and lifecycle,
+  an `artifact_tool` is one invocation performed by that action, and an `artifact_tool_mutation` adds mutation
+  outcome classification. Do not collapse them into one vague `action` or `tool` family.
+- Use verbs with stable semantics:
+  - `get_*` may return no value; `require_*` returns the required value or raises.
+  - `validate_*` enforces a contract and raises for invalid input.
+  - `build_*` constructs a new value; `to_*` performs a direct representation conversion.
+  - `execute_*` invokes behavior; `claim_*`, `renew_*`, `release_*`, `complete_*`, and `discard_*` describe
+    lifecycle transitions.
+  - `try_*` is reserved for operations that intentionally absorb or downgrade failure. Do not use it merely because
+    an operation can fail.
+- Retain scope-bearing words when dropping them would make a type or helper ambiguous beside neighboring concepts.
+  Avoid vague verbs, unexplained abbreviations, participial adjective chains, and suffixes that only expose transport
+  details.
+- Apply a rename across sibling functions, types, variables, tests, exports, docs, and call sites in one pass. Search
+  for every old spelling afterward; do not leave compatibility aliases in this pre-launch codebase.
+- Keep naming-only refactors behavior-neutral. If the sweep reveals duplicated validation or truly identical helpers,
+  consolidate them at the canonical boundary, but keep unrelated behavior changes separate.
+- Before renaming serialized fields, database identifiers, event payload keys, routes, or other external contracts,
+  inventory every producer and consumer and treat the work as a contract migration rather than a local symbol rename.
+
 ## Agent & Tool Naming
 - Agent and tool names are user-facing — use clear, descriptive names
 - Agent names must match the `name` column in the `agents` database table

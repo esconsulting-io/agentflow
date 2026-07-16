@@ -79,7 +79,8 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # authoring adds the tenant-admin skill import-preview route.
 # Artifact assignment authority removes the per-agent PATCH toggle, reducing
 # the surface by one. Configurable mention sources add the source catalog route.
-EXPECTED_NON_DOC_ROUTE_COUNT = 400
+# Reviewed tool-backed drafts add two action routes plus one shared discard route.
+EXPECTED_NON_DOC_ROUTE_COUNT = 403
 
 # The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
 _DOC_ROUTE_COUNT = 4

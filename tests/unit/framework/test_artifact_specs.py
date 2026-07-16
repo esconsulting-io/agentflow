@@ -277,14 +277,14 @@ class TestSummarizeDraftMeetingInvite:
             "name": "Sprint Planning",
             "startDateTime": "2026-04-10T09:00:00Z",
             "endDateTime": "2026-04-10T10:00:00Z",
-            "attendees": ["alice@example.com", "bob@example.com"],
+            "attendeeEmails": ["alice@example.com", "bob@example.com"],
             "description": "Weekly sprint planning session" * 20,
         }
         result = _summarize_draft_meeting_invite(content)
         assert result["name"] == "Sprint Planning"
         assert result["start"] == "2026-04-10T09:00:00Z"
         assert result["end"] == "2026-04-10T10:00:00Z"
-        assert result["attendees"] == ["alice@example.com", "bob@example.com"]
+        assert result["attendeeEmails"] == ["alice@example.com", "bob@example.com"]
         assert len(result["description_preview"]) <= 200
 
     def test_minimal_content(self):
@@ -292,7 +292,7 @@ class TestSummarizeDraftMeetingInvite:
         assert result["name"] == "Standup"
         assert result["start"] == "2026-04-10T09:00:00Z"
         assert result["end"] is None
-        assert result["attendees"] is None
+        assert result["attendeeEmails"] is None
         assert result["description_preview"] is None
 
     def test_empty_content(self):
@@ -302,6 +302,26 @@ class TestSummarizeDraftMeetingInvite:
         assert result["start"] == "?"
         assert result["end"] is None
         assert result["description_preview"] is None
+
+    def test_saved_attachment_shape_matches_reviewed_action_shape(self):
+        from artifacts.draft_meeting_invite.schema import (
+            DraftMeetingInviteContent,
+            ReviewedMeetingInviteContent,
+        )
+
+        content = {
+            "name": "Sprint Planning",
+            "startDateTime": "2026-04-10T09:00:00Z",
+            "endDateTime": "2026-04-10T10:00:00Z",
+            "timezone": None,
+            "attendeeEmails": ["alice@example.com"],
+            "description": None,
+            "attachments": [{"file_id": "file-1"}],
+        }
+
+        assert DraftMeetingInviteContent.model_validate(content).model_dump(mode="json") == (
+            ReviewedMeetingInviteContent.model_validate(content).model_dump(mode="json")
+        )
 
 
 # ---------------------------------------------------------------------------
@@ -1052,18 +1072,18 @@ class TestGroupBContentSchemas:
         with pytest.raises(ArtifactContentValidationError):
             normalize_artifact_content("draft_task", {"name": "T", "priority": "urgent"})
 
-    def test_draft_meeting_invite_attendees_dual_type(self):
+    def test_draft_meeting_invite_attendee_emails_generation_type(self):
         assert get_content_schema("draft_meeting_invite") is not None
         as_list = normalize_artifact_content(
             "draft_meeting_invite",
-            {"name": "Sync", "attendees": ["a@example.com", "b@example.com"]},
+            {"name": "Sync", "attendeeEmails": ["a@example.com", "b@example.com"]},
         )
-        assert as_list["attendees"] == ["a@example.com", "b@example.com"]
+        assert as_list["attendeeEmails"] == ["a@example.com", "b@example.com"]
         as_str = normalize_artifact_content(
             "draft_meeting_invite",
-            {"name": "Sync", "attendees": "a@example.com,b@example.com"},
+            {"name": "Sync", "attendeeEmails": "a@example.com,b@example.com"},
         )
-        assert as_str["attendees"] == "a@example.com,b@example.com"
+        assert as_str["attendeeEmails"] == "a@example.com,b@example.com"
 
     def test_warehouse_query_result_ignores_additive_tool_keys(self):
         """A drift-additive key in the raw execute_sql payload must not break rendering.

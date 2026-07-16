@@ -15,6 +15,10 @@ def test_artifact_action_route_registry_declares_specialized_action_families():
     }
 
     assert route_paths == {
+        ("crm_change", ("apply",), "POST", "/{artifact_id}/crm-change/apply"),
+        ("crm_change", ("discard",), "POST", "/{artifact_id}/review/discard"),
+        ("draft_custom_field", ("create",), "POST", "/{artifact_id}/custom-field/create"),
+        ("draft_meeting_invite", ("schedule",), "POST", "/{artifact_id}/schedule-meeting"),
         ("automation", ("update",), "POST", "/{artifact_id}/automation"),
         ("automation", ("launch",), "POST", "/{artifact_id}/automation/launch"),
         ("automation", ("pause",), "POST", "/{artifact_id}/automation/pause"),
@@ -31,6 +35,10 @@ def test_artifacts_router_registers_declarative_action_routes():
     }
 
     assert "/artifacts/{artifact_id}/automation" in registered_paths
+    assert "/artifacts/{artifact_id}/crm-change/apply" in registered_paths
+    assert "/artifacts/{artifact_id}/custom-field/create" in registered_paths
+    assert "/artifacts/{artifact_id}/review/discard" in registered_paths
+    assert "/artifacts/{artifact_id}/schedule-meeting" in registered_paths
     assert "/artifacts/{artifact_id}/automation/launch" in registered_paths
     assert "/artifacts/{artifact_id}/automation/pause" in registered_paths
     assert "/artifacts/{artifact_id}/automation/resume" in registered_paths
@@ -49,7 +57,7 @@ def test_backend_action_route_metadata_drives_registered_routes():
 
     for artifact_type, routes in registered.items():
         metadata = backend_action_route_metadata_for(artifact_type)
-        assert set(metadata) == set(routes)
+        assert set(routes).issubset(metadata)
         for action_name, route in routes.items():
             assert metadata[action_name]["method"] == route["method"]
             assert metadata[action_name]["path"] == route["path"]
@@ -60,6 +68,10 @@ def test_backend_action_route_metadata_drives_registered_routes():
     assert (
         backend_action_route_metadata_for("automation")["resume"]["path"]
         == "/artifacts/{artifact_id}/automation/resume"
+    )
+    assert (
+        backend_action_route_metadata_for("draft_custom_field")["discard"]["path"]
+        == "/artifacts/{artifact_id}/review/discard"
     )
 
 

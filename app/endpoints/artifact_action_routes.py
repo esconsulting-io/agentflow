@@ -12,7 +12,10 @@ from pydantic import BaseModel
 
 from app.endpoints import (
     _artifact_automation as _automation,
+    _artifact_crm_drafts as _crm_drafts,
+    _artifact_meeting_invite as _meeting_invite,
     _artifact_podcast_episode as _podcast,
+    _artifact_tool_actions as _tool_actions,
     _podcast_voice_catalog as _voice_catalog,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
@@ -182,6 +185,78 @@ async def regenerate_podcast_episode_audio_from_artifact(
     )
 
 
+async def apply_crm_change_from_artifact(
+    artifact_id: str = Path(..., description="Artifact ID"),
+    body: _crm_drafts.CrmChangeApplyRequest = Body(...),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> _crm_drafts.CrmChangeApplyResponse:
+    """Apply the authenticated user's reviewed CRM record draft."""
+    from app.endpoints import artifacts
+
+    return await _crm_drafts.apply_crm_change(
+        artifact_id=artifact_id,
+        body=body,
+        current_user=current_user,
+        credentials=credentials,
+        require_artifact=artifacts._require_artifact,
+    )
+
+
+async def create_custom_field_from_artifact(
+    artifact_id: str = Path(..., description="Artifact ID"),
+    body: _crm_drafts.CustomFieldCreateRequest = Body(...),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> _crm_drafts.CustomFieldCreateResponse:
+    """Create the authenticated user's reviewed CRM custom-field draft."""
+    from app.endpoints import artifacts
+
+    return await _crm_drafts.create_custom_field_from_draft(
+        artifact_id=artifact_id,
+        body=body,
+        current_user=current_user,
+        credentials=credentials,
+        require_artifact=artifacts._require_artifact,
+    )
+
+
+async def schedule_meeting_from_artifact(
+    artifact_id: str = Path(..., description="Artifact ID"),
+    body: _meeting_invite.ScheduleMeetingFromArtifactRequest = Body(...),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> _meeting_invite.ScheduleMeetingFromArtifactResponse:
+    """Schedule the authenticated user's exact reviewed meeting draft."""
+    from app.endpoints import artifacts
+
+    return await _meeting_invite.schedule_meeting_from_artifact(
+        artifact_id=artifact_id,
+        body=body,
+        current_user=current_user,
+        credentials=credentials,
+        require_artifact=artifacts._require_artifact,
+    )
+
+
+async def discard_reviewed_artifact(
+    artifact_id: str = Path(..., description="Artifact ID"),
+    body: _tool_actions.ArtifactReviewDiscardRequest = Body(...),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> _tool_actions.ArtifactReviewDiscardResponse:
+    """Discard an exact reviewed snapshot before its attached tool executes."""
+    from app.endpoints import artifacts
+
+    return await _tool_actions.discard_reviewed_artifact(
+        artifact_id=artifact_id,
+        body=body,
+        current_user=current_user,
+        credentials=credentials,
+        require_artifact=artifacts._require_artifact,
+    )
+
+
 async def list_podcast_voices_route(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ) -> _voice_catalog.PodcastVoiceCatalogResponse:
@@ -198,6 +273,34 @@ async def preview_podcast_voice_route(
 
 
 ARTIFACT_ACTION_ROUTES: tuple[ArtifactActionRoute, ...] = (
+    _route_from_metadata(
+        artifact_type="crm_change",
+        action_names=("apply",),
+        endpoint=apply_crm_change_from_artifact,
+        response_model=_crm_drafts.CrmChangeApplyResponse,
+        summary="Apply a reviewed CRM change artifact.",
+    ),
+    _route_from_metadata(
+        artifact_type="draft_custom_field",
+        action_names=("create",),
+        endpoint=create_custom_field_from_artifact,
+        response_model=_crm_drafts.CustomFieldCreateResponse,
+        summary="Create a reviewed CRM custom-field artifact.",
+    ),
+    _route_from_metadata(
+        artifact_type="draft_meeting_invite",
+        action_names=("schedule",),
+        endpoint=schedule_meeting_from_artifact,
+        response_model=_meeting_invite.ScheduleMeetingFromArtifactResponse,
+        summary="Schedule a reviewed meeting-invite artifact.",
+    ),
+    _route_from_metadata(
+        artifact_type="crm_change",
+        action_names=("discard",),
+        endpoint=discard_reviewed_artifact,
+        response_model=_tool_actions.ArtifactReviewDiscardResponse,
+        summary="Discard a reviewed artifact before its attached tool executes.",
+    ),
     _route_from_metadata(
         artifact_type="automation",
         action_names=("update",),

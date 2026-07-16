@@ -18,8 +18,10 @@ import pytest
 from framework.artifacts import (
     EventAction,
     StateAction,
+    ToolAction,
     artifact,
     get_all_schemas,
+    get_artifact_tool_action_config,
     get_content_schema,
     get_event_action_triggers_follow_up,
     get_event_actions,
@@ -33,6 +35,7 @@ from framework.artifacts.specs import (
     _EVENT_FOLLOW_UP_ACTIONS,
     _EVENT_SCHEMAS,
     _STATE_SCHEMAS,
+    _TOOL_ACTIONS,
 )
 from framework.artifacts.summarizers import _STRICT_TYPES, _SUMMARIZERS
 
@@ -49,6 +52,9 @@ def _teardown(type_name: str) -> None:
     _EVENT_SCHEMAS.pop(type_name, None)
     _CONTENT_SCHEMAS.pop(type_name, None)
     _STATE_SCHEMAS.pop(type_name, None)
+    for key in tuple(_TOOL_ACTIONS):
+        if key[0] == type_name:
+            _TOOL_ACTIONS.pop(key)
 
 
 def test_state_action_registers_into_defaults_actions_dict():
@@ -268,6 +274,205 @@ def test_state_schema_and_backend_actions_register():
         _teardown(type_name)
 
 
+def test_tool_action_registers_generic_execution_contract():
+    type_name = "test_tool_action"
+
+    class MyContent(BaseModel):
+        value: str
+
+    try:
+
+        @artifact(
+            description="Test fixture artifact.",
+            type=type_name,
+            label="Test",
+            content_schema=MyContent,
+            actions={
+                "completed": StateAction(timestamp_key="completed_at"),
+                "discarded": StateAction(timestamp_key="discarded_at"),
+            },
+            backend_actions=("execute", "discard"),
+            tool_actions={
+                "execute": ToolAction(
+                    tool_names=("write_record", "verify_record"),
+                    completed_state="completed",
+                    in_progress_state="executing",
+                )
+            },
+        )
+        def summarize(content):
+            return {"x": 1}
+
+        config = get_artifact_tool_action_config(type_name, "execute")
+        assert config is not None
+        assert config.tool_names == ("write_record", "verify_record")
+        assert config.completed_at_state == "completed_at"
+        assert config.failed_at_state == "execute_failed_at"
+        assert config.outcome_unknown_state == "execute_outcome_unknown"
+        assert config.approval_source_state == "completed_approval_source"
+    finally:
+        _teardown(type_name)
+
+
+def test_tool_action_must_reference_backend_and_state_actions():
+    class MyContent(BaseModel):
+        value: str
+
+    with pytest.raises(ValueError, match="must also be declared in backend_actions"):
+
+        @artifact(
+            description="Test fixture artifact.",
+            type="test_tool_action_missing_backend",
+            label="Test",
+            content_schema=MyContent,
+            actions={
+                "completed": StateAction(),
+                "discarded": StateAction(),
+            },
+            tool_actions={
+                "execute": ToolAction(
+                    tool_names=("write_record",),
+                    completed_state="completed",
+                    in_progress_state="executing",
+                )
+            },
+        )
+        def summarize_missing_backend(content):
+            return {"x": 1}
+
+    with pytest.raises(ValueError, match="completed_state must also be declared as a StateAction"):
+
+        @artifact(
+            description="Test fixture artifact.",
+            type="test_tool_action_missing_state",
+            label="Test",
+            content_schema=MyContent,
+            actions={"discarded": StateAction()},
+            backend_actions=("execute",),
+            tool_actions={
+                "execute": ToolAction(
+                    tool_names=("write_record",),
+                    completed_state="completed",
+                    in_progress_state="executing",
+                )
+            },
+        )
+        def summarize_missing_state(content):
+            return {"x": 1}
+
+
+def test_tool_action_requires_typed_content_and_unique_managed_state() -> None:
+    with pytest.raises(ValueError, match="requires a content_schema"):
+
+        @artifact(
+            description="Test fixture artifact.",
+            type="test_tool_action_missing_content_schema",
+            label="Test",
+            actions={"completed": StateAction(), "discarded": StateAction()},
+            backend_actions=("execute",),
+            tool_actions={
+                "execute": ToolAction(
+                    tool_names=("write_record",),
+                    completed_state="completed",
+                    in_progress_state="executing",
+                )
+            },
+        )
+        def summarize_missing_content_schema(content):
+            return {"x": 1}
+
+    class MyContent(BaseModel):
+        value: str
+
+    with pytest.raises(ValueError, match="both manage state key"):
+
+        @artifact(
+            description="Test fixture artifact.",
+            type="test_tool_action_state_collision",
+            label="Test",
+            content_schema=MyContent,
+            actions={
+                "completed": StateAction(),
+                "discarded": StateAction(),
+            },
+            backend_actions=("execute", "retry"),
+            tool_actions={
+                "execute": ToolAction(
+                    tool_names=("write_record",),
+                    completed_state="completed",
+                    in_progress_state="executing",
+                ),
+                "retry": ToolAction(
+                    tool_names=("write_record",),
+                    completed_state="completed",
+                    in_progress_state="retrying",
+                ),
+            },
+        )
+        def summarize_state_collision(content):
+            return {"x": 1}
+
+    with pytest.raises(ValueError, match="derives state key"):
+
+        @artifact(
+            description="Test fixture artifact.",
+            type="test_tool_action_internal_state_collision",
+            label="Test",
+            content_schema=MyContent,
+            actions={
+                "completed": StateAction(),
+                "discarded": StateAction(),
+            },
+            backend_actions=("execute",),
+            tool_actions={
+                "execute": ToolAction(
+                    tool_names=("write_record",),
+                    completed_state="completed",
+                    in_progress_state="completed",
+                ),
+            },
+        )
+        def summarize_internal_state_collision(content):
+            return {"x": 1}
+
+
+def test_tool_action_can_omit_discard_and_declares_lease_budget() -> None:
+    type_name = "test_tool_action_without_discard"
+
+    class MyContent(BaseModel):
+        value: str
+
+    try:
+
+        @artifact(
+            description="Test fixture artifact.",
+            type=type_name,
+            label="Test",
+            content_schema=MyContent,
+            actions={"completed": StateAction()},
+            backend_actions=("execute",),
+            tool_actions={
+                "execute": ToolAction(
+                    tool_names=("write_record",),
+                    completed_state="completed",
+                    in_progress_state="executing",
+                    discarded_state=None,
+                    lease_timeout_seconds=1200,
+                )
+            },
+        )
+        def summarize(content):
+            return {"x": 1}
+
+        config = get_artifact_tool_action_config(type_name, "execute")
+        assert config is not None
+        assert config.discarded_state is None
+        assert config.discarded_at_state is None
+        assert config.lease_timeout_seconds == 1200
+    finally:
+        _teardown(type_name)
+
+
 @pytest.mark.parametrize("artifact_type", ["1_report", "report-name"])
 def test_artifact_type_must_be_a_valid_xml_tag(artifact_type: str):
     with pytest.raises(ValueError, match="XML tag name"):
@@ -286,6 +491,19 @@ def test_backend_actions_are_validated_without_coercion(backend_action):
             type="test_invalid_backend_action",
             label="Test",
             backend_actions=(backend_action,),
+        )
+        def summarize(content):
+            return {"x": 1}
+
+
+def test_backend_actions_reject_duplicates() -> None:
+    with pytest.raises(ValueError, match="cannot contain duplicates"):
+
+        @artifact(
+            description="Test fixture artifact.",
+            type="test_duplicate_backend_actions",
+            label="Test",
+            backend_actions=("create", "create"),
         )
         def summarize(content):
             return {"x": 1}

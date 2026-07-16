@@ -1,9 +1,10 @@
 from pydantic import ValidationError
 import pytest
 
+from framework.artifacts.action_metadata import ARTIFACT_REVIEW_APPROVAL_SOURCE, resolve_artifact_action_surface
 from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.preview import compute_artifact_preview
-from framework.artifacts.specs import get_content_schema, normalize_artifact_content
+from framework.artifacts.specs import get_artifact_tool_action_config, get_content_schema, normalize_artifact_content
 from framework.artifacts.summarizers import get_summarizer
 from framework.registry import tool_registry
 from framework.streaming.artifact_parsers import parse_artifact_xml
@@ -25,6 +26,23 @@ CrmChangeContent = get_content_schema("crm_change")
 DraftCustomFieldContent = get_content_schema("draft_custom_field")
 
 
+def test_crm_drafts_declare_app_owned_backend_actions() -> None:
+    assert get_artifact_default("crm_change").backend_actions == ("apply", "discard")
+    assert get_artifact_default("draft_custom_field").backend_actions == ("create", "discard")
+    crm_action = get_artifact_tool_action_config("crm_change", "apply")
+    assert crm_action is not None
+    assert crm_action.tool_names == ("get_record", "create_record", "update_record", "delete_record")
+    assert ARTIFACT_REVIEW_APPROVAL_SOURCE == "artifact_review"
+    assert resolve_artifact_action_surface("crm_change").action_metadata["apply"] == {
+        "route": "backend",
+        "triggers_follow_up": False,
+        "method": "POST",
+        "path": "/artifacts/{artifact_id}/crm-change/apply",
+        "tool_names": ["get_record", "create_record", "update_record", "delete_record"],
+        "approval_source": "artifact_review",
+    }
+
+
 def test_crm_change_schema_accepts_and_summarizes_update():
     content = CrmChangeContent.model_validate(
         {
@@ -40,7 +58,6 @@ def test_crm_change_schema_accepts_and_summarizes_update():
                     "new_value": "2027-01-01",
                 }
             ],
-            "target_crms": ["salesforce"],
         }
     )
 
@@ -48,7 +65,7 @@ def test_crm_change_schema_accepts_and_summarizes_update():
 
     assert summary == {
         "title": "Update account: Acme",
-        "subtitle": "1 field(s) · syncs to salesforce",
+        "subtitle": "1 field(s)",
     }
 
 
@@ -63,7 +80,7 @@ def test_crm_change_schema_rejects_invalid_record_id_contracts():
                 "object_type": "accounts",
                 "record_id": "acct-1",
                 "record_name": "Acme",
-                "changes": [{"field": "accountName", "new_value": "Acme"}],
+                "changes": [{"field": "accountName", "old_value": None, "new_value": "Acme"}],
             }
         )
 
@@ -74,7 +91,18 @@ def test_crm_change_schema_rejects_invalid_record_id_contracts():
                 "object_type": "accounts",
                 "record_id": " acct-1 ",
                 "record_name": "Acme",
-                "changes": [{"field": "accountName", "new_value": "Acme"}],
+                "changes": [{"field": "accountName", "old_value": "Old", "new_value": "Acme"}],
+            }
+        )
+
+    with pytest.raises(ValidationError):
+        CrmChangeContent.model_validate(
+            {
+                "operation": "update",
+                "object_type": "accounts",
+                "record_id": 123,
+                "record_name": "Acme",
+                "changes": [{"field": "accountName", "old_value": "Old", "new_value": "Acme"}],
             }
         )
 
@@ -111,7 +139,54 @@ def test_crm_change_schema_rejects_padded_field_names():
                 "operation": "create",
                 "object_type": "accounts",
                 "record_name": "Acme",
-                "changes": [{"field": " accountName ", "new_value": "Acme"}],
+                "changes": [{"field": " accountName ", "old_value": None, "new_value": "Acme"}],
+            }
+        )
+
+
+def test_crm_change_schema_rejects_duplicate_field_changes():
+    with pytest.raises(ValidationError, match="duplicate field names"):
+        CrmChangeContent.model_validate(
+            {
+                "operation": "update",
+                "object_type": "accounts",
+                "record_id": "acct-1",
+                "record_name": "Acme",
+                "changes": [
+                    {
+                        "field": "renewalDate",
+                        "old_value": "2026-01-01",
+                        "new_value": "2026-07-01",
+                    },
+                    {
+                        "field": "renewalDate",
+                        "old_value": "2026-01-01",
+                        "new_value": "2026-08-01",
+                    },
+                ],
+            }
+        )
+
+
+def test_crm_change_schema_requires_reviewed_old_values():
+    with pytest.raises(ValidationError, match="old_value"):
+        CrmChangeContent.model_validate(
+            {
+                "operation": "update",
+                "object_type": "accounts",
+                "record_id": "acct-1",
+                "record_name": "Acme",
+                "changes": [{"field": "accountName", "new_value": "New Acme"}],
+            }
+        )
+
+    with pytest.raises(ValidationError, match="create changes must use null old_value"):
+        CrmChangeContent.model_validate(
+            {
+                "operation": "create",
+                "object_type": "accounts",
+                "record_name": "Acme",
+                "changes": [{"field": "accountName", "old_value": "Old Acme", "new_value": "Acme"}],
             }
         )
 
@@ -143,6 +218,32 @@ def test_draft_custom_field_schema_and_summary_enforce_options_contract():
 
 
 @pytest.mark.parametrize(
+    "overrides, message",
+    [
+        ({"label": " Renewal tier "}, "surrounding whitespace"),
+        ({"description": " Help text "}, "surrounding whitespace"),
+        ({"options": ["Gold", "Gold"]}, "duplicates"),
+        ({"options": ["Gold", " Silver "]}, "exact strings"),
+    ],
+)
+def test_custom_field_schema_matches_tool_validation(
+    overrides: dict[str, object],
+    message: str,
+):
+    with pytest.raises(ValidationError, match=message):
+        DraftCustomFieldContent.model_validate(
+            {
+                "object_type": "accounts",
+                "label": "Renewal tier",
+                "field_type": "picklist",
+                "description": "Help text",
+                "options": ["Gold", "Silver"],
+                **overrides,
+            }
+        )
+
+
+@pytest.mark.parametrize(
     ("artifact_type", "xml", "assertion"),
     [
         (
@@ -154,14 +255,9 @@ def test_draft_custom_field_schema_and_summary_enforce_options_contract():
   <record_id>acct-1</record_id>
   <record_name>Acme</record_name>
   <changes>[{"field":"renewalDate","label":"Renewal Date","old_value":"2026-01-01","new_value":"2027-01-01"}]</changes>
-  <target_crms>["salesforce"]</target_crms>
 </crm_change>
 """,
-            lambda content: (
-                len(content["changes"]) == 1
-                and content["changes"][0]["field"] == "renewalDate"
-                and content["target_crms"] == ["salesforce"]
-            ),
+            lambda content: len(content["changes"]) == 1 and content["changes"][0]["field"] == "renewalDate",
         ),
         (
             "crm_change",
@@ -170,8 +266,7 @@ def test_draft_custom_field_schema_and_summary_enforce_options_contract():
   <operation>create</operation>
   <object_type>contacts</object_type>
   <record_name>Ada Lovelace</record_name>
-  <changes>[{"field":"firstName","new_value":"Ada"},{"field":"lastName","new_value":"Lovelace"}]</changes>
-  <target_crms>["salesforce"]</target_crms>
+  <changes>[{"field":"firstName","old_value":null,"new_value":"Ada"},{"field":"lastName","old_value":null,"new_value":"Lovelace"}]</changes>
 </crm_change>
 """,
             lambda content: len(content["changes"]) == 2 and content["record_id"] is None,

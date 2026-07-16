@@ -24,6 +24,7 @@ from sqlalchemy.exc import IntegrityError, InvalidRequestError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
 from sqlalchemy.orm import sessionmaker
 
+from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.specs import normalize_artifact_state
 from framework.database._agent_catalog_mixin import _AgentCatalogMixin
 from framework.database._catalog_mixin import _ContentCatalogMixin
@@ -2182,6 +2183,8 @@ class PostgreSQLDatabase(
         artifact_id: str,
         state: dict[str, Any],
         expected_state: dict[str, Any],
+        *,
+        expected_content: dict[str, Any] | None = None,
     ) -> tuple[ArtifactData | None, dict[str, Any], bool]:
         """Update artifact state under lock only if expected current state values still match."""
         try:
@@ -2193,8 +2196,11 @@ class PostgreSQLDatabase(
                 if not db_artifact:
                     return None, {}, False
 
+                current_content = db_artifact.content if isinstance(db_artifact.content, dict) else {}
                 previous_state = dict(db_artifact.state) if isinstance(db_artifact.state, dict) else {}
-                matches = all(previous_state.get(key) == value for key, value in expected_state.items())
+                matches = (expected_content is None or json_values_equal(current_content, expected_content)) and all(
+                    json_values_equal(previous_state.get(key), value) for key, value in expected_state.items()
+                )
                 if not matches:
                     return self._artifact_to_data(db_artifact), previous_state, False
 
@@ -2318,6 +2324,7 @@ class PostgreSQLDatabase(
         expected_state: dict[str, Any],
         system_events: Sequence[dict[str, Any]] = (),
         *,
+        expected_content: dict[str, Any] | None = None,
         system_event_builder: Callable[
             [ArtifactData, dict[str, Any]],
             Awaitable[Sequence[dict[str, Any]]] | Sequence[dict[str, Any]],
@@ -2334,8 +2341,11 @@ class PostgreSQLDatabase(
                 if not db_artifact:
                     return None, {}, False
 
+                current_content = db_artifact.content if isinstance(db_artifact.content, dict) else {}
                 previous_state = dict(db_artifact.state) if isinstance(db_artifact.state, dict) else {}
-                matches = all(previous_state.get(key) == value for key, value in expected_state.items())
+                matches = (expected_content is None or json_values_equal(current_content, expected_content)) and all(
+                    json_values_equal(previous_state.get(key), value) for key, value in expected_state.items()
+                )
                 if not matches:
                     return self._artifact_to_data(db_artifact), previous_state, False
 

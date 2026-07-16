@@ -5,7 +5,7 @@ from unittest.mock import AsyncMock
 
 import pytest
 
-from app.endpoints import artifacts
+from app.endpoints import _artifact_action_helpers as action_helpers, artifacts
 from framework.artifacts import follow_up
 from framework.goals.models import GoalRunData, GoalSnapshot
 from framework.services.outbox_handlers import (
@@ -127,9 +127,9 @@ async def test_artifact_action_does_not_wake_terminal_goal(monkeypatch: pytest.M
 
 async def test_artifact_action_goal_progress_queue_uses_outbox(monkeypatch: pytest.MonkeyPatch) -> None:
     enqueue_outbox = AsyncMock(return_value="outbox_1")
-    monkeypatch.setattr(artifacts, "enqueue_outbox", enqueue_outbox)
+    monkeypatch.setattr(action_helpers, "enqueue_outbox", enqueue_outbox)
 
-    await artifacts._queue_goal_progress_after_artifact_action(
+    await action_helpers.queue_goal_progress_after_artifact_action(
         conversation_id="conv_1",
         user_id="auth0|user_1",
         artifact_action_part_id="ctx_action_art_1_sent",
