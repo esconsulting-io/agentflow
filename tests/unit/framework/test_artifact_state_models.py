@@ -108,15 +108,15 @@ def test_draft_skill_state_accepts_stream_completion():
     assert normalized["stream_status"] == "complete"
 
 
-def test_draft_artifact_renderer_state_accepts_pull_request_submission():
+def test_draft_artifact_renderer_state_accepts_saved_artifact():
     normalized = normalize_artifact_state(
         "draft_artifact_renderer",
         {
-            "submitted": True,
-            "submitted_at": "2026-07-15T12:00:00+00:00",
-            "pull_request_url": "https://github.com/SynclyUS/snc-spa/pull/123",
+            "saved": True,
+            "saved_at": "2026-07-15T12:00:00+00:00",
+            "saved_artifact_id": "11111111-2222-3333-4444-555555555555",
         },
     )
 
-    assert normalized["submitted"] is True
-    assert normalized["pull_request_url"] == "https://github.com/SynclyUS/snc-spa/pull/123"
+    assert normalized["saved"] is True
+    assert normalized["saved_artifact_id"] == "11111111-2222-3333-4444-555555555555"

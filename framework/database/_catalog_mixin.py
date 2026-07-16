@@ -344,6 +344,8 @@ class _ContentCatalogMixin:
         supports_streaming: bool = True,
         display_mode: str = "panel",
         summarizer_name: str | None = None,
+        render_spec: dict[str, Any] | None = None,
+        example_content: dict[str, Any] | None = None,
         created_by_user_id: str | None = None,
         available: bool = True,
     ) -> dict[str, Any]:
@@ -368,11 +370,13 @@ class _ContentCatalogMixin:
                         "supports_streaming": supports_streaming,
                         "display_mode": display_mode,
                         "summarizer_name": summarizer_name,
+                        "render_spec": json.dumps(render_spec) if render_spec is not None else None,
+                        "example_content": json.dumps(example_content) if example_content is not None else None,
                         "created_by_user_id": created_by_user_id,
                         "available": available,
                         "is_active": True,
                     },
-                    jsonb_fields=frozenset({"actions", "review_resolves_on"}),
+                    jsonb_fields=frozenset({"actions", "review_resolves_on", "render_spec", "example_content"}),
                     update_fields=frozenset(
                         {
                             "name",
@@ -388,6 +392,8 @@ class _ContentCatalogMixin:
                             "supports_streaming",
                             "display_mode",
                             "summarizer_name",
+                            "render_spec",
+                            "example_content",
                             "is_active",
                         }
                     ),
@@ -416,7 +422,7 @@ class _ContentCatalogMixin:
                 cols = (
                     "id::text, name, description, body, label, icon, default_status, "
                     "in_progress_status, actions, requires_review, review_resolves_on, "
-                    "supports_streaming, display_mode, summarizer_name, available, "
+                    "supports_streaming, display_mode, summarizer_name, render_spec, example_content, available, "
                     "created_by_user_id, created_at, updated_at"
                 )
                 if id:
@@ -448,7 +454,7 @@ class _ContentCatalogMixin:
                 cols = (
                     "id::text, name, description, body, label, icon, default_status, "
                     "in_progress_status, actions, requires_review, review_resolves_on, "
-                    "supports_streaming, display_mode, summarizer_name, available, "
+                    "supports_streaming, display_mode, summarizer_name, render_spec, example_content, available, "
                     "created_by_user_id, created_at, updated_at"
                 )
                 result = await session.execute(
@@ -477,6 +483,8 @@ class _ContentCatalogMixin:
         supports_streaming: bool = True,
         display_mode: str = "panel",
         summarizer_name: str | None = None,
+        render_spec: dict[str, Any] | None = None,
+        example_content: dict[str, Any] | None = None,
         created_by_user_id: str | None,
         available: bool,
     ) -> dict[str, Any]:
@@ -495,6 +503,8 @@ class _ContentCatalogMixin:
             supports_streaming=supports_streaming,
             display_mode=display_mode,
             summarizer_name=summarizer_name,
+            render_spec=render_spec,
+            example_content=example_content,
             created_by_user_id=created_by_user_id,
             available=available,
         )
@@ -515,6 +525,8 @@ class _ContentCatalogMixin:
         supports_streaming: bool | None = None,
         display_mode: str | None = None,
         summarizer_name: str | None = None,
+        render_spec: dict[str, Any] | None = None,
+        example_content: dict[str, Any] | None = None,
     ) -> dict[str, Any] | None:
         sets: list[str] = []
         params: dict[str, Any] = {"id": artifact_id}
@@ -554,6 +566,12 @@ class _ContentCatalogMixin:
         if summarizer_name is not None:
             sets.append("summarizer_name = :summarizer_name")
             params["summarizer_name"] = summarizer_name
+        if render_spec is not None:
+            sets.append("render_spec = CAST(:render_spec AS jsonb)")
+            params["render_spec"] = json.dumps(render_spec)
+        if example_content is not None:
+            sets.append("example_content = CAST(:example_content AS jsonb)")
+            params["example_content"] = json.dumps(example_content)
         if not sets:
             return await self.get_db_artifact(id=artifact_id, include_unavailable=True)
         sets.append("updated_at = CURRENT_TIMESTAMP")

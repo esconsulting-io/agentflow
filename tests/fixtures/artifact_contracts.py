@@ -19,10 +19,16 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
         "files": [],
     },
     "draft_artifact_renderer": {
-        "artifact_type_id": "account_snapshot",
-        "component_source": "<template><div>Account snapshot</div></template>",
-        "example_content": {"summary": "Account is healthy."},
-        "preview_html": "<!doctype html><html><body><main>Account snapshot</main></body></html>",
+        "render_spec": {
+            "fields": [
+                {"key": "health", "label": "Health", "kind": "status"},
+                {"key": "summary", "label": "Summary", "kind": "text"},
+            ]
+        },
+        "example_content": {
+            "health": "Healthy",
+            "summary": "Account is healthy.",
+        },
     },
     "draft_task": {"name": "Follow up"},
     "crm_change": {

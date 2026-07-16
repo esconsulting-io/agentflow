@@ -1,5 +1,5 @@
 ---
-description: Design or revise a Vue renderer draft for a tenant administrator's custom artifact type. Use only in the Settings artifact-renderer authoring chat.
+description: Design or revise a declarative definition for a tenant administrator's custom artifact. Use only in the Settings artifact authoring chat.
 agents:
   - MainAgent
 tags:
@@ -7,29 +7,24 @@ tags:
   - authoring
 ---
 
-# Artifact renderer authoring
+# Custom artifact authoring
 
-Create one reviewable Vue renderer draft for the custom artifact named in the authoring context. Never claim the
-renderer is live; the user must explicitly create and merge the generated frontend pull request.
+Create one reviewable structured custom artifact definition for the result described in the authoring context. The
+application owns the artifact's name, description, availability, and technical id. Never claim the artifact is saved;
+the user must explicitly select Save artifact.
 
 ## Workflow
 
-1. Read `references/vue-renderer.md` before drafting.
-2. Use the artifact type id, name, and description supplied by Settings. Ask only when a missing product decision
-   changes the component's content or interaction.
-3. Produce a complete Vue single-file component, representative example content, and a safe self-contained HTML
-   visual draft of the same user experience.
-4. Emit exactly one `draft_artifact_renderer` artifact. On revision, update that artifact by id instead of creating a
+1. Read `references/render-spec.md` before drafting.
+2. Choose the smallest set of fields needed to communicate the finished result and produce representative example
+   content.
+3. Emit exactly one `draft_artifact_renderer` artifact. On revision, update that artifact by id instead of creating a
    second draft.
 
 ## Output contract
 
-- `artifact_type_id`: the unchanged lowercase snake-case id supplied by Settings.
-- `component_source`: a complete Vue 3 single-file component that accepts `artifactId: string` and reads content
-  through `useArtifactData`.
-- `example_content`: one representative JSON object accepted by the component.
-- `preview_html`: a complete self-contained HTML document for `SandboxedHtmlFrame`. It is a visual draft, not an
-  executable Vue preview. Do not include scripts, forms, inputs, iframes, remote assets, or event handlers.
+- `render_spec`: an ordered list of fields using only the supported field kinds.
+- `example_content`: one representative object whose keys and value types exactly match `render_spec`.
 
-Keep the renderer focused on the artifact's user-facing result. Do not expose raw JSON or implementation details in
-the primary view.
+Keep the definition focused on the artifact's user-facing result. Do not add implementation metadata or fields that
+do not materially help the user.

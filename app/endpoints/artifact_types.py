@@ -30,12 +30,24 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.artifacts import Artifact, get_all_schemas, get_artifact, get_event_actions, list_artifacts
 from framework.artifacts.action_metadata import resolve_artifact_action_surface
+from framework.artifacts.custom_renderer import (
+    CUSTOM_ARTIFACT_DRAFT_TYPE,
+    CustomArtifactDefinition,
+    build_custom_artifact_teaching_prompt,
+)
 from framework.artifacts.defaults import get_artifact_runtime_config
 from framework.artifacts.manifest import artifact_manifests
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from framework.services.access_control_service import require_conversation_access
+from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
 from framework.services.conversation_service import ConversationService
+from framework.services.custom_artifact_service import (
+    CustomArtifactDraftInvalidError,
+    CustomArtifactDraftNotFoundError,
+    finalize_custom_artifact_draft,
+)
 from framework.streaming.artifact_parsers import invalidate_tenant_artifact_type_cache
 
 
@@ -157,6 +169,8 @@ def _spec_to_dict(spec: Artifact, *, agents: list[str], include_body: bool = Fal
         "stream_progress": runtime_config["stream_progress"],
         "stream_result": runtime_config["stream_result"],
         "summarizer_name": spec.summarizer_name,
+        "render_spec": spec.render_spec,
+        "example_content": spec.example_content,
         "available": spec.available,
         "origin": "user" if custom else "system",
         "editable": custom,
@@ -351,6 +365,35 @@ async def create_artifact_type(
     return await _spec_with_agents(db, spec, include_body=True)
 
 
+@router.post("/artifact-types/from-draft/{draft_id}", summary="Save Custom Artifact Draft")
+async def create_artifact_type_from_draft(
+    draft_id: str = Path(..., description="Custom artifact draft instance id"),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+):
+    await _require_artifact_type_write(current_user)
+    db = await get_database()
+    draft = await db.get_artifact(draft_id)
+    if draft is None or draft.artifact_type != CUSTOM_ARTIFACT_DRAFT_TYPE:
+        raise HTTPException(status_code=404, detail="Custom artifact draft not found.")
+    await require_conversation_access(
+        draft.conversation_id,
+        current_user.user_id,
+        required_access_level=ARTIFACT_WRITE_ACCESS_LEVEL,
+    )
+    try:
+        artifact_id = await finalize_custom_artifact_draft(draft_id, user_id=current_user.user_id)
+    except CustomArtifactDraftNotFoundError as exc:
+        raise HTTPException(status_code=404, detail="Custom artifact draft not found.") from exc
+    except CustomArtifactDraftInvalidError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
+
+    _invalidate_artifact_catalog_caches(current_user.tenant_name)
+    spec = await get_artifact(db, str(artifact_id), include_unavailable=True)
+    if spec is None:
+        raise HTTPException(status_code=500, detail="Saved custom artifact not found.")
+    return await _spec_with_agents(db, spec, include_body=True)
+
+
 @router.put("/artifact-types/{id_or_name}", summary="Update Tenant Artifact Type")
 async def update_artifact_type(
     request: ArtifactTypeUpdateRequest,
@@ -363,6 +406,13 @@ async def update_artifact_type(
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
     _guard_editable_artifact(spec)
+    if spec.render_spec is not None:
+        unsupported_fields = request.model_fields_set - {"label", "description"}
+        if unsupported_fields:
+            raise HTTPException(
+                status_code=409,
+                detail="Custom artifact definitions are immutable. Only the name and description can be edited.",
+            )
     next_requires_review = request.requires_review if request.requires_review is not None else spec.requires_review
     if request.review_resolves_on is not None:
         next_review_resolves_on = request.review_resolves_on
@@ -379,10 +429,25 @@ async def update_artifact_type(
         requires_review=next_requires_review,
         review_resolves_on=next_review_resolves_on,
     )
+    body_update = request.body
+    if spec.render_spec is not None and (request.label is not None or request.description is not None):
+        definition = CustomArtifactDefinition.model_validate(
+            {
+                "render_spec": spec.render_spec,
+                "example_content": spec.example_content,
+            }
+        )
+        body_update = build_custom_artifact_teaching_prompt(
+            name=spec.name,
+            label=request.label if request.label is not None else spec.label,
+            description=request.description if request.description is not None else spec.description,
+            render_spec=definition.render_spec,
+            example_content=definition.example_content,
+        )
     row = await db.update_db_artifact(
         spec.id,
         description=request.description,
-        body=request.body,
+        body=body_update,
         label=request.label,
         icon=request.icon,
         default_status=request.default_status,
@@ -420,6 +485,11 @@ async def delete_artifact_type(
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
     _guard_editable_artifact(spec)
+    if spec.render_spec is not None:
+        raise HTTPException(
+            status_code=409,
+            detail="Custom renderer artifacts cannot be deleted. Set the artifact unavailable instead.",
+        )
     # ``delete_db_artifact`` deactivates any agent assignments before the
     # catalog row is soft-deleted.
     deleted = await db.delete_db_artifact(spec.id)

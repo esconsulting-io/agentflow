@@ -418,6 +418,9 @@ async def test_artifact_service_user_state_update_passes_only_delta_after_access
 @pytest.mark.parametrize(
     ("artifact_type", "state_delta", "forbidden_keys"),
     [
+        ("draft_artifact_renderer", {"saved": True}, ["saved"]),
+        ("draft_artifact_renderer", {"saved_at": "2026-07-16T12:00:00+00:00"}, ["saved_at"]),
+        ("draft_artifact_renderer", {"saved_artifact_id": "artifact-id"}, ["saved_artifact_id"]),
         ("automation", {"last_operation": "pause"}, ["last_operation"]),
         ("automation", {"last_operation_at": "2026-06-05T12:00:00+00:00"}, ["last_operation_at"]),
         ("automation", {"launched": True}, ["launched"]),

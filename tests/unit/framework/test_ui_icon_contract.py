@@ -93,6 +93,7 @@ BUILTIN_UI_ICON_KEYS = frozenset(
         "table_cells",
         "timeline",
         "trash",
+        "ui-card",
         "user",
         "user_circle",
         "user_plus",

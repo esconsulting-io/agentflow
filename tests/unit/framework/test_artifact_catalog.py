@@ -42,6 +42,8 @@ def _artifact_row(
             "supports_streaming": supports_streaming,
             "display_mode": display_mode,
             "summarizer_name": summarizer_name,
+            "render_spec": None,
+            "example_content": None,
             "available": True,
             "created_by_user_id": None,
             "created_at": None,

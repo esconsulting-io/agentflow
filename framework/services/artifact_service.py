@@ -9,15 +9,19 @@ and user interaction state.
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
+from functools import cache
 import json
 from typing import Any, Sequence
 import uuid
 
+from framework.artifacts.catalog import get_artifact
 from framework.artifacts.context_writer import (
     _artifact_id_hint,
     build_artifact_action_event_payload,
     build_artifact_summary_event_payload,
 )
+from framework.artifacts.custom_renderer import CustomArtifactRenderSpec, validate_custom_artifact_content
+from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.html_safety import HtmlValidationError, validate_html_canvas_document
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.specs import (
@@ -27,6 +31,7 @@ from framework.artifacts.specs import (
     artifact_tool_action_configs_for_type,
     artifact_tool_action_managed_state_keys,
     get_content_edit_action,
+    get_content_schema,
     normalize_artifact_content,
     normalize_artifact_state,
 )
@@ -58,6 +63,13 @@ _SERVER_MANAGED_STATE_KEYS = frozenset(
     }
 )
 _SERVER_MANAGED_STATE_KEYS_BY_TYPE: dict[str, frozenset[str]] = {
+    "draft_artifact_renderer": frozenset(
+        {
+            "saved",
+            "saved_at",
+            "saved_artifact_id",
+        }
+    ),
     "draft_linear_issue": frozenset(
         {
             "created",
@@ -221,6 +233,28 @@ def _normalize_content_for_persistence(artifact_type: str, content: dict[str, An
         normalized["duration_seconds"] = result.duration_seconds
         normalized["frame_count"] = result.frame_count
     return normalized
+
+
+@cache
+def _is_code_owned_artifact(artifact_type: str) -> bool:
+    return get_content_schema(artifact_type) is not None or get_artifact_default(artifact_type) is not None
+
+
+async def _validate_content_for_persistence(db: Any, artifact_type: str, content: dict[str, Any]) -> dict[str, Any]:
+    if _is_code_owned_artifact(artifact_type):
+        return _normalize_content_for_persistence(artifact_type, content)
+    spec = await get_artifact(db, artifact_type, include_unavailable=True)
+    if spec is None or spec.render_spec is None:
+        return content
+    try:
+        render_spec = CustomArtifactRenderSpec.model_validate(spec.render_spec)
+        validate_custom_artifact_content(render_spec, content)
+    except ValueError as exc:
+        raise ArtifactContentValidationError(
+            artifact_type,
+            [{"loc": ("content",), "msg": str(exc), "type": "value_error.custom_artifact_content"}],
+        ) from exc
+    return content
 
 
 async def _load_artifact_context_spec(db: Any, artifact_type: str) -> tuple[Any | None, Any | None]:
@@ -502,7 +536,10 @@ class ArtifactService:
         Returns:
             The created ArtifactData
         """
-        normalized_content = _normalize_content_for_persistence(artifact_type, content) if validate_content else content
+        db = await get_database()
+        normalized_content = (
+            await _validate_content_for_persistence(db, artifact_type, content) if validate_content else content
+        )
         normalized_state = normalize_artifact_state(artifact_type, state if state is not None else {})
         artifact = _new_artifact_data(
             conversation_id=conversation_id,
@@ -512,7 +549,6 @@ class ArtifactService:
             artifact_id=artifact_id,
             state=normalized_state,
         )
-        db = await get_database()
         created = await db.create_artifact(artifact)
         await ArtifactService._sync_review_marker(created)
         return created
@@ -529,7 +565,10 @@ class ArtifactService:
         write_context: bool = True,
     ) -> ArtifactData:
         """Create a new artifact and persist its replay summary in the same transaction."""
-        normalized_content = _normalize_content_for_persistence(artifact_type, content) if validate_content else content
+        db = await get_database()
+        normalized_content = (
+            await _validate_content_for_persistence(db, artifact_type, content) if validate_content else content
+        )
         normalized_state = normalize_artifact_state(artifact_type, state if state is not None else {})
         artifact = _new_artifact_data(
             conversation_id=conversation_id,
@@ -539,7 +578,6 @@ class ArtifactService:
             artifact_id=artifact_id,
             state=normalized_state,
         )
-        db = await get_database()
         if write_context:
             system_events = await _build_artifact_summary_events(db, artifact, normalized_content, normalized_state)
             created = await db.create_artifact_with_system_events(artifact, system_events)
@@ -865,7 +903,7 @@ class ArtifactService:
             current = await db.get_artifact(artifact_id)
             if current is None:
                 return None
-            content = _normalize_content_for_persistence(current.artifact_type, content)
+            content = await _validate_content_for_persistence(db, current.artifact_type, content)
         artifact = await db.update_artifact_content(
             artifact_id,
             content,
@@ -920,7 +958,7 @@ class ArtifactService:
             return None
 
         normalized_content = (
-            _normalize_content_for_persistence(current.artifact_type, content) if validate_content else content
+            await _validate_content_for_persistence(db, current.artifact_type, content) if validate_content else content
         )
         spec, summarizer = (
             await _load_artifact_context_spec(db, current.artifact_type) if write_context else (None, None)
@@ -1093,7 +1131,7 @@ class ArtifactService:
             content,
             current_state,
         )
-        normalized_content = _normalize_content_for_persistence(artifact.artifact_type, safe_content)
+        normalized_content = await _validate_content_for_persistence(db, artifact.artifact_type, safe_content)
         server_managed_content_keys = tuple(
             _SERVER_MANAGED_CONTENT_KEYS_BY_TYPE.get(artifact.artifact_type, frozenset())
         )

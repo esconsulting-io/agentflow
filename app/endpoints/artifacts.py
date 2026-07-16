@@ -576,6 +576,7 @@ async def list_artifact_types() -> list[dict]:
                 "actionMetadata": action_surface.action_metadata,
                 "backendActions": list(action_surface.backend_actions),
                 "supportsStreaming": spec.supports_streaming,
+                "renderSpec": spec.render_spec,
                 "autoOpen": runtime_config["auto_open"],
                 "streamProgress": runtime_config["stream_progress"],
                 "streamResult": runtime_config["stream_result"],

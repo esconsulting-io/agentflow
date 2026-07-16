@@ -34,6 +34,8 @@ def _spec(
     review_resolves_on: tuple[str, ...] = (),
     available: bool = True,
     created_by_user_id: str | None = None,
+    render_spec: dict | None = None,
+    example_content: dict | None = None,
 ) -> Artifact:
     return Artifact(
         id=id,
@@ -47,6 +49,8 @@ def _spec(
         actions=dict(actions or {}),
         requires_review=requires_review,
         review_resolves_on=review_resolves_on,
+        render_spec=render_spec,
+        example_content=example_content,
         available=available,
         created_by_user_id=created_by_user_id,
     )
@@ -158,6 +162,116 @@ def test_artifact_type_requests_reject_blank_required_text(field: str) -> None:
 
     with pytest.raises(ValidationError):
         artifact_types_endpoint.ArtifactTypeUpdateRequest(**{field: "   "})
+
+
+@pytest.mark.parametrize("request_type", ["create", "update"])
+def test_artifact_type_mutations_do_not_accept_renderer_definitions(request_type: str) -> None:
+    request = (
+        {
+            "name": "renewal_brief",
+            "description": "Summarize a renewal.",
+            "label": "Renewal brief",
+            "render_spec": {
+                "fields": [
+                    {"key": "health", "label": "Health", "kind": "status"},
+                ]
+            },
+            "example_content": {"health": "Healthy"},
+        }
+        if request_type == "create"
+        else {
+            "render_spec": {
+                "fields": [
+                    {"key": "health", "label": "Health", "kind": "status"},
+                ]
+            },
+            "example_content": {"health": "Healthy"},
+        }
+    )
+    model = (
+        artifact_types_endpoint.ArtifactTypeCreateRequest
+        if request_type == "create"
+        else artifact_types_endpoint.ArtifactTypeUpdateRequest
+    )
+    with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+        model(**request)
+
+
+@pytest.mark.asyncio
+async def test_update_declarative_artifact_rejects_definition_changes(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _require_artifact_type_write(_current_user) -> None:
+        return None
+
+    async def _get_database():
+        return SimpleNamespace()
+
+    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
+        assert include_unavailable is True
+        return _spec(
+            id="77777777-8888-9999-aaaa-bbbbbbbbbbbb",
+            name="custom_artifact",
+            created_by_user_id="auth0|user",
+            render_spec={
+                "fields": [
+                    {"key": "health", "label": "Health", "kind": "status"},
+                ]
+            },
+            example_content={"health": "Healthy"},
+        )
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+
+    with pytest.raises(HTTPException) as exc:
+        await artifact_types_endpoint.update_artifact_type(
+            artifact_types_endpoint.ArtifactTypeUpdateRequest(icon="ui-card"),
+            id_or_name="custom_artifact",
+            current_user=SimpleNamespace(tenant_name="tenant-a"),
+        )
+
+    assert exc.value.status_code == 409
+    assert "immutable" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_delete_declarative_artifact_requires_retirement(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    async def _require_artifact_type_write(_current_user) -> None:
+        return None
+
+    async def _get_database():
+        return SimpleNamespace()
+
+    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
+        assert include_unavailable is True
+        return _spec(
+            id="77777777-8888-9999-aaaa-bbbbbbbbbbbb",
+            name="custom_artifact",
+            created_by_user_id="auth0|user",
+            render_spec={
+                "fields": [
+                    {"key": "health", "label": "Health", "kind": "status"},
+                ]
+            },
+            example_content={"health": "Healthy"},
+        )
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+
+    with pytest.raises(HTTPException) as exc:
+        await artifact_types_endpoint.delete_artifact_type(
+            id_or_name="custom_artifact",
+            current_user=SimpleNamespace(tenant_name="tenant-a"),
+        )
+
+    assert exc.value.status_code == 409
+    assert "unavailable" in exc.value.detail
 
 
 @pytest.mark.asyncio
@@ -476,7 +590,7 @@ async def test_update_artifact_type_resolves_review_markers_when_review_is_disab
 
 
 @pytest.mark.asyncio
-async def test_update_artifact_type_keeps_review_markers_when_review_remains_required(
+async def test_update_declarative_artifact_keeps_review_markers(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     artifact_id = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
@@ -487,6 +601,12 @@ async def test_update_artifact_type_keeps_review_markers_when_review_remains_req
         requires_review=True,
         review_resolves_on=("sent",),
         created_by_user_id="auth0|user",
+        render_spec={
+            "fields": [
+                {"key": "health", "label": "Health", "kind": "status"},
+            ]
+        },
+        example_content={"health": "Healthy"},
     )
     cleanup_calls: list[str] = []
 
@@ -750,6 +870,80 @@ async def test_create_artifact_type_uses_requested_availability_and_starts_unass
     assert response["agents"] == []
     assert response["available"] is available
     assert response["origin"] == "user"
+
+
+@pytest.mark.asyncio
+async def test_create_artifact_type_from_draft_authorizes_and_returns_saved_catalog_row(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    artifact_id = "97e80b87-8bbb-47b2-b3b0-a6cf604f5bf1"
+    access_calls: list[tuple[str, str, str]] = []
+    finalize_calls: list[tuple[str, str]] = []
+
+    class _FakeDB:
+        async def get_artifact(self, draft_id: str):
+            assert draft_id == "draft-1"
+            return SimpleNamespace(
+                artifact_type="draft_artifact_renderer",
+                conversation_id="conversation-1",
+            )
+
+        async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
+            return {row_id: [] for row_id in ids}
+
+    async def _require_artifact_type_write(_current_user) -> None:
+        return None
+
+    async def _get_database():
+        return _FakeDB()
+
+    async def _get_artifact(_db, id_or_name: str, *, include_unavailable: bool = False):
+        assert include_unavailable is True
+        assert id_or_name == artifact_id
+        return _spec(
+            id=artifact_id,
+            name="custom_artifact_97e80b878bbb47b2b3b0a6cf604f5bf1",
+            created_by_user_id="auth0|user",
+            render_spec={
+                "fields": [
+                    {"key": "health", "label": "Health", "kind": "status"},
+                ]
+            },
+            example_content={"health": "Healthy"},
+        )
+
+    async def _require_conversation_access(
+        conversation_id: str,
+        user_id: str,
+        *,
+        required_access_level: str,
+    ) -> None:
+        access_calls.append((conversation_id, user_id, required_access_level))
+
+    async def _finalize_custom_artifact_draft(draft_id: str, *, user_id: str):
+        finalize_calls.append((draft_id, user_id))
+        return artifact_id
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
+    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
+    monkeypatch.setattr(artifact_types_endpoint, "require_conversation_access", _require_conversation_access)
+    monkeypatch.setattr(
+        artifact_types_endpoint,
+        "finalize_custom_artifact_draft",
+        _finalize_custom_artifact_draft,
+    )
+    monkeypatch.setattr(artifact_types_endpoint, "_invalidate_artifact_catalog_caches", lambda _tenant: None)
+
+    response = await artifact_types_endpoint.create_artifact_type_from_draft(
+        draft_id="draft-1",
+        current_user=SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
+    )
+
+    assert access_calls == [("conversation-1", "auth0|user", "editor")]
+    assert finalize_calls == [("draft-1", "auth0|user")]
+    assert response["id"] == artifact_id
+    assert response["agents"] == []
 
 
 @pytest.mark.asyncio

@@ -1159,6 +1159,8 @@ class ArtifactModel(Base):
     supports_streaming = Column(Boolean, nullable=False, server_default=sa.text("true"))
     display_mode = Column(String(32), nullable=False, server_default="panel")
     summarizer_name = Column(String(64), nullable=True)
+    render_spec = Column(postgresql.JSONB, nullable=True)
+    example_content = Column(postgresql.JSONB, nullable=True)
     created_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
@@ -1167,6 +1169,14 @@ class ArtifactModel(Base):
 
     __table_args__ = (
         sa.CheckConstraint("display_mode IN ('panel', 'inline')", name="check_artifacts_display_mode"),
+        sa.CheckConstraint(
+            "(render_spec IS NULL) = (example_content IS NULL)",
+            name="ck_artifacts_render_spec_example_pair",
+        ),
+        sa.CheckConstraint(
+            "render_spec IS NULL OR supports_streaming = false",
+            name="ck_artifacts_render_spec_no_streaming",
+        ),
         Index("idx_artifacts_name", "name", unique=True),
         Index("idx_artifacts_available_active", "available", "is_active"),
         Index("idx_artifacts_is_active", "is_active"),

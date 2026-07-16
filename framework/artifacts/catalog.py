@@ -45,6 +45,8 @@ class Artifact:
     supports_streaming: bool = True
     display_mode: str = "panel"
     summarizer_name: str | None = None
+    render_spec: dict[str, Any] | None = None
+    example_content: dict[str, Any] | None = None
     available: bool = True
     created_by_user_id: str | None = None
     created_at: datetime | None = None
@@ -72,6 +74,8 @@ def _row_to_artifact(row) -> Artifact:
         supports_streaming=values["supports_streaming"],
         display_mode=values["display_mode"],
         summarizer_name=values["summarizer_name"],
+        render_spec=dict(values["render_spec"]) if values["render_spec"] is not None else None,
+        example_content=dict(values["example_content"]) if values["example_content"] is not None else None,
         available=values["available"],
         created_by_user_id=values["created_by_user_id"],
         created_at=values["created_at"],
@@ -82,7 +86,7 @@ def _row_to_artifact(row) -> Artifact:
 _SELECT = (
     "SELECT id, name, description, label, icon, body, default_status, "
     "in_progress_status, actions, requires_review, review_resolves_on, "
-    "supports_streaming, display_mode, summarizer_name, available, "
+    "supports_streaming, display_mode, summarizer_name, render_spec, example_content, available, "
     "created_by_user_id, created_at, updated_at "
     "FROM artifacts"
 )
@@ -109,6 +113,7 @@ async def list_artifacts(
                 "SELECT a.id, a.name, a.description, a.label, a.icon, a.body, "
                 "a.default_status, a.in_progress_status, a.actions, a.requires_review, "
                 "a.review_resolves_on, a.supports_streaming, a.display_mode, a.summarizer_name, "
+                "a.render_spec, a.example_content, "
                 "a.available, "
                 "a.created_by_user_id, a.created_at, a.updated_at "
                 "FROM artifacts a "
