@@ -18,6 +18,12 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
         "tags": [],
         "files": [],
     },
+    "draft_artifact_renderer": {
+        "artifact_type_id": "account_snapshot",
+        "component_source": "<template><div>Account snapshot</div></template>",
+        "example_content": {"summary": "Account is healthy."},
+        "preview_html": "<!doctype html><html><body><main>Account snapshot</main></body></html>",
+    },
     "draft_task": {"name": "Follow up"},
     "crm_change": {
         "operation": "update",
