@@ -19,7 +19,7 @@ from httpx import ASGITransport, AsyncClient
 import pytest
 
 import app.endpoints.llm as llm_endpoint
-from app.middleware.auth0_middleware import get_current_user
+from app.middleware.auth0_middleware import get_current_principal, get_current_user
 from framework.context.tool_context import clear_context
 from framework.llm.litellm_service import _resolve_usage_agent_id
 from framework.services.service_registry import ServiceRegistry
@@ -120,11 +120,15 @@ def failing_llm_service(monkeypatch) -> _RecordingLLMService:
 def _client() -> AsyncClient:
     app = FastAPI()
     app.include_router(llm_endpoint.router)
-    app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
+    principal = authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|attribution-user"),
         email="attribution@example.com",
         tenant_name="test-tenant",
     )
+    app.dependency_overrides[get_current_user] = lambda: principal
+    # /llm/chat authenticates via get_current_principal (it also serves
+    # machine-token backends); the sibling endpoints stay user-only.
+    app.dependency_overrides[get_current_principal] = lambda: principal
     return AsyncClient(transport=ASGITransport(app=app), base_url="http://test")
 
 

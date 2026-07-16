@@ -3,6 +3,7 @@ from __future__ import annotations
 from fastapi.routing import APIRoute
 
 from app.endpoints.execution import router as execution_router
+from app.endpoints.llm import router as llm_router
 from app.endpoints.management import router as management_router
 from app.endpoints.meta import router as meta_router
 from app.endpoints.subagents import router as subagents_router
@@ -22,6 +23,19 @@ def test_chat_route_uses_current_principal_dependency() -> None:
     dependency_calls = {dependency.call for dependency in route.dependant.dependencies}
 
     assert get_current_principal in dependency_calls
+
+
+def test_llm_chat_route_uses_current_principal_dependency() -> None:
+    # /llm/chat is a plain ephemeral completion; service backends (journey
+    # orchestration, eval runners) call it with client-credentials machine
+    # tokens, so it accepts machine principals like /agent/{id}/chat does.
+    # Endpoint code still gates machines through
+    # require_user_or_scoped_machine_principal(agentflow:agent:chat).
+    route = _get_route(llm_router, "/llm/chat")
+    dependency_calls = {dependency.call for dependency in route.dependant.dependencies}
+
+    assert get_current_principal in dependency_calls
+    assert get_current_user not in dependency_calls
 
 
 def test_direct_tool_route_uses_current_principal_dependency() -> None:

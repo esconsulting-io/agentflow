@@ -13,9 +13,11 @@ import litellm
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
 
 from app.endpoints.principal_guards import (
+    MACHINE_AGENT_CHAT_SCOPE,
     MACHINE_LLM_KEY_RESOLVE_SCOPE,
     require_scoped_machine_principal,
     require_tenant_admin_principal,
+    require_user_or_scoped_machine_principal,
 )
 from app.endpoints.shared import SuccessResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
@@ -331,7 +333,15 @@ def _extract_finish_reason(chunk: Any) -> str | None:
 
 
 @router.post("/chat")
-async def llm_chat(request: LLMChatRequest, current_user: AuthenticatedPrincipal = Depends(get_current_user)):
+async def llm_chat(request: LLMChatRequest, current_user: AuthenticatedPrincipal = Depends(get_current_principal)):
+    # Machine tokens must carry the same chat-execution scope as /agent/{id}/chat
+    # and direct tool-run. get_current_principal verifies the token and captures
+    # scopes, but does not enforce endpoint-specific grants.
+    require_user_or_scoped_machine_principal(
+        current_user,
+        required_scope=MACHINE_AGENT_CHAT_SCOPE,
+        detail="Machine token is missing required scope for LLM chat execution.",
+    )
     handler_start = time.perf_counter()
     agent_id = _request_agent_id_or_422(request.agent_id)
     try:
