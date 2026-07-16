@@ -16,7 +16,6 @@ from framework.database.base import (
     AGENT_REASONING_PART_TYPE,
     AGENT_TEXT_PART_TYPE,
     AGENT_TRANSCRIPT_PART_TYPES,
-    SYSTEM_EVENT_PART_TYPE,
     SYSTEM_EVENT_PART_TYPES,
     ConversationPartData,
     ConversationRunData,
@@ -35,6 +34,7 @@ from framework.services.execution_contract import (
     is_execution_response_part_type,
     validate_terminal_outcome,
 )
+from framework.services.system_events import project_system_event_timeline_metadata
 from framework.tools.progress import get_live_stream_content_type
 
 logger = get_logger()
@@ -1385,71 +1385,24 @@ class TimelineBuilder:
 
     @staticmethod
     def _system_event_metadata(extra: dict[str, Any]) -> dict[str, Any]:
-        """Build the timeline metadata for a durable ``system_event`` part.
-
-        Every system event carries ``trigger_type``. ``history_compaction``
-        events additionally carry the data the SPA needs to render the
-        "History summarized — N earlier turns compacted" divider and tint the
-        turns the checkpoint covers: ``covered_until_seq`` (the boundary up to
-        which earlier turns were folded into the summary), ``compacted_count``
-        (how many messages were folded), the agent-facing ``summary_text``, and
-        the server-authored ``trigger_display`` label. These are surfaced only
-        when present so non-compaction events keep their minimal shape.
-        """
-        trigger_type = str(extra.get("trigger_type", SYSTEM_EVENT_PART_TYPE))
-        metadata: dict[str, Any] = {"trigger_type": trigger_type}
+        """Build the timeline metadata for a registered durable system event."""
+        projection = project_system_event_timeline_metadata(extra)
+        metadata = dict(projection.metadata)
         trigger_link = TimelineBuilder._trigger_link_metadata(extra)
         if trigger_link is not None:
             metadata["trigger_link"] = trigger_link
-        if trigger_type == "chat_configuration_changed":
-            for key in (
-                "trigger_display",
-                "chat_change_kind",
-                "chat_change_from_id",
-                "chat_change_to_id",
-                "chat_change_from",
-                "chat_change_to",
-                "chat_change_model_id",
-                "chat_change_model_provider",
-                "icon",
-                "icon_color",
-            ):
-                value = extra.get(key)
-                if isinstance(value, str) and value:
-                    metadata[key] = value
-            return metadata
-        if trigger_type != "history_compaction":
-            return metadata
-        trigger_display = extra.get("trigger_display")
-        if isinstance(trigger_display, str) and trigger_display:
-            metadata["trigger_display"] = trigger_display
-        # ``covered_until_seq`` and ``compacted_count`` are written together with
-        # the compaction event in ``_record_compaction_event``, so a missing or
-        # malformed value here means the SPA renders an incomplete marker — a
-        # write-side defect that must be visible rather than silently dropped.
-        # ``bool`` is an ``int`` subclass but is never a valid value for either
-        # field, so reject it explicitly.
-        covered_until_seq = extra.get("covered_until_seq")
-        if isinstance(covered_until_seq, int) and not isinstance(covered_until_seq, bool):
-            metadata["covered_until_seq"] = covered_until_seq
-        else:
+        trigger_type = str(metadata["trigger_type"])
+        trigger_display = metadata.get("trigger_display")
+        for field_name in projection.invalid_required_fields:
             logger.warning(
-                "history_compaction event missing/malformed covered_until_seq",
-                data={"covered_until_seq": covered_until_seq, "trigger_display": trigger_display},
+                f"{trigger_type} event missing/malformed {field_name}",
+                data={field_name: extra.get(field_name), "trigger_display": trigger_display},
             )
-        compacted_count = extra.get("compacted_count")
-        if isinstance(compacted_count, int) and not isinstance(compacted_count, bool):
-            metadata["compacted_count"] = compacted_count
-        else:
+        if projection.invalid_internal_action:
             logger.warning(
-                "history_compaction event missing/malformed compacted_count",
-                data={"compacted_count": compacted_count, "trigger_display": trigger_display},
+                f"{trigger_type} event has malformed internal_action",
+                data={"internal_action": extra.get("internal_action"), "trigger_display": trigger_display},
             )
-        # ``summary_text`` is written only when the summary is non-empty, so its
-        # absence is a valid state (count-only marker) and is not logged.
-        summary_text = extra.get("summary_text")
-        if isinstance(summary_text, str) and summary_text.strip():
-            metadata["summary_text"] = summary_text.strip()
         return metadata
 
     @staticmethod

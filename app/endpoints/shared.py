@@ -35,7 +35,6 @@ from framework.agent_request_options import (
     AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS,
     SELECTED_TOOLS_FIELD_DESCRIPTION,
     ToolApprovalPoliciesRequest,
-    validate_reasoning_effort_override as _validate_reasoning_effort_override,
     validate_selected_tools as _validate_selected_tools,
     validate_tool_approval_policy_selection as _validate_tool_approval_policy_selection,
     validate_tool_approval_policy_size as _validate_tool_approval_policy_size,
@@ -55,7 +54,7 @@ from framework.database.base import (
     ConversationRecallMatch,
     validate_conversation_grant_values,
 )
-from framework.llm.model_registry import SupportedModelId, normalize_llm_config, normalize_supported_model_id
+from framework.llm.model_registry import ReasoningEffortValue, SupportedModelId, normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.models import MENTION_KEY_PATTERN
 from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION
@@ -1086,17 +1085,30 @@ async def prompt_block_payloads_for_principal(
     return payloads
 
 
-class ChatConfigurationChangeRequest(BaseModel):
-    """One client-observed chat selector change applied by this turn.
-
-    The server validates the target against the actual route/request target
-    before authoring a durable timeline event. Display labels and icons are
-    deliberately absent: those are resolved from the server catalogs.
-    """
+class ModelChatConfigurationChangeRequest(BaseModel):
+    """One exact model/reasoning configuration transition applied by a turn."""
 
     model_config = ConfigDict(extra="forbid")
 
-    kind: Literal["model", "root_agent"]
+    kind: Literal["model"]
+    from_id: SupportedModelId
+    to_id: SupportedModelId
+    from_reasoning_effort: ReasoningEffortValue
+    to_reasoning_effort: ReasoningEffortValue
+
+    @model_validator(mode="after")
+    def validate_changed_configuration(self) -> "ModelChatConfigurationChangeRequest":
+        if self.from_id == self.to_id and self.from_reasoning_effort == self.to_reasoning_effort:
+            raise ValueError("model chat configuration change must change model or reasoning effort")
+        return self
+
+
+class RootAgentChatConfigurationChangeRequest(BaseModel):
+    """One exact root-agent transition applied by a turn."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["root_agent"]
     from_id: str
     to_id: str
 
@@ -1112,25 +1124,16 @@ class ChatConfigurationChangeRequest(BaseModel):
         return validated
 
     @model_validator(mode="after")
-    def validate_distinct_targets(self) -> "ChatConfigurationChangeRequest":
-        if self.kind == "model":
-            from_id = normalize_supported_model_id(
-                self.from_id,
-                field_name="chat_configuration_changes.from_id",
-                allow_none=False,
-            )
-            to_id = normalize_supported_model_id(
-                self.to_id,
-                field_name="chat_configuration_changes.to_id",
-                allow_none=False,
-            )
-            assert from_id is not None
-            assert to_id is not None
-            self.from_id = from_id
-            self.to_id = to_id
+    def validate_distinct_targets(self) -> "RootAgentChatConfigurationChangeRequest":
         if self.from_id == self.to_id:
             raise ValueError("'from_id' and 'to_id' must differ")
         return self
+
+
+ChatConfigurationChangeRequest = Annotated[
+    ModelChatConfigurationChangeRequest | RootAgentChatConfigurationChangeRequest,
+    Field(discriminator="kind"),
+]
 
 
 class BaseAgentRequest(BaseModel):
@@ -1234,7 +1237,7 @@ class BaseAgentRequest(BaseModel):
     enable_query_rewrite: bool = False
 
     # Reasoning parameters (for GPT-5, o1, etc.)
-    reasoning_effort: str | None = None  # "none", "low", "medium", "high", "xhigh", "max"
+    reasoning_effort: ReasoningEffortValue | None = None
     reasoning_summary: str | None = None  # "auto", "concise", "detailed"
     tool_choice: Literal["auto", "required"] | dict[str, Any] | None = None
 
@@ -1370,11 +1373,6 @@ class BaseAgentRequest(BaseModel):
     @classmethod
     def validate_style_override(cls, value: str | None) -> str | None:
         return validate_style(value) if value is not None else None
-
-    @field_validator("reasoning_effort")
-    @classmethod
-    def validate_reasoning_effort_override(cls, value: str | None) -> str | None:
-        return _validate_reasoning_effort_override(value)
 
     @field_validator("reasoning_summary")
     @classmethod

@@ -7,10 +7,12 @@ import pytest
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL, DEFAULT_TOOL_LLM_MODEL
 from framework.llm.model_registry import (
+    DEFAULT_REASONING_EFFORT,
     ModelSpec,
     SupportedModelId,
     clear_spec_overrides,
     get_canonical_model_id,
+    get_default_reasoning_effort,
     get_model_provider,
     get_model_spec,
     get_supported_model_ids,
@@ -113,6 +115,39 @@ def test_openai_release_snapshot_aliases_are_lookup_only() -> None:
 
 def test_default_agent_model_is_supported() -> None:
     assert is_supported_model(DEFAULT_AGENT_LLM_MODEL)
+
+
+def test_reasoning_capable_models_support_the_declared_default_effort() -> None:
+    for model_id in get_supported_model_ids():
+        spec = get_model_spec(model_id)
+        assert spec is not None
+        if spec.supported_reasoning_efforts is not None:
+            assert DEFAULT_REASONING_EFFORT in spec.supported_reasoning_efforts, model_id
+            assert get_default_reasoning_effort(model_id) == DEFAULT_REASONING_EFFORT
+        else:
+            assert get_default_reasoning_effort(model_id) is None
+
+
+def test_discovered_reasoning_model_rejects_missing_default_effort() -> None:
+    try:
+        with pytest.raises(ValueError, match="must support the default 'low' effort"):
+            set_catalog_model_specs(
+                overrides={},
+                discovered={
+                    "openrouter/reasoning-without-default": ModelSpec(
+                        provider="openrouter",
+                        name="Invalid reasoning model",
+                        context_window=128000,
+                        supported_reasoning_efforts=["high"],
+                        supports_tools=True,
+                        released_at="2026-07-16",
+                        catalog_source="test",
+                    )
+                },
+                snapshot_id="test:missing-default-reasoning-effort",
+            )
+    finally:
+        clear_spec_overrides()
 
 
 def test_supported_models_have_iso_release_dates() -> None:

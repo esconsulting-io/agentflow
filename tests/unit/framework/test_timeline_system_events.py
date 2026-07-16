@@ -37,6 +37,14 @@ def test_goal_completed_system_event_surfaces_as_chat_timeline_event() -> None:
                 part_id="goal_completed_goal_1",
                 trigger_type="goal_completed",
                 trigger_display="Goal completed in 7 minutes",
+                extra_metadata={
+                    "system_event_version": 1,
+                    "internal_action": {
+                        "type": "open_conversation_goal",
+                        "label": "Open goal",
+                        "conversation_id": "conv_goal",
+                    },
+                },
             )
         ],
         metrics=[],
@@ -50,7 +58,16 @@ def test_goal_completed_system_event_surfaces_as_chat_timeline_event() -> None:
             "content": "Goal completed in 7 minutes",
             "timestamp": 1782129600000,
             "seq": 1,
-            "metadata": {"trigger_type": "goal_completed"},
+            "metadata": {
+                "trigger_type": "goal_completed",
+                "trigger_display": "Goal completed in 7 minutes",
+                "system_event_version": 1,
+                "internal_action": {
+                    "type": "open_conversation_goal",
+                    "label": "Open goal",
+                    "conversation_id": "conv_goal",
+                },
+            },
         }
     ]
 

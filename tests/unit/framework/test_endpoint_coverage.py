@@ -813,6 +813,8 @@ class TestModelOverrideValidation:
                     "kind": "model",
                     "from_id": "openai/gpt-5.4",
                     "to_id": "openai/gpt-5.5",
+                    "from_reasoning_effort": "low",
+                    "to_reasoning_effort": "low",
                 },
                 {
                     "kind": "root_agent",
@@ -836,16 +838,81 @@ class TestModelOverrideValidation:
                         "kind": "model",
                         "from_id": "openai/gpt-5.4",
                         "to_id": "openai/gpt-5.5",
+                        "from_reasoning_effort": "low",
+                        "to_reasoning_effort": "low",
                     },
                     {
                         "kind": "model",
                         "from_id": "openai/gpt-5.4-mini",
                         "to_id": "openai/gpt-5.5",
+                        "from_reasoning_effort": "low",
+                        "to_reasoning_effort": "low",
                     },
                 ],
             )
 
-        with pytest.raises(ValidationError, match="Unsupported chat_configuration_changes.from_id"):
+        with pytest.raises(
+            ValidationError,
+            match="to_reasoning_effort",
+        ):
+            BaseAgentRequest(
+                message="Test",
+                message_id="msg-456",
+                chat_configuration_changes=[
+                    {
+                        "kind": "model",
+                        "from_id": "openai/gpt-5.5",
+                        "to_id": "openai/gpt-5.5",
+                        "from_reasoning_effort": "low",
+                        "to_reasoning_effort": "turbo",
+                    },
+                ],
+            )
+
+        with pytest.raises(ValidationError, match="from_reasoning_effort"):
+            BaseAgentRequest(
+                message="Test",
+                message_id="msg-456",
+                chat_configuration_changes=[
+                    {
+                        "kind": "model",
+                        "from_id": "openai/gpt-5.4",
+                        "to_id": "openai/gpt-5.5",
+                    },
+                ],
+            )
+
+        with pytest.raises(ValidationError, match="Extra inputs are not permitted"):
+            BaseAgentRequest(
+                message="Test",
+                message_id="msg-456",
+                chat_configuration_changes=[
+                    {
+                        "kind": "root_agent",
+                        "from_id": "agent-old",
+                        "to_id": "agent-new",
+                        "from_reasoning_effort": "low",
+                        "to_reasoning_effort": "high",
+                    },
+                ],
+            )
+
+        with pytest.raises(ValidationError, match="must change model or reasoning effort"):
+            BaseAgentRequest(
+                message="Test",
+                message_id="msg-456",
+                chat_configuration_changes=[
+                    {
+                        "kind": "model",
+                        "from_id": "openai/gpt-5.5",
+                        "to_id": "openai/gpt-5.5",
+                        "from_reasoning_effort": "low",
+                        "to_reasoning_effort": "low",
+                    },
+                ],
+            )
+
+        with pytest.raises(ValidationError, match="Unsupported model 'openai/not-real'"):
             BaseAgentRequest(
                 message="Test",
                 message_id="msg-456",
@@ -854,6 +921,8 @@ class TestModelOverrideValidation:
                         "kind": "model",
                         "from_id": "openai/not-real",
                         "to_id": "openai/gpt-5.5",
+                        "from_reasoning_effort": "low",
+                        "to_reasoning_effort": "low",
                     }
                 ],
             )

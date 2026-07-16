@@ -259,7 +259,11 @@ async def test_persist_applied_chat_configuration_changes_writes_timeline_only_a
         "get_agent_display_name_overrides",
         AsyncMock(return_value={}),
     )
-    monkeypatch.setattr(chat_configuration_events, "write_chat_configuration_change_event", write_event)
+    monkeypatch.setattr(
+        chat_configuration_events,
+        "write_root_agent_chat_configuration_change_event",
+        write_event,
+    )
     request = execution_module.BaseAgentRequest(
         message="Research this",
         message_id="msg-1",
@@ -285,11 +289,10 @@ async def test_persist_applied_chat_configuration_changes_writes_timeline_only_a
     write_event.assert_awaited_once_with(
         conversation_id="conv-1",
         message_id="msg-1",
-        kind="root_agent",
-        from_id="agent-main",
-        to_id="agent-research",
-        from_display="Main Agent",
-        to_display="Research Agent",
+        from_agent_id="agent-main",
+        to_agent_id="agent-research",
+        from_agent_display="Main Agent",
+        to_agent_display="Research Agent",
         icon="magnifying_glass",
         icon_color="purple",
     )
@@ -298,7 +301,11 @@ async def test_persist_applied_chat_configuration_changes_writes_timeline_only_a
 @pytest.mark.asyncio
 async def test_persist_applied_chat_configuration_changes_skips_already_applied_root_event(monkeypatch):
     write_event = AsyncMock()
-    monkeypatch.setattr(chat_configuration_events, "write_chat_configuration_change_event", write_event)
+    monkeypatch.setattr(
+        chat_configuration_events,
+        "write_model_chat_configuration_change_event",
+        write_event,
+    )
     request = execution_module.BaseAgentRequest(
         message="Retry the turn",
         message_id="msg-1",
@@ -327,7 +334,11 @@ async def test_persist_applied_chat_configuration_changes_skips_already_applied_
 @pytest.mark.asyncio
 async def test_persist_applied_chat_configuration_changes_validates_model_target(monkeypatch):
     write_event = AsyncMock()
-    monkeypatch.setattr(chat_configuration_events, "write_chat_configuration_change_event", write_event)
+    monkeypatch.setattr(
+        chat_configuration_events,
+        "write_model_chat_configuration_change_event",
+        write_event,
+    )
     target_agent = SimpleNamespace(
         name="MainAgent",
         icon="agent",
@@ -337,11 +348,14 @@ async def test_persist_applied_chat_configuration_changes_validates_model_target
         message="Continue",
         message_id="msg-1",
         model="openai/gpt-5.5",
+        reasoning_effort="low",
         chat_configuration_changes=[
             {
                 "kind": "model",
                 "from_id": "openai/gpt-5.4",
                 "to_id": "openai/gpt-5.5",
+                "from_reasoning_effort": "low",
+                "to_reasoning_effort": "low",
             }
         ],
     )
@@ -358,28 +372,128 @@ async def test_persist_applied_chat_configuration_changes_validates_model_target
     write_event.assert_awaited_once_with(
         conversation_id="conv-1",
         message_id="msg-1",
-        kind="model",
-        from_id="openai/gpt-5.4",
-        to_id="openai/gpt-5.5",
-        from_display="GPT-5.4",
-        to_display="GPT-5.5 Thinking",
+        from_model_id="openai/gpt-5.4",
+        to_model_id="openai/gpt-5.5",
+        from_model_display="GPT-5.4",
+        to_model_display="GPT-5.5 Thinking",
         model_provider="openai",
+        from_reasoning_effort="low",
+        to_reasoning_effort="low",
     )
 
 
 @pytest.mark.asyncio
-async def test_persist_applied_chat_configuration_changes_records_effective_vision_model(monkeypatch):
+async def test_persist_applied_chat_configuration_changes_coalesces_model_and_reasoning_effort(monkeypatch):
     write_event = AsyncMock()
-    monkeypatch.setattr(chat_configuration_events, "write_chat_configuration_change_event", write_event)
+    monkeypatch.setattr(
+        chat_configuration_events,
+        "write_model_chat_configuration_change_event",
+        write_event,
+    )
     request = execution_module.BaseAgentRequest(
-        message="Describe this image",
+        message="Continue",
         message_id="msg-1",
         model="openai/gpt-5.5",
+        reasoning_effort="high",
         chat_configuration_changes=[
             {
                 "kind": "model",
                 "from_id": "openai/gpt-5.4",
                 "to_id": "openai/gpt-5.5",
+                "from_reasoning_effort": "low",
+                "to_reasoning_effort": "high",
+            },
+        ],
+    )
+
+    await chat_configuration_events.persist_applied_chat_configuration_changes_best_effort(
+        request=request,
+        conversation_id="conv-1",
+        message_id="msg-1",
+        target_agent=SimpleNamespace(),
+        persist_root_agent=False,
+        persist_model=True,
+    )
+
+    write_event.assert_awaited_once_with(
+        conversation_id="conv-1",
+        message_id="msg-1",
+        from_model_id="openai/gpt-5.4",
+        to_model_id="openai/gpt-5.5",
+        from_model_display="GPT-5.4",
+        to_model_display="GPT-5.5 Thinking",
+        model_provider="openai",
+        from_reasoning_effort="low",
+        to_reasoning_effort="high",
+    )
+
+
+@pytest.mark.asyncio
+async def test_persist_applied_chat_configuration_changes_records_reasoning_effort_only(monkeypatch):
+    write_event = AsyncMock()
+    monkeypatch.setattr(
+        chat_configuration_events,
+        "write_model_chat_configuration_change_event",
+        write_event,
+    )
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        reasoning_effort="xhigh",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.5",
+                "to_id": "openai/gpt-5.5",
+                "from_reasoning_effort": "low",
+                "to_reasoning_effort": "xhigh",
+            },
+        ],
+    )
+
+    await chat_configuration_events.persist_applied_chat_configuration_changes_best_effort(
+        request=request,
+        conversation_id="conv-1",
+        message_id="msg-1",
+        target_agent=SimpleNamespace(),
+        persist_root_agent=False,
+        persist_model=True,
+    )
+
+    write_event.assert_awaited_once_with(
+        conversation_id="conv-1",
+        message_id="msg-1",
+        from_model_id="openai/gpt-5.5",
+        to_model_id="openai/gpt-5.5",
+        from_model_display="GPT-5.5 Thinking",
+        to_model_display="GPT-5.5 Thinking",
+        model_provider="openai",
+        from_reasoning_effort="low",
+        to_reasoning_effort="xhigh",
+    )
+
+
+@pytest.mark.asyncio
+async def test_persist_applied_chat_configuration_changes_records_requested_model(monkeypatch):
+    write_event = AsyncMock()
+    monkeypatch.setattr(
+        chat_configuration_events,
+        "write_model_chat_configuration_change_event",
+        write_event,
+    )
+    request = execution_module.BaseAgentRequest(
+        message="Describe this image",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        reasoning_effort="low",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.4",
+                "to_id": "openai/gpt-5.5",
+                "from_reasoning_effort": "low",
+                "to_reasoning_effort": "low",
             }
         ],
     )
@@ -391,18 +505,18 @@ async def test_persist_applied_chat_configuration_changes_records_effective_visi
         target_agent=SimpleNamespace(),
         persist_root_agent=False,
         persist_model=True,
-        effective_model_id="openai/gpt-5.5-pro",
     )
 
     write_event.assert_awaited_once_with(
         conversation_id="conv-1",
         message_id="msg-1",
-        kind="model",
-        from_id="openai/gpt-5.4",
-        to_id="openai/gpt-5.5-pro",
-        from_display="GPT-5.4",
-        to_display="GPT-5.5 Pro",
+        from_model_id="openai/gpt-5.4",
+        to_model_id="openai/gpt-5.5",
+        from_model_display="GPT-5.4",
+        to_model_display="GPT-5.5 Thinking",
         model_provider="openai",
+        from_reasoning_effort="low",
+        to_reasoning_effort="low",
     )
 
 
@@ -416,6 +530,8 @@ def test_validate_applied_chat_configuration_changes_rejects_mismatched_model_ta
                 "kind": "model",
                 "from_id": "openai/gpt-5.4",
                 "to_id": "openai/gpt-5.5",
+                "from_reasoning_effort": "low",
+                "to_reasoning_effort": "low",
             }
         ],
     )
@@ -430,6 +546,216 @@ def test_validate_applied_chat_configuration_changes_rejects_mismatched_model_ta
 
     assert exc.value.status_code == 400
     assert exc.value.detail["error_code"] == "invalid_chat_configuration_change"
+
+
+def test_validate_applied_chat_configuration_changes_rejects_mismatched_reasoning_effort_target():
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        reasoning_effort="low",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.5",
+                "to_id": "openai/gpt-5.5",
+                "from_reasoning_effort": "low",
+                "to_reasoning_effort": "high",
+            },
+        ],
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        chat_configuration_events.validate_applied_chat_configuration_changes(
+            request=request,
+            previous_agent_id="agent-main",
+            target_agent_id="agent-main",
+            root_agent_switch_requested=False,
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail == {
+        "error_code": "invalid_chat_configuration_change",
+        "message": "The requested reasoning-effort change does not match the effort applied by this turn.",
+    }
+
+
+@pytest.mark.parametrize(
+    ("from_effort", "to_effort"),
+    [
+        ("none", "low"),
+        ("low", "medium"),
+        ("medium", "high"),
+        ("high", "xhigh"),
+    ],
+)
+def test_validate_applied_chat_configuration_changes_accepts_supported_reasoning_efforts(
+    from_effort,
+    to_effort,
+):
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        reasoning_effort=to_effort,
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.5",
+                "to_id": "openai/gpt-5.5",
+                "from_reasoning_effort": from_effort,
+                "to_reasoning_effort": to_effort,
+            },
+        ],
+    )
+
+    chat_configuration_events.validate_applied_chat_configuration_changes(
+        request=request,
+        previous_agent_id="agent-main",
+        target_agent_id="agent-main",
+        root_agent_switch_requested=False,
+    )
+
+
+def test_validate_applied_chat_configuration_changes_rejects_effort_unsupported_by_model():
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        reasoning_effort="max",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.5",
+                "to_id": "openai/gpt-5.5",
+                "from_reasoning_effort": "low",
+                "to_reasoning_effort": "max",
+            },
+        ],
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        chat_configuration_events.validate_applied_chat_configuration_changes(
+            request=request,
+            previous_agent_id="agent-main",
+            target_agent_id="agent-main",
+            root_agent_switch_requested=False,
+        )
+
+    assert exc.value.status_code == 400
+    assert "is not supported by model" in exc.value.detail["message"]
+
+
+def test_validate_applied_chat_configuration_changes_rejects_unsupported_effort_on_model_switch():
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="xai/grok-3-mini",
+        reasoning_effort="xhigh",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.5",
+                "to_id": "xai/grok-3-mini",
+                "from_reasoning_effort": "xhigh",
+                "to_reasoning_effort": "xhigh",
+            },
+        ],
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        chat_configuration_events.validate_applied_chat_configuration_changes(
+            request=request,
+            previous_agent_id="agent-main",
+            target_agent_id="agent-main",
+            root_agent_switch_requested=False,
+        )
+
+    assert exc.value.status_code == 400
+    assert "is not supported by model" in exc.value.detail["message"]
+
+
+def test_validate_applied_chat_configuration_changes_preserves_preference_for_non_reasoning_model():
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="xai/grok-3",
+        reasoning_effort="high",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.5",
+                "to_id": "xai/grok-3",
+                "from_reasoning_effort": "high",
+                "to_reasoning_effort": "high",
+            },
+        ],
+    )
+
+    chat_configuration_events.validate_applied_chat_configuration_changes(
+        request=request,
+        previous_agent_id="agent-main",
+        target_agent_id="agent-main",
+        root_agent_switch_requested=False,
+    )
+
+
+def test_validate_applied_chat_configuration_changes_rejects_effort_change_for_non_reasoning_model():
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="xai/grok-3",
+        reasoning_effort="high",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.5",
+                "to_id": "xai/grok-3",
+                "from_reasoning_effort": "low",
+                "to_reasoning_effort": "high",
+            },
+        ],
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        chat_configuration_events.validate_applied_chat_configuration_changes(
+            request=request,
+            previous_agent_id="agent-main",
+            target_agent_id="agent-main",
+            root_agent_switch_requested=False,
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail["message"] == ("A model without reasoning controls cannot apply a reasoning-effort change.")
+
+
+def test_validate_applied_chat_configuration_changes_rejects_invalid_source_effort():
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        reasoning_effort="low",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "xai/grok-3-mini",
+                "to_id": "openai/gpt-5.5",
+                "from_reasoning_effort": "medium",
+                "to_reasoning_effort": "low",
+            },
+        ],
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        chat_configuration_events.validate_applied_chat_configuration_changes(
+            request=request,
+            previous_agent_id="agent-main",
+            target_agent_id="agent-main",
+            root_agent_switch_requested=False,
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail["message"] == ("The source reasoning effort is not supported by the source model.")
 
 
 def test_validate_applied_chat_configuration_changes_rejects_missing_previous_root_agent():
@@ -458,7 +784,7 @@ def test_validate_applied_chat_configuration_changes_rejects_missing_previous_ro
 async def test_persist_applied_chat_configuration_changes_is_best_effort(monkeypatch):
     monkeypatch.setattr(
         chat_configuration_events,
-        "write_chat_configuration_change_event",
+        "write_model_chat_configuration_change_event",
         AsyncMock(side_effect=RuntimeError("database unavailable")),
     )
     warning = Mock()
@@ -472,6 +798,8 @@ async def test_persist_applied_chat_configuration_changes_is_best_effort(monkeyp
                 "kind": "model",
                 "from_id": "openai/gpt-5.4",
                 "to_id": "openai/gpt-5.5",
+                "from_reasoning_effort": "low",
+                "to_reasoning_effort": "low",
             }
         ],
     )

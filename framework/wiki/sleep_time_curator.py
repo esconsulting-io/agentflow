@@ -17,7 +17,7 @@ from framework.database.base import WikiPageSummaryData
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.usage_context import main_agent_usage_attribution
-from framework.prompts.system_context import system_event_block
+from framework.services.system_events import OpenWikiPageSystemEventAction, SystemEventKind, write_system_event
 from framework.wiki.wiki_service import (
     MAX_WIKI_PAGE_CHARS,
     edit_wiki_page,
@@ -235,26 +235,21 @@ def _wiki_update_part_id(conversation_id: str, path: str) -> str:
 
 async def _record_wiki_update_event(*, conversation_id: str, path: str, action: str) -> None:
     """Best-effort timeline signal for automatic Wiki writes."""
-    from framework.services.conversation_service import ConversationService
-
     display_action = "Created" if action == "create" else "Updated"
     trigger_display = f"{display_action} Wiki page {path}"
     try:
-        await ConversationService.add_system_event_part(
+        await write_system_event(
             conversation_id=conversation_id,
-            content=system_event_block(
-                "wiki_updated",
-                trigger_display,
-                {"path": path, "action": action},
-            ),
             part_id=_wiki_update_part_id(conversation_id, path),
-            extra_metadata={
-                "trigger_type": "wiki_update",
-                "trigger_display": trigger_display,
-                "show_in_timeline": True,
+            kind=SystemEventKind.WIKI_UPDATE,
+            trigger_display=trigger_display,
+            body=trigger_display,
+            attrs={"path": path, "action": action},
+            metadata={
                 "wiki_path": path,
                 "wiki_action": action,
             },
+            internal_action=OpenWikiPageSystemEventAction(label="Open Wiki page", path=path),
         )
     except (RuntimeError, ValueError, OSError, SQLAlchemyError) as e:
         logger.warning(

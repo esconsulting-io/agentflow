@@ -1,8 +1,8 @@
 """
 Context writer for persisting system-authored conversation events.
 
-Artifact-specific helpers that format ``<system_events>`` content and delegate
-to ``ConversationService.add_system_event_part``.
+Artifact-specific helpers build registered ``<system_events>`` payloads and
+delegate to the canonical system-event persistence seam.
 """
 
 from __future__ import annotations
@@ -11,8 +11,13 @@ from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
 from framework.artifacts.attachment_formats import ARTIFACT_FORMATS
-from framework.prompts.system_context import system_event_block
-from framework.services.conversation_service import ConversationService
+from framework.services.system_events import (
+    BuiltSystemEvent,
+    OpenArtifactSystemEventAction,
+    SystemEventKind,
+    build_system_event,
+    persist_built_system_event,
+)
 
 ArtifactSystemEventPayload = dict[str, Any]
 
@@ -62,19 +67,16 @@ def build_artifact_summary_event_payload(
     status: str,
     summary: str,
 ) -> ArtifactSystemEventPayload:
-    part_content = system_event_block(
-        "artifact_summary",
-        _escape_system_event_body(summary),
-        {"id": artifact_id, "type": artifact_type, "status": status},
+    event = build_system_event(
+        kind=SystemEventKind.ARTIFACT_SUMMARY,
+        trigger_display=f"{label} rendered",
+        body=_escape_system_event_body(summary),
+        attrs={"id": artifact_id, "type": artifact_type, "status": status},
     )
     return {
         "part_id": f"ctx_summary_{artifact_id}",
-        "content": part_content,
-        "extra_metadata": {
-            "trigger_type": "artifact_summary",
-            "trigger_display": f"{label} rendered",
-            "show_in_timeline": False,
-        },
+        "content": event.content,
+        "extra_metadata": event.extra_metadata,
     }
 
 
@@ -95,22 +97,37 @@ def build_artifact_action_event_payload(
         # pass ``None`` (or omit the arg) explicitly.
         raise ValueError("unique_suffix must be non-empty when provided")
 
-    part_content = system_event_block(
-        "artifact_action",
-        _escape_system_event_body(summary),
-        {"id": artifact_id, "type": artifact_type, "action": action_name, "at": timestamp},
+    event = build_system_event(
+        kind=SystemEventKind.ARTIFACT_ACTION,
+        trigger_display=f"{label} {action_name}",
+        body=_escape_system_event_body(summary),
+        attrs={"id": artifact_id, "type": artifact_type, "action": action_name, "at": timestamp},
+        metadata={
+            "artifact_id": artifact_id,
+            "artifact_type": artifact_type,
+            "artifact_action": action_name,
+        },
+        internal_action=OpenArtifactSystemEventAction(
+            label="Open artifact",
+            artifact_id=artifact_id,
+            artifact_type=artifact_type,
+        ),
     )
     part_id = f"ctx_action_{artifact_id}_{action_name}"
     if unique_suffix:
         part_id = f"{part_id}_{unique_suffix}"
     return {
         "part_id": part_id,
-        "content": part_content,
-        "extra_metadata": {
-            "trigger_type": "artifact_action",
-            "trigger_display": f"{label} {action_name}",
-        },
+        "content": event.content,
+        "extra_metadata": event.extra_metadata,
     }
+
+
+def _built_system_event(payload: ArtifactSystemEventPayload) -> BuiltSystemEvent:
+    return BuiltSystemEvent(
+        content=str(payload["content"]),
+        extra_metadata=dict(payload["extra_metadata"]),
+    )
 
 
 async def write_artifact_action_part(
@@ -147,10 +164,9 @@ async def write_artifact_action_part(
         summary=summary,
         unique_suffix=unique_suffix,
     )
-    await ConversationService.add_system_event_part(
+    await persist_built_system_event(
         conversation_id=conversation_id,
-        content=str(payload["content"]),
         part_id=str(payload["part_id"]),
-        extra_metadata=dict(payload["extra_metadata"]),
+        event=_built_system_event(payload),
     )
     return str(payload["part_id"])

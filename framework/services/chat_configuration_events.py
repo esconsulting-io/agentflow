@@ -7,58 +7,115 @@ provenance out of the model's reconstructed conversation context.
 
 from __future__ import annotations
 
-from typing import Literal
+from framework.services.system_events import SystemEventKind, write_system_event
 
-from framework.prompts.system_context import system_event_block
-from framework.services.conversation_service import ConversationService
+_REASONING_EFFORT_DISPLAY_NAMES = {
+    "none": "None",
+    "low": "Low",
+    "medium": "Medium",
+    "high": "High",
+    "xhigh": "Extra High",
+    "max": "Maximum",
+}
 
-ChatConfigurationChangeKind = Literal["model", "root_agent"]
+
+def _reasoning_effort_display_name(value: str) -> str:
+    return _REASONING_EFFORT_DISPLAY_NAMES[value]
 
 
-async def write_chat_configuration_change_event(
+async def write_model_chat_configuration_change_event(
     *,
     conversation_id: str,
     message_id: str,
-    kind: ChatConfigurationChangeKind,
-    from_id: str,
-    to_id: str,
-    from_display: str,
-    to_display: str,
-    icon: str | None = None,
-    icon_color: str | None = None,
+    from_model_id: str,
+    to_model_id: str,
+    from_model_display: str,
+    to_model_display: str,
+    from_reasoning_effort: str,
+    to_reasoning_effort: str,
     model_provider: str | None = None,
 ) -> None:
-    """Persist one applied selector change as a timeline-only system event."""
-    subject = "Model" if kind == "model" else "Root agent"
-    trigger_display = f"{subject} changed from {from_display} to {to_display}."
-    extra_metadata = {
-        "trigger_type": "chat_configuration_changed",
-        "trigger_display": trigger_display,
-        "show_in_timeline": True,
-        "show_in_history": False,
-        "chat_change_kind": kind,
-        "chat_change_from_id": from_id,
-        "chat_change_to_id": to_id,
-        "chat_change_from": from_display,
-        "chat_change_to": to_display,
-    }
-    if kind == "model":
-        extra_metadata["chat_change_model_id"] = to_id
-        if model_provider:
-            extra_metadata["chat_change_model_provider"] = model_provider
-    else:
-        if icon:
-            extra_metadata["icon"] = icon
-        if icon_color:
-            extra_metadata["icon_color"] = icon_color
+    """Persist one exact model/reasoning transition as a timeline-only event."""
+    if from_model_id == to_model_id and from_reasoning_effort == to_reasoning_effort:
+        raise ValueError("model configuration event must change model or reasoning effort")
 
-    await ConversationService.add_system_event_part(
+    display_parts: list[str] = []
+    if from_model_id != to_model_id:
+        display_parts.append(f"Model changed from {from_model_display} to {to_model_display}.")
+    if from_reasoning_effort != to_reasoning_effort:
+        display_parts.append(
+            "Reasoning effort changed from "
+            f"{_reasoning_effort_display_name(from_reasoning_effort)} "
+            f"to {_reasoning_effort_display_name(to_reasoning_effort)}."
+        )
+    trigger_display = " ".join(display_parts)
+    metadata = {
+        "chat_change_kind": "model",
+        "chat_change_from_id": from_model_id,
+        "chat_change_to_id": to_model_id,
+        "chat_change_from": from_model_display,
+        "chat_change_to": to_model_display,
+        "chat_change_model_id": to_model_id,
+        "chat_change_reasoning_effort_from": from_reasoning_effort,
+        "chat_change_reasoning_effort_to": to_reasoning_effort,
+        "chat_change_reasoning_effort_from_display": _reasoning_effort_display_name(from_reasoning_effort),
+        "chat_change_reasoning_effort_to_display": _reasoning_effort_display_name(to_reasoning_effort),
+    }
+    if model_provider:
+        metadata["chat_change_model_provider"] = model_provider
+
+    await write_system_event(
         conversation_id=conversation_id,
-        content=system_event_block(
-            "chat_configuration_changed",
-            trigger_display,
-            {"kind": kind, "from_id": from_id, "to_id": to_id},
-        ),
-        part_id=f"ctx_chat_configuration_{message_id}_{kind}",
-        extra_metadata=extra_metadata,
+        part_id=f"ctx_chat_configuration_{message_id}_model",
+        kind=SystemEventKind.CHAT_CONFIGURATION_CHANGED,
+        trigger_display=trigger_display,
+        body=trigger_display,
+        attrs={
+            "kind": "model",
+            "from_id": from_model_id,
+            "to_id": to_model_id,
+            "from_reasoning_effort": from_reasoning_effort,
+            "to_reasoning_effort": to_reasoning_effort,
+        },
+        metadata=metadata,
+    )
+
+
+async def write_root_agent_chat_configuration_change_event(
+    *,
+    conversation_id: str,
+    message_id: str,
+    from_agent_id: str,
+    to_agent_id: str,
+    from_agent_display: str,
+    to_agent_display: str,
+    icon: str | None = None,
+    icon_color: str | None = None,
+) -> None:
+    """Persist one exact root-agent transition as a timeline-only event."""
+    trigger_display = f"Root agent changed from {from_agent_display} to {to_agent_display}."
+    metadata = {
+        "chat_change_kind": "root_agent",
+        "chat_change_from_id": from_agent_id,
+        "chat_change_to_id": to_agent_id,
+        "chat_change_from": from_agent_display,
+        "chat_change_to": to_agent_display,
+    }
+    if icon:
+        metadata["icon"] = icon
+    if icon_color:
+        metadata["icon_color"] = icon_color
+
+    await write_system_event(
+        conversation_id=conversation_id,
+        part_id=f"ctx_chat_configuration_{message_id}_root_agent",
+        kind=SystemEventKind.CHAT_CONFIGURATION_CHANGED,
+        trigger_display=trigger_display,
+        body=trigger_display,
+        attrs={
+            "kind": "root_agent",
+            "from_id": from_agent_id,
+            "to_id": to_agent_id,
+        },
+        metadata=metadata,
     )

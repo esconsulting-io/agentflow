@@ -1129,11 +1129,7 @@ async def test_add_goal_completed_system_event_includes_duration_and_summary(
     async def _add_system_event_part(**kwargs: Any) -> None:
         captured.update(kwargs)
 
-    monkeypatch.setattr(
-        goal_service_module.ConversationService,
-        "add_system_event_part",
-        staticmethod(_add_system_event_part),
-    )
+    monkeypatch.setattr(goal_service_module, "write_system_event", _add_system_event_part)
     goal = _goal(version=4).model_copy(
         update={
             "status": "completed",
@@ -1146,16 +1142,23 @@ async def test_add_goal_completed_system_event_includes_duration_and_summary(
 
     assert captured["conversation_id"] == "conv_1"
     assert captured["part_id"] == "goal_completed_goal_1"
-    assert captured["extra_metadata"] == {
-        "trigger_type": "goal_completed",
-        "trigger_display": "Goal completed in 7 minutes",
+    assert captured["kind"] == goal_service_module.SystemEventKind.GOAL_COMPLETED
+    assert captured["trigger_display"] == "Goal completed in 7 minutes"
+    assert captured["metadata"] == {
         "goal_id": "goal_1",
         "duration_seconds": 450,
     }
-    assert "<system_events>" in captured["content"]
-    assert '<goal_completed goal_id="goal_1" duration_seconds="450">' in captured["content"]
-    assert "Goal completed in 7 minutes" in captured["content"]
-    assert "Summary: The assistant provided a 9-line poem." in captured["content"]
+    assert captured["attrs"] == {
+        "goal_id": "goal_1",
+        "duration_seconds": 450,
+    }
+    assert captured["body"] == (
+        "Goal completed in 7 minutes\n\nObjective: Finish the rollout\n\nSummary: The assistant provided a 9-line poem."
+    )
+    assert captured["internal_action"] == goal_service_module.OpenConversationGoalSystemEventAction(
+        label="Open goal",
+        conversation_id="conv_1",
+    )
 
 
 async def test_archive_conversation_goal_clears_projection_without_remembering_last_goal(

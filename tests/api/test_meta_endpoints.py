@@ -320,8 +320,16 @@ async def test_models_exposes_openrouter(client_with_stub_registry):
         response = await client.get("/api/v1/models")
 
     assert response.status_code == 200
-    assert any(item["id"] == "openrouter/openai/gpt-5.4-nano" for item in response.json())
-    assert not any(item["id"] == "openai/chat-latest" for item in response.json())
+    models = response.json()
+    assert any(item["id"] == "openrouter/openai/gpt-5.4-nano" for item in models)
+    assert not any(item["id"] == "openai/chat-latest" for item in models)
+    for model in models:
+        supported_efforts = model["supportedReasoningEfforts"]
+        default_effort = model["defaultReasoningEffort"]
+        if supported_efforts is None:
+            assert default_effort is None
+        else:
+            assert default_effort in supported_efforts
 
 
 @pytest.mark.asyncio

@@ -22,6 +22,7 @@ from framework.database.connection import get_database
 from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 from framework.goals.feature_policy import is_goal_feature_enabled
 from framework.llm.model_registry import (
+    get_default_reasoning_effort,
     get_model_provider,
     get_model_spec,
     get_supported_model_ids_for_display,
@@ -174,6 +175,7 @@ async def list_available_models(current_user: AuthenticatedPrincipal = Depends(g
                 "supportsTextVerbosity": spec.supported_text_verbosity is not None,
             },
             "supportedReasoningEfforts": spec.supported_reasoning_efforts,
+            "defaultReasoningEffort": get_default_reasoning_effort(model_str),
             "supportedTextVerbosity": list(spec.supported_text_verbosity) if spec.supported_text_verbosity else None,
             "available": is_available,
             "byoAllowed": is_available,

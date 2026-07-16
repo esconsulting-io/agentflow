@@ -33,8 +33,9 @@ from framework.llm.model_registry import get_model_context_window
 from framework.logging.enhanced_logger import get_logger
 from framework.models.enums import MessageRole, normalize_role
 from framework.observability.usage_context import LLMUsageContext
-from framework.prompts.system_context import conversation_summary_event, system_event_block
+from framework.prompts.system_context import conversation_summary_event
 from framework.prompts.utils import sanitize_assistant_artifacts
+from framework.services.system_events import SystemEventKind, write_system_event
 from framework.utils.async_tasks import fire_and_forget
 
 logger = get_logger()
@@ -1394,23 +1395,18 @@ class ConversationMemoryManager:
     @staticmethod
     async def _write_compaction_context(conversation_id: str, covered_until_seq: int) -> None:
         try:
-            from framework.services.conversation_service import ConversationService
-
-            await ConversationService.add_system_event_part(
+            await write_system_event(
                 conversation_id=conversation_id,
-                content=system_event_block(
-                    "history_compacted",
-                    "The conversation above this point was summarized to manage context length. "
-                    f"{HISTORY_GAP_RETRIEVAL_DIRECTIVE}",
-                ),
                 part_id=f"ctx_compaction_{conversation_id}_{covered_until_seq}",
-                extra_metadata={
-                    "trigger_type": "history_compaction",
-                    "trigger_display": "History summarized",
+                kind=SystemEventKind.HISTORY_COMPACTION_CONTEXT,
+                trigger_display="History summarized",
+                body=(
+                    "The conversation above this point was summarized to manage context length. "
+                    f"{HISTORY_GAP_RETRIEVAL_DIRECTIVE}"
+                ),
+                metadata={
                     "covered_until_seq": covered_until_seq,
                     "summary_storage": "conversation.metadata.llm_memory_checkpoint.summary_text",
-                    "show_in_timeline": False,
-                    "show_in_history": False,
                 },
             )
         except (RuntimeError, ValueError, OSError) as e:
@@ -1446,28 +1442,23 @@ class ConversationMemoryManager:
         manual user request, or ``None`` for the count-based default).
         """
         try:
-            from framework.services.conversation_service import ConversationService
-
             scope = parent_call_id or "root"
-            extra_metadata: dict[str, Any] = {
-                "trigger_type": "history_compaction",
-                "trigger_display": f"Compacted {compacted_count} earlier messages into a summary",
+            metadata: dict[str, Any] = {
                 "compacted_count": compacted_count,
                 "covered_until_seq": covered_until_seq,
-                "show_in_timeline": True,
             }
             if summary_text and summary_text.strip():
-                extra_metadata["summary_text"] = summary_text.strip()
+                metadata["summary_text"] = summary_text.strip()
             if trigger_reason:
-                extra_metadata["trigger_reason"] = trigger_reason
-            await ConversationService.add_system_event_part(
+                metadata["trigger_reason"] = trigger_reason
+            trigger_display = f"Compacted {compacted_count} earlier messages into a summary"
+            await write_system_event(
                 conversation_id=conversation_id,
-                content=system_event_block(
-                    "history_compacted_visible",
-                    f"Compacted {compacted_count} earlier messages into a summary",
-                ),
                 part_id=f"ctx_compaction_visible_{conversation_id}_{scope}_{covered_until_seq}",
-                extra_metadata=extra_metadata,
+                kind=SystemEventKind.HISTORY_COMPACTION_VISIBLE,
+                trigger_display=trigger_display,
+                body=trigger_display,
+                metadata=metadata,
                 parent_call_id=parent_call_id,
                 root_call_id=root_call_id,
             )

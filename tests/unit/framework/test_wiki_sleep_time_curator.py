@@ -107,8 +107,15 @@ async def test_wiki_curation_creates_one_high_confidence_page(monkeypatch) -> No
         "trigger_type": "wiki_update",
         "trigger_display": "Created Wiki page projects/acme.md",
         "show_in_timeline": True,
+        "show_in_history": True,
+        "system_event_version": 1,
         "wiki_path": "projects/acme.md",
         "wiki_action": "create",
+        "internal_action": {
+            "type": "open_wiki_page",
+            "label": "Open Wiki page",
+            "path": "projects/acme.md",
+        },
     }
     assert "<wiki_updated" in event_kwargs["content"]
     assert 'path="projects/acme.md"' in event_kwargs["content"]

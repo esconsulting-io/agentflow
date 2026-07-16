@@ -2258,7 +2258,6 @@ async def _chat_with_agent_impl(
                         target_agent=agent,
                         persist_root_agent=False,
                         persist_model=True,
-                        effective_model_id=request.model,
                     )
                     await artifact_types_task
                     if tool_preflight.approval_policy_context is not None:
@@ -2490,7 +2489,6 @@ async def _chat_with_agent_impl(
                 target_agent=agent,
                 persist_root_agent=False,
                 persist_model=True,
-                effective_model_id=request.model,
             )
         except HTTPException as exc:
             await _assign_non_stream_run_id_after_preflight_failure(exc)

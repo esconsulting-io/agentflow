@@ -61,8 +61,7 @@ from framework.goals.models import (
     validate_goal_transition,
 )
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.system_context import system_event_block
-from framework.services.conversation_service import ConversationService
+from framework.services.system_events import OpenConversationGoalSystemEventAction, SystemEventKind, write_system_event
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_naive
 
@@ -82,7 +81,6 @@ _ACTIVE_CONTINUATION_STATUS_SQL = (
 )
 GOAL_REMINDER_LAST_MESSAGE_COUNT_KEY = "goal_reminder_last_message_count"
 _USER_GOAL_ACTION_ACTOR_TYPE = "user"
-_GOAL_COMPLETED_TRIGGER_TYPE = "goal_completed"
 
 
 def _goal_completed_part_id(goal_id: str) -> str:
@@ -1990,23 +1988,24 @@ class GoalService:
         if goal.current_summary:
             body_lines.extend(["", f"Summary: {goal.current_summary}"])
 
-        await ConversationService.add_system_event_part(
+        await write_system_event(
             conversation_id=goal.conversation_id,
             part_id=_goal_completed_part_id(goal.id),
-            content=system_event_block(
-                _GOAL_COMPLETED_TRIGGER_TYPE,
-                "\n".join(body_lines),
-                {
-                    "goal_id": goal.id,
-                    "duration_seconds": duration_seconds,
-                },
-            ),
-            extra_metadata={
-                "trigger_type": _GOAL_COMPLETED_TRIGGER_TYPE,
-                "trigger_display": trigger_display,
+            kind=SystemEventKind.GOAL_COMPLETED,
+            trigger_display=trigger_display,
+            body="\n".join(body_lines),
+            attrs={
                 "goal_id": goal.id,
                 "duration_seconds": duration_seconds,
             },
+            metadata={
+                "goal_id": goal.id,
+                "duration_seconds": duration_seconds,
+            },
+            internal_action=OpenConversationGoalSystemEventAction(
+                label="Open goal",
+                conversation_id=goal.conversation_id,
+            ),
         )
 
     @staticmethod

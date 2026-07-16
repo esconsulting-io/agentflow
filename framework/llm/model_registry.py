@@ -4,7 +4,7 @@ Centralized registry of model specifications including context lengths and reaso
 
 from collections.abc import Iterable
 from dataclasses import dataclass, field
-from typing import Annotated, Any, Literal, Mapping, TypeAlias
+from typing import Annotated, Any, Literal, Mapping, TypeAlias, get_args
 
 from pydantic import BeforeValidator, Field
 
@@ -87,7 +87,9 @@ class ModelSpec:
 
 
 TEXT_VERBOSITY_VALUES: tuple[str, ...] = ("low", "medium", "high")
-REASONING_EFFORT_VALUES: frozenset[str] = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
+ReasoningEffortValue: TypeAlias = Literal["none", "low", "medium", "high", "xhigh", "max"]
+REASONING_EFFORT_VALUES: frozenset[str] = frozenset(get_args(ReasoningEffortValue))
+DEFAULT_REASONING_EFFORT = "low"
 ANTHROPIC_REASONING_EFFORTS: list[str] = ["none", "low", "medium", "high"]
 GEMINI_REASONING_EFFORTS: list[str] = ["none", "low", "medium", "high"]
 LLM_CONFIG_KEYS: frozenset[str] = frozenset(
@@ -905,6 +907,23 @@ _PROVIDER_DISPLAY_ORDER_INDEX = {provider: index for index, provider in enumerat
 _MODEL_CATEGORY_DISPLAY_ORDER = {"chat": 0, "embedding": 1, "rerank": 2}
 
 
+def _validate_default_reasoning_effort_contract(specs: Mapping[str, ModelSpec], *, source: str) -> None:
+    invalid = sorted(
+        model_id
+        for model_id, spec in specs.items()
+        if spec.supported_reasoning_efforts is not None
+        and DEFAULT_REASONING_EFFORT not in spec.supported_reasoning_efforts
+    )
+    if invalid:
+        raise ValueError(
+            f"{source} reasoning-capable models must support the default "
+            f"'{DEFAULT_REASONING_EFFORT}' effort: {', '.join(invalid)}"
+        )
+
+
+_validate_default_reasoning_effort_contract(_CANONICAL_REGISTRY, source="Code registry")
+
+
 def _openai_release_snapshot_aliases(model_id: str, spec: ModelSpec) -> tuple[str, ...]:
     """Return provider response aliases for OpenAI dated snapshot names."""
     provider, bare_model_id = model_id.split("/", 1)
@@ -1001,6 +1020,8 @@ def set_catalog_model_specs(
     )
     if invalid_discovered:
         raise ValueError(f"Discovered specs must use exact provider-qualified ids: {', '.join(invalid_discovered)}")
+    _validate_default_reasoning_effort_contract(overrides, source="Catalog overrides")
+    _validate_default_reasoning_effort_contract(discovered, source="Discovered catalog")
     global _SPEC_OVERRIDES, _CATALOG_REGISTRY, _OVERRIDE_SNAPSHOT_ID
     _SPEC_OVERRIDES = dict(overrides)
     _CATALOG_REGISTRY = dict(discovered)
@@ -1041,6 +1062,18 @@ def get_model_provider(model: str, *, default: str | None = "openai") -> str | N
         return spec.provider
     provider = extract_provider(model, default=default)
     return _PROVIDER_ALIASES.get(provider, provider) if provider else provider
+
+
+def get_default_reasoning_effort(model: str) -> str | None:
+    """Return the catalog-owned default for a reasoning-capable model."""
+    spec = get_model_spec(model)
+    if spec is None or spec.supported_reasoning_efforts is None:
+        return None
+    if DEFAULT_REASONING_EFFORT not in spec.supported_reasoning_efforts:
+        raise ValueError(
+            f"Model '{model}' does not support the configured default reasoning effort '{DEFAULT_REASONING_EFFORT}'"
+        )
+    return DEFAULT_REASONING_EFFORT
 
 
 def get_supported_model_ids() -> list[str]:

@@ -24,12 +24,12 @@ from framework.cancellation import ACTIVE_CALLS, cancel_all_calls, cancel_call, 
 from framework.database.base import CONVERSATION_RUN_IN_FLIGHT_AGENT_STATUSES
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
-from framework.prompts.system_context import system_event_block
 from framework.security.redaction import redact_value
 from framework.services.access_control_service import require_conversation_access
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import is_execution_request_part_type
 from framework.services.execution_service import ExecutionService
+from framework.services.system_events import SystemEventKind, write_system_event
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -108,18 +108,17 @@ async def _record_user_cancellation_event(
             f"User cancelled the in-flight {scope_label} at {now.isoformat()}. "
             f"Cancelled call IDs: {', '.join(cancelled_call_ids)}."
         )
-        content = system_event_block("user_cancellation", body)
         trigger_display = f"User cancelled {scope_label}"
         identity_key = root_call_id or run_id or (cancelled_call_ids[0] if cancelled_call_ids else conversation_id)
         part_id = f"user_cancel_{identity_key}_{int(now.timestamp() * 1000)}"
         await asyncio.wait_for(
-            ConversationService.add_system_event_part(
+            write_system_event(
                 conversation_id=conversation_id,
-                content=content,
                 part_id=part_id,
-                extra_metadata={
-                    "trigger_type": "user_cancellation",
-                    "trigger_display": trigger_display,
+                kind=SystemEventKind.USER_CANCELLATION,
+                trigger_display=trigger_display,
+                body=body,
+                metadata={
                     "cancelled_call_ids": cancelled_call_ids,
                     "cancelled_at": now.isoformat(),
                     "scope": scope,

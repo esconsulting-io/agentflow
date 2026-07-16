@@ -7,14 +7,14 @@ from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, field_validator, model_validator
 
-from framework.llm.model_registry import SupportedModelId
+from framework.llm.model_registry import REASONING_EFFORT_VALUES, ReasoningEffortValue, SupportedModelId
 
 AGENT_REQUEST_ID_LIST_MAX_ITEMS = 50
 AGENT_REQUEST_SELECTED_TOOLS_MAX_ITEMS = 1000
 AGENT_REQUEST_TOOL_APPROVAL_POLICIES_MAX_BYTES = 20_000
 AGENT_REQUEST_FIELD_MAX_CHARS = 255
 AGENT_REQUEST_MESSAGE_MAX_CHARS = 32_000
-AGENT_REQUEST_REASONING_EFFORT_VALUES = frozenset({"none", "low", "medium", "high", "xhigh", "max"})
+AGENT_REQUEST_REASONING_EFFORT_VALUES = REASONING_EFFORT_VALUES
 SELECTED_TOOLS_FIELD_DESCRIPTION = (
     "Run-scoped callable selection. Omit or set null to use the agent's full runtime catalog of registered tools and "
     "related sub-agents; pass an empty list to disable every callable for this run; "
@@ -169,15 +169,6 @@ def validate_tool_approval_policy_size(
     return value
 
 
-def validate_reasoning_effort_override(value: str | None) -> str | None:
-    if value is None:
-        return None
-    if value not in AGENT_REQUEST_REASONING_EFFORT_VALUES:
-        supported = ", ".join(sorted(AGENT_REQUEST_REASONING_EFFORT_VALUES))
-        raise ValueError(f"'reasoning_effort' must be one of: {supported}")
-    return value
-
-
 class AgentRequestOptions(BaseModel):
     """Reusable Agent Request node option subset.
 
@@ -204,7 +195,7 @@ class AgentRequestOptions(BaseModel):
     max_tokens: int | None = Field(default=None, ge=1, alias="maxTokens")
     max_turns: int | None = Field(default=None, ge=1, le=25, alias="maxTurns")
     enable_reflection: StrictBool | None = Field(default=None, alias="enableReflection")
-    reasoning_effort: str | None = Field(default=None, alias="reasoningEffort")
+    reasoning_effort: ReasoningEffortValue | None = Field(default=None, alias="reasoningEffort")
     verbose: StrictBool | None = None
 
     @field_validator("instructions", "title")
@@ -245,11 +236,6 @@ class AgentRequestOptions(BaseModel):
     def validate_agent_request_tool_approval_policy_size(cls, value: ToolApprovalPoliciesRequest | None):
         return validate_tool_approval_policy_size(value)
 
-    @field_validator("reasoning_effort")
-    @classmethod
-    def validate_agent_request_reasoning_effort(cls, value: str | None) -> str | None:
-        return validate_reasoning_effort_override(value)
-
     @model_validator(mode="after")
     def validate_agent_request_tool_approval_policies_match_selected_tools(self) -> AgentRequestOptions:
         validate_tool_approval_policy_selection(
@@ -270,7 +256,6 @@ __all__ = [
     "ToolApprovalPoliciesRequest",
     "validate_exact_non_empty_string",
     "validate_optional_id_list",
-    "validate_reasoning_effort_override",
     "validate_selected_tools",
     "validate_tool_approval_policy_selection",
     "validate_tool_approval_policy_size",
