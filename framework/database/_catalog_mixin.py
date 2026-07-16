@@ -407,6 +407,146 @@ class _ContentCatalogMixin:
             logger.error(f"Failed to upsert artifact {id!r}: {e}")
             raise
 
+    async def upsert_db_guardrail(
+        self,
+        *,
+        id: str,
+        slug: str,
+        label: str,
+        description: str,
+        guardrail_type: str,
+        default_policy: str,
+        default_model: str,
+        allowed_models: Sequence[str],
+        default_replacement_message: str,
+        cadence: str,
+        default_enabled: bool,
+    ) -> dict[str, Any]:
+        """Idempotent convergence of a code-declared guardrail catalog row.
+
+        New rows are created with effective values equal to the shipped
+        defaults. On conflict only code-owned metadata (label, description,
+        type, cadence, allowed_models, default_*) is refreshed — the tenant's
+        effective ``policy``/``model``/``replacement_message``/``enabled`` and
+        their ``is_custom`` flag are preserved so restarts never clobber an
+        operator's edits.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                await session.execute(
+                    text(
+                        """
+                        INSERT INTO guardrails (
+                            id, slug, label, description, type,
+                            policy, model, allowed_models, replacement_message, cadence,
+                            enabled, available_in_catalog, is_custom,
+                            default_policy, default_model, default_replacement_message, default_enabled,
+                            is_active
+                        )
+                        VALUES (
+                            CAST(:id AS uuid), :slug, :label, :description, :type,
+                            :default_policy, :default_model, CAST(:allowed_models AS jsonb),
+                            :default_replacement_message, :cadence,
+                            :default_enabled, true, false,
+                            :default_policy, :default_model, :default_replacement_message, :default_enabled,
+                            true
+                        )
+                        ON CONFLICT (id) DO UPDATE SET
+                            slug = EXCLUDED.slug,
+                            label = EXCLUDED.label,
+                            description = EXCLUDED.description,
+                            type = EXCLUDED.type,
+                            cadence = EXCLUDED.cadence,
+                            allowed_models = EXCLUDED.allowed_models,
+                            default_policy = EXCLUDED.default_policy,
+                            default_model = EXCLUDED.default_model,
+                            default_replacement_message = EXCLUDED.default_replacement_message,
+                            default_enabled = EXCLUDED.default_enabled,
+                            policy = CASE WHEN guardrails.is_custom
+                                THEN guardrails.policy ELSE EXCLUDED.default_policy END,
+                            model = CASE WHEN guardrails.is_custom
+                                THEN guardrails.model ELSE EXCLUDED.default_model END,
+                            replacement_message = CASE WHEN guardrails.is_custom
+                                THEN guardrails.replacement_message ELSE EXCLUDED.default_replacement_message END,
+                            enabled = CASE WHEN guardrails.is_custom
+                                THEN guardrails.enabled ELSE EXCLUDED.default_enabled END,
+                            is_active = true,
+                            updated_at = CURRENT_TIMESTAMP
+                        """
+                    ),
+                    {
+                        "id": id,
+                        "slug": slug,
+                        "label": label,
+                        "description": description,
+                        "type": guardrail_type,
+                        "default_policy": default_policy,
+                        "default_model": default_model,
+                        "allowed_models": json.dumps(list(allowed_models)),
+                        "default_replacement_message": default_replacement_message,
+                        "cadence": cadence,
+                        "default_enabled": default_enabled,
+                    },
+                )
+                await session.commit()
+            guardrail = await self.get_db_guardrail(id=id)
+            if guardrail is None:
+                raise RuntimeError(f"Upserted guardrail {id!r} not found")
+            return guardrail
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to upsert guardrail {id!r}: {e}")
+            raise
+
+    _GUARDRAIL_COLUMNS = (
+        "id::text, slug, label, description, type, policy, model, allowed_models, "
+        "replacement_message, cadence, enabled, available_in_catalog, is_custom, "
+        "default_policy, default_model, default_replacement_message, default_enabled, "
+        "created_by_user_id, updated_by_user_id, created_at, updated_at"
+    )
+
+    async def get_db_guardrail(
+        self,
+        *,
+        id: str | None = None,
+        slug: str | None = None,
+    ) -> dict[str, Any] | None:
+        if not (id or slug):
+            raise ValueError("get_db_guardrail requires id= or slug=")
+        try:
+            async with self.async_session_factory() as session:
+                if id:
+                    where = "id = CAST(:id AS uuid)"
+                    params = {"id": id}
+                else:
+                    where = "slug = :slug"
+                    params = {"slug": slug}
+                result = await session.execute(
+                    text(f"SELECT {self._GUARDRAIL_COLUMNS} FROM guardrails WHERE {where} AND is_active = true"),
+                    params,
+                )
+                row = result.fetchone()
+                return dict(row._mapping) if row else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get guardrail ({id=}, {slug=}): {e}")
+            raise
+
+    async def list_active_db_guardrails(self) -> list[dict[str, Any]]:
+        """Active guardrail rows regardless of catalog visibility (soft-deletes excluded).
+
+        The authority for enforcement/runtime and tenant settings reads:
+        ``available_in_catalog`` governs only whether a guardrail is offered in
+        the catalog UI, never whether it enforces.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(f"SELECT {self._GUARDRAIL_COLUMNS} FROM guardrails WHERE is_active = true ORDER BY slug")
+                )
+                return [dict(row._mapping) for row in result.fetchall()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list active guardrails: {e}")
+            raise
+
     async def get_db_artifact(
         self,
         *,

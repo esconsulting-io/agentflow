@@ -1185,6 +1185,50 @@ class ArtifactModel(Base):
     )
 
 
+class GuardrailModel(Base):
+    """Guardrail catalog row (per-tenant, code-declared + tenant-customizable).
+
+    Registry analog of ``ArtifactModel``: ``framework.registry.guardrail_registry``
+    ships the code-owned defaults, tenant bootstrap upserts one row per guardrail,
+    and ``AgentGuardrails`` records the agent bindings. The ``default_*`` columns
+    are copied from the registry so "reset to default" is a pure DB operation.
+    """
+
+    __tablename__ = "guardrails"
+
+    id = Column(postgresql.UUID(as_uuid=True), primary_key=True)
+    slug = Column(String(64), unique=True, nullable=False)
+    label = Column(String(255), nullable=False)
+    description = Column(String(1024), nullable=False, server_default="")
+    type = Column(String(64), nullable=False, server_default="policy_evaluator")
+    policy = Column(Text, nullable=False)
+    model = Column(String(255), nullable=False)
+    allowed_models = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    replacement_message = Column(Text, nullable=False)
+    cadence = Column(String(32), nullable=False)
+    enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
+    available_in_catalog = Column(Boolean, nullable=False, server_default=sa.text("true"))
+    is_custom = Column(Boolean, nullable=False, server_default=sa.text("false"))
+    default_policy = Column(Text, nullable=False)
+    default_model = Column(String(255), nullable=False)
+    default_replacement_message = Column(Text, nullable=False)
+    default_enabled = Column(Boolean, nullable=False, server_default=sa.text("true"))
+    created_by_user_id = Column(String(255), nullable=True)
+    updated_by_user_id = Column(String(255), nullable=True)
+    created_at = Column(DateTime, default=func.now(), nullable=False)
+    updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
+    is_active = Column(Boolean, default=True, nullable=False)
+
+    __table_args__ = (
+        CheckConstraint("slug ~ '^[a-z0-9_]+$'", name="check_guardrails_slug"),
+        CheckConstraint("cadence IN ('every_turn', 'first_message')", name="check_guardrails_cadence"),
+        CheckConstraint("jsonb_typeof(allowed_models) = 'array'", name="check_guardrails_allowed_models_array"),
+        Index("idx_guardrails_slug", "slug", unique=True),
+        Index("idx_guardrails_available_active", "available_in_catalog", "is_active"),
+        Index("idx_guardrails_is_active", "is_active"),
+    )
+
+
 class MentionTypeModel(Base):
     """Tenant-configurable mention type catalog row."""
 
@@ -1561,7 +1605,6 @@ class TenantConfigModel(Base):
     logo_url = Column(String(2048), nullable=True)
     icon_url = Column(String(2048), nullable=True)
     agent_display_names = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
-    guardrails = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'{}'::jsonb"))
     updated_by_user_id = Column(String(255), nullable=True)
     updated_at = Column(DateTime(timezone=True), server_default=func.now(), onupdate=func.now(), nullable=False)
 
@@ -1971,6 +2014,38 @@ class AgentArtifacts(Base):
         Index("idx_agent_artifacts_agent", "agent_id"),
         Index("idx_agent_artifacts_artifact", "artifact_id"),
         Index("idx_agent_artifacts_active", "is_active"),
+    )
+
+
+class AgentGuardrails(Base):
+    """Agent guardrail assignments (many-to-many).
+
+    Mirrors ``AgentArtifacts``. Seeded from each guardrail's registry agent
+    scope at bootstrap. Dormant in the foundation PR — enforcement selection
+    does not yet read this junction.
+    """
+
+    __tablename__ = "agent_guardrails"
+
+    agent_id = Column(String(255), ForeignKey("agents.id", ondelete="CASCADE"), primary_key=True)
+    guardrail_id = Column(
+        postgresql.UUID(as_uuid=True), ForeignKey("guardrails.id", ondelete="CASCADE"), primary_key=True
+    )
+    is_active = Column(Boolean, server_default=sa.text("true"), nullable=False)
+    config = Column(JSONB, server_default="{}", nullable=False)
+    assignment_source = Column(String(32), server_default="user", nullable=False)
+    created_at = Column(DateTime, server_default=func.now(), nullable=False)
+    updated_at = Column(DateTime, server_default=func.now(), nullable=False)
+
+    __table_args__ = (
+        CheckConstraint(
+            "assignment_source IN ('system_default', 'user')",
+            name="check_agent_guardrails_assignment_source",
+        ),
+        CheckConstraint("jsonb_typeof(config) = 'object'", name="check_agent_guardrails_config_object"),
+        Index("idx_agent_guardrails_agent", "agent_id"),
+        Index("idx_agent_guardrails_guardrail", "guardrail_id"),
+        Index("idx_agent_guardrails_active", "is_active"),
     )
 
 

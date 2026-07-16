@@ -892,6 +892,15 @@ class _AgentCatalogMixin:
     async def get_artifacts(self, agent_id: str) -> list[str]:
         return await self._get_resource_ids("agent_artifacts", "artifact_id", agent_id)
 
+    async def assign_guardrail_if_absent(self, agent_id: str, guardrail_id: str) -> bool:
+        return await self._assign_resource_if_absent(
+            "agent_guardrails",
+            "guardrail_id",
+            agent_id,
+            guardrail_id,
+            assignment_source=SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+        )
+
     async def _assign_resource(
         self,
         table: str,

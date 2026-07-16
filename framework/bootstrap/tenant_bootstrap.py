@@ -50,6 +50,7 @@ class BootstrapResult:
     kbs_synced: int = 0
     skills_synced: int = 0
     artifacts_synced: int = 0
+    guardrails_synced: int = 0
     counts_updated: int = 0
     prompt_defaults_seeded: int = 0
     scheduled_jobs_seeded: int = 0
@@ -587,6 +588,52 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
     return len(synced_skill_defaults), len(synced_artifact_defaults)
 
 
+async def _sync_guardrail_catalog(db: Any) -> int:
+    """Upsert code-declared guardrails into the tenant catalog + seed bindings.
+
+    Registry analog of ``_sync_resource_catalog``: each guardrail definition is
+    upserted into the ``guardrails`` table (code-owned metadata refreshed,
+    tenant edits preserved) and seeded into ``agent_guardrails`` for every active
+    agent. Prompt guardrails run for a conversation regardless of its root agent,
+    so binding to all agents is the faithful behavior-preserving default. The
+    junction is dormant in this PR.
+    """
+    _assert_tenant_scoped_database(db)
+
+    from framework.guardrails.definitions import load_guardrail_definitions
+
+    definitions = load_guardrail_definitions()
+    if not definitions:
+        return 0
+
+    async with db.async_session_factory() as session:
+        rows = await session.execute(text("SELECT id FROM agents WHERE is_active = true"))
+        agent_ids = [r.id for r in rows.fetchall()]
+
+    grants: list = []
+    for definition in definitions:
+        await db.upsert_db_guardrail(
+            id=definition.id,
+            slug=definition.slug,
+            label=definition.label,
+            description=definition.description,
+            guardrail_type=definition.guardrail_type,
+            default_policy=definition.default_policy,
+            default_model=definition.default_model,
+            allowed_models=definition.allowed_models,
+            default_replacement_message=definition.default_replacement_message,
+            cadence=definition.cadence,
+            default_enabled=definition.default_enabled,
+        )
+        for agent_id in agent_ids:
+            grants.append(db.assign_guardrail_if_absent(agent_id, definition.id))
+
+    if grants:
+        await asyncio.gather(*grants)
+
+    return len(definitions)
+
+
 async def _retire_removed_system_skills(db: Any, *, active_skill_ids: list[str]) -> int:
     """Deactivate bootstrap-owned skills no longer shipped by the current code."""
     # An empty keep-set means discovery found no code-owned system skills to
@@ -703,6 +750,12 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         logger.warning(f"Tenant bootstrap: resource catalog sync failed: {e}")
 
     try:
+        result.guardrails_synced = await _sync_guardrail_catalog(db)
+    except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as e:
+        result.errors.append(f"Guardrail catalog sync failed: {e}")
+        logger.warning(f"Tenant bootstrap: guardrail catalog sync failed: {e}")
+
+    try:
         result.counts_updated = await _sync_sub_agent_counts(db)
     except (RuntimeError, ValueError, OSError) as e:
         result.warnings.append(f"Sub-agent count sync failed: {e}")
@@ -732,6 +785,7 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
         f"{result.relationships_synced} relationships, {result.tools_synced} tool sync changes, "
         f"{result.kbs_synced} KBs, "
         f"{result.skills_synced} skills, {result.artifacts_synced} artifacts, "
+        f"{result.guardrails_synced} guardrails, "
         f"{result.prompt_defaults_seeded} prompt defaults, "
         f"{result.scheduled_jobs_seeded} scheduled jobs"
     )
