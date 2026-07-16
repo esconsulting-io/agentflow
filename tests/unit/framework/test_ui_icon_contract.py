@@ -15,6 +15,7 @@ pytestmark = pytest.mark.unit
 BUILTIN_UI_ICON_KEYS = frozenset(
     {
         "agentic-playbook",
+        "artificial-intelligence",
         "article",
         "atscale",
         "aws_s3",
@@ -28,6 +29,7 @@ BUILTIN_UI_ICON_KEYS = frozenset(
         "calendar",
         "calendar_days",
         "calendar_month",
+        "calendar_today",
         "chat",
         "chat_bubble_left_right",
         "chats",
@@ -84,6 +86,7 @@ BUILTIN_UI_ICON_KEYS = frozenset(
         "search",
         "sec_seal",
         "slack",
+        "slack-agent",
         "snowflake_brand",
         "sparkles",
         "table",
@@ -202,3 +205,27 @@ def test_bundled_icon_literals_are_approved_wire_contract_keys() -> None:
 def test_kb_write_icon_keys_are_exact_sicon_contract_keys() -> None:
     assert KB_UI_ICON_KEYS <= BUILTIN_UI_ICON_KEYS
     assert {"book-open", "book_open", "document-text"}.isdisjoint(KB_UI_ICON_KEYS)
+
+
+@pytest.mark.parametrize(
+    ("agent_path", "expected_icon"),
+    (
+        ("agents/emails_agent.py", "email"),
+        ("agents/meetings_agent.py", "calendar_today"),
+        ("agents/slack_agent.py", "slack-agent"),
+    ),
+)
+def test_communication_agents_use_product_identity_icons(agent_path: str, expected_icon: str) -> None:
+    tree = ast.parse((_ROOT / agent_path).read_text(encoding="utf-8"), filename=agent_path)
+    decorator = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.Call) and isinstance(node.func, ast.Name) and node.func.id == "sub_agent"
+    )
+    metadata = {
+        keyword.arg: keyword.value.value
+        for keyword in decorator.keywords
+        if keyword.arg in {"icon", "icon_type"} and isinstance(keyword.value, ast.Constant)
+    }
+
+    assert metadata == {"icon": expected_icon, "icon_type": "heroicon"}

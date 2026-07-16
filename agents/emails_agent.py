@@ -70,8 +70,8 @@ static_block(
         "or follow-up synthesis. Use direct email tools only for one bounded lookup or action."
     ),
     enable_reflection=False,
-    icon="gmail",
-    icon_type="custom",
+    icon="email",
+    icon_type="heroicon",
     label="Email",
     verbosity="low",
     progress_updates=(

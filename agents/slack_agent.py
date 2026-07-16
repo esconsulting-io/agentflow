@@ -37,8 +37,8 @@ static_block(
     ),
     llm_config=DEFAULT_AGENT_LLM_CONFIG,
     enable_reflection=False,
-    icon="slack",
-    icon_type="custom",
+    icon="slack-agent",
+    icon_type="heroicon",
     label="Slack",
     verbosity="low",
     progress_updates=(

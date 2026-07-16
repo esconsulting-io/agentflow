@@ -80,7 +80,7 @@ class TestMeetingsAgentSimple:
         # Basic properties
         assert meetings_agent.name == "MeetingsAgent"
         assert "meeting" in meetings_agent.description.lower()
-        assert meetings_agent.icon == "google_calendar"
+        assert meetings_agent.icon == "calendar_today"
 
         # Configuration verification
         assert hasattr(meetings_agent, "config")

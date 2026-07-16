@@ -69,8 +69,8 @@ static_block(
         "answer immediately."
     ),
     enable_reflection=False,
-    icon="google_calendar",
-    icon_type="custom",
+    icon="calendar_today",
+    icon_type="heroicon",
     label="Calendar and Meetings",
     verbosity="low",
     progress_updates=(
