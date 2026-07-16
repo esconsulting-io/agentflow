@@ -160,6 +160,8 @@ async def test_get_tenant_guardrails_returns_fixed_settings(monkeypatch) -> None
                     "enabled": True,
                     "default_enabled": True,
                     "allowed_models": allowed_models,
+                    "cadence": "every_turn",
+                    "available_in_catalog": True,
                     "is_custom": False,
                 },
                 {
@@ -175,6 +177,8 @@ async def test_get_tenant_guardrails_returns_fixed_settings(monkeypatch) -> None
                     "enabled": False,
                     "default_enabled": True,
                     "allowed_models": allowed_models,
+                    "cadence": "every_turn",
+                    "available_in_catalog": True,
                     "is_custom": True,
                 },
                 {
@@ -190,6 +194,8 @@ async def test_get_tenant_guardrails_returns_fixed_settings(monkeypatch) -> None
                     "enabled": True,
                     "default_enabled": True,
                     "allowed_models": allowed_models,
+                    "cadence": "every_turn",
+                    "available_in_catalog": True,
                     "is_custom": False,
                 },
             ]
@@ -220,6 +226,8 @@ async def test_put_tenant_guardrail_preserves_exact_fields(monkeypatch) -> None:
             "enabled": False,
             "default_enabled": True,
             "allowed_models": ["openai/gpt-5.4-mini", "openrouter/openai/gpt-oss-safeguard-20b"],
+            "cadence": "every_turn",
+            "available_in_catalog": True,
             "is_custom": True,
         }
     )
@@ -267,6 +275,8 @@ async def test_put_tenant_guardrail_resets_when_fields_match_defaults(monkeypatc
             "enabled": True,
             "default_enabled": True,
             "allowed_models": ["openai/gpt-5.4-mini", "openrouter/openai/gpt-oss-safeguard-20b"],
+            "cadence": "every_turn",
+            "available_in_catalog": True,
             "is_custom": False,
         }
     )
@@ -306,6 +316,59 @@ async def test_put_tenant_guardrail_rejects_unknown_id(monkeypatch) -> None:
                 model="openai/gpt-5.4-mini",
                 enabled=True,
             ),
+            guardrail_id="unknown",
+            current_user=SimpleNamespace(user_id=ADMIN_USER_ID),
+        )
+
+    assert exc_info.value.status_code == 404
+
+
+def _guardrail_payload(*, available_in_catalog: bool) -> dict:
+    return {
+        "id": "pii_detection",
+        "label": "PII detection",
+        "description": "PII",
+        "policy": "Flag sensitive information.",
+        "default_policy": "Flag sensitive information.",
+        "replacement_message": "Blocked PII.",
+        "default_replacement_message": "Blocked PII.",
+        "model": "openai/gpt-5.4-mini",
+        "default_model": "openai/gpt-5.4-mini",
+        "cadence": "every_turn",
+        "enabled": True,
+        "default_enabled": True,
+        "available_in_catalog": available_in_catalog,
+        "allowed_models": ["openai/gpt-5.4-mini", "openrouter/openai/gpt-oss-safeguard-20b"],
+        "is_custom": False,
+    }
+
+
+@pytest.mark.asyncio
+async def test_patch_tenant_guardrail_availability_flips_catalog_flag(monkeypatch) -> None:
+    set_available = AsyncMock(return_value=_guardrail_payload(available_in_catalog=False))
+    monkeypatch.setattr(tenant_settings, "set_guardrail_available_in_catalog", set_available)
+    monkeypatch.setattr(tenant_settings, "require_tenant_admin_principal", AsyncMock())
+
+    response = await tenant_settings.patch_tenant_guardrail_availability(
+        tenant_settings.TenantGuardrailAvailabilityUpdateRequest(available_in_catalog=False),
+        guardrail_id="pii_detection",
+        current_user=SimpleNamespace(user_id=ADMIN_USER_ID),
+    )
+
+    set_available.assert_awaited_once_with(
+        "pii_detection",
+        available=False,
+        updated_by=ADMIN_USER_ID,
+    )
+    assert response.available_in_catalog is False
+
+
+@pytest.mark.asyncio
+async def test_patch_tenant_guardrail_availability_rejects_unknown_id(monkeypatch) -> None:
+    monkeypatch.setattr(tenant_settings, "require_tenant_admin_principal", AsyncMock())
+    with pytest.raises(HTTPException) as exc_info:
+        await tenant_settings.patch_tenant_guardrail_availability(
+            tenant_settings.TenantGuardrailAvailabilityUpdateRequest(available_in_catalog=False),
             guardrail_id="unknown",
             current_user=SimpleNamespace(user_id=ADMIN_USER_ID),
         )

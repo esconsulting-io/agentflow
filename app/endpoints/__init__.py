@@ -11,6 +11,7 @@ from app.endpoints import (  # noqa: F401
 from app.endpoints.activity import router as activity_router
 from app.endpoints.admin import router as admin_router
 from app.endpoints.admin_scopes import router as admin_scopes_router
+from app.endpoints.agent_guardrails import router as agent_guardrails_router
 from app.endpoints.agent_lab import router as agent_lab_router
 from app.endpoints.artifact_types import router as artifact_types_router
 from app.endpoints.attachments import router as attachments_router, universal_router as universal_attachments_router
@@ -103,6 +104,7 @@ __all__ = [
     "integrations_router",
     "vapi_webhook_router",
     "skills_router",
+    "agent_guardrails_router",
     "artifact_types_router",
     "context_blocks_router",
     "document_viewer_router",

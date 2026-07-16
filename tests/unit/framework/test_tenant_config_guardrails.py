@@ -20,6 +20,27 @@ pytestmark = pytest.mark.unit
 
 _ALLOWED = sorted(GUARDRAIL_ALLOWED_MODELS)
 
+# The exact columns the ``UPDATE guardrails ... RETURNING`` clause in
+# ``set_guardrail_setting`` returns. The recording session projects to these so a
+# payload builder reading a non-returned column fails loudly, matching Postgres.
+_GUARDRAIL_UPDATE_RETURNING_COLUMNS = (
+    "slug",
+    "label",
+    "description",
+    "policy",
+    "default_policy",
+    "replacement_message",
+    "default_replacement_message",
+    "model",
+    "default_model",
+    "cadence",
+    "enabled",
+    "default_enabled",
+    "available_in_catalog",
+    "allowed_models",
+    "is_custom",
+)
+
 
 def _row(
     slug: str,
@@ -94,7 +115,12 @@ class _RecordingSession:
             or parameters["replacement_message"] != self._base_row["default_replacement_message"]
             or parameters["enabled"] != self._base_row["default_enabled"]
         )
-        return SimpleNamespace(rowcount=1, fetchone=lambda: SimpleNamespace(_mapping=updated))
+        # Project to exactly the columns named in the UPDATE ... RETURNING clause,
+        # so a payload builder that reads a column the query does not return
+        # raises KeyError here (real Postgres semantics) instead of silently
+        # succeeding against a fully-populated fake row.
+        returned = {key: updated[key] for key in _GUARDRAIL_UPDATE_RETURNING_COLUMNS}
+        return SimpleNamespace(rowcount=1, fetchone=lambda: SimpleNamespace(_mapping=returned))
 
     async def commit(self) -> None:
         self.commits += 1
@@ -358,6 +384,11 @@ async def test_set_guardrail_setting_marks_custom_from_row_defaults(monkeypatch)
     assert params["slug"] == "pii_detection"
     assert params["policy"] == "Flag secrets."
     assert result["is_custom"] is True
+    # The response payload must carry every field it advertises, including the
+    # columns the RETURNING clause has to project (regression: KeyError when
+    # RETURNING omitted cadence/available_in_catalog against real Postgres).
+    assert result["cadence"] == "every_turn"
+    assert result["available_in_catalog"] is True
     assert session.commits == 1
 
 
@@ -410,4 +441,78 @@ async def test_set_guardrail_setting_missing_row_raises(monkeypatch) -> None:
             model="openai/gpt-5.4-mini",
             enabled=True,
             updated_by="auth0|admin",
+        )
+
+
+@pytest.mark.asyncio
+async def test_guardrail_setting_payload_exposes_available_in_catalog_and_cadence(monkeypatch) -> None:
+    row = _row(
+        "pii_detection",
+        policy="p",
+        model="openai/gpt-5.4-mini",
+        replacement_message="r",
+        enabled=True,
+        is_custom=False,
+        available_in_catalog=False,
+    )
+    db = _FakeDB([row])
+    monkeypatch.setattr(tenant_config_service, "get_database", AsyncMock(return_value=db))
+
+    settings = await tenant_config_service.get_guardrail_settings()
+    by_id = {item["id"]: item for item in settings}
+
+    assert by_id["pii_detection"]["available_in_catalog"] is False
+    assert by_id["pii_detection"]["cadence"] == "every_turn"
+
+
+class _AvailabilityDB:
+    def __init__(self, row: dict[str, object]) -> None:
+        self._row = dict(row)
+        self.calls: list[tuple[str, bool, str]] = []
+
+    async def set_db_guardrail_available_in_catalog(
+        self, slug: str, available: bool, *, updated_by: str
+    ) -> dict[str, object] | None:
+        self.calls.append((slug, available, updated_by))
+        self._row["available_in_catalog"] = available
+        self._row["updated_by_user_id"] = updated_by
+        return dict(self._row)
+
+
+@pytest.mark.asyncio
+async def test_set_guardrail_available_in_catalog_flips_and_records_updater(monkeypatch) -> None:
+    row = _row(
+        "pii_detection",
+        policy="p",
+        model="openai/gpt-5.4-mini",
+        replacement_message="r",
+        enabled=True,
+        is_custom=False,
+        available_in_catalog=True,
+    )
+    db = _AvailabilityDB(row)
+    monkeypatch.setattr(tenant_config_service, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(tenant_config_service, "invalidate_tenant_cache", lambda _tenant=None: None)
+
+    result = await tenant_config_service.set_guardrail_available_in_catalog(
+        "pii_detection", available=False, updated_by="auth0|admin"
+    )
+
+    # The actor must reach the DB write for durable attribution.
+    assert db.calls == [("pii_detection", False, "auth0|admin")]
+    assert result["available_in_catalog"] is False
+
+
+@pytest.mark.asyncio
+async def test_set_guardrail_available_in_catalog_missing_row_raises(monkeypatch) -> None:
+    class _MissingDB:
+        async def set_db_guardrail_available_in_catalog(self, slug: str, available: bool, *, updated_by: str) -> None:
+            return None
+
+    monkeypatch.setattr(tenant_config_service, "get_database", AsyncMock(return_value=_MissingDB()))
+    monkeypatch.setattr(tenant_config_service, "invalidate_tenant_cache", lambda _tenant=None: None)
+
+    with pytest.raises(RuntimeError, match="Guardrail catalog row"):
+        await tenant_config_service.set_guardrail_available_in_catalog(
+            "pii_detection", available=False, updated_by="auth0|admin"
         )

@@ -85,10 +85,12 @@ def _job(
     target_user_seq: int = 0,
     target_assistant_seq: int = 1,
     model_policy_overlay: RuntimeModelPolicyOverlay | None = None,
+    agent_id: str | None = "agent_db_1",
 ) -> prompt_guardrails.PromptGuardrailJob:
     return prompt_guardrails.PromptGuardrailJob(
         tenant="syncly",
         user_id="auth0|user",
+        agent_id=agent_id,
         conversation_id="conv_1",
         message_id=message_id,
         root_call_id="call_1",
@@ -389,18 +391,75 @@ async def test_guardrails_fall_back_to_one_structured_bedrock_evaluation(monkeyp
     metric.assert_called_with("prompt_guardrails.model_fallback")
 
 
+class _GuardrailBindingDb:
+    """Stub db exposing only the junction accessor used for turn resolution."""
+
+    def __init__(self, bindings: list[dict[str, str]]):
+        self._bindings = bindings
+        self.calls: list[str] = []
+
+    async def list_active_agent_guardrails(self, agent_id: str) -> list[dict[str, str]]:
+        self.calls.append(agent_id)
+        return list(self._bindings)
+
+
+_SEEDED_DEFAULT_BINDINGS = [
+    {"slug": ADHERENCE_GUARDRAIL_ID, "cadence": "first_message"},
+    {"slug": PII_GUARDRAIL_ID, "cadence": "every_turn"},
+    {"slug": ROOST_OPEN_SAFETY_GUARDRAIL_ID, "cadence": "first_message"},
+]
+
+
 @pytest.mark.asyncio
-async def test_guardrail_ids_include_roost_and_adherence_only_for_first_visible_user_turn(monkeypatch) -> None:
+async def test_guardrail_ids_honor_cadence_from_agent_junction(monkeypatch) -> None:
     async def get_parts(*_args, **_kwargs):
         return [_user_part("user_1", 0), _user_part("user_2", 2)]
 
     monkeypatch.setattr(prompt_guardrails.ConversationService, "get_conversation_parts", get_parts)
+    db = _GuardrailBindingDb(_SEEDED_DEFAULT_BINDINGS)
+    monkeypatch.setattr(prompt_guardrails, "get_database", AsyncMock(return_value=db))
 
     first = await prompt_guardrails._guardrail_ids_for_turn(_job("user_1", 0))
     second = await prompt_guardrails._guardrail_ids_for_turn(_job("user_2", 2))
 
-    assert first == (PII_GUARDRAIL_ID, ROOST_OPEN_SAFETY_GUARDRAIL_ID, ADHERENCE_GUARDRAIL_ID)
+    # Seeded default reproduces prior behaviour: pii every turn, roost+adherence
+    # only on the first visible user message.
+    assert first == (ADHERENCE_GUARDRAIL_ID, PII_GUARDRAIL_ID, ROOST_OPEN_SAFETY_GUARDRAIL_ID)
     assert second == (PII_GUARDRAIL_ID,)
+    assert db.calls == ["agent_db_1", "agent_db_1"]
+
+
+@pytest.mark.asyncio
+async def test_guardrail_ids_run_only_assigned_guardrails(monkeypatch) -> None:
+    async def get_parts(*_args, **_kwargs):
+        return [_user_part("user_1", 0)]
+
+    monkeypatch.setattr(prompt_guardrails.ConversationService, "get_conversation_parts", get_parts)
+    db = _GuardrailBindingDb([{"slug": PII_GUARDRAIL_ID, "cadence": "every_turn"}])
+    monkeypatch.setattr(prompt_guardrails, "get_database", AsyncMock(return_value=db))
+
+    ids = await prompt_guardrails._guardrail_ids_for_turn(_job("user_1", 0))
+
+    # Only pii is assigned; unassigned roost/adherence never run even on the
+    # first message.
+    assert ids == (PII_GUARDRAIL_ID,)
+
+
+@pytest.mark.asyncio
+async def test_guardrail_ids_empty_without_agent(monkeypatch) -> None:
+    called = False
+
+    async def get_parts(*_args, **_kwargs):
+        nonlocal called
+        called = True
+        return []
+
+    monkeypatch.setattr(prompt_guardrails.ConversationService, "get_conversation_parts", get_parts)
+
+    ids = await prompt_guardrails._guardrail_ids_for_turn(_job("user_1", 0, agent_id=None))
+
+    assert ids == ()
+    assert called is False
 
 
 @pytest.mark.asyncio

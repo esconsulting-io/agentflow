@@ -2294,6 +2294,7 @@ async def _chat_with_agent_impl(
                     schedule_prompt_guardrails(
                         tenant=current_user.tenant_name,
                         user_id=current_user.user_id,
+                        agent_id=agent._db_agent_id,
                         conversation_id=conversation_id,
                         message_id=message_id,
                         root_call_id=runtime_call_id,
@@ -2538,6 +2539,7 @@ async def _chat_with_agent_impl(
         schedule_prompt_guardrails(
             tenant=current_user.tenant_name,
             user_id=current_user.user_id,
+            agent_id=agent._db_agent_id,
             conversation_id=conversation_id,
             message_id=message_id,
             root_call_id=lifecycle.runtime_call_id,

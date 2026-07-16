@@ -30,6 +30,7 @@ from framework.services.tenant_config_service import (
     get_guardrail_settings,
     get_tenant_service_tier,
     set_agent_display_name_override,
+    set_guardrail_available_in_catalog,
     set_guardrail_setting,
     set_tenant_service_tier,
     update_brand_assets,
@@ -95,10 +96,18 @@ class TenantGuardrailSetting(BaseModel):
     default_replacement_message: str
     model: str
     default_model: str
+    cadence: Literal["every_turn", "first_message"]
     enabled: bool
     default_enabled: bool
+    available_in_catalog: bool
     allowed_models: list[str]
     is_custom: bool
+
+
+class TenantGuardrailAvailabilityUpdateRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    available_in_catalog: bool
 
 
 class TenantGuardrailsResponse(BaseModel):
@@ -222,6 +231,30 @@ async def put_tenant_guardrail(
             replacement_message=request.replacement_message,
             model=request.model,
             enabled=request.enabled,
+            updated_by=current_user.user_id,
+        )
+    except ValueError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+    return TenantGuardrailSetting.model_validate(result)
+
+
+@router.patch(
+    "/tenant/guardrails/{guardrail_id}/available",
+    summary="Set whether a guardrail is offered for per-agent assignment",
+    response_model=TenantGuardrailSetting,
+)
+async def patch_tenant_guardrail_availability(
+    request: TenantGuardrailAvailabilityUpdateRequest,
+    guardrail_id: str = Path(..., min_length=1, max_length=64, description="Guardrail ID"),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+) -> TenantGuardrailSetting:
+    await require_tenant_admin_principal(current_user, detail="Tenant admin permission required for guardrail changes.")
+    if guardrail_id not in GUARDRAIL_IDS:
+        raise HTTPException(status_code=404, detail="Guardrail not found")
+    try:
+        result = await set_guardrail_available_in_catalog(
+            guardrail_id,
+            available=request.available_in_catalog,
             updated_by=current_user.user_id,
         )
     except ValueError as exc:

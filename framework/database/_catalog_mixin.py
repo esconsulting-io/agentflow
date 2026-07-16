@@ -547,6 +547,34 @@ class _ContentCatalogMixin:
             logger.error(f"Failed to list active guardrails: {e}")
             raise
 
+    async def set_db_guardrail_available_in_catalog(
+        self, slug: str, available: bool, *, updated_by: str
+    ) -> dict[str, Any] | None:
+        """Flip a guardrail's catalog visibility; return the updated row or ``None``.
+
+        ``available_in_catalog`` gates only whether the guardrail is offered for
+        per-agent assignment in the catalog UI; it never gates enforcement (an
+        already-assigned guardrail keeps enforcing while unavailable). Records
+        ``updated_by_user_id`` so catalog-visibility changes carry durable actor
+        attribution, mirroring ``set_guardrail_setting``.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                await session.execute(
+                    text(
+                        "UPDATE guardrails "
+                        "SET available_in_catalog = :available, updated_by_user_id = :updated_by, "
+                        "updated_at = CURRENT_TIMESTAMP "
+                        "WHERE slug = :slug AND is_active = true"
+                    ),
+                    {"slug": slug, "available": available, "updated_by": updated_by},
+                )
+                await session.commit()
+            return await self.get_db_guardrail(slug=slug)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to set guardrail {slug!r} available_in_catalog={available}: {e}")
+            raise
+
     async def get_db_artifact(
         self,
         *,

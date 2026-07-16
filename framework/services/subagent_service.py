@@ -18,6 +18,7 @@ from framework.database.migration_models import (
     SkillModel,
     ToolModel,
 )
+from framework.guardrails.seeding import seed_default_guardrails_for_agent
 from framework.llm.model_registry import normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
@@ -325,6 +326,12 @@ class SubAgentService:
                 artifact_ids=validated_artifact_ids,
                 tool_approval_overrides=validated_tool_approval_overrides,
             )
+            # Seed the tenant's default guardrail bindings on the SAME transaction
+            # (the flush above satisfies the agent_guardrails.agent_id FK in-tx).
+            # Enforcement resolves per-agent junction bindings at runtime, so a
+            # seeding failure must roll the agent back rather than persist an
+            # unguarded agent — hence atomic with creation, committed once here.
+            await seed_default_guardrails_for_agent(db, agent_id, session=session)
             await session.commit()
             created = agent_config
 

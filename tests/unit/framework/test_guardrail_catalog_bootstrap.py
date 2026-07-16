@@ -21,6 +21,7 @@ pytestmark = pytest.mark.unit
 class _AgentRowsSession:
     def __init__(self, agent_rows: list[SimpleNamespace]) -> None:
         self._agent_rows = agent_rows
+        self.commits = 0
 
     async def __aenter__(self) -> _AgentRowsSession:
         return self
@@ -31,23 +32,30 @@ class _AgentRowsSession:
     async def execute(self, *_args: object, **_kwargs: object) -> SimpleNamespace:
         return SimpleNamespace(fetchall=lambda: self._agent_rows)
 
+    async def commit(self) -> None:
+        self.commits += 1
+
 
 class _FakeBootstrapDB:
     def __init__(self, agent_rows: list[SimpleNamespace]) -> None:
         self._agent_rows = agent_rows
         self.upserts: list[dict[str, Any]] = []
         self.assignments: list[tuple[str, str]] = []
+        self.sessions: list[_AgentRowsSession] = []
 
     def async_session_factory(self) -> _AgentRowsSession:
-        return _AgentRowsSession(self._agent_rows)
+        session = _AgentRowsSession(self._agent_rows)
+        self.sessions.append(session)
+        return session
 
     async def upsert_db_guardrail(self, **kwargs: Any) -> dict[str, Any]:
         self.upserts.append(kwargs)
         return kwargs
 
-    async def assign_guardrail_if_absent(self, agent_id: str, guardrail_id: str) -> bool:
+    async def assign_guardrail_if_absent_in_session(
+        self, session: _AgentRowsSession, agent_id: str, guardrail_id: str
+    ) -> None:
         self.assignments.append((agent_id, guardrail_id))
-        return True
 
 
 @pytest.mark.asyncio
@@ -78,3 +86,5 @@ async def test_sync_guardrail_catalog_upserts_all_and_seeds_every_agent(monkeypa
         for agent_id in ("agent-main", "agent-research")
         for slug in (PII_GUARDRAIL_ID, ADHERENCE_GUARDRAIL_ID, ROOST_OPEN_SAFETY_GUARDRAIL_ID)
     }
+    # Seeding runs in its own session and commits once at the bootstrap boundary.
+    assert sum(session.commits for session in db.sessions) == 1

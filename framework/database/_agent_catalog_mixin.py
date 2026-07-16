@@ -892,14 +892,93 @@ class _AgentCatalogMixin:
     async def get_artifacts(self, agent_id: str) -> list[str]:
         return await self._get_resource_ids("agent_artifacts", "artifact_id", agent_id)
 
-    async def assign_guardrail_if_absent(self, agent_id: str, guardrail_id: str) -> bool:
-        return await self._assign_resource_if_absent(
+    async def assign_guardrail_if_absent_in_session(
+        self, session: AsyncSession, agent_id: str, guardrail_id: str
+    ) -> None:
+        """Seed one default guardrail binding within the caller's transaction.
+
+        Participates in the caller's ``session`` and does not commit — agent
+        creation seeds guardrails atomically with the agent row so a seeding
+        failure rolls the agent back rather than leaving it persisted with zero
+        bindings (enforcement resolves only from the junction). Idempotent via
+        ``ON CONFLICT DO NOTHING`` (``assignment_source='system_default'``).
+        """
+        await session.execute(
+            text(
+                "INSERT INTO agent_guardrails (agent_id, guardrail_id, is_active, assignment_source) "
+                "VALUES (:agent_id, CAST(:guardrail_id AS uuid), true, :assignment_source) "
+                "ON CONFLICT (agent_id, guardrail_id) DO NOTHING"
+            ),
+            {
+                "agent_id": agent_id,
+                "guardrail_id": guardrail_id,
+                "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+            },
+        )
+
+    async def assign_guardrail(self, agent_id: str, guardrail_id: str) -> bool:
+        return await self._assign_resource(
             "agent_guardrails",
             "guardrail_id",
             agent_id,
             guardrail_id,
-            assignment_source=SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+            assignment_source=USER_ASSIGNMENT_SOURCE,
         )
+
+    async def unassign_guardrail(self, agent_id: str, guardrail_id: str) -> bool:
+        """Deactivate an ACTIVE guardrail binding; return whether one was deactivated.
+
+        Requires ``is_active = true`` so detaching an already-inactive or
+        never-assigned binding returns ``False`` — the endpoint maps that to 404,
+        matching the documented contract. Scoped to guardrails rather than the
+        shared ``_unassign_resource`` (which matches rows regardless of
+        ``is_active``) so skills/artifacts/KB detach behavior is unchanged.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        "UPDATE agent_guardrails "
+                        "SET is_active = false, assignment_source = :assignment_source, "
+                        "updated_at = CURRENT_TIMESTAMP "
+                        "WHERE agent_id = :agent_id AND guardrail_id = CAST(:guardrail_id AS uuid) "
+                        "AND is_active = true"
+                    ),
+                    {
+                        "agent_id": agent_id,
+                        "guardrail_id": guardrail_id,
+                        "assignment_source": USER_ASSIGNMENT_SOURCE,
+                    },
+                )
+                await session.commit()
+                return result.rowcount > 0
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to unassign guardrail_id={guardrail_id!r} from agent {agent_id}: {e}")
+            raise
+
+    async def list_active_agent_guardrails(self, agent_id: str) -> list[dict[str, str]]:
+        """Active guardrail bindings for an agent joined to the live catalog.
+
+        Returns ``[{"slug": ..., "cadence": ...}]`` for enforcement scheduling.
+        ``available_in_catalog`` does not gate enforcement — only ``is_active``
+        on both the junction row and the catalog row — so an assigned guardrail
+        keeps enforcing even after it is hidden from the catalog.
+        """
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        "SELECT g.slug, g.cadence "
+                        "FROM agent_guardrails ag JOIN guardrails g ON g.id = ag.guardrail_id "
+                        "WHERE ag.agent_id = :agent_id AND ag.is_active = true AND g.is_active = true "
+                        "ORDER BY g.slug"
+                    ),
+                    {"agent_id": agent_id},
+                )
+                return [{"slug": row.slug, "cadence": row.cadence} for row in result.fetchall()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list active guardrails for agent {agent_id}: {e}")
+            raise
 
     async def _assign_resource(
         self,

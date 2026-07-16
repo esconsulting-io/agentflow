@@ -81,7 +81,11 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # the surface by one. Configurable mention sources add the source catalog route.
 # Reviewed tool-backed drafts add two action routes plus one shared discard route.
 # Custom artifact authoring adds the atomic draft-finalization route.
-EXPECTED_NON_DOC_ROUTE_COUNT = 404
+# Guardrails activation adds four routes: the per-agent guardrail
+# list/assign/detach trio (GET/PUT/DELETE /agents/{id}/guardrails[/{guardrail_id}])
+# and the tenant catalog-availability toggle (PATCH
+# /tenant/guardrails/{guardrail_id}/available).
+EXPECTED_NON_DOC_ROUTE_COUNT = 408
 
 # The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
 _DOC_ROUTE_COUNT = 4

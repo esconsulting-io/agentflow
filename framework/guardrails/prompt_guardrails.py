@@ -27,7 +27,6 @@ from framework.execution.scoped_runtime import (
     apply_runtime_model_policy_overlay,
 )
 from framework.guardrails.constants import (
-    ADHERENCE_GUARDRAIL_ID,
     GUARDRAIL_BLOCK_STATE,
     GUARDRAIL_CAUTION_STATE,
     GUARDRAIL_CLEAR_STATE,
@@ -35,8 +34,6 @@ from framework.guardrails.constants import (
     GUARDRAIL_POLICY_NATIVE_MODELS,
     GUARDRAIL_POLICY_NATIVE_TEMPERATURE,
     GUARDRAIL_STATES,
-    PII_GUARDRAIL_ID,
-    ROOST_OPEN_SAFETY_GUARDRAIL_ID,
 )
 from framework.guardrails.parsing import build_policy_native_messages, extract_json_object
 from framework.guardrails.types import GuardrailRuntimeSettings
@@ -72,6 +69,7 @@ _STRUCTURED_GUARDRAIL_MAX_TOKENS = DEFAULT_GUARDRAIL_MAX_TOKENS
 class PromptGuardrailJob:
     tenant: str
     user_id: str | None
+    agent_id: str | None
     conversation_id: str
     message_id: str
     root_call_id: str
@@ -94,6 +92,7 @@ def schedule_prompt_guardrails(
     *,
     tenant: str,
     user_id: str | None,
+    agent_id: str | None,
     conversation_id: str,
     message_id: str,
     root_call_id: str,
@@ -111,6 +110,7 @@ def schedule_prompt_guardrails(
             PromptGuardrailJob(
                 tenant=tenant,
                 user_id=user_id,
+                agent_id=agent_id,
                 conversation_id=conversation_id,
                 message_id=message_id,
                 root_call_id=root_call_id,
@@ -542,6 +542,24 @@ async def apply_prompt_guardrail_block(
 
 
 async def _guardrail_ids_for_turn(job: PromptGuardrailJob) -> tuple[str, ...]:
+    """Resolve which guardrails run this turn from the agent's junction bindings.
+
+    Each guardrail assigned to the turn's agent (active ``agent_guardrails`` row
+    joined to an active catalog row) runs according to its cadence:
+    ``every_turn`` guardrails run on every user turn; ``first_message``
+    guardrails run only on the conversation's first visible user message.
+    ``available_in_catalog`` is not consulted — it gates catalog assignment, not
+    enforcement — so a guardrail hidden from the catalog after assignment keeps
+    enforcing. Downstream ``get_guardrail_runtime_settings`` drops any that are
+    disabled at the tenant level.
+
+    Behaviour preservation: tenant bootstrap seeds every active agent with all
+    three built-ins at their shipped cadences (``pii_detection`` every turn,
+    ``roost_open_safety`` + ``adherence_detection`` first message), so existing
+    tenants reproduce the prior position-based selection exactly.
+    """
+    if job.agent_id is None:
+        return ()
     parts = await ConversationService.get_conversation_parts(
         job.conversation_id,
         parent_call_id=None,
@@ -555,9 +573,13 @@ async def _guardrail_ids_for_turn(job: PromptGuardrailJob) -> tuple[str, ...]:
     target = next((part for part in visible_user_parts if part.id == job.message_id), None)
     if target is None or target.seq != job.target_user_seq:
         return ()
-    ids: list[str] = [PII_GUARDRAIL_ID]
-    if visible_user_parts and visible_user_parts[0].id == job.message_id:
-        ids.extend((ROOST_OPEN_SAFETY_GUARDRAIL_ID, ADHERENCE_GUARDRAIL_ID))
+    is_first_message = bool(visible_user_parts) and visible_user_parts[0].id == job.message_id
+    db = await get_database()
+    ids: list[str] = []
+    for binding in await db.list_active_agent_guardrails(job.agent_id):
+        cadence = binding["cadence"]
+        if cadence == "every_turn" or (cadence == "first_message" and is_first_message):
+            ids.append(binding["slug"])
     return tuple(ids)
 
 

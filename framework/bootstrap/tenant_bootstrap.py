@@ -601,6 +601,7 @@ async def _sync_guardrail_catalog(db: Any) -> int:
     _assert_tenant_scoped_database(db)
 
     from framework.guardrails.definitions import load_guardrail_definitions
+    from framework.guardrails.seeding import seed_default_guardrails_for_agent
 
     definitions = load_guardrail_definitions()
     if not definitions:
@@ -610,7 +611,8 @@ async def _sync_guardrail_catalog(db: Any) -> int:
         rows = await session.execute(text("SELECT id FROM agents WHERE is_active = true"))
         agent_ids = [r.id for r in rows.fetchall()]
 
-    grants: list = []
+    # Upsert every catalog row before seeding any binding — assignments
+    # reference guardrails.id, so the catalog must exist first.
     for definition in definitions:
         await db.upsert_db_guardrail(
             id=definition.id,
@@ -625,11 +627,15 @@ async def _sync_guardrail_catalog(db: Any) -> int:
             cadence=definition.cadence,
             default_enabled=definition.default_enabled,
         )
-        for agent_id in agent_ids:
-            grants.append(db.assign_guardrail_if_absent(agent_id, definition.id))
 
-    if grants:
-        await asyncio.gather(*grants)
+    # Seed all agents in one transaction and commit at this boundary; the
+    # helper participates in the session without committing. Catalog upserts
+    # above already committed, so the guardrails.id FK targets exist.
+    if agent_ids:
+        async with db.async_session_factory() as session:
+            for agent_id in agent_ids:
+                await seed_default_guardrails_for_agent(db, agent_id, session=session)
+            await session.commit()
 
     return len(definitions)
 

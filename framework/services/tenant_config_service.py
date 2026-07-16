@@ -139,8 +139,10 @@ def _guardrail_setting_payload(row: dict[str, object]) -> dict[str, str | bool |
         "default_replacement_message": str(row["default_replacement_message"]),
         "model": str(row["model"]),
         "default_model": str(row["default_model"]),
+        "cadence": str(row["cadence"]),
         "enabled": bool(row["enabled"]),
         "default_enabled": bool(row["default_enabled"]),
+        "available_in_catalog": bool(row["available_in_catalog"]),
         "allowed_models": sorted(allowed_models) if isinstance(allowed_models, list) else [],
         "is_custom": bool(row["is_custom"]),
     }
@@ -174,8 +176,10 @@ def _default_row_from_definition(definition: GuardrailDefinition) -> dict[str, o
         "default_replacement_message": definition.default_replacement_message,
         "model": definition.default_model,
         "default_model": definition.default_model,
+        "cadence": definition.cadence,
         "enabled": definition.default_enabled,
         "default_enabled": definition.default_enabled,
+        "available_in_catalog": True,
         "allowed_models": list(definition.allowed_models),
         "is_custom": False,
     }
@@ -667,22 +671,22 @@ async def set_guardrail_setting(
                 """
                 UPDATE guardrails
                 SET
-                    policy = :policy,
-                    model = :model,
-                    replacement_message = :replacement_message,
-                    enabled = :enabled,
+                    policy = CAST(:policy AS text),
+                    model = CAST(:model AS text),
+                    replacement_message = CAST(:replacement_message AS text),
+                    enabled = CAST(:enabled AS boolean),
                     is_custom = (
-                        :policy IS DISTINCT FROM default_policy
-                        OR :model IS DISTINCT FROM default_model
-                        OR :replacement_message IS DISTINCT FROM default_replacement_message
-                        OR :enabled IS DISTINCT FROM default_enabled
+                        CAST(:policy AS text) IS DISTINCT FROM default_policy
+                        OR CAST(:model AS text) IS DISTINCT FROM default_model
+                        OR CAST(:replacement_message AS text) IS DISTINCT FROM default_replacement_message
+                        OR CAST(:enabled AS boolean) IS DISTINCT FROM default_enabled
                     ),
                     updated_by_user_id = :updated_by,
                     updated_at = CURRENT_TIMESTAMP
                 WHERE slug = :slug AND is_active = true
                 RETURNING slug, label, description, policy, default_policy, replacement_message,
-                    default_replacement_message, model, default_model, enabled, default_enabled,
-                    allowed_models, is_custom
+                    default_replacement_message, model, default_model, cadence, enabled, default_enabled,
+                    available_in_catalog, allowed_models, is_custom
                 """
             ),
             {
@@ -708,6 +712,34 @@ async def set_guardrail_setting(
         data={"guardrail_id": key, "is_custom": is_custom, "updated_by": updated_by},
     )
     return _guardrail_setting_payload(payload_row)
+
+
+async def set_guardrail_available_in_catalog(
+    guardrail_id: str,
+    *,
+    available: bool,
+    updated_by: str,
+) -> dict[str, str | bool | list[str]]:
+    """Flip a guardrail's catalog visibility and return the effective setting.
+
+    ``available_in_catalog`` gates only whether the guardrail is offered for
+    per-agent assignment in the catalog UI; it never disables enforcement for a
+    guardrail already assigned to an agent.
+    """
+    key = _validate_guardrail_id(guardrail_id)
+    if not isinstance(available, bool):
+        raise ValueError("available must be a boolean")
+    db = await get_database()
+    row = await db.set_db_guardrail_available_in_catalog(key, available, updated_by=updated_by)
+    if row is None:
+        raise RuntimeError(f"Guardrail catalog row for {key!r} is missing")
+    invalidate_tenant_cache()
+    logger.info(
+        f"Tenant guardrail catalog visibility updated: guardrail_id={key} available={available} by={updated_by}",
+        event="tenant_config.guardrails.availability.updated",
+        data={"guardrail_id": key, "available_in_catalog": available, "updated_by": updated_by},
+    )
+    return _guardrail_setting_payload(row)
 
 
 async def get_agent_display_name_override(agent_name: str) -> str | None:

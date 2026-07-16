@@ -11,6 +11,7 @@ import uuid
 import pytest
 
 from config.settings import DEFAULT_TOOL_LLM_CONFIG
+from framework.guardrails.definitions import load_guardrail_definitions
 from framework.models.agent_models import AgentConfig
 from framework.services.subagent_service import InvalidToolAssignmentsError, SubAgentService
 
@@ -246,7 +247,7 @@ class _FakeSession:
         return _Result()
 
     async def commit(self):
-        return None
+        self._committed = True
 
     async def flush(self):
         return None
@@ -270,9 +271,16 @@ class _SessionContext:
         self._session = session
 
     async def __aenter__(self):
+        # Model a fresh transaction: rows staged this transaction are rolled back
+        # unless commit() runs, so a failure mid-transaction leaves nothing behind.
+        self._session._committed = False
+        self._session._staged_agent_ids = []
         return self._session
 
     async def __aexit__(self, exc_type, exc, tb):
+        if not self._session._committed:
+            for staged_id in self._session._staged_agent_ids:
+                self._session.agents.pop(staged_id, None)
         return False
 
 
@@ -307,6 +315,7 @@ class _FakeDB:
         self.unassigned_skills: list[tuple[str, str]] = []
         self.assigned_artifacts: list[tuple[str, str]] = []
         self.unassigned_artifacts: list[tuple[str, str]] = []
+        self.seeded_guardrails: list[tuple[str, str]] = []
         self.fail_assign_tool_id: str | None = None
         self.tool_approval_overrides: dict[str, bool] = {}
         self.get_agent_calls: list[str] = []
@@ -362,6 +371,8 @@ class _FakeDB:
 
     async def create_agent_in_session(self, _session: _FakeSession, agent_config: AgentConfig):
         self.agents[agent_config.id] = agent_config
+        # Stage for rollback: removed on transaction exit unless commit() ran.
+        _session._staged_agent_ids.append(agent_config.id)
         return agent_config
 
     async def replace_agent_assignments_in_session(
@@ -457,6 +468,11 @@ class _FakeDB:
 
     async def get_artifacts(self, agent_id: str):
         return sorted(self.active_artifacts.get(agent_id, set()))
+
+    async def assign_guardrail_if_absent_in_session(self, session, agent_id: str, guardrail_id: str):
+        if getattr(self, "fail_guardrail_seed", False):
+            raise RuntimeError("simulated guardrail seeding failure")
+        self.seeded_guardrails.append((agent_id, guardrail_id))
 
 
 def _agent(agent_id: str, name: str) -> AgentConfig:
@@ -1052,3 +1068,33 @@ async def test_create_sub_agent_assigns_selected_skills_and_artifacts(fake_datab
     assert "artifact_ids" not in created.metadata
     assert fake_database.assigned_skills == [(created.id, skill_id)]
     assert fake_database.assigned_artifacts == [(created.id, artifact_id)]
+    # A newly created agent is seeded with the tenant's default guardrail
+    # bindings so enforcement resolves them from the first turn — without this a
+    # new agent chats with zero guardrails until the next bootstrap.
+    expected_guardrails = {(created.id, definition.id) for definition in load_guardrail_definitions()}
+    assert set(fake_database.seeded_guardrails) == expected_guardrails
+    assert len(expected_guardrails) == 3
+
+
+@pytest.mark.asyncio
+async def test_create_sub_agent_rolls_back_when_guardrail_seeding_fails(fake_database, monkeypatch):
+    monkeypatch.setattr(
+        "framework.services.subagent_service.expand_required_tool_ids",
+        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
+    )
+    # Seeding runs on the same transaction as the agent insert; a failure must
+    # abort the whole transaction so no unguarded agent is left persisted.
+    fake_database.fail_guardrail_seed = True
+
+    with pytest.raises(RuntimeError, match="simulated guardrail seeding failure"):
+        await SubAgentService.create_sub_agent(
+            parent_agent_id="parent",
+            user_id="user-1",
+            name="Rollback Child",
+            description="Seeding fails, so this agent must not persist",
+        )
+
+    # No agent named "Rollback Child" survived — the transaction rolled back, so
+    # there is no persisted agent with zero guardrail bindings.
+    assert all(agent.name != "Rollback Child" for agent in fake_database.agents.values())
+    assert fake_database.seeded_guardrails == []
