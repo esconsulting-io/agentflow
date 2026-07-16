@@ -55,7 +55,7 @@ from framework.database.base import (
     ConversationRecallMatch,
     validate_conversation_grant_values,
 )
-from framework.llm.model_registry import SupportedModelId, normalize_llm_config
+from framework.llm.model_registry import SupportedModelId, normalize_llm_config, normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.models import MENTION_KEY_PATTERN
 from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION
@@ -1086,6 +1086,53 @@ async def prompt_block_payloads_for_principal(
     return payloads
 
 
+class ChatConfigurationChangeRequest(BaseModel):
+    """One client-observed chat selector change applied by this turn.
+
+    The server validates the target against the actual route/request target
+    before authoring a durable timeline event. Display labels and icons are
+    deliberately absent: those are resolved from the server catalogs.
+    """
+
+    model_config = ConfigDict(extra="forbid")
+
+    kind: Literal["model", "root_agent"]
+    from_id: str
+    to_id: str
+
+    @field_validator("from_id", "to_id")
+    @classmethod
+    def validate_exact_ids(cls, value: str, info: ValidationInfo) -> str:
+        validated = _validate_exact_non_empty_string(
+            value,
+            info.field_name or "chat_configuration_change_id",
+            required=True,
+        )
+        assert validated is not None
+        return validated
+
+    @model_validator(mode="after")
+    def validate_distinct_targets(self) -> "ChatConfigurationChangeRequest":
+        if self.kind == "model":
+            from_id = normalize_supported_model_id(
+                self.from_id,
+                field_name="chat_configuration_changes.from_id",
+                allow_none=False,
+            )
+            to_id = normalize_supported_model_id(
+                self.to_id,
+                field_name="chat_configuration_changes.to_id",
+                allow_none=False,
+            )
+            assert from_id is not None
+            assert to_id is not None
+            self.from_id = from_id
+            self.to_id = to_id
+        if self.from_id == self.to_id:
+            raise ValueError("'from_id' and 'to_id' must differ")
+        return self
+
+
 class BaseAgentRequest(BaseModel):
     """Clean request model with file attachment support."""
 
@@ -1159,6 +1206,13 @@ class BaseAgentRequest(BaseModel):
     # LLM overrides
     model: SupportedModelId | None = None
     temperature: float | None = None
+    # Selector changes applied by this turn. These are persisted as durable,
+    # timeline-visible system events but are explicitly excluded from LLM
+    # history. The backend validates each target against the actual turn.
+    chat_configuration_changes: list[ChatConfigurationChangeRequest] | None = Field(
+        default=None,
+        max_length=2,
+    )
 
     # Fine-grained generation overrides
     max_tokens: int | None = Field(default=None, ge=1)
@@ -1261,6 +1315,19 @@ class BaseAgentRequest(BaseModel):
     def validate_optional_id_lists(cls, v: list[str] | None, info):
         """Validate optional ID lists to avoid blank values crossing boundaries."""
         return _validate_optional_id_list(v, info.field_name)
+
+    @field_validator("chat_configuration_changes")
+    @classmethod
+    def validate_chat_configuration_change_kinds(
+        cls,
+        value: list[ChatConfigurationChangeRequest] | None,
+    ) -> list[ChatConfigurationChangeRequest] | None:
+        if value is None:
+            return None
+        kinds = [change.kind for change in value]
+        if len(kinds) != len(set(kinds)):
+            raise ValueError("'chat_configuration_changes' cannot contain duplicate kinds")
+        return value
 
     @field_validator("selected_tools")
     @classmethod

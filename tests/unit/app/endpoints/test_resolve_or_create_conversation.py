@@ -8,14 +8,15 @@ integration tests that skip without DATABASE_URL.
 
 from __future__ import annotations
 
+import inspect
 from types import SimpleNamespace
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 from fastapi import HTTPException
 import pytest
 
-from app.endpoints import execution as execution_module
+from app.endpoints import chat_configuration_events, execution as execution_module
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.services.agent_lab_conversations import (
     AGENT_LAB_METADATA_KEY,
@@ -201,6 +202,290 @@ async def test_switch_conversation_agent_for_turn_rejects_sub_agent(monkeypatch)
         "message": "Agent DefaultSubAgent cannot be selected as a chat root.",
     }
     update_mock.assert_not_awaited()
+
+
+def test_root_agent_event_persists_after_switch_before_chat_preparation():
+    source = inspect.getsource(execution_module._chat_with_agent_impl)
+    switch_index = source.index("conversation = await _switch_conversation_agent_for_turn")
+    root_event_index = source.index(
+        "await persist_applied_chat_configuration_changes_best_effort",
+        switch_index,
+    )
+    stream_preparation_index = source.index(
+        "prepared_run = await _prepare_agent_chat_run",
+        root_event_index,
+    )
+
+    assert switch_index < root_event_index < stream_preparation_index
+    root_event_call = source[root_event_index:stream_preparation_index]
+    assert "persist_root_agent=True" in root_event_call
+    assert "persist_model=False" in root_event_call
+
+
+def test_new_conversation_persists_welcome_picker_agent_change():
+    source = inspect.getsource(execution_module._chat_with_agent_impl)
+    validation_index = source.index("validate_applied_chat_configuration_changes")
+    welcome_event_index = source.index(
+        "# A selector change made on the welcome screen",
+        validation_index,
+    )
+    switch_index = source.index(
+        "conversation = await _switch_conversation_agent_for_turn",
+        welcome_event_index,
+    )
+    welcome_event_call = source[welcome_event_index:switch_index]
+
+    assert "if is_new_conversation:" in welcome_event_call
+    assert "persist_root_agent=True" in welcome_event_call
+    assert "persist_model=False" in welcome_event_call
+
+
+@pytest.mark.asyncio
+async def test_persist_applied_chat_configuration_changes_writes_timeline_only_agent_event(monkeypatch):
+    previous_agent = SimpleNamespace(
+        name="MainAgent",
+        icon="agent",
+        config=SimpleNamespace(label="Main", icon_color="blue"),
+    )
+    target_agent = SimpleNamespace(
+        name="ResearchAgent",
+        icon="magnifying_glass",
+        config=SimpleNamespace(label="Research", icon_color="purple"),
+    )
+    write_event = AsyncMock()
+    monkeypatch.setattr(chat_configuration_events, "get_agent_by_id", AsyncMock(return_value=previous_agent))
+    monkeypatch.setattr(
+        chat_configuration_events,
+        "get_agent_display_name_overrides",
+        AsyncMock(return_value={}),
+    )
+    monkeypatch.setattr(chat_configuration_events, "write_chat_configuration_change_event", write_event)
+    request = execution_module.BaseAgentRequest(
+        message="Research this",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        chat_configuration_changes=[
+            {
+                "kind": "root_agent",
+                "from_id": "agent-main",
+                "to_id": "agent-research",
+            }
+        ],
+    )
+
+    await chat_configuration_events.persist_applied_chat_configuration_changes_best_effort(
+        request=request,
+        conversation_id="conv-1",
+        message_id="msg-1",
+        target_agent=target_agent,
+        persist_root_agent=True,
+        persist_model=False,
+    )
+
+    write_event.assert_awaited_once_with(
+        conversation_id="conv-1",
+        message_id="msg-1",
+        kind="root_agent",
+        from_id="agent-main",
+        to_id="agent-research",
+        from_display="Main Agent",
+        to_display="Research Agent",
+        icon="magnifying_glass",
+        icon_color="purple",
+    )
+
+
+@pytest.mark.asyncio
+async def test_persist_applied_chat_configuration_changes_skips_already_applied_root_event(monkeypatch):
+    write_event = AsyncMock()
+    monkeypatch.setattr(chat_configuration_events, "write_chat_configuration_change_event", write_event)
+    request = execution_module.BaseAgentRequest(
+        message="Retry the turn",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        chat_configuration_changes=[
+            {
+                "kind": "root_agent",
+                "from_id": "agent-main",
+                "to_id": "agent-research",
+            }
+        ],
+    )
+
+    await chat_configuration_events.persist_applied_chat_configuration_changes_best_effort(
+        request=request,
+        conversation_id="conv-1",
+        message_id="msg-1",
+        target_agent=SimpleNamespace(),
+        persist_root_agent=False,
+        persist_model=True,
+    )
+
+    write_event.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_persist_applied_chat_configuration_changes_validates_model_target(monkeypatch):
+    write_event = AsyncMock()
+    monkeypatch.setattr(chat_configuration_events, "write_chat_configuration_change_event", write_event)
+    target_agent = SimpleNamespace(
+        name="MainAgent",
+        icon="agent",
+        config=SimpleNamespace(label="Main", icon_color="blue"),
+    )
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.4",
+                "to_id": "openai/gpt-5.5",
+            }
+        ],
+    )
+
+    await chat_configuration_events.persist_applied_chat_configuration_changes_best_effort(
+        request=request,
+        conversation_id="conv-1",
+        message_id="msg-1",
+        target_agent=target_agent,
+        persist_root_agent=False,
+        persist_model=True,
+    )
+
+    write_event.assert_awaited_once_with(
+        conversation_id="conv-1",
+        message_id="msg-1",
+        kind="model",
+        from_id="openai/gpt-5.4",
+        to_id="openai/gpt-5.5",
+        from_display="GPT-5.4",
+        to_display="GPT-5.5 Thinking",
+        model_provider="openai",
+    )
+
+
+@pytest.mark.asyncio
+async def test_persist_applied_chat_configuration_changes_records_effective_vision_model(monkeypatch):
+    write_event = AsyncMock()
+    monkeypatch.setattr(chat_configuration_events, "write_chat_configuration_change_event", write_event)
+    request = execution_module.BaseAgentRequest(
+        message="Describe this image",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.4",
+                "to_id": "openai/gpt-5.5",
+            }
+        ],
+    )
+
+    await chat_configuration_events.persist_applied_chat_configuration_changes_best_effort(
+        request=request,
+        conversation_id="conv-1",
+        message_id="msg-1",
+        target_agent=SimpleNamespace(),
+        persist_root_agent=False,
+        persist_model=True,
+        effective_model_id="openai/gpt-5.5-pro",
+    )
+
+    write_event.assert_awaited_once_with(
+        conversation_id="conv-1",
+        message_id="msg-1",
+        kind="model",
+        from_id="openai/gpt-5.4",
+        to_id="openai/gpt-5.5-pro",
+        from_display="GPT-5.4",
+        to_display="GPT-5.5 Pro",
+        model_provider="openai",
+    )
+
+
+def test_validate_applied_chat_configuration_changes_rejects_mismatched_model_target():
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="openai/gpt-5.4",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.4",
+                "to_id": "openai/gpt-5.5",
+            }
+        ],
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        chat_configuration_events.validate_applied_chat_configuration_changes(
+            request=request,
+            previous_agent_id="agent-main",
+            target_agent_id="agent-main",
+            root_agent_switch_requested=False,
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail["error_code"] == "invalid_chat_configuration_change"
+
+
+def test_validate_applied_chat_configuration_changes_rejects_missing_previous_root_agent():
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        chat_configuration_events.validate_applied_chat_configuration_changes(
+            request=request,
+            previous_agent_id=None,
+            target_agent_id="agent-research",
+            root_agent_switch_requested=True,
+        )
+
+    assert exc.value.status_code == 409
+    assert exc.value.detail == {
+        "error_code": "conversation_agent_missing",
+        "message": "The existing conversation has no root agent to transition from.",
+    }
+
+
+@pytest.mark.asyncio
+async def test_persist_applied_chat_configuration_changes_is_best_effort(monkeypatch):
+    monkeypatch.setattr(
+        chat_configuration_events,
+        "write_chat_configuration_change_event",
+        AsyncMock(side_effect=RuntimeError("database unavailable")),
+    )
+    warning = Mock()
+    monkeypatch.setattr(chat_configuration_events.logger, "warning", warning)
+    request = execution_module.BaseAgentRequest(
+        message="Continue",
+        message_id="msg-1",
+        model="openai/gpt-5.5",
+        chat_configuration_changes=[
+            {
+                "kind": "model",
+                "from_id": "openai/gpt-5.4",
+                "to_id": "openai/gpt-5.5",
+            }
+        ],
+    )
+
+    await chat_configuration_events.persist_applied_chat_configuration_changes_best_effort(
+        request=request,
+        conversation_id="conv-1",
+        message_id="msg-1",
+        target_agent=SimpleNamespace(),
+        persist_root_agent=False,
+        persist_model=True,
+    )
+
+    warning.assert_called_once()
 
 
 @pytest.mark.asyncio

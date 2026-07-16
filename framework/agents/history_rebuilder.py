@@ -629,12 +629,16 @@ def _system_event_inner_block_name(content: str) -> str | None:
     return match.group(1)
 
 
-def _is_hidden_compaction_context_part(part: Any) -> bool:
+def _is_history_hidden_system_event_part(part: Any) -> bool:
     if getattr(part, "part_type", None) not in SYSTEM_EVENT_PART_TYPES:
         return False
 
     metadata = getattr(part, "extra_metadata", None)
-    if not isinstance(metadata, dict) or metadata.get("show_in_timeline") is not False:
+    if not isinstance(metadata, dict):
+        return False
+    if metadata.get("show_in_history") is False:
+        return True
+    if metadata.get("show_in_timeline") is not False:
         return False
 
     content = getattr(part, "content", None)
@@ -712,7 +716,7 @@ class _HistoryRebuilder:
         requested parent_call_id."""
         # Hidden compaction context is UI/metadata-only in every rebuilt
         # history scope; the visible compaction event remains replayable.
-        filtered_parts = [p for p in all_parts if not _is_hidden_compaction_context_part(p)]
+        filtered_parts = [p for p in all_parts if not _is_history_hidden_system_event_part(p)]
 
         root_parts: list[Any] = []
         children_by_parent: dict[str, list[Any]] = {}

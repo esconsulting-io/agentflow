@@ -16,6 +16,10 @@ from typing import Any, NamedTuple, Protocol
 from fastapi import APIRouter, Depends, HTTPException, Path
 from fastapi.security import HTTPAuthorizationCredentials
 
+from app.endpoints.chat_configuration_events import (
+    persist_applied_chat_configuration_changes_best_effort,
+    validate_applied_chat_configuration_changes,
+)
 from app.endpoints.chat_preparation import (
     _GATHER_TIMEOUT_CONTEXT_BLOCKS,
     _build_prompt_block_sources_for_agent,
@@ -2073,10 +2077,9 @@ async def _chat_with_agent_impl(
         is_new_conversation = resolve_result.was_created
         conversation = resolve_result.conversation
         conversation_id = conversation.id
+        previous_agent_id = getattr(conversation, "agent_id", None)
         root_agent_switch_requested = (
-            not is_new_conversation
-            and allow_root_agent_switch
-            and getattr(conversation, "agent_id", None) != agent_db_id
+            not is_new_conversation and allow_root_agent_switch and previous_agent_id != agent_db_id
         )
         # Detailed debug capture (phase-trace rows + durable LLM request
         # snapshots) is opt-in: only for Agent Lab child lanes or when the
@@ -2140,6 +2143,26 @@ async def _chat_with_agent_impl(
             if allowed_kb_ids is not None:
                 set_knowledge_bases(allowed_kb_ids)
 
+        validate_applied_chat_configuration_changes(
+            request=request,
+            previous_agent_id=previous_agent_id,
+            target_agent_id=agent_db_id,
+            root_agent_switch_requested=root_agent_switch_requested,
+        )
+
+        # A selector change made on the welcome screen is applied when this
+        # first turn creates its conversation. Persist it immediately while
+        # keeping the draft preview out of the timeline until a turn exists.
+        if is_new_conversation:
+            await persist_applied_chat_configuration_changes_best_effort(
+                request=request,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                target_agent=agent,
+                persist_root_agent=True,
+                persist_model=False,
+            )
+
         # Persist a root-agent change only after request-level validation has
         # succeeded. A failed tool/goal/KB preflight must not retarget the
         # conversation for a turn that never ran.
@@ -2157,6 +2180,14 @@ async def _chat_with_agent_impl(
                 prompt_block_registry.invalidate_agent_cache(
                     tenant_id=current_user.tenant_name,
                     agent_name=agent.name,
+                )
+                await persist_applied_chat_configuration_changes_best_effort(
+                    request=request,
+                    conversation_id=conversation_id,
+                    message_id=message_id,
+                    target_agent=agent,
+                    persist_root_agent=True,
+                    persist_model=False,
                 )
 
         if request.stream:
@@ -2219,6 +2250,15 @@ async def _chat_with_agent_impl(
                         preparation_progress_callback=_publish_preparation_progress,
                         preflight_started_at=preflight_started_at,
                         eval_fixture_set=eval_fixture_set,
+                    )
+                    await persist_applied_chat_configuration_changes_best_effort(
+                        request=request,
+                        conversation_id=conversation_id,
+                        message_id=message_id,
+                        target_agent=agent,
+                        persist_root_agent=False,
+                        persist_model=True,
+                        effective_model_id=request.model,
                     )
                     await artifact_types_task
                     if tool_preflight.approval_policy_context is not None:
@@ -2442,6 +2482,15 @@ async def _chat_with_agent_impl(
                 root_call_id=lifecycle.runtime_call_id,
                 preflight_started_at=preflight_started_at,
                 eval_fixture_set=eval_fixture_set,
+            )
+            await persist_applied_chat_configuration_changes_best_effort(
+                request=request,
+                conversation_id=conversation_id,
+                message_id=message_id,
+                target_agent=agent,
+                persist_root_agent=False,
+                persist_model=True,
+                effective_model_id=request.model,
             )
         except HTTPException as exc:
             await _assign_non_stream_run_id_after_preflight_failure(exc)

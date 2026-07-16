@@ -1410,6 +1410,7 @@ class ConversationMemoryManager:
                     "covered_until_seq": covered_until_seq,
                     "summary_storage": "conversation.metadata.llm_memory_checkpoint.summary_text",
                     "show_in_timeline": False,
+                    "show_in_history": False,
                 },
             )
         except (RuntimeError, ValueError, OSError) as e:

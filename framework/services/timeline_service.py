@@ -1401,6 +1401,23 @@ class TimelineBuilder:
         trigger_link = TimelineBuilder._trigger_link_metadata(extra)
         if trigger_link is not None:
             metadata["trigger_link"] = trigger_link
+        if trigger_type == "chat_configuration_changed":
+            for key in (
+                "trigger_display",
+                "chat_change_kind",
+                "chat_change_from_id",
+                "chat_change_to_id",
+                "chat_change_from",
+                "chat_change_to",
+                "chat_change_model_id",
+                "chat_change_model_provider",
+                "icon",
+                "icon_color",
+            ):
+                value = extra.get(key)
+                if isinstance(value, str) and value:
+                    metadata[key] = value
+            return metadata
         if trigger_type != "history_compaction":
             return metadata
         trigger_display = extra.get("trigger_display")

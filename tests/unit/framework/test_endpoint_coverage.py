@@ -802,6 +802,62 @@ class TestModelOverrideValidation:
                 model="claude-3",
             )
 
+    def test_chat_configuration_changes_are_strict_and_unique(self):
+        request = BaseAgentRequest(
+            message="Test",
+            conversation_id="conv-123",
+            message_id="msg-456",
+            model="openai/gpt-5.5",
+            chat_configuration_changes=[
+                {
+                    "kind": "model",
+                    "from_id": "openai/gpt-5.4",
+                    "to_id": "openai/gpt-5.5",
+                },
+                {
+                    "kind": "root_agent",
+                    "from_id": "agent-old",
+                    "to_id": "agent-new",
+                },
+            ],
+        )
+
+        assert [change.kind for change in request.chat_configuration_changes or []] == [
+            "model",
+            "root_agent",
+        ]
+
+        with pytest.raises(ValidationError, match="duplicate kinds"):
+            BaseAgentRequest(
+                message="Test",
+                message_id="msg-456",
+                chat_configuration_changes=[
+                    {
+                        "kind": "model",
+                        "from_id": "openai/gpt-5.4",
+                        "to_id": "openai/gpt-5.5",
+                    },
+                    {
+                        "kind": "model",
+                        "from_id": "openai/gpt-5.4-mini",
+                        "to_id": "openai/gpt-5.5",
+                    },
+                ],
+            )
+
+        with pytest.raises(ValidationError, match="Unsupported chat_configuration_changes.from_id"):
+            BaseAgentRequest(
+                message="Test",
+                message_id="msg-456",
+                chat_configuration_changes=[
+                    {
+                        "kind": "model",
+                        "from_id": "openai/not-real",
+                        "to_id": "openai/gpt-5.5",
+                    }
+                ],
+            )
+
         with pytest.raises(ValueError, match="Unsupported model 'null'"):
             BaseAgentRequest(
                 message="Test",

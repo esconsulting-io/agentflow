@@ -13,6 +13,7 @@ def _system_event_part(
     part_id: str,
     trigger_type: str,
     trigger_display: str,
+    extra_metadata: dict[str, object] | None = None,
 ) -> ConversationPartData:
     return ConversationPartData(
         id=part_id,
@@ -24,6 +25,7 @@ def _system_event_part(
         extra_metadata={
             "trigger_type": trigger_type,
             "trigger_display": trigger_display,
+            **(extra_metadata or {}),
         },
     )
 
@@ -51,3 +53,39 @@ def test_goal_completed_system_event_surfaces_as_chat_timeline_event() -> None:
             "metadata": {"trigger_type": "goal_completed"},
         }
     ]
+
+
+def test_chat_configuration_system_event_preserves_renderer_metadata() -> None:
+    messages = TimelineBuilder(
+        [
+            _system_event_part(
+                part_id="ctx_chat_configuration_msg_1_model",
+                trigger_type="chat_configuration_changed",
+                trigger_display="Model changed from GPT-5.4 to GPT-5.5.",
+                extra_metadata={
+                    "show_in_history": False,
+                    "chat_change_kind": "model",
+                    "chat_change_from_id": "openai/gpt-5.4",
+                    "chat_change_to_id": "openai/gpt-5.5",
+                    "chat_change_from": "GPT-5.4",
+                    "chat_change_to": "GPT-5.5",
+                    "chat_change_model_id": "openai/gpt-5.5",
+                    "chat_change_model_provider": "openai",
+                },
+            )
+        ],
+        metrics=[],
+    ).build()
+
+    assert messages[0]["content"] == "Model changed from GPT-5.4 to GPT-5.5."
+    assert messages[0]["metadata"] == {
+        "trigger_type": "chat_configuration_changed",
+        "trigger_display": "Model changed from GPT-5.4 to GPT-5.5.",
+        "chat_change_kind": "model",
+        "chat_change_from_id": "openai/gpt-5.4",
+        "chat_change_to_id": "openai/gpt-5.5",
+        "chat_change_from": "GPT-5.4",
+        "chat_change_to": "GPT-5.5",
+        "chat_change_model_id": "openai/gpt-5.5",
+        "chat_change_model_provider": "openai",
+    }

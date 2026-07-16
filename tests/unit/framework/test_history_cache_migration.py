@@ -1371,6 +1371,16 @@ async def test_rebuild_filters_hidden_compaction_context_marker(monkeypatch):
             system_event_block("history_compacted_v2", "Unknown hidden compaction variant"),
             extra_metadata={"show_in_timeline": False, "trigger_type": "history_compaction"},
         ),
+        _part(
+            8,
+            "system_event",
+            system_event_block("chat_configuration_changed", "Model changed"),
+            extra_metadata={
+                "show_in_timeline": True,
+                "show_in_history": False,
+                "trigger_type": "chat_configuration_changed",
+            },
+        ),
     ]
 
     with patch(
@@ -1401,6 +1411,7 @@ async def test_rebuild_filters_hidden_compaction_context_marker(monkeypatch):
     ]
     assert "search_past_conversations" not in rendered
     assert "<history_compacted>" not in rendered
+    assert "<chat_configuration_changed>" not in rendered
 
 
 @pytest.mark.asyncio
