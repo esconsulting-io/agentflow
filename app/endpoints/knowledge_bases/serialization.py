@@ -10,11 +10,14 @@ from __future__ import annotations
 from collections.abc import Mapping
 from typing import Any
 
-from app.endpoints.knowledge_bases.file_metadata import document_viewer_is_addressable
 from framework.knowledge.citation_locator import (
     build_kb_chunk_locator,
     build_kb_document_locator,
     explicit_chunk_index,
+)
+from framework.knowledge.document_source import (
+    build_knowledge_base_viewer_locator,
+    document_viewer_is_addressable,
 )
 
 
@@ -141,11 +144,7 @@ def document_to_chunk(
             default_source_type=default_source_type,
         )
     ):
-        viewer_locator = {
-            "source": "knowledge_base",
-            "kb_id": str(resolved_kb_id),
-            "document_id": str(document_id),
-        }
+        viewer_locator = build_knowledge_base_viewer_locator(str(resolved_kb_id), str(document_id))
 
     return {
         "id": chunk_data.get("id", ""),

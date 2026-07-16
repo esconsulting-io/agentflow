@@ -1,6 +1,10 @@
 from pathlib import Path as PathLibPath
 from typing import Any
-from urllib.parse import urlparse
+
+from framework.knowledge.document_source import (
+    WEB_SOURCE_TYPES,
+    resolve_document_source_type,
+)
 
 _SOURCE_TYPE_FILE_TYPES = {
     "docx": "DOCX",
@@ -23,7 +27,6 @@ _FILE_TYPE_MEDIA_TYPES = {
     "TXT": "text/plain",
     "XLSX": "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
 }
-WEB_SOURCE_TYPES = frozenset({"html", "url", "website"})
 
 
 def document_metadata_int(value: Any, *, allow_zero: bool = True) -> int | None:
@@ -57,45 +60,6 @@ def get_document_filename(doc: dict[str, Any]) -> str:
         if filename:
             return filename
     return str(doc.get("document_id") or "")
-
-
-def _is_web_source_path(value: Any) -> bool:
-    parsed = urlparse(str(value or ""))
-    return parsed.scheme in {"http", "https"} and bool(parsed.netloc)
-
-
-def resolve_document_source_type(
-    doc: dict[str, Any],
-    *,
-    default_source_type: str | None = None,
-) -> str | None:
-    """Resolve one document's source type without applying a blanket KB default.
-
-    Explicit indexed document metadata is authoritative. A website/url KB default
-    is allowed only when this exact document has an absolute HTTP(S) source path,
-    so uploads in a mixed website KB remain file-backed unless their own metadata
-    says otherwise.
-    """
-    explicit_source_type = str(doc.get("source_type") or "").strip().lower()
-    if explicit_source_type:
-        return explicit_source_type
-
-    default = str(default_source_type or "").strip().lower()
-    source_path = doc.get("source_file") or doc.get("file_path")
-    if default in WEB_SOURCE_TYPES and _is_web_source_path(source_path):
-        return default
-    return None
-
-
-def document_viewer_is_addressable(
-    doc: dict[str, Any],
-    *,
-    default_source_type: str | None = None,
-) -> bool:
-    """Return whether the exact document has a real S3 object or web reconstruction source."""
-    return bool(str(doc.get("s3_key") or "").strip()) or (
-        resolve_document_source_type(doc, default_source_type=default_source_type) in WEB_SOURCE_TYPES
-    )
 
 
 def resolve_document_size_bytes(doc: dict[str, Any], *, s3_size_bytes: int | None = None) -> int:

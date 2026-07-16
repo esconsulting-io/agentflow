@@ -14,12 +14,12 @@ from app.endpoints.knowledge_bases.file_metadata import (
     derive_document_file_type,
     derive_document_media_type,
     get_document_filename,
-    resolve_document_source_type,
 )
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentViewerLocator
 from app.endpoints.shared import _resolve_agent_db_id, get_agent_by_id
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.attachments import get_attachment_content
+from framework.knowledge.document_source import resolve_document_source_type
 from framework.knowledge.kb_document_lookup import lookup_kb_document_reference
 from framework.knowledge.kb_source_objects import (
     KBSourceObjectIntegrityError,

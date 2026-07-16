@@ -16,6 +16,10 @@ from framework.knowledge.citation_locator import (
     build_kb_document_locator,
     explicit_chunk_index,
 )
+from framework.knowledge.document_source import (
+    build_knowledge_base_viewer_locator,
+    document_viewer_is_addressable,
+)
 from framework.knowledge.kb_lookup import list_knowledge_bases
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.knowledge.mixins.result_fusion import fuse_cross_kb_results
@@ -338,7 +342,8 @@ def _format_search_results(
 
     Output matches the structure expected by RetrievalResult and API responses.
     """
-    kb_name_to_id = {kb.name: kb.id for kb in knowledge_bases}
+    kb_by_name = {kb.name: kb for kb in knowledge_bases}
+    kb_by_id = {str(kb.id): kb for kb in knowledge_bases}
 
     formatted = []
     for i, doc in enumerate(documents):
@@ -362,7 +367,9 @@ def _format_search_results(
             kb_name = fusion_sources[0]
         kb_id = metadata.get("kb_id")
         if not kb_id and isinstance(kb_name, str):
-            kb_id = kb_name_to_id.get(kb_name)
+            matching_kb = kb_by_name.get(kb_name)
+            kb_id = matching_kb.id if matching_kb else None
+        matching_kb = kb_by_id.get(str(kb_id)) if kb_id else kb_by_name.get(kb_name)
 
         document_id = metadata.get("document_id") or metadata.get("doc_id") or ""
 
@@ -406,12 +413,19 @@ def _format_search_results(
                 chunk[score_key] = metadata[score_key]
         if bm25_score is not None:
             chunk["bm25_score"] = bm25_score
-        # Only emit document_id / source when both are present so the LLM
-        # doesn't see empty strings and try to call ``read_file("kb:///")``.
-        if document_id:
-            chunk["document_id"] = document_id
+        # Only emit source locators when both identities are present so the LLM
+        # never sees an invalid ``kb:///`` path.
         if kb_id and document_id:
             chunk["source"] = build_kb_document_locator(kb_id, document_id)
+            if document_viewer_is_addressable(
+                {
+                    **metadata,
+                    "source_file": source_file,
+                    "document_id": document_id,
+                },
+                default_source_type=getattr(matching_kb, "source_type", None),
+            ):
+                chunk["viewer_locator"] = build_knowledge_base_viewer_locator(str(kb_id), str(document_id))
         if kb_id:
             chunk["kb_id"] = kb_id
         if document_id:

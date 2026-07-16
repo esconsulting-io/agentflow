@@ -71,6 +71,7 @@ def test_multi_kb_result_has_rrf_score_kind_and_canonical_locator() -> None:
     class _KB:
         id = "kb-1"
         name = "Docs"
+        source_type = "file"
 
     results = _format_search_results(
         [
@@ -86,6 +87,7 @@ def test_multi_kb_result_has_rrf_score_kind_and_canonical_locator() -> None:
                     "semantic_score": 0.82,
                     "lexical_rank": 0.61,
                     "source_file": "guide.md",
+                    "s3_key": "knowledge_bases/kb-1/guide.md",
                 },
             )
         ],
@@ -104,12 +106,18 @@ def test_multi_kb_result_has_rrf_score_kind_and_canonical_locator() -> None:
     assert "lexical_rank" not in chunk["metadata"]
     assert "fts_rank" not in chunk["metadata"]
     assert chunk["source"] == "kb://kb-1/doc-1"
+    assert chunk["viewer_locator"] == {
+        "source": "knowledge_base",
+        "kb_id": "kb-1",
+        "document_id": "doc-1",
+    }
 
 
 def test_missing_stored_chunk_index_never_gets_a_fabricated_citation() -> None:
     class _KB:
         id = "kb-1"
         name = "Docs"
+        source_type = "file"
 
     results = _format_search_results(
         [Document(id="chunk-7", content="answer", metadata={"kb_id": "kb-1", "score": 0.1})],
@@ -118,3 +126,60 @@ def test_missing_stored_chunk_index_never_gets_a_fabricated_citation() -> None:
 
     assert results[0]["chunk"]["chunk_index"] == 0
     assert "citation_id" not in results[0]["chunk"]
+    assert "viewer_locator" not in results[0]["chunk"]
+
+
+def test_multi_kb_result_omits_viewer_locator_without_an_addressable_source() -> None:
+    class _KB:
+        id = "kb-1"
+        name = "Docs"
+        source_type = "file"
+
+    results = _format_search_results(
+        [
+            Document(
+                id="chunk-7",
+                content="answer",
+                metadata={
+                    "kb_id": "kb-1",
+                    "document_id": "doc-1",
+                    "chunk_index": 3,
+                    "source_file": "guide.md",
+                },
+            )
+        ],
+        [_KB()],
+    )
+
+    chunk = results[0]["chunk"]
+    assert chunk["source"] == "kb://kb-1/doc-1"
+    assert "viewer_locator" not in chunk
+
+
+def test_multi_kb_result_emits_viewer_locator_for_reconstructable_web_source() -> None:
+    class _KB:
+        id = "kb-1"
+        name = "Website"
+        source_type = "website"
+
+    results = _format_search_results(
+        [
+            Document(
+                id="chunk-7",
+                content="answer",
+                metadata={
+                    "kb_id": "kb-1",
+                    "document_id": "doc-1",
+                    "chunk_index": 3,
+                    "source_file": "https://example.com/guide",
+                },
+            )
+        ],
+        [_KB()],
+    )
+
+    assert results[0]["chunk"]["viewer_locator"] == {
+        "source": "knowledge_base",
+        "kb_id": "kb-1",
+        "document_id": "doc-1",
+    }

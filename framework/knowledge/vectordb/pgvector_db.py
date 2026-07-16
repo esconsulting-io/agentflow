@@ -222,7 +222,7 @@ class PGVectorDB(HybridSearchMixin):
         """Parse chunk_metadata from a DB row into a plain dict.
 
         Handles JSONB (dict or str), flattens nested 'custom' key, and merges
-        authoritative column values (document_id, chunk_index, source_file).
+        authoritative column values (document_id, chunk_index, source_file, s3_key).
         """
         md_raw = row.get("chunk_metadata") or row.get("metadata") or {}
         if isinstance(md_raw, str):
@@ -238,8 +238,10 @@ class PGVectorDB(HybridSearchMixin):
             md = {**md, **md.pop("custom")}
 
         # Authoritative columns override metadata values
-        for col in ("document_id", "chunk_index", "source_file"):
-            if col in row and row[col] is not None:
+        for col in ("document_id", "chunk_index", "source_file", "s3_key"):
+            if col == "s3_key" and col in row and row[col] is None:
+                md.pop(col, None)
+            elif col in row and row[col] is not None:
                 md[col] = row[col]
 
         if extra:
@@ -336,7 +338,7 @@ class PGVectorDB(HybridSearchMixin):
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 f"""
-                SELECT id, content, chunk_metadata, source_file, document_id, chunk_index
+                SELECT id, content, chunk_metadata, source_file, document_id, chunk_index, s3_key
                 FROM {self.table_name}
                 WHERE kb_id = $1 AND document_id = $2
                 ORDER BY chunk_index ASC
@@ -356,7 +358,7 @@ class PGVectorDB(HybridSearchMixin):
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 f"""
-                SELECT id, content, chunk_metadata, chunk_index
+                SELECT id, content, chunk_metadata, chunk_index, s3_key
                 FROM {self.table_name}
                 WHERE kb_id = $1 AND document_id = $2 AND chunk_index BETWEEN $3 AND $4
                 ORDER BY chunk_index ASC
@@ -389,7 +391,7 @@ class PGVectorDB(HybridSearchMixin):
             idx += 3
 
         sql = (
-            f"SELECT id, content, chunk_metadata, chunk_index, document_id "
+            f"SELECT id, content, chunk_metadata, chunk_index, document_id, s3_key "
             f"FROM {self.table_name} "
             f"WHERE kb_id = $1 AND ({' OR '.join(conditions)}) "
             f"ORDER BY document_id, chunk_index ASC"
@@ -438,7 +440,7 @@ class PGVectorDB(HybridSearchMixin):
         async with self._pool.acquire() as conn:
             rows = await conn.fetch(
                 f"""
-                SELECT id, content, chunk_metadata
+                SELECT id, content, chunk_metadata, s3_key
                 FROM {self.table_name}
                 WHERE kb_id = $1 AND id = ANY($2::text[])
                 """,
@@ -1203,7 +1205,7 @@ class PGVectorDB(HybridSearchMixin):
         outer_limit_ph = f"${len(bind_params)}"
         blended_expr = " + ".join(blend_terms)
         sql_final = (
-            f"SELECT t.id, t.content, t.chunk_metadata, t.document_id, t.chunk_index, t.source_file, "
+            f"SELECT t.id, t.content, t.chunk_metadata, t.document_id, t.chunk_index, t.source_file, t.s3_key, "
             f"({blended_expr}) AS similarity "
             f"FROM {self.table_name} AS t "
             f"WHERE t.id = ANY(ARRAY(SELECT id FROM ({cand_union}) AS cand)) "
@@ -1298,7 +1300,7 @@ class PGVectorDB(HybridSearchMixin):
         # quoted phrases / OR / negation) instead of forcing every term to OR,
         # which floods RRF with single-term-only matches.
         sql = f"""
-            SELECT id, content, chunk_metadata, document_id, chunk_index, source_file,
+            SELECT id, content, chunk_metadata, document_id, chunk_index, source_file, s3_key,
                    ts_rank_cd(
                        content_tsvector,
                        websearch_to_tsquery('english', $1),
@@ -1449,7 +1451,7 @@ class PGVectorDB(HybridSearchMixin):
                 if self.kb_id:
                     row = await conn.fetchrow(
                         f"SELECT id, content, chunk_metadata, source_file, "
-                        f"document_id, chunk_index "
+                        f"document_id, chunk_index, s3_key "
                         f"FROM {self.table_name} WHERE id = $1 AND kb_id = $2",
                         doc_id,
                         self.kb_id,
@@ -1457,7 +1459,7 @@ class PGVectorDB(HybridSearchMixin):
                 else:
                     row = await conn.fetchrow(
                         f"SELECT id, content, chunk_metadata, source_file, "
-                        f"document_id, chunk_index "
+                        f"document_id, chunk_index, s3_key "
                         f"FROM {self.table_name} WHERE id = $1",
                         doc_id,
                     )

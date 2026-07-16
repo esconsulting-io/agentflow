@@ -8,11 +8,9 @@ from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.file_metadata import (
     derive_document_file_type,
     derive_document_viewer_media_type,
-    document_viewer_is_addressable,
     first_document_metadata_int,
     get_document_filename,
     resolve_document_size_bytes,
-    resolve_document_source_type,
 )
 from app.endpoints.knowledge_bases.helpers import (
     ensure_kb_connected,
@@ -22,6 +20,11 @@ from app.endpoints.knowledge_bases.helpers import (
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
+from framework.knowledge.document_source import (
+    build_knowledge_base_viewer_locator,
+    document_viewer_is_addressable,
+    resolve_document_source_type,
+)
 
 LEGACY_ESTIMATED_CHARS_PER_CHUNK = 500
 
@@ -203,11 +206,7 @@ async def get_knowledge_base(id: str = Path(...), current_user: AuthenticatedPri
                 document_id = doc.get("document_id") or filepath
                 document_metadata = {**doc, "source_file": filepath, "document_id": document_id}
                 viewer_locator = (
-                    {
-                        "source": "knowledge_base",
-                        "kb_id": str(kb.id),
-                        "document_id": str(document_id),
-                    }
+                    build_knowledge_base_viewer_locator(str(kb.id), str(document_id))
                     if document_viewer_is_addressable(document_metadata, default_source_type=kb.source_type)
                     else None
                 )
@@ -277,11 +276,7 @@ async def get_knowledge_base(id: str = Path(...), current_user: AuthenticatedPri
                     ),
                 }
                 if document_viewer_is_addressable(document_metadata, default_source_type=kb.source_type):
-                    file_result["viewer_locator"] = {
-                        "source": "knowledge_base",
-                        "kb_id": str(kb.id),
-                        "document_id": document_id,
-                    }
+                    file_result["viewer_locator"] = build_knowledge_base_viewer_locator(str(kb.id), document_id)
                 source_type = resolve_document_source_type(document_metadata, default_source_type=kb.source_type)
                 if source_type:
                     file_result["source_type"] = source_type

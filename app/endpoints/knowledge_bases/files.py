@@ -7,14 +7,17 @@ from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.file_metadata import (
     derive_document_file_type,
     derive_document_viewer_media_type,
-    document_viewer_is_addressable,
     get_document_filename,
     resolve_document_size_bytes,
-    resolve_document_source_type,
 )
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from framework.knowledge.document_source import (
+    build_knowledge_base_viewer_locator,
+    document_viewer_is_addressable,
+    resolve_document_source_type,
+)
 from framework.services.s3_service import get_s3_service, is_s3_object_missing_error
 from framework.utils.file_utils import get_file_metadata
 
@@ -104,11 +107,9 @@ async def list_kb_files(id: str = Path(...), current_user: AuthenticatedPrincipa
                 document_metadata,
                 default_source_type=getattr(kb, "source_type", None),
             ):
-                file_data["viewer_locator"] = {
-                    "source": "knowledge_base",
-                    "kb_id": str(getattr(kb, "id", id)),
-                    "document_id": document_id,
-                }
+                file_data["viewer_locator"] = build_knowledge_base_viewer_locator(
+                    str(getattr(kb, "id", id)), document_id
+                )
             if source_type:
                 file_data["source_type"] = source_type
             files_data.append(file_data)
@@ -144,11 +145,7 @@ async def list_kb_files(id: str = Path(...), current_user: AuthenticatedPrincipa
                     default_source_type=getattr(kb, "source_type", None),
                 )
                 viewer_locator = (
-                    {
-                        "source": "knowledge_base",
-                        "kb_id": str(getattr(kb, "id", id)),
-                        "document_id": document_id,
-                    }
+                    build_knowledge_base_viewer_locator(str(getattr(kb, "id", id)), document_id)
                     if document_viewer_is_addressable(
                         document_metadata,
                         default_source_type=getattr(kb, "source_type", None),
