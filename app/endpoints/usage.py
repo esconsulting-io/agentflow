@@ -115,7 +115,7 @@ async def _execute_usage_metric_query_batch(
         mode: _UsageMetricQueryMode,
     ) -> tuple[str, Any]:
         try:
-            async with db.async_session_factory() as session, semaphore:
+            async with semaphore, db.async_session_factory() as session:
                 rows = (await session.execute(statement, query_params)).mappings()
                 return name, rows.one() if mode == "one" else rows.all()
         except SQLAlchemyError as exc:

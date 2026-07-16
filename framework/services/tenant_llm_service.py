@@ -161,6 +161,13 @@ class ResolvedLiteLLMCredentials:
     params: dict[str, Any] = field(default_factory=dict)
 
 
+@dataclass(frozen=True)
+class _TenantModelPolicyState:
+    mode: Literal["platform", "byo"]
+    disabled_providers: frozenset[str]
+    disabled_models: frozenset[str]
+
+
 class TenantModelPolicyError(RuntimeError):
     """Raised when a tenant BYO model policy blocks an LLM call."""
 
@@ -487,16 +494,42 @@ class TenantLLMService:
     def _model_supports_policy_vision(model: str) -> bool:
         return supports_vision(model)
 
-    async def _validate_byo_policy_ready_for_tenant(self, tenant_id: str) -> None:
-        configs = await self.get_tenant_configurations(tenant_id)
-        policy = self._build_model_policy_from_configs("byo", configs)
-        disabled_providers, disabled_models = await self._get_model_availability(tenant_id)
-        self._validate_byo_policy_ready(
-            self._with_model_availability(
-                policy,
-                disabled_providers=disabled_providers,
-                disabled_models=disabled_models,
-            )
+    async def _lock_model_policy_state_in_session(self, session) -> _TenantModelPolicyState:
+        """Lock and return the tenant policy state used by LLM config mutations.
+
+        Every mutation of the mode, availability, or provider configs takes this
+        lock before reading provider rows so BYO readiness checks serialize.
+        """
+        await session.execute(
+            sa.text(
+                """
+                INSERT INTO tenant_config (id)
+                VALUES (CAST(:id AS UUID))
+                ON CONFLICT (id) DO NOTHING
+                """
+            ),
+            {"id": _TENANT_CONFIG_SINGLETON_ID},
+        )
+        result = await session.execute(
+            sa.text(
+                """
+                SELECT llm_key_mode, llm_disabled_providers, llm_disabled_models
+                FROM tenant_config
+                WHERE id = CAST(:id AS UUID)
+                FOR UPDATE
+                """
+            ),
+            {"id": _TENANT_CONFIG_SINGLETON_ID},
+        )
+        row = result.one()
+        disabled_providers, disabled_models = self._validate_model_availability(
+            disabled_providers=row[1] if row[1] is not None else [],
+            disabled_models=row[2] if row[2] is not None else [],
+        )
+        return _TenantModelPolicyState(
+            mode="byo" if row[0] == "byo" else "platform",
+            disabled_providers=frozenset(disabled_providers),
+            disabled_models=frozenset(disabled_models),
         )
 
     async def _apply_byo_mode_if_policy_ready_in_session(
@@ -504,7 +537,7 @@ class TenantLLMService:
         tenant_id: str,
         session,
         *,
-        current_mode: Literal["platform", "byo"],
+        policy_state: _TenantModelPolicyState,
     ) -> None:
         await session.flush()
         result = await session.execute(
@@ -516,16 +549,15 @@ class TenantLLMService:
             )
         )
         policy = self._build_model_policy_from_configs("byo", list(result.scalars().all()))
-        disabled_providers, disabled_models = await self._get_model_availability(tenant_id)
         policy = self._with_model_availability(
             policy,
-            disabled_providers=disabled_providers,
-            disabled_models=disabled_models,
+            disabled_providers=policy_state.disabled_providers,
+            disabled_models=policy_state.disabled_models,
         )
         try:
             self._validate_byo_policy_ready(policy)
         except ValueError:
-            if current_mode == "byo":
+            if policy_state.mode == "byo":
                 raise
             return
 
@@ -538,6 +570,7 @@ class TenantLLMService:
         mode to BYO once the resulting policy has required chat and embedding
         coverage; BYO mode stays on until explicitly changed.
         """
+        schema_fallback = False
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             try:
                 result = await session.execute(
@@ -547,8 +580,12 @@ class TenantLLMService:
                 mode = result.scalar_one_or_none()
             except ProgrammingError as exc:
                 if sqlstate(exc) in (PG_UNDEFINED_TABLE, PG_UNDEFINED_COLUMN):
-                    return "byo" if await self._tenant_has_active_keys_uncached(tenant_id) else "platform"
-                raise
+                    schema_fallback = True
+                    mode = None
+                else:
+                    raise
+        if schema_fallback:
+            return "byo" if await self._tenant_has_active_keys_uncached(tenant_id) else "platform"
         return "byo" if mode == "byo" else "platform"
 
     async def _get_model_availability(self, tenant_id: str) -> tuple[frozenset[str], frozenset[str]]:
@@ -592,18 +629,25 @@ class TenantLLMService:
             disabled_providers=disabled_providers,
             disabled_models=disabled_models,
         )
-        mode = await self.get_llm_key_mode(tenant_id)
-        if mode == "byo":
-            policy = self._build_model_policy_from_configs(mode, await self.get_tenant_configurations(tenant_id))
-            self._validate_byo_policy_ready(
-                self._with_model_availability(
-                    policy,
-                    disabled_providers=frozenset(disabled_provider_ids),
-                    disabled_models=frozenset(disabled_model_ids),
-                )
-            )
-
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+            policy_state = await self._lock_model_policy_state_in_session(session)
+            if policy_state.mode == "byo":
+                result = await session.execute(
+                    sa.select(LLMConfigurationModel).where(
+                        sa.and_(
+                            LLMConfigurationModel.is_active,
+                            LLMConfigurationModel.deleted_at.is_(None),
+                        )
+                    )
+                )
+                policy = self._build_model_policy_from_configs("byo", list(result.scalars().all()))
+                self._validate_byo_policy_ready(
+                    self._with_model_availability(
+                        policy,
+                        disabled_providers=frozenset(disabled_provider_ids),
+                        disabled_models=frozenset(disabled_model_ids),
+                    )
+                )
             await session.execute(
                 sa.text(
                     """
@@ -645,9 +689,25 @@ class TenantLLMService:
     ) -> Literal["platform", "byo"]:
         if mode not in LLM_KEY_MODES:
             raise ValueError("llm key mode must be 'platform' or 'byo'")
-        if mode == "byo":
-            await self._validate_byo_policy_ready_for_tenant(tenant_id)
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+            policy_state = await self._lock_model_policy_state_in_session(session)
+            if mode == "byo":
+                result = await session.execute(
+                    sa.select(LLMConfigurationModel).where(
+                        sa.and_(
+                            LLMConfigurationModel.is_active,
+                            LLMConfigurationModel.deleted_at.is_(None),
+                        )
+                    )
+                )
+                policy = self._build_model_policy_from_configs("byo", list(result.scalars().all()))
+                self._validate_byo_policy_ready(
+                    self._with_model_availability(
+                        policy,
+                        disabled_providers=policy_state.disabled_providers,
+                        disabled_models=policy_state.disabled_models,
+                    )
+                )
             await session.execute(
                 sa.text(
                     """
@@ -1045,7 +1105,13 @@ class TenantLLMService:
         config = await self._fetch_active_provider_config(tenant_id, BEDROCK_PROVIDER_ID)
         if config is None or config.encrypted_api_key is None:
             return None
-        encrypted_api_key = cast(str, config.encrypted_api_key)
+        return self._decode_tenant_bedrock_credentials(tenant_id, cast(str, config.encrypted_api_key))
+
+    def _decode_tenant_bedrock_credentials(
+        self,
+        tenant_id: str,
+        encrypted_api_key: str,
+    ) -> BedrockCredentialPayload | None:
         try:
             decrypted = self._get_encryption().decrypt(encrypted_api_key)
             return decode_bedrock_payload(decrypted)
@@ -1152,9 +1218,9 @@ class TenantLLMService:
             raise ValueError("API key cannot be empty.")
         encrypted_key = self._get_encryption().encrypt(normalized_api_key)
         key_last_four, key_fingerprint = self._key_metadata(normalized_api_key)
-        current_mode = await self.get_llm_key_mode(tenant_id)
 
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+            policy_state = await self._lock_model_policy_state_in_session(session)
             result = await session.execute(
                 sa.select(LLMConfigurationModel).where(
                     sa.and_(
@@ -1198,12 +1264,17 @@ class TenantLLMService:
             # If the resulting policy is usable, enable BYO mode atomically with
             # the key update. Existing BYO tenants fail fast if this edit would
             # remove required chat or embedding coverage.
-            await self._apply_byo_mode_if_policy_ready_in_session(tenant_id, session, current_mode=current_mode)
+            await self._apply_byo_mode_if_policy_ready_in_session(
+                tenant_id,
+                session,
+                policy_state=policy_state,
+            )
 
             try:
                 await session.commit()
             except IntegrityError:
                 await session.rollback()
+                policy_state = await self._lock_model_policy_state_in_session(session)
                 result = await session.execute(
                     sa.select(LLMConfigurationModel).where(
                         sa.and_(
@@ -1222,7 +1293,11 @@ class TenantLLMService:
                 existing.updated_by_user_id = user_id
                 existing.is_active = True
                 existing.provider = provider
-                await self._apply_byo_mode_if_policy_ready_in_session(tenant_id, session, current_mode=current_mode)
+                await self._apply_byo_mode_if_policy_ready_in_session(
+                    tenant_id,
+                    session,
+                    policy_state=policy_state,
+                )
                 await session.commit()
             await session.refresh(existing)
             self._invalidate_tenant_policy_cache(tenant_id)
@@ -1287,9 +1362,9 @@ class TenantLLMService:
             aws_region=validated_region,
             discovered_models=discovered_models,
         )
-        current_mode = await self.get_llm_key_mode(tenant_id)
 
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+            policy_state = await self._lock_model_policy_state_in_session(session)
             result = await session.execute(
                 sa.select(LLMConfigurationModel).where(
                     sa.and_(
@@ -1328,7 +1403,11 @@ class TenantLLMService:
                 session.add(existing)
                 logger.info(f"Created Bedrock LLM config for {tenant_id}")
 
-            await self._apply_byo_mode_if_policy_ready_in_session(tenant_id, session, current_mode=current_mode)
+            await self._apply_byo_mode_if_policy_ready_in_session(
+                tenant_id,
+                session,
+                policy_state=policy_state,
+            )
             await session.commit()
             await session.refresh(existing)
             self._invalidate_tenant_policy_cache(tenant_id)
@@ -1365,9 +1444,47 @@ class TenantLLMService:
     ) -> LLMConfigurationModel:
         """Update model preferences for an existing tenant LLM configuration."""
         normalized_provider = self._normalize_provider(provider)
-        current_mode = await self.get_llm_key_mode(tenant_id)
         normalized_allowed: list[str] | None = None
+        discovered_models: list[BedrockDiscoveredModel] | None = None
+        discovered_with_encrypted_key: str | None = None
+        if normalized_provider == BEDROCK_PROVIDER_ID:
+            async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+                result = await session.execute(
+                    sa.select(LLMConfigurationModel).where(
+                        sa.and_(
+                            sa.func.lower(LLMConfigurationModel.provider) == normalized_provider,
+                            LLMConfigurationModel.is_active,
+                            LLMConfigurationModel.deleted_at.is_(None),
+                        )
+                    )
+                )
+                config = result.scalar_one_or_none()
+                if config is None:
+                    raise ValueError(f"LLM configuration not found for provider {provider!r}")
+                encrypted_api_key = getattr(config, "encrypted_api_key", None)
+                discovered_with_encrypted_key = encrypted_api_key if isinstance(encrypted_api_key, str) else None
+
+            credentials = (
+                self._decode_tenant_bedrock_credentials(tenant_id, encrypted_api_key)
+                if isinstance(encrypted_api_key, str)
+                else None
+            )
+            if credentials is None:
+                raise ValueError("Stored Bedrock credentials are required for model discovery.")
+            discovered_models = await self._bedrock_discovery.discover_cached(tenant_id, credentials, refresh=True)
+            discovered_model_ids = bedrock_discovered_model_id_set(discovered_models)
+            normalized_allowed = (
+                self._validate_model_list(
+                    allowed_models,
+                    normalized_provider,
+                    additional_supported_model_ids=discovered_model_ids,
+                )
+                if allowed_models is not None
+                else None
+            )
+
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+            policy_state = await self._lock_model_policy_state_in_session(session)
             result = await session.execute(
                 sa.select(LLMConfigurationModel).where(
                     sa.and_(
@@ -1382,17 +1499,10 @@ class TenantLLMService:
                 raise ValueError(f"LLM configuration not found for provider {provider!r}")
 
             if normalized_provider == BEDROCK_PROVIDER_ID:
-                discovered_models = await self.discover_tenant_bedrock_models(tenant_id, refresh=True)
-                discovered_model_ids = bedrock_discovered_model_id_set(discovered_models)
-                normalized_allowed = (
-                    self._validate_model_list(
-                        allowed_models,
-                        normalized_provider,
-                        additional_supported_model_ids=discovered_model_ids,
-                    )
-                    if allowed_models is not None
-                    else None
-                )
+                if discovered_models is None:
+                    raise RuntimeError("Bedrock model discovery did not complete.")
+                if getattr(config, "encrypted_api_key", None) != discovered_with_encrypted_key:
+                    raise RuntimeError("Bedrock credentials changed during model discovery; retry the update.")
                 auth_mode = bedrock_auth_mode_from_preferences(getattr(config, "model_preferences", None))
                 aws_region = bedrock_region_from_preferences(getattr(config, "model_preferences", None))
                 raw_existing_preferences = getattr(config, "model_preferences", None)
@@ -1420,7 +1530,11 @@ class TenantLLMService:
             if normalized_allowed is not None:
                 config.allowed_models = normalized_allowed
             config.updated_by_user_id = user_id
-            await self._apply_byo_mode_if_policy_ready_in_session(tenant_id, session, current_mode=current_mode)
+            await self._apply_byo_mode_if_policy_ready_in_session(
+                tenant_id,
+                session,
+                policy_state=policy_state,
+            )
             await session.commit()
             await session.refresh(config)
             self._invalidate_tenant_policy_cache(tenant_id)
@@ -1439,6 +1553,7 @@ class TenantLLMService:
             True if deleted, False if not found
         """
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
+            policy_state = await self._lock_model_policy_state_in_session(session)
             result = await session.execute(
                 sa.select(LLMConfigurationModel).where(
                     sa.and_(
@@ -1454,7 +1569,7 @@ class TenantLLMService:
 
             raw_provider = str(getattr(config, "provider", "")).strip().lower()
             if (
-                await self.get_llm_key_mode(tenant_id) == "byo"
+                policy_state.mode == "byo"
                 and is_supported_provider_id(raw_provider)
                 and str(getattr(config, "key_source", "")) == "tenant"
             ):
@@ -1468,12 +1583,11 @@ class TenantLLMService:
                     )
                 )
                 remaining_configs = list(remaining_result.scalars().all())
-                disabled_providers, disabled_models = await self._get_model_availability(tenant_id)
                 self._validate_byo_policy_ready(
                     self._with_model_availability(
                         self._build_model_policy_from_configs("byo", remaining_configs),
-                        disabled_providers=disabled_providers,
-                        disabled_models=disabled_models,
+                        disabled_providers=policy_state.disabled_providers,
+                        disabled_models=policy_state.disabled_models,
                     )
                 )
 

@@ -501,6 +501,13 @@ class TestKeyCaching:
 
         service._get_encryption = MagicMock()
         service._get_encryption.return_value.encrypt.return_value = "encrypted-value"
+        service._lock_model_policy_state_in_session = AsyncMock(
+            return_value=SimpleNamespace(
+                mode="platform",
+                disabled_providers=frozenset(),
+                disabled_models=frozenset(),
+            )
+        )
 
         with patch("framework.services.tenant_llm_service.get_database", AsyncMock(return_value=mock_db)):
             await service.save_tenant_key("t1", "openai", "sk-new", "user-1")
@@ -528,7 +535,13 @@ class TestKeyCaching:
         mock_db.async_session_factory.return_value = ctx
         service._get_encryption = MagicMock()
         service._get_encryption.return_value.encrypt.return_value = "encrypted-value"
-        service.get_llm_key_mode = AsyncMock(return_value="platform")
+        service._lock_model_policy_state_in_session = AsyncMock(
+            return_value=SimpleNamespace(
+                mode="platform",
+                disabled_providers=frozenset(),
+                disabled_models=frozenset(),
+            )
+        )
         service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
         service._set_tenant_uses_custom_keys_in_session = AsyncMock()
 
@@ -536,6 +549,7 @@ class TestKeyCaching:
             await service.save_tenant_key("t1", "openai", "sk-new", "user-1")
 
         assert service._apply_byo_mode_if_policy_ready_in_session.await_count == 2
+        assert service._lock_model_policy_state_in_session.await_count == 2
         service._set_tenant_uses_custom_keys_in_session.assert_not_awaited()
 
     async def test_delete_tenant_key_invalidates_cache(self, service):
@@ -557,11 +571,19 @@ class TestKeyCaching:
         ctx.__aenter__ = AsyncMock(return_value=mock_session)
         ctx.__aexit__ = AsyncMock(return_value=False)
         mock_db.async_session_factory.return_value = ctx
+        service._lock_model_policy_state_in_session = AsyncMock(
+            return_value=SimpleNamespace(
+                mode="platform",
+                disabled_providers=frozenset(),
+                disabled_models=frozenset(),
+            )
+        )
 
         with patch("framework.services.tenant_llm_service.get_database", AsyncMock(return_value=mock_db)):
             deleted = await service.delete_tenant_key("t1", "cfg-uuid", "user-1")
 
         assert deleted is True
+        service._lock_model_policy_state_in_session.assert_awaited_once_with(mock_session)
         assert ("t1", "openai") not in service._key_cache
         assert "t1" not in service._custom_keys_cache
 

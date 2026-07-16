@@ -13,7 +13,7 @@ from __future__ import annotations
 import contextlib
 import time
 from types import SimpleNamespace
-from unittest.mock import MagicMock, patch
+from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
 
@@ -283,6 +283,13 @@ async def test_update_model_preferences_filters_to_active_configuration():
         yield _FakeDB()
 
     svc._database_for_tenant = _fake_database_for_tenant  # type: ignore[method-assign]
+    svc._lock_model_policy_state_in_session = AsyncMock(
+        return_value=SimpleNamespace(
+            mode="platform",
+            disabled_providers=frozenset(),
+            disabled_models=frozenset(),
+        )
+    )
     svc._key_cache[("tenant-a", "OPENAI")] = ("sk-old", time.monotonic() + 30)
 
     updated = await svc.update_model_preferences(

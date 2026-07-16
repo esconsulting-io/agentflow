@@ -1,0 +1,279 @@
+from __future__ import annotations
+
+import contextlib
+from types import SimpleNamespace
+from unittest.mock import AsyncMock, MagicMock
+
+import pytest
+
+from framework.services.bedrock_llm import BedrockCredentialPayload, BedrockDiscoveredModel
+from framework.services.tenant_llm_service import (
+    BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+    BEDROCK_AUTH_MODE_KEY,
+    BEDROCK_REGION_KEY,
+    TenantLLMService,
+    _TenantModelPolicyState,
+)
+
+pytestmark = pytest.mark.unit
+
+_BEDROCK_MODEL_ID = "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0"
+
+
+class _Result:
+    def __init__(self, config: SimpleNamespace) -> None:
+        self._config = config
+
+    def scalar_one_or_none(self) -> SimpleNamespace:
+        return self._config
+
+
+class _Session:
+    def __init__(self, config: SimpleNamespace) -> None:
+        self._config = config
+        self.closed = False
+        self.committed = False
+
+    async def __aenter__(self) -> _Session:
+        return self
+
+    async def __aexit__(self, *_args: object) -> None:
+        self.closed = True
+
+    async def execute(self, *_args: object, **_kwargs: object) -> _Result:
+        return _Result(self._config)
+
+    async def flush(self) -> None:
+        return None
+
+    async def commit(self) -> None:
+        self.committed = True
+
+    async def refresh(self, _config: SimpleNamespace) -> None:
+        return None
+
+
+class _Database:
+    def __init__(self, sessions: list[_Session]) -> None:
+        self._sessions = iter(sessions)
+        self.sessions_opened = 0
+
+    def async_session_factory(self) -> _Session:
+        self.sessions_opened += 1
+        return next(self._sessions)
+
+
+def _bedrock_config() -> SimpleNamespace:
+    return SimpleNamespace(
+        provider="bedrock",
+        encrypted_api_key="encrypted-bedrock-credentials",
+        model_preferences={
+            BEDROCK_AUTH_MODE_KEY: BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            BEDROCK_REGION_KEY: "us-west-2",
+        },
+        allowed_models=[],
+        updated_by_user_id=None,
+    )
+
+
+def _platform_policy_state() -> _TenantModelPolicyState:
+    return _TenantModelPolicyState(
+        mode="platform",
+        disabled_providers=frozenset(),
+        disabled_models=frozenset(),
+    )
+
+
+@pytest.mark.asyncio
+async def test_policy_state_lock_uses_singleton_row_for_update() -> None:
+    service = TenantLLMService()
+    session = SimpleNamespace(execute=AsyncMock())
+    locked_result = MagicMock()
+    locked_result.one.return_value = ("byo", ["anthropic"], ["openai/gpt-5.4"])
+    session.execute.side_effect = [MagicMock(), locked_result]
+
+    state = await service._lock_model_policy_state_in_session(session)
+
+    assert state == _TenantModelPolicyState(
+        mode="byo",
+        disabled_providers=frozenset({"anthropic"}),
+        disabled_models=frozenset({"openai/gpt-5.4"}),
+    )
+    insert_sql = str(session.execute.await_args_list[0].args[0])
+    lock_sql = str(session.execute.await_args_list[1].args[0])
+    assert "ON CONFLICT (id) DO NOTHING" in insert_sql
+    assert "FOR UPDATE" in lock_sql
+
+
+@pytest.mark.asyncio
+async def test_bedrock_model_discovery_runs_after_read_session_closes() -> None:
+    service = TenantLLMService()
+    config = _bedrock_config()
+    read_session = _Session(config)
+    write_session = _Session(config)
+    database = _Database([read_session, write_session])
+
+    @contextlib.asynccontextmanager
+    async def database_for_tenant(_tenant_id: str):
+        yield database
+
+    async def discover(*_args: object, **_kwargs: object) -> list[BedrockDiscoveredModel]:
+        assert read_session.closed is True
+        assert database.sessions_opened == 1
+        return [BedrockDiscoveredModel(id=_BEDROCK_MODEL_ID)]
+
+    async def lock_policy_state(session: _Session) -> _TenantModelPolicyState:
+        assert session is write_session
+        assert read_session.closed is True
+        assert database.sessions_opened == 2
+        service._bedrock_discovery.discover_cached.assert_awaited_once()
+        return _platform_policy_state()
+
+    service._database_for_tenant = database_for_tenant  # type: ignore[method-assign]
+    service.get_llm_key_mode = AsyncMock(side_effect=AssertionError("policy mode must use the write session"))
+    service._get_model_availability = AsyncMock(
+        side_effect=AssertionError("model availability must use the write session")
+    )
+    service._lock_model_policy_state_in_session = AsyncMock(side_effect=lock_policy_state)
+    service._decode_tenant_bedrock_credentials = MagicMock(
+        return_value=BedrockCredentialPayload(
+            auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            aws_region="us-west-2",
+            aws_access_key_id="AKIATEST",
+            aws_secret_access_key="secret-test",
+        )
+    )
+    service._bedrock_discovery.discover_cached = AsyncMock(side_effect=discover)
+    service._apply_byo_mode_if_policy_ready_in_session = AsyncMock()
+
+    updated = await service.update_model_preferences(
+        tenant_id="tenant-a",
+        provider="bedrock",
+        model_preferences={"chat": _BEDROCK_MODEL_ID},
+        allowed_models=[_BEDROCK_MODEL_ID],
+        user_id="auth0|user",
+    )
+
+    assert updated is config
+    assert write_session.committed is True
+    assert write_session.closed is True
+    assert database.sessions_opened == 2
+
+
+@pytest.mark.asyncio
+async def test_delete_uses_locked_policy_state_and_aborts_invalid_byo_policy() -> None:
+    service = TenantLLMService()
+    config = SimpleNamespace(provider="openai", key_source="tenant")
+    config_result = MagicMock()
+    config_result.scalar_one_or_none.return_value = config
+    remaining_result = MagicMock()
+    remaining_result.scalars.return_value.all.return_value = []
+    session = MagicMock()
+    session.execute = AsyncMock(side_effect=[config_result, remaining_result])
+    session.commit = AsyncMock()
+    database = SimpleNamespace(async_session_factory=MagicMock())
+    session_context = MagicMock()
+    session_context.__aenter__ = AsyncMock(return_value=session)
+    session_context.__aexit__ = AsyncMock(return_value=False)
+    database.async_session_factory.return_value = session_context
+
+    @contextlib.asynccontextmanager
+    async def database_for_tenant(_tenant_id: str):
+        yield database
+
+    service._database_for_tenant = database_for_tenant  # type: ignore[method-assign]
+    service.get_llm_key_mode = AsyncMock(side_effect=AssertionError("policy mode must use the write session"))
+    service._get_model_availability = AsyncMock(
+        side_effect=AssertionError("model availability must use the write session")
+    )
+    service._lock_model_policy_state_in_session = AsyncMock(
+        return_value=_TenantModelPolicyState(
+            mode="byo",
+            disabled_providers=frozenset(),
+            disabled_models=frozenset(),
+        )
+    )
+
+    with pytest.raises(ValueError, match="Save at least one tenant LLM provider key"):
+        await service.delete_tenant_key("tenant-a", "config-a", "auth0|user")
+
+    service._lock_model_policy_state_in_session.assert_awaited_once_with(session)
+    session.commit.assert_not_awaited()
+    assert not hasattr(config, "deleted_at")
+
+
+@pytest.mark.asyncio
+async def test_bedrock_discovery_failure_closes_read_session_without_opening_write_session() -> None:
+    service = TenantLLMService()
+    config = _bedrock_config()
+    read_session = _Session(config)
+    database = _Database([read_session])
+
+    @contextlib.asynccontextmanager
+    async def database_for_tenant(_tenant_id: str):
+        yield database
+
+    service._database_for_tenant = database_for_tenant  # type: ignore[method-assign]
+    service._lock_model_policy_state_in_session = AsyncMock(return_value=_platform_policy_state())
+    service._decode_tenant_bedrock_credentials = MagicMock(
+        return_value=BedrockCredentialPayload(
+            auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            aws_region="us-west-2",
+            aws_access_key_id="AKIATEST",
+            aws_secret_access_key="secret-test",
+        )
+    )
+    service._bedrock_discovery.discover_cached = AsyncMock(side_effect=ValueError("Bedrock discovery failed"))
+
+    with pytest.raises(ValueError, match="Bedrock discovery failed"):
+        await service.update_model_preferences(
+            tenant_id="tenant-a",
+            provider="bedrock",
+            model_preferences=None,
+            user_id="auth0|user",
+        )
+
+    assert read_session.closed is True
+    assert read_session.committed is False
+    assert database.sessions_opened == 1
+    service._lock_model_policy_state_in_session.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_bedrock_credential_change_after_discovery_aborts_write() -> None:
+    service = TenantLLMService()
+    read_config = _bedrock_config()
+    write_config = _bedrock_config()
+    write_config.encrypted_api_key = "rotated-bedrock-credentials"
+    read_session = _Session(read_config)
+    write_session = _Session(write_config)
+    database = _Database([read_session, write_session])
+
+    @contextlib.asynccontextmanager
+    async def database_for_tenant(_tenant_id: str):
+        yield database
+
+    service._database_for_tenant = database_for_tenant  # type: ignore[method-assign]
+    service._lock_model_policy_state_in_session = AsyncMock(return_value=_platform_policy_state())
+    service._decode_tenant_bedrock_credentials = MagicMock(
+        return_value=BedrockCredentialPayload(
+            auth_mode=BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
+            aws_region="us-west-2",
+            aws_access_key_id="AKIATEST",
+            aws_secret_access_key="secret-test",
+        )
+    )
+    service._bedrock_discovery.discover_cached = AsyncMock(return_value=[BedrockDiscoveredModel(id=_BEDROCK_MODEL_ID)])
+
+    with pytest.raises(RuntimeError, match="credentials changed during model discovery"):
+        await service.update_model_preferences(
+            tenant_id="tenant-a",
+            provider="bedrock",
+            model_preferences=None,
+            user_id="auth0|user",
+        )
+
+    assert read_session.closed is True
+    assert write_session.closed is True
+    assert write_session.committed is False
+    service._lock_model_policy_state_in_session.assert_awaited_once_with(write_session)

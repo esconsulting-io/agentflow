@@ -70,6 +70,7 @@ class _FakeMetricDb:
     def __init__(self) -> None:
         self.active = 0
         self.peak = 0
+        self.sessions_opened = 0
         self.payloads: dict[str, object] = {}
         self.failures: dict[str, SQLAlchemyError] = {}
         self.wait_for_release = False
@@ -77,6 +78,7 @@ class _FakeMetricDb:
         self.release_queries = asyncio.Event()
 
     def async_session_factory(self) -> _FakeMetricSession:
+        self.sessions_opened += 1
         return _FakeMetricSession(self)
 
 
@@ -137,6 +139,7 @@ async def test_usage_metrics_query_batch_runs_with_bounded_concurrency() -> None
 
     assert fake_db.active == _USAGE_METRICS_QUERY_CONCURRENCY
     assert fake_db.peak == _USAGE_METRICS_QUERY_CONCURRENCY
+    assert fake_db.sessions_opened == _USAGE_METRICS_QUERY_CONCURRENCY
 
     fake_db.release_queries.set()
     rows = await batch_task
@@ -144,6 +147,7 @@ async def test_usage_metrics_query_batch_runs_with_bounded_concurrency() -> None
     assert rows["metric_0"] == {"name": "metric_0"}
     assert rows["metric_1"] == [{"name": "metric_1"}]
     assert fake_db.peak == _USAGE_METRICS_QUERY_CONCURRENCY
+    assert fake_db.sessions_opened == len(specs)
 
 
 @pytest.mark.asyncio
