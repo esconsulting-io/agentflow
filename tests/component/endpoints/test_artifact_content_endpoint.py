@@ -440,7 +440,11 @@ def test_record_artifact_action_does_not_fail_when_goal_progress_enqueue_fails()
             new=AsyncMock(return_value=None),
         ),
         patch.object(artifacts, "get_database", new=AsyncMock(return_value=object())),
-        patch.object(artifacts, "_lookup_artifact", new=AsyncMock(return_value=SimpleNamespace(label="Choice"))),
+        patch.object(
+            artifacts,
+            "_lookup_artifact",
+            new=AsyncMock(return_value=SimpleNamespace(label="Choice")),
+        ) as lookup_artifact_mock,
         patch.object(artifacts, "get_event_actions", return_value=frozenset({"choice_selected"})),
         patch.object(artifacts, "get_event_action_triggers_follow_up", return_value=False),
         patch.object(artifacts, "_enforce_action_event_count_cap", new=AsyncMock(return_value=True)),
@@ -467,6 +471,11 @@ def test_record_artifact_action_does_not_fail_when_goal_progress_enqueue_fails()
         )
 
     assert response.status_code == 200
+    assert lookup_artifact_mock.await_args.args[1] == "choice_card"
+    assert lookup_artifact_mock.await_args.kwargs == {
+        "include_unavailable": True,
+        "include_deleted_renderer": True,
+    }
     payload = response.json()
     assert payload["part_id"] == "ctx_action_art_choice_choice_selected_evt_1"
     assert payload["triggers_follow_up"] is False

@@ -237,7 +237,12 @@ def _normalize_content_for_persistence(artifact_type: str, content: dict[str, An
 async def _validate_content_for_persistence(db: Any, artifact_type: str, content: dict[str, Any]) -> dict[str, Any]:
     if get_content_schema(artifact_type) is not None or get_artifact_default(artifact_type) is not None:
         return _normalize_content_for_persistence(artifact_type, content)
-    spec = await get_artifact(db, artifact_type, include_unavailable=True)
+    spec = await get_artifact(
+        db,
+        artifact_type,
+        include_unavailable=True,
+        include_deleted_renderer=True,
+    )
     if spec is None or spec.render_spec is None:
         return content
     try:
@@ -255,7 +260,12 @@ async def _load_artifact_context_spec(db: Any, artifact_type: str) -> tuple[Any 
     from framework.artifacts import get_artifact
     from framework.artifacts.summarizers import get_summarizer
 
-    spec = await get_artifact(db, artifact_type)
+    spec = await get_artifact(
+        db,
+        artifact_type,
+        include_unavailable=True,
+        include_deleted_renderer=True,
+    )
     if not spec:
         return None, None
     return spec, get_summarizer(spec.summarizer_name)

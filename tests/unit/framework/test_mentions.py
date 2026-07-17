@@ -6,6 +6,7 @@ from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
 import pytest
 
+from app.endpoints import mention_types as mention_types_endpoint
 from app.endpoints.management import _validate_agent_mention_type_keys
 from app.endpoints.mention_types import (
     MentionDataObjectPreviewRequest,
@@ -13,7 +14,9 @@ from app.endpoints.mention_types import (
     MentionTypeCreateRequest,
     MentionTypeUpdateRequest,
     _definition_response,
+    _guard_editable_definition,
     _guard_unreferenced_definition,
+    _guard_user_created_definition,
     _list_agent_mention_types,
     _validate_definition_payload,
     get_agent_mention_manifest,
@@ -240,7 +243,18 @@ def test_mention_type_public_dict_omits_source_config_secrets():
     internal_payload = mention_type_to_dict(definition)
 
     assert "source_config" not in public_payload
+    assert public_payload["locked"] is True
+    assert public_payload["source"] == "tenant"
+    assert public_payload["origin"] == "system"
     assert internal_payload["source_config"]["headers"]["authorization"] == "Bearer secret-token"
+
+    user_payload = mention_type_to_dict(
+        definition.model_copy(update={"created_by_user_id": "auth0|user"}),
+        include_source_config=False,
+    )
+    assert user_payload["locked"] is False
+    assert user_payload["source"] == "tenant"
+    assert user_payload["origin"] == "user"
 
 
 @pytest.mark.asyncio
@@ -249,6 +263,271 @@ async def test_definition_response_uses_public_mention_contract():
 
     assert "source_config" not in payload
     assert payload["key"] == "support_ticket"
+
+
+@pytest.mark.asyncio
+async def test_definition_details_omits_source_config_by_default(monkeypatch):
+    async def get_database():
+        return _MentionDb()
+
+    monkeypatch.setattr(mention_types_endpoint, "get_database", get_database)
+
+    payload = await mention_types_endpoint.get_mention_type_details(
+        "support_ticket",
+        current_user=SimpleNamespace(user_id="auth0|user"),
+    )
+
+    assert "source_config" not in payload
+
+
+@pytest.mark.asyncio
+async def test_definition_response_can_include_admin_edit_config():
+    payload = await _definition_response(
+        _DynamicMentionDb(),
+        "support_ticket",
+        include_source_config=True,
+    )
+
+    assert payload["source_config"] == {
+        "options": [
+            {"id": "TICK-1", "name": "Login broken", "status": "Escalated"},
+            {"id": "TICK-2", "name": "Export slow", "status": "Open"},
+        ]
+    }
+    assert payload["key"] == "support_ticket"
+
+
+@pytest.mark.asyncio
+async def test_definition_details_authorizes_before_loading_admin_edit_config(monkeypatch):
+    principal = SimpleNamespace(user_id="auth0|user")
+    authorization_attempts = []
+
+    async def deny_admin(current_user):
+        authorization_attempts.append(current_user)
+        raise HTTPException(status_code=403, detail="Tenant admin required.")
+
+    async def fail_if_database_is_loaded():
+        raise AssertionError("source configuration must be authorized before database access")
+
+    monkeypatch.setattr(mention_types_endpoint, "_require_mention_type_admin", deny_admin)
+    monkeypatch.setattr(mention_types_endpoint, "get_database", fail_if_database_is_loaded)
+
+    with pytest.raises(HTTPException) as exc:
+        await mention_types_endpoint.get_mention_type_details(
+            "support_ticket",
+            include_source_config=True,
+            current_user=principal,
+        )
+
+    assert exc.value.status_code == 403
+    assert authorization_attempts == [principal]
+
+
+@pytest.mark.asyncio
+async def test_create_endpoint_returns_saved_edit_config(monkeypatch):
+    request = MentionTypeCreateRequest(
+        key="priority",
+        label="Priority",
+        provider_key="static",
+        source_config={"options": [{"id": "high", "name": "High"}]},
+    )
+    principal = SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a")
+    response_calls: list[tuple[str, bool]] = []
+
+    class _Db:
+        async def create_db_mention_type(self, **kwargs):
+            assert kwargs["created_by_user_id"] == "auth0|user"
+            assert kwargs["source_config"] == request.source_config
+            return {"id": "11111111-2222-4333-8444-555555555555"}
+
+    async def _allow_admin(_current_user):
+        return None
+
+    async def _get_database():
+        return _Db()
+
+    async def _get_mention_type(_db, _id_or_key):
+        return None
+
+    async def _require_source_available(_definition):
+        return None
+
+    async def _definition_response(_db, id_or_key, *, include_source_config=False):
+        response_calls.append((id_or_key, include_source_config))
+        return {"id": id_or_key, "source_config": request.source_config}
+
+    monkeypatch.setattr(mention_types_endpoint, "_require_mention_type_admin", _allow_admin)
+    monkeypatch.setattr(mention_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(mention_types_endpoint, "get_mention_type", _get_mention_type)
+    monkeypatch.setattr(mention_types_endpoint, "_require_source_available", _require_source_available)
+    monkeypatch.setattr(mention_types_endpoint, "_definition_response", _definition_response)
+    monkeypatch.setattr(mention_types_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
+
+    response = await mention_types_endpoint.create_mention_type(request, current_user=principal)
+
+    assert response["source_config"] == request.source_config
+    assert response_calls == [("11111111-2222-4333-8444-555555555555", True)]
+
+
+@pytest.mark.asyncio
+async def test_update_endpoint_returns_saved_edit_config(monkeypatch):
+    definition = MentionDefinition(
+        id="11111111-2222-4333-8444-555555555555",
+        key="priority",
+        label="Priority",
+        provider_key="static",
+        source_config={"options": [{"id": "high", "name": "High"}]},
+        created_by_user_id="auth0|user",
+    )
+    principal = SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a")
+    response_calls: list[tuple[str, bool]] = []
+
+    class _Db:
+        async def update_db_mention_type(self, mention_id, **kwargs):
+            assert mention_id == definition.id
+            assert kwargs["label"] == "Request priority"
+            return {"id": mention_id}
+
+    async def _allow_admin(_current_user):
+        return None
+
+    async def _get_database():
+        return _Db()
+
+    async def _get_mention_type(_db, _id_or_key):
+        return definition
+
+    async def _definition_response(_db, id_or_key, *, include_source_config=False):
+        response_calls.append((id_or_key, include_source_config))
+        return {
+            "id": id_or_key,
+            "label": "Request priority",
+            "source_config": definition.source_config,
+        }
+
+    monkeypatch.setattr(mention_types_endpoint, "_require_mention_type_admin", _allow_admin)
+    monkeypatch.setattr(mention_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(mention_types_endpoint, "get_mention_type", _get_mention_type)
+    monkeypatch.setattr(mention_types_endpoint, "_definition_response", _definition_response)
+    monkeypatch.setattr(mention_types_endpoint, "invalidate_tenant_prompt_block_cache", lambda _tenant: None)
+
+    response = await mention_types_endpoint.update_mention_type(
+        MentionTypeUpdateRequest(label="Request priority"),
+        id_or_key=definition.id,
+        current_user=principal,
+    )
+
+    assert response["source_config"] == definition.source_config
+    assert response_calls == [(definition.id, True)]
+
+
+@pytest.mark.asyncio
+async def test_delete_endpoint_rejects_creatorless_legacy_mention(monkeypatch):
+    definition = MentionDefinition(
+        id="11111111-2222-4333-8444-555555555555",
+        key="legacy",
+        label="Legacy",
+        provider_key="static",
+    )
+
+    class _Db:
+        async def list_agent_mention_type_references(self, _key):
+            raise AssertionError("ownership must be checked before references")
+
+    async def _allow_admin(_current_user):
+        return None
+
+    async def _get_database():
+        return _Db()
+
+    async def _get_mention_type(_db, _id_or_key):
+        return definition
+
+    monkeypatch.setattr(mention_types_endpoint, "_require_mention_type_admin", _allow_admin)
+    monkeypatch.setattr(mention_types_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(mention_types_endpoint, "get_mention_type", _get_mention_type)
+
+    with pytest.raises(HTTPException, match="system-managed") as exc:
+        await mention_types_endpoint.delete_mention_type(
+            definition.id,
+            current_user=SimpleNamespace(user_id="auth0|user", tenant_name="tenant-a"),
+        )
+
+    assert exc.value.status_code == 409
+
+
+def test_edit_config_guard_rejects_system_and_non_configurable_mentions(monkeypatch):
+    definition = MentionDefinition(
+        id="tenant:legacy",
+        key="legacy",
+        label="Legacy",
+        provider_key="legacy_provider",
+        created_by_user_id="auth0|user",
+    )
+
+    monkeypatch.setattr(
+        mention_types_endpoint,
+        "get_provider",
+        lambda _provider_key: SimpleNamespace(custom_config_available=False),
+    )
+    with pytest.raises(HTTPException, match="cannot be edited from settings") as unsupported:
+        _guard_editable_definition(definition)
+    assert unsupported.value.status_code == 409
+
+    with pytest.raises(HTTPException, match="system-managed") as system:
+        _guard_editable_definition(definition.model_copy(update={"is_system": True}))
+    assert system.value.status_code == 409
+
+
+def test_edit_config_guard_treats_missing_provider_as_server_error(monkeypatch):
+    definition = MentionDefinition(
+        id="tenant:orphaned",
+        key="orphaned",
+        label="Orphaned",
+        provider_key="missing_provider",
+        created_by_user_id="auth0|user",
+    )
+
+    def get_missing_provider(_provider_key):
+        raise MentionProviderError("Mention provider 'missing_provider' is not registered.")
+
+    monkeypatch.setattr(mention_types_endpoint, "get_provider", get_missing_provider)
+
+    with pytest.raises(HTTPException, match="not registered") as exc:
+        _guard_editable_definition(definition)
+
+    assert exc.value.status_code == 500
+
+
+def test_user_created_guard_rejects_creatorless_legacy_mentions():
+    definition = MentionDefinition(
+        id="tenant:legacy",
+        key="legacy",
+        label="Legacy",
+        provider_key="static",
+    )
+
+    with pytest.raises(HTTPException, match="system-managed") as exc:
+        _guard_user_created_definition(definition)
+
+    assert exc.value.status_code == 409
+
+
+def test_edit_config_guard_allows_user_created_configurable_mentions(monkeypatch):
+    definition = MentionDefinition(
+        id="tenant:custom",
+        key="custom",
+        label="Custom",
+        provider_key="static",
+        created_by_user_id="auth0|user",
+    )
+    monkeypatch.setattr(
+        mention_types_endpoint,
+        "get_provider",
+        lambda _provider_key: SimpleNamespace(custom_config_available=True),
+    )
+
+    _guard_editable_definition(definition)
 
 
 @pytest.mark.asyncio

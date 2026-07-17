@@ -157,16 +157,36 @@ def _get_syncly_data_object_provider():
     return provider
 
 
-async def _definition_response(db, id_or_key: str) -> dict[str, Any]:
+async def _definition_response(
+    db,
+    id_or_key: str,
+    *,
+    include_source_config: bool = False,
+) -> dict[str, Any]:
     definition = await get_mention_type(db, id_or_key)
     if definition is None:
         raise HTTPException(status_code=404, detail=f"Mention type '{id_or_key}' not found.")
-    return mention_type_to_dict(definition, include_source_config=False)
+    if include_source_config:
+        _guard_editable_definition(definition)
+    return mention_type_to_dict(definition, include_source_config=include_source_config)
 
 
-def _guard_system_definition(definition: MentionDefinition) -> None:
-    if definition.is_system:
+def _guard_user_created_definition(definition: MentionDefinition) -> None:
+    if definition.is_system or not definition.created_by_user_id:
         raise HTTPException(status_code=409, detail=f"Mention type '{definition.key}' is system-managed.")
+
+
+def _guard_editable_definition(definition: MentionDefinition) -> None:
+    _guard_user_created_definition(definition)
+    try:
+        provider = get_provider(definition.provider_key)
+    except MentionProviderError as exc:
+        raise HTTPException(status_code=500, detail=str(exc)) from exc
+    if not provider.custom_config_available:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Mention type '{definition.key}' cannot be edited from settings.",
+        )
 
 
 async def _guard_unreferenced_definition(db: Any, definition: MentionDefinition) -> None:
@@ -302,10 +322,19 @@ async def preview_mention_data_object(
         raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
-@router.get("/mention-types/{id_or_key}", summary="Get Mention Type", dependencies=[Depends(get_current_user)])
-async def get_mention_type_details(id_or_key: str = Path(...)):
+@router.get("/mention-types/{id_or_key}", summary="Get Mention Type")
+async def get_mention_type_details(
+    id_or_key: Annotated[str, Path()],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    include_source_config: Annotated[
+        bool,
+        Query(description="Include the editable provider configuration for a user-created mention type."),
+    ] = False,
+) -> dict[str, Any]:
+    if include_source_config:
+        await _require_mention_type_admin(current_user)
     db = await get_database()
-    return await _definition_response(db, id_or_key)
+    return await _definition_response(db, id_or_key, include_source_config=include_source_config)
 
 
 @router.post("/mention-types", summary="Create Mention Type")
@@ -334,7 +363,7 @@ async def create_mention_type(
         created_by_user_id=current_user.user_id,
     )
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
-    return await _definition_response(db, row["id"])
+    return await _definition_response(db, row["id"], include_source_config=True)
 
 
 @router.patch("/mention-types/{id_or_key}", summary="Update Mention Type")
@@ -348,7 +377,7 @@ async def update_mention_type(
     definition = await get_mention_type(db, id_or_key)
     if definition is None:
         raise HTTPException(status_code=404, detail=f"Mention type '{id_or_key}' not found.")
-    _guard_system_definition(definition)
+    _guard_editable_definition(definition)
     candidate = _validate_definition_payload(request, existing_definition=definition)
     if {"provider_key", "source_config"} & request.model_fields_set:
         await _require_source_available(candidate)
@@ -369,7 +398,7 @@ async def update_mention_type(
     if not row:
         raise HTTPException(status_code=404, detail=f"Mention type '{id_or_key}' not found.")
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)
-    return await _definition_response(db, definition.id)
+    return await _definition_response(db, definition.id, include_source_config=True)
 
 
 @router.patch(
@@ -400,7 +429,7 @@ async def delete_mention_type(
     definition = await get_mention_type(db, id_or_key)
     if definition is None:
         raise HTTPException(status_code=404, detail=f"Mention type '{id_or_key}' not found.")
-    _guard_system_definition(definition)
+    _guard_user_created_definition(definition)
     await _guard_unreferenced_definition(db, definition)
     await db.delete_db_mention_type(definition.id)
     invalidate_tenant_prompt_block_cache(current_user.tenant_name)

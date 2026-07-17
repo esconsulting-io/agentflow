@@ -485,11 +485,6 @@ async def delete_artifact_type(
     if spec is None:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
     _guard_editable_artifact(spec)
-    if spec.render_spec is not None:
-        raise HTTPException(
-            status_code=409,
-            detail="Custom renderer artifacts cannot be deleted. Set the artifact unavailable instead.",
-        )
     # ``delete_db_artifact`` deactivates any agent assignments before the
     # catalog row is soft-deleted.
     deleted = await db.delete_db_artifact(spec.id)

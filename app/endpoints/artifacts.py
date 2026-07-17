@@ -556,7 +556,11 @@ async def list_artifact_types() -> list[dict]:
     result = []
     # Availability gates new agent use, not rendering of artifacts already in
     # conversation history.
-    for spec in await _list_artifacts(db=db, include_unavailable=True):
+    for spec in await _list_artifacts(
+        db=db,
+        include_unavailable=True,
+        include_deleted_renderers=True,
+    ):
         runtime_config = get_artifact_runtime_config(spec.name, supports_streaming=spec.supports_streaming)
         action_surface = resolve_artifact_action_surface(spec.name, spec.actions)
         result.append(
@@ -722,7 +726,12 @@ async def record_artifact_action(
     )
 
     db = await get_database()
-    spec = await _lookup_artifact(db, artifact.artifact_type)
+    spec = await _lookup_artifact(
+        db,
+        artifact.artifact_type,
+        include_unavailable=True,
+        include_deleted_renderer=True,
+    )
     if not spec:
         raise HTTPException(
             status_code=500,

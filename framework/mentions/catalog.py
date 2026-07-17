@@ -58,8 +58,10 @@ def mention_type_to_dict(definition: MentionDefinition, *, include_source_config
     data = definition.model_dump(mode="json")
     if not include_source_config:
         data.pop("source_config", None)
-    data["locked"] = definition.is_system
+    user_created = bool(definition.created_by_user_id)
+    data["locked"] = not user_created
     data["source"] = "system" if definition.is_system else "tenant"
+    data["origin"] = "user" if user_created else "system"
     return data
 
 

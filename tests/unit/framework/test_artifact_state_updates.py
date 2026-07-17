@@ -42,6 +42,29 @@ pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 get_artifact_default(PLAN_ARTIFACT_TYPE)
 
 
+async def test_load_artifact_context_spec_reads_retired_custom_renderer(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework import artifacts as artifact_catalog
+
+    catalog_lookup = AsyncMock(return_value=None)
+    monkeypatch.setattr(artifact_catalog, "get_artifact", catalog_lookup)
+    db = object()
+
+    result = await artifact_service_module._load_artifact_context_spec(
+        db,
+        "retired_custom_artifact",
+    )
+
+    assert result == (None, None)
+    catalog_lookup.assert_awaited_once_with(
+        db,
+        "retired_custom_artifact",
+        include_unavailable=True,
+        include_deleted_renderer=True,
+    )
+
+
 def _artifact(state: dict[str, Any], artifact_type: str = "draft_email") -> ArtifactData:
     now = datetime.now(timezone.utc)
     return ArtifactData(

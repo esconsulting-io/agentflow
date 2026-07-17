@@ -252,45 +252,17 @@ async def test_update_declarative_artifact_rejects_definition_changes(
 
 
 @pytest.mark.asyncio
-async def test_delete_declarative_artifact_requires_retirement(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    async def _require_artifact_type_write(_current_user) -> None:
-        return None
-
-    async def _get_database():
-        return SimpleNamespace()
-
-    async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
-        assert include_unavailable is True
-        return _spec(
-            id="77777777-8888-9999-aaaa-bbbbbbbbbbbb",
-            name="custom_artifact",
-            created_by_user_id="auth0|user",
-            render_spec=_custom_render_spec(),
-            example_content=_custom_example_content(),
-        )
-
-    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
-    monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
-    monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
-
-    with pytest.raises(HTTPException) as exc:
-        await artifact_types_endpoint.delete_artifact_type(
-            id_or_name="custom_artifact",
-            current_user=SimpleNamespace(tenant_name="tenant-a"),
-        )
-
-    assert exc.value.status_code == 409
-    assert "unavailable" in exc.value.detail
-
-
-@pytest.mark.asyncio
 async def test_runtime_type_specs_include_unavailable_artifacts(monkeypatch: pytest.MonkeyPatch) -> None:
     unavailable = _spec(id="44444444-5555-6666-7777-888888888888", name="custom_summary", available=False)
 
-    async def _list_artifacts(*, db, include_unavailable: bool = False) -> list[Artifact]:
+    async def _list_artifacts(
+        *,
+        db,
+        include_unavailable: bool = False,
+        include_deleted_renderers: bool = False,
+    ) -> list[Artifact]:
         assert include_unavailable is True
+        assert include_deleted_renderers is True
         return [unavailable]
 
     async def _get_database():
@@ -680,7 +652,13 @@ async def test_delete_artifact_type_uses_catalog_delete_cleanup(monkeypatch: pyt
 
     async def _get_artifact(_db, _id_or_name: str, *, include_unavailable: bool = False) -> Artifact:
         assert include_unavailable is True
-        return _spec(id=artifact_id, name="custom_artifact", created_by_user_id="auth0|user")
+        return _spec(
+            id=artifact_id,
+            name="custom_artifact",
+            created_by_user_id="auth0|user",
+            render_spec=_custom_render_spec(),
+            example_content=_custom_example_content(),
+        )
 
     async def _resolve_artifact_review_markers(artifact_type: str) -> int:
         cleanup_calls.append(artifact_type)

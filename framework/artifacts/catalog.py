@@ -98,6 +98,7 @@ async def list_artifacts(
     agent_id: str | None = None,
     scope: list[str] | None = None,
     include_unavailable: bool = False,
+    include_deleted_renderers: bool = False,
 ) -> list[Artifact]:
     """Artifacts visible to an agent, sorted by name.
 
@@ -105,7 +106,12 @@ async def list_artifacts(
     - ``scope`` is an allowlist intersect (artifact ids) for per-call
       narrowing; it can't grant artifacts the agent isn't already entitled
       to via the ``agent_artifacts`` junction.
+    - ``include_deleted_renderers`` preserves custom renderer metadata for
+      artifact instances already present in conversation history. It is only
+      supported for the tenant-wide rendering catalog.
     """
+    if agent_id is not None and include_deleted_renderers:
+        raise ValueError("include_deleted_renderers is only valid without agent_id")
     async with db.async_session_factory() as session:
         if agent_id:
             availability_filter = "" if include_unavailable else "AND a.available = true"
@@ -125,8 +131,13 @@ async def list_artifacts(
             result = await session.execute(sa_text(sql), {"agent_id": agent_id})
         else:
             availability_filter = "" if include_unavailable else "AND available = true"
+            active_filter = (
+                "(is_active = true OR (is_active = false AND render_spec IS NOT NULL))"
+                if include_deleted_renderers
+                else "is_active = true"
+            )
             result = await session.execute(
-                sa_text(f"{_SELECT} WHERE is_active = true {availability_filter} ORDER BY name")
+                sa_text(f"{_SELECT} WHERE {active_filter} {availability_filter} ORDER BY name")
             )
         rows = result.all()
 
@@ -137,12 +148,23 @@ async def list_artifacts(
     return catalog
 
 
-async def get_artifact(db, id_or_name: str, *, include_unavailable: bool = False) -> Artifact | None:
+async def get_artifact(
+    db,
+    id_or_name: str,
+    *,
+    include_unavailable: bool = False,
+    include_deleted_renderer: bool = False,
+) -> Artifact | None:
     """Look up an artifact by id (UUID) or name."""
     async with db.async_session_factory() as session:
         availability_filter = "" if include_unavailable else "AND available = true"
+        active_filter = (
+            "(is_active = true OR (is_active = false AND render_spec IS NOT NULL))"
+            if include_deleted_renderer
+            else "is_active = true"
+        )
         row = await session.execute(
-            sa_text(f"{_SELECT} WHERE (name = :v OR id::text = :v) AND is_active = true {availability_filter} LIMIT 1"),
+            sa_text(f"{_SELECT} WHERE (name = :v OR id::text = :v) AND {active_filter} {availability_filter} LIMIT 1"),
             {"v": id_or_name},
         )
         result = row.first()

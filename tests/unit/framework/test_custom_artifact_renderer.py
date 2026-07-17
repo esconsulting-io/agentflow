@@ -220,8 +220,15 @@ def test_custom_artifact_teaching_prompt_uses_exact_semantic_contract() -> None:
 async def test_artifact_persistence_rejects_content_that_does_not_match_tenant_render_spec(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def _get_artifact(_db, _artifact_type: str, *, include_unavailable: bool = False):
+    async def _get_artifact(
+        _db,
+        _artifact_type: str,
+        *,
+        include_unavailable: bool = False,
+        include_deleted_renderer: bool = False,
+    ):
         assert include_unavailable is True
+        assert include_deleted_renderer is True
         return SimpleNamespace(render_spec=_render_spec().model_dump(mode="json"))
 
     monkeypatch.setattr(artifact_service, "get_artifact", _get_artifact)
