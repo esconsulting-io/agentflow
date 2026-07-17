@@ -457,7 +457,9 @@ async def search_agent_mention_type_options(
 async def get_agent_mention_manifest(
     id: str = Path(..., description="The agent ID"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
+    await set_request_tool_context(current_user=current_user, credentials=credentials)
     agent = await get_agent_by_id(id)
     db = await get_database()
     definitions = await _list_agent_mention_types(db, agent)

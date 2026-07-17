@@ -3,6 +3,7 @@ from __future__ import annotations
 from types import SimpleNamespace
 
 from fastapi import HTTPException
+from fastapi.security import HTTPAuthorizationCredentials
 import pytest
 
 from app.endpoints.management import _validate_agent_mention_type_keys
@@ -15,6 +16,7 @@ from app.endpoints.mention_types import (
     _guard_unreferenced_definition,
     _list_agent_mention_types,
     _validate_definition_payload,
+    get_agent_mention_manifest,
     preview_mention_data_object,
     update_mention_type_availability,
 )
@@ -1001,6 +1003,33 @@ async def test_agent_mention_manifest_excludes_mentions_for_disconnected_integra
     definitions = await _list_agent_mention_types(_ListMentionDb(), agent)
 
     assert [definition.key for definition in definitions] == ["support_ticket"]
+
+
+@pytest.mark.asyncio
+async def test_agent_mention_manifest_binds_request_context_before_availability_filter(monkeypatch):
+    current_user = SimpleNamespace(tenant_name="tenant-a", user_id="auth0|user")
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials="shared-token")
+    context_calls: list[dict[str, object]] = []
+
+    async def set_context(**kwargs):
+        context_calls.append(kwargs)
+
+    async def return_object(*_args):
+        return object()
+
+    async def list_agent_mention_types(*_args):
+        assert context_calls == [{"current_user": current_user, "credentials": credentials}]
+        return []
+
+    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", set_context)
+    monkeypatch.setattr("app.endpoints.mention_types.get_agent_by_id", return_object)
+    monkeypatch.setattr("app.endpoints.mention_types.get_database", return_object)
+    monkeypatch.setattr("app.endpoints.mention_types._list_agent_mention_types", list_agent_mention_types)
+
+    response = await get_agent_mention_manifest("agent-1", current_user, credentials)
+
+    assert response["agent_id"] == "agent-1"
+    assert response["mention_types"] == []
 
 
 @pytest.mark.asyncio
