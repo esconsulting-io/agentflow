@@ -5,7 +5,7 @@ import re
 from typing import Any, Literal
 from urllib.parse import urlsplit
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
 MENTION_KEY_PATTERN = r"^[a-z0-9_]+$"
 MENTION_TRIGGER_MAX_CHARS = 4
@@ -235,38 +235,121 @@ class MentionDefinition(BaseModel):
         return MentionHoverConfig(**value).model_dump(mode="python", exclude_none=True)
 
 
-class MentionSource(BaseModel):
-    """Developer-authored template for one tenant-configurable live source."""
+DataObjectMentionFilterOperator = Literal[
+    "equals",
+    "not_equals",
+    "contains",
+    "not_contains",
+    "starts_with",
+    "ends_with",
+    "gt",
+    "gte",
+    "lt",
+    "lte",
+    "between",
+    "is_empty",
+    "is_not_empty",
+    "is_true",
+    "is_false",
+]
 
+
+class DataObjectMentionFilter(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    field: str = Field(min_length=1, max_length=255, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    operator: DataObjectMentionFilterOperator
+    value: JsonValue | None = None
+    value2: JsonValue | None = None
+
+    @model_validator(mode="after")
+    def _validate_value_contract(self) -> DataObjectMentionFilter:
+        no_value_operators = {"is_empty", "is_not_empty", "is_true", "is_false"}
+        has_value = "value" in self.model_fields_set
+        has_value2 = "value2" in self.model_fields_set
+        if self.operator in no_value_operators:
+            if has_value or has_value2:
+                raise ValueError(f"{self.operator} does not accept value or value2")
+            return self
+        if not has_value or self.value is None:
+            raise ValueError(f"{self.operator} requires value")
+        if self.operator == "between":
+            if not has_value2 or self.value2 is None:
+                raise ValueError("between requires value2")
+        elif has_value2:
+            raise ValueError(f"{self.operator} does not accept value2")
+        return self
+
+
+class DataObjectMentionFilterGroup(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    join: Literal["and", "or"] = "and"
+    filters: list[DataObjectMentionFilter] = Field(min_length=1, max_length=20)
+
+
+class DataObjectMentionConfig(BaseModel):
+    """Saved mapping from one mention type to a Syncly data object."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    schema_slug: str = Field(min_length=1, max_length=255, pattern=r"^[A-Za-z_][A-Za-z0-9_-]*$")
+    label_field: str = Field(min_length=1, max_length=255, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    subtitle_fields: list[str] = Field(default_factory=list, max_length=3)
+    search_fields: list[str] = Field(min_length=1, max_length=5)
+    context_fields: list[str] = Field(min_length=1, max_length=20)
+    filters: DataObjectMentionFilterGroup | None = None
+
+    @field_validator("schema_slug", "label_field")
+    @classmethod
+    def _validate_exact_identifier(cls, value: str) -> str:
+        if value != value.strip():
+            raise ValueError("must not include leading or trailing whitespace")
+        return value
+
+    @field_validator("subtitle_fields", "search_fields", "context_fields")
+    @classmethod
+    def _validate_field_ids(cls, values: list[str]) -> list[str]:
+        if len(set(values)) != len(values):
+            raise ValueError("cannot contain duplicate field ids")
+        field_pattern = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
+        for value in values:
+            if value != value.strip() or not field_pattern.fullmatch(value):
+                raise ValueError("field ids must be exact SQL-safe identifiers")
+        return values
+
+    @model_validator(mode="after")
+    def _validate_selected_field_limit(self) -> DataObjectMentionConfig:
+        selected_fields = {
+            self.label_field,
+            *self.subtitle_fields,
+            *self.search_fields,
+            *self.context_fields,
+        }
+        if len(selected_fields) > 20:
+            raise ValueError("cannot select more than 20 unique fields across the mention configuration")
+        return self
+
+
+class MentionDataObjectField(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    key: str = Field(min_length=1, max_length=64, pattern=MENTION_KEY_PATTERN)
+    id: str = Field(min_length=1, max_length=255, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
     label: str = Field(min_length=1, max_length=255)
-    description: str = Field(default="", max_length=1024)
-    trigger: str = Field(default="@", min_length=1, max_length=MENTION_TRIGGER_MAX_CHARS)
-    icon: str = Field(default="keyword-tag", max_length=100)
-    icon_color: str = Field(default="gray", max_length=64)
-    source_config: dict[str, Any]
-    display_config: MentionDisplayConfig = Field(default_factory=MentionDisplayConfig)
-    drawer_config: MentionDrawerConfig = Field(default_factory=MentionDrawerConfig)
-    hover_config: MentionHoverConfig = Field(default_factory=MentionHoverConfig)
-    enrichment_config: dict[str, Any] = Field(default_factory=dict)
-
-    @field_validator("key")
-    @classmethod
-    def _validate_source_key(cls, value: str) -> str:
-        return _validate_mention_key(value)
-
-    @field_validator("trigger")
-    @classmethod
-    def _validate_source_trigger(cls, value: str) -> str:
-        return _validate_mention_trigger(value)
+    data_type: Literal["string", "number", "boolean", "date", "datetime", "json", "unknown"]
+    searchable: bool
+    filterable: bool
+    is_primary_key: bool
 
 
-class MentionSourceCatalogEntry(MentionSource):
-    provider_key: str = Field(min_length=1, max_length=64, pattern=MENTION_KEY_PATTERN)
-    integration_id: str | None = None
-    group: str = Field(min_length=1, max_length=255)
+class MentionDataObject(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    slug: str = Field(min_length=1, max_length=255, pattern=r"^[A-Za-z_][A-Za-z0-9_-]*$")
+    name: str = Field(min_length=1, max_length=255)
+    object_type: Literal["managed", "hotglue", "zero_copy"]
+    primary_key_field: str = Field(min_length=1, max_length=255, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    fields: list[MentionDataObjectField] = Field(min_length=1)
 
 
 class MentionOption(BaseModel):

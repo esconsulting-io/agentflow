@@ -7,6 +7,7 @@ import pytest
 
 from app.endpoints.management import _validate_agent_mention_type_keys
 from app.endpoints.mention_types import (
+    MentionDataObjectPreviewRequest,
     MentionTypeAvailabilityUpdate,
     MentionTypeCreateRequest,
     MentionTypeUpdateRequest,
@@ -14,14 +15,14 @@ from app.endpoints.mention_types import (
     _guard_unreferenced_definition,
     _list_agent_mention_types,
     _validate_definition_payload,
-    get_mention_sources,
+    preview_mention_data_object,
     update_mention_type_availability,
 )
 from app.endpoints.shared import AgentConfigUpdate
 from framework.context.resolvers.dynamic_mentions import resolve_dynamic_mention_entities
 from framework.mentions.catalog import get_mention_type, mention_type_to_dict
 from framework.mentions.defaults import get_builtin_mention_definitions
-from framework.mentions.models import MentionDefinition, MentionSearchContext
+from framework.mentions.models import MentionDataObject, MentionDefinition, MentionSearchContext
 from framework.mentions.providers import (
     MentionProviderError,
     get_provider,
@@ -651,79 +652,314 @@ async def test_slack_user_search_uses_current_api_schema(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_available_sources_follow_integration_availability(monkeypatch):
-    _load_syncly_mention_pack()
-
-    async def disconnected_slack(integration_id):
-        assert integration_id == "slack_agent"
-        return SimpleNamespace(configured=False, reason="Slack integration is not configured.")
-
-    monkeypatch.setattr("framework.mentions.providers.get_integration_availability", disconnected_slack)
-
-    sources = await get_mention_sources()
-
-    assert [source.key for source in sources] == ["active_kpis"]
-    assert sources[0].group == "Workspace data"
-    assert sources[0].provider_key == "syncly_kpi"
-
-
-@pytest.mark.asyncio
-async def test_syncly_kpi_source_searches_active_kpis_and_hydrates_current_overview(monkeypatch):
+async def test_syncly_data_object_provider_lists_searches_and_hydrates_records(monkeypatch):
     _load_syncly_mention_pack()
     calls: list[tuple[str, dict]] = []
 
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
-        calls.append((operation_name, variables))
+        calls.append((operation_name, variables or {}))
         assert kwargs["prefer_internal_auth"] is True
-        if operation_name == "SearchSynclyKpis":
-            assert "includeArchived: false" in query
+        assert kwargs["max_attempts"] == 1
+        if operation_name == "ListMentionDataObjects":
             return {
-                "initiatives": [
+                "dataObjects": [
                     {
-                        "uuid": "kpi-1",
-                        "type": "engagement",
-                        "name": "Executive sponsor coverage",
-                        "description": "Accounts with an executive sponsor",
-                        "goal": 90,
-                        "threshold": 75,
-                        "syncStatus": "completed",
+                        "slug": "cases",
+                        "name": "Cases",
+                        "objectType": "managed",
+                        "primaryKeyField": "case_id",
+                        "fields": [
+                            {
+                                "id": "case_id",
+                                "label": "Case ID",
+                                "dataType": "string",
+                                "searchable": True,
+                                "filterable": True,
+                                "isPrimaryKey": True,
+                            },
+                            {
+                                "id": "subject",
+                                "label": "Subject",
+                                "dataType": "string",
+                                "searchable": True,
+                                "filterable": True,
+                                "isPrimaryKey": False,
+                            },
+                        ],
                     }
                 ]
             }
-        assert operation_name == "ResolveSynclyKpi"
+        if operation_name == "SearchMentionDataObject":
+            assert "searchDataObjectRecords" in query
+            return {
+                "searchDataObjectRecords": {
+                    "data": [
+                        {
+                            "id": "case-1",
+                            "data": {
+                                "case_id": "case-1",
+                                "case_number": "000123",
+                                "subject": "Login broken",
+                                "status": "Escalated",
+                                "description": "Customer cannot sign in.",
+                            },
+                        }
+                    ]
+                }
+            }
+        assert operation_name == "HydrateMentionDataObject"
+        assert "dataObjectRecord" in query
         return {
-            "initiative": {
-                "uuid": "kpi-1",
-                "type": "engagement",
-                "name": "Executive sponsor coverage",
-                "description": "Accounts with an executive sponsor",
-                "goal": 90,
-                "threshold": 75,
-                "syncStatus": "completed",
-            },
-            "getInitiativeOverview": {"overview": {"compliance": 82}},
+            "dataObjectRecord": {
+                "id": "case-1",
+                "data": {
+                    "case_id": "case-1",
+                    "case_number": "000123",
+                    "subject": "Login broken",
+                    "status": "Escalated",
+                    "description": "Customer cannot sign in.",
+                },
+            }
         }
 
-    monkeypatch.setattr("content_packs.syncly.mentions.providers.execute_graphql", fake_execute_graphql)
+    monkeypatch.setattr(
+        "content_packs.syncly.mentions.data_object_provider.execute_graphql",
+        fake_execute_graphql,
+    )
+    provider = get_provider("syncly_data_object")
+    data_objects = await provider.list_data_objects()
     definition = MentionDefinition(
         id="9f07e681-ae50-4719-96bc-92ddc08723e8",
-        key="priority_kpi",
-        label="Priority KPI",
-        provider_key="syncly_kpi",
-        source_config={"scope": "active"},
+        key="support_case",
+        label="Support case",
+        provider_key="syncly_data_object",
+        source_config={
+            "schema_slug": "cases",
+            "label_field": "subject",
+            "subtitle_fields": ["status"],
+            "search_fields": ["subject", "case_number"],
+            "context_fields": ["case_number", "subject", "status", "description"],
+            "filters": {
+                "join": "and",
+                "filters": [{"field": "status", "operator": "not_equals", "value": "Closed"}],
+            },
+        },
     )
 
-    options = await search_mentions(definition, query="sponsor", limit=5)
-    hydrated = await hydrate_mention_context(definition, ref_id="kpi-1")
+    options = await search_mentions(definition, query="login", limit=5)
+    hydrated = await hydrate_mention_context(definition, ref_id="case-1")
 
-    assert [option["id"] for option in options] == ["kpi-1"]
+    assert [item.slug for item in data_objects] == ["cases"]
+    assert [option["id"] for option in options] == ["case-1"]
+    assert options[0]["name"] == "Login broken"
+    assert options[0]["subtitle"] == "Escalated"
     assert hydrated is not None
-    assert "Executive sponsor coverage" in hydrated["content"]
-    assert "compliance" in hydrated["content"]
+    assert "Login broken" in hydrated["content"]
+    assert "Customer cannot sign in." in hydrated["content"]
     assert calls == [
-        ("SearchSynclyKpis", {}),
-        ("ResolveSynclyKpi", {"uuid": "kpi-1", "overviewInput": {"uuid": "kpi-1"}}),
+        ("ListMentionDataObjects", {}),
+        (
+            "SearchMentionDataObject",
+            {
+                "input": {
+                    "schemaSlug": "cases",
+                    "query": "login",
+                    "searchFields": ["subject", "case_number"],
+                    "fields": ["subject", "status", "case_number", "description"],
+                    "limit": 5,
+                    "filters": {
+                        "join": "and",
+                        "filters": [{"field": "status", "operator": "not_equals", "value": "Closed"}],
+                    },
+                }
+            },
+        ),
+        (
+            "HydrateMentionDataObject",
+            {
+                "input": {
+                    "schemaSlug": "cases",
+                    "recordId": "case-1",
+                    "fields": ["subject", "status", "case_number", "description"],
+                }
+            },
+        ),
     ]
+
+
+@pytest.mark.asyncio
+async def test_syncly_data_object_provider_validates_saved_mapping_against_live_catalog(monkeypatch):
+    _load_syncly_mention_pack()
+    provider = get_provider("syncly_data_object")
+
+    async def list_data_objects():
+        return [
+            MentionDataObject.model_validate(
+                {
+                    "slug": "cases",
+                    "name": "Cases",
+                    "object_type": "managed",
+                    "primary_key_field": "case_id",
+                    "fields": [
+                        {
+                            "id": "case_id",
+                            "label": "Case ID",
+                            "data_type": "string",
+                            "searchable": True,
+                            "filterable": True,
+                            "is_primary_key": True,
+                        },
+                        {
+                            "id": "subject",
+                            "label": "Subject",
+                            "data_type": "string",
+                            "searchable": True,
+                            "filterable": True,
+                            "is_primary_key": False,
+                        },
+                    ],
+                }
+            )
+        ]
+
+    monkeypatch.setattr(provider, "list_data_objects", list_data_objects)
+    valid_config = {
+        "schema_slug": "cases",
+        "label_field": "subject",
+        "search_fields": ["subject"],
+        "context_fields": ["case_id", "subject"],
+    }
+
+    await provider.validate_configurable_source_available(valid_config)
+
+    with pytest.raises(MentionProviderError, match="unsupported fields"):
+        await provider.validate_configurable_source_available({**valid_config, "search_fields": ["missing"]})
+
+
+@pytest.mark.asyncio
+async def test_preview_data_object_mention_returns_options_and_exact_context(monkeypatch):
+    current_user = SimpleNamespace(tenant_name="acme", user_id="auth0|admin")
+
+    async def require_admin(principal):
+        assert principal is current_user
+
+    async def set_context(**kwargs):
+        assert kwargs == {"current_user": current_user, "credentials": None}
+
+    async def search(definition, **kwargs):
+        assert definition.provider_key == "syncly_data_object"
+        assert definition.key == "support_case"
+        assert kwargs["query"] == "login"
+        return [{"id": "case-1", "name": "Login broken", "metadata": {}}]
+
+    async def hydrate(definition, **kwargs):
+        assert definition.source_config["schema_slug"] == "cases"
+        assert kwargs["ref_id"] == "case-1"
+        return {"content": "<dynamic_mention_context>case-1</dynamic_mention_context>"}
+
+    monkeypatch.setattr("app.endpoints.mention_types._require_mention_type_admin", require_admin)
+    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", set_context)
+    monkeypatch.setattr("app.endpoints.mention_types.search_mentions", search)
+    monkeypatch.setattr("app.endpoints.mention_types.hydrate_mention_context", hydrate)
+
+    response = await preview_mention_data_object(
+        MentionDataObjectPreviewRequest(
+            mention_key="support_case",
+            source_config={
+                "schema_slug": "cases",
+                "label_field": "subject",
+                "search_fields": ["subject"],
+                "context_fields": ["subject", "status"],
+            },
+            query="login",
+        ),
+        current_user,
+        None,
+    )
+
+    assert response.model_dump(mode="json") == {
+        "options": [
+            {
+                "id": "case-1",
+                "name": "Login broken",
+                "subtitle": None,
+                "icon": None,
+                "icon_color": None,
+                "metadata": {},
+            }
+        ],
+        "context": "<dynamic_mention_context>case-1</dynamic_mention_context>",
+    }
+
+
+@pytest.mark.asyncio
+async def test_preview_data_object_mention_returns_structured_client_error(monkeypatch):
+    current_user = SimpleNamespace(tenant_name="acme", user_id="auth0|admin")
+
+    async def require_admin(principal):
+        assert principal is current_user
+
+    async def set_context(**kwargs):
+        _ = kwargs
+
+    async def search(*args, **kwargs):
+        _ = (args, kwargs)
+        raise MentionProviderError("search_fields contains unsupported field 'missing'")
+
+    monkeypatch.setattr("app.endpoints.mention_types._require_mention_type_admin", require_admin)
+    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", set_context)
+    monkeypatch.setattr("app.endpoints.mention_types.search_mentions", search)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await preview_mention_data_object(
+            MentionDataObjectPreviewRequest(
+                mention_key="support_case",
+                source_config={
+                    "schema_slug": "cases",
+                    "label_field": "subject",
+                    "search_fields": ["missing"],
+                    "context_fields": ["subject"],
+                },
+            ),
+            current_user,
+            None,
+        )
+
+    assert exc_info.value.status_code == 400
+    assert exc_info.value.detail == "search_fields contains unsupported field 'missing'"
+
+
+@pytest.mark.asyncio
+async def test_preview_data_object_mention_requires_tenant_admin(monkeypatch):
+    current_user = SimpleNamespace(tenant_name="acme", user_id="auth0|member")
+
+    async def reject_non_admin(principal):
+        assert principal is current_user
+        raise HTTPException(status_code=403, detail="Tenant admin permission required for mention type changes.")
+
+    async def unexpected_context_setup(**kwargs):
+        raise AssertionError(f"request context should not be set for a non-admin: {kwargs}")
+
+    monkeypatch.setattr("app.endpoints.mention_types._require_mention_type_admin", reject_non_admin)
+    monkeypatch.setattr("app.endpoints.mention_types.set_request_tool_context", unexpected_context_setup)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await preview_mention_data_object(
+            MentionDataObjectPreviewRequest(
+                mention_key="support_case",
+                source_config={
+                    "schema_slug": "cases",
+                    "label_field": "subject",
+                    "search_fields": ["subject"],
+                    "context_fields": ["subject"],
+                },
+            ),
+            current_user,
+            None,
+        )
+
+    assert exc_info.value.status_code == 403
+    assert exc_info.value.detail == "Tenant admin permission required for mention type changes."
 
 
 @pytest.mark.asyncio
@@ -1051,20 +1287,27 @@ def test_mention_type_validation_rejects_placeholder_provider_for_custom_types()
     assert "not available for tenant-configured mention types" in str(exc_info.value.detail)
 
 
-def test_mention_type_validation_accepts_only_declared_live_sources():
+def test_mention_type_validation_rejects_invalid_data_object_config():
     _load_syncly_mention_pack()
     request = MentionTypeCreateRequest(
-        key="priority_kpi",
-        label="Priority KPI",
-        provider_key="syncly_kpi",
-        source_config={"scope": "archived"},
+        key="support_case",
+        label="Support case",
+        provider_key="syncly_data_object",
+        source_config={
+            "schema_slug": "cases",
+            "label_field": "subject",
+            "search_fields": ["subject", "subject"],
+            "context_fields": ["subject"],
+            "unsupported": True,
+        },
     )
 
     with pytest.raises(HTTPException) as exc_info:
         _validate_definition_payload(request)
 
     assert exc_info.value.status_code == 400
-    assert "scope" in str(exc_info.value.detail)
+    assert "duplicate field ids" in str(exc_info.value.detail)
+    assert "unsupported" in str(exc_info.value.detail)
 
 
 def test_standalone_agentflow_has_generic_mention_providers():

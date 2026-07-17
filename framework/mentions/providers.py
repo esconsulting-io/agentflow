@@ -10,8 +10,6 @@ from framework.mentions.models import (
     MentionHydrationResult,
     MentionOption,
     MentionSearchContext,
-    MentionSource,
-    MentionSourceCatalogEntry,
 )
 
 
@@ -34,15 +32,15 @@ class MentionSearchProvider:
     custom_config_available = True
     config_schema: dict[str, Any] = {}
     integration_id: str | None = None
-    sources: tuple[MentionSource, ...] = ()
 
     def validate_source_config(self, source_config: dict[str, Any]) -> None:
         _ = source_config
 
     def validate_configurable_source(self, source_config: dict[str, Any]) -> None:
         self.validate_source_config(source_config)
-        if self.sources and not any(source.source_config == source_config for source in self.sources):
-            raise MentionProviderError(f"Mention provider '{self.key}' does not expose that configurable source.")
+
+    async def validate_configurable_source_available(self, source_config: dict[str, Any]) -> None:
+        _ = source_config
 
     async def search(
         self,
@@ -275,33 +273,6 @@ async def require_mention_provider_available(provider: MentionSearchProvider) ->
     reason = await _mention_provider_unavailable_reason(provider)
     if reason is not None:
         raise MentionSourceUnavailableError(reason)
-
-
-async def list_available_mention_sources() -> list[MentionSourceCatalogEntry]:
-    sources: list[MentionSourceCatalogEntry] = []
-    for provider in sorted(
-        _PROVIDERS.values(),
-        key=lambda item: (item.integration_id is not None, item.label.casefold()),
-    ):
-        if not provider.sources:
-            continue
-        if await _mention_provider_unavailable_reason(provider) is not None:
-            continue
-        group = (
-            get_integration_manifest(provider.integration_id).display_name
-            if provider.integration_id is not None
-            else "Workspace data"
-        )
-        sources.extend(
-            MentionSourceCatalogEntry(
-                **source.model_dump(mode="python"),
-                provider_key=provider.key,
-                integration_id=provider.integration_id,
-                group=group,
-            )
-            for source in provider.sources
-        )
-    return sources
 
 
 async def filter_available_mention_definitions(

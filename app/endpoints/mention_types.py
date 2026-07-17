@@ -1,8 +1,8 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Annotated, Any
 
-from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
+from fastapi import APIRouter, Body, Depends, HTTPException, Path, Query, status
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
@@ -21,16 +21,18 @@ from framework.mentions.catalog import get_mention_type, list_mention_types, men
 from framework.mentions.defaults import get_builtin_mention_definitions
 from framework.mentions.models import (
     MENTION_KEY_PATTERN,
+    DataObjectMentionConfig,
+    MentionDataObject,
     MentionDefinition,
+    MentionOption,
     MentionSearchContext,
-    MentionSourceCatalogEntry,
 )
 from framework.mentions.providers import (
     MentionProviderError,
     MentionSourceUnavailableError,
     filter_available_mention_definitions,
     get_provider,
-    list_available_mention_sources,
+    hydrate_mention_context,
     list_provider_metadata,
     require_mention_provider_available,
     search_mentions,
@@ -84,6 +86,21 @@ class MentionTypeAvailabilityUpdate(ResourceAvailabilityUpdate):
     model_config = ConfigDict(extra="forbid")
 
 
+class MentionDataObjectPreviewRequest(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    mention_key: str = Field(min_length=1, max_length=64, pattern=MENTION_KEY_PATTERN)
+    source_config: DataObjectMentionConfig
+    query: str = Field(default="", max_length=256)
+
+
+class MentionDataObjectPreviewResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    options: list[MentionOption]
+    context: str | None = None
+
+
 def _validate_definition_payload(
     payload: MentionTypeCreateRequest | MentionTypeUpdateRequest,
     *,
@@ -121,9 +138,23 @@ def _validate_definition_payload(
 
 async def _require_source_available(definition: MentionDefinition) -> None:
     try:
-        await require_mention_provider_available(get_provider(definition.provider_key))
+        provider = get_provider(definition.provider_key)
+        await require_mention_provider_available(provider)
+        await provider.validate_configurable_source_available(definition.source_config)
     except MentionSourceUnavailableError as exc:
         raise HTTPException(status_code=409, detail=str(exc)) from None
+    except MentionProviderError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+def _get_syncly_data_object_provider():
+    from content_packs.syncly.mentions.data_object_provider import SynclyDataObjectMentionProvider
+
+    get_builtin_mention_definitions()
+    provider = get_provider("syncly_data_object")
+    if not isinstance(provider, SynclyDataObjectMentionProvider):
+        raise HTTPException(status_code=500, detail="Syncly data-object mention provider is unavailable.")
+    return provider
 
 
 async def _definition_response(db, id_or_key: str) -> dict[str, Any]:
@@ -212,14 +243,63 @@ async def get_mention_type_providers():
 
 
 @router.get(
-    "/mention-types/sources",
-    summary="List Available Mention Sources",
-    response_model=list[MentionSourceCatalogEntry],
-    dependencies=[Depends(get_current_user)],
+    "/mention-types/data-objects",
+    summary="List Mention Data Objects",
+    response_model=list[MentionDataObject],
 )
-async def get_mention_sources():
-    get_builtin_mention_definitions()
-    return await list_available_mention_sources()
+async def get_mention_data_objects(
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
+) -> list[MentionDataObject]:
+    await _require_mention_type_admin(current_user)
+    await set_request_tool_context(current_user=current_user, credentials=credentials)
+    try:
+        return await _get_syncly_data_object_provider().list_data_objects()
+    except MentionProviderError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@router.post(
+    "/mention-types/data-objects/preview",
+    summary="Preview Mention Data Object",
+    response_model=MentionDataObjectPreviewResponse,
+)
+async def preview_mention_data_object(
+    request: Annotated[MentionDataObjectPreviewRequest, Body()],
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
+) -> MentionDataObjectPreviewResponse:
+    await _require_mention_type_admin(current_user)
+    await set_request_tool_context(current_user=current_user, credentials=credentials)
+    definition = MentionDefinition(
+        id="preview",
+        key=request.mention_key,
+        label="Preview",
+        provider_key="syncly_data_object",
+        source_config=request.source_config.model_dump(mode="python", exclude_none=True),
+    )
+    try:
+        options = await search_mentions(
+            definition,
+            query=request.query,
+            limit=10,
+            context=MentionSearchContext(current_user=current_user),
+        )
+        context = None
+        if options:
+            hydrated = await hydrate_mention_context(
+                definition,
+                ref_id=options[0]["id"],
+                ref_name=options[0]["name"],
+                ref=options[0].get("metadata"),
+            )
+            context = hydrated["content"] if hydrated is not None else None
+        return MentionDataObjectPreviewResponse(
+            options=[MentionOption.model_validate(option) for option in options],
+            context=context,
+        )
+    except MentionProviderError as exc:
+        raise HTTPException(status_code=400, detail=str(exc)) from None
 
 
 @router.get("/mention-types/{id_or_key}", summary="Get Mention Type", dependencies=[Depends(get_current_user)])

@@ -206,6 +206,7 @@ lint = [
 ]
 security = [
     "bandit>=1.7.0",
+    "nltk>=3.10.0",
     "safety>=3.0.0",
 ]
 test = [
