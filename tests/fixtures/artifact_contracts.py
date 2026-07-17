@@ -20,13 +20,28 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
     },
     "draft_artifact_renderer": {
         "render_spec": {
-            "fields": [
-                {"key": "health", "label": "Health", "kind": "status"},
-                {"key": "summary", "label": "Summary", "kind": "text"},
-            ]
+            "version": 1,
+            "sections": [
+                {
+                    "key": "overview",
+                    "title": "Overview",
+                    "fields": [
+                        {
+                            "key": "health",
+                            "label": "Health",
+                            "kind": "status",
+                            "options": [
+                                {"value": "healthy", "label": "Healthy", "tone": "positive"},
+                                {"value": "at_risk", "label": "At risk", "tone": "warning"},
+                            ],
+                        },
+                        {"key": "summary", "label": "Summary", "kind": "text"},
+                    ],
+                }
+            ],
         },
         "example_content": {
-            "health": "Healthy",
+            "health": "healthy",
             "summary": "Account is healthy.",
         },
     },

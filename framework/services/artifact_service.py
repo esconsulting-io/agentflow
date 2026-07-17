@@ -9,7 +9,6 @@ and user interaction state.
 import asyncio
 from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
-from functools import cache
 import json
 from typing import Any, Sequence
 import uuid
@@ -235,13 +234,8 @@ def _normalize_content_for_persistence(artifact_type: str, content: dict[str, An
     return normalized
 
 
-@cache
-def _is_code_owned_artifact(artifact_type: str) -> bool:
-    return get_content_schema(artifact_type) is not None or get_artifact_default(artifact_type) is not None
-
-
 async def _validate_content_for_persistence(db: Any, artifact_type: str, content: dict[str, Any]) -> dict[str, Any]:
-    if _is_code_owned_artifact(artifact_type):
+    if get_content_schema(artifact_type) is not None or get_artifact_default(artifact_type) is not None:
         return _normalize_content_for_persistence(artifact_type, content)
     spec = await get_artifact(db, artifact_type, include_unavailable=True)
     if spec is None or spec.render_spec is None:

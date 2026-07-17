@@ -16,14 +16,14 @@ the user must explicitly select Save artifact.
 ## Workflow
 
 1. Read `references/render-spec.md` before drafting.
-2. Choose the smallest set of fields needed to communicate the finished result and produce representative example
-   content.
+2. Group the result into the smallest useful set of named sections, choose semantic field kinds for each value, and
+   produce representative example content.
 3. Emit exactly one `draft_artifact_renderer` artifact. On revision, update that artifact by id instead of creating a
    second draft.
 
 ## Output contract
 
-- `render_spec`: an ordered list of fields using only the supported field kinds.
+- `render_spec`: an explicit version plus ordered sections using only the supported semantic field kinds and options.
 - `example_content`: one representative object whose keys and value types exactly match `render_spec`.
 
 Keep the definition focused on the artifact's user-facing result. Do not add implementation metadata or fields that

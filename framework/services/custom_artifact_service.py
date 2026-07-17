@@ -32,10 +32,6 @@ class CustomArtifactDraftInvalidError(ValueError):
     pass
 
 
-def _catalog_id(draft_id: str) -> uuid.UUID:
-    return uuid.uuid5(uuid.NAMESPACE_URL, f"agentflow:custom-artifact:{draft_id}")
-
-
 async def finalize_custom_artifact_draft(draft_id: str, *, user_id: str) -> uuid.UUID:
     """Create a catalog row and mark its draft saved in one transaction."""
     async with get_async_session() as session, session.begin():
@@ -48,8 +44,6 @@ async def finalize_custom_artifact_draft(draft_id: str, *, user_id: str) -> uuid
         except ValidationError as exc:
             raise CustomArtifactDraftInvalidError("Artifact draft state is invalid.") from exc
 
-        if state.discarded:
-            raise CustomArtifactDraftInvalidError("Discarded artifact drafts cannot be saved.")
         if state.saved:
             if state.saved_artifact_id is None:
                 raise CustomArtifactDraftInvalidError("Saved artifact draft is missing its catalog id.")
@@ -74,7 +68,7 @@ async def finalize_custom_artifact_draft(draft_id: str, *, user_id: str) -> uuid
         except ValidationError as exc:
             raise CustomArtifactDraftInvalidError("Artifact draft definition is invalid.") from exc
 
-        catalog_id = _catalog_id(draft_id)
+        catalog_id = uuid.uuid4()
         artifact_name = f"custom_artifact_{catalog_id.hex}"
         session.add(
             ArtifactModel(

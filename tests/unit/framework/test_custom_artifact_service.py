@@ -60,11 +60,35 @@ async def test_finalize_uses_authoritative_conversation_metadata(
         conversation_id="conversation-1",
         content={
             "render_spec": {
-                "fields": [
-                    {"key": "health", "label": "Health", "kind": "status"},
-                ]
+                "version": 1,
+                "sections": [
+                    {
+                        "key": "overview",
+                        "title": "Overview",
+                        "fields": [
+                            {
+                                "key": "health",
+                                "label": "Health",
+                                "kind": "status",
+                                "options": [
+                                    {"value": "healthy", "label": "Healthy", "tone": "positive"},
+                                    {"value": "at_risk", "label": "At risk", "tone": "warning"},
+                                ],
+                            },
+                            {
+                                "key": "priority",
+                                "label": "Priority",
+                                "kind": "select",
+                                "options": [
+                                    {"value": "high", "label": "High"},
+                                    {"value": "low", "label": "Low"},
+                                ],
+                            },
+                        ],
+                    }
+                ],
             },
-            "example_content": {"health": "Healthy"},
+            "example_content": {"health": "healthy", "priority": "high"},
         },
         state={},
         updated_at=None,
@@ -96,7 +120,9 @@ async def test_finalize_uses_authoritative_conversation_metadata(
     assert catalog.description == "Summarize account health."
     assert catalog.available is False
     assert catalog.supports_streaming is False
-    assert catalog.render_spec["fields"][0]["key"] == "health"
+    assert catalog.render_spec["version"] == 1
+    assert catalog.render_spec["sections"][0]["fields"][0]["key"] == "health"
+    assert catalog.actions == {}
     assert "<custom_artifact_" in catalog.body
     assert draft.state["saved"] is True
     assert draft.state["saved_artifact_id"] == str(artifact_id)

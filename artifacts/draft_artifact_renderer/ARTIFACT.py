@@ -19,10 +19,9 @@ from framework.artifacts.custom_renderer import (
     state_schema=CustomArtifactDraftState,
     actions={
         "saved": StateAction(timestamp_key="saved_at"),
-        "discarded": StateAction(timestamp_key="discarded_at"),
     },
     requires_review=True,
-    review_resolves_on=["saved", "discarded"],
+    review_resolves_on=["saved"],
     in_progress_status="Designing",
     supports_streaming=False,
     auto_open="on_output",
@@ -35,6 +34,6 @@ def summarize(content: dict[str, Any]) -> dict[str, Any]:
 
     return {
         "title": "Custom artifact draft",
-        "subtitle": f"{len(content['render_spec']['fields'])} fields",
+        "subtitle": f"{sum(len(section['fields']) for section in content['render_spec']['sections'])} fields",
         "details": None,
     }

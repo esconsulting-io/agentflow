@@ -2,38 +2,180 @@
 
 from __future__ import annotations
 
+from datetime import date
 import json
-from typing import Literal
+import math
+import re
+from typing import Annotated, Literal
 from uuid import UUID
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+from babel.core import get_global
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, StrictBool, StrictInt, field_validator, model_validator
 
 from framework.artifacts.state_models import ArtifactStreamStatus
 
 _FIELD_KEY_PATTERN = r"^[a-z_][a-z0-9_]*$"
+_OPTION_VALUE_PATTERN = r"^[a-z0-9]+(?:_[a-z0-9]+)*$"
+_ISO_DATE_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}$")
+_ISO_4217_CURRENCIES = frozenset(get_global("all_currencies"))
 
 CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY = "custom_artifact_authoring"
 CUSTOM_ARTIFACT_DRAFT_TYPE = "draft_artifact_renderer"
-CustomArtifactFieldKind = Literal["text", "metric", "status", "list"]
+CustomArtifactTone = Literal["neutral", "positive", "warning", "critical", "info"]
+CustomArtifactDateStyle = Literal["short", "medium", "long"]
+CustomArtifactDecimalPlaces = Annotated[StrictInt, Field(ge=0, le=4)]
 
 
-class CustomArtifactField(BaseModel):
+def _reject_surrounding_whitespace(value: str) -> str:
+    if value != value.strip():
+        raise ValueError("must not include leading or trailing whitespace")
+    return value
+
+
+class CustomArtifactFieldBase(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     key: str = Field(min_length=1, max_length=64, pattern=_FIELD_KEY_PATTERN)
     label: str = Field(min_length=1, max_length=100, pattern=r"\S")
-    kind: CustomArtifactFieldKind
+
+    _clean_label = field_validator("label")(_reject_surrounding_whitespace)
+
+
+class CustomArtifactTextField(CustomArtifactFieldBase):
+    kind: Literal["text"]
+
+
+class CustomArtifactNumberField(CustomArtifactFieldBase):
+    kind: Literal["number"]
+    decimal_places: CustomArtifactDecimalPlaces = 2
+
+
+class CustomArtifactCurrencyField(CustomArtifactFieldBase):
+    kind: Literal["currency"]
+    currency: str = Field(min_length=3, max_length=3, pattern=r"^[A-Z]{3}$")
+    decimal_places: CustomArtifactDecimalPlaces = 2
+
+    @field_validator("currency")
+    @classmethod
+    def validate_currency(cls, value: str) -> str:
+        if value not in _ISO_4217_CURRENCIES:
+            raise ValueError("must be a recognized ISO 4217 currency code")
+        return value
+
+
+class CustomArtifactPercentageField(CustomArtifactFieldBase):
+    kind: Literal["percentage"]
+    decimal_places: CustomArtifactDecimalPlaces = 0
+
+
+class CustomArtifactDateField(CustomArtifactFieldBase):
+    kind: Literal["date"]
+    date_style: CustomArtifactDateStyle = "medium"
+
+
+class CustomArtifactChoiceOption(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    value: str = Field(min_length=1, max_length=64, pattern=_OPTION_VALUE_PATTERN)
+    label: str = Field(min_length=1, max_length=100, pattern=r"\S")
+
+    _clean_label = field_validator("label")(_reject_surrounding_whitespace)
+
+
+class CustomArtifactStatusOption(CustomArtifactChoiceOption):
+    tone: CustomArtifactTone
+
+
+class CustomArtifactStatusField(CustomArtifactFieldBase):
+    kind: Literal["status"]
+    options: list[CustomArtifactStatusOption] = Field(min_length=2, max_length=12)
+
+    @model_validator(mode="after")
+    def validate_unique_options(self) -> CustomArtifactStatusField:
+        _validate_unique_option_values(self.options)
+        return self
+
+
+class CustomArtifactListField(CustomArtifactFieldBase):
+    kind: Literal["list"]
+
+
+class CustomArtifactSelectField(CustomArtifactFieldBase):
+    kind: Literal["select"]
+    options: list[CustomArtifactChoiceOption] = Field(min_length=2, max_length=20)
+    helper_text: str | None = Field(default=None, min_length=1, max_length=240, pattern=r"\S")
+    required: StrictBool = True
+
+    @field_validator("helper_text")
+    @classmethod
+    def reject_helper_whitespace(cls, value: str | None) -> str | None:
+        return _reject_surrounding_whitespace(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def validate_unique_options(self) -> CustomArtifactSelectField:
+        _validate_unique_option_values(self.options)
+        return self
+
+
+CustomArtifactField = Annotated[
+    CustomArtifactTextField
+    | CustomArtifactNumberField
+    | CustomArtifactCurrencyField
+    | CustomArtifactPercentageField
+    | CustomArtifactDateField
+    | CustomArtifactStatusField
+    | CustomArtifactListField
+    | CustomArtifactSelectField,
+    Field(discriminator="kind"),
+]
+
+
+def _validate_unique_option_values(options: list[CustomArtifactChoiceOption]) -> None:
+    values = [option.value for option in options]
+    if len(values) != len(set(values)):
+        raise ValueError("option values must be unique")
+
+
+class CustomArtifactSection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    key: str = Field(min_length=1, max_length=64, pattern=_FIELD_KEY_PATTERN)
+    title: str = Field(min_length=1, max_length=100, pattern=r"\S")
+    description: str | None = Field(default=None, min_length=1, max_length=240, pattern=r"\S")
+    fields: list[CustomArtifactField] = Field(min_length=1, max_length=12)
+
+    @field_validator("title")
+    @classmethod
+    def reject_title_whitespace(cls, value: str) -> str:
+        return _reject_surrounding_whitespace(value)
+
+    @field_validator("description")
+    @classmethod
+    def reject_description_whitespace(cls, value: str | None) -> str | None:
+        return _reject_surrounding_whitespace(value) if value is not None else None
 
 
 class CustomArtifactRenderSpec(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
-    fields: list[CustomArtifactField] = Field(min_length=1, max_length=12)
+    version: Literal[1]
+    sections: list[CustomArtifactSection] = Field(min_length=1, max_length=6)
+
+    @property
+    def fields(self) -> list[CustomArtifactField]:
+        return [field for section in self.sections for field in section.fields]
 
     @model_validator(mode="after")
-    def validate_unique_keys(self) -> CustomArtifactRenderSpec:
-        keys = [field.key for field in self.fields]
-        if len(keys) != len(set(keys)):
+    def validate_unique_keys_and_field_limit(self) -> CustomArtifactRenderSpec:
+        section_keys = [section.key for section in self.sections]
+        if len(section_keys) != len(set(section_keys)):
+            raise ValueError("render_spec section keys must be unique")
+
+        fields = self.fields
+        if len(fields) > 12:
+            raise ValueError("render_spec cannot contain more than 12 fields")
+        field_keys = [field.key for field in fields]
+        if len(field_keys) != len(set(field_keys)):
             raise ValueError("render_spec field keys must be unique")
         return self
 
@@ -60,9 +202,7 @@ class CustomArtifactAuthoringContext(BaseModel):
     @field_validator("label", "description")
     @classmethod
     def reject_surrounding_whitespace(cls, value: str) -> str:
-        if value != value.strip():
-            raise ValueError("must not include leading or trailing whitespace")
-        return value
+        return _reject_surrounding_whitespace(value)
 
 
 class CustomArtifactDraftState(BaseModel):
@@ -72,8 +212,23 @@ class CustomArtifactDraftState(BaseModel):
     saved: bool = False
     saved_at: str | None = None
     saved_artifact_id: UUID | None = None
-    discarded: bool = False
-    discarded_at: str | None = None
+
+
+def _require_finite_number(field: CustomArtifactField, value: JsonValue) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise ValueError(f"artifact content field '{field.key}' must be a finite number")
+    return float(value)
+
+
+def _validate_choice_value(
+    field: CustomArtifactStatusField | CustomArtifactSelectField,
+    value: JsonValue,
+) -> None:
+    if value is None and isinstance(field, CustomArtifactSelectField) and not field.required:
+        return
+    allowed = {option.value for option in field.options}
+    if not isinstance(value, str) or value not in allowed:
+        raise ValueError(f"artifact content field '{field.key}' must be a declared option value")
 
 
 def validate_custom_artifact_content(
@@ -94,14 +249,46 @@ def validate_custom_artifact_content(
 
     for field in render_spec.fields:
         value = content[field.key]
-        if field.kind == "list":
+        if isinstance(field, CustomArtifactListField):
             if not isinstance(value, list) or not value:
                 raise ValueError(f"artifact content field '{field.key}' must be a non-empty list of strings")
             if any(not isinstance(item, str) or not item.strip() for item in value):
                 raise ValueError(f"artifact content field '{field.key}' must contain only non-empty strings")
-            continue
-        if not isinstance(value, str) or not value.strip():
+        elif isinstance(field, (CustomArtifactNumberField, CustomArtifactCurrencyField)):
+            _require_finite_number(field, value)
+        elif isinstance(field, CustomArtifactPercentageField):
+            number = _require_finite_number(field, value)
+            if number < 0 or number > 100:
+                raise ValueError(f"artifact content field '{field.key}' must be between 0 and 100")
+        elif isinstance(field, CustomArtifactDateField):
+            if not isinstance(value, str) or not _ISO_DATE_PATTERN.fullmatch(value):
+                raise ValueError(f"artifact content field '{field.key}' must use YYYY-MM-DD")
+            try:
+                date.fromisoformat(value)
+            except ValueError as exc:
+                raise ValueError(f"artifact content field '{field.key}' must use a valid YYYY-MM-DD date") from exc
+        elif isinstance(field, (CustomArtifactStatusField, CustomArtifactSelectField)):
+            _validate_choice_value(field, value)
+        elif not isinstance(value, str) or not value.strip():
             raise ValueError(f"artifact content field '{field.key}' must be a non-empty string")
+
+
+def _teaching_type(field: CustomArtifactField) -> str:
+    if isinstance(field, CustomArtifactListField):
+        return "array of strings"
+    if isinstance(field, CustomArtifactCurrencyField):
+        return f"number rendered as {field.currency} currency"
+    if isinstance(field, CustomArtifactPercentageField):
+        return "number from 0 through 100, rendered as a percentage"
+    if isinstance(field, CustomArtifactNumberField):
+        return "number"
+    if isinstance(field, CustomArtifactDateField):
+        return "string in YYYY-MM-DD format"
+    if isinstance(field, (CustomArtifactStatusField, CustomArtifactSelectField)):
+        nullable = " or null" if isinstance(field, CustomArtifactSelectField) and not field.required else ""
+        values = ", ".join(f"`{option.value}`" for option in field.options)
+        return f"string{nullable}; one of {values}"
+    return "string"
 
 
 def build_custom_artifact_teaching_prompt(
@@ -113,9 +300,10 @@ def build_custom_artifact_teaching_prompt(
     example_content: dict[str, JsonValue],
 ) -> str:
     field_lines = []
-    for field in render_spec.fields:
-        value_type = "array of strings" if field.kind == "list" else "string"
-        field_lines.append(f"- `{field.key}` ({value_type}): {field.label}")
+    for section in render_spec.sections:
+        field_lines.append(f"## {section.title}")
+        for field in section.fields:
+            field_lines.append(f"- `{field.key}` ({_teaching_type(field)}): {field.label}")
 
     example_json = json.dumps(example_content, indent=2, ensure_ascii=False)
     fields = "\n".join(field_lines)
@@ -137,7 +325,8 @@ Example:
 ```
 
 Do not add, omit, rename, or change the type of any field. Use only information supported by the conversation and
-available context. If required information is unavailable, say so explicitly in that field instead of inventing it.
+available context. Use null only for a select field explicitly declared optional. If any other required value is
+unavailable, do not emit the artifact; explain what is missing instead of inventing a value.
 """
 
 
@@ -145,11 +334,22 @@ __all__ = [
     "CUSTOM_ARTIFACT_AUTHORING_CONTEXT_KEY",
     "CUSTOM_ARTIFACT_DRAFT_TYPE",
     "CustomArtifactAuthoringContext",
+    "CustomArtifactChoiceOption",
+    "CustomArtifactCurrencyField",
+    "CustomArtifactDateField",
     "CustomArtifactDefinition",
     "CustomArtifactDraftState",
     "CustomArtifactField",
-    "CustomArtifactFieldKind",
+    "CustomArtifactListField",
+    "CustomArtifactNumberField",
+    "CustomArtifactPercentageField",
     "CustomArtifactRenderSpec",
+    "CustomArtifactSection",
+    "CustomArtifactSelectField",
+    "CustomArtifactStatusField",
+    "CustomArtifactStatusOption",
+    "CustomArtifactTextField",
+    "CustomArtifactTone",
     "build_custom_artifact_teaching_prompt",
     "validate_custom_artifact_content",
 ]

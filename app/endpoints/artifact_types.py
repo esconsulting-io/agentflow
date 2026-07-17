@@ -455,7 +455,7 @@ async def update_artifact_type(
         actions=request.actions,
         requires_review=request.requires_review,
         review_resolves_on=review_resolves_on_update,
-        supports_streaming=request.supports_streaming,
+        supports_streaming=False if spec.render_spec is not None else request.supports_streaming,
         display_mode=request.display_mode,
         summarizer_name=request.summarizer_name,
     )

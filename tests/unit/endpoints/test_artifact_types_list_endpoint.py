@@ -56,6 +56,33 @@ def _spec(
     )
 
 
+def _custom_render_spec() -> dict:
+    return {
+        "version": 1,
+        "sections": [
+            {
+                "key": "overview",
+                "title": "Overview",
+                "fields": [
+                    {
+                        "key": "health",
+                        "label": "Health",
+                        "kind": "status",
+                        "options": [
+                            {"value": "healthy", "label": "Healthy", "tone": "positive"},
+                            {"value": "at_risk", "label": "At risk", "tone": "warning"},
+                        ],
+                    }
+                ],
+            }
+        ],
+    }
+
+
+def _custom_example_content() -> dict:
+    return {"health": "healthy"}
+
+
 def _patch_db(monkeypatch: pytest.MonkeyPatch, agents: dict[str, list[str]]) -> None:
     """Replace ``get_database()`` with a stub whose ``get_agent_names_by_artifact``
     returns the supplied mapping (empty list for ids not present)."""
@@ -171,21 +198,13 @@ def test_artifact_type_mutations_do_not_accept_renderer_definitions(request_type
             "name": "renewal_brief",
             "description": "Summarize a renewal.",
             "label": "Renewal brief",
-            "render_spec": {
-                "fields": [
-                    {"key": "health", "label": "Health", "kind": "status"},
-                ]
-            },
-            "example_content": {"health": "Healthy"},
+            "render_spec": _custom_render_spec(),
+            "example_content": _custom_example_content(),
         }
         if request_type == "create"
         else {
-            "render_spec": {
-                "fields": [
-                    {"key": "health", "label": "Health", "kind": "status"},
-                ]
-            },
-            "example_content": {"health": "Healthy"},
+            "render_spec": _custom_render_spec(),
+            "example_content": _custom_example_content(),
         }
     )
     model = (
@@ -213,12 +232,8 @@ async def test_update_declarative_artifact_rejects_definition_changes(
             id="77777777-8888-9999-aaaa-bbbbbbbbbbbb",
             name="custom_artifact",
             created_by_user_id="auth0|user",
-            render_spec={
-                "fields": [
-                    {"key": "health", "label": "Health", "kind": "status"},
-                ]
-            },
-            example_content={"health": "Healthy"},
+            render_spec=_custom_render_spec(),
+            example_content=_custom_example_content(),
         )
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
@@ -252,12 +267,8 @@ async def test_delete_declarative_artifact_requires_retirement(
             id="77777777-8888-9999-aaaa-bbbbbbbbbbbb",
             name="custom_artifact",
             created_by_user_id="auth0|user",
-            render_spec={
-                "fields": [
-                    {"key": "health", "label": "Health", "kind": "status"},
-                ]
-            },
-            example_content={"health": "Healthy"},
+            render_spec=_custom_render_spec(),
+            example_content=_custom_example_content(),
         )
 
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
@@ -590,7 +601,7 @@ async def test_update_artifact_type_resolves_review_markers_when_review_is_disab
 
 
 @pytest.mark.asyncio
-async def test_update_declarative_artifact_keeps_review_markers(
+async def test_update_declarative_artifact_keeps_review_markers_and_disables_streaming(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     artifact_id = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
@@ -601,17 +612,15 @@ async def test_update_declarative_artifact_keeps_review_markers(
         requires_review=True,
         review_resolves_on=("sent",),
         created_by_user_id="auth0|user",
-        render_spec={
-            "fields": [
-                {"key": "health", "label": "Health", "kind": "status"},
-            ]
-        },
-        example_content={"health": "Healthy"},
+        render_spec=_custom_render_spec(),
+        example_content=_custom_example_content(),
     )
     cleanup_calls: list[str] = []
+    updates: list[dict] = []
 
     class _FakeDB:
-        async def update_db_artifact(self, row_id: str, **_updates):
+        async def update_db_artifact(self, row_id: str, **artifact_updates):
+            updates.append(artifact_updates)
             return {"id": row_id}
 
         async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
@@ -648,6 +657,7 @@ async def test_update_declarative_artifact_keeps_review_markers(
     )
 
     assert cleanup_calls == []
+    assert updates[0]["supports_streaming"] is False
 
 
 @pytest.mark.asyncio
@@ -904,12 +914,8 @@ async def test_create_artifact_type_from_draft_authorizes_and_returns_saved_cata
             id=artifact_id,
             name="custom_artifact_97e80b878bbb47b2b3b0a6cf604f5bf1",
             created_by_user_id="auth0|user",
-            render_spec={
-                "fields": [
-                    {"key": "health", "label": "Health", "kind": "status"},
-                ]
-            },
-            example_content={"health": "Healthy"},
+            render_spec=_custom_render_spec(),
+            example_content=_custom_example_content(),
         )
 
     async def _require_conversation_access(
