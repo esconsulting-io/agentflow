@@ -74,10 +74,10 @@ async def _drop_tenant_engine_cache(tenants: list[str]) -> None:
     raise ``Future attached to a different loop``. Clearing the entry lets
     the next ``get_database(tenant)`` call rebuild on the current loop.
     """
-    from framework.database.connection import _tenant_database_instances
+    from framework.database.connection import _tenant_database_registry
 
     for name in tenants:
-        entry = _tenant_database_instances.pop(name, None)
+        entry = _tenant_database_registry.detach_for_testing(name)
         if entry is not None:
             # ``DatabaseInterface.close()`` disposes the engine + clears
             # the session factory; that's exactly what we need here.

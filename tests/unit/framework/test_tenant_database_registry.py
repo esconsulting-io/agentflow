@@ -1,0 +1,445 @@
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import time
+
+import pytest
+
+from framework.database.errors import DatabaseBusyError
+import framework.database.tenant_registry as tenant_registry_module
+from framework.database.tenant_registry import TenantDatabaseRegistry, TenantDatabaseRegistrySettings
+
+
+class _FakeDatabase:
+    def __init__(self, tenant_name: str):
+        self.tenant_name = tenant_name
+        self.engine = None
+        self.initialize_calls = 0
+        self.close_calls = 0
+        self.session_entries = 0
+        self._factory = self._raw_session
+
+    @property
+    def async_session_factory(self):
+        return self._factory
+
+    def install_session_factory(self, factory) -> None:
+        self._factory = factory
+
+    async def initialize(self) -> None:
+        self.initialize_calls += 1
+        await asyncio.sleep(0)
+
+    async def close(self) -> None:
+        self.close_calls += 1
+
+    @contextlib.asynccontextmanager
+    async def _raw_session(self):
+        self.session_entries += 1
+        yield object()
+
+
+def _settings(**overrides) -> TenantDatabaseRegistrySettings:
+    values = {
+        "enabled": True,
+        "tenant_admission_limit": 1,
+        "process_admission_limit": 2,
+        "admission_timeout_seconds": 0.05,
+        "retry_after_seconds": 3,
+        "idle_eviction_enabled": True,
+        "idle_ttl_seconds": 0.01,
+        "sweep_interval_seconds": 60.0,
+        "shutdown_timeout_seconds": 1.0,
+    }
+    values.update(overrides)
+    return TenantDatabaseRegistrySettings(**values)
+
+
+def _registry(*, settings: TenantDatabaseRegistrySettings | None = None, max_instances: int = 10):
+    created: list[_FakeDatabase] = []
+
+    def create_database(tenant_name: str) -> _FakeDatabase:
+        database = _FakeDatabase(tenant_name)
+        created.append(database)
+        return database
+
+    return (
+        TenantDatabaseRegistry(
+            create_database=create_database,
+            max_instances=max_instances,
+            settings=settings or _settings(),
+        ),
+        created,
+    )
+
+
+def test_registry_settings_preserve_defaults_until_explicitly_enabled(monkeypatch) -> None:
+    for name in (
+        "DB_TENANT_REGISTRY_ENABLED",
+        "DB_TENANT_IDLE_EVICTION_ENABLED",
+        "DB_TENANT_ADMISSION_LIMIT",
+        "DB_PROCESS_ADMISSION_LIMIT",
+    ):
+        monkeypatch.delenv(name, raising=False)
+
+    settings = TenantDatabaseRegistrySettings.from_env()
+
+    assert settings.enabled is False
+    assert settings.idle_eviction_enabled is False
+    assert settings.tenant_admission_limit == 5
+    assert settings.process_admission_limit == 50
+
+
+def test_registry_settings_reject_invalid_admission_limit(monkeypatch) -> None:
+    monkeypatch.setenv("DB_TENANT_ADMISSION_LIMIT", "0")
+
+    with pytest.raises(ValueError, match="DB_TENANT_ADMISSION_LIMIT"):
+        TenantDatabaseRegistrySettings.from_env()
+
+
+@pytest.mark.asyncio
+async def test_simultaneous_first_access_creates_one_database() -> None:
+    registry, created = _registry()
+
+    databases = await asyncio.gather(*(registry.get_or_create("acme") for _ in range(20)))
+
+    assert len(created) == 1
+    assert created[0].initialize_calls == 1
+    assert all(database is created[0] for database in databases)
+    await registry.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_failed_initialization_keeps_one_lock_for_queued_and_new_callers() -> None:
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    second_started = asyncio.Event()
+    release_second = asyncio.Event()
+    created: list[_FakeDatabase] = []
+
+    class _SequencedDatabase(_FakeDatabase):
+        def __init__(self, tenant_name: str, sequence: int):
+            super().__init__(tenant_name)
+            self.sequence = sequence
+
+        async def initialize(self) -> None:
+            self.initialize_calls += 1
+            if self.sequence == 0:
+                first_started.set()
+                await release_first.wait()
+                raise RuntimeError("first initialization failed")
+            if self.sequence == 1:
+                second_started.set()
+                await release_second.wait()
+
+    def create_database(tenant_name: str) -> _FakeDatabase:
+        database = _SequencedDatabase(tenant_name, len(created))
+        created.append(database)
+        return database
+
+    registry = TenantDatabaseRegistry(
+        create_database=create_database,
+        max_instances=10,
+        settings=_settings(),
+    )
+    first = asyncio.create_task(registry.get_or_create("acme"))
+    await first_started.wait()
+    queued = asyncio.create_task(registry.get_or_create("acme"))
+    await asyncio.sleep(0)
+
+    release_first.set()
+    with pytest.raises(RuntimeError, match="first initialization failed"):
+        await first
+    await second_started.wait()
+    late = asyncio.create_task(registry.get_or_create("acme"))
+    await asyncio.sleep(0.01)
+
+    assert len(created) == 2
+    assert not late.done()
+    release_second.set()
+    queued_database, late_database = await asyncio.gather(queued, late)
+    assert queued_database is created[1]
+    assert late_database is created[1]
+    assert created[0].close_calls == 1
+    await registry.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_failure_after_publication_removes_and_closes_tenant_database(monkeypatch) -> None:
+    registry, created = _registry()
+
+    def fail_after_publication(*_args, **_kwargs) -> None:
+        raise RuntimeError("logging failed")
+
+    monkeypatch.setattr(tenant_registry_module.logger, "info", fail_after_publication)
+
+    with pytest.raises(RuntimeError, match="logging failed"):
+        await registry.get_or_create("acme")
+
+    assert registry.instances == {}
+    assert registry._entries == {}
+    assert registry._creating == set()
+    assert created[0].close_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_cancelled_waiter_releases_process_and_tenant_admission() -> None:
+    registry, _ = _registry(settings=_settings(admission_timeout_seconds=1.0))
+    database = await registry.get_or_create("acme")
+    release = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def hold_slot() -> None:
+        async with database.async_session_factory():
+            entered.set()
+            await release.wait()
+
+    holder = asyncio.create_task(hold_slot())
+    await entered.wait()
+    waiter = asyncio.create_task(database.async_session_factory().__aenter__())
+    while registry._entries["acme"].tenant_gate.waiting == 0:
+        await asyncio.sleep(0)
+    waiter.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await waiter
+    release.set()
+    await holder
+
+    async with database.async_session_factory():
+        pass
+    assert registry._process_gate.active == 0
+    assert registry._entries["acme"].pending_leases == 0
+    assert registry._entries["acme"].tenant_gate.active == 0
+    await registry.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_session_error_releases_admission_permits() -> None:
+    registry, _ = _registry()
+    database = await registry.get_or_create("acme")
+
+    with pytest.raises(RuntimeError, match="boom"):
+        async with database.async_session_factory():
+            raise RuntimeError("boom")
+
+    async with database.async_session_factory():
+        pass
+    assert registry._process_gate.active == 0
+    assert registry._entries["acme"].tenant_gate.active == 0
+    await registry.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_saturation_fails_within_configured_timeout() -> None:
+    registry, _ = _registry(settings=_settings(admission_timeout_seconds=0.02))
+    database = await registry.get_or_create("acme")
+    release = asyncio.Event()
+
+    async def hold_slot() -> None:
+        async with database.async_session_factory():
+            await release.wait()
+
+    holder = asyncio.create_task(hold_slot())
+    await asyncio.sleep(0)
+    started = time.monotonic()
+    with pytest.raises(DatabaseBusyError) as caught:
+        async with database.async_session_factory():
+            pass
+    elapsed = time.monotonic() - started
+
+    assert elapsed < 0.2
+    assert caught.value.scope == "tenant"
+    assert caught.value.retry_after_seconds == 3
+    release.set()
+    await holder
+    await registry.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_idle_eviction_waits_for_active_lease_then_disposes_once_and_recreates() -> None:
+    registry, created = _registry()
+    database = await registry.get_or_create("acme")
+    entry = registry._entries["acme"]
+
+    async with database.async_session_factory():
+        entry.last_used_at = 0
+        assert await registry.evict_idle() == 0
+        assert database.close_calls == 0
+
+    entry.last_used_at = 0
+    assert await registry.evict_idle() == 1
+    assert database.close_calls == 1
+    assert await registry.evict_idle() == 0
+
+    replacement = await registry.get_or_create("acme")
+    assert replacement is not database
+    assert len(created) == 2
+    await registry.shutdown()
+    assert database.close_calls == 1
+    assert replacement.close_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_stale_session_factory_retries_when_replacement_is_evicted(monkeypatch) -> None:
+    registry, created = _registry()
+    stale_database = await registry.get_or_create("acme")
+    registry._entries["acme"].last_used_at = 0
+    assert await registry.evict_idle() == 1
+    original_get_or_create = registry.get_or_create
+    replacement_evicted = False
+
+    async def create_with_interleaved_eviction(tenant_name: str):
+        nonlocal replacement_evicted
+        database = await original_get_or_create(tenant_name)
+        if not replacement_evicted:
+            registry._entries[tenant_name].last_used_at = 0
+            assert await registry.evict_idle() == 1
+            replacement_evicted = True
+        return database
+
+    monkeypatch.setattr(registry, "get_or_create", create_with_interleaved_eviction)
+
+    async with stale_database.async_session_factory():
+        pass
+
+    assert replacement_evicted is True
+    assert len(created) == 3
+    assert registry.instances["acme"] is created[2]
+    await registry.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_capacity_uses_lru_idle_entry_without_waiting_for_ttl() -> None:
+    registry, created = _registry(max_instances=1)
+    first = await registry.get_or_create("acme")
+
+    second = await registry.get_or_create("globex")
+
+    assert first.close_calls == 1
+    assert second is created[1]
+    assert list(registry.instances) == ["globex"]
+    await registry.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_capacity_does_not_evict_tenant_with_pending_process_admission() -> None:
+    registry, _ = _registry(
+        settings=_settings(process_admission_limit=1, admission_timeout_seconds=1.0),
+        max_instances=2,
+    )
+    first = await registry.get_or_create("acme")
+    waiting = await registry.get_or_create("globex")
+    release = asyncio.Event()
+    holder_entered = asyncio.Event()
+    waiter_entered = asyncio.Event()
+
+    async def hold_process_slot() -> None:
+        async with first.async_session_factory():
+            holder_entered.set()
+            await release.wait()
+
+    async def wait_for_process_slot() -> None:
+        async with waiting.async_session_factory():
+            waiter_entered.set()
+
+    holder = asyncio.create_task(hold_process_slot())
+    await holder_entered.wait()
+    waiter = asyncio.create_task(wait_for_process_slot())
+    while registry._entries["globex"].pending_leases == 0:
+        await asyncio.sleep(0)
+
+    registry._entries["globex"].last_used_at = 0
+    with pytest.raises(RuntimeError, match="cache is at capacity"):
+        await registry.get_or_create("initech")
+    assert waiting.close_calls == 0
+    assert registry.instances["globex"] is waiting
+
+    release.set()
+    await holder
+    await waiter_entered.wait()
+    await waiter
+    await registry.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_reaper_continues_after_transient_sweep_error(monkeypatch) -> None:
+    registry, _ = _registry(settings=_settings(sweep_interval_seconds=0.001))
+    recovered = asyncio.Event()
+    sweep_calls = 0
+
+    async def flaky_sweep() -> int:
+        nonlocal sweep_calls
+        sweep_calls += 1
+        if sweep_calls == 1:
+            raise RuntimeError("transient sweep failure")
+        recovered.set()
+        return 0
+
+    monkeypatch.setattr(registry, "evict_idle", flaky_sweep)
+    await registry.get_or_create("acme")
+
+    await asyncio.wait_for(recovered.wait(), timeout=0.5)
+    assert sweep_calls >= 2
+    await registry.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_shutdown_drains_active_session_before_dispose() -> None:
+    registry, _ = _registry()
+    database = await registry.get_or_create("acme")
+    release = asyncio.Event()
+    entered = asyncio.Event()
+
+    async def hold_session() -> None:
+        async with database.async_session_factory():
+            entered.set()
+            await release.wait()
+
+    holder = asyncio.create_task(hold_session())
+    await entered.wait()
+    shutdown = asyncio.create_task(registry.shutdown())
+    await asyncio.sleep(0.02)
+    assert not shutdown.done()
+    assert database.close_calls == 0
+
+    release.set()
+    await holder
+    await shutdown
+    assert database.close_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_shutdown_cancels_tenant_initialization_after_drain_timeout() -> None:
+    initialize_started = asyncio.Event()
+    initialize_blocked = asyncio.Event()
+    created: list[_FakeDatabase] = []
+
+    class _BlockedInitializeDatabase(_FakeDatabase):
+        async def initialize(self) -> None:
+            self.initialize_calls += 1
+            initialize_started.set()
+            await initialize_blocked.wait()
+
+    def create_database(tenant_name: str) -> _FakeDatabase:
+        database = _BlockedInitializeDatabase(tenant_name)
+        created.append(database)
+        return database
+
+    registry = TenantDatabaseRegistry(
+        create_database=create_database,
+        max_instances=10,
+        settings=_settings(shutdown_timeout_seconds=0.01),
+    )
+    initializing = asyncio.create_task(registry.get_or_create("acme"))
+    await initialize_started.wait()
+
+    await registry.shutdown()
+    with pytest.raises(asyncio.CancelledError):
+        await initializing
+
+    assert registry._creating == set()
+    assert registry._creation_tasks == set()
+    assert created[0].close_calls == 1
+    assert await registry.reset_after_shutdown() is True
+    assert registry._draining is False

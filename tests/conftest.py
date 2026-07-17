@@ -234,8 +234,7 @@ def clean_test_environment():
     # close because we may be outside any event loop here — connections will be
     # GC'd; the leak we're preventing is the cached *instance*, not the
     # underlying sockets.
-    _db_connection._tenant_database_instances.clear()
-    _db_connection._tenant_init_locks.clear()
+    _db_connection._reset_tenant_registry_for_testing()
 
     # Same event-loop-binding hazard as the DB cache above: the shared
     # ``redis.asyncio`` client binds its connection pool to the loop that

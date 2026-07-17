@@ -22,6 +22,7 @@ from functools import cache
 import hashlib
 import os
 import time
+from typing import cast
 
 import sqlalchemy as sa
 from sqlalchemy.exc import ProgrammingError
@@ -481,7 +482,7 @@ class TenantExternalApiKeyService:
                             )
                         )
                     )
-                    return {row.integration_id: row for row in result.scalars().all()}
+                    return {cast(str, row.integration_id): row for row in result.scalars().all()}
             except ProgrammingError as exc:
                 if sqlstate(exc) == PG_UNDEFINED_TABLE:
                     logger.debug(f"tenant_integrations table not found. No tenant integrations for {tenant_id}.")

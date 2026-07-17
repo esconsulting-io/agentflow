@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from typing import cast
 import uuid
 
 from pydantic import ValidationError
@@ -39,7 +40,7 @@ async def finalize_custom_artifact_draft(draft_id: str, *, user_id: str) -> uuid
     """Create a catalog row and mark its draft saved in one transaction."""
     async with get_async_session() as session, session.begin():
         draft = await session.scalar(select(ArtifactInstance).where(ArtifactInstance.id == draft_id).with_for_update())
-        if draft is None or draft.artifact_type != CUSTOM_ARTIFACT_DRAFT_TYPE:
+        if draft is None or cast(str, draft.artifact_type) != CUSTOM_ARTIFACT_DRAFT_TYPE:
             raise CustomArtifactDraftNotFoundError
 
         try:
@@ -53,7 +54,7 @@ async def finalize_custom_artifact_draft(draft_id: str, *, user_id: str) -> uuid
             if state.saved_artifact_id is None:
                 raise CustomArtifactDraftInvalidError("Saved artifact draft is missing its catalog id.")
             saved = await session.get(ArtifactModel, state.saved_artifact_id)
-            if saved is None or not saved.is_active:
+            if saved is None or not cast(bool, saved.is_active):
                 raise CustomArtifactDraftInvalidError("Saved artifact draft references a missing catalog row.")
             return state.saved_artifact_id
 

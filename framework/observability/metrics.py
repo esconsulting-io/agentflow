@@ -38,17 +38,21 @@ class MetricsClient:
             except ImportError:
                 self._enabled = False
 
-    def increment(self, metric: str, value: int = 1, tags: list[str] | None = None) -> None:
+    def increment(
+        self, metric: str, value: int = 1, tags: list[str] | None = None, *, include_tenant: bool = True
+    ) -> None:
         if self._enabled and self._statsd is not None:
-            self._statsd.increment(metric, value, tags=self._with_tenant_tag(tags))
+            self._statsd.increment(metric, value, tags=self._with_tenant_tag(tags) if include_tenant else tags)
 
-    def histogram(self, metric: str, value: float, tags: list[str] | None = None) -> None:
+    def histogram(
+        self, metric: str, value: float, tags: list[str] | None = None, *, include_tenant: bool = True
+    ) -> None:
         if self._enabled and self._statsd is not None:
-            self._statsd.histogram(metric, value, tags=self._with_tenant_tag(tags))
+            self._statsd.histogram(metric, value, tags=self._with_tenant_tag(tags) if include_tenant else tags)
 
-    def gauge(self, metric: str, value: float, tags: list[str] | None = None) -> None:
+    def gauge(self, metric: str, value: float, tags: list[str] | None = None, *, include_tenant: bool = True) -> None:
         if self._enabled and self._statsd is not None:
-            self._statsd.gauge(metric, value, tags=self._with_tenant_tag(tags))
+            self._statsd.gauge(metric, value, tags=self._with_tenant_tag(tags) if include_tenant else tags)
 
     def _with_tenant_tag(self, tags: list[str] | None) -> list[str] | None:
         tenant_id = get_tenant_id()
@@ -62,7 +66,7 @@ class MetricsClient:
         return [*tags, tenant_tag]
 
 
-def safe_increment(metric: str, tags: list[str] | None = None) -> None:
+def safe_increment(metric: str, tags: list[str] | None = None, *, include_tenant: bool = True) -> None:
     """Fire-and-forget counter increment.
 
     Wraps the full ``MetricsClient`` lifecycle (import, singleton lookup,
@@ -75,13 +79,28 @@ def safe_increment(metric: str, tags: list[str] | None = None) -> None:
     lookup.
     """
     with contextlib.suppress(Exception):
-        MetricsClient.get().increment(metric, tags=tags)
+        if include_tenant:
+            MetricsClient.get().increment(metric, tags=tags)
+        else:
+            MetricsClient.get().increment(metric, tags=tags, include_tenant=False)
 
 
-def safe_histogram(metric: str, value: float, tags: list[str] | None = None) -> None:
+def safe_histogram(metric: str, value: float, tags: list[str] | None = None, *, include_tenant: bool = True) -> None:
     """Fire-and-forget histogram emission for hot-path latency timings."""
     with contextlib.suppress(Exception):
-        MetricsClient.get().histogram(metric, value, tags=tags)
+        if include_tenant:
+            MetricsClient.get().histogram(metric, value, tags=tags)
+        else:
+            MetricsClient.get().histogram(metric, value, tags=tags, include_tenant=False)
+
+
+def safe_gauge(metric: str, value: float, tags: list[str] | None = None, *, include_tenant: bool = True) -> None:
+    """Fire-and-forget gauge emission for bounded process-level state."""
+    with contextlib.suppress(Exception):
+        if include_tenant:
+            MetricsClient.get().gauge(metric, value, tags=tags)
+        else:
+            MetricsClient.get().gauge(metric, value, tags=tags, include_tenant=False)
 
 
 @cache

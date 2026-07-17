@@ -13,6 +13,7 @@ each tenant gets their own PostgreSQL database. This means:
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
+from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 import json
 from typing import Any, cast as typing_cast
@@ -21,8 +22,7 @@ import uuid
 from sqlalchemy import Integer, and_, case, cast, desc, exists, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, InvalidRequestError, SQLAlchemyError
-from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, create_async_engine
-from sqlalchemy.orm import sessionmaker
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker as sessionmaker, create_async_engine
 
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.specs import normalize_artifact_state
@@ -148,14 +148,18 @@ class PostgreSQLDatabase(
     def __init__(self, config: DatabaseConfig):
         self.config = config
         self.engine: AsyncEngine | None = None
-        self._async_session_factory: sessionmaker | None = None
+        self._async_session_factory: Callable[[], AbstractAsyncContextManager[AsyncSession]] | None = None
 
     @property
-    def async_session_factory(self) -> sessionmaker:
+    def async_session_factory(self) -> Callable[[], AbstractAsyncContextManager[AsyncSession]]:
         """Session factory — raises if database not initialized."""
         if self._async_session_factory is None:
             raise RuntimeError("Database not initialized — call initialize() first")
         return self._async_session_factory
+
+    def install_session_factory(self, factory: Callable[[], AbstractAsyncContextManager[AsyncSession]]) -> None:
+        """Install a call-compatible managed session factory owned by the tenant registry."""
+        self._async_session_factory = factory
 
     async def initialize(self) -> None:
         """Initialize the PostgreSQL connection and schema."""
@@ -1541,7 +1545,7 @@ class PostgreSQLDatabase(
                     raise ValueError("Conversation marker value must be a JSON object")
                 self._apply_updates(db_marker, updates)
                 db_marker.updated_at = utc_now_naive()
-                if db_marker.state == "resolved" and db_marker.resolved_at is None:
+                if typing_cast(str, db_marker.state) == "resolved" and db_marker.resolved_at is None:
                     db_marker.resolved_at = db_marker.updated_at
 
                 await session.commit()
@@ -1917,7 +1921,7 @@ class PostgreSQLDatabase(
                     return False
 
                 db_attachment.part_id = part_id
-                if conversation_id and not db_attachment.conversation_id:
+                if conversation_id and not typing_cast(str | None, db_attachment.conversation_id):
                     db_attachment.conversation_id = conversation_id
                 await session.commit()
                 return True
@@ -2846,7 +2850,7 @@ class PostgreSQLDatabase(
                 if db_config is None:
                     if expected_revision is not None:
                         raise PromptRevisionConflict(resource_id=agent_id, current_revision=None)
-                elif expected_revision is None or db_config.revision != expected_revision:
+                elif expected_revision is None or typing_cast(int, db_config.revision) != expected_revision:
                     raise PromptRevisionConflict(
                         resource_id=agent_id,
                         current_revision=db_config.revision,
@@ -2989,10 +2993,13 @@ class PostgreSQLDatabase(
                     session.add(db_config)
                     changed = True
                 else:
+                    current_block_ids = typing_cast(list[str] | None, db_config.block_ids)
+                    current_custom_instructions = typing_cast(str | None, db_config.custom_instructions)
+                    current_configuration_source = typing_cast(str, db_config.configuration_source)
                     config_changed = (
-                        list(db_config.block_ids or []) != block_ids
-                        or db_config.custom_instructions != custom_instructions
-                        or db_config.configuration_source != configuration_source
+                        list(current_block_ids or []) != block_ids
+                        or current_custom_instructions != custom_instructions
+                        or current_configuration_source != configuration_source
                     )
                     if config_changed or changed:
                         db_config.block_ids = block_ids
@@ -3155,7 +3162,7 @@ class PostgreSQLDatabase(
                 if db_block is None:
                     return None
                 if (require_revision_on_update and expected_revision is None) or (
-                    expected_revision is not None and db_block.revision != expected_revision
+                    expected_revision is not None and typing_cast(int, db_block.revision) != expected_revision
                 ):
                     raise PromptRevisionConflict(
                         resource_id=name,
@@ -3204,7 +3211,7 @@ class PostgreSQLDatabase(
                 db_block = result.scalar_one_or_none()
                 if db_block is None:
                     return False
-                if db_block.revision != expected_revision:
+                if typing_cast(int, db_block.revision) != expected_revision:
                     raise PromptRevisionConflict(
                         resource_id=name,
                         current_revision=db_block.revision,

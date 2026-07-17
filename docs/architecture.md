@@ -118,6 +118,16 @@ column inside tenant DBs — the tenant *is* the database.
   `PostgreSQLDatabase` per tenant, and builds the URL via
   `_build_tenant_database_url` (Aurora creds preferred; falls back to
   rewriting `DATABASE_URL`'s path).
+- **Engine and session lifecycle.** `TenantDatabaseRegistry` owns one
+  `AsyncEngine`/QueuePool per active tenant per process. `AsyncSession`
+  remains one per task/unit of work through the existing
+  `db.async_session_factory()` async-context call shape; sessions and
+  connections are never shared. The managed lease/admission/eviction path is
+  opt-in with `DB_TENANT_REGISTRY_ENABLED` so its first rollout is reversible.
+  When idle eviction is enabled, TTL sweeping and capacity LRU replacement
+  only remove entries with zero active leases and zero checked-out pool
+  connections. Registry removal is serialized; engine disposal runs after the
+  lock is released.
 - **Where it gets set.** `app/middleware/auth0_middleware.py`
   extracts the `tenant` claim from the Auth0 JWT custom claims (user
   principals) or matches a machine token's `tenant` claim against the
@@ -274,7 +284,10 @@ not leave the DB inconsistent with what the user saw.
   `mark_sse_shutting_down()` first (new slot acquires get 503
   immediately), cancels worker tasks with a 5s per-task timeout,
   drains fire-and-forget tasks for up to 20s, then closes the
-  application and the shared HTTP client.
+  application and the shared HTTP client. Database shutdown first stops new
+  managed leases, drains active leases and engine initialization for the
+  configured bounded interval, removes registry entries under lock, and then
+  disposes their engines outside the lock.
 
 Guarantee: once `enqueue_outbox` returns, the handler will run
 at-least-once; combined with idempotent handlers this means any event

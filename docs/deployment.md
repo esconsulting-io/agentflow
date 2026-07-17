@@ -126,6 +126,11 @@ so attempted changes fail with a clear message.
 | `DB_HEALTHCHECK_DATABASE` | Optional | API | Database used by `/ready` before a tenant is bound. Defaults to `postgres`; it does not exclude that database from tenant discovery. |
 | `DB_POOL_SIZE`, `DB_MAX_OVERFLOW` | Optional | API, workers | Per-tenant SQLAlchemy pool budget per process. Worst-case slots are roughly `replicas * tenants * (DB_POOL_SIZE + DB_MAX_OVERFLOW)`, plus one readiness slot per process. Defaults: `5` and `0`. Pool env vars are strict: malformed values fail startup instead of silently falling back. |
 | `DB_POOL_PRE_PING`, `DB_POOL_USE_LIFO` | Optional | API, workers | QueuePool hygiene switches for stale sockets and idle-slot reuse. Both default to `true`. |
+| `DB_TENANT_REGISTRY_ENABLED` | Optional | API, workers | Enables managed session leases, per-tenant/process admission, pool lifecycle metrics, and typed fast saturation. Defaults to `false`, preserving the prior QueuePool behavior for first rollout and rollback. |
+| `DB_TENANT_ADMISSION_LIMIT`, `DB_PROCESS_ADMISSION_LIMIT` | With managed registry | API, workers | Maximum concurrent managed session leases for one tenant and the whole process. Defaults: `5` and `50`. Set the tenant value no higher than `DB_POOL_SIZE + DB_MAX_OVERFLOW`; set the process value from the database connection budget described below. |
+| `DB_ADMISSION_TIMEOUT_SECONDS`, `DB_BUSY_RETRY_AFTER_SECONDS` | With managed registry | API, workers | Admission wait before `DatabaseBusyError`; HTTP requests receive `503 database_busy` and `Retry-After`. Defaults: `1.0` and `1` second. |
+| `DB_TENANT_IDLE_EVICTION_ENABLED`, `DB_TENANT_IDLE_TTL_SECONDS`, `DB_TENANT_SWEEP_INTERVAL_SECONDS` | Optional | API, workers | Idle engine eviction is separately opt-in. Defaults: `false`, `900`, and `60` seconds. Only engines with zero managed leases and zero checked-out connections are removed; disposal happens outside the registry lock. |
+| `DB_REGISTRY_SHUTDOWN_TIMEOUT_SECONDS` | With managed registry | API, workers | Bounded drain for active session leases and in-progress engine initialization before engine disposal. Default: `20` seconds. |
 | `AGENTFLOW_ALLOW_NO_DATABASE` | No | API, scripts | Set `true` only for health/docs-only mode. |
 | `OPENAI_API_KEY` | Usually | API | Required for OpenAI-backed LLM calls unless tenant BYOK supplies a key. |
 | `OPENROUTER_API_KEY` | Optional | API | Platform default OpenRouter key; tenants may still store BYO OpenRouter keys. |
@@ -142,6 +147,28 @@ so attempted changes fail with a clear message.
 | `AUTH0_M2M_REQUIRED_SCOPE` | M2M | API | Required scope claim on M2M tokens. |
 | `AUTH_SERVICE_ISSUER`, `AUTH_SERVICE_AUDIENCE`, `AUTH_SERVICE_JWKS_URL` | Migration | API | Optional AgentFlow Auth service JWT verifier. Matching issuers are verified against the auth-service JWKS; other issuers keep the legacy Auth0 path. |
 | `DD_TRACE_ENABLED`, `DD_LLMOBS_ENABLED`, `DD_LLMOBS_ML_APP` | Optional | API | Use lowercase `DD_LLMOBS_ML_APP`. |
+
+### Managed tenant database capacity rollout
+
+The managed registry is an incremental runtime control; it does not change schema or pool defaults. Roll it out in
+two reversible steps:
+
+1. Set `DB_TENANT_REGISTRY_ENABLED=true`, leave idle eviction off, and choose admission limits. A safe tenant limit is
+   at most `DB_POOL_SIZE + DB_MAX_OVERFLOW`. The process limit bounds concurrent leases, not connections retained by
+   idle tenant pools. Without idle eviction, budget the PostgreSQL worst case as
+   `replicas * retained_tenant_engines_per_process * (DB_POOL_SIZE + DB_MAX_OVERFLOW)` plus readiness, migration, and
+   admin reserve. After idle eviction is enabled and observed, use the measured retained-engine high-water mark; do
+   not substitute `DB_PROCESS_ADMISSION_LIMIT` for retained pool capacity.
+2. After observing `database.admission.*`, `database.pool.*`, and `database.session.lease_hold_seconds`, optionally set
+   `DB_TENANT_IDLE_EVICTION_ENABLED=true`. Start with the 900-second TTL and 60-second sweep unless workload data
+   justifies a different value.
+
+Saturation is intentionally handled before SQLAlchemy checkout: admission waits only
+`DB_ADMISSION_TIMEOUT_SECONDS`, then the API returns a retryable `503` instead of inheriting the 30-second
+`DB_POOL_TIMEOUT`. Do not set the admission limits above physical pool capacity; doing so reintroduces QueuePool waits.
+Rollback is either `DB_TENANT_REGISTRY_ENABLED=false` plus an ordinary service restart, or an ordinary image rollback.
+Neither path needs a migration. This change does not authorize increasing pool sizes; connection-budget changes remain
+a separate capacity decision.
 
 ## Auth Modes
 

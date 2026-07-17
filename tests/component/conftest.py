@@ -29,7 +29,7 @@ def _set_test_tenant():
     # Reset cached DB instances so next test gets a fresh pool on its event loop
     from framework.database import connection as db_conn
 
-    db_conn._tenant_database_instances.clear()
+    db_conn._reset_tenant_registry_for_testing()
 
     # Clear KB registry to prevent state leaking between tests
     from framework.knowledge import kb_registry

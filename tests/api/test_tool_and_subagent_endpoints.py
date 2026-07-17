@@ -585,6 +585,7 @@ async def test_subagent_run_direct_enriches_context_and_uses_preloaded_history(t
         "gather_authorized_attachment_contents",
         AsyncMock(return_value=attachment_payload),
     )
+    monkeypatch.setattr(chat_preparation_endpoints, "get_database", AsyncMock(return_value=object()))
     monkeypatch.setattr(chat_preparation_endpoints, "resolve_entities", AsyncMock(return_value=entity_payload))
     monkeypatch.setattr(chat_preparation_endpoints, "search_knowledge_bases_by_ids", AsyncMock(return_value=kb_payload))
 

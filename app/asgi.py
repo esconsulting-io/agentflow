@@ -78,6 +78,7 @@ from app.schemas.errors import ApiError
 from app.schemas.system import HealthResponse, ReadinessResponse, RootResponse
 from config.settings import local_development_features_enabled
 from framework.agents.registry_errors import AgentRegistryUnavailable
+from framework.database.errors import DatabaseBusyError
 from framework.llm.litellm_service import LLMRateLimitExceeded, TenantBudgetExceeded, UserBudgetExceeded
 from framework.logging.enhanced_logger import get_logger, request_id_var
 from framework.mcp.token_refresh import McpReauthRequiredError
@@ -183,6 +184,7 @@ _STATUS_CODE_TO_ERROR_CODE: dict[int, str] = {
     413: "request_too_large",
     422: "validation_error",
     429: "rate_limited",
+    503: "service_unavailable",
 }
 
 
@@ -353,6 +355,30 @@ def _structured_error_response(
         headers=headers,
     )
     return _attach_cors_headers(request, response)
+
+
+@app.exception_handler(DatabaseBusyError)
+async def database_busy_error_handler(request: Request, exc: DatabaseBusyError):
+    """Map opt-in database admission saturation to a bounded retryable response."""
+    logger.warning(
+        f"Database admission saturated at {request.url.path}",
+        event="database.admission.saturated",
+        data={
+            "scope": exc.scope,
+            "retry_after_seconds": exc.retry_after_seconds,
+            "path": request.url.path,
+        },
+    )
+    return _structured_error_response(
+        request,
+        status_code=503,
+        code="database_busy",
+        category="database_capacity",
+        message="Database capacity is temporarily unavailable. Retry shortly.",
+        retryable=True,
+        retry_after_seconds=exc.retry_after_seconds,
+        extra_fields={"scope": exc.scope},
+    )
 
 
 @app.exception_handler(TenantBudgetExceeded)

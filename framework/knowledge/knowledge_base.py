@@ -1883,10 +1883,9 @@ class KnowledgeBase:
             if not record:
                 return None
 
-            if not record.config:
+            config = cast(dict[str, Any] | None, record.config)
+            if not config:
                 raise ValueError(f"KB {kb_id} has no config in database - corrupted record")
-
-            config = record.config
 
             kb = cls(
                 name=record.name,
@@ -1926,10 +1925,12 @@ class KnowledgeBase:
             kb._db_backed = True
             kb._s3_bucket = record.s3_bucket
             kb._s3_prefix = record.s3_prefix
-            if record.created_at:
-                kb.created_at = record.created_at
-            if record.updated_at:
-                kb.updated_at = record.updated_at
+            created_at = cast(datetime | None, record.created_at)
+            updated_at = cast(datetime | None, record.updated_at)
+            if created_at is not None:
+                kb.created_at = created_at
+            if updated_at is not None:
+                kb.updated_at = updated_at
             kb.enrichment_completed_at = getattr(record, "enrichment_completed_at", None)
 
             return kb

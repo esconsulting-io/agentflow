@@ -1,0 +1,526 @@
+"""Managed process-local lifecycle for tenant PostgreSQL engines and sessions."""
+
+from __future__ import annotations
+
+import asyncio
+from collections.abc import AsyncIterator, Callable
+import contextlib
+from contextlib import AbstractAsyncContextManager
+from dataclasses import dataclass, field
+import os
+import threading
+import time
+from typing import Protocol
+
+from sqlalchemy import event
+from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession
+
+from framework.database.base import parse_env_bool
+from framework.database.errors import DatabaseBusyError
+from framework.logging.enhanced_logger import get_logger
+from framework.observability.metrics import safe_gauge, safe_histogram, safe_increment
+
+logger = get_logger()
+
+
+SessionFactory = Callable[[], AbstractAsyncContextManager[AsyncSession]]
+
+
+def _unmanaged_session_factory() -> AbstractAsyncContextManager[AsyncSession]:
+    raise RuntimeError("Managed tenant sessions are disabled")
+
+
+class TenantDatabase(Protocol):
+    """Database surface owned by the tenant registry."""
+
+    @property
+    def engine(self) -> AsyncEngine | None: ...
+
+    @property
+    def async_session_factory(self) -> SessionFactory: ...
+
+    async def initialize(self) -> None: ...
+
+    async def close(self) -> None: ...
+
+    def install_session_factory(self, factory: SessionFactory) -> None: ...
+
+
+def _env_int(name: str, default: int, *, minimum: int) -> int:
+    raw = os.getenv(name)
+    try:
+        value = default if raw is None else int(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be an integer") from exc
+    if value < minimum:
+        raise ValueError(f"{name} must be greater than or equal to {minimum}")
+    return value
+
+
+def _env_float(name: str, default: float, *, minimum: float) -> float:
+    raw = os.getenv(name)
+    try:
+        value = default if raw is None else float(raw)
+    except ValueError as exc:
+        raise ValueError(f"{name} must be a number") from exc
+    if value < minimum:
+        raise ValueError(f"{name} must be greater than or equal to {minimum}")
+    return value
+
+
+@dataclass(frozen=True, slots=True)
+class TenantDatabaseRegistrySettings:
+    """Opt-in admission, eviction, and shutdown settings."""
+
+    enabled: bool = False
+    tenant_admission_limit: int = 5
+    process_admission_limit: int = 50
+    admission_timeout_seconds: float = 1.0
+    retry_after_seconds: int = 1
+    idle_eviction_enabled: bool = False
+    idle_ttl_seconds: float = 900.0
+    sweep_interval_seconds: float = 60.0
+    shutdown_timeout_seconds: float = 20.0
+
+    @classmethod
+    def from_env(cls) -> TenantDatabaseRegistrySettings:
+        return cls(
+            enabled=parse_env_bool("DB_TENANT_REGISTRY_ENABLED", False),
+            tenant_admission_limit=_env_int("DB_TENANT_ADMISSION_LIMIT", 5, minimum=1),
+            process_admission_limit=_env_int("DB_PROCESS_ADMISSION_LIMIT", 50, minimum=1),
+            admission_timeout_seconds=_env_float("DB_ADMISSION_TIMEOUT_SECONDS", 1.0, minimum=0.001),
+            retry_after_seconds=_env_int("DB_BUSY_RETRY_AFTER_SECONDS", 1, minimum=1),
+            idle_eviction_enabled=parse_env_bool("DB_TENANT_IDLE_EVICTION_ENABLED", False),
+            idle_ttl_seconds=_env_float("DB_TENANT_IDLE_TTL_SECONDS", 900.0, minimum=0.001),
+            sweep_interval_seconds=_env_float("DB_TENANT_SWEEP_INTERVAL_SECONDS", 60.0, minimum=0.001),
+            shutdown_timeout_seconds=_env_float("DB_REGISTRY_SHUTDOWN_TIMEOUT_SECONDS", 20.0, minimum=0.0),
+        )
+
+
+class _AdmissionGate:
+    def __init__(self, limit: int, scope: str):
+        self._semaphore = asyncio.Semaphore(limit)
+        self.scope = scope
+        self.active = 0
+        self.waiting = 0
+
+    async def acquire(self, timeout_seconds: float) -> float:
+        started = time.monotonic()
+        self.waiting += 1
+        self._emit_counts()
+        try:
+            await asyncio.wait_for(self._semaphore.acquire(), timeout=timeout_seconds)
+        except TimeoutError as exc:
+            safe_increment("database.admission.saturated", tags=[f"scope:{self.scope}"], include_tenant=False)
+            raise DatabaseBusyError(scope=self.scope, retry_after_seconds=1) from exc
+        finally:
+            self.waiting -= 1
+            self._emit_counts()
+        self.active += 1
+        self._emit_counts()
+        waited = time.monotonic() - started
+        safe_histogram(
+            "database.admission.wait_seconds",
+            waited,
+            tags=[f"scope:{self.scope}"],
+            include_tenant=False,
+        )
+        return waited
+
+    def release(self) -> None:
+        self.active -= 1
+        self._semaphore.release()
+        self._emit_counts()
+
+    def _emit_counts(self) -> None:
+        safe_gauge("database.admission.active", self.active, tags=[f"scope:{self.scope}"], include_tenant=False)
+        safe_gauge("database.admission.waiting", self.waiting, tags=[f"scope:{self.scope}"], include_tenant=False)
+
+
+@dataclass(slots=True)
+class _TenantEntry:
+    tenant_name: str
+    database: TenantDatabase
+    raw_session_factory: SessionFactory
+    tenant_gate: _AdmissionGate
+    last_used_at: float
+    pending_leases: int = 0
+    active_leases: int = 0
+    disposed: bool = False
+    _checkout_lock: threading.Lock = field(default_factory=threading.Lock)
+    _checked_out: int = 0
+    _checkout_started: dict[int, float] = field(default_factory=dict)
+
+    @property
+    def checked_out(self) -> int:
+        with self._checkout_lock:
+            return self._checked_out
+
+    def on_checkout(self, dbapi_connection, connection_record, connection_proxy) -> None:  # noqa: ARG002
+        with self._checkout_lock:
+            self._checked_out += 1
+            self._checkout_started[id(connection_record)] = time.monotonic()
+            checked_out = self._checked_out
+        safe_increment("database.pool.checkout", include_tenant=False)
+        safe_gauge("database.pool.checked_out", checked_out, include_tenant=False)
+
+    def on_checkin(self, dbapi_connection, connection_record) -> None:  # noqa: ARG002
+        now = time.monotonic()
+        with self._checkout_lock:
+            started = self._checkout_started.pop(id(connection_record), None)
+            self._checked_out = max(0, self._checked_out - 1)
+            checked_out = self._checked_out
+        safe_increment("database.pool.checkin", include_tenant=False)
+        safe_gauge("database.pool.checked_out", checked_out, include_tenant=False)
+        if started is not None:
+            safe_histogram("database.pool.connection_hold_seconds", now - started, include_tenant=False)
+
+
+class _ManagedSessionFactory:
+    def __init__(self, registry: TenantDatabaseRegistry, entry: _TenantEntry):
+        self._registry = registry
+        self._entry = entry
+
+    def __call__(self) -> AbstractAsyncContextManager[AsyncSession]:
+        return self._registry.session(self._entry)
+
+
+class TenantDatabaseRegistry:
+    """Own one engine per active tenant and one managed lease per session context."""
+
+    def __init__(
+        self,
+        *,
+        create_database: Callable[[str], TenantDatabase],
+        max_instances: int,
+        settings: TenantDatabaseRegistrySettings,
+    ):
+        self._create_database = create_database
+        self._max_instances = max_instances
+        self.settings = settings
+        self.instances: dict[str, TenantDatabase] = {}
+        self._entries: dict[str, _TenantEntry] = {}
+        self._creation_locks: dict[str, asyncio.Lock] = {}
+        self._creation_lock_users: dict[str, int] = {}
+        self._creating: set[str] = set()
+        self._creation_tasks: set[asyncio.Task[object]] = set()
+        self._lock = asyncio.Lock()
+        self._process_gate = _AdmissionGate(settings.process_admission_limit, "process")
+        self._draining = False
+        self._reaper_task: asyncio.Task[None] | None = None
+
+    async def get_or_create(self, tenant_name: str) -> TenantDatabase:
+        async with self._lock:
+            entry = self._entries.get(tenant_name)
+            if entry is not None:
+                entry.last_used_at = time.monotonic()
+                return entry.database
+            if self._draining:
+                raise RuntimeError("Tenant database registry is shutting down")
+            lock = self._creation_locks.setdefault(tenant_name, asyncio.Lock())
+            self._creation_lock_users[tenant_name] = self._creation_lock_users.get(tenant_name, 0) + 1
+            creation_task = asyncio.current_task()
+            if creation_task is not None:
+                self._creation_tasks.add(creation_task)
+
+        try:
+            async with lock:
+                return await self._create_under_tenant_lock(tenant_name)
+        finally:
+            async with self._lock:
+                remaining_users = self._creation_lock_users[tenant_name] - 1
+                if remaining_users == 0:
+                    self._creation_lock_users.pop(tenant_name, None)
+                    if self._creation_locks.get(tenant_name) is lock:
+                        self._creation_locks.pop(tenant_name, None)
+                else:
+                    self._creation_lock_users[tenant_name] = remaining_users
+                if creation_task is not None:
+                    self._creation_tasks.discard(creation_task)
+
+    async def _create_under_tenant_lock(self, tenant_name: str) -> TenantDatabase:
+        async with self._lock:
+            entry = self._entries.get(tenant_name)
+            if entry is not None:
+                entry.last_used_at = time.monotonic()
+                return entry.database
+            if self._draining:
+                raise RuntimeError("Tenant database registry is shutting down")
+            evicted = self._reserve_creation_locked(tenant_name)
+
+        await self._dispose_entries(evicted, reason="capacity")
+        database: TenantDatabase | None = None
+        published_entry: _TenantEntry | None = None
+        try:
+            database = self._create_database(tenant_name)
+            await database.initialize()
+            entry = self._build_entry(tenant_name, database)
+            async with self._lock:
+                if self._draining:
+                    raise RuntimeError("Tenant database registry is shutting down")
+                self._creating.discard(tenant_name)
+                self._start_reaper_locked()
+                self._entries[tenant_name] = entry
+                self.instances[tenant_name] = database
+                published_entry = entry
+            logger.info(
+                f"Tenant database initialized: {tenant_name}",
+                event="database.registry.tenant_initialized",
+                data={"managed_registry_enabled": self.settings.enabled},
+            )
+            return database
+        except BaseException:
+            async with self._lock:
+                if published_entry is not None and self._entries.get(tenant_name) is published_entry:
+                    self._remove_entry_locked(published_entry)
+                self._creating.discard(tenant_name)
+            if database is not None:
+                with contextlib.suppress(Exception):
+                    await database.close()
+            raise
+
+    def _reserve_creation_locked(self, tenant_name: str) -> list[_TenantEntry]:
+        evicted: list[_TenantEntry] = []
+        capacity = len(self._entries) + len(self._creating)
+        if capacity >= self._max_instances and self.settings.enabled and self.settings.idle_eviction_enabled:
+            candidates = sorted(
+                (entry for entry in self._entries.values() if self._can_evict(entry)),
+                key=lambda item: item.last_used_at,
+            )
+            if candidates:
+                victim = candidates[0]
+                self._remove_entry_locked(victim)
+                evicted.append(victim)
+                capacity -= 1
+        if capacity >= self._max_instances:
+            raise RuntimeError("Tenant database instance cache is at capacity")
+        self._creating.add(tenant_name)
+        return evicted
+
+    def _build_entry(self, tenant_name: str, database: TenantDatabase) -> _TenantEntry:
+        raw_session_factory = database.async_session_factory if self.settings.enabled else _unmanaged_session_factory
+        entry = _TenantEntry(
+            tenant_name=tenant_name,
+            database=database,
+            raw_session_factory=raw_session_factory,
+            tenant_gate=_AdmissionGate(self.settings.tenant_admission_limit, "tenant"),
+            last_used_at=time.monotonic(),
+        )
+        if self.settings.enabled:
+            database.install_session_factory(_ManagedSessionFactory(self, entry))
+            engine = database.engine
+            if engine is not None and hasattr(engine, "sync_engine"):
+                event.listen(engine.sync_engine.pool, "checkout", entry.on_checkout)
+                event.listen(engine.sync_engine.pool, "checkin", entry.on_checkin)
+        return entry
+
+    @contextlib.asynccontextmanager
+    async def session(self, entry: _TenantEntry) -> AsyncIterator[AsyncSession]:
+        while True:
+            async with self._lock:
+                current_entry = self._entries.get(entry.tenant_name)
+                if current_entry is entry:
+                    if self._draining or entry.disposed:
+                        raise RuntimeError("Tenant database registry is shutting down")
+                    entry.pending_leases += 1
+                    entry.last_used_at = time.monotonic()
+                    break
+                if current_entry is not None:
+                    entry = current_entry
+                    continue
+            await self.get_or_create(entry.tenant_name)
+
+        process_acquired = False
+        tenant_acquired = False
+        pending_lease_registered = True
+        lease_registered = False
+        lease_started: float | None = None
+        started = time.monotonic()
+        deadline = started + self.settings.admission_timeout_seconds
+        try:
+            await self._process_gate.acquire(self.settings.admission_timeout_seconds)
+            process_acquired = True
+            remaining = max(0.001, deadline - time.monotonic())
+            try:
+                await entry.tenant_gate.acquire(remaining)
+            except DatabaseBusyError as exc:
+                raise DatabaseBusyError(
+                    scope=exc.scope,
+                    retry_after_seconds=self.settings.retry_after_seconds,
+                ) from exc
+            tenant_acquired = True
+            async with self._lock:
+                entry.pending_leases -= 1
+                pending_lease_registered = False
+                if self._draining or entry.disposed:
+                    raise RuntimeError("Tenant database registry is shutting down")
+                entry.active_leases += 1
+                entry.last_used_at = time.monotonic()
+                lease_registered = True
+                lease_started = time.monotonic()
+            async with entry.raw_session_factory() as session:
+                yield session
+        except DatabaseBusyError as exc:
+            if exc.retry_after_seconds != self.settings.retry_after_seconds:
+                raise DatabaseBusyError(
+                    scope=exc.scope,
+                    retry_after_seconds=self.settings.retry_after_seconds,
+                ) from exc
+            raise
+        finally:
+            if pending_lease_registered:
+                async with self._lock:
+                    entry.pending_leases -= 1
+                    entry.last_used_at = time.monotonic()
+            if lease_registered:
+                async with self._lock:
+                    entry.active_leases -= 1
+                    entry.last_used_at = time.monotonic()
+            if tenant_acquired:
+                entry.tenant_gate.release()
+            if lease_started is not None:
+                safe_histogram(
+                    "database.session.lease_hold_seconds",
+                    time.monotonic() - lease_started,
+                    include_tenant=False,
+                )
+            if process_acquired:
+                self._process_gate.release()
+
+    async def evict_idle(self) -> int:
+        if not (self.settings.enabled and self.settings.idle_eviction_enabled):
+            return 0
+        cutoff = time.monotonic() - self.settings.idle_ttl_seconds
+        async with self._lock:
+            evicted = [
+                entry for entry in self._entries.values() if entry.last_used_at <= cutoff and self._can_evict(entry)
+            ]
+            for entry in evicted:
+                self._remove_entry_locked(entry)
+        await self._dispose_entries(evicted, reason="idle_ttl")
+        return len(evicted)
+
+    def _can_evict(self, entry: _TenantEntry) -> bool:
+        return not entry.disposed and entry.pending_leases == 0 and entry.active_leases == 0 and entry.checked_out == 0
+
+    def _remove_entry_locked(self, entry: _TenantEntry) -> None:
+        entry.disposed = True
+        self._entries.pop(entry.tenant_name, None)
+        self.instances.pop(entry.tenant_name, None)
+
+    async def _dispose_entries(self, entries: list[_TenantEntry], *, reason: str) -> None:
+        for entry in entries:
+            try:
+                await entry.database.close()
+            except Exception as exc:  # noqa: BLE001 -- one failed dispose must not strand the remaining engines
+                logger.warning(
+                    f"Failed disposing tenant database: {exc}",
+                    event="database.registry.dispose_failed",
+                    data={"reason": reason},
+                )
+            else:
+                safe_increment("database.registry.dispose", tags=[f"reason:{reason}"], include_tenant=False)
+                if reason != "shutdown":
+                    safe_increment("database.registry.eviction", tags=[f"reason:{reason}"], include_tenant=False)
+                logger.info(
+                    "Tenant database disposed",
+                    event="database.registry.tenant_disposed",
+                    data={"reason": reason},
+                )
+
+    def _start_reaper_locked(self) -> None:
+        if not (self.settings.enabled and self.settings.idle_eviction_enabled):
+            return
+        if self._reaper_task is None or self._reaper_task.done():
+            self._reaper_task = asyncio.create_task(self._run_reaper(), name="tenant-database-registry-reaper")
+
+    async def _run_reaper(self) -> None:
+        while True:
+            try:
+                await asyncio.sleep(self.settings.sweep_interval_seconds)
+                await self.evict_idle()
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 -- a transient sweep failure must not disable future eviction
+                logger.error(
+                    f"Tenant database registry reaper sweep failed: {exc}",
+                    event="database.registry.reaper_failed",
+                    exc_info=True,
+                )
+
+    async def shutdown(self) -> None:
+        async with self._lock:
+            self._draining = True
+            reaper_task = self._reaper_task
+        if reaper_task is not None and not reaper_task.done():
+            reaper_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await reaper_task
+
+        deadline = time.monotonic() + self.settings.shutdown_timeout_seconds
+        while True:
+            async with self._lock:
+                pending_leases = sum(entry.pending_leases for entry in self._entries.values())
+                active_leases = sum(entry.active_leases for entry in self._entries.values())
+                creating = len(self._creating)
+            if (pending_leases == 0 and active_leases == 0 and creating == 0) or time.monotonic() >= deadline:
+                break
+            await asyncio.sleep(min(0.05, max(0.0, deadline - time.monotonic())))
+
+        async with self._lock:
+            entries = list(self._entries.values())
+            creation_tasks = [task for task in self._creation_tasks if not task.done()]
+            for entry in entries:
+                self._remove_entry_locked(entry)
+            self._reaper_task = None
+        if pending_leases or active_leases or creating:
+            logger.warning(
+                "Tenant database registry shutdown drain timed out",
+                event="database.registry.shutdown_timeout",
+                data={
+                    "pending_leases": pending_leases,
+                    "active_leases": active_leases,
+                    "initializations_in_progress": creating,
+                },
+            )
+        current_task = asyncio.current_task()
+        for task in creation_tasks:
+            if task is not current_task:
+                task.cancel()
+        if creation_tasks:
+            await asyncio.sleep(0)
+        await self._dispose_entries(entries, reason="shutdown")
+
+    async def reset_after_shutdown(self) -> bool:
+        """Allow process-local test/application reinitialization after a complete shutdown."""
+        async with self._lock:
+            if self._entries or self._creating or self._creation_tasks:
+                return False
+            self._draining = False
+            return True
+
+    def reset_for_testing(self) -> None:
+        """Drop loop-bound cache references between isolated pytest event loops."""
+        if any(entry.pending_leases or entry.active_leases for entry in self._entries.values()):
+            raise RuntimeError("Cannot reset tenant database registry with pending or active leases")
+        if self._creating or self._creation_tasks:
+            raise RuntimeError("Cannot reset tenant database registry during tenant initialization")
+        if self._reaper_task is not None and not self._reaper_task.done():
+            self._reaper_task.cancel()
+        self.instances.clear()
+        self._entries.clear()
+        self._creation_locks.clear()
+        self._creation_lock_users.clear()
+        self._creating.clear()
+        self._creation_tasks.clear()
+        self._draining = False
+        self._reaper_task = None
+
+    def detach_for_testing(self, tenant_name: str) -> TenantDatabase | None:
+        """Detach one cached database so a test can dispose it on its current loop."""
+        entry = self._entries.pop(tenant_name, None)
+        database = self.instances.pop(tenant_name, None)
+        if entry is not None:
+            entry.disposed = True
+        self._creation_locks.pop(tenant_name, None)
+        return database
