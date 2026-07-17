@@ -128,27 +128,9 @@ async def test_filter_required_integration_tools_keeps_required_tools_when_confi
     assert [tool.name for tool in filtered] == ["search_web", "deep_research", "company_news"]
 
 
-async def test_filter_required_integration_tools_ignores_declared_dependencies_until_rollout_enabled(
+async def test_filter_required_integration_tools_uses_declared_dependencies_by_default(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    _install_status_service(monkeypatch, [_status_for("perplexity")])
-    tools = [
-        SimpleNamespace(
-            name="declared_search",
-            integration_dependencies=(ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),),
-        ),
-        SimpleNamespace(name="resolve_users"),
-    ]
-
-    filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
-
-    assert [tool.name for tool in filtered] == ["declared_search", "resolve_users"]
-
-
-async def test_filter_required_integration_tools_uses_declared_dependencies_when_rollout_enabled(
-    monkeypatch: pytest.MonkeyPatch,
-) -> None:
-    monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", True)
     _install_status_service(monkeypatch, [_status_for("perplexity")])
     tools = [
         SimpleNamespace(
@@ -161,6 +143,24 @@ async def test_filter_required_integration_tools_uses_declared_dependencies_when
     filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
 
     assert [tool.name for tool in filtered] == ["resolve_users"]
+
+
+async def test_filter_required_integration_tools_allows_declared_dependency_gating_opt_out(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(availability, "AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED", False)
+    _install_status_service(monkeypatch, [_status_for("perplexity")])
+    tools = [
+        SimpleNamespace(
+            name="declared_search",
+            integration_dependencies=(ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),),
+        ),
+        SimpleNamespace(name="resolve_users"),
+    ]
+
+    filtered = await filter_required_integration_tools(tools, tenant_id="tenant-a")
+
+    assert [tool.name for tool in filtered] == ["declared_search", "resolve_users"]
 
 
 async def test_filter_required_integration_tools_keeps_optional_declared_dependencies(
