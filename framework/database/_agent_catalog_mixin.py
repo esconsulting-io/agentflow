@@ -1103,6 +1103,31 @@ class _AgentCatalogMixin:
     async def get_agent_names_by_skill(self, skill_ids: list[str]) -> dict[str, list[str]]:
         return await self._get_agent_names_by_resource("agent_skills", "skill_id", skill_ids)
 
+    async def get_agent_ids_by_skill(self, skill_ids: list[str]) -> list[str]:
+        """Distinct active agent DB ids holding any of ``skill_ids``.
+
+        Used to re-converge required tools when a skill's ``required_tools``
+        change: every agent already bound to the skill must pick up any
+        newly-required tool or the skill silently drops from its catalog.
+        """
+        if not skill_ids:
+            return []
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        "SELECT DISTINCT j.agent_id::text "
+                        "FROM agent_skills j JOIN agents a ON a.id = j.agent_id "
+                        "WHERE j.is_active = true AND a.is_active = true "
+                        "AND j.skill_id = ANY(:ids)"
+                    ),
+                    {"ids": [uuid.UUID(sid) for sid in skill_ids]},
+                )
+                return [row[0] for row in result.fetchall()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get agent ids for skills {skill_ids!r}: {e}")
+            raise
+
     async def get_agent_names_by_artifact(self, artifact_ids: list[str]) -> dict[str, list[str]]:
         return await self._get_agent_names_by_resource("agent_artifacts", "artifact_id", artifact_ids)
 

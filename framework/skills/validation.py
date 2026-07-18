@@ -123,5 +123,16 @@ def _validate_skill_tool_requirements(value: object, *, field_name: str) -> list
 
 
 def validate_skill_required_tools(value: object) -> list[str]:
-    """Validate exact runtime tool names that must all be available."""
+    """Validate exact runtime tool names that must all be available.
+
+    Format-only by design: this checks shape (non-empty, whitespace-free,
+    <=128 chars, <=20 entries, no dups) but deliberately does NOT verify the
+    names against the tenant's active tools. Tools are per-tenant and skills
+    legitimately outlive tool activation (every framework-seeded skill already
+    references tools inactive in some tenants). Existence is enforced at the
+    boundary that needs it: runtime ``Skill.is_available_for_tools`` hides the
+    skill when a required tool is absent, and attach/convergence
+    (``_expand_required_tool_ids_in_session``) raises loudly when an agent must
+    actually receive the tool.
+    """
     return _validate_skill_tool_requirements(value, field_name="required_tools")

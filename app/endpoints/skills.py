@@ -40,6 +40,7 @@ from framework.skills.validation import (
     validate_skill_description,
     validate_skill_file_path,
     validate_skill_files,
+    validate_skill_required_tools,
     validate_skill_tags,
 )
 
@@ -104,6 +105,7 @@ class SkillUpdateRequest(BaseModel):
     description: str | None = Field(default=None, max_length=MAX_DESCRIPTION_LENGTH)
     body: str | None = Field(default=None, max_length=MAX_SKILL_BODY_LENGTH)
     tags: list[str] | None = None
+    required_tools: list[str] | None = None
     files: dict[str, StrictStr] | None = None
     delete_files: list[StrictStr] | None = None
     expected_revision: int | None = Field(default=None, ge=1)
@@ -112,6 +114,11 @@ class SkillUpdateRequest(BaseModel):
     @classmethod
     def _validate_description(cls, value: str | None) -> str | None:
         return None if value is None else validate_skill_description(value)
+
+    @field_validator("required_tools")
+    @classmethod
+    def _validate_required_tools(cls, value: list[str] | None) -> list[str] | None:
+        return None if value is None else validate_skill_required_tools(value)
 
     @field_validator("tags")
     @classmethod
@@ -130,7 +137,12 @@ class SkillUpdateRequest(BaseModel):
 
     @model_validator(mode="after")
     def _validate_file_patch_conflicts(self) -> SkillUpdateRequest:
-        has_scalar_change = self.description is not None or self.body is not None or self.tags is not None
+        has_scalar_change = (
+            self.description is not None
+            or self.body is not None
+            or self.tags is not None
+            or self.required_tools is not None
+        )
         has_file_change = bool(self.files) or bool(self.delete_files)
         if not has_scalar_change and not has_file_change:
             raise ValueError("At least one skill field change must be provided")
@@ -182,6 +194,7 @@ def _skill_to_dict(skill: Skill, *, agents: list[str], include_body: bool = Fals
         "name": skill.name,
         "description": skill.description,
         "tags": list(skill.tags),
+        "required_tools": sorted(skill.required_tools),
         "available": skill.is_available,
         "available_in_catalog": skill.is_available_in_catalog,
         "registered_to_agent": skill.is_registered_to_agent,
@@ -329,6 +342,7 @@ async def create_skill(request: SkillCreateRequest, current_user: AuthenticatedP
             description=request.description,
             body=request.body,
             tags=request.tags,
+            required_tools=request.required_tools,
             files=request.files,
             created_by_user_id=current_user.user_id,
         )
@@ -363,6 +377,22 @@ async def update_skill(
     id_or_name: str = Path(..., description="Skill id or name"),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
+    """Update an editable skill's scalar fields, support files, and required tools.
+
+    Whenever the caller asserts a ``required_tools`` set (``required_tools is
+    not None``), this re-runs the idempotent skill→tool convergence for every
+    agent currently holding the skill so a required tool is assigned (otherwise
+    ``filter_skills_for_available_tools`` would silently drop the skill from
+    those agents' ``<available_skills>`` catalog). Convergence is driven by
+    actual agent state, not the request delta: the pass is a no-op for agents
+    that already have the tools and adds any that are missing. The skill row is
+    written first; if a required tool is missing or inactive for the tenant,
+    convergence raises and this endpoint returns HTTP 409 — the row stays
+    updated, so the admin activates the tool and re-PUTs the same
+    ``required_tools`` to converge successfully (matching the KB/artifact attach
+    contract). A same-value retry must still converge, so convergence is never
+    short-circuited on an unchanged value.
+    """
     await _require_skill_write(current_user)
     db = await get_database()
     skill = await get_skill(db, id_or_name, include_disabled=True)
@@ -380,6 +410,7 @@ async def update_skill(
         description=request.description,
         body=request.body,
         tags=request.tags,
+        required_tools=request.required_tools,
         upsert_files=request.files,
         delete_file_paths=request.delete_files,
         expected_revision=request.expected_revision,
@@ -397,7 +428,26 @@ async def update_skill(
                 },
             )
         raise HTTPException(status_code=500, detail="Skill update failed")
-    invalidate_tenant_prompt_block_cache(current_user.tenant_name)
+    # The row is already persisted, so the tenant-scoped prompt block + runtime
+    # tool caches MUST be invalidated regardless of the convergence outcome. If a
+    # required tool is missing/inactive, convergence raises HTTP 409, but the
+    # persisted change (and any agents that already converged) must still be
+    # reflected in the caches — otherwise the stale ``available_skills`` catalog
+    # keeps serving the pre-update state.
+    try:
+        if request.required_tools is not None:
+            for agent_db_id in await db.get_agent_ids_by_skill([skill.id]):
+                await attach_agent_resource_with_required_tools(
+                    db,
+                    agent_db_id,
+                    resource_type="skill",
+                    resource_id=skill.id,
+                    operation="skill requirement convergence",
+                )
+    finally:
+        if request.required_tools is not None:
+            await invalidate_tenant_runtime_caches(tools=True, operation="skill requirement update")
+        invalidate_tenant_prompt_block_cache(current_user.tenant_name)
     fresh = await get_skill(db, skill.id, include_disabled=True)
     if fresh is None:
         raise HTTPException(status_code=500, detail="Updated row not found")

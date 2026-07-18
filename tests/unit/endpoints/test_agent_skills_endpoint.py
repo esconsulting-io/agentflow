@@ -21,6 +21,7 @@ def _skill(*, id: str, name: str) -> Skill:
 def _expected_skill_fields(skill: Skill) -> dict:
     managed = skill.name == "brand"
     return {
+        "required_tools": sorted(skill.required_tools),
         "available": skill.is_available,
         "available_in_catalog": skill.is_available_in_catalog,
         "registered_to_agent": skill.is_registered_to_agent,

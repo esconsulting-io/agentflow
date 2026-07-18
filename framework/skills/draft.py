@@ -16,6 +16,7 @@ from framework.skills.validation import (
     validate_skill_description,
     validate_skill_files,
     validate_skill_name,
+    validate_skill_required_tools,
     validate_skill_tags,
 )
 
@@ -31,12 +32,18 @@ class SkillDraftContent(BaseModel):
     description: str = Field(min_length=1, max_length=MAX_DESCRIPTION_LENGTH)
     body: str = Field(default="", max_length=MAX_SKILL_BODY_LENGTH)
     tags: list[str] = Field(default_factory=list)
+    required_tools: list[str] = Field(default_factory=list)
     files: dict[str, StrictStr] = Field(default_factory=dict)
 
     @field_validator("name")
     @classmethod
     def _validate_name(cls, value: str) -> str:
         return validate_skill_name(value)
+
+    @field_validator("required_tools")
+    @classmethod
+    def _validate_required_tools(cls, value: list[str]) -> list[str]:
+        return validate_skill_required_tools(value)
 
     @field_validator("description")
     @classmethod

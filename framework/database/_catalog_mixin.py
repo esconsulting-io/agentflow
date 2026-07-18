@@ -194,6 +194,7 @@ class _ContentCatalogMixin:
         description: str,
         body: str,
         tags: list[str] | None = None,
+        required_tools: list[str] | None = None,
         files: dict[str, str] | None = None,
         created_by_user_id: str | None,
     ) -> dict[str, Any]:
@@ -203,6 +204,7 @@ class _ContentCatalogMixin:
             description=description,
             body=body,
             tags=tags,
+            required_tools=required_tools,
             files=files,
             created_by_user_id=created_by_user_id,
             is_system_skill=False,
@@ -215,6 +217,7 @@ class _ContentCatalogMixin:
         description: str | None = None,
         body: str | None = None,
         tags: list[str] | None = None,
+        required_tools: list[str] | None = None,
         upsert_files: dict[str, str] | None = None,
         delete_file_paths: list[str] | None = None,
         expected_revision: int | None = None,
@@ -234,6 +237,9 @@ class _ContentCatalogMixin:
         if tags is not None:
             sets.append("tags = CAST(:tags AS jsonb)")
             params["tags"] = json.dumps(list(tags))
+        if required_tools is not None:
+            sets.append("required_tools = CAST(:required_tools AS jsonb)")
+            params["required_tools"] = json.dumps(list(required_tools))
 
         if not sets and upsert_files is None and delete_file_paths is None:
             return await self.get_db_skill(id=skill_id, include_disabled=True)

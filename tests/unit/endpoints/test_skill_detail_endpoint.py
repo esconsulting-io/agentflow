@@ -70,6 +70,7 @@ async def test_skill_detail_includes_files_for_multi_file_skill(monkeypatch: pyt
         "description": "A multi-file skill",
         "body": "# SKILL body\n\nplaybook content",
         "tags": [],
+        "required_tools": [],
         "available": True,
         "available_in_catalog": True,
         "registered_to_agent": None,
