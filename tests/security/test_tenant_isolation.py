@@ -732,7 +732,7 @@ async def _seed_prompt_config(
     *,
     agent_id: str,
     user_id: str | None,
-    custom_instructions: str,
+    custom_instructions: str | None,
     block_ids: list[str] | None = None,
 ) -> None:
     """Seed a ``prompt_configs`` row in the given tenant.
@@ -775,7 +775,7 @@ async def _seed_test_agents_in_both(
     probe pass the agent-existence gate in tenant B (``get_agent_by_id``
     resolves) while the prompt_config row only exists in tenant A. A
     leak manifests as tenant B's endpoint returning tenant A's value;
-    correct behaviour returns a default response.
+    correct behavior returns tenant B's persisted snapshot.
 
     With distinct ids, tenant B's lookup keys would never collide with
     tenant A's seeded row and the assertions pass vacuously even if
@@ -794,7 +794,7 @@ class TestPromptConfigIsolation:
 
     ``prompt_configs.agent_id`` FKs to the per-tenant ``agents.id``. Each
     test seeds a disposable user-type agent in both tenants (with
-    distinct ids since prompt_configs.agent_id FK is tenant-local), then
+    the same id so the tenant boundary is the only discriminator), then
     puts a prompt_config row against tenant A's agent and verifies
     tenant B's endpoint can't see or modify it.
     """
@@ -826,7 +826,7 @@ class TestPromptConfigIsolation:
         assert await _count_rows(tenant_a, "prompt_configs", "agent_id", agent_id) == 1
         assert await _count_rows(tenant_b, "prompt_configs", "agent_id", agent_id) == 0
 
-    async def test_cross_tenant_get_returns_defaults_not_tenant_a_override(
+    async def test_cross_tenant_get_returns_tenant_b_snapshot_not_tenant_a_override(
         self, isolated_tenants: tuple[str, str], asgi_client_as
     ):
         """Tenant B's GET on its own agent must not see tenant A's custom_instructions."""
@@ -839,14 +839,16 @@ class TestPromptConfigIsolation:
             user_id=None,  # Tenant-default config (highest-precedence fallback)
             custom_instructions=marker,
         )
+        await _seed_prompt_config(
+            tenant_b,
+            agent_id=agent_id,
+            user_id=None,
+            custom_instructions=None,
+        )
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
         resp = await client_b.get(f"/api/v1/agent/{agent_id}/prompts/config")
-        if resp.status_code != 200:
-            pytest.skip(
-                f"GET /agent/{agent_id}/prompts/config returned {resp.status_code}; "
-                "positive path unavailable so leak assertion is not meaningful"
-            )
+        assert resp.status_code == 200, resp.text
         payload = resp.json()
         assert (payload.get("custom_instructions") or "") != marker, (
             f"Tenant B's prompt-config GET leaked tenant A's custom_instructions {marker!r}. Full payload: {payload!r}"
@@ -869,6 +871,12 @@ class TestPromptConfigIsolation:
             user_id=None,
             custom_instructions=tenant_a_marker,
         )
+        await _seed_prompt_config(
+            tenant_b,
+            agent_id=agent_id,
+            user_id=None,
+            custom_instructions=None,
+        )
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
         blocks_resp = await client_b.get(f"/api/v1/agent/{agent_id}/prompts/blocks")
@@ -876,9 +884,15 @@ class TestPromptConfigIsolation:
             f"Tenant B blocks GET returned {blocks_resp.status_code}; the PUT probe needs the live "
             f"catalog revision to exercise an authorized write. body={blocks_resp.text!r}"
         )
+        config_resp = await client_b.get(f"/api/v1/agent/{agent_id}/prompts/config")
+        assert config_resp.status_code == 200, config_resp.text
         resp = await client_b.put(
             f"/api/v1/agent/{agent_id}/prompts/config",
-            json={"block_ids": [], "expected_catalog_revision": blocks_resp.json()["catalog_revision"]},
+            json={
+                "block_ids": [],
+                "expected_revision": config_resp.json()["revision"],
+                "expected_catalog_revision": blocks_resp.json()["catalog_revision"],
+            },
         )
         assert resp.status_code == 200, (
             f"Tenant B PUT must succeed against its own tenant so the probe exercises a real write "
@@ -910,16 +924,26 @@ class TestPromptConfigIsolation:
         """Tenant B's DELETE for their own agent must not delete tenant A's seeded config."""
         tenant_a, tenant_b = isolated_tenants
         agent_id = await _seed_test_agents_in_both(isolated_tenants)
-        # Per-user config (DELETE endpoint operates on the caller's override).
         await _seed_prompt_config(
             tenant_a,
             agent_id=agent_id,
             user_id="auth0|user-b",
             custom_instructions="TENANT_A_SHOULD_SURVIVE",
         )
+        await _seed_prompt_config(
+            tenant_b,
+            agent_id=agent_id,
+            user_id=None,
+            custom_instructions=None,
+        )
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
-        resp = await client_b.delete(f"/api/v1/agent/{agent_id}/prompts/config")
+        config_resp = await client_b.get(f"/api/v1/agent/{agent_id}/prompts/config")
+        assert config_resp.status_code == 200, config_resp.text
+        resp = await client_b.delete(
+            f"/api/v1/agent/{agent_id}/prompts/config",
+            params={"expected_revision": config_resp.json()["revision"]},
+        )
         assert resp.status_code < 500, f"Tenant B DELETE returned 5xx ({resp.status_code}) body={resp.text!r}"
 
         # Tenant A's row must still exist.

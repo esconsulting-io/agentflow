@@ -91,20 +91,22 @@ async def _row_count(db, table: str) -> int:
 
 
 @pytest.mark.asyncio
-async def test_create_without_composition_writes_no_config_row() -> None:
+async def test_create_without_composition_snapshots_current_defaults() -> None:
     set_current_tenant(TENANT)
     try:
         db = await get_database()
         parent_id = await _create_parent_agent(db)
+        defaults = await _prospective_sub_agent_defaults()
         created = await SubAgentService.create_sub_agent(
             parent_agent_id=parent_id,
             user_id="prompt-composition-none",
             name=f"NoComposition {uuid.uuid4().hex}",
             description="temporary integration-test sub-agent",
         )
-        # No per-agent row: the agent resolves to read-time defaults, exactly
-        # like every agent that predates this feature.
-        assert await db.get_prompt_config(created.id, None) is None
+        config = await db.get_prompt_config(created.id, None)
+        assert config is not None
+        assert config.revision == 1
+        assert list(config.block_ids) == defaults
     finally:
         await close_database()
 
@@ -132,6 +134,18 @@ async def test_create_with_customized_block_ids_persists_composition() -> None:
         assert config.revision == 1
         assert list(config.block_ids) == customized
         assert dropped not in config.block_ids
+        async with db.async_session_factory() as session:
+            owned_names = set(
+                (
+                    await session.execute(
+                        text("SELECT name FROM prompt_blocks WHERE owner_agent_id = :agent_id AND is_active = true"),
+                        {"agent_id": created.id},
+                    )
+                )
+                .scalars()
+                .all()
+            )
+        assert set(customized) <= owned_names
     finally:
         await close_database()
 

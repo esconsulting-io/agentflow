@@ -72,6 +72,7 @@ class _FakePromptConfigDB:
     def __init__(self) -> None:
         self.default_configs = {"default-agent": _config(agent_id="default-agent", block_ids=["role", "crm_context"])}
         self.prompt_blocks: list[PromptBlockData] = []
+        self.prompt_block_queries: list[dict[str, object]] = []
         self.default_list_calls = 0
         self.publish_calls: list[dict[str, Any]] = []
         self.publish_conflict: PromptRevisionConflict | None = None
@@ -80,7 +81,8 @@ class _FakePromptConfigDB:
         self.default_list_calls += 1
         return list(self.default_configs.values())
 
-    async def list_prompt_blocks(self, **_kwargs: object) -> list[PromptBlockData]:
+    async def list_prompt_blocks(self, **kwargs: object) -> list[PromptBlockData]:
+        self.prompt_block_queries.append(kwargs)
         return list(self.prompt_blocks)
 
     async def get_prompt_config(self, agent_id: str, user_id: str | None) -> PromptConfigData | None:
@@ -137,7 +139,7 @@ async def test_list_effective_prompt_configs_uses_tenant_shared_cache(
             "block_ids": ["role", "crm_context"],
             "custom_instructions": None,
             "last_updated": "2026-06-29T12:00:00+00:00",
-            "configuration_source": "system_default",
+            "configuration_source": "system",
             "revision": 1,
         }
     }
@@ -154,7 +156,7 @@ async def test_list_effective_prompt_configs_uses_tenant_shared_cache(
                 "block_ids": ["role"],
                 "custom_instructions": None,
                 "last_updated": "2026-06-29T12:00:00+00:00",
-                "configuration_source": "system_default",
+                "configuration_source": "system",
                 "revision": 1,
                 "unexpected_extra": True,
             }
@@ -164,7 +166,7 @@ async def test_list_effective_prompt_configs_uses_tenant_shared_cache(
                 "block_ids": ["role", " role"],
                 "custom_instructions": None,
                 "last_updated": "2026-06-29T12:00:00+00:00",
-                "configuration_source": "system_default",
+                "configuration_source": "system",
                 "revision": 1,
             }
         },
@@ -173,7 +175,7 @@ async def test_list_effective_prompt_configs_uses_tenant_shared_cache(
                 "block_ids": ["role"],
                 "custom_instructions": None,
                 "last_updated": "2026-06-29T12:00:00+00:00",
-                "configuration_source": "system_default",
+                "configuration_source": "system",
                 "revision": True,
             }
         },
@@ -195,7 +197,7 @@ async def test_list_effective_prompt_configs_treats_malformed_cache_payload_as_m
 
 
 @pytest.mark.asyncio
-async def test_list_effective_prompt_configs_accepts_cached_user_override(
+async def test_list_effective_prompt_configs_accepts_cached_user_source(
     fake_prompt_config_db: _FakePromptConfigDB,
 ) -> None:
     import framework.services.prompt_config_service as prompt_config_service
@@ -208,7 +210,7 @@ async def test_list_effective_prompt_configs_accepts_cached_user_override(
                 "block_ids": ["role"],
                 "custom_instructions": "Use the user's preferred tone.",
                 "last_updated": "2026-06-29T12:00:00+00:00",
-                "configuration_source": "user_override",
+                "configuration_source": "user",
                 "revision": 2,
             }
         },
@@ -216,8 +218,22 @@ async def test_list_effective_prompt_configs_accepts_cached_user_override(
 
     configs = await service.list_effective_prompt_configs(user_id="user-1")
 
-    assert configs["default-agent"]["configuration_source"] == "user_override"
+    assert configs["default-agent"]["configuration_source"] == "user"
     assert configs["default-agent"]["custom_instructions"] == "Use the user's preferred tone."
+
+
+@pytest.mark.parametrize(
+    ("stored_source", "runtime_source"),
+    [
+        ("system_default", "system"),
+        ("tenant_custom", "user"),
+        ("user_override", "user"),
+    ],
+)
+def test_runtime_configuration_source_contract(stored_source: str, runtime_source: str) -> None:
+    config = _config(agent_id="agent-a", block_ids=["role"], configuration_source=stored_source)
+
+    assert PromptConfigService().to_runtime_config(config)["configuration_source"] == runtime_source
 
 
 @pytest.mark.asyncio
@@ -269,6 +285,7 @@ async def test_publish_delegates_composition_and_shadow_mutations_as_one_databas
     )
 
     assert persisted.revision == 5
+    assert fake_prompt_config_db.prompt_block_queries == [{"owner_agent_id": "agent-a"}]
     assert len(fake_prompt_config_db.publish_calls) == 1
     published = fake_prompt_config_db.publish_calls[0]
     assert published["block_ids"] == ["role"]
@@ -291,6 +308,37 @@ async def test_publish_delegates_composition_and_shadow_mutations_as_one_databas
             "enabled": True,
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_reset_block_copies_shared_baseline_into_the_agent_snapshot(
+    fake_prompt_config_db: _FakePromptConfigDB,
+) -> None:
+    service = PromptConfigService()
+    fake_prompt_config_db.prompt_blocks = [
+        _block("role", owner_agent_id=None, body="Current shared role", revision=8),
+        _block("role", owner_agent_id="agent-a", body="Custom role", revision=3),
+    ]
+
+    await service.publish_tenant_prompt_config(
+        agent_id="agent-a",
+        block_ids=["role"],
+        custom_instructions=None,
+        actor_user_id="admin-1",
+        expected_revision=4,
+        block_mutations=[
+            {
+                "action": "reset",
+                "block_id": "role",
+                "expected_revision": 3,
+            }
+        ],
+    )
+
+    mutation = fake_prompt_config_db.publish_calls[0]["block_mutations"][0]
+    assert mutation["action"] == "upsert"
+    assert mutation["body"] == "Current shared role"
+    assert mutation["expected_revision"] == 3
 
 
 @pytest.mark.asyncio
@@ -342,6 +390,7 @@ async def test_preview_applies_only_target_agent_shadow_and_never_writes(
     assert config == {"block_ids": ["role"], "custom_instructions": None}
     assert {(row["owner_agent_id"], row["body"]) for row in projected} == {
         (None, "Shared role"),
+        ("agent-a", "Shared role"),
         ("agent-b", "Agent B role"),
     }
     assert fake_prompt_config_db.publish_calls == []
@@ -359,7 +408,7 @@ async def test_blocks_authority_rejects_legacy_custom_instructions(
             block_ids=[],
             custom_instructions="Do the old thing",
             actor_user_id="admin-1",
-            expected_revision=None,
+            expected_revision=1,
             block_mutations=[],
         )
 
@@ -379,7 +428,7 @@ async def test_create_mutation_rejects_existing_shared_block(
             block_ids=[],
             custom_instructions=None,
             actor_user_id="admin-1",
-            expected_revision=None,
+            expected_revision=1,
             block_mutations=[
                 {
                     "action": "create",
@@ -412,7 +461,7 @@ async def test_update_mutation_rejects_unknown_block(
             block_ids=[],
             custom_instructions=None,
             actor_user_id="admin-1",
-            expected_revision=None,
+            expected_revision=1,
             block_mutations=[
                 {
                     "action": "update",

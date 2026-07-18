@@ -102,6 +102,28 @@ def test_create_request_rejects_block_mutations_without_block_ids() -> None:
         )
 
 
+def test_create_request_rejects_unselected_created_block() -> None:
+    with pytest.raises(ValidationError, match="must be selected"):
+        subagents.SubAgentCreateRequest(
+            name="Research helper",
+            description="Researches an account",
+            block_ids=["communication"],
+            block_mutations=[
+                {
+                    "action": "create",
+                    "block_id": "custom_block",
+                    "block_type": "static",
+                    "body": "Custom body",
+                    "description": "Custom",
+                    "message": "system",
+                    "mode": "cached",
+                    "scope": "conversation",
+                    "tags": [],
+                }
+            ],
+        )
+
+
 def test_create_request_rejects_duplicate_block_mutations() -> None:
     with pytest.raises(ValidationError, match="duplicate block ids"):
         subagents.SubAgentCreateRequest(

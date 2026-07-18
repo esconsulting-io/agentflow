@@ -1,6 +1,5 @@
 """Sub-agent relationships, configuration, and resource assignments."""
 
-from collections.abc import Awaitable, Callable
 from typing import Any
 import uuid
 
@@ -26,8 +25,12 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY
-from framework.prompts.catalog import project_prompt_block_ids
+from framework.prompts.catalog import (
+    default_prompt_block_ids,
+    prompt_block_snapshots,
+)
 from framework.prompts.catalog_projection import build_agent_prompt_catalog
+from framework.prompts.db_blocks import prompt_block_data_to_dict
 from framework.prompts.errors import PromptBlockContractError
 from framework.services.agent_resource_tool_requirements import (
     InvalidToolAssignmentsError,
@@ -36,10 +39,7 @@ from framework.services.agent_resource_tool_requirements import (
 )
 from framework.services.execution_guard import acquire_locks, relationship_lock_key, relationship_lock_keys
 from framework.services.knowledge_base_assignments import validate_knowledge_base_ids
-from framework.services.prompt_config_service import (
-    PromptConfigRevisionConflict,
-    get_prompt_config_service,
-)
+from framework.services.prompt_config_service import get_prompt_config_service, invalidate_prompt_state_caches
 from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
@@ -57,21 +57,14 @@ async def _apply_prompt_composition_in_session(
     actor_user_id: str,
     block_ids: list[str],
     block_mutations: list[dict[str, Any]],
-) -> Callable[[], Awaitable[None]]:
-    """Persist a customized prompt composition inside the create transaction.
-
-    Reuses the exact publish path behind ``PUT /agent/{id}/prompts/config`` so
-    there is one source of truth for mutation handling and composition
-    projection. A brand-new agent has no prior config row (revision ``None``)
-    and no agent-owned blocks, so only ``create`` mutations are meaningful; the
-    request layer already rejects update/reset. Every ``block_ids`` entry is
-    validated against the sub-agent catalog (including blocks created in this
-    same request) and violations fail loudly rather than being coerced.
-
-    Returns a deferred cache-invalidation callable the caller must ``await``
-    *after* it commits the create transaction — invalidating earlier would let a
-    concurrent read repopulate the cache with pre-commit composition data.
-    """
+) -> set[str]:
+    """Persist and snapshot a customized composition inside agent creation."""
+    mutation_ids = {mutation["block_id"] for mutation in block_mutations}
+    unselected_ids = mutation_ids - set(block_ids)
+    if unselected_ids:
+        raise InvalidPromptCompositionError(
+            f"Created prompt blocks must be selected in block_ids: {sorted(unselected_ids)}"
+        )
     prompt_config_service = await get_prompt_config_service()
     try:
         projected_config, projected_rows = await prompt_config_service.preview_tenant_prompt_state(
@@ -88,23 +81,21 @@ async def _apply_prompt_composition_in_session(
         role=ExecutionType.SUB_AGENT.value,
         rows=projected_rows,
     )
+    selected_block_ids = projected_config["block_ids"]
     try:
-        project_prompt_block_ids(catalog, projected_config["block_ids"])
+        snapshot_blocks = prompt_block_snapshots(catalog, selected_block_ids)
+        db = await get_database()
+        await db.seed_agent_prompt_snapshot_in_session(
+            session,
+            agent_id=agent_id,
+            block_ids=selected_block_ids,
+            snapshot_blocks=snapshot_blocks,
+            actor_user_id=actor_user_id,
+            configuration_source="tenant_custom",
+        )
     except (ValueError, PromptBlockContractError) as exc:
         raise InvalidPromptCompositionError(str(exc)) from exc
-    try:
-        _persisted, deferred_invalidation = await prompt_config_service.publish_tenant_prompt_config(
-            agent_id=agent_id,
-            block_ids=block_ids,
-            custom_instructions=None,
-            actor_user_id=actor_user_id,
-            expected_revision=None,
-            block_mutations=block_mutations,
-            session=session,
-        )
-    except (ValueError, PromptBlockContractError, PromptConfigRevisionConflict) as exc:
-        raise InvalidPromptCompositionError(str(exc)) from exc
-    return deferred_invalidation
+    return {block["block_id"] for block in snapshot_blocks}
 
 
 def _parse_catalog_resource_ids(raw_ids: list[str] | None, label: str) -> tuple[list[str], list[uuid.UUID]]:
@@ -327,17 +318,12 @@ class SubAgentService:
             raise ValueError("Sub-agent name is required")
         if name != name.strip():
             raise ValueError("Sub-agent name cannot include leading or trailing whitespace")
-        # A user sub-agent is a dynamic DB row, but its prompt-block catalog is keyed by
-        # ``name``: runtime rendering, create-time composition validation, and the
-        # ``block-defaults`` endpoint all call ``build_prompt_block_catalog(agent_name=name)``.
-        # ``prompt_block_targets_runtime_agent`` scopes configurable dynamic blocks to
-        # ``not AgentFactory.is_registered(name)``, so a sub-agent whose name collides with a
-        # registered code agent is treated AS that code agent at render time — its catalog
-        # silently omits the user-agent dynamic blocks the Prompt Builder showed, breaking the
-        # saved composition. Reject the collision at the boundary rather than shadow a code agent.
+        # Catalog targeting is name-based, so user agents cannot shadow code agents.
         AgentFactory.ensure_implementations_registered()
         if AgentFactory.is_registered(name):
             raise ValueError(f"Sub-agent name {name!r} collides with a built-in agent; choose a different name")
+        if block_mutations is not None and block_ids is None:
+            raise InvalidPromptCompositionError("block_mutations require block_ids")
         if not isinstance(require_approval, bool):
             raise ValueError("require_approval must be a boolean")
 
@@ -398,6 +384,16 @@ class SubAgentService:
             updated_at=_created_at,
             is_active=True,
         )
+        prompt_snapshot = None
+        if block_ids is None:
+            prompt_catalog = await build_agent_prompt_catalog(
+                name,
+                owner_agent_id=agent_id,
+                role=ExecutionType.SUB_AGENT.value,
+                rows=[prompt_block_data_to_dict(row) for row in await db.list_prompt_blocks()],
+            )
+            block_ids = default_prompt_block_ids(prompt_catalog)
+            prompt_snapshot = prompt_block_snapshots(prompt_catalog, block_ids)
         async with db.async_session_factory() as session:
             validated_kb_ids = await validate_knowledge_base_ids(
                 db,
@@ -423,13 +419,17 @@ class SubAgentService:
             # seeding failure must roll the agent back rather than persist an
             # unguarded agent — hence atomic with creation, committed once here.
             await seed_default_guardrails_for_agent(db, agent_id, session=session)
-            # A customized prompt composition persists in the SAME transaction so
-            # a bad composition rolls the whole create back (no half-created agent
-            # with default prompts). Omitted composition writes no per-agent row,
-            # leaving the agent on read-time defaults.
-            deferred_invalidation: Callable[[], Awaitable[None]] | None = None
-            if block_ids is not None:
-                deferred_invalidation = await _apply_prompt_composition_in_session(
+            if prompt_snapshot is not None:
+                await db.seed_agent_prompt_snapshot_in_session(
+                    session,
+                    agent_id=agent_id,
+                    block_ids=block_ids,
+                    snapshot_blocks=prompt_snapshot,
+                    actor_user_id=user_id,
+                )
+                invalidated_block_ids = {block["block_id"] for block in prompt_snapshot}
+            else:
+                invalidated_block_ids = await _apply_prompt_composition_in_session(
                     session,
                     agent_id=agent_id,
                     agent_name=name,
@@ -440,11 +440,7 @@ class SubAgentService:
             await session.commit()
             created = agent_config
 
-        # Invalidate prompt caches only after the create transaction commits, so a
-        # concurrent read cannot repopulate them with pre-commit composition data.
-        if deferred_invalidation is not None:
-            await deferred_invalidation()
-
+        await invalidate_prompt_state_caches(invalidated_block_ids)
         logger.info(f"Created dynamic sub-agent '{name}' (ID: {agent_id})")
         return created
 

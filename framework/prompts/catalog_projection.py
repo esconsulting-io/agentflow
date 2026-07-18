@@ -10,12 +10,8 @@ from __future__ import annotations
 
 from typing import Any
 
-from framework.prompts.catalog import PromptBlockCatalogItem, build_prompt_block_catalog
-from framework.prompts.db_blocks import (
-    filter_db_prompt_blocks_for_agent,
-    load_db_prompt_blocks,
-    registered_prompt_block_overrides,
-)
+from framework.prompts.catalog import PromptBlockCatalogItem, build_agent_prompt_block_catalog
+from framework.prompts.db_blocks import load_db_prompt_blocks
 
 
 async def build_agent_prompt_catalog(
@@ -33,20 +29,9 @@ async def build_agent_prompt_catalog(
     """
     if rows is None:
         rows = await load_db_prompt_blocks(None, include_disabled=True)
-    # Shared-name knowledge must come from the unfiltered rows: per-agent
-    # filtering drops shared rows hidden behind agent-owned shadows.
-    shared_block_names = frozenset(row["name"] for row in rows if row.get("owner_agent_id") is None)
-    rows = filter_db_prompt_blocks_for_agent(
-        rows,
-        agent_name,
-        owner_agent_id=owner_agent_id,
-        include_disabled=True,
-    )
-    overrides = registered_prompt_block_overrides(rows)
-    return build_prompt_block_catalog(
+    return build_agent_prompt_block_catalog(
         agent_name=agent_name,
+        owner_agent_id=owner_agent_id,
         role=role,
-        prompt_block_overrides=overrides,
         db_prompt_blocks=rows,
-        shared_block_names=shared_block_names,
     )

@@ -4,14 +4,10 @@ Service for persisted per-agent prompt assembly config.
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from datetime import datetime, timezone
-from functools import partial
-from typing import Any, overload
+from typing import Any, Literal
 import uuid
-
-from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.base import PromptConfigData, PromptRevisionConflict
 from framework.database.connection import get_current_tenant, get_database
@@ -22,6 +18,7 @@ from framework.prompts.block_registry import (
     prompt_block_registry,
     resolve_prompt_block_placement,
 )
+from framework.prompts.catalog import PromptBlockSnapshot
 from framework.prompts.configuration import (
     validate_prompt_block_ids,
     validate_prompt_custom_instructions,
@@ -44,6 +41,11 @@ _PROMPT_CONFIG_CACHE_KEYS = {
     "configuration_source",
     "revision",
 }
+_RUNTIME_CONFIGURATION_SOURCES: dict[str, Literal["system", "user"]] = {
+    "system_default": "system",
+    "tenant_custom": "user",
+    "user_override": "user",
+}
 
 
 def _cache_block_ids_valid(block_ids: Any) -> bool:
@@ -59,6 +61,18 @@ def _prompt_config_cache_key(user_id: str | None) -> str | None:
     if not isinstance(tenant, str) or not tenant:
         return None
     return f"{tenant}:{user_id}" if user_id is not None else tenant
+
+
+async def invalidate_prompt_state_caches(block_ids: set[str] | None = None) -> None:
+    tenant = get_current_tenant()
+    if not isinstance(tenant, str) or not tenant:
+        return
+    await _prompt_config_cache.delete(tenant)
+    await _prompt_config_cache.delete_prefix(f"{tenant}:")
+    if block_ids:
+        await invalidate_db_prompt_block_rows_cache(tenant)
+        for block_id in block_ids:
+            invalidate_prompt_block_cache(block_id, tenant_id=tenant)
 
 
 def _prompt_configs_from_cache(payload: Any) -> dict[str, dict[str, Any]] | None:
@@ -86,7 +100,7 @@ def _prompt_configs_from_cache(payload: Any) -> dict[str, dict[str, Any]] | None
         last_updated = config.get("last_updated")
         if not isinstance(last_updated, str) or not last_updated:
             return None
-        if config.get("configuration_source") not in {"system_default", "tenant_custom", "user_override"}:
+        if config.get("configuration_source") not in {"system", "user"}:
             return None
         revision = config.get("revision")
         if not isinstance(revision, int) or isinstance(revision, bool) or revision < 1:
@@ -124,7 +138,6 @@ class PromptConfigService:
         db = await get_database()
         return await db.get_prompt_config(agent_id, None)
 
-    @overload
     async def publish_tenant_prompt_config(
         self,
         *,
@@ -132,46 +145,12 @@ class PromptConfigService:
         block_ids: list[str],
         custom_instructions: str | None,
         actor_user_id: str,
-        expected_revision: int | None,
+        expected_revision: int,
         block_mutations: list[dict[str, Any]],
-        session: None = None,
-    ) -> PromptConfigData: ...
-
-    @overload
-    async def publish_tenant_prompt_config(
-        self,
-        *,
-        agent_id: str,
-        block_ids: list[str],
-        custom_instructions: str | None,
-        actor_user_id: str,
-        expected_revision: int | None,
-        block_mutations: list[dict[str, Any]],
-        session: AsyncSession,
-    ) -> tuple[PromptConfigData, Callable[[], Awaitable[None]]]: ...
-
-    async def publish_tenant_prompt_config(
-        self,
-        *,
-        agent_id: str,
-        block_ids: list[str],
-        custom_instructions: str | None,
-        actor_user_id: str,
-        expected_revision: int | None,
-        block_mutations: list[dict[str, Any]],
-        session: AsyncSession | None = None,
-    ) -> PromptConfigData | tuple[PromptConfigData, Callable[[], Awaitable[None]]]:
-        """Publish a tenant-default prompt config, optionally joining a caller's transaction.
-
-        When ``session`` is ``None`` the database layer commits internally, so the cache
-        invalidation runs here (correctly post-commit). When a ``session`` is passed the
-        caller commits later, so invalidation must not run yet — it would let a concurrent
-        read repopulate the cache with pre-commit data. In that case the persisted row is
-        returned alongside a deferred callable the caller invokes *after* it commits.
-        """
+    ) -> PromptConfigData:
+        """Publish a tenant-default prompt config."""
         db = await get_database()
-        before_config = await db.get_prompt_config(agent_id, None)
-        rows = await db.list_prompt_blocks(include_all_owned=True)
+        rows = await db.list_prompt_blocks(owner_agent_id=agent_id)
         materialized = self._materialize_block_mutations(
             agent_id=agent_id,
             rows=rows,
@@ -191,35 +170,11 @@ class PromptConfigService:
                 block_mutations=materialized,
                 configuration_source="tenant_custom",
                 db_backed_block_ids=_db_backed_block_ids(validated_block_ids),
-                session=session,
             )
         except PromptRevisionConflict as exc:
             raise PromptConfigRevisionConflict.from_db_conflict(exc) from exc
-        if session is not None:
-            return persisted, partial(self._invalidate_after_publish, before_config, persisted, block_mutations)
-        await self._invalidate_after_publish(before_config, persisted, block_mutations)
+        await invalidate_prompt_state_caches({mutation["block_id"] for mutation in materialized})
         return persisted
-
-    async def _invalidate_after_publish(
-        self,
-        before_config: PromptConfigData | None,
-        persisted: PromptConfigData,
-        block_mutations: list[dict[str, Any]],
-    ) -> None:
-        """Drop the prompt-config (and any mutated block) caches after a publish commits.
-
-        A no-op publish (revision unchanged) touched nothing, so it invalidates nothing.
-        Must run only after the publish is committed; a concurrent read would otherwise
-        repopulate the cache with stale pre-commit data.
-        """
-        if before_config is not None and before_config.revision == persisted.revision:
-            return
-        await self.invalidate_prompt_config_cache()
-        tenant = get_current_tenant()
-        if block_mutations and isinstance(tenant, str) and tenant:
-            await invalidate_db_prompt_block_rows_cache(tenant)
-            for mutation in block_mutations:
-                invalidate_prompt_block_cache(mutation["block_id"], tenant_id=tenant)
 
     async def preview_tenant_prompt_state(
         self,
@@ -231,7 +186,7 @@ class PromptConfigService:
     ) -> tuple[dict[str, Any], list[dict[str, Any]]]:
         """Apply one unpublished Prompt Builder draft entirely in memory."""
         db = await get_database()
-        rows = await db.list_prompt_blocks(include_all_owned=True)
+        rows = await db.list_prompt_blocks(owner_agent_id=agent_id)
         materialized = self._materialize_block_mutations(
             agent_id=agent_id,
             rows=rows,
@@ -244,8 +199,6 @@ class PromptConfigService:
             projected = [
                 row for row in projected if not (row["name"] == block_id and row["owner_agent_id"] == agent_id)
             ]
-            if mutation["action"] == "reset":
-                continue
             projected.append(
                 {
                     "id": f"draft:{uuid.uuid4()}",
@@ -293,7 +246,39 @@ class PromptConfigService:
         for mutation in block_mutations:
             action = mutation.get("action")
             if action == "reset":
-                materialized.append(dict(mutation))
+                block_id = mutation["block_id"]
+                owned = owned_by_name.get(block_id)
+                shared = shared_by_name.get(block_id)
+                registration = prompt_block_registry.get_block(block_id)
+                if owned is None:
+                    raise ValueError(f"Prompt block {block_id!r} has no agent override to reset")
+                if shared is None and registration is None:
+                    raise ValueError(f"Prompt block {block_id!r} has no shared baseline")
+                baseline = shared or registration
+                assert baseline is not None
+                block_type = baseline.type if shared is not None else registration.block_type
+                body = baseline.body if shared is not None else registration.content
+                if block_type == "static" and not isinstance(body, str):
+                    raise ValueError(f"Prompt block {block_id!r} shared baseline has no body")
+                if block_type == "dynamic" and isinstance(body, str):
+                    validate_user_prompt_template(body)
+                materialized.append(
+                    {
+                        "action": "upsert",
+                        "block_id": block_id,
+                        "expected_revision": mutation.get("expected_revision"),
+                        "body": body,
+                        "description": baseline.description,
+                        "message": baseline.message,
+                        "type": block_type,
+                        "mode": baseline.mode,
+                        "scope": baseline.scope,
+                        "tags": list(baseline.tags),
+                        "order": baseline.order,
+                        "ttl": baseline.ttl,
+                        "enabled": baseline.enabled,
+                    }
+                )
                 continue
             if action not in {"create", "update", "upsert"}:
                 raise ValueError(f"Unsupported prompt block mutation action {action!r}")
@@ -395,13 +380,15 @@ class PromptConfigService:
         *,
         agent_id: str,
         default_block_ids: list[str],
+        snapshot_blocks: list[PromptBlockSnapshot],
         actor_user_id: str,
-        expected_revision: int | None,
+        expected_revision: int,
     ) -> PromptConfigData:
         db = await get_database()
         owned_rows = [
-            row for row in await db.list_prompt_blocks(include_all_owned=True) if row.owner_agent_id == agent_id
+            row for row in await db.list_prompt_blocks(owner_agent_id=agent_id) if row.owner_agent_id == agent_id
         ]
+        snapshots_by_name = {block["block_id"]: dict(block) for block in snapshot_blocks}
         reset_mutations = [
             {
                 "action": "reset",
@@ -409,7 +396,14 @@ class PromptConfigService:
                 "expected_revision": row.revision,
             }
             for row in owned_rows
+            if row.name not in snapshots_by_name
         ]
+        owned_revisions = {row.name: row.revision for row in owned_rows}
+        for block_id, snapshot in snapshots_by_name.items():
+            snapshot["action"] = "upsert"
+            if block_id in owned_revisions:
+                snapshot["expected_revision"] = owned_revisions[block_id]
+        mutations = [*reset_mutations, *snapshots_by_name.values()]
         validated_block_ids = validate_prompt_block_ids(default_block_ids, field_name="block_ids")
         try:
             persisted = await db.publish_tenant_prompt_config(
@@ -418,33 +412,21 @@ class PromptConfigService:
                 custom_instructions=None,
                 actor_user_id=actor_user_id,
                 expected_revision=expected_revision,
-                block_mutations=reset_mutations,
+                block_mutations=mutations,
                 configuration_source="system_default",
                 db_backed_block_ids=_db_backed_block_ids(validated_block_ids),
             )
         except PromptRevisionConflict as exc:
             raise PromptConfigRevisionConflict.from_db_conflict(exc) from exc
-        await self.invalidate_prompt_config_cache()
-        tenant = get_current_tenant()
-        if reset_mutations and isinstance(tenant, str) and tenant:
-            await invalidate_db_prompt_block_rows_cache(tenant)
-            for mutation in reset_mutations:
-                invalidate_prompt_block_cache(mutation["block_id"], tenant_id=tenant)
+        await invalidate_prompt_state_caches({mutation["block_id"] for mutation in mutations})
         return persisted
-
-    async def invalidate_prompt_config_cache(self) -> None:
-        tenant = get_current_tenant()
-        if not isinstance(tenant, str) or not tenant:
-            return
-        await _prompt_config_cache.delete(tenant)
-        await _prompt_config_cache.delete_prefix(f"{tenant}:")
 
     def to_runtime_config(self, config: PromptConfigData) -> dict[str, Any]:
         return {
             "block_ids": validate_prompt_block_ids(config.block_ids, field_name="block_ids"),
             "custom_instructions": config.custom_instructions,
             "last_updated": config.updated_at.isoformat(),
-            "configuration_source": config.configuration_source,
+            "configuration_source": _RUNTIME_CONFIGURATION_SOURCES[config.configuration_source],
             "revision": config.revision,
         }
 

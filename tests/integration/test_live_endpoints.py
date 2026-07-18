@@ -191,7 +191,7 @@ class TestPromptEndpoints:
         data = resp.json()
         validate_response_structure(
             data,
-            ["blocks", "static_block_ids", "dynamic_block_ids"],
+            ["blocks", "block_ids", "available_categories", "available_inputs", "catalog_revision"],
             context="prompt_blocks",
         )
 
@@ -203,7 +203,7 @@ class TestPromptEndpoints:
         for block in blocks:
             validate_response_structure(
                 block,
-                ["id", "name", "category", "block_type"],
+                ["id", "label", "category", "block_type"],
                 context=f"block {block.get('id', 'unknown')}",
             )
 
@@ -215,21 +215,27 @@ class TestPromptEndpoints:
         data = resp.json()
         validate_response_structure(
             data,
-            ["agent_name", "static_block_ids", "dynamic_block_ids"],
+            [
+                "agent_name",
+                "block_ids",
+                "effective_block_ids",
+                "catalog_revision",
+                "scope",
+                "configuration_source",
+                "revision",
+                "last_updated",
+            ],
             context="prompt_config",
         )
-        assert isinstance(data["static_block_ids"], list)
-        assert isinstance(data["dynamic_block_ids"], list)
+        assert isinstance(data["block_ids"], list)
+        assert isinstance(data["effective_block_ids"], list)
 
     def test_prompt_preview(self, agent_id):
         """Should generate a prompt preview."""
+        block_ids = get(f"/api/v1/agent/{agent_id}/prompts/blocks").json()["block_ids"][:3]
         resp = post(
             f"/api/v1/agent/{agent_id}/prompts/preview",
-            json={
-                "static_block_ids": ["role", "communication", "instructions"],
-                "dynamic_block_ids": [],
-                "custom_instructions": "Test custom instructions",
-            },
+            json={"block_ids": block_ids},
         )
         assert resp.status_code == 200
 
@@ -247,13 +253,13 @@ class TestPromptEndpoints:
 
         # Blocks used should match what we requested
         blocks_used = data["blocks_used"]
-        assert "role" in blocks_used
+        assert set(block_ids).issubset(blocks_used)
 
     def test_validate_prompt_configuration(self, agent_id):
         """Should validate prompt configuration."""
         resp = post(
             f"/api/v1/agent/{agent_id}/prompts/validate",
-            json={"static_block_ids": ["role", "communication"], "dynamic_block_ids": []},
+            json={"block_ids": get(f"/api/v1/agent/{agent_id}/prompts/blocks").json()["block_ids"][:2]},
         )
         assert resp.status_code == 200
 
@@ -266,10 +272,10 @@ class TestPromptEndpoints:
         assert data["valid"] is True
 
     def test_validate_empty_blocks_warns(self, agent_id):
-        """Empty static blocks are valid but should warn about missing recommendations."""
+        """An empty configurable composition is valid but warns about recommendations."""
         resp = post(
             f"/api/v1/agent/{agent_id}/prompts/validate",
-            json={"static_block_ids": [], "dynamic_block_ids": []},
+            json={"block_ids": []},
         )
         assert resp.status_code == 200
 
@@ -398,12 +404,10 @@ class TestResponseQuality:
 
     def test_prompt_preview_contains_expected_content(self, agent_id):
         """Prompt preview should contain actual prompt content, not empty/placeholder."""
+        block_ids = get(f"/api/v1/agent/{agent_id}/prompts/blocks").json()["block_ids"]
         resp = post(
             f"/api/v1/agent/{agent_id}/prompts/preview",
-            json={
-                "static_block_ids": ["role", "communication", "instructions", "tool_guidance"],
-                "dynamic_block_ids": [],
-            },
+            json={"block_ids": block_ids},
         )
         assert resp.status_code == 200
 

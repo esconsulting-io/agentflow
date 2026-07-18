@@ -275,12 +275,15 @@ class _SessionContext:
         # unless commit() runs, so a failure mid-transaction leaves nothing behind.
         self._session._committed = False
         self._session._staged_agent_ids = []
+        self._session._staged_prompt_snapshots = []
         return self._session
 
     async def __aexit__(self, exc_type, exc, tb):
         if not self._session._committed:
             for staged_id in self._session._staged_agent_ids:
                 self._session.agents.pop(staged_id, None)
+            for snapshot in self._session._staged_prompt_snapshots:
+                self._session.agents_db.prompt_snapshots.remove(snapshot)
         return False
 
 
@@ -316,6 +319,7 @@ class _FakeDB:
         self.assigned_artifacts: list[tuple[str, str]] = []
         self.unassigned_artifacts: list[tuple[str, str]] = []
         self.seeded_guardrails: list[tuple[str, str]] = []
+        self.prompt_snapshots: list[dict[str, Any]] = []
         self.fail_assign_tool_id: str | None = None
         self.tool_approval_overrides: dict[str, bool] = {}
         self.get_agent_calls: list[str] = []
@@ -326,6 +330,30 @@ class _FakeDB:
     async def get_agent(self, agent_id: str):
         self.get_agent_calls.append(agent_id)
         return self.agents.get(agent_id)
+
+    async def list_prompt_blocks(self, **_kwargs):
+        return []
+
+    async def seed_agent_prompt_snapshot_in_session(
+        self,
+        session: _FakeSession,
+        *,
+        agent_id: str,
+        block_ids: list[str],
+        snapshot_blocks: list[dict[str, Any]],
+        actor_user_id: str | None,
+    ) -> int:
+        if getattr(self, "fail_prompt_snapshot", False):
+            raise RuntimeError("simulated prompt snapshot failure")
+        snapshot = {
+            "agent_id": agent_id,
+            "block_ids": list(block_ids),
+            "snapshot_blocks": list(snapshot_blocks),
+            "actor_user_id": actor_user_id,
+        }
+        self.prompt_snapshots.append(snapshot)
+        session._staged_prompt_snapshots.append(snapshot)
+        return 1
 
     async def update_agent(self, agent_id: str, updates: dict[str, Any]):
         self.updates.append((agent_id, updates))
@@ -950,6 +978,11 @@ async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_data
         "framework.services.subagent_service.expand_required_tool_ids",
         AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
     )
+    invalidate_prompt_state_caches = AsyncMock()
+    monkeypatch.setattr(
+        "framework.services.subagent_service.invalidate_prompt_state_caches",
+        invalidate_prompt_state_caches,
+    )
     created = await SubAgentService.create_sub_agent(
         parent_agent_id="parent",
         user_id="user-1",
@@ -972,6 +1005,15 @@ async def test_create_sub_agent_activates_initial_tool_assignment_rows(fake_data
     assert "parent_agent_id" not in created.metadata
     assert fake_database.session.edges[("parent", created.id)] is True
     assert fake_database.session.edges[("a", created.id)] is True
+    assert len(fake_database.prompt_snapshots) == 1
+    prompt_snapshot = fake_database.prompt_snapshots[0]
+    assert prompt_snapshot["agent_id"] == created.id
+    assert prompt_snapshot["actor_user_id"] == "user-1"
+    assert prompt_snapshot["block_ids"]
+    assert [block["block_id"] for block in prompt_snapshot["snapshot_blocks"]]
+    invalidate_prompt_state_caches.assert_awaited_once_with(
+        {block["block_id"] for block in prompt_snapshot["snapshot_blocks"]}
+    )
 
 
 async def test_create_sub_agent_rejects_approval_override_for_unselected_tool(fake_database):
@@ -1098,3 +1140,23 @@ async def test_create_sub_agent_rolls_back_when_guardrail_seeding_fails(fake_dat
     # there is no persisted agent with zero guardrail bindings.
     assert all(agent.name != "Rollback Child" for agent in fake_database.agents.values())
     assert fake_database.seeded_guardrails == []
+
+
+@pytest.mark.asyncio
+async def test_create_sub_agent_rolls_back_when_prompt_snapshot_fails(fake_database, monkeypatch):
+    monkeypatch.setattr(
+        "framework.services.subagent_service.expand_required_tool_ids",
+        AsyncMock(side_effect=lambda _database, *, tool_ids, **_kwargs: tool_ids),
+    )
+    fake_database.fail_prompt_snapshot = True
+
+    with pytest.raises(RuntimeError, match="simulated prompt snapshot failure"):
+        await SubAgentService.create_sub_agent(
+            parent_agent_id="parent",
+            user_id="user-1",
+            name="Rollback Prompt Child",
+            description="Prompt snapshot failure must roll back the agent",
+        )
+
+    assert all(agent.name != "Rollback Prompt Child" for agent in fake_database.agents.values())
+    assert fake_database.prompt_snapshots == []

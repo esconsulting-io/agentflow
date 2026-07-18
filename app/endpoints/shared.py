@@ -2016,16 +2016,15 @@ class PromptConfigurationDraft(BaseModel):
     @classmethod
     def validate_unique_block_mutations(cls, value: list[PromptBlockMutation]) -> list[PromptBlockMutation]:
         block_ids = [mutation.block_id for mutation in value]
-        duplicate_ids = sorted({block_id for block_id in block_ids if block_ids.count(block_id) > 1})
-        if duplicate_ids:
-            raise ValueError(f"block_mutations contains duplicate block ids: {duplicate_ids}")
+        if len(block_ids) != len(set(block_ids)):
+            raise ValueError("block_mutations contains duplicate block ids")
         return value
 
 
 class PromptConfigurationRequest(PromptConfigurationDraft):
     """Atomic publish request with composition and catalog optimistic locks."""
 
-    expected_revision: int | None = Field(default=None, ge=1, strict=True)
+    expected_revision: int = Field(ge=1, strict=True)
     expected_catalog_revision: str = Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
 
 
@@ -2035,10 +2034,10 @@ class PromptConfigurationResponse(BaseModel):
     agent_name: str
     block_ids: list[str]
     effective_block_ids: list[str]
-    last_updated: str | None = None
-    scope: Literal["tenant_default", "defaults"]
-    configuration_source: Literal["system_default", "tenant_custom", "builtin_default"]
-    revision: int | None = Field(default=None, ge=1)
+    last_updated: str
+    scope: Literal["tenant_default"]
+    configuration_source: Literal["system", "user"]
+    revision: int = Field(ge=1)
     catalog_revision: str = Field(min_length=64, max_length=64, pattern="^[0-9a-f]{64}$")
 
     @field_validator("block_ids", mode="before")
@@ -2094,12 +2093,20 @@ class RenderedPromptBlock(BaseModel):
     body: str
 
 
+class AssignedPromptBlock(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    block_id: str
+    label: str
+
+
 class SystemPromptPreviewResponse(BaseModel):
     """Response model for the outbound LLM prompt preview."""
 
     system_prompt: str
     messages: list[dict[str, Any]]
     tokens_estimated: int
+    assigned_blocks: list[AssignedPromptBlock]
     rendered_blocks: list[RenderedPromptBlock]
 
 

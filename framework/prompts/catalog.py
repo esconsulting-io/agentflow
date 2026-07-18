@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import Mapping
 import hashlib
 import json
-from typing import Any, Literal
+from typing import Any, Literal, TypedDict
 
 from pydantic import BaseModel, ConfigDict, Field
 
@@ -78,6 +78,20 @@ class PromptBlockCatalogItem(BaseModel):
     capabilities: PromptBlockCapabilities
 
 
+class PromptBlockSnapshot(TypedDict):
+    block_id: str
+    body: str | None
+    description: str
+    message: str
+    type: str
+    mode: str
+    scope: str
+    tags: list[str]
+    order: int | None
+    ttl: int | None
+    enabled: bool
+
+
 def prompt_block_lane(*, block_type: str, message: str, tags: list[str]) -> PromptBlockLane:
     if message == "system" and block_type == "static":
         return "agent_instructions"
@@ -102,7 +116,7 @@ def prompt_block_catalog_item(
     *,
     registration: PromptBlockRegistration | None,
     row: Mapping[str, Any] | None,
-    shared_block_names: frozenset[str] | None = None,
+    shared_block_enabled: Mapping[str, bool] | None = None,
 ) -> PromptBlockCatalogItem:
     if registration is None and row is None:
         raise ValueError("A prompt catalog item requires a registration or DB row")
@@ -131,11 +145,12 @@ def prompt_block_catalog_item(
     managed_runtime = block_type == "dynamic" and body is None
     source_kind = _source_kind(block_type=block_type, body=body, registration=registration)
     used_names = validate_user_prompt_template(body) if source_kind == "template" and isinstance(body, str) else set()
-    has_shared_baseline = (
-        registration is not None
-        or owner_agent_id is None
-        or (shared_block_names is not None and name in shared_block_names)
-    )
+    if owner_agent_id is None:
+        has_shared_baseline = True
+    elif shared_block_enabled is not None and name in shared_block_enabled:
+        has_shared_baseline = shared_block_enabled[name]
+    else:
+        has_shared_baseline = registration is not None and registration.enabled
     return PromptBlockCatalogItem(
         id=name,
         label=name.replace("_", " ").replace("-", " ").title(),
@@ -176,12 +191,12 @@ def build_prompt_block_catalog(
     prompt_block_overrides: Mapping[str, Mapping[str, Any]] | None = None,
     db_prompt_blocks: list[Mapping[str, Any]] | None = None,
     registry: PromptBlockRegistry | None = None,
-    shared_block_names: frozenset[str] | None = None,
+    shared_block_enabled: Mapping[str, bool] | None = None,
 ) -> list[PromptBlockCatalogItem]:
     """Build the canonical catalog projection shared by API, preview, and runtime.
 
-    ``shared_block_names`` carries the names of active shared rows that
-    agent-owned shadows in ``db_prompt_blocks`` may hide, so
+    ``shared_block_enabled`` carries the state of shared rows that agent-owned
+    shadows in ``db_prompt_blocks`` may hide, so
     ``has_shared_baseline`` stays accurate for shadowed blocks.
     """
     registry = registry or prompt_block_registry
@@ -201,13 +216,17 @@ def build_prompt_block_catalog(
         prompt_block_catalog_item(
             registration=registration,
             row=rows_by_name.get(registration.name) or overrides.get(registration.name),
-            shared_block_names=shared_block_names,
+            shared_block_enabled=shared_block_enabled,
         )
         for registration, _override in registrations
     ]
     registered_names = {item.id for item in items}
     items.extend(
-        prompt_block_catalog_item(registration=None, row=row, shared_block_names=shared_block_names)
+        prompt_block_catalog_item(
+            registration=None,
+            row=row,
+            shared_block_enabled=shared_block_enabled,
+        )
         for block_id, row in {**overrides, **rows_by_name}.items()
         if block_id not in registered_names and isinstance(row, Mapping) and "name" in row
     )
@@ -224,6 +243,33 @@ def build_prompt_block_catalog(
         ),
     )
     return assign_prompt_block_slots(ordered)
+
+
+def build_agent_prompt_block_catalog(
+    *,
+    agent_name: str,
+    owner_agent_id: str | None,
+    db_prompt_blocks: list[dict[str, Any]],
+    role: Any = None,
+) -> list[PromptBlockCatalogItem]:
+    """Project shared rows plus one agent's owned snapshots into its catalog."""
+    from framework.prompts.db_blocks import filter_db_prompt_blocks_for_agent, registered_prompt_block_overrides
+
+    shared_block_enabled = {row["name"]: row["enabled"] for row in db_prompt_blocks if row["owner_agent_id"] is None}
+    rows = filter_db_prompt_blocks_for_agent(
+        db_prompt_blocks,
+        agent_name,
+        owner_agent_id=owner_agent_id,
+        include_disabled=True,
+    )
+    overrides = registered_prompt_block_overrides(rows)
+    return build_prompt_block_catalog(
+        agent_name=agent_name,
+        role=role,
+        prompt_block_overrides=overrides,
+        db_prompt_blocks=rows,
+        shared_block_enabled=shared_block_enabled,
+    )
 
 
 def assign_prompt_block_slots(items: list[PromptBlockCatalogItem]) -> list[PromptBlockCatalogItem]:
@@ -268,6 +314,40 @@ def project_prompt_block_ids(
     )
 
 
+def default_prompt_block_ids(items: list[PromptBlockCatalogItem]) -> list[str]:
+    """Return the configurable portion of the current tenant defaults."""
+    return [item.id for item in items if item.enabled and item.capabilities.can_remove]
+
+
+def prompt_block_snapshots(
+    items: list[PromptBlockCatalogItem],
+    selected_block_ids: list[str],
+) -> list[PromptBlockSnapshot]:
+    """Materialize the effective authored configuration as agent-owned rows.
+
+    Managed runtime blocks intentionally keep ``body=None`` so their generated
+    request data remains live while their assignment and placement are frozen.
+    """
+    by_id = {item.id: item for item in items}
+    return [
+        {
+            "block_id": block_id,
+            "body": item.body,
+            "description": item.description,
+            "message": item.message,
+            "type": item.block_type,
+            "mode": item.mode,
+            "scope": item.scope,
+            "tags": list(item.tags),
+            "order": item.order,
+            "ttl": item.ttl,
+            "enabled": item.enabled,
+        }
+        for block_id in project_prompt_block_ids(items, selected_block_ids)
+        if (item := by_id[block_id]).enabled
+    ]
+
+
 def resolve_effective_prompt_block_ids(
     items: list[PromptBlockCatalogItem],
     selected_block_ids: list[str],
@@ -286,11 +366,15 @@ __all__ = [
     "PromptBlockCapabilities",
     "PromptBlockCatalogItem",
     "PromptBlockLane",
+    "PromptBlockSnapshot",
     "PromptTemplateInput",
     "PROMPT_BLOCK_LANE_ORDER",
     "assign_prompt_block_slots",
+    "build_agent_prompt_block_catalog",
     "build_prompt_block_catalog",
+    "default_prompt_block_ids",
     "project_prompt_block_ids",
+    "prompt_block_snapshots",
     "resolve_effective_prompt_block_ids",
     "prompt_catalog_revision",
     "prompt_block_catalog_item",

@@ -197,7 +197,7 @@ class SubAgentCreateRequest(_SubAgentAssignments):
         default=None,
         description=(
             "Optional customized prompt-block composition (ordered selection) applied atomically at create. "
-            "Omit to use read-time defaults with no per-agent config row."
+            "Omit to snapshot the current tenant defaults."
         ),
     )
     block_mutations: list[PromptBlockCreateMutation] | None = Field(
@@ -226,15 +226,18 @@ class SubAgentCreateRequest(_SubAgentAssignments):
         if value is None:
             return None
         block_ids = [mutation.block_id for mutation in value]
-        duplicates = sorted({block_id for block_id in block_ids if block_ids.count(block_id) > 1})
-        if duplicates:
-            raise ValueError(f"block_mutations contains duplicate block ids: {duplicates}")
+        if len(block_ids) != len(set(block_ids)):
+            raise ValueError("block_mutations contains duplicate block ids")
         return value
 
     @model_validator(mode="after")
     def validate_prompt_composition(self) -> "SubAgentCreateRequest":
         if self.block_mutations is not None and self.block_ids is None:
             raise ValueError("block_mutations require block_ids to select the created blocks")
+        if self.block_mutations is not None:
+            unselected_ids = {mutation.block_id for mutation in self.block_mutations} - set(self.block_ids or [])
+            if unselected_ids:
+                raise ValueError(f"Created prompt blocks must be selected in block_ids: {sorted(unselected_ids)}")
         return self
 
     @field_validator("voice")

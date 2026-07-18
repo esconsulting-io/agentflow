@@ -73,7 +73,9 @@ from framework.prompts.builder import (
 )
 from framework.prompts.catalog import (
     build_prompt_block_catalog,
+    default_prompt_block_ids,
     project_prompt_block_ids,
+    prompt_block_snapshots,
     prompt_catalog_revision,
 )
 from framework.prompts.catalog_projection import build_agent_prompt_catalog
@@ -190,7 +192,7 @@ def _get_default_prompt_config(catalog: list[PromptBlockCatalogItem]) -> dict[st
     The catalog must be built with the tenant's DB rows so unregistered
     tenant blocks (including dynamic template blocks) enter the defaults.
     """
-    return {"block_ids": [item.id for item in catalog if item.enabled and item.capabilities.can_remove]}
+    return {"block_ids": default_prompt_block_ids(catalog)}
 
 
 def _reconcile_saved_prompt_config(
@@ -199,7 +201,7 @@ def _reconcile_saved_prompt_config(
     catalog: list[PromptBlockCatalogItem],
 ) -> dict[str, Any]:
     """Validate saved composition against the current catalog without filtering it."""
-    block_ids = validate_prompt_block_ids(saved.get("block_ids"), field_name="block_ids")
+    block_ids = validate_prompt_block_ids(saved["block_ids"], field_name="block_ids")
     try:
         effective_block_ids = project_prompt_block_ids(catalog, block_ids)
     except PromptBlockContractError as exc:
@@ -210,10 +212,10 @@ def _reconcile_saved_prompt_config(
     return {
         "block_ids": block_ids,
         "effective_block_ids": effective_block_ids,
-        "custom_instructions": saved.get("custom_instructions"),
-        "last_updated": saved.get("last_updated"),
-        "configuration_source": saved.get("configuration_source"),
-        "revision": saved.get("revision"),
+        "custom_instructions": saved["custom_instructions"],
+        "last_updated": saved["last_updated"],
+        "configuration_source": saved["configuration_source"],
+        "revision": saved["revision"],
     }
 
 
@@ -223,22 +225,18 @@ async def _load_config(
     *,
     role: Any = None,
 ) -> PromptConfigurationResponse:
-    """Load prompt config from prompt config service; fall back to defaults."""
+    """Load the persisted prompt snapshot for an agent."""
     prompt_config_service = await get_prompt_config_service()
     saved_row = await prompt_config_service.get_tenant_prompt_config(agent_id=config_key)
     catalog = await _prompt_catalog(agent_name, config_key, role=role)
     catalog_revision = prompt_catalog_revision(catalog)
     if saved_row is None:
-        defaults = _get_default_prompt_config(catalog)
-        return PromptConfigurationResponse(
-            agent_name=agent_name,
-            block_ids=defaults["block_ids"],
-            effective_block_ids=project_prompt_block_ids(catalog, defaults["block_ids"]),
-            last_updated=None,
-            scope="defaults",
-            configuration_source="builtin_default",
-            revision=None,
-            catalog_revision=catalog_revision,
+        raise HTTPException(
+            status_code=409,
+            detail={
+                "code": "agent_prompt_snapshot_missing",
+                "message": "This agent has no persisted prompt snapshot. Tenant bootstrap must repair it.",
+            },
         )
 
     saved = prompt_config_service.to_runtime_config(saved_row)
@@ -278,13 +276,7 @@ async def _persist_config(
         expected_revision=request.expected_revision,
         block_mutations=[mutation.model_dump(exclude_unset=True) for mutation in request.block_mutations],
     )
-    return {
-        "block_ids": list(persisted.block_ids),
-        "custom_instructions": persisted.custom_instructions,
-        "last_updated": persisted.updated_at.isoformat(),
-        "configuration_source": persisted.configuration_source,
-        "revision": persisted.revision,
-    }
+    return prompt_config_service.to_runtime_config(persisted)
 
 
 async def _build_prompt_preview(
@@ -394,21 +386,22 @@ async def _reset_config(
     current_user: AuthenticatedPrincipal,
     *,
     role: Any = None,
-    expected_revision: int | None,
+    expected_revision: int,
 ) -> None:
-    """Atomically restore the code-owned tenant defaults."""
+    """Atomically import and freeze the tenant's current defaults."""
     prompt_config_service = await get_prompt_config_service()
-    # Reset deactivates every agent-owned row in the same publish, so the
-    # default composition is computed from the post-reset catalog: shared
-    # rows only, with any agent-owned shadows excluded.
-    rows = await _load_prompt_block_rows(agent_name, config_key)
+    # Resolve defaults from all shared rows before replacing the agent's
+    # snapshot; an agent-owned shadow must not hide its tenant baseline.
+    rows = await load_db_prompt_blocks(None, include_disabled=True)
     shared_rows = [row for row in rows if row["owner_agent_id"] is None]
     catalog = await _prompt_catalog(agent_name, config_key, role=role, rows=shared_rows)
     defaults = _get_default_prompt_config(catalog)
+    snapshot_blocks = prompt_block_snapshots(catalog, defaults["block_ids"])
     before_row = await prompt_config_service.get_tenant_prompt_config(agent_id=config_key)
     persisted = await prompt_config_service.reset_tenant_prompt_config(
         agent_id=config_key,
         default_block_ids=defaults["block_ids"],
+        snapshot_blocks=snapshot_blocks,
         actor_user_id=current_user.user_id,
         expected_revision=expected_revision,
     )
@@ -514,7 +507,7 @@ async def _save_and_persist(
         agent_name=agent_name,
         block_ids=persisted["block_ids"],
         effective_block_ids=project_prompt_block_ids(projected_catalog, persisted["block_ids"]),
-        last_updated=persisted.get("last_updated"),
+        last_updated=persisted["last_updated"],
         scope="tenant_default",
         configuration_source=persisted["configuration_source"],
         revision=persisted["revision"],
@@ -584,7 +577,7 @@ async def save_prompt_configuration(
 @router.delete("/{id}/prompts/config", response_model=PromptConfigurationResponse)
 async def reset_prompt_configuration(
     id: str = Path(..., description="The agent ID"),
-    expected_revision: int | None = Query(default=None, ge=1, strict=True),
+    expected_revision: int = Query(ge=1),
     current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
 ):
     """Reset agent prompt configuration to defaults."""
@@ -982,10 +975,15 @@ async def _preview_system_prompt_for_agent(
             if body is not None:
                 rendered_blocks.append({"block_id": block_id, "body": body})
 
+        preview_catalog_by_id = {item.id: item for item in preview_catalog}
         return SystemPromptPreviewResponse(
             system_prompt=system_prompt,
             messages=messages,
             tokens_estimated=estimated_tokens,
+            assigned_blocks=[
+                {"block_id": block_id, "label": preview_catalog_by_id[block_id].label}
+                for block_id in effective_block_ids
+            ],
             rendered_blocks=rendered_blocks,
         )
 
@@ -1115,7 +1113,7 @@ async def save_subagent_prompt_configuration(
 async def reset_subagent_prompt_configuration(
     id: str,
     subagent_id: str,
-    expected_revision: int | None = Query(default=None, ge=1, strict=True),
+    expected_revision: int = Query(ge=1),
     current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
 ):
     """Reset sub-agent prompt configuration to defaults."""

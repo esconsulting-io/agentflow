@@ -6,6 +6,7 @@ from types import SimpleNamespace
 from typing import Any
 
 import pytest
+from sqlalchemy.dialects import postgresql
 
 from framework.database.base import PromptBlockReferenced, PromptRevisionConflict
 from framework.database.postgresql import PostgreSQLDatabase
@@ -111,11 +112,9 @@ def _block(name: str, *, revision: int, body: str) -> SimpleNamespace:
     )
 
 
-def _upsert(name: str, *, expected_revision: int, body: str) -> dict[str, object]:
+def _snapshot(name: str, *, body: str) -> dict[str, object]:
     return {
-        "action": "upsert",
         "block_id": name,
-        "expected_revision": expected_revision,
         "body": body,
         "description": f"{name} description",
         "message": "system",
@@ -129,6 +128,14 @@ def _upsert(name: str, *, expected_revision: int, body: str) -> dict[str, object
     }
 
 
+def _upsert(name: str, *, expected_revision: int, body: str) -> dict[str, object]:
+    return {
+        **_snapshot(name, body=body),
+        "action": "upsert",
+        "expected_revision": expected_revision,
+    }
+
+
 def _db(session: _Session) -> PostgreSQLDatabase:
     db = PostgreSQLDatabase.__new__(PostgreSQLDatabase)
     db._async_session_factory = _SessionFactory(session)
@@ -136,12 +143,50 @@ def _db(session: _Session) -> PostgreSQLDatabase:
 
 
 @pytest.mark.asyncio
+async def test_prompt_snapshot_seed_creates_system_config_and_owned_blocks_in_session() -> None:
+    session = _Session(["agent-a", None, []], [])
+
+    changed = await _db(session).seed_agent_prompt_snapshot_in_session(
+        session,
+        agent_id="agent-a",
+        block_ids=["role"],
+        snapshot_blocks=[_snapshot("role", body="Creation-time role")],
+        actor_user_id="creator-1",
+    )
+
+    assert changed == 2
+    config, block = session.added
+    assert config.block_ids == ["role"]
+    assert config.configuration_source == "system_default"
+    assert block.name == "role"
+    assert block.body == "Creation-time role"
+    assert block.owner_agent_id == "agent-a"
+    assert block.agents == []
+    assert session.commit_count == 0
+
+
+@pytest.mark.asyncio
+async def test_prompt_snapshot_backfill_never_overwrites_existing_config_or_shadow() -> None:
+    session = _Session(["agent-a", "config-1", ["role"]], [])
+
+    changed = await _db(session).seed_agent_prompt_snapshot_in_session(
+        session,
+        agent_id="agent-a",
+        block_ids=["new-default"],
+        snapshot_blocks=[_snapshot("role", body="Central edit")],
+        actor_user_id=None,
+    )
+
+    assert changed == 0
+    assert session.added == []
+
+
+@pytest.mark.asyncio
 async def test_atomic_publish_rolls_back_earlier_shadow_change_when_later_cas_fails() -> None:
     config = _config()
-    agent = SimpleNamespace(id="agent-a")
     first = _block("role", revision=2, body="Old role")
     second = _block("context", revision=9, body="Old context")
-    session = _Session([agent, config, first, second], [agent, config, first, second])
+    session = _Session([config, first, second], [config, first, second])
 
     with pytest.raises(PromptRevisionConflict) as exc_info:
         await _db(session).publish_tenant_prompt_config(
@@ -164,7 +209,10 @@ async def test_atomic_publish_rolls_back_earlier_shadow_change_when_later_cas_fa
     assert config.revision == 4
     assert session.commit_count == 0
 
-    block_selects = session.statements[2:]
+    config_select = str(session.statements[0].compile(dialect=postgresql.dialect()))
+    assert "FOR UPDATE OF agents, prompt_configs" in config_select
+
+    block_selects = session.statements[1:]
     assert len(block_selects) == 2
     for statement in block_selects:
         compiled = statement.compile()
@@ -175,9 +223,8 @@ async def test_atomic_publish_rolls_back_earlier_shadow_change_when_later_cas_fa
 @pytest.mark.asyncio
 async def test_atomic_publish_commits_config_and_shadow_once_and_bumps_both_revisions() -> None:
     config = _config()
-    agent = SimpleNamespace(id="agent-a")
     role = _block("role", revision=2, body="Old role")
-    session = _Session([agent, config, role], [agent, config, role])
+    session = _Session([config, role], [config, role])
 
     persisted = await _db(session).publish_tenant_prompt_config(
         agent_id="agent-a",
@@ -201,9 +248,8 @@ async def test_atomic_publish_commits_config_and_shadow_once_and_bumps_both_revi
 @pytest.mark.asyncio
 async def test_atomic_publish_is_a_noop_when_config_and_shadow_are_materially_identical() -> None:
     config = _config(block_ids=["role"])
-    agent = SimpleNamespace(id="agent-a")
     role = _block("role", revision=2, body="Old role")
-    session = _Session([agent, config, role], [agent, config, role])
+    session = _Session([config, role], [config, role])
 
     persisted = await _db(session).publish_tenant_prompt_config(
         agent_id="agent-a",
@@ -224,10 +270,9 @@ async def test_atomic_publish_is_a_noop_when_config_and_shadow_are_materially_id
 @pytest.mark.asyncio
 async def test_atomic_publish_verifies_db_backed_composition_ids_inside_the_transaction() -> None:
     config = _config()
-    agent = SimpleNamespace(id="agent-a")
     # Composition references a registry-less block whose row no longer
     # resolves (concurrently deleted): the resolution query returns nothing.
-    session = _Session([agent, config, []], [agent, config])
+    session = _Session([config, []], [config])
 
     with pytest.raises(PromptRevisionConflict) as exc_info:
         await _db(session).publish_tenant_prompt_config(
@@ -248,10 +293,9 @@ async def test_atomic_publish_verifies_db_backed_composition_ids_inside_the_tran
 @pytest.mark.asyncio
 async def test_first_time_shadow_creation_accepts_the_shared_rows_revision() -> None:
     config = _config()
-    agent = SimpleNamespace(id="agent-a")
     # Owned-row select misses, shared-row revision lookup returns 7 — the
     # revision the catalog shows to clients.
-    session = _Session([agent, config, None, 7], [agent, config])
+    session = _Session([config, None, 7], [config])
 
     persisted = await _db(session).publish_tenant_prompt_config(
         agent_id="agent-a",
@@ -274,8 +318,7 @@ async def test_first_time_shadow_creation_accepts_the_shared_rows_revision() -> 
 @pytest.mark.asyncio
 async def test_first_time_shadow_creation_conflicts_on_a_stale_shared_revision() -> None:
     config = _config()
-    agent = SimpleNamespace(id="agent-a")
-    session = _Session([agent, config, None, 9], [agent, config])
+    session = _Session([config, None, 9], [config])
 
     with pytest.raises(PromptRevisionConflict) as exc_info:
         await _db(session).publish_tenant_prompt_config(
@@ -296,22 +339,16 @@ async def test_first_time_shadow_creation_conflicts_on_a_stale_shared_revision()
 async def test_service_publish_cas_round_trip_conflicts_on_stale_revision(monkeypatch) -> None:
     """Two publishes with the same expected revision: production code, not a mock, produces the conflict."""
     config = _config(revision=4)
-    agent = SimpleNamespace(id="agent-a")
     session = _Session(
         [
-            # First publish: before-config read, block-row listing, then the
-            # transactional agent lock + config CAS.
-            config,
+            # First publish: block-row listing, then the transactional config CAS.
             [],
-            agent,
             config,
             # Second publish, same result sequence, now at revision 5.
-            config,
             [],
-            agent,
             config,
         ],
-        [agent, config],
+        [config],
     )
     db = _db(session)
 
@@ -349,20 +386,18 @@ async def test_service_publish_cas_round_trip_conflicts_on_stale_revision(monkey
 
 
 @pytest.mark.asyncio
-async def test_service_reset_deactivates_owned_shadows_and_publishes_defaults(monkeypatch) -> None:
+async def test_service_reset_updates_default_shadows_and_deactivates_removed_blocks(monkeypatch) -> None:
     config = _config(revision=4)
-    agent = SimpleNamespace(id="agent-a")
     owned = _block("role", revision=2, body="Shadow body")
+    removed = _block("custom", revision=5, body="Custom body")
     session = _Session(
         [
-            # reset: block-row listing, then agent lock + config CAS + the
-            # owned-row select for the reset mutation.
-            [owned],
-            agent,
+            [owned, removed],
             config,
+            removed,
             owned,
         ],
-        [agent, config, owned],
+        [config, owned, removed],
     )
     db = _db(session)
 
@@ -375,14 +410,19 @@ async def test_service_reset_deactivates_owned_shadows_and_publishes_defaults(mo
     persisted = await service.reset_tenant_prompt_config(
         agent_id="agent-a",
         default_block_ids=["role"],
+        snapshot_blocks=[_snapshot("role", body="Shared default")],
         actor_user_id="admin-new",
         expected_revision=4,
     )
 
     assert session.commit_count == 1
-    assert owned.is_active is False
-    assert owned.enabled is False
+    assert owned.is_active is True
+    assert owned.body == "Shared default"
     assert owned.revision == 3
+    assert removed.is_active is False
+    assert removed.enabled is False
+    assert removed.revision == 6
+    assert session.added == []
     assert config.configuration_source == "system_default"
     assert config.block_ids == ["role"]
     assert persisted.revision == 5

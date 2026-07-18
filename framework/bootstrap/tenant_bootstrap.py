@@ -14,7 +14,6 @@ from __future__ import annotations
 
 import asyncio
 from dataclasses import dataclass, field
-import json
 from typing import TYPE_CHECKING, Any
 
 from asyncpg.exceptions import DataError as AsyncPGDataError
@@ -326,78 +325,59 @@ async def _sync_tenant_tools(db: Any) -> int:
 
 
 async def _sync_prompt_defaults(db: Any) -> int:
-    """Converge code-defined default block lists into tenant prompt defaults.
-
-    For each system agent, inserts the tenant-default prompt_config row
-    (``user_id IS NULL``) when missing, and updates existing tenant-default
-    rows when code ships new default blocks. Per-user overrides (``user_id``
-    non-null) are untouched.
-    """
-    from framework.prompts.agent_blocks import get_agent_blocks_with_overrides
-    from framework.prompts.db_blocks import prompt_block_data_to_dict, registered_prompt_block_overrides
-    from framework.prompts.runtime_blocks import get_default_dynamic_block_ids
+    """Backfill immutable prompt snapshots without changing existing agents."""
+    from framework.prompts.catalog import (
+        build_agent_prompt_block_catalog,
+        default_prompt_block_ids,
+        prompt_block_snapshots,
+    )
+    from framework.prompts.configuration import validate_prompt_block_ids
+    from framework.prompts.db_blocks import prompt_block_data_to_dict
+    from framework.services.prompt_config_service import invalidate_prompt_state_caches
 
     implementations = AgentFactory.list_implementations()
-    agent_names = list(implementations.keys())
-    if not agent_names:
-        return 0
-    agent_roles = {
+    system_roles = {
         name: ExecutionType.SUB_AGENT.value if issubclass(agent_cls, SubAgentBase) else ExecutionType.AGENT.value
         for name, agent_cls in implementations.items()
     }
-
-    prompt_block_overrides = registered_prompt_block_overrides(
-        [prompt_block_data_to_dict(block) for block in await db.list_prompt_blocks()]
-    )
+    prompt_rows = [prompt_block_data_to_dict(block) for block in await db.list_prompt_blocks(include_all_owned=True)]
 
     synced = 0
+    snapshot_block_ids: set[str] = set()
     async with db.async_session_factory() as session:
-        rows = await session.execute(
+        result = await session.execute(
             text(
-                "SELECT id, name FROM agents WHERE name = ANY(:names) AND is_system_agent = true AND is_active = true"
-            ),
-            {"names": agent_names},
-        )
-        name_to_id = {r.name: r.id for r in rows}
-
-        for agent_name in agent_names:
-            agent_id = name_to_id.get(agent_name)
-            if not agent_id:
-                continue
-            result = await session.execute(
-                text(
-                    "INSERT INTO prompt_configs "
-                    "(id, agent_id, user_id, block_ids, configuration_source, revision, created_at, updated_at) "
-                    "VALUES (gen_random_uuid(), :agent_id, NULL, "
-                    "CAST(:block_ids AS jsonb), 'system_default', 1, "
-                    "CURRENT_TIMESTAMP, CURRENT_TIMESTAMP) "
-                    "ON CONFLICT (agent_id) WHERE user_id IS NULL DO UPDATE SET "
-                    "block_ids = EXCLUDED.block_ids, "
-                    "revision = prompt_configs.revision + 1, "
-                    "updated_at = CURRENT_TIMESTAMP "
-                    "WHERE prompt_configs.configuration_source = 'system_default' "
-                    "AND prompt_configs.block_ids IS DISTINCT FROM EXCLUDED.block_ids"
-                ),
-                {
-                    "agent_id": agent_id,
-                    "block_ids": json.dumps(
-                        [
-                            *get_agent_blocks_with_overrides(
-                                agent_name,
-                                role=agent_roles[agent_name],
-                                prompt_block_overrides=prompt_block_overrides,
-                            ),
-                            *get_default_dynamic_block_ids(
-                                agent_name,
-                                prompt_block_overrides=prompt_block_overrides,
-                            ),
-                        ]
-                    ),
-                },
+                "SELECT agents.id, agents.name, agents.is_system_agent, prompt_configs.block_ids "
+                "FROM agents LEFT JOIN prompt_configs ON prompt_configs.agent_id = agents.id "
+                "AND prompt_configs.user_id IS NULL WHERE agents.is_active = true ORDER BY agents.id"
             )
-            synced += result.rowcount or 0
-
+        )
+        for row in result:
+            if row.is_system_agent and row.name not in system_roles:
+                raise ValueError(f"Active system agent {row.name!r} has no registered implementation")
+            role = system_roles[row.name] if row.is_system_agent else ExecutionType.SUB_AGENT.value
+            catalog = build_agent_prompt_block_catalog(
+                agent_name=row.name,
+                owner_agent_id=row.id,
+                role=role,
+                db_prompt_blocks=prompt_rows,
+            )
+            block_ids = (
+                default_prompt_block_ids(catalog)
+                if row.block_ids is None
+                else validate_prompt_block_ids(row.block_ids, field_name="prompt_configs.block_ids")
+            )
+            snapshot_blocks = prompt_block_snapshots(catalog, block_ids)
+            snapshot_block_ids.update(block["block_id"] for block in snapshot_blocks)
+            synced += await db.seed_agent_prompt_snapshot_in_session(
+                session,
+                agent_id=row.id,
+                block_ids=block_ids,
+                snapshot_blocks=snapshot_blocks,
+                actor_user_id=None,
+            )
         await session.commit()
+    await invalidate_prompt_state_caches(snapshot_block_ids)
     return synced
 
 
@@ -769,7 +749,7 @@ async def bootstrap_tenant(db: Any) -> BootstrapResult:
     try:
         result.prompt_defaults_seeded = await _sync_prompt_defaults(db)
     except (RuntimeError, ValueError, OSError, SQLAlchemyError, AsyncPGDataError) as e:
-        result.warnings.append(f"Prompt default sync failed: {e}")
+        result.errors.append(f"Prompt snapshot sync failed: {e}")
         logger.warning(f"Tenant bootstrap: prompt default sync failed: {e}")
 
     try:

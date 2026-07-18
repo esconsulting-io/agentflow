@@ -6,9 +6,12 @@ from framework.models.enums import ExecutionType
 from framework.prompts.block_registry import PromptBlockRegistration, PromptBlockRegistry
 from framework.prompts.catalog import (
     assign_prompt_block_slots,
+    build_agent_prompt_block_catalog,
     build_prompt_block_catalog,
+    default_prompt_block_ids,
     project_prompt_block_ids,
     prompt_block_catalog_item,
+    prompt_block_snapshots,
     prompt_catalog_revision,
     resolve_effective_prompt_block_ids,
 )
@@ -282,7 +285,7 @@ def test_catalog_items_carry_shared_baseline_for_registered_shared_and_shadowed_
         agent_name="PromptAgent",
         role=ExecutionType.AGENT,
         db_prompt_blocks=[shadow_row, orphan_row, shared_row],
-        shared_block_names=frozenset({"shadowed_block"}),
+        shared_block_enabled={"shadowed_block": True},
     )
     baselines = {item.id: item.has_shared_baseline for item in built}
 
@@ -293,3 +296,101 @@ def test_catalog_items_carry_shared_baseline_for_registered_shared_and_shadowed_
     assert baselines["shared_block"] is True
     assert baselines["shadowed_block"] is True
     assert baselines["orphan_block"] is False
+
+
+def test_default_snapshot_freezes_effective_authored_blocks_in_order() -> None:
+    catalog = assign_prompt_block_slots(
+        [
+            _item("first", configurable=True),
+            _item("locked", configurable=False),
+            _item("live_context", configurable=False, block_type="dynamic"),
+            _item("disabled", configurable=True, enabled=False),
+        ]
+    )
+
+    selected_ids = default_prompt_block_ids(catalog)
+    snapshots = prompt_block_snapshots(catalog, selected_ids)
+
+    assert selected_ids == ["first"]
+    assert [snapshot["block_id"] for snapshot in snapshots] == ["first", "locked", "live_context"]
+    assert snapshots[0]["body"] == "first body"
+    assert snapshots[1]["body"] == "locked body"
+    assert snapshots[2]["body"] is None
+    assert all("action" not in snapshot and "expected_revision" not in snapshot for snapshot in snapshots)
+
+
+def test_agent_catalog_prefers_snapshot_over_later_shared_edit() -> None:
+    shared = {
+        "name": "tenant_rules",
+        "description": "Shared rules",
+        "message": "system",
+        "type": "static",
+        "mode": "cached",
+        "scope": "conversation",
+        "tags": [],
+        "order": 10,
+        "ttl": None,
+        "agents": [],
+        "owner_agent_id": None,
+        "enabled": True,
+        "revision": 2,
+        "body": "Centrally edited body",
+    }
+    snapshot = {
+        **shared,
+        "id": "agent-snapshot",
+        "owner_agent_id": "agent-1",
+        "revision": 1,
+        "body": "Body at agent creation",
+    }
+
+    catalog = build_agent_prompt_block_catalog(
+        agent_name="PromptAgent",
+        owner_agent_id="agent-1",
+        role=ExecutionType.AGENT,
+        db_prompt_blocks=[shared, snapshot],
+    )
+
+    tenant_rules = next(item for item in catalog if item.id == "tenant_rules")
+    assert tenant_rules.body == "Body at agent creation"
+    assert tenant_rules.ownership == "agent"
+
+
+def test_agent_catalog_does_not_offer_a_disabled_shared_baseline_for_reset() -> None:
+    shared = {
+        "name": "tenant_rules",
+        "description": "Disabled shared rules",
+        "message": "system",
+        "type": "static",
+        "mode": "cached",
+        "scope": "conversation",
+        "tags": [],
+        "order": 10,
+        "ttl": None,
+        "agents": [],
+        "owner_agent_id": None,
+        "enabled": False,
+        "revision": 3,
+        "body": "Disabled central rules",
+    }
+    snapshot = {
+        **shared,
+        "id": "agent-snapshot",
+        "description": "Creation-time rules",
+        "owner_agent_id": "agent-1",
+        "enabled": True,
+        "revision": 1,
+        "body": "Creation-time rules",
+    }
+
+    catalog = build_agent_prompt_block_catalog(
+        agent_name="PromptAgent",
+        owner_agent_id="agent-1",
+        role=ExecutionType.AGENT,
+        db_prompt_blocks=[shared, snapshot],
+    )
+
+    tenant_rules = next(item for item in catalog if item.id == "tenant_rules")
+    assert tenant_rules.enabled is True
+    assert tenant_rules.body == "Creation-time rules"
+    assert tenant_rules.has_shared_baseline is False

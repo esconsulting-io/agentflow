@@ -13,10 +13,10 @@ each tenant gets their own PostgreSQL database. This means:
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
-from contextlib import AbstractAsyncContextManager, nullcontext
+from contextlib import AbstractAsyncContextManager
 from datetime import datetime
 import json
-from typing import Any, cast as typing_cast
+from typing import TYPE_CHECKING, Any, cast as typing_cast
 import uuid
 
 from sqlalchemy import Integer, and_, case, cast, desc, exists, func, or_, select, text
@@ -107,6 +107,9 @@ from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
+
+if TYPE_CHECKING:
+    from framework.prompts.catalog import PromptBlockSnapshot
 
 logger = get_logger()
 _SETTINGS_MISSING: object = object()
@@ -2814,6 +2817,87 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to list tenant-default prompt configs: {e}")
             raise
 
+    async def seed_agent_prompt_snapshot_in_session(
+        self,
+        session: AsyncSession,
+        *,
+        agent_id: str,
+        block_ids: list[str],
+        snapshot_blocks: list[PromptBlockSnapshot],
+        actor_user_id: str | None,
+        configuration_source: str = "system_default",
+    ) -> int:
+        """Create the missing config and agent-owned block snapshots in one transaction.
+
+        Existing config and owned rows are never updated. This makes the helper
+        safe for both new-agent creation and idempotent tenant backfill.
+        """
+        # Bootstrap can run concurrently on several service instances. Lock the
+        # stable parent row so only one transaction can observe a missing seed.
+        await session.execute(select(Agent.id).where(Agent.id == agent_id).with_for_update())
+        config_result = await session.execute(
+            select(PromptConfig.id).where(
+                PromptConfig.agent_id == agent_id,
+                PromptConfig.user_id.is_(None),
+            )
+        )
+        config_exists = config_result.scalar_one_or_none() is not None
+        owned_result = await session.execute(
+            select(PromptBlock.name).where(
+                PromptBlock.owner_agent_id == agent_id,
+                PromptBlock.is_active.is_(True),
+            )
+        )
+        owned_names = set(owned_result.scalars().all())
+        now = utc_now_naive()
+        changed = 0
+        if not config_exists:
+            session.add(
+                PromptConfig(
+                    agent_id=agent_id,
+                    user_id=None,
+                    block_ids=block_ids,
+                    custom_instructions=None,
+                    configuration_source=configuration_source,
+                    revision=1,
+                    created_by_user_id=actor_user_id,
+                    created_at=now,
+                    updated_at=now,
+                )
+            )
+            changed += 1
+        for block in snapshot_blocks:
+            block_id = block["block_id"]
+            if block_id in owned_names:
+                continue
+            session.add(
+                PromptBlock(
+                    id=uuid.uuid4(),
+                    name=block_id,
+                    owner_agent_id=agent_id,
+                    description=block["description"],
+                    message=block["message"],
+                    block_type=block["type"],
+                    mode=block["mode"],
+                    scope=block["scope"],
+                    tags=block["tags"],
+                    order_index=block["order"],
+                    ttl=block["ttl"],
+                    agents=[],
+                    body=block["body"],
+                    previous=None,
+                    enabled=block["enabled"],
+                    revision=1,
+                    created_by_user_id=actor_user_id,
+                    created_at=now,
+                    updated_at=now,
+                    is_active=True,
+                )
+            )
+            owned_names.add(block_id)
+            changed += 1
+        return changed
+
     async def publish_tenant_prompt_config(
         self,
         *,
@@ -2821,11 +2905,10 @@ class PostgreSQLDatabase(
         block_ids: list[str],
         custom_instructions: str | None,
         actor_user_id: str,
-        expected_revision: int | None,
+        expected_revision: int,
         block_mutations: list[dict[str, Any]],
         configuration_source: str = "tenant_custom",
         db_backed_block_ids: list[str],
-        session: AsyncSession | None = None,
     ) -> PromptConfigData:
         """Atomically publish tenant composition plus agent-owned block shadows.
 
@@ -2834,35 +2917,22 @@ class PostgreSQLDatabase(
         rows are verified inside this transaction so a concurrent delete
         cannot commit a composition referencing a deleted block.
 
-        When ``session`` is supplied the write joins that caller's transaction
-        and is never committed here, so an enclosing unit of work (e.g. atomic
-        sub-agent creation) rolls the whole thing back on failure. When omitted
-        the method owns its session and commits once.
         """
-        owns_session = session is None
         try:
-            async with self.async_session_factory() if owns_session else nullcontext(session) as session:
-                # Serialize the first publish for an agent as well as updates
-                # to an existing config row. Without this parent-row lock,
-                # two concurrent first publishes can both observe no
-                # ``prompt_configs(user_id IS NULL)`` row and race the unique
-                # insert instead of participating in the same CAS contract.
-                await session.execute(select(Agent.id).where(Agent.id == agent_id).with_for_update())
+            async with self.async_session_factory() as session:
                 config_result = await session.execute(
                     select(PromptConfig)
+                    .join(Agent, Agent.id == PromptConfig.agent_id)
                     .where(PromptConfig.agent_id == agent_id, PromptConfig.user_id.is_(None))
-                    .with_for_update()
+                    .with_for_update(of=(Agent, PromptConfig))
                 )
                 db_config = config_result.scalar_one_or_none()
-                if db_config is None:
-                    if expected_revision is not None:
-                        raise PromptRevisionConflict(resource_id=agent_id, current_revision=None)
-                elif expected_revision is None or typing_cast(int, db_config.revision) != expected_revision:
+                if db_config is None or typing_cast(int, db_config.revision) != expected_revision:
                     raise PromptRevisionConflict(
                         resource_id=agent_id,
-                        current_revision=db_config.revision,
-                        last_updated=db_config.updated_at,
-                        updated_by=db_config.created_by_user_id,
+                        current_revision=db_config.revision if db_config is not None else None,
+                        last_updated=db_config.updated_at if db_config is not None else None,
+                        updated_by=db_config.created_by_user_id if db_config is not None else None,
                     )
 
                 now = utc_now_naive()
@@ -2985,38 +3055,23 @@ class PostgreSQLDatabase(
                     if missing:
                         raise PromptRevisionConflict(resource_id=missing[0], current_revision=None)
 
-                if db_config is None:
-                    db_config = PromptConfig(
-                        agent_id=agent_id,
-                        user_id=None,
-                        block_ids=block_ids,
-                        custom_instructions=custom_instructions,
-                        configuration_source=configuration_source,
-                        revision=1,
-                        created_by_user_id=actor_user_id,
-                        created_at=now,
-                        updated_at=now,
-                    )
-                    session.add(db_config)
+                current_block_ids = typing_cast(list[str], db_config.block_ids)
+                current_custom_instructions = typing_cast(str | None, db_config.custom_instructions)
+                current_configuration_source = typing_cast(str, db_config.configuration_source)
+                config_changed = (
+                    current_block_ids != block_ids
+                    or current_custom_instructions != custom_instructions
+                    or current_configuration_source != configuration_source
+                )
+                if config_changed or changed:
+                    db_config.block_ids = block_ids
+                    db_config.custom_instructions = custom_instructions
+                    db_config.configuration_source = configuration_source
+                    db_config.revision += 1
+                    db_config.created_by_user_id = actor_user_id
+                    db_config.updated_at = now
                     changed = True
-                else:
-                    current_block_ids = typing_cast(list[str] | None, db_config.block_ids)
-                    current_custom_instructions = typing_cast(str | None, db_config.custom_instructions)
-                    current_configuration_source = typing_cast(str, db_config.configuration_source)
-                    config_changed = (
-                        list(current_block_ids or []) != block_ids
-                        or current_custom_instructions != custom_instructions
-                        or current_configuration_source != configuration_source
-                    )
-                    if config_changed or changed:
-                        db_config.block_ids = block_ids
-                        db_config.custom_instructions = custom_instructions
-                        db_config.configuration_source = configuration_source
-                        db_config.revision += 1
-                        db_config.created_by_user_id = actor_user_id
-                        db_config.updated_at = now
-                        changed = True
-                if changed and owns_session:
+                if changed:
                     await session.commit()
                 return self._prompt_config_to_data(db_config)
         except PromptRevisionConflict:

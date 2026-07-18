@@ -174,8 +174,9 @@ def test_prompt_configuration_response_requires_effective_projection_and_catalog
         block_ids=["role"],
         effective_block_ids=["locked", "role"],
         scope="tenant_default",
-        configuration_source="tenant_custom",
+        configuration_source="user",
         revision=3,
+        last_updated="2026-07-13T12:00:00+00:00",
         catalog_revision=CATALOG_REVISION,
     )
     assert response.effective_block_ids == ["locked", "role"]
@@ -187,7 +188,7 @@ def test_prompt_configuration_response_requires_effective_projection_and_catalog
                 "block_ids": [],
                 "effective_block_ids": [],
                 "scope": "defaults",
-                "configuration_source": "builtin_default",
+                "configuration_source": "system",
             }
         )
 
@@ -221,7 +222,7 @@ def test_saved_config_fails_loudly_on_dangling_reference() -> None:
             {
                 "block_ids": ["role", "deleted-db-block"],
                 "last_updated": "2026-07-13T12:00:00+00:00",
-                "configuration_source": "tenant_custom",
+                "configuration_source": "user",
                 "revision": 3,
             },
             catalog=catalog,
@@ -243,7 +244,7 @@ async def test_load_config_rejects_legacy_virtual_custom_instructions(
                 "block_ids": ["role"],
                 "custom_instructions": "Legacy",
                 "last_updated": "2026-07-13T12:00:00+00:00",
-                "configuration_source": "tenant_custom",
+                "configuration_source": "user",
                 "revision": 3,
             }
         ),
@@ -369,6 +370,7 @@ async def test_root_full_preview_wrapper_uses_selected_agent(monkeypatch: pytest
         system_prompt="System",
         messages=[{"role": "system", "content": "System"}],
         tokens_estimated=2,
+        assigned_blocks=[{"block_id": "role", "label": "Role"}],
         rendered_blocks=[{"block_id": "role", "body": "Role"}],
     )
     preview = AsyncMock(return_value=expected)
@@ -402,6 +404,7 @@ async def test_subagent_full_preview_wrapper_uses_canonical_selected_subagent(
         system_prompt="Sub system",
         messages=[{"role": "system", "content": "Sub system"}],
         tokens_estimated=3,
+        assigned_blocks=[{"block_id": "role", "label": "Role"}],
         rendered_blocks=[{"block_id": "role", "body": "Sub role"}],
     )
     preview = AsyncMock(return_value=expected)
