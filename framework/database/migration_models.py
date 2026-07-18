@@ -1255,6 +1255,7 @@ class MentionTypeModel(Base):
         CheckConstraint("key ~ '^[a-z0-9_]+$'", name="check_mention_types_key"),
         CheckConstraint("provider_key ~ '^[a-z0-9_]+$'", name="check_mention_types_provider_key"),
         CheckConstraint("length(btrim(trigger)) > 0", name="check_mention_types_trigger_nonempty"),
+        CheckConstraint("trigger IN ('@', '#', '/')", name="check_mention_types_trigger_allowed"),
         Index("idx_mention_types_key", "key", unique=True, postgresql_where=sa.text("is_active = true")),
         Index("idx_mention_types_is_active", "is_active"),
         Index("idx_mention_types_trigger", "trigger"),

@@ -1,6 +1,6 @@
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, cast
 from uuid import UUID
 
 from framework.mentions.defaults import (
@@ -8,7 +8,7 @@ from framework.mentions.defaults import (
     get_builtin_mention_by_key,
     get_builtin_mention_definitions,
 )
-from framework.mentions.models import MentionDefinition
+from framework.mentions.models import MentionDefinition, MentionTrigger
 
 
 def _custom_ref_config(definition_id: str, key: str) -> dict[str, str]:
@@ -37,7 +37,7 @@ def _row_to_definition(row: dict[str, Any]) -> MentionDefinition:
         key=key,
         label=_row_string(row, "label"),
         description=_row_string(row, "description"),
-        trigger=_row_string(row, "trigger"),
+        trigger=cast(MentionTrigger, _row_string(row, "trigger")),
         icon=_row_string(row, "icon"),
         icon_color=_row_string(row, "icon_color"),
         provider_key=_row_string(row, "provider_key"),

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from types import SimpleNamespace
+from typing import get_args
 
 from fastapi import HTTPException
 from fastapi.security import HTTPAuthorizationCredentials
@@ -20,14 +21,23 @@ from app.endpoints.mention_types import (
     _list_agent_mention_types,
     _validate_definition_payload,
     get_agent_mention_manifest,
+    get_mention_data_object_catalog,
+    get_mention_data_objects,
     preview_mention_data_object,
     update_mention_type_availability,
 )
 from app.endpoints.shared import AgentConfigUpdate
 from framework.context.resolvers.dynamic_mentions import resolve_dynamic_mention_entities
-from framework.mentions.catalog import get_mention_type, mention_type_to_dict
+from framework.mentions.catalog import get_mention_type, list_mention_types, mention_type_to_dict
 from framework.mentions.defaults import get_builtin_mention_definitions
-from framework.mentions.models import MentionDataObject, MentionDefinition, MentionSearchContext
+from framework.mentions.models import (
+    MENTION_TRIGGER_OPTIONS,
+    DataObjectMentionConfig,
+    MentionDataObject,
+    MentionDefinition,
+    MentionSearchContext,
+    MentionTrigger,
+)
 from framework.mentions.providers import (
     MentionProviderError,
     get_provider,
@@ -151,6 +161,68 @@ class _MentionReferenceDb:
 
 def _load_syncly_mention_pack() -> None:
     import content_packs.syncly.mentions.MENTIONS  # noqa: F401
+
+
+def test_mention_editor_options_return_backend_owned_trigger_catalog():
+    response = mention_types_endpoint.get_mention_type_editor_options()
+
+    assert response.model_dump(mode="json") == {
+        "allowed_triggers": [
+            {"value": "@", "label": "At mention", "description": "Mention records and people with @."},
+            {"value": "#", "label": "Hash mention", "description": "Mention channels and grouped records with #."},
+            {"value": "/", "label": "Slash mention", "description": "Mention files and knowledge sources with /."},
+        ],
+        "default_trigger": "@",
+    }
+
+
+def test_mention_trigger_options_match_domain_literal_exactly():
+    assert tuple(option.value for option in MENTION_TRIGGER_OPTIONS) == get_args(MentionTrigger)
+
+
+@pytest.mark.parametrize("request_type", [MentionTypeCreateRequest, MentionTypeUpdateRequest])
+def test_mention_write_requests_reject_triggers_outside_editor_catalog(request_type):
+    payload = {"trigger": "!"}
+    if request_type is MentionTypeCreateRequest:
+        payload.update({"key": "support_ticket", "label": "Support ticket"})
+
+    with pytest.raises(ValueError, match="trigger"):
+        request_type.model_validate(payload)
+
+
+@pytest.mark.asyncio
+async def test_custom_slash_mention_coexists_with_builtin_slash_mentions():
+    class _SlashMentionDb(_ListMentionDb):
+        async def list_db_mention_types(self):
+            rows = await super().list_db_mention_types()
+            return [{**row, "trigger": "/"} for row in rows]
+
+    definitions = await list_mention_types(_SlashMentionDb())
+
+    slash_keys = {definition.key for definition in definitions if definition.trigger == "/"}
+    assert {"file", "knowledge_base", "support_ticket"} <= slash_keys
+
+
+def test_data_object_config_bounds_and_orders_hover_fields():
+    config = DataObjectMentionConfig.model_validate(
+        {
+            "schema_slug": "orders",
+            "label_field": "order_number",
+            "subtitle_fields": ["status"],
+            "hover_fields": ["customer_name", "total", "status"],
+            "search_fields": ["order_number"],
+            "context_fields": ["notes"],
+        }
+    )
+
+    assert config.hover_fields == ["customer_name", "total", "status"]
+    with pytest.raises(ValueError, match="at most 6"):
+        DataObjectMentionConfig.model_validate(
+            {
+                **config.model_dump(mode="python"),
+                "hover_fields": [f"field_{index}" for index in range(7)],
+            }
+        )
 
 
 @pytest.mark.asyncio
@@ -328,6 +400,7 @@ async def test_create_endpoint_returns_saved_edit_config(monkeypatch):
     request = MentionTypeCreateRequest(
         key="priority",
         label="Priority",
+        trigger="/",
         provider_key="static",
         source_config={"options": [{"id": "high", "name": "High"}]},
     )
@@ -337,6 +410,7 @@ async def test_create_endpoint_returns_saved_edit_config(monkeypatch):
     class _Db:
         async def create_db_mention_type(self, **kwargs):
             assert kwargs["created_by_user_id"] == "auth0|user"
+            assert kwargs["trigger"] == "/"
             assert kwargs["source_config"] == request.source_config
             return {"id": "11111111-2222-4333-8444-555555555555"}
 
@@ -936,20 +1010,37 @@ async def test_slack_user_search_uses_current_api_schema(monkeypatch):
 async def test_syncly_data_object_provider_lists_searches_and_hydrates_records(monkeypatch):
     _load_syncly_mention_pack()
     calls: list[tuple[str, dict]] = []
+    long_hover_label = "Status " + ("label" * 20)
+    long_hover_value = "Escalated " + ("value" * 60)
 
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
         calls.append((operation_name, variables or {}))
         assert kwargs["prefer_internal_auth"] is True
         assert kwargs["max_attempts"] == 1
-        if operation_name == "ListMentionDataObjects":
+        if operation_name == "ListMentionDataObjectCatalog":
             return {
-                "dataObjects": [
+                "dataObjectMentionCatalog": [
                     {
                         "slug": "cases",
                         "name": "Cases",
                         "objectType": "managed",
-                        "primaryKeyField": "case_id",
+                        "mentionSupported": True,
+                        "mentionUnsupportedReasonCode": None,
+                        "mentionUnsupportedReason": None,
+                        "primaryKeyFields": ["tenant_id", "case_id"],
+                        "warnings": [],
                         "fields": [
+                            {
+                                "id": "tenant_id",
+                                "label": "Tenant ID",
+                                "dataType": "string",
+                                "searchable": False,
+                                "filterable": True,
+                                "isPrimaryKey": True,
+                                "mentionSupported": True,
+                                "mentionUnsupportedReasonCode": None,
+                                "mentionUnsupportedReason": None,
+                            },
                             {
                                 "id": "case_id",
                                 "label": "Case ID",
@@ -957,6 +1048,9 @@ async def test_syncly_data_object_provider_lists_searches_and_hydrates_records(m
                                 "searchable": True,
                                 "filterable": True,
                                 "isPrimaryKey": True,
+                                "mentionSupported": True,
+                                "mentionUnsupportedReasonCode": None,
+                                "mentionUnsupportedReason": None,
                             },
                             {
                                 "id": "subject",
@@ -965,6 +1059,42 @@ async def test_syncly_data_object_provider_lists_searches_and_hydrates_records(m
                                 "searchable": True,
                                 "filterable": True,
                                 "isPrimaryKey": False,
+                                "mentionSupported": True,
+                                "mentionUnsupportedReasonCode": None,
+                                "mentionUnsupportedReason": None,
+                            },
+                            {
+                                "id": "case_number",
+                                "label": "Case Number",
+                                "dataType": "string",
+                                "searchable": True,
+                                "filterable": True,
+                                "isPrimaryKey": False,
+                                "mentionSupported": True,
+                                "mentionUnsupportedReasonCode": None,
+                                "mentionUnsupportedReason": None,
+                            },
+                            {
+                                "id": "status",
+                                "label": long_hover_label,
+                                "dataType": "string",
+                                "searchable": True,
+                                "filterable": True,
+                                "isPrimaryKey": False,
+                                "mentionSupported": True,
+                                "mentionUnsupportedReasonCode": None,
+                                "mentionUnsupportedReason": None,
+                            },
+                            {
+                                "id": "description",
+                                "label": "Description",
+                                "dataType": "string",
+                                "searchable": True,
+                                "filterable": True,
+                                "isPrimaryKey": False,
+                                "mentionSupported": True,
+                                "mentionUnsupportedReasonCode": None,
+                                "mentionUnsupportedReason": None,
                             },
                         ],
                     }
@@ -972,32 +1102,51 @@ async def test_syncly_data_object_provider_lists_searches_and_hydrates_records(m
             }
         if operation_name == "SearchMentionDataObject":
             assert "searchDataObjectRecords" in query
+            assert "fields {" in query
             return {
                 "searchDataObjectRecords": {
+                    "fields": [
+                        {
+                            "id": field_id,
+                            "label": label,
+                            "dataType": "string",
+                            "searchable": True,
+                            "filterable": True,
+                            "isPrimaryKey": False,
+                        }
+                        for field_id, label in (
+                            ("subject", "Subject"),
+                            ("status", long_hover_label),
+                            ("description", "Description"),
+                            ("case_number", "Case Number"),
+                        )
+                    ],
                     "data": [
                         {
-                            "id": "case-1",
+                            "id": "ck1.opaque-case-reference",
                             "data": {
+                                "tenant_id": "tenant-a",
                                 "case_id": "case-1",
                                 "case_number": "000123",
                                 "subject": "Login broken",
-                                "status": "Escalated",
+                                "status": long_hover_value,
                                 "description": "Customer cannot sign in.",
                             },
                         }
-                    ]
+                    ],
                 }
             }
         assert operation_name == "HydrateMentionDataObject"
         assert "dataObjectRecord" in query
         return {
             "dataObjectRecord": {
-                "id": "case-1",
+                "id": "ck1.opaque-case-reference",
                 "data": {
+                    "tenant_id": "tenant-a",
                     "case_id": "case-1",
                     "case_number": "000123",
                     "subject": "Login broken",
-                    "status": "Escalated",
+                    "status": long_hover_value,
                     "description": "Customer cannot sign in.",
                 },
             }
@@ -1018,8 +1167,9 @@ async def test_syncly_data_object_provider_lists_searches_and_hydrates_records(m
             "schema_slug": "cases",
             "label_field": "subject",
             "subtitle_fields": ["status"],
+            "hover_fields": ["status", "description"],
             "search_fields": ["subject", "case_number"],
-            "context_fields": ["case_number", "subject", "status", "description"],
+            "context_fields": ["case_number", "subject", "status"],
             "filters": {
                 "join": "and",
                 "filters": [{"field": "status", "operator": "not_equals", "value": "Closed"}],
@@ -1028,17 +1178,24 @@ async def test_syncly_data_object_provider_lists_searches_and_hydrates_records(m
     )
 
     options = await search_mentions(definition, query="login", limit=5)
-    hydrated = await hydrate_mention_context(definition, ref_id="case-1")
+    hydrated = await hydrate_mention_context(definition, ref_id="ck1.opaque-case-reference")
 
     assert [item.slug for item in data_objects] == ["cases"]
-    assert [option["id"] for option in options] == ["case-1"]
+    assert data_objects[0].primary_key_fields == ["tenant_id", "case_id"]
+    assert [option["id"] for option in options] == ["ck1.opaque-case-reference"]
     assert options[0]["name"] == "Login broken"
-    assert options[0]["subtitle"] == "Escalated"
+    assert options[0]["subtitle"] == long_hover_value
+    assert options[0]["hover"] == {
+        "fields": [
+            {"label": long_hover_label[:80], "value": long_hover_value[:240]},
+            {"label": "Description", "value": "Customer cannot sign in."},
+        ]
+    }
     assert hydrated is not None
     assert "Login broken" in hydrated["content"]
-    assert "Customer cannot sign in." in hydrated["content"]
+    assert "Customer cannot sign in." not in hydrated["content"]
     assert calls == [
-        ("ListMentionDataObjects", {}),
+        ("ListMentionDataObjectCatalog", {}),
         (
             "SearchMentionDataObject",
             {
@@ -1046,7 +1203,7 @@ async def test_syncly_data_object_provider_lists_searches_and_hydrates_records(m
                     "schemaSlug": "cases",
                     "query": "login",
                     "searchFields": ["subject", "case_number"],
-                    "fields": ["subject", "status", "case_number", "description"],
+                    "fields": ["subject", "status", "description", "case_number"],
                     "limit": 5,
                     "filters": {
                         "join": "and",
@@ -1060,12 +1217,81 @@ async def test_syncly_data_object_provider_lists_searches_and_hydrates_records(m
             {
                 "input": {
                     "schemaSlug": "cases",
-                    "recordId": "case-1",
-                    "fields": ["subject", "status", "case_number", "description"],
+                    "recordId": "ck1.opaque-case-reference",
+                    "fields": ["subject", "case_number", "status"],
                 }
             },
         ),
     ]
+
+
+@pytest.mark.parametrize(
+    ("field_descriptors", "error_pattern"),
+    [
+        (
+            [
+                {
+                    "id": "subject",
+                    "label": "Subject",
+                    "dataType": "string",
+                    "searchable": True,
+                    "filterable": True,
+                    "isPrimaryKey": False,
+                }
+            ],
+            "missing selected fields: 'status'",
+        ),
+        (
+            [
+                {
+                    "id": "subject",
+                    "label": "Subject",
+                    "dataType": "string",
+                    "searchable": "yes",
+                    "filterable": True,
+                    "isPrimaryKey": False,
+                }
+            ],
+            "searchDataObjectRecords.fields\\[0\\].searchable.*boolean",
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_syncly_data_object_search_rejects_malformed_same_response_field_descriptors(
+    monkeypatch,
+    field_descriptors,
+    error_pattern,
+):
+    _load_syncly_mention_pack()
+    calls: list[str] = []
+
+    async def fake_execute_graphql(operation_name, _query, _variables, **_kwargs):
+        calls.append(operation_name)
+        return {"searchDataObjectRecords": {"fields": field_descriptors, "data": []}}
+
+    monkeypatch.setattr(
+        "content_packs.syncly.mentions.data_object_provider.execute_graphql",
+        fake_execute_graphql,
+    )
+    provider = get_provider("syncly_data_object")
+    definition = MentionDefinition(
+        id="9f07e681-ae50-4719-96bc-92ddc08723e8",
+        key="support_case",
+        label="Support case",
+        provider_key="syncly_data_object",
+        source_config={
+            "schema_slug": "cases",
+            "label_field": "subject",
+            "hover_fields": ["status"],
+            "search_fields": ["subject"],
+            "context_fields": ["subject"],
+        },
+    )
+
+    with pytest.raises(MentionProviderError, match=error_pattern):
+        await provider.search(definition, query="login", limit=5)
+
+    assert calls == ["SearchMentionDataObject"]
 
 
 @pytest.mark.asyncio
@@ -1080,7 +1306,11 @@ async def test_syncly_data_object_provider_validates_saved_mapping_against_live_
                     "slug": "cases",
                     "name": "Cases",
                     "object_type": "managed",
-                    "primary_key_field": "case_id",
+                    "mention_supported": True,
+                    "mention_unsupported_reason_code": None,
+                    "mention_unsupported_reason": None,
+                    "primary_key_fields": ["case_id"],
+                    "warnings": [],
                     "fields": [
                         {
                             "id": "case_id",
@@ -1089,6 +1319,9 @@ async def test_syncly_data_object_provider_validates_saved_mapping_against_live_
                             "searchable": True,
                             "filterable": True,
                             "is_primary_key": True,
+                            "mention_supported": True,
+                            "mention_unsupported_reason_code": None,
+                            "mention_unsupported_reason": None,
                         },
                         {
                             "id": "subject",
@@ -1097,6 +1330,31 @@ async def test_syncly_data_object_provider_validates_saved_mapping_against_live_
                             "searchable": True,
                             "filterable": True,
                             "is_primary_key": False,
+                            "mention_supported": True,
+                            "mention_unsupported_reason_code": None,
+                            "mention_unsupported_reason": None,
+                        },
+                        {
+                            "id": "metadata",
+                            "label": "Metadata",
+                            "data_type": "json",
+                            "searchable": False,
+                            "filterable": False,
+                            "is_primary_key": False,
+                            "mention_supported": True,
+                            "mention_unsupported_reason_code": None,
+                            "mention_unsupported_reason": None,
+                        },
+                        {
+                            "id": "opaque_value",
+                            "label": "Opaque value",
+                            "data_type": "unknown",
+                            "searchable": False,
+                            "filterable": False,
+                            "is_primary_key": False,
+                            "mention_supported": True,
+                            "mention_unsupported_reason_code": None,
+                            "mention_unsupported_reason": None,
                         },
                     ],
                 }
@@ -1107,14 +1365,338 @@ async def test_syncly_data_object_provider_validates_saved_mapping_against_live_
     valid_config = {
         "schema_slug": "cases",
         "label_field": "subject",
+        "hover_fields": ["subject"],
         "search_fields": ["subject"],
         "context_fields": ["case_id", "subject"],
+        "filters": {"join": "and", "filters": [{"field": "case_id", "operator": "equals", "value": "1"}]},
     }
 
     await provider.validate_configurable_source_available(valid_config)
 
     with pytest.raises(MentionProviderError, match="unsupported fields"):
         await provider.validate_configurable_source_available({**valid_config, "search_fields": ["missing"]})
+
+    with pytest.raises(MentionProviderError, match="filters contains unsupported fields"):
+        await provider.validate_configurable_source_available(
+            {
+                **valid_config,
+                "filters": {"join": "and", "filters": [{"field": "missing", "operator": "equals", "value": "1"}]},
+            }
+        )
+
+    for role in ("subtitle_fields", "hover_fields"):
+        for field_id in ("metadata", "opaque_value"):
+            with pytest.raises(MentionProviderError, match=rf"{role} cannot select JSON or unknown fields"):
+                await provider.validate_configurable_source_available(
+                    {
+                        **valid_config,
+                        role: [field_id],
+                    }
+                )
+
+
+@pytest.mark.asyncio
+async def test_syncly_data_object_provider_preserves_unsupported_catalog_reasons(monkeypatch):
+    _load_syncly_mention_pack()
+    provider = get_provider("syncly_data_object")
+
+    async def list_data_objects():
+        return [
+            MentionDataObject.model_validate(
+                {
+                    "slug": "accounts",
+                    "name": "Accounts",
+                    "object_type": "managed",
+                    "mention_supported": True,
+                    "mention_unsupported_reason_code": None,
+                    "mention_unsupported_reason": None,
+                    "primary_key_fields": ["account_id"],
+                    "warnings": [],
+                    "fields": [
+                        {
+                            "id": "account_id",
+                            "label": "Account ID",
+                            "data_type": "string",
+                            "searchable": True,
+                            "filterable": True,
+                            "is_primary_key": True,
+                            "mention_supported": True,
+                            "mention_unsupported_reason_code": None,
+                            "mention_unsupported_reason": None,
+                        },
+                        {
+                            "id": "scaled_score",
+                            "label": "Scaled Score",
+                            "data_type": "number",
+                            "searchable": False,
+                            "filterable": False,
+                            "is_primary_key": False,
+                            "mention_supported": False,
+                            "mention_unsupported_reason_code": "derived_field_resolver_required",
+                            "mention_unsupported_reason": "Derived fields need a record-value resolver.",
+                        },
+                    ],
+                }
+            )
+        ]
+
+    monkeypatch.setattr(provider, "list_data_objects", list_data_objects)
+
+    with pytest.raises(MentionProviderError, match="Derived fields need a record-value resolver"):
+        await provider.validate_configurable_source_available(
+            {
+                "schema_slug": "accounts",
+                "label_field": "account_id",
+                "hover_fields": ["scaled_score"],
+                "search_fields": ["account_id"],
+                "context_fields": ["account_id"],
+            }
+        )
+
+
+@pytest.mark.asyncio
+async def test_syncly_data_object_provider_keeps_unsafe_ids_for_unsupported_catalog_fields(monkeypatch):
+    _load_syncly_mention_pack()
+    provider = get_provider("syncly_data_object")
+
+    async def fake_execute_graphql(operation_name, _query, _variables, **_kwargs):
+        assert operation_name == "ListMentionDataObjectCatalog"
+        return {
+            "dataObjectMentionCatalog": [
+                {
+                    "slug": "orders",
+                    "name": "Orders",
+                    "objectType": "managed",
+                    "mentionSupported": True,
+                    "mentionUnsupportedReasonCode": None,
+                    "mentionUnsupportedReason": None,
+                    "primaryKeyFields": ["order_id"],
+                    "fields": [
+                        {
+                            "id": "order_id",
+                            "label": "Order ID",
+                            "dataType": "string",
+                            "searchable": True,
+                            "filterable": True,
+                            "isPrimaryKey": True,
+                            "mentionSupported": True,
+                            "mentionUnsupportedReasonCode": None,
+                            "mentionUnsupportedReason": None,
+                        },
+                        {
+                            "id": "orders.scaled_total",
+                            "label": "Scaled total",
+                            "dataType": "number",
+                            "searchable": False,
+                            "filterable": False,
+                            "isPrimaryKey": False,
+                            "mentionSupported": False,
+                            "mentionUnsupportedReasonCode": "physical_column_required",
+                            "mentionUnsupportedReason": "A SQL-safe physical column is required.",
+                        },
+                    ],
+                    "warnings": [],
+                },
+                {
+                    "slug": "reservations",
+                    "name": "Reservations",
+                    "objectType": "managed",
+                    "mentionSupported": False,
+                    "mentionUnsupportedReasonCode": "primary_key_required",
+                    "mentionUnsupportedReason": "A stable primary key is required.",
+                    "primaryKeyFields": [],
+                    "fields": [
+                        {
+                            "id": "reservation.total",
+                            "label": "Reservation total",
+                            "dataType": "number",
+                            "searchable": False,
+                            "filterable": False,
+                            "isPrimaryKey": False,
+                            "mentionSupported": False,
+                            "mentionUnsupportedReasonCode": "physical_column_required",
+                            "mentionUnsupportedReason": "A SQL-safe physical column is required.",
+                        }
+                    ],
+                    "warnings": [],
+                },
+            ]
+        }
+
+    monkeypatch.setattr(
+        "content_packs.syncly.mentions.data_object_provider.execute_graphql",
+        fake_execute_graphql,
+    )
+
+    catalog = await provider.list_data_objects()
+
+    assert [item.slug for item in catalog] == ["orders", "reservations"]
+    assert [field.id for field in catalog[0].fields] == ["order_id", "orders.scaled_total"]
+    assert catalog[0].fields[1].mention_supported is False
+    assert catalog[1].mention_supported is False
+    assert [field.id for field in catalog[1].fields] == ["reservation.total"]
+
+    with pytest.raises(ValueError, match="supported data objects require at least one field"):
+        MentionDataObject.model_validate(
+            {
+                "slug": "orders",
+                "name": "Orders",
+                "object_type": "managed",
+                "mention_supported": True,
+                "primary_key_fields": ["order_id"],
+                "fields": [],
+            }
+        )
+
+
+@pytest.mark.asyncio
+async def test_data_object_catalog_route_preserves_unsupported_diagnostics(monkeypatch):
+    catalog = _data_object_route_catalog()
+
+    async def allow_admin(_current_user):
+        return None
+
+    async def bind_context(**_kwargs):
+        return None
+
+    monkeypatch.setattr(mention_types_endpoint, "_require_mention_type_admin", allow_admin)
+    monkeypatch.setattr(mention_types_endpoint, "set_request_tool_context", bind_context)
+    monkeypatch.setattr(
+        mention_types_endpoint,
+        "_get_syncly_data_object_provider",
+        lambda: SimpleNamespace(list_data_objects=lambda: _async_value(catalog)),
+    )
+
+    result = await get_mention_data_object_catalog(SimpleNamespace(), None)
+
+    assert [item.slug for item in result] == ["orders", "reservations"]
+    assert result[0].fields[1].mention_unsupported_reason_code == "derived_field_resolver_required"
+    assert "primary_key_field" not in result[0].model_dump(mode="json")
+    assert result[1].mention_unsupported_reason_code == "primary_key_required"
+    assert result[1].fields == []
+
+
+@pytest.mark.asyncio
+async def test_legacy_data_object_route_returns_only_selectable_objects_and_fields(monkeypatch):
+    catalog = [
+        *_data_object_route_catalog(),
+        _data_object_with_unavailable_primary_key("broken_primary_key", include_supported_field=True),
+        _data_object_with_unavailable_primary_key("no_supported_fields", include_supported_field=False),
+    ]
+
+    async def allow_admin(_current_user):
+        return None
+
+    async def bind_context(**_kwargs):
+        return None
+
+    monkeypatch.setattr(mention_types_endpoint, "_require_mention_type_admin", allow_admin)
+    monkeypatch.setattr(mention_types_endpoint, "set_request_tool_context", bind_context)
+    monkeypatch.setattr(
+        mention_types_endpoint,
+        "_get_syncly_data_object_provider",
+        lambda: SimpleNamespace(list_data_objects=lambda: _async_value(catalog)),
+    )
+
+    result = await get_mention_data_objects(SimpleNamespace(), None)
+
+    assert [item.slug for item in result] == ["orders"]
+    assert result[0].primary_key_field == "order_id"
+    assert result[0].primary_key_fields == ["order_id"]
+    assert [field.id for field in result[0].fields] == ["order_id"]
+
+
+async def _async_value(value):
+    return value
+
+
+def _data_object_route_catalog() -> list[MentionDataObject]:
+    supported_field = {
+        "id": "order_id",
+        "label": "Order ID",
+        "data_type": "string",
+        "searchable": True,
+        "filterable": True,
+        "is_primary_key": True,
+        "mention_supported": True,
+    }
+    unsupported_field = {
+        "id": "scaled_kpi",
+        "label": "Scaled KPI",
+        "data_type": "number",
+        "searchable": False,
+        "filterable": False,
+        "is_primary_key": False,
+        "mention_supported": False,
+        "mention_unsupported_reason_code": "derived_field_resolver_required",
+        "mention_unsupported_reason": "Derived fields need a record-value resolver.",
+    }
+    return [
+        MentionDataObject.model_validate(
+            {
+                "slug": "orders",
+                "name": "Orders",
+                "object_type": "managed",
+                "mention_supported": True,
+                "primary_key_fields": ["order_id"],
+                "fields": [supported_field, unsupported_field],
+            }
+        ),
+        MentionDataObject.model_validate(
+            {
+                "slug": "reservations",
+                "name": "Reservations",
+                "object_type": "managed",
+                "mention_supported": False,
+                "mention_unsupported_reason_code": "primary_key_required",
+                "mention_unsupported_reason": "A stable primary key is required.",
+                "primary_key_fields": [],
+                "fields": [],
+            }
+        ),
+    ]
+
+
+def _data_object_with_unavailable_primary_key(
+    slug: str,
+    *,
+    include_supported_field: bool,
+) -> MentionDataObject:
+    fields = [
+        {
+            "id": "record_id",
+            "label": "Record ID",
+            "data_type": "string",
+            "searchable": False,
+            "filterable": False,
+            "is_primary_key": True,
+            "mention_supported": False,
+            "mention_unsupported_reason_code": "physical_column_required",
+            "mention_unsupported_reason": "A synced physical primary key is required.",
+        }
+    ]
+    if include_supported_field:
+        fields.append(
+            {
+                "id": "name",
+                "label": "Name",
+                "data_type": "string",
+                "searchable": True,
+                "filterable": True,
+                "is_primary_key": False,
+                "mention_supported": True,
+            }
+        )
+    return MentionDataObject.model_validate(
+        {
+            "slug": slug,
+            "name": slug.replace("_", " ").title(),
+            "object_type": "managed",
+            "mention_supported": True,
+            "primary_key_fields": ["record_id"],
+            "fields": fields,
+        }
+    )
 
 
 @pytest.mark.asyncio
@@ -1130,8 +1712,19 @@ async def test_preview_data_object_mention_returns_options_and_exact_context(mon
     async def search(definition, **kwargs):
         assert definition.provider_key == "syncly_data_object"
         assert definition.key == "support_case"
+        assert definition.icon == "building_office"
+        assert definition.icon_color == "blue"
         assert kwargs["query"] == "login"
-        return [{"id": "case-1", "name": "Login broken", "metadata": {}}]
+        return [
+            {
+                "id": "case-1",
+                "name": "Login broken",
+                "icon": "building_office",
+                "icon_color": "blue",
+                "hover": {"fields": [{"label": "Status", "value": "Escalated"}]},
+                "metadata": {},
+            }
+        ]
 
     async def hydrate(definition, **kwargs):
         assert definition.source_config["schema_slug"] == "cases"
@@ -1146,6 +1739,8 @@ async def test_preview_data_object_mention_returns_options_and_exact_context(mon
     response = await preview_mention_data_object(
         MentionDataObjectPreviewRequest(
             mention_key="support_case",
+            icon="building_office",
+            icon_color="blue",
             source_config={
                 "schema_slug": "cases",
                 "label_field": "subject",
@@ -1164,8 +1759,9 @@ async def test_preview_data_object_mention_returns_options_and_exact_context(mon
                 "id": "case-1",
                 "name": "Login broken",
                 "subtitle": None,
-                "icon": None,
-                "icon_color": None,
+                "icon": "building_office",
+                "icon_color": "blue",
+                "hover": {"fields": [{"label": "Status", "value": "Escalated"}]},
                 "metadata": {},
             }
         ],

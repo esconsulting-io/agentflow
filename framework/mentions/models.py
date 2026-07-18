@@ -8,10 +8,12 @@ from urllib.parse import urlsplit
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
 
 MENTION_KEY_PATTERN = r"^[a-z0-9_]+$"
-MENTION_TRIGGER_MAX_CHARS = 4
+MentionTrigger = Literal["@", "#", "/"]
+DEFAULT_MENTION_TRIGGER: MentionTrigger = "@"
 _KEY_RE = re.compile(MENTION_KEY_PATTERN)
 _TOKEN_RE = re.compile(r"^[a-z0-9][a-z0-9_-]*$")
 _CLASS_TOKEN_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+_SQL_SAFE_FIELD_ID_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 
 def _validate_mention_key(value: str) -> str:
@@ -22,12 +24,29 @@ def _validate_mention_key(value: str) -> str:
     return value
 
 
-def _validate_mention_trigger(value: str) -> str:
+def _validate_mention_trigger(value: Any) -> Any:
+    if not isinstance(value, str):
+        return value
     if value != value.strip():
         raise ValueError("trigger cannot include leading or trailing whitespace")
     if any(ch.isspace() for ch in value):
         raise ValueError("trigger cannot contain whitespace")
     return value
+
+
+class MentionTriggerOption(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    value: MentionTrigger
+    label: str = Field(min_length=1, max_length=80)
+    description: str = Field(min_length=1, max_length=255)
+
+
+MENTION_TRIGGER_OPTIONS: tuple[MentionTriggerOption, ...] = (
+    MentionTriggerOption(value="@", label="At mention", description="Mention records and people with @."),
+    MentionTriggerOption(value="#", label="Hash mention", description="Mention channels and grouped records with #."),
+    MentionTriggerOption(value="/", label="Slash mention", description="Mention files and knowledge sources with /."),
+)
 
 
 class MentionDisplayConfig(BaseModel):
@@ -193,7 +212,7 @@ class MentionDefinition(BaseModel):
     key: str = Field(min_length=1, max_length=64, pattern=MENTION_KEY_PATTERN)
     label: str = Field(min_length=1, max_length=255)
     description: str = Field(default="", max_length=1024)
-    trigger: str = Field(default="@", min_length=1, max_length=MENTION_TRIGGER_MAX_CHARS)
+    trigger: MentionTrigger = DEFAULT_MENTION_TRIGGER
     icon: str = Field(default="keyword-tag", max_length=100)
     icon_color: str = Field(default="gray", max_length=64)
     provider_key: str = Field(min_length=1, max_length=64, pattern=MENTION_KEY_PATTERN)
@@ -214,7 +233,7 @@ class MentionDefinition(BaseModel):
     def _validate_key(cls, value: str) -> str:
         return _validate_mention_key(value)
 
-    @field_validator("trigger")
+    @field_validator("trigger", mode="before")
     @classmethod
     def _validate_trigger(cls, value: str) -> str:
         return _validate_mention_trigger(value)
@@ -296,6 +315,7 @@ class DataObjectMentionConfig(BaseModel):
     schema_slug: str = Field(min_length=1, max_length=255, pattern=r"^[A-Za-z_][A-Za-z0-9_-]*$")
     label_field: str = Field(min_length=1, max_length=255, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
     subtitle_fields: list[str] = Field(default_factory=list, max_length=3)
+    hover_fields: list[str] = Field(default_factory=list, max_length=6)
     search_fields: list[str] = Field(min_length=1, max_length=5)
     context_fields: list[str] = Field(min_length=1, max_length=20)
     filters: DataObjectMentionFilterGroup | None = None
@@ -307,7 +327,7 @@ class DataObjectMentionConfig(BaseModel):
             raise ValueError("must not include leading or trailing whitespace")
         return value
 
-    @field_validator("subtitle_fields", "search_fields", "context_fields")
+    @field_validator("subtitle_fields", "hover_fields", "search_fields", "context_fields")
     @classmethod
     def _validate_field_ids(cls, values: list[str]) -> list[str]:
         if len(set(values)) != len(values):
@@ -323,6 +343,7 @@ class DataObjectMentionConfig(BaseModel):
         selected_fields = {
             self.label_field,
             *self.subtitle_fields,
+            *self.hover_fields,
             *self.search_fields,
             *self.context_fields,
         }
@@ -334,12 +355,44 @@ class DataObjectMentionConfig(BaseModel):
 class MentionDataObjectField(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True)
 
-    id: str = Field(min_length=1, max_length=255, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
+    id: str = Field(min_length=1, max_length=255)
     label: str = Field(min_length=1, max_length=255)
     data_type: Literal["string", "number", "boolean", "date", "datetime", "json", "unknown"]
     searchable: bool
     filterable: bool
     is_primary_key: bool
+    mention_supported: bool
+    mention_unsupported_reason_code: str | None = Field(
+        default=None, min_length=1, max_length=100, pattern=r"^[a-z0-9_]+$"
+    )
+    mention_unsupported_reason: str | None = Field(default=None, min_length=1, max_length=512)
+
+    @field_validator("id")
+    @classmethod
+    def _validate_exact_id(cls, value: str) -> str:
+        if value != value.strip():
+            raise ValueError("field id must not include leading or trailing whitespace")
+        return value
+
+    @model_validator(mode="after")
+    def _validate_support_contract(self) -> MentionDataObjectField:
+        if self.mention_supported:
+            if not _SQL_SAFE_FIELD_ID_RE.fullmatch(self.id):
+                raise ValueError("supported field ids must be exact SQL-safe identifiers")
+            if self.mention_unsupported_reason_code is not None or self.mention_unsupported_reason is not None:
+                raise ValueError("supported fields cannot include an unsupported reason")
+        elif self.mention_unsupported_reason_code is None or self.mention_unsupported_reason is None:
+            raise ValueError("unsupported fields require a reason code and message")
+        return self
+
+
+class MentionDataObjectWarning(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    code: str = Field(min_length=1, max_length=100, pattern=r"^[a-z0-9_]+$")
+    message: str = Field(min_length=1, max_length=512)
+    field_id: str | None = Field(default=None, min_length=1, max_length=255)
+    discarded_physical_columns: list[str] = Field(default_factory=list)
 
 
 class MentionDataObject(BaseModel):
@@ -348,8 +401,56 @@ class MentionDataObject(BaseModel):
     slug: str = Field(min_length=1, max_length=255, pattern=r"^[A-Za-z_][A-Za-z0-9_-]*$")
     name: str = Field(min_length=1, max_length=255)
     object_type: Literal["managed", "hotglue", "zero_copy"]
-    primary_key_field: str = Field(min_length=1, max_length=255, pattern=r"^[A-Za-z_][A-Za-z0-9_]*$")
-    fields: list[MentionDataObjectField] = Field(min_length=1)
+    mention_supported: bool
+    mention_unsupported_reason_code: str | None = Field(
+        default=None, min_length=1, max_length=100, pattern=r"^[a-z0-9_]+$"
+    )
+    mention_unsupported_reason: str | None = Field(default=None, min_length=1, max_length=512)
+    primary_key_fields: list[str] = Field(default_factory=list)
+    fields: list[MentionDataObjectField] = Field(default_factory=list)
+    warnings: list[MentionDataObjectWarning] = Field(default_factory=list)
+
+    @field_validator("primary_key_fields")
+    @classmethod
+    def _validate_primary_key_fields(cls, values: list[str]) -> list[str]:
+        if len(set(values)) != len(values):
+            raise ValueError("primary_key_fields cannot contain duplicate field ids")
+        if any(value != value.strip() or not _SQL_SAFE_FIELD_ID_RE.fullmatch(value) for value in values):
+            raise ValueError("primary_key_fields must contain exact SQL-safe identifiers")
+        return values
+
+    @model_validator(mode="after")
+    def _validate_catalog_contract(self) -> MentionDataObject:
+        if self.mention_supported:
+            if self.mention_unsupported_reason_code is not None or self.mention_unsupported_reason is not None:
+                raise ValueError("supported data objects cannot include an unsupported reason")
+            if not self.primary_key_fields:
+                raise ValueError("supported data objects require primary_key_fields")
+            if not self.fields:
+                raise ValueError("supported data objects require at least one field")
+        elif self.mention_unsupported_reason_code is None or self.mention_unsupported_reason is None:
+            raise ValueError("unsupported data objects require a reason code and message")
+
+        fields_by_id = {field.id: field for field in self.fields}
+        missing_primary_fields = [field_id for field_id in self.primary_key_fields if field_id not in fields_by_id]
+        if missing_primary_fields:
+            raise ValueError(f"primary_key_fields reference missing fields: {', '.join(missing_primary_fields)}")
+        if any(not fields_by_id[field_id].is_primary_key for field_id in self.primary_key_fields):
+            raise ValueError("primary_key_fields must reference fields marked as primary keys")
+        return self
+
+
+class MentionOptionHoverField(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    label: str = Field(min_length=1, max_length=80)
+    value: str = Field(min_length=1, max_length=240)
+
+
+class MentionOptionHover(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    fields: list[MentionOptionHoverField] = Field(min_length=1, max_length=6)
 
 
 class MentionOption(BaseModel):
@@ -358,6 +459,7 @@ class MentionOption(BaseModel):
     subtitle: str | None = None
     icon: str | None = None
     icon_color: str | None = None
+    hover: MentionOptionHover | None = Field(default=None, exclude_if=lambda value: value is None)
     metadata: dict[str, Any] = Field(default_factory=dict)
 
 

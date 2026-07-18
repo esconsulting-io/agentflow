@@ -9,7 +9,7 @@ from typing import Any
 
 from framework.content_paths import base_mention_roots, bundled_syncly_mention_roots, extension_mention_roots
 from framework.logging.enhanced_logger import get_logger
-from framework.mentions.models import MentionDefinition
+from framework.mentions.models import MentionDefinition, MentionTrigger
 
 logger = get_logger()
 
@@ -32,7 +32,7 @@ def system_mention_definition(
     *,
     key: str,
     label: str,
-    trigger: str,
+    trigger: MentionTrigger,
     provider_key: str,
     system: str,
     ref_type: str | None = None,

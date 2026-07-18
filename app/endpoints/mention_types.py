@@ -20,12 +20,16 @@ from framework.database.connection import get_database
 from framework.mentions.catalog import get_mention_type, list_mention_types, mention_type_to_dict
 from framework.mentions.defaults import get_builtin_mention_definitions
 from framework.mentions.models import (
+    DEFAULT_MENTION_TRIGGER,
     MENTION_KEY_PATTERN,
+    MENTION_TRIGGER_OPTIONS,
     DataObjectMentionConfig,
     MentionDataObject,
     MentionDefinition,
     MentionOption,
     MentionSearchContext,
+    MentionTrigger,
+    MentionTriggerOption,
 )
 from framework.mentions.providers import (
     MentionProviderError,
@@ -55,7 +59,7 @@ class MentionTypeCreateRequest(BaseModel):
     key: str = Field(min_length=1, max_length=64, pattern=MENTION_KEY_PATTERN)
     label: str = Field(min_length=1, max_length=255)
     description: str = Field(default="", max_length=1024)
-    trigger: str = Field(default="@", min_length=1, max_length=4)
+    trigger: MentionTrigger = DEFAULT_MENTION_TRIGGER
     icon: str = Field(default="keyword-tag", max_length=100)
     icon_color: str = Field(default="gray", max_length=64)
     provider_key: str = Field(default="static", min_length=1, max_length=64, pattern=MENTION_KEY_PATTERN)
@@ -71,7 +75,7 @@ class MentionTypeUpdateRequest(BaseModel):
 
     label: str | None = Field(default=None, min_length=1, max_length=255)
     description: str | None = Field(default=None, max_length=1024)
-    trigger: str | None = Field(default=None, min_length=1, max_length=4)
+    trigger: MentionTrigger | None = None
     icon: str | None = Field(default=None, max_length=100)
     icon_color: str | None = Field(default=None, max_length=64)
     provider_key: str | None = Field(default=None, min_length=1, max_length=64, pattern=MENTION_KEY_PATTERN)
@@ -90,6 +94,8 @@ class MentionDataObjectPreviewRequest(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     mention_key: str = Field(min_length=1, max_length=64, pattern=MENTION_KEY_PATTERN)
+    icon: str = Field(default="keyword-tag", min_length=1, max_length=100)
+    icon_color: str = Field(default="gray", min_length=1, max_length=64)
     source_config: DataObjectMentionConfig
     query: str = Field(default="", max_length=256)
 
@@ -99,6 +105,35 @@ class MentionDataObjectPreviewResponse(BaseModel):
 
     options: list[MentionOption]
     context: str | None = None
+
+
+class LegacyMentionDataObject(MentionDataObject):
+    """Selectable data-object shape retained for existing REST consumers."""
+
+    primary_key_field: str
+
+
+def _legacy_selectable_data_object(data_object: MentionDataObject) -> LegacyMentionDataObject | None:
+    if not data_object.mention_supported:
+        return None
+    supported_fields = [field for field in data_object.fields if field.mention_supported]
+    supported_field_ids = {field.id for field in supported_fields}
+    if not supported_fields or any(field_id not in supported_field_ids for field_id in data_object.primary_key_fields):
+        return None
+    return LegacyMentionDataObject.model_validate(
+        {
+            **data_object.model_dump(mode="python"),
+            "primary_key_field": data_object.primary_key_fields[0],
+            "fields": supported_fields,
+        }
+    )
+
+
+class MentionTypeEditorOptionsResponse(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    allowed_triggers: list[MentionTriggerOption]
+    default_trigger: MentionTrigger
 
 
 def _validate_definition_payload(
@@ -263,13 +298,21 @@ async def get_mention_type_providers():
 
 
 @router.get(
-    "/mention-types/data-objects",
-    summary="List Mention Data Objects",
-    response_model=list[MentionDataObject],
+    "/mention-types/editor-options",
+    summary="Get Mention Type Editor Options",
+    response_model=MentionTypeEditorOptionsResponse,
+    dependencies=[Depends(get_current_user)],
 )
-async def get_mention_data_objects(
-    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
-    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
+def get_mention_type_editor_options() -> MentionTypeEditorOptionsResponse:
+    return MentionTypeEditorOptionsResponse(
+        allowed_triggers=list(MENTION_TRIGGER_OPTIONS),
+        default_trigger=DEFAULT_MENTION_TRIGGER,
+    )
+
+
+async def _list_mention_data_object_catalog(
+    current_user: AuthenticatedPrincipal,
+    credentials: HTTPAuthorizationCredentials | None,
 ) -> list[MentionDataObject]:
     await _require_mention_type_admin(current_user)
     await set_request_tool_context(current_user=current_user, credentials=credentials)
@@ -277,6 +320,31 @@ async def get_mention_data_objects(
         return await _get_syncly_data_object_provider().list_data_objects()
     except MentionProviderError as exc:
         raise HTTPException(status_code=400, detail=str(exc)) from None
+
+
+@router.get(
+    "/mention-types/data-objects",
+    summary="List Selectable Mention Data Objects",
+    response_model=list[LegacyMentionDataObject],
+)
+async def get_mention_data_objects(
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
+) -> list[LegacyMentionDataObject]:
+    catalog = await _list_mention_data_object_catalog(current_user, credentials)
+    return [item for data_object in catalog if (item := _legacy_selectable_data_object(data_object)) is not None]
+
+
+@router.get(
+    "/mention-types/data-objects/catalog",
+    summary="List Mention Data Object Catalog Diagnostics",
+    response_model=list[MentionDataObject],
+)
+async def get_mention_data_object_catalog(
+    current_user: Annotated[AuthenticatedPrincipal, Depends(get_current_user)],
+    credentials: Annotated[HTTPAuthorizationCredentials | None, Depends(security)],
+) -> list[MentionDataObject]:
+    return await _list_mention_data_object_catalog(current_user, credentials)
 
 
 @router.post(
@@ -295,6 +363,8 @@ async def preview_mention_data_object(
         id="preview",
         key=request.mention_key,
         label="Preview",
+        icon=request.icon,
+        icon_color=request.icon_color,
         provider_key="syncly_data_object",
         source_config=request.source_config.model_dump(mode="python", exclude_none=True),
     )
