@@ -6,7 +6,7 @@ modular prompt system.
 """
 
 import asyncio
-from typing import Any, Awaitable, cast
+from typing import Any, Awaitable, Literal, cast
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from fastapi.security import HTTPAuthorizationCredentials
@@ -64,6 +64,7 @@ from framework.execution.request_preparation import (
 )
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.search_models import SearchParams
+from framework.models.enums import ExecutionType
 from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.builder import (
@@ -75,12 +76,12 @@ from framework.prompts.catalog import (
     project_prompt_block_ids,
     prompt_catalog_revision,
 )
+from framework.prompts.catalog_projection import build_agent_prompt_catalog
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags
 from framework.prompts.context_snapshots import build_context_snapshot_map
 from framework.prompts.db_blocks import (
     build_registered_prompt_blocks,
-    filter_db_prompt_blocks_for_agent,
     load_db_prompt_blocks,
     registered_prompt_block_overrides,
     runtime_db_prompt_blocks,
@@ -108,6 +109,11 @@ router = APIRouter(
     prefix="/agent",
     tags=["prompt-configuration"],
 )
+# Placeholder identity for computing a not-yet-created agent's default catalog.
+# It must never collide with a real code agent name so ``is_registered`` stays
+# False (configurable dynamic blocks default-target user-created agents) and no
+# ``agents=[...]``-scoped block resolves to it.
+_PROSPECTIVE_AGENT_NAME = "__prospective_agent__"
 _PREVIEW_ARCHIVAL_RECALL_TIMEOUT = 5.0
 _PREVIEW_CONVERSATION_RECALL_TIMEOUT = 5.0
 # Bounds the format step (DB-bound conversation rehydrate); search-side
@@ -159,29 +165,22 @@ def _role(agent: Agent) -> str | None:
 
 async def _prompt_catalog(
     agent_name: str,
-    agent_id: str,
+    agent_id: str | None,
     *,
     role: Any = None,
     rows: list[dict[str, Any]] | None = None,
 ) -> list[PromptBlockCatalogItem]:
-    if rows is None:
-        rows = await load_db_prompt_blocks(None, include_disabled=True)
-    # Shared-name knowledge must come from the unfiltered rows: per-agent
-    # filtering drops shared rows hidden behind agent-owned shadows.
-    shared_block_names = frozenset(row["name"] for row in rows if row.get("owner_agent_id") is None)
-    rows = filter_db_prompt_blocks_for_agent(
-        rows,
-        agent_name,
-        owner_agent_id=agent_id,
-        include_disabled=True,
-    )
-    overrides = registered_prompt_block_overrides(rows)
-    return build_prompt_block_catalog(
-        agent_name=agent_name,
-        role=role,
-        prompt_block_overrides=overrides,
-        db_prompt_blocks=rows,
-        shared_block_names=shared_block_names,
+    return await build_agent_prompt_catalog(agent_name, owner_agent_id=agent_id, role=role, rows=rows)
+
+
+def _prompt_blocks_response(blocks: list[PromptBlockCatalogItem]) -> PromptBlocksResponse:
+    """Project a catalog into the listing response consumed by the Prompt Builder."""
+    return PromptBlocksResponse(
+        blocks=blocks,
+        block_ids=_get_default_prompt_config(blocks)["block_ids"],
+        available_categories=sorted({block.category for block in blocks}),
+        catalog_revision=prompt_catalog_revision(blocks),
+        available_inputs=list(USER_PROMPT_TEMPLATE_INPUTS),
     )
 
 
@@ -537,16 +536,26 @@ async def get_prompt_blocks(
     agent = await get_agent_by_id(id)
     config_key = _resolve_agent_db_id(agent, id)
     blocks = await _prompt_catalog(agent.name, config_key, role=_role(agent))
-    categories = sorted({block.category for block in blocks})
-    defaults = _get_default_prompt_config(blocks)
+    return _prompt_blocks_response(blocks)
 
-    return PromptBlocksResponse(
-        blocks=blocks,
-        block_ids=defaults["block_ids"],
-        available_categories=categories,
-        catalog_revision=prompt_catalog_revision(blocks),
-        available_inputs=list(USER_PROMPT_TEMPLATE_INPUTS),
-    )
+
+@router.get("/prompts/block-defaults", response_model=PromptBlocksResponse)
+async def get_prompt_block_defaults(
+    agent_kind: Literal["sub", "main"] = Query(
+        default="sub",
+        description="Which prospective agent kind to compute defaults for",
+    ),
+    _current_user: AuthenticatedPrincipal = Depends(_require_prompt_admin),
+):
+    """Default prompt blocks + composition for an agent that does not exist yet.
+
+    Lets the Prompt Builder render before a create call assigns an agent id.
+    Role-targeted static blocks differ between orchestrators and sub-agents, so
+    the composition is scoped by ``agent_kind``.
+    """
+    role = ExecutionType.SUB_AGENT.value if agent_kind == "sub" else ExecutionType.AGENT.value
+    blocks = await _prompt_catalog(_PROSPECTIVE_AGENT_NAME, None, role=role)
+    return _prompt_blocks_response(blocks)
 
 
 @router.get("/{id}/prompts/config", response_model=PromptConfigurationResponse)
@@ -1042,16 +1051,7 @@ async def get_subagent_prompt_blocks(
     sub_agent = await require_sub_agent(agent, subagent_id)
     config_key = _resolve_agent_db_id(sub_agent, subagent_id)
     blocks = await _prompt_catalog(sub_agent.name, config_key, role=_role(sub_agent))
-    categories = sorted({block.category for block in blocks})
-    defaults = _get_default_prompt_config(blocks)
-
-    return PromptBlocksResponse(
-        blocks=blocks,
-        block_ids=defaults["block_ids"],
-        available_categories=categories,
-        catalog_revision=prompt_catalog_revision(blocks),
-        available_inputs=list(USER_PROMPT_TEMPLATE_INPUTS),
-    )
+    return _prompt_blocks_response(blocks)
 
 
 @router.get("/{id}/subagents/{subagent_id}/prompts/blocks/{block_id}")

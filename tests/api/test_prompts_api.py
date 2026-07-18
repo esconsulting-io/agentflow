@@ -21,6 +21,7 @@ from config.settings import MAIN_AGENT_NAME
 from framework.execution.runtime_context import RuntimeContext
 from framework.personalization import extract_personalization
 from framework.prompts.catalog import PromptBlockCapabilities, PromptBlockCatalogItem
+import framework.prompts.catalog_projection as catalog_projection
 from framework.prompts.configuration import (
     validate_prompt_block_ids,
     validate_prompt_custom_instructions,
@@ -753,6 +754,11 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "require_sub_agent", _require_sub_agent)
     monkeypatch.setattr(prompts_endpoints, "get_prompt_config_service", _get_prompt_config_service)
     monkeypatch.setattr(prompts_endpoints, "build_prompt_block_catalog", _build_prompt_block_catalog)
+    # The blocks/config catalog path now runs through
+    # framework.prompts.catalog_projection.build_agent_prompt_catalog, which looks up
+    # build_prompt_block_catalog and load_db_prompt_blocks in its own module namespace.
+    # Patch there too so the test block set (not the real registry) is projected.
+    monkeypatch.setattr(catalog_projection, "build_prompt_block_catalog", _build_prompt_block_catalog)
     monkeypatch.setattr(prompts_endpoints, "_get_default_prompt_config", _get_default_prompt_config)
     monkeypatch.setattr(prompts_endpoints, "validate_prompt_configuration", _validate_prompt_configuration)
     monkeypatch.setattr(prompts_endpoints, "build_static_prompt_preview", _build_prompt_preview)
@@ -779,6 +785,7 @@ def prompt_api_harness(monkeypatch):
     monkeypatch.setattr(prompts_endpoints, "_load_prompt_configs", _load_prompt_configs)
     monkeypatch.setattr(prompts_endpoints, "_load_prompt_block_overrides", _load_prompt_block_overrides)
     monkeypatch.setattr(prompts_endpoints, "load_db_prompt_blocks", _load_db_prompt_blocks)
+    monkeypatch.setattr(catalog_projection, "load_db_prompt_blocks", _load_db_prompt_blocks)
     monkeypatch.setattr(prompts_endpoints, "_set_request_tool_context", _set_request_tool_context)
     monkeypatch.setattr(prompts_endpoints, "resolve_entities", _resolve_entities)
     monkeypatch.setattr(prompts_endpoints, "build_registered_prompt_blocks", _build_registered_prompt_blocks)
@@ -953,6 +960,7 @@ async def test_agent_prompt_defaults_honor_disabled_static_override(prompt_api_h
         ]
 
     monkeypatch.setattr(prompts_endpoints, "load_db_prompt_blocks", _load_db_prompt_blocks)
+    monkeypatch.setattr(catalog_projection, "load_db_prompt_blocks", _load_db_prompt_blocks)
 
     blocks_resp = await _request("GET", f"/api/v1/agent/{agent_id}/prompts/blocks")
     assert blocks_resp.status_code == 200
@@ -1456,6 +1464,7 @@ async def test_full_prompt_preview_routes_registered_dynamic_context_blocks(prom
             return catalog
 
         monkeypatch.setattr(prompts_endpoints, "build_prompt_block_catalog", _catalog_with_registered_blocks)
+        monkeypatch.setattr(catalog_projection, "build_prompt_block_catalog", _catalog_with_registered_blocks)
         monkeypatch.setattr(prompts_endpoints, "route_configured_registered_prompt_blocks", real_route_configured)
         prompt_api_harness["prompt_config_service"]._default_configs[agent_id] = {
             "block_ids": ["stable_context", "turn_context", "turn_reminder"],

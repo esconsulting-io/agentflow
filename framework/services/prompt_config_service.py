@@ -4,10 +4,14 @@ Service for persisted per-agent prompt assembly config.
 
 from __future__ import annotations
 
+from collections.abc import Awaitable, Callable
 from copy import deepcopy
 from datetime import datetime, timezone
-from typing import Any
+from functools import partial
+from typing import Any, overload
 import uuid
+
+from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.database.base import PromptConfigData, PromptRevisionConflict
 from framework.database.connection import get_current_tenant, get_database
@@ -120,6 +124,7 @@ class PromptConfigService:
         db = await get_database()
         return await db.get_prompt_config(agent_id, None)
 
+    @overload
     async def publish_tenant_prompt_config(
         self,
         *,
@@ -129,7 +134,41 @@ class PromptConfigService:
         actor_user_id: str,
         expected_revision: int | None,
         block_mutations: list[dict[str, Any]],
-    ) -> PromptConfigData:
+        session: None = None,
+    ) -> PromptConfigData: ...
+
+    @overload
+    async def publish_tenant_prompt_config(
+        self,
+        *,
+        agent_id: str,
+        block_ids: list[str],
+        custom_instructions: str | None,
+        actor_user_id: str,
+        expected_revision: int | None,
+        block_mutations: list[dict[str, Any]],
+        session: AsyncSession,
+    ) -> tuple[PromptConfigData, Callable[[], Awaitable[None]]]: ...
+
+    async def publish_tenant_prompt_config(
+        self,
+        *,
+        agent_id: str,
+        block_ids: list[str],
+        custom_instructions: str | None,
+        actor_user_id: str,
+        expected_revision: int | None,
+        block_mutations: list[dict[str, Any]],
+        session: AsyncSession | None = None,
+    ) -> PromptConfigData | tuple[PromptConfigData, Callable[[], Awaitable[None]]]:
+        """Publish a tenant-default prompt config, optionally joining a caller's transaction.
+
+        When ``session`` is ``None`` the database layer commits internally, so the cache
+        invalidation runs here (correctly post-commit). When a ``session`` is passed the
+        caller commits later, so invalidation must not run yet — it would let a concurrent
+        read repopulate the cache with pre-commit data. In that case the persisted row is
+        returned alongside a deferred callable the caller invokes *after* it commits.
+        """
         db = await get_database()
         before_config = await db.get_prompt_config(agent_id, None)
         rows = await db.list_prompt_blocks(include_all_owned=True)
@@ -152,18 +191,35 @@ class PromptConfigService:
                 block_mutations=materialized,
                 configuration_source="tenant_custom",
                 db_backed_block_ids=_db_backed_block_ids(validated_block_ids),
+                session=session,
             )
         except PromptRevisionConflict as exc:
             raise PromptConfigRevisionConflict.from_db_conflict(exc) from exc
+        if session is not None:
+            return persisted, partial(self._invalidate_after_publish, before_config, persisted, block_mutations)
+        await self._invalidate_after_publish(before_config, persisted, block_mutations)
+        return persisted
+
+    async def _invalidate_after_publish(
+        self,
+        before_config: PromptConfigData | None,
+        persisted: PromptConfigData,
+        block_mutations: list[dict[str, Any]],
+    ) -> None:
+        """Drop the prompt-config (and any mutated block) caches after a publish commits.
+
+        A no-op publish (revision unchanged) touched nothing, so it invalidates nothing.
+        Must run only after the publish is committed; a concurrent read would otherwise
+        repopulate the cache with stale pre-commit data.
+        """
         if before_config is not None and before_config.revision == persisted.revision:
-            return persisted
+            return
         await self.invalidate_prompt_config_cache()
         tenant = get_current_tenant()
         if block_mutations and isinstance(tenant, str) and tenant:
             await invalidate_db_prompt_block_rows_cache(tenant)
             for mutation in block_mutations:
                 invalidate_prompt_block_cache(mutation["block_id"], tenant_id=tenant)
-        return persisted
 
     async def preview_tenant_prompt_state(
         self,

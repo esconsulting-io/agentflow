@@ -13,10 +13,11 @@ from typing import Annotated, Any, cast
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
-from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationInfo, field_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationInfo, field_validator, model_validator
 
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.shared import (
+    PromptBlockCreateMutation,
     ResourceAvailabilityUpdate,
     config_to_dict,
     get_agent_by_id,
@@ -40,6 +41,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION, AgentConfig
 from framework.models.enums import ExecutionType
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY, validate_style, validate_verbosity, validate_voice
+from framework.prompts.configuration import validate_prompt_block_ids
 from framework.registry import tool_registry
 from framework.services.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
@@ -47,7 +49,11 @@ from framework.services.agent_tool_assignment_service import (
     get_active_agent_tool_assignments,
     require_active_agent_tool_assignments,
 )
-from framework.services.subagent_service import InvalidToolAssignmentsError, SubAgentService
+from framework.services.subagent_service import (
+    InvalidPromptCompositionError,
+    InvalidToolAssignmentsError,
+    SubAgentService,
+)
 from framework.services.tenant_config_service import (
     get_agent_display_name_override,
     get_agent_display_name_overrides,
@@ -187,11 +193,49 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     voice: str = Field(default="default", description="Default response voice")
     style: str = Field(default="default", description="Default response structure")
     verbosity: str = Field(default=DEFAULT_SUB_AGENT_VERBOSITY, description="Default response length/detail")
+    block_ids: list[str] | None = Field(
+        default=None,
+        description=(
+            "Optional customized prompt-block composition (ordered selection) applied atomically at create. "
+            "Omit to use read-time defaults with no per-agent config row."
+        ),
+    )
+    block_mutations: list[PromptBlockCreateMutation] | None = Field(
+        default=None,
+        description=(
+            "Optional new agent-owned prompt blocks created in the same transaction. "
+            "Only 'create' mutations are valid at create time; requires block_ids."
+        ),
+    )
 
     @field_validator("name")
     @classmethod
     def validate_name(cls, value: str) -> str:
         return cast(str, validate_exact_non_empty_string(value, "name", required=True))
+
+    @field_validator("block_ids")
+    @classmethod
+    def validate_block_ids_setting(cls, value: list[str] | None) -> list[str] | None:
+        return validate_prompt_block_ids(value, field_name="block_ids") if value is not None else None
+
+    @field_validator("block_mutations")
+    @classmethod
+    def validate_block_mutations_setting(
+        cls, value: list[PromptBlockCreateMutation] | None
+    ) -> list[PromptBlockCreateMutation] | None:
+        if value is None:
+            return None
+        block_ids = [mutation.block_id for mutation in value]
+        duplicates = sorted({block_id for block_id in block_ids if block_ids.count(block_id) > 1})
+        if duplicates:
+            raise ValueError(f"block_mutations contains duplicate block ids: {duplicates}")
+        return value
+
+    @model_validator(mode="after")
+    def validate_prompt_composition(self) -> "SubAgentCreateRequest":
+        if self.block_mutations is not None and self.block_ids is None:
+            raise ValueError("block_mutations require block_ids to select the created blocks")
+        return self
 
     @field_validator("voice")
     @classmethod
@@ -556,10 +600,16 @@ async def create_sub_agent(
             artifact_ids=request.artifact_ids,
             parent_ids=request.parent_ids,
             tool_approval_overrides=request.tool_approval_overrides,
+            block_ids=request.block_ids,
+            block_mutations=(
+                [mutation.model_dump(exclude_unset=True) for mutation in request.block_mutations]
+                if request.block_mutations is not None
+                else None
+            ),
         )
     except LookupError as e:
         raise HTTPException(status_code=status.HTTP_404_NOT_FOUND, detail=str(e)) from e
-    except InvalidToolAssignmentsError as e:
+    except (InvalidToolAssignmentsError, InvalidPromptCompositionError) as e:
         raise HTTPException(status_code=status.HTTP_422_UNPROCESSABLE_CONTENT, detail=str(e)) from e
     except ValueError as e:
         raise HTTPException(

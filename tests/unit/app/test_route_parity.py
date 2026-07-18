@@ -89,7 +89,9 @@ EXPECTED_AGENT_EXECUTION_ROUTES: frozenset[tuple[str, str, str, str | None]] = f
 # and the tenant catalog-availability toggle (PATCH
 # /tenant/guardrails/{guardrail_id}/available).
 # Tenant-wide knowledge-base availability adds one admin catalog toggle route.
-EXPECTED_NON_DOC_ROUTE_COUNT = 412
+# The block-defaults endpoint adds GET /agent/prompts/block-defaults for pre-create
+# prompt composition.
+EXPECTED_NON_DOC_ROUTE_COUNT = 413
 
 # The doc routes ``app/asgi.py`` mounts when ``public_docs_enabled()`` is true.
 _DOC_ROUTE_COUNT = 4

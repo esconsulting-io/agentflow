@@ -13,7 +13,7 @@ each tenant gets their own PostgreSQL database. This means:
 from __future__ import annotations
 
 from collections.abc import Awaitable, Callable, Sequence
-from contextlib import AbstractAsyncContextManager
+from contextlib import AbstractAsyncContextManager, nullcontext
 from datetime import datetime
 import json
 from typing import Any, cast as typing_cast
@@ -2825,6 +2825,7 @@ class PostgreSQLDatabase(
         block_mutations: list[dict[str, Any]],
         configuration_source: str = "tenant_custom",
         db_backed_block_ids: list[str],
+        session: AsyncSession | None = None,
     ) -> PromptConfigData:
         """Atomically publish tenant composition plus agent-owned block shadows.
 
@@ -2832,9 +2833,15 @@ class PostgreSQLDatabase(
         registration and therefore must resolve to an active block row; the
         rows are verified inside this transaction so a concurrent delete
         cannot commit a composition referencing a deleted block.
+
+        When ``session`` is supplied the write joins that caller's transaction
+        and is never committed here, so an enclosing unit of work (e.g. atomic
+        sub-agent creation) rolls the whole thing back on failure. When omitted
+        the method owns its session and commits once.
         """
+        owns_session = session is None
         try:
-            async with self.async_session_factory() as session:
+            async with self.async_session_factory() if owns_session else nullcontext(session) as session:
                 # Serialize the first publish for an agent as well as updates
                 # to an existing config row. Without this parent-row lock,
                 # two concurrent first publishes can both observe no
@@ -3009,7 +3016,7 @@ class PostgreSQLDatabase(
                         db_config.created_by_user_id = actor_user_id
                         db_config.updated_at = now
                         changed = True
-                if changed:
+                if changed and owns_session:
                     await session.commit()
                 return self._prompt_config_to_data(db_config)
         except PromptRevisionConflict:

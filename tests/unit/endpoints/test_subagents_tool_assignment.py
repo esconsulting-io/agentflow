@@ -45,6 +45,96 @@ def test_tool_assignment_request_rejects_noncanonical_identifier() -> None:
         subagents.ToolAssignmentRequest(tool_identifier=" tool-id")
 
 
+def test_create_request_accepts_create_only_prompt_composition() -> None:
+    request = subagents.SubAgentCreateRequest(
+        name="Research helper",
+        description="Researches an account",
+        block_ids=["communication", "custom_block"],
+        block_mutations=[
+            {
+                "action": "create",
+                "block_id": "custom_block",
+                "block_type": "static",
+                "body": "Custom body",
+                "description": "Custom",
+                "message": "system",
+                "mode": "cached",
+                "scope": "conversation",
+                "tags": [],
+            }
+        ],
+    )
+    assert request.block_ids == ["communication", "custom_block"]
+    assert request.block_mutations is not None
+    assert request.block_mutations[0].action == "create"
+
+
+def test_create_request_rejects_update_prompt_mutation() -> None:
+    # update/reset reference agent-scoped blocks that cannot exist yet; the
+    # create-only mutation type rejects them at the boundary.
+    with pytest.raises(ValidationError):
+        subagents.SubAgentCreateRequest(
+            name="Research helper",
+            description="Researches an account",
+            block_ids=["communication"],
+            block_mutations=[{"action": "update", "block_id": "communication", "expected_revision": 1, "body": "x"}],
+        )
+
+
+def test_create_request_rejects_block_mutations_without_block_ids() -> None:
+    with pytest.raises(ValidationError, match="block_mutations require block_ids"):
+        subagents.SubAgentCreateRequest(
+            name="Research helper",
+            description="Researches an account",
+            block_mutations=[
+                {
+                    "action": "create",
+                    "block_id": "custom_block",
+                    "block_type": "static",
+                    "body": "Custom body",
+                    "description": "Custom",
+                    "message": "system",
+                    "mode": "cached",
+                    "scope": "conversation",
+                    "tags": [],
+                }
+            ],
+        )
+
+
+def test_create_request_rejects_duplicate_block_mutations() -> None:
+    with pytest.raises(ValidationError, match="duplicate block ids"):
+        subagents.SubAgentCreateRequest(
+            name="Research helper",
+            description="Researches an account",
+            block_ids=["custom_block"],
+            block_mutations=[
+                {
+                    "action": "create",
+                    "block_id": "custom_block",
+                    "block_type": "static",
+                    "body": "Body one",
+                    "description": "Custom",
+                    "message": "system",
+                    "mode": "cached",
+                    "scope": "conversation",
+                    "tags": [],
+                },
+                {
+                    "action": "create",
+                    "block_id": "custom_block",
+                    "block_type": "static",
+                    "body": "Body two",
+                    "description": "Custom",
+                    "message": "system",
+                    "mode": "cached",
+                    "scope": "conversation",
+                    "tags": [],
+                },
+            ],
+        )
+
+
 @pytest.mark.parametrize("request_model", [subagents.SubAgentCreateRequest, subagents.SubAgentUpdateRequest])
 def test_sub_agent_mutation_requests_reject_coerced_reflection_flag(request_model) -> None:
     kwargs = {"enable_reflection": "true"}
