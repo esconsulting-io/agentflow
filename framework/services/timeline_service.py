@@ -78,6 +78,14 @@ _INTERACTION_PROJECTION_METADATA_KEYS = (
     "approval_payload",
 )
 
+_PENDING_INTERACTION_EVENT_TYPES = frozenset(
+    {
+        "approval_required",
+        "approval_pending",
+        "question_required",
+    }
+)
+
 _TRANSCRIPT_DISPLAY_BY_PART_TYPE = {
     AGENT_REASONING_PART_TYPE: ("Reasoning output", "reasoning"),
     AGENT_TEXT_PART_TYPE: ("Text output", "text"),
@@ -416,7 +424,11 @@ class TimelineBuilder:
             _, non_sc_parts = self._extract_system_events(turn_parts)
             if not non_sc_parts:
                 continue
-            visible_agent_parts = [p for p in non_sc_parts if p.part_type == AGENT_TEXT_PART_TYPE]
+            visible_agent_parts = [
+                p
+                for p in non_sc_parts
+                if p.part_type == AGENT_TEXT_PART_TYPE and not _is_interaction_projection_part(p)
+            ]
             if visible_agent_parts and visible_agent_parts[-1].id:
                 visible_ids.add(visible_agent_parts[-1].id)
         return visible_ids
@@ -466,10 +478,52 @@ class TimelineBuilder:
             ):
                 self._response_parts_by_call_id[p.call_id] = p
 
+        self._add_interaction_only_root_anchors()
         self._system_generated = bool(self._conversation_metadata.get("system_generated"))
         sorted_roots = sorted(self._root_parts, key=self._part_sort_key)
         self._first_user_part_id = next((p.id for p in sorted_roots if p.part_type == "user"), None)
         self._prepared = True
+
+    def _add_interaction_only_root_anchors(self) -> None:
+        """Expose pending interactions before the root transcript is persisted."""
+        root_transcript_call_ids = {
+            part.call_id
+            for part in self._root_parts
+            if part.part_type in AGENT_TRANSCRIPT_PART_TYPES
+            and not _is_interaction_projection_part(part)
+            and isinstance(part.call_id, str)
+            and part.call_id
+            and part.call_id.strip() == part.call_id
+        }
+        anchors_by_root_call_id: dict[str, ConversationPartData] = {}
+        for part in self._parts:
+            if (
+                part.part_type != AGENT_TEXT_PART_TYPE
+                or _interaction_event_type(part.extra_metadata, part=part) not in _PENDING_INTERACTION_EVENT_TYPES
+            ):
+                continue
+            root_call_id = part.root_call_id
+            if (
+                not isinstance(root_call_id, str)
+                or not root_call_id
+                or root_call_id.strip() != root_call_id
+                or root_call_id in root_transcript_call_ids
+            ):
+                continue
+            current_anchor = anchors_by_root_call_id.get(root_call_id)
+            if current_anchor is None or self._part_sort_key(part) < self._part_sort_key(current_anchor):
+                anchors_by_root_call_id[root_call_id] = part
+
+        self._root_parts.extend(
+            part.model_copy(
+                update={
+                    "call_id": root_call_id,
+                    "parent_call_id": None,
+                    "root_call_id": root_call_id,
+                }
+            )
+            for root_call_id, part in anchors_by_root_call_id.items()
+        )
 
     # ------------------------------------------------------------------
     # Phase 2: Group root parts into turns
@@ -866,7 +920,10 @@ class TimelineBuilder:
         metric = self._metrics_by_call_id.get(root_call_id) if root_call_id else None
         full_content = "\n\n".join(p.content for p in agent_parts if p.content)
         reasoning_summary = "\n\n".join(p.content for p in reasoning_agent_parts if p.content)
-        feedback_part = agent_parts[-1] if agent_parts else None
+        feedback_part = next(
+            (part for part in reversed(agent_parts) if not _is_interaction_projection_part(part)),
+            None,
+        )
         last_agent = feedback_part or all_agent_parts[-1]
         seq_candidates = [p.seq for p in all_agent_parts if p.seq is not None]
         message_seq = (
@@ -1078,8 +1135,11 @@ class TimelineBuilder:
             unified_events.extend(tool_events)
 
         # Agent terminal event
+        has_root_transcript = any(not _is_interaction_projection_part(part) for part in all_agent_parts)
         should_emit_terminal = bool(
-            root_call_id and (has_nested_events or len(all_agent_parts) > 1 or is_cancelled_root)
+            root_call_id
+            and has_root_transcript
+            and (has_nested_events or len(all_agent_parts) > 1 or is_cancelled_root)
         )
         if should_emit_terminal:
             max_seq = max((ev.get("seq", 0) for ev in unified_events if isinstance(ev.get("seq"), int)), default=0)
@@ -1366,7 +1426,7 @@ class TimelineBuilder:
 
     @staticmethod
     def _is_background_agent_part(part: ConversationPartData) -> bool:
-        if part.part_type != AGENT_TEXT_PART_TYPE:
+        if part.part_type != AGENT_TEXT_PART_TYPE or _is_interaction_projection_part(part):
             return False
         extra = part.extra_metadata
         return bool(extra.get("background"))
