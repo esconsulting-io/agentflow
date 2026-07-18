@@ -7,7 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from framework.services.execution_guard import acquire_locks, agent_lock_key
-from framework.skills.validation import validate_skill_required_any_tools, validate_skill_required_tools
+from framework.skills.validation import validate_skill_required_tools
 from framework.tools.catalog import ARTIFACT_LOADER_TOOL_NAME, SKILL_LOADER_TOOL_NAME
 
 AgentResourceType = Literal["knowledge_base", "skill", "artifact"]
@@ -52,7 +52,6 @@ async def _current_resource_ids_in_session(
 async def _expand_required_tool_ids_in_session(
     session: AsyncSession,
     *,
-    agent_id: str | None = None,
     tool_ids: list[str],
     kb_ids: list[str],
     skill_ids: list[str],
@@ -60,7 +59,6 @@ async def _expand_required_tool_ids_in_session(
 ) -> list[str]:
     """Add exact active tool IDs required by the proposed resource set."""
     required_names: list[str] = []
-    required_any_groups: list[list[str]] = []
     if kb_ids:
         required_names.extend(KB_CAPABILITY_TOOL_NAMES)
     if skill_ids:
@@ -74,77 +72,34 @@ async def _expand_required_tool_ids_in_session(
         # follow assignment (``is_active``) and ignore the ``enabled`` flag.
         skill_rows = await session.execute(
             text("""
-                SELECT name, required_tools, required_any_tools
+                SELECT required_tools
                 FROM skills
                 WHERE id::text = ANY(CAST(:skill_ids AS text[])) AND is_active = true
-                ORDER BY lower(name), id
             """),
             {"skill_ids": skill_ids},
         )
         for row in skill_rows.fetchall():
             required_names.extend(validate_skill_required_tools(row.required_tools))
-            any_names = validate_skill_required_any_tools(row.required_any_tools)
-            if any_names:
-                required_any_groups.append(any_names)
-
-    selected_rows = await session.execute(
-        text("SELECT id::text, name FROM tools WHERE id::text = ANY(CAST(:tool_ids AS text[])) AND is_active = true"),
-        {"tool_ids": tool_ids},
-    )
-    selected_names = {row.name for row in selected_rows.fetchall()}
-    related_sub_agent_names: set[str] = set()
-    if agent_id is not None:
-        related_sub_agent_rows = await session.execute(
-            text("""
-                SELECT child.name
-                FROM agent_subagents relationship
-                JOIN agents child ON child.id = relationship.child_id AND child.is_active = true
-                WHERE relationship.parent_id = :agent_id AND relationship.is_active = true
-            """),
-            {"agent_id": agent_id},
-        )
-        related_sub_agent_names = {row.name for row in related_sub_agent_rows.fetchall()}
 
     ordered_names = list(dict.fromkeys(required_names))
-    # A ``required_any`` group is satisfied by any alternative the agent already
-    # gets, whether selected directly or guaranteed via the required set (e.g. a
-    # KB attaching ``retrieval``), so an already-guaranteed alternative must not
-    # trigger a redundant extra assignment.
-    satisfied_names = selected_names.union(related_sub_agent_names, ordered_names)
-    alternative_names = [
-        name
-        for alternatives in required_any_groups
-        if not satisfied_names.intersection(alternatives)
-        for name in alternatives
-    ]
-    lookup_names = list(dict.fromkeys([*ordered_names, *alternative_names]))
-    if not lookup_names:
+    if not ordered_names:
         return list(tool_ids)
+
     tool_rows = await session.execute(
         text("SELECT id::text, name FROM tools WHERE name = ANY(CAST(:tool_names AS text[])) AND is_active = true"),
-        {"tool_names": lookup_names},
+        {"tool_names": ordered_names},
     )
     ids_by_name = {row.name: row.id for row in tool_rows.fetchall()}
 
-    missing_names = [name for name in ordered_names if name not in ids_by_name and name not in related_sub_agent_names]
-    missing_alternatives: list[str] = []
-    for alternatives in required_any_groups:
-        if satisfied_names.intersection(alternatives):
-            continue
-        selected_alternative = next((name for name in alternatives if name in ids_by_name), None)
-        if selected_alternative is None:
-            missing_alternatives.append(f"one of ({', '.join(alternatives)})")
-            continue
-        ordered_names.append(selected_alternative)
-    if missing_names or missing_alternatives:
-        missing = [*missing_names, *missing_alternatives]
+    missing = [name for name in ordered_names if name not in ids_by_name]
+    if missing:
         raise ValueError(f"Required tools are missing or inactive: {', '.join(missing)}")
 
     expanded = list(tool_ids)
     selected_ids = set(expanded)
     for name in ordered_names:
         # KB convergence owns implicit capability rows; explicit ids are already in ``expanded``.
-        if name in related_sub_agent_names or (kb_ids and name in KB_CAPABILITY_TOOL_NAMES):
+        if kb_ids and name in KB_CAPABILITY_TOOL_NAMES:
             continue
         tool_id = ids_by_name[name]
         if tool_id not in selected_ids:
@@ -156,7 +111,6 @@ async def _expand_required_tool_ids_in_session(
 async def expand_required_tool_ids(
     db: Any,
     *,
-    agent_id: str | None = None,
     tool_ids: list[str],
     kb_ids: list[str],
     skill_ids: list[str],
@@ -166,7 +120,6 @@ async def expand_required_tool_ids(
     async with db.async_session_factory() as session:
         return await _expand_required_tool_ids_in_session(
             session,
-            agent_id=agent_id,
             tool_ids=tool_ids,
             kb_ids=kb_ids,
             skill_ids=skill_ids,
@@ -205,7 +158,6 @@ async def resolve_agent_tool_snapshot(
         expansion_kb_ids = requested_kb_ids if requested_kb_ids is not None else current_kb_ids
     expanded = await _expand_required_tool_ids_in_session(
         session,
-        agent_id=agent_id,
         tool_ids=requested_tool_ids if requested_tool_ids is not None else current_tool_ids,
         kb_ids=expansion_kb_ids,
         skill_ids=requested_skill_ids if requested_skill_ids is not None else current_skill_ids,
@@ -238,7 +190,6 @@ async def attach_agent_resource_with_required_tools(
         )
         expanded_tool_ids = await _expand_required_tool_ids_in_session(
             session,
-            agent_id=agent_id,
             tool_ids=tool_ids,
             kb_ids=proposed_kb_ids,
             skill_ids=proposed_skill_ids,

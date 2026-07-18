@@ -5,9 +5,8 @@ agents:
 tags:
   - email
   - agent-playbook
-requires_any_tools:
+required_tools:
   - emails
-  - email_threads
 ---
 
 # Emails Agent Playbook

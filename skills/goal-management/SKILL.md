@@ -6,12 +6,9 @@ tags:
   - goals
   - workflow
   - professional-judgment
-requires_any_tools:
+required_tools:
   - checkpoint_goal
   - complete_goal
-  - delay
-  - wait_until
-  - wait_for_any
 ---
 
 # Goal Management

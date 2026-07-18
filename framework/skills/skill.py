@@ -20,7 +20,7 @@ from typing import Any
 
 from sqlalchemy import text as sa_text
 
-from framework.skills.validation import validate_skill_required_any_tools, validate_skill_required_tools
+from framework.skills.validation import validate_skill_required_tools
 
 
 @dataclass(slots=True)
@@ -33,7 +33,6 @@ class Skill:
     body: str
     tags: list[str] = field(default_factory=list)
     required_tools: frozenset[str] = field(default_factory=frozenset)
-    required_any_tools: frozenset[str] = field(default_factory=frozenset)
     is_available_in_catalog: bool = True
     is_registered_to_agent: bool | None = None
     created_by_user_id: str | None = None
@@ -41,14 +40,6 @@ class Skill:
     created_at: datetime | None = None
     updated_at: datetime | None = None
     revision: int = 1
-
-    def __post_init__(self) -> None:
-        overlap = self.required_tools & self.required_any_tools
-        if overlap:
-            raise ValueError(
-                "Skill tool requirements cannot list the same tool in both requires_tools and requires_any_tools: "
-                f"{', '.join(sorted(overlap))}"
-            )
 
     @property
     def is_available(self) -> bool:
@@ -58,9 +49,7 @@ class Skill:
 
     def is_available_for_tools(self, available_tool_names: frozenset[str]) -> bool:
         """Return whether this skill's required tools are callable this turn."""
-        if not self.required_tools <= available_tool_names:
-            return False
-        return not self.required_any_tools or bool(self.required_any_tools & available_tool_names)
+        return self.required_tools <= available_tool_names
 
     async def load_content(self, db, file_path: str | None = None) -> str:
         """Return the SKILL.md body, or the contents of a support file."""
@@ -141,10 +130,8 @@ def _row_to_skill(row) -> Skill:
     mapping = getattr(row, "_mapping", None)
     if mapping is None:
         required_tools = frozenset()
-        required_any_tools = frozenset()
     else:
         required_tools = frozenset(validate_skill_required_tools(mapping.get("required_tools")))
-        required_any_tools = frozenset(validate_skill_required_any_tools(mapping.get("required_any_tools")))
     return Skill(
         id=str(_row_value(row, "id", 0)),
         name=_row_value(row, "name", 1),
@@ -152,14 +139,13 @@ def _row_to_skill(row) -> Skill:
         body=_row_value(row, "body", 3) or "",
         tags=list(_row_value(row, "tags", 4, []) or []),
         required_tools=required_tools,
-        required_any_tools=required_any_tools,
-        is_available_in_catalog=bool(_row_value(row, "is_available_in_catalog", 7, True)),
-        is_registered_to_agent=_row_value(row, "is_registered_to_agent", 8),
-        created_by_user_id=_row_value(row, "created_by_user_id", 9),
-        is_system_skill=bool(_row_value(row, "is_system_skill", 10, False)),
-        created_at=_row_value(row, "created_at", 11),
-        updated_at=_row_value(row, "updated_at", 12),
-        revision=int(_row_value(row, "revision", 13, 1) or 1),
+        is_available_in_catalog=bool(_row_value(row, "is_available_in_catalog", 6, True)),
+        is_registered_to_agent=_row_value(row, "is_registered_to_agent", 7),
+        created_by_user_id=_row_value(row, "created_by_user_id", 8),
+        is_system_skill=bool(_row_value(row, "is_system_skill", 9, False)),
+        created_at=_row_value(row, "created_at", 10),
+        updated_at=_row_value(row, "updated_at", 11),
+        revision=int(_row_value(row, "revision", 12, 1) or 1),
     )
 
 
@@ -188,7 +174,6 @@ async def list_skills(
             result = await session.execute(
                 sa_text(
                     "SELECT s.id, s.name, s.description, '' AS body, s.tags, s.required_tools, "
-                    "s.required_any_tools, "
                     "s.enabled AS is_available_in_catalog, "
                     "a.is_active AS is_registered_to_agent, s.created_by_user_id, "
                     "s.is_system_skill, s.created_at, s.updated_at, s.revision "
@@ -204,7 +189,7 @@ async def list_skills(
             disabled_filter = "" if include_disabled else "AND enabled = true"
             result = await session.execute(
                 sa_text(
-                    "SELECT id, name, description, '' AS body, tags, required_tools, required_any_tools, "
+                    "SELECT id, name, description, '' AS body, tags, required_tools, "
                     "enabled AS is_available_in_catalog, "
                     "NULL AS is_registered_to_agent, "
                     "created_by_user_id, is_system_skill, created_at, updated_at, revision "
@@ -226,7 +211,7 @@ async def get_skill(db, id_or_name: str, *, include_disabled: bool = False) -> S
     async with db.async_session_factory() as session:
         disabled_filter = "" if include_disabled else "AND enabled = true"
         select_sql = (
-            "SELECT id, name, description, body, tags, required_tools, required_any_tools, "
+            "SELECT id, name, description, body, tags, required_tools, "
             "enabled AS is_available_in_catalog, "
             "NULL AS is_registered_to_agent, "
             "created_by_user_id, is_system_skill, created_at, updated_at, revision FROM skills "

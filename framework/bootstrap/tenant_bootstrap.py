@@ -515,7 +515,6 @@ async def _sync_resource_catalog(db: Any) -> tuple[int, int]:
                 body=rendered_overrides.get(default.id, (default.body, default.files))[0],
                 tags=default.tags,
                 required_tools=default.required_tools,
-                required_any_tools=default.required_any_tools,
                 files=rendered_overrides.get(default.id, (default.body, default.files))[1],
                 is_system_skill=True,
             )

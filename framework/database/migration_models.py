@@ -1086,7 +1086,6 @@ class SkillModel(Base):
     description = Column(String(1024), nullable=False)
     body = Column(Text, nullable=False, server_default="")
     required_tools = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
-    required_any_tools = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     created_by_user_id = Column(String(255), nullable=True)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)

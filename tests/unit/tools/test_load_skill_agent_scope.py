@@ -42,7 +42,6 @@ def _skill(
     name: str,
     body: str = "playbook body",
     required_tools: frozenset[str] = frozenset(),
-    required_any_tools: frozenset[str] = frozenset(),
 ) -> Skill:
     return Skill(
         id=id,
@@ -50,7 +49,6 @@ def _skill(
         description=f"{name} description",
         body=body,
         required_tools=required_tools,
-        required_any_tools=required_any_tools,
     )
 
 
@@ -155,63 +153,6 @@ async def test_load_skill_rechecks_requirements_after_hydrating_body():
         pytest.raises(ToolError, match="requirements changed and are not available"),
     ):
         await load_skill_module.load_skill("changing-skill")
-
-
-async def test_load_skill_coaches_model_when_any_tool_set_is_partially_available():
-    required_any_tools = frozenset({"RecordsAgent", "MeetingsAgent", "EmailsAgent"})
-    bound = _skill(
-        id="communications-skill",
-        name="customer-communications-playbook",
-        body="",
-        required_any_tools=required_any_tools,
-    )
-    hydrated = _skill(
-        id=bound.id,
-        name=bound.name,
-        body="Coordinate the available customer systems.",
-        required_any_tools=required_any_tools,
-    )
-    set_tools({"load_skill", "RecordsAgent"})
-
-    with (
-        patch.object(load_skill_module, "list_skills", new=AsyncMock(return_value=[bound])),
-        patch.object(load_skill_module, "get_skill", new=AsyncMock(return_value=hydrated)),
-        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
-        patch.object(Skill, "load_content", new=AsyncMock(return_value=hydrated.body)),
-    ):
-        result = await load_skill_module.load_skill("customer-communications-playbook")
-
-    assert "Available from this skill's optional capability set: RecordsAgent" in result
-    assert "Unavailable in this run: EmailsAgent, MeetingsAgent" in result
-    assert "Names mentioned in this skill are references" in result
-    assert result.endswith(hydrated.body)
-
-
-async def test_load_skill_omits_capability_notice_when_all_any_tools_are_available():
-    required_any_tools = frozenset({"create_html_canvas", "create_motion_html_canvas"})
-    bound = _skill(
-        id="template-skill",
-        name="html-template-registry",
-        body="",
-        required_any_tools=required_any_tools,
-    )
-    hydrated = _skill(
-        id=bound.id,
-        name=bound.name,
-        body="Choose a visual template.",
-        required_any_tools=required_any_tools,
-    )
-    set_tools({"load_skill", *required_any_tools})
-
-    with (
-        patch.object(load_skill_module, "list_skills", new=AsyncMock(return_value=[bound])),
-        patch.object(load_skill_module, "get_skill", new=AsyncMock(return_value=hydrated)),
-        patch.object(load_skill_module, "get_database", new=AsyncMock(return_value=object())),
-        patch.object(Skill, "load_content", new=AsyncMock(return_value=hydrated.body)),
-    ):
-        result = await load_skill_module.load_skill("html-template-registry")
-
-    assert result == hydrated.body
 
 
 async def test_load_skill_respects_empty_run_scope():

@@ -74,7 +74,6 @@ class _ContentCatalogMixin:
         body: str,
         tags: list[str] | None = None,
         required_tools: list[str] | None = None,
-        required_any_tools: list[str] | None = None,
         files: dict[str, str] | None = None,
         created_by_user_id: str | None = None,
         is_system_skill: bool = False,
@@ -95,13 +94,12 @@ class _ContentCatalogMixin:
                         "body": body,
                         "tags": json.dumps(list(tags or [])),
                         "required_tools": json.dumps(list(required_tools or [])),
-                        "required_any_tools": json.dumps(list(required_any_tools or [])),
                         "created_by_user_id": created_by_user_id,
                         "is_system_skill": is_system_skill,
                         "enabled": True,
                         "is_active": True,
                     },
-                    jsonb_fields=frozenset({"tags", "required_tools", "required_any_tools"}),
+                    jsonb_fields=frozenset({"tags", "required_tools"}),
                     update_fields=frozenset(
                         {
                             "name",
@@ -109,7 +107,6 @@ class _ContentCatalogMixin:
                             "body",
                             "tags",
                             "required_tools",
-                            "required_any_tools",
                             "is_system_skill",
                             "is_active",
                         }
@@ -151,7 +148,7 @@ class _ContentCatalogMixin:
                 if id:
                     result = await session.execute(
                         text(
-                            "SELECT id::text, name, description, body, tags, required_tools, required_any_tools, "
+                            "SELECT id::text, name, description, body, tags, required_tools, "
                             "enabled, "
                             "created_by_user_id, is_system_skill, created_at, updated_at, revision "
                             "FROM skills WHERE id = CAST(:id AS uuid) AND is_active = true" + enabled_filter
@@ -161,7 +158,7 @@ class _ContentCatalogMixin:
                 else:
                     result = await session.execute(
                         text(
-                            "SELECT id::text, name, description, body, tags, required_tools, required_any_tools, "
+                            "SELECT id::text, name, description, body, tags, required_tools, "
                             "enabled, "
                             "created_by_user_id, is_system_skill, created_at, updated_at, revision "
                             "FROM skills WHERE name = :name AND is_active = true" + enabled_filter
@@ -180,7 +177,7 @@ class _ContentCatalogMixin:
                 enabled_filter = "" if include_disabled else " AND enabled = true"
                 result = await session.execute(
                     text(
-                        "SELECT id::text, name, description, body, tags, required_tools, required_any_tools, enabled, "
+                        "SELECT id::text, name, description, body, tags, required_tools, enabled, "
                         "created_by_user_id, is_system_skill, created_at, updated_at, revision "
                         "FROM skills WHERE is_active = true" + enabled_filter + " ORDER BY name"
                     )

@@ -838,7 +838,6 @@ async def test_sync_resource_catalog_agent_lookup_pins_current_tenant_database(m
         files=[],
         tags=["revenue"],
         required_tools=[],
-        required_any_tools=[],
         default_agents=["MainAgent"],
         # Match the real ``SkillDefault`` shape since
         # ``_sync_resource_catalog`` filters on this flag before rendering.
@@ -927,7 +926,6 @@ async def test_sync_resource_catalog_skips_name_collisions_without_granting_defa
             files=[],
             tags=["revenue"],
             required_tools=[],
-            required_any_tools=[],
             default_agents=["MainAgent"],
             is_templated=False,
         ),
@@ -939,7 +937,6 @@ async def test_sync_resource_catalog_skips_name_collisions_without_granting_defa
             files=[],
             tags=[],
             required_tools=[],
-            required_any_tools=[],
             default_agents=["MainAgent"],
             is_templated=False,
         ),

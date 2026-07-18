@@ -124,9 +124,4 @@ def _validate_skill_tool_requirements(value: object, *, field_name: str) -> list
 
 def validate_skill_required_tools(value: object) -> list[str]:
     """Validate exact runtime tool names that must all be available."""
-    return _validate_skill_tool_requirements(value, field_name="requires_tools")
-
-
-def validate_skill_required_any_tools(value: object) -> list[str]:
-    """Validate exact runtime tool names where at least one must be available."""
-    return _validate_skill_tool_requirements(value, field_name="requires_any_tools")
+    return _validate_skill_tool_requirements(value, field_name="required_tools")

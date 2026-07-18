@@ -7,7 +7,7 @@ tags:
   - html
   - motion
   - design
-requires_tools:
+required_tools:
   - create_motion_html_canvas
 ---
 

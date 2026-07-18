@@ -6,7 +6,7 @@ tags:
   - artifact
   - html
   - design
-requires_tools:
+required_tools:
   - create_html_canvas
 ---
 

@@ -6,7 +6,7 @@ tags:
   - research
   - web
   - research-guidance
-requires_tools:
+required_tools:
   - search_web
 ---
 

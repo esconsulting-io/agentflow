@@ -85,11 +85,11 @@ class TestExplicitRoot:
         skills = load_skill_defaults(root=tmp_path)
         assert [s.name for s in skills] == ["ordered-skill"]
 
-    def test_requires_tools_metadata_is_persisted_in_defaults(self, tmp_path: Path):
+    def test_required_tools_metadata_is_persisted_in_defaults(self, tmp_path: Path):
         skill_dir = tmp_path / "audio-skill"
         skill_dir.mkdir()
         (skill_dir / "SKILL.md").write_text(
-            "---\ndescription: Audio guidance\nrequires_tools:\n  - create_podcast_episode\n---\nBody.\n",
+            "---\ndescription: Audio guidance\nrequired_tools:\n  - create_podcast_episode\n---\nBody.\n",
             encoding="utf-8",
         )
 
@@ -98,7 +98,7 @@ class TestExplicitRoot:
         [skill] = load_skill_defaults(root=tmp_path, strict=True)
         assert skill.required_tools == ["create_podcast_episode"]
 
-    def test_requires_any_tools_metadata_is_persisted_in_defaults(self, tmp_path: Path):
+    def test_requires_any_tools_field_is_rejected_as_unknown_frontmatter(self, tmp_path: Path):
         skill_dir = tmp_path / "visual-skill"
         skill_dir.mkdir()
         (skill_dir / "SKILL.md").write_text(
@@ -109,21 +109,20 @@ class TestExplicitRoot:
 
         from framework.skills.defaults import load_skill_defaults
 
-        [skill] = load_skill_defaults(root=tmp_path, strict=True)
-        assert skill.required_any_tools == ["create_html_canvas", "create_motion_html_canvas"]
+        with pytest.raises(ValueError, match="Unexpected frontmatter fields.*requires_any_tools"):
+            load_skill_defaults(root=tmp_path, strict=True)
 
-    def test_tool_cannot_be_required_in_both_all_and_any_sets(self, tmp_path: Path):
-        skill_dir = tmp_path / "invalid-skill"
+    def test_legacy_requires_tools_verb_key_is_rejected_as_unknown_frontmatter(self, tmp_path: Path):
+        skill_dir = tmp_path / "legacy-skill"
         skill_dir.mkdir()
         (skill_dir / "SKILL.md").write_text(
-            "---\ndescription: Invalid guidance\nrequires_tools: [search]\n"
-            "requires_any_tools: [search, browse]\n---\nBody.\n",
+            "---\ndescription: Legacy guidance\nrequires_tools:\n  - create_podcast_episode\n---\nBody.\n",
             encoding="utf-8",
         )
 
         from framework.skills.defaults import load_skill_defaults
 
-        with pytest.raises(ValueError, match="same tool cannot appear"):
+        with pytest.raises(ValueError, match="Unexpected frontmatter fields.*requires_tools"):
             load_skill_defaults(root=tmp_path, strict=True)
 
     def test_folder_name_must_match_the_exact_contract(self, tmp_path: Path):
@@ -196,8 +195,8 @@ class TestExplicitRoot:
             "Name match",
             "Body",
             [],
+            [],
             True,
-            None,
             None,
             None,
             None,
@@ -208,8 +207,8 @@ class TestExplicitRoot:
             "ID match",
             "Body",
             [],
+            [],
             True,
-            None,
             None,
             None,
             None,
