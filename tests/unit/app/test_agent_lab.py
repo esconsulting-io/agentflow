@@ -961,7 +961,7 @@ async def test_create_message_schedules_title_generation_for_default_session(mon
         SimpleNamespace(user_id="auth0|user"),
     )
 
-    update_conversation.assert_not_awaited()
+    update_conversation.assert_awaited_once_with("conv_lab", title="New Conversation", return_updated=False)
     assert len(scheduled) == 1
     coro, description, on_error = scheduled[0]
     assert description == "generate conversation title"
@@ -983,7 +983,6 @@ async def test_create_message_schedules_title_generation_for_default_session(mon
         )
     ]
     await coro
-    update_conversation.assert_awaited_once_with("conv_lab", title="New Conversation", return_updated=False)
     assert generated_titles == [("conv_lab", "Compare renewal risk for Acme")]
 
 

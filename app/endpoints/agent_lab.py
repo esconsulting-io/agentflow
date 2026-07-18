@@ -277,22 +277,7 @@ def _agent_lab_should_auto_title(conversation: ConversationData) -> bool:
     return _conversation_title(conversation).strip() in {_DEFAULT_CONVERSATION_TITLE, _DEFAULT_AGENT_LAB_TITLE}
 
 
-async def _generate_agent_lab_title_background(
-    conversation_id: str,
-    seed_message: str,
-    *,
-    reset_title_placeholder: bool,
-) -> None:
-    if reset_title_placeholder:
-        await ConversationService.update_conversation(
-            conversation_id,
-            title=_DEFAULT_CONVERSATION_TITLE,
-            return_updated=False,
-        )
-    await generate_title_background(conversation_id, seed_message)
-
-
-def _schedule_agent_lab_title_generation(
+async def _schedule_agent_lab_title_generation(
     conversation: ConversationData,
     seed_message: str,
     *,
@@ -302,17 +287,25 @@ def _schedule_agent_lab_title_generation(
         return
 
     title = _conversation_title(conversation).strip()
+    on_error = log_title_generation_error(
+        conversation.id,
+        extra_data={"surface": "agent_lab", "user_id": user_id},
+    )
+    if title and title != _DEFAULT_CONVERSATION_TITLE:
+        try:
+            await ConversationService.update_conversation(
+                conversation.id,
+                title=_DEFAULT_CONVERSATION_TITLE,
+                return_updated=False,
+            )
+        except Exception as exc:  # noqa: BLE001 - title setup must not fail the persisted chat turn.
+            on_error(exc)
+            return
+
     fire_and_forget(
-        _generate_agent_lab_title_background(
-            conversation.id,
-            seed_message,
-            reset_title_placeholder=bool(title and title != _DEFAULT_CONVERSATION_TITLE),
-        ),
+        generate_title_background(conversation.id, seed_message),
         description="generate conversation title",
-        on_error=log_title_generation_error(
-            conversation.id,
-            extra_data={"surface": "agent_lab", "user_id": user_id},
-        ),
+        on_error=on_error,
     )
 
 
@@ -728,7 +721,7 @@ async def create_agent_lab_message(
             "lanes": [_agent_lab_message_lane_payload(lane) for lane in lane_messages],
         },
     )
-    _schedule_agent_lab_title_generation(conversation, request.message, user_id=current_user.user_id)
+    await _schedule_agent_lab_title_generation(conversation, request.message, user_id=current_user.user_id)
     logger.info(
         f"Created Agent Lab message: {message_id}",
         event="agent_lab_message_created",

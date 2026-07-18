@@ -66,6 +66,60 @@ async def test_get_title_cache_expires(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.mark.asyncio
+async def test_get_title_does_not_cache_auto_title_placeholder(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "framework.services.conversation_title_service.get_tenant_id",
+        lambda: "tenant-a",
+    )
+    get_conversation = AsyncMock(
+        side_effect=[
+            SimpleNamespace(title="New Conversation"),
+            SimpleNamespace(title="Quarterly renewal plan"),
+        ]
+    )
+    monkeypatch.setattr(
+        "framework.services.conversation_service.ConversationService.get_conversation",
+        get_conversation,
+    )
+
+    service = ConversationTitleService()
+
+    assert await service.get_title("conv_1") == "New Conversation"
+    assert await service.get_title("conv_1") == "Quarterly renewal plan"
+    assert get_conversation.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_setting_auto_title_placeholder_evicts_cached_title(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(
+        "framework.services.conversation_title_service.get_tenant_id",
+        lambda: "tenant-a",
+    )
+    update_conversation = AsyncMock()
+    get_conversation = AsyncMock(return_value=SimpleNamespace(title="Quarterly renewal plan"))
+    monkeypatch.setattr(
+        "framework.services.conversation_service.ConversationService.update_conversation",
+        update_conversation,
+    )
+    monkeypatch.setattr(
+        "framework.services.conversation_service.ConversationService.get_conversation",
+        get_conversation,
+    )
+
+    service = ConversationTitleService()
+    await service.set_title("conv_1", "Stale title")
+    await service.set_title("conv_1", "New Conversation")
+
+    assert await service.get_title("conv_1") == "Quarterly renewal plan"
+    assert update_conversation.await_count == 2
+    get_conversation.assert_awaited_once_with("conv_1")
+
+
+@pytest.mark.asyncio
 async def test_get_title_caches_under_initial_tenant_when_context_changes(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

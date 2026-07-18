@@ -18,6 +18,7 @@ logger = get_logger()
 
 _TITLE_CACHE_MAX_ENTRIES = 512
 _TITLE_CACHE_TTL_SECONDS = 300
+_DEFAULT_CONVERSATION_TITLE = "New Conversation"
 
 
 class ConversationTitleService:
@@ -50,9 +51,10 @@ class ConversationTitleService:
         return title
 
     def _cache_title(self, conversation_id: str, title: str, *, tenant: str | None = None) -> None:
-        if not title:
-            return
         key = self._title_cache_key(conversation_id, tenant=tenant)
+        if not title or title == _DEFAULT_CONVERSATION_TITLE:
+            self._conversation_titles.pop(key, None)
+            return
         self._conversation_titles[key] = (title, time.monotonic())
         self._conversation_titles.move_to_end(key)
         while len(self._conversation_titles) > _TITLE_CACHE_MAX_ENTRIES:
@@ -75,7 +77,7 @@ class ConversationTitleService:
             existing_task = self._inflight.get(inflight_key)
             if existing_task is None:
                 existing_title = await self.get_title(conversation_id)
-                if existing_title and existing_title != "New Conversation":
+                if existing_title and existing_title != _DEFAULT_CONVERSATION_TITLE:
                     return existing_title
                 task = asyncio.ensure_future(
                     self._do_generate_title(message, conversation_id, max_length, cache_tenant=tenant)
@@ -249,7 +251,7 @@ class ConversationTitleService:
         title = message[: max_length - 3] if len(message) > max_length - 3 else message
         if len(message) > max_length - 3:
             title += "..."
-        return title or "New Conversation"
+        return title or _DEFAULT_CONVERSATION_TITLE
 
     async def get_title(self, conversation_id: str) -> str | None:
         """Get the title for a conversation from database."""
