@@ -193,6 +193,14 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     voice: str = Field(default="default", description="Default response voice")
     style: str = Field(default="default", description="Default response structure")
     verbosity: str = Field(default=DEFAULT_SUB_AGENT_VERBOSITY, description="Default response length/detail")
+    guardrail_ids: list[str] | None = Field(
+        default=None,
+        description=(
+            "Optional guardrail slugs to assign at create (e.g. 'pii_detection'). Omit to bind the tenant's "
+            "default guardrail set; send an explicit list (possibly empty) to assign exactly those available "
+            "catalog guardrails."
+        ),
+    )
     block_ids: list[str] | None = Field(
         default=None,
         description=(
@@ -212,6 +220,20 @@ class SubAgentCreateRequest(_SubAgentAssignments):
     @classmethod
     def validate_name(cls, value: str) -> str:
         return cast(str, validate_exact_non_empty_string(value, "name", required=True))
+
+    @field_validator("guardrail_ids")
+    @classmethod
+    def validate_guardrail_ids_setting(cls, value: list[str] | None) -> list[str] | None:
+        # None (omitted) means "bind the default set"; an explicit list (possibly
+        # empty) is assigned exactly. Structural check only — slug existence and
+        # catalog availability are validated loudly in the service against the
+        # tenant catalog.
+        validated = validate_optional_id_list(value, "guardrail_ids")
+        if validated is None:
+            return None
+        if len(validated) != len(set(validated)):
+            raise ValueError("'guardrail_ids' cannot contain duplicate values")
+        return validated
 
     @field_validator("block_ids")
     @classmethod
@@ -601,6 +623,7 @@ async def create_sub_agent(
             kb_ids=request.kb_ids,
             skill_ids=request.skill_ids,
             artifact_ids=request.artifact_ids,
+            guardrail_ids=request.guardrail_ids,
             parent_ids=request.parent_ids,
             tool_approval_overrides=request.tool_approval_overrides,
             block_ids=request.block_ids,

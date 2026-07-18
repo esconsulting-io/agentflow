@@ -893,26 +893,41 @@ class _AgentCatalogMixin:
         return await self._get_resource_ids("agent_artifacts", "artifact_id", agent_id)
 
     async def assign_guardrail_if_absent_in_session(
-        self, session: AsyncSession, agent_id: str, guardrail_id: str
+        self,
+        session: AsyncSession,
+        agent_id: str,
+        guardrail_id: str,
+        *,
+        is_active: bool = True,
+        assignment_source: str = SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
     ) -> None:
-        """Seed one default guardrail binding within the caller's transaction.
+        """Seed one guardrail binding within the caller's transaction if none exists.
 
         Participates in the caller's ``session`` and does not commit — agent
         creation seeds guardrails atomically with the agent row so a seeding
-        failure rolls the agent back rather than leaving it persisted with zero
-        bindings (enforcement resolves only from the junction). Idempotent via
-        ``ON CONFLICT DO NOTHING`` (``assignment_source='system_default'``).
+        failure rolls the agent back rather than leaving it persisted with the
+        wrong bindings (enforcement resolves only from the junction). Idempotent
+        via ``ON CONFLICT DO NOTHING``, so a row already present (active OR
+        inactive) is preserved untouched — the property tenant bootstrap relies
+        on to never re-activate a guardrail a user opted out of.
+
+        ``is_active`` defaults to ``true`` (an active default binding,
+        ``assignment_source='system_default'``). A create-time deselection writes
+        a durable ``is_active=false`` opt-out row (``assignment_source='user'``),
+        the same inactive-row representation the detach path leaves behind, so the
+        opt-out survives the next bootstrap's ``ON CONFLICT DO NOTHING`` reseed.
         """
         await session.execute(
             text(
                 "INSERT INTO agent_guardrails (agent_id, guardrail_id, is_active, assignment_source) "
-                "VALUES (:agent_id, CAST(:guardrail_id AS uuid), true, :assignment_source) "
+                "VALUES (:agent_id, CAST(:guardrail_id AS uuid), :is_active, :assignment_source) "
                 "ON CONFLICT (agent_id, guardrail_id) DO NOTHING"
             ),
             {
                 "agent_id": agent_id,
                 "guardrail_id": guardrail_id,
-                "assignment_source": SYSTEM_DEFAULT_ASSIGNMENT_SOURCE,
+                "is_active": is_active,
+                "assignment_source": assignment_source,
             },
         )
 

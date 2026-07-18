@@ -155,6 +155,32 @@ async def validate_skill_ids(db: Any, skill_ids: list[str] | None) -> list[str]:
     return await _validate_catalog_resource_ids(db, skill_ids, SkillModel, "skill")
 
 
+async def validate_guardrail_ids(db: Any, guardrail_ids: list[str] | None) -> list[str] | None:
+    """Resolve a create-time guardrail selection to catalog UUIDs, or ``None`` for defaults.
+
+    ``None`` (guardrail selection omitted) defers to
+    :func:`seed_default_guardrails_for_agent`'s shipped default set. A provided
+    list is assigned EXACTLY: each entry is a guardrail slug that must resolve to a
+    real catalog guardrail that is ``available_in_catalog`` — an unknown or hidden
+    slug is rejected loudly, mirroring the ``PUT /agents/{id}/guardrails/{gid}``
+    409-on-unavailable contract (this reuses ``get_db_guardrail`` and the same
+    availability field rather than forking the rule). An empty list assigns no
+    guardrails. Returns the resolved catalog UUIDs to seed on the create
+    transaction.
+    """
+    if guardrail_ids is None:
+        return None
+    resolved: list[str] = []
+    for slug in guardrail_ids:
+        row = await db.get_db_guardrail(slug=slug)
+        if row is None:
+            raise ValueError(f"Guardrail '{slug}' not found")
+        if not bool(row["available_in_catalog"]):
+            raise ValueError(f"Guardrail '{slug}' is unavailable in the catalog and cannot be assigned to an agent")
+        resolved.append(str(row["id"]))
+    return resolved
+
+
 async def validate_artifact_ids(
     db: Any,
     artifact_ids: list[str] | None,
@@ -303,6 +329,7 @@ class SubAgentService:
         kb_ids: list[str] | None = None,
         skill_ids: list[str] | None = None,
         artifact_ids: list[str] | None = None,
+        guardrail_ids: list[str] | None = None,
         parent_ids: list[str] | None = None,
         tool_approval_overrides: dict[str, bool] | None = None,
         block_ids: list[str] | None = None,
@@ -334,6 +361,7 @@ class SubAgentService:
         validated_kb_ids = await validate_knowledge_base_ids(db, kb_ids)
         validated_skill_ids = await validate_skill_ids(db, skill_ids)
         validated_artifact_ids = await validate_artifact_ids(db, artifact_ids)
+        validated_guardrail_ids = await validate_guardrail_ids(db, guardrail_ids)
         selected_tool_ids = await expand_required_tool_ids(
             db,
             tool_ids=selected_tool_ids,
@@ -413,12 +441,19 @@ class SubAgentService:
                 artifact_ids=validated_artifact_ids,
                 tool_approval_overrides=validated_tool_approval_overrides,
             )
-            # Seed the tenant's default guardrail bindings on the SAME transaction
-            # (the flush above satisfies the agent_guardrails.agent_id FK in-tx).
-            # Enforcement resolves per-agent junction bindings at runtime, so a
-            # seeding failure must roll the agent back rather than persist an
-            # unguarded agent — hence atomic with creation, committed once here.
-            await seed_default_guardrails_for_agent(db, agent_id, session=session)
+            # Seed the guardrail bindings on the SAME transaction (the flush above
+            # satisfies the agent_guardrails.agent_id FK in-tx). ``validated_guardrail_ids``
+            # is None for the default set (every built-in) or the exact validated
+            # selection. Enforcement resolves per-agent junction bindings at
+            # runtime, so a seeding failure must roll the agent back rather than
+            # persist an agent with the wrong guardrails — hence atomic with
+            # creation, committed once here.
+            await seed_default_guardrails_for_agent(
+                db,
+                agent_id,
+                session=session,
+                guardrail_ids=validated_guardrail_ids,
+            )
             if prompt_snapshot is not None:
                 await db.seed_agent_prompt_snapshot_in_session(
                     session,
