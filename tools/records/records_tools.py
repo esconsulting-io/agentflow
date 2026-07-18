@@ -81,7 +81,10 @@ from tools.records.search import (
     _search_object,
 )
 from tools.records.value_coercion import (
+    _build_builtin_field_reference,
+    _build_mapping_field_reference,
     _coerce_write_fields,
+    _field_reference_is_writable,
     _resolve_upsert_field_reference,
 )
 from tools.records.views import (
@@ -103,31 +106,32 @@ RecordSearchLimit = Annotated[int, Field(ge=1, le=50)]
 RecordPageLimit = Annotated[int, Field(ge=1, le=100)]
 RecordOffset = Annotated[int, Field(ge=0, le=RECORD_OFFSET_MAX)]
 _RECORD_FIELDS_DESCRIPTION = (
-    "Field name -> new value to persist. Names must be exact built-in or custom field names from the field "
-    "registry. Common built-ins include accountName/website for accounts, firstName/lastName/email for contacts, "
-    "and opportunityName/stageName/amount/closeDate for opportunities. Call get_record_fields before writes when "
-    "adding custom fields or unsure names/options. Do not include non-field prose in fields unless get_record_fields "
-    "returns an exact field for it."
+    "Canonical field name -> new value. Common names are accountName/website for accounts, "
+    "firstName/lastName/email for contacts, and opportunityName/stageName/amount/closeDate for opportunities. "
+    "For other names, call get_record_fields and use only entries with writable=true. Do not use provider API names "
+    "or include non-field prose."
 )
 RecordFields = Annotated[
     dict[str, Any],
     Field(min_length=1, description=_RECORD_FIELDS_DESCRIPTION),
 ]
+BATCH_MIN_ITEMS = 2
 BATCH_MAX_ITEMS = 200  # must match BATCH_WRITE_MAX_ITEMS in api/03
 BatchCreateItems = Annotated[
     list[RecordFields],
     Field(
-        min_length=1,
+        min_length=BATCH_MIN_ITEMS,
         max_length=BATCH_MAX_ITEMS,
-        description=(
-            "One exact field-name map per record to create; include real name fields such as accountName, "
-            "firstName/lastName, or opportunityName when available."
-        ),
+        description="Two to 200 canonical field maps. Use create_record for one record.",
     ),
 ]
 BatchRecordIds = Annotated[
     list[str],
-    Field(min_length=1, max_length=BATCH_MAX_ITEMS, description="Record IDs to delete."),
+    Field(
+        min_length=BATCH_MIN_ITEMS,
+        max_length=BATCH_MAX_ITEMS,
+        description="Two to 200 record IDs. Use delete_record for exactly one record.",
+    ),
 ]
 CustomFieldType = Literal["text", "number", "boolean", "date", "picklist", "multi_picklist"]
 _CUSTOM_FIELD_TYPE_VALUES = frozenset(get_args(CustomFieldType))
@@ -152,9 +156,9 @@ class BatchRecordUpdate(BaseModel):
 BatchUpdateItems = Annotated[
     list[BatchRecordUpdate],
     Field(
-        min_length=1,
+        min_length=BATCH_MIN_ITEMS,
         max_length=BATCH_MAX_ITEMS,
-        description="One record_id plus exact field-name map per record to update.",
+        description="Two to 200 record_id and canonical field-map pairs. Use update_record for one record.",
     ),
 ]
 
@@ -195,9 +199,9 @@ def _record_write_result(
 
 
 def _require_batch_items_count(items: list[Any], *, field_name: str, tool_name: str) -> None:
-    if not isinstance(items, list) or len(items) == 0:
+    if not isinstance(items, list) or len(items) < BATCH_MIN_ITEMS:
         raise ToolError(
-            f"{field_name} must include at least one item",
+            f"{field_name} must include at least two items",
             tool_name=tool_name,
             is_retryable=False,
             error_type="VALIDATION_ERROR",
@@ -290,7 +294,7 @@ async def _prepare_batch_field_items(
         try:
             valid_items.append(await _coerce_write_fields(object_type, fields, tool_name=tool_name))
         except ToolError as exc:
-            errors.append(f"items[{index}]: {exc}")
+            errors.append(f"items[{index}]: {exc.message}")
     if errors:
         raise ToolError(
             "; ".join(errors),
@@ -546,10 +550,9 @@ async def _list_records_stream(
     cache="threshold",
     label="Get Record Fields",
     description=(
-        "Load built-in fields, mapped custom columns, and metric fields for a record "
-        "object type. Use before filtering or sorting to discover available field names "
-        "and IDs. Returns {object_type, built_in_fields: [...], fields: [...], "
-        "metric_fields: [...], counts}."
+        "Load canonical built-in fields, mapped custom columns, and metric fields for a record object type. Each "
+        "field includes writable; use only entries with writable=true for writes. Cached summaries include "
+        "writable_field_names."
     ),
     tags=["records", "fields", "metadata", "graphql"],
     group="Records",
@@ -570,23 +573,32 @@ async def get_record_fields(object_type: RecordObjectType) -> dict[str, Any]:
         tool_name="get_record_fields",
     )
 
-    compact_fields = [_compact_field_mapping(mapping) for mapping in field_mappings if isinstance(mapping, dict)]
+    compact_fields = []
+    for mapping in field_mappings:
+        compact_field = _compact_field_mapping(mapping)
+        compact_field["writable"] = _field_reference_is_writable(_build_mapping_field_reference(mapping))
+        compact_fields.append(compact_field)
     metric_fields = [field for field in compact_fields if field["is_metric"]]
     mapped_fields = [field for field in compact_fields if not field["is_metric"]]
 
+    built_in_fields = []
+    for field in object_definition:
+        field_mapping = find_field_mapping_or_none(
+            field_mappings,
+            field_name=field["name"],
+        )
+        compact_field = _compact_builtin_field(field, field_mapping)
+        write_reference = (
+            _build_mapping_field_reference(field_mapping)
+            if field_mapping is not None
+            else _build_builtin_field_reference(field)
+        )
+        compact_field["writable"] = _field_reference_is_writable(write_reference)
+        built_in_fields.append(compact_field)
+
     return {
         "object_type": object_type,
-        "built_in_fields": [
-            _compact_builtin_field(
-                field,
-                find_field_mapping_or_none(
-                    [mapping for mapping in field_mappings if isinstance(mapping, dict)],
-                    field_name=str(field.get("name") or ""),
-                ),
-            )
-            for field in object_definition
-            if isinstance(field, dict)
-        ],
+        "built_in_fields": built_in_fields,
         "fields": mapped_fields,
         "metric_fields": metric_fields,
         "counts": {
@@ -1104,8 +1116,7 @@ async def update_contact_account(
     description=(
         "Create a canonical Syncly record (accounts, contacts, or opportunities). Writes to Syncly's "
         "warehouse-backed store, makes the record visible across the app immediately, and syncs to connected CRMs "
-        "asynchronously. Create fields must be exact field-registry names; only values intended to persist on the "
-        "record belong in fields. Returns {success: bool, "
+        "asynchronously. Fields use canonical names, not provider API names. Returns {success: bool, "
         "record: <raw canonical row with camelCase columns>, record_id: str, writeback: "
         "{status: 'pending'|'skipped', target_crms: [str], ids: [str]}}."
     ),
@@ -1121,11 +1132,6 @@ async def create_record(object_type: RecordObjectType, fields: RecordFields) -> 
 
     Args:
         object_type: Plural canonical object type: accounts, contacts, or opportunities.
-        fields: Field name -> value map for stored CRM fields only. Use known built-in names, or call
-            get_record_fields to discover valid custom names, required fields, and picklist options before creating.
-            Common built-ins include accountName/website for accounts, firstName/lastName/email for contacts, and
-            opportunityName/stageName/amount/closeDate for opportunities. Do not include non-field prose unless
-            get_record_fields returns an exact field for it.
     """
     tool_name = "create_record"
     object_type = _validate_object_type(object_type, tool_name=tool_name)
@@ -1146,8 +1152,8 @@ async def create_record(object_type: RecordObjectType, fields: RecordFields) -> 
     description=(
         "Update multiple fields on one canonical Syncly account, contact, or opportunity. Writes to Syncly's "
         "warehouse-backed store, makes changes visible across the app immediately, and syncs to connected CRMs "
-        "asynchronously. Update fields must be exact field-registry names; only values intended to persist on the "
-        "record belong in fields. Returns {success: bool, record: <raw canonical row with camelCase columns>, "
+        "asynchronously. Fields use canonical names, not provider API names. Returns {success: bool, record: <raw "
+        "canonical row with camelCase columns>, "
         "record_id: str, writeback: {status: 'pending'|'skipped', target_crms: [str], ids: [str]}}."
     ),
     tags=["records", "write", "graphql"],
@@ -1163,11 +1169,6 @@ async def update_record(object_type: RecordObjectType, record_id: str, fields: R
     Args:
         object_type: Plural canonical object type: accounts, contacts, or opportunities.
         record_id: Record ID from search_records, list_records, or get_record.
-        fields: Field name -> value map for stored CRM fields only. Use known built-in names, or call
-            get_record_fields to discover valid custom names and picklist options. Common built-ins include
-            accountName/website for accounts, firstName/lastName/email for contacts, and
-            opportunityName/stageName/amount/closeDate for opportunities. Do not include non-field prose unless
-            get_record_fields returns an exact field for it.
     """
     tool_name = "update_record"
     object_type = _validate_object_type(object_type, tool_name=tool_name)
@@ -1225,8 +1226,9 @@ async def delete_record(object_type: RecordObjectType, record_id: str) -> dict[s
     cache="always",
     label="Batch Create Records",
     description=(
-        "Create up to 200 records in one approved operation. Each field map uses exact field-registry names; local "
-        "validation is fail-fast before any mutation. Server-side results are cached. The LLM-visible result is "
+        "Create 2 to 200 records in one approved operation; use create_record for exactly one record. Each field map "
+        "uses canonical field names; local validation is fail-fast before any mutation. Server-side results "
+        "are cached. The LLM-visible result is "
         "{cache_id, tool_name, summary: {title, subtitle}}. Display details by emitting "
         '<crm_batch_result ref="CACHE_ID"/> on its own line.'
     ),
@@ -1242,8 +1244,6 @@ async def batch_create_records(object_type: RecordObjectType, records: BatchCrea
 
     Args:
         object_type: Plural canonical object type: accounts, contacts, or opportunities.
-        records: One exact field-name map per record. Include real name fields such as accountName, firstName/lastName,
-            or opportunityName when available.
     """
     tool_name = "batch_create_records"
     object_type = _validate_object_type(object_type, tool_name=tool_name)
@@ -1288,8 +1288,9 @@ async def batch_create_records(object_type: RecordObjectType, records: BatchCrea
     cache="always",
     label="Batch Update Records",
     description=(
-        "Update fields on up to 200 records in one approved operation. Each field map uses exact field-registry "
-        "names; local validation is fail-fast before any mutation. Server-side results are cached. The LLM-visible "
+        "Update 2 to 200 records in one approved operation; use update_record for exactly one record. Each field map "
+        "uses canonical field names; local validation is fail-fast before any mutation. Server-side results are "
+        "cached. The LLM-visible "
         "result is {cache_id, tool_name, summary: {title, subtitle}}. Display details by emitting "
         '<crm_batch_result ref="CACHE_ID"/> on its own line.'
     ),
@@ -1305,7 +1306,6 @@ async def batch_update_records(object_type: RecordObjectType, updates: BatchUpda
 
     Args:
         object_type: Plural canonical object type: accounts, contacts, or opportunities.
-        updates: One record_id plus exact field-name map per record.
     """
     tool_name = "batch_update_records"
     object_type = _validate_object_type(object_type, tool_name=tool_name)
@@ -1330,7 +1330,7 @@ async def batch_update_records(object_type: RecordObjectType, updates: BatchUpda
             coerced = await _coerce_write_fields(object_type, fields, tool_name=tool_name)
             valid_updates.append({"recordId": record_id, "fields": coerced})
         except ToolError as exc:
-            errors.append(f"updates[{index}]: {exc}")
+            errors.append(f"updates[{index}]: {exc.message}")
     if errors:
         raise ToolError(
             "; ".join(errors),
@@ -1373,8 +1373,9 @@ async def batch_update_records(object_type: RecordObjectType, updates: BatchUpda
     cache="always",
     label="Batch Delete Records",
     description=(
-        "Soft-delete up to 200 records in one approved operation. Local validation is fail-fast before any mutation; "
-        "server-side results are cached. The LLM-visible result is {cache_id, tool_name, summary: {title, subtitle}}. "
+        "Soft-delete 2 to 200 records in one approved operation; use delete_record for exactly one record. Local "
+        "validation is fail-fast before any mutation; server-side results are cached. The LLM-visible result is "
+        "{cache_id, tool_name, summary: {title, subtitle}}. "
         'Display details by emitting <crm_batch_result ref="CACHE_ID"/> on its own line.'
     ),
     tags=["records", "write", "graphql", "batch"],
@@ -1402,7 +1403,7 @@ async def batch_delete_records(object_type: RecordObjectType, record_ids: BatchR
         try:
             valid_record_ids.append(validate_exact_string(record_id, field_name="record_ids[]", tool_name=tool_name))
         except ToolError as exc:
-            errors.append(f"record_ids[{index}]: {exc}")
+            errors.append(f"record_ids[{index}]: {exc.message}")
     if errors:
         raise ToolError(
             "; ".join(errors),

@@ -41,9 +41,10 @@ Delete example:
 Rules:
 - `object_type` is exactly `accounts`, `contacts`, or `opportunities`.
 - `record_id` is required for update/delete and omitted for create.
-- Use canonical field names from the field registry, not display-only labels.
+- Use canonical field names, not display labels or CRM-provider API names.
 - For create/update, `changes` is required and every `changes[].field` becomes a write-tool field. It must be a known
-  built-in or an exact `name` returned by `get_record_fields`.
+  canonical write key or an exact `name` returned by `get_record_fields` with `writable=true`. The broader built-in
+  read/filter catalog does not authorize writes.
 - Every create/update change includes both `old_value` and `new_value`. Create changes use `old_value: null`.
 - Update `old_value` values must come from the current `get_record` result. The backend rejects stale reviewed values.
 - Omit `changes` for delete.

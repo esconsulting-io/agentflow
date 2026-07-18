@@ -19,6 +19,13 @@ The API is the source of truth. Do not recreate field logic, metric semantics, o
 > [!IMPORTANT]
 > Prefer the records API contract over CRM intuition. Field names, metric semantics, writable status, and object identifiers must come from tool output or metadata.
 
+### Canonical field names
+
+Record write tools accept canonical field names, not provider API names. Accounts use `accountName` and `website`; contacts use `firstName`, `lastName`, and `email`; opportunities use `opportunityName`, `stageName`, `amount`, and `closeDate`.
+
+- For any other write, call `get_record_fields(object_type=...)` and use an exact `name` with `writable=true`. The broader built-in catalog is only for reads, filters, and sorts.
+- Exactly one record uses `create_record`, `update_record`, or `delete_record`; batch tools require 2–200 records.
+
 ## Mission
 
 Use the records GraphQL tools to:
@@ -124,6 +131,7 @@ This tool returns three buckets:
 - `metric_fields`: readonly system metric fields
 
 Important metadata:
+- `writable`: the write tools' authoritative validation result for that exact field; require `true` before writing a metadata-resolved field
 - `field_storage`: whether the field is backed by a mapped column or custom field storage
 - `readonly`: if true, do not write to it
 - `system_locked`, `category: "metric"`, and `aggregate_children`: together with `readonly`, these identify metric-backed fields
@@ -134,6 +142,8 @@ warehouse metrics and may not look like classic built-in metrics. If a field is
 listed under `metric_fields`, use it as `sort_field_kind="metric"` or as a metric
 filter; do not retry it as a custom field just because it is backed by app field
 metadata.
+
+When the result is cached, `writable_field_names` contains the exact canonical names approved by the same validator used by record writes. Call `get_cached_result(cache_id=...)` when IDs, types, picklist options, or complete metadata are needed.
 
 For deeper response examples, load:
 `load_skill("records-agent-playbook", "references/warehouse-response-shapes.md")`

@@ -43,6 +43,15 @@ def test_crm_drafts_declare_app_owned_backend_actions() -> None:
     }
 
 
+def test_crm_change_prompt_uses_canonical_writable_field_contract() -> None:
+    prompt = get_artifact_default("crm_change").body
+
+    assert "canonical field names" in prompt
+    assert "CRM-provider API names" in prompt
+    assert "`writable=true`" in prompt
+    assert "read/filter catalog does not authorize writes" in prompt
+
+
 def test_crm_change_schema_accepts_and_summarizes_update():
     content = CrmChangeContent.model_validate(
         {

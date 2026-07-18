@@ -215,18 +215,28 @@ def test_records_tool_schema_has_specific_param_descriptions():
     ]
     for description in (create_fields_description, batch_fields_description):
         compact_description = " ".join(description.split())
-        assert "Field name ->" in compact_description
-        assert "Do not include non-field prose" in compact_description
-        assert "unless get_record_fields returns an exact field for it." in compact_description
-    assert "stored CRM fields only" in create_fields_description
-    assert "accountName/website for accounts" in create_fields_description
-    assert "accountName/website for accounts" in batch_fields_description
+        assert "Canonical field name" in compact_description
+        assert "non-field prose" in compact_description
+        assert "get_record_fields" in compact_description
+    assert "accountName/website" in create_fields_description
+    assert "firstName/lastName/email" in create_fields_description
+    assert "provider API names" in create_fields_description
+    assert "accountName/website" in batch_fields_description
     for tool_func in (create_record, update_record, batch_create_records, batch_update_records):
-        assert "exact field-registry names" in tool_func._tool.description
-    assert "exact field-name map" in batch_records_description
-    assert "exact field-name map" in batch_updates_description
+        assert "canonical" in tool_func._tool.description
+    assert "canonical field" in batch_records_description
+    assert "canonical field" in batch_updates_description
     assert "human-readable" not in batch_records_description
     assert "human-readable" not in batch_updates_description
+
+    for tool_func, parameter_name, single_tool_name in (
+        (batch_create_records, "records", "create_record"),
+        (batch_update_records, "updates", "update_record"),
+        (batch_delete_records, "record_ids", "delete_record"),
+    ):
+        parameter_schema = tool_func._tool.input_schema_openai["properties"][parameter_name]
+        assert parameter_schema["minItems"] == 2
+        assert single_tool_name in tool_func._tool.description
 
 
 def test_describe_picklist_object_type_schema_uses_record_object_enum():
@@ -1568,7 +1578,7 @@ async def test_create_record_rejects_unknown_account_write_field_before_mutation
 
     with (
         patch_graphql(mock_execute),
-        pytest.raises(ToolError, match=rf"`{unknown_field_name}` is not a field on accounts"),
+        pytest.raises(ToolError, match=rf"`{unknown_field_name}` is not a canonical field on accounts"),
     ):
         await create_record(
             object_type="accounts",
@@ -1628,9 +1638,21 @@ async def test_update_record_rejects_unknown_and_bad_fields_before_graphql_mutat
         )
 
     message = str(exc_info.value)
-    assert "`missing` is not a field on accounts" in message
+    assert "`missing` is not a canonical field on accounts" in message
     assert "`renewalDate`: Value for `renewalDate` must be YYYY-MM-DD" in message
     assert mock_execute.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_create_record_field_payload_error_uses_plain_tool_error_message():
+    mock_execute = AsyncMock(side_effect=AssertionError("GraphQL should not run for invalid field names"))
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError) as exc_info:
+        await create_record(object_type="contacts", fields={" firstName ": "Codex"})
+
+    assert "field name cannot contain surrounding whitespace" in exc_info.value.message
+    assert "ToolError(" not in exc_info.value.message
+    mock_execute.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1684,10 +1706,7 @@ async def test_batch_update_records_rejects_local_validation_failures_before_mut
         }
     )
 
-    with (
-        patch_graphql(mock_execute),
-        pytest.raises(ToolError, match=r"updates\[1\].*record_id cannot contain surrounding whitespace"),
-    ):
+    with patch_graphql(mock_execute), pytest.raises(ToolError) as exc_info:
         await batch_update_records(
             object_type="opportunities",
             updates=[
@@ -1697,7 +1716,73 @@ async def test_batch_update_records_rejects_local_validation_failures_before_mut
             ],
         )
 
+    assert "updates[1]: updates[].record_id cannot contain surrounding whitespace" in exc_info.value.message
+    assert "ToolError(" not in exc_info.value.message
     assert mock_execute.await_count == 1
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("object_type", "invalid_record", "valid_record", "field_names"),
+    [
+        (
+            "contacts",
+            {"FirstName": "Codex", "LastName": "Visual Proof", "Email": "codex@example.com"},
+            {"firstName": "Ada", "lastName": "Lovelace", "email": "ada@example.com"},
+            ["firstName", "lastName", "email"],
+        ),
+        (
+            "accounts",
+            {"Name": "Xplor Pharmaceuticals"},
+            {"accountName": "Acme"},
+            ["accountName"],
+        ),
+    ],
+)
+async def test_batch_create_records_rejects_provider_field_names_without_nested_errors(
+    object_type, invalid_record, valid_record, field_names
+):
+    mock_execute = AsyncMock(
+        return_value={
+            "getFieldMappings": [],
+            "getSynclyObjectDefinition": [
+                {"name": field_name, "label": field_name, "type": "text"} for field_name in field_names
+            ],
+        }
+    )
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError) as exc_info:
+        await batch_create_records(object_type=object_type, records=[invalid_record, valid_record])
+
+    assert "items[0]: Invalid record fields" in exc_info.value.message
+    assert "is not a canonical field" in exc_info.value.message
+    assert "call get_record_fields" in exc_info.value.message
+    assert "ToolError(" not in exc_info.value.message
+    assert mock_execute.await_count == 1
+    assert mock_execute.await_args.args[0] == "GetRecordFields"
+
+
+@pytest.mark.asyncio
+async def test_batch_create_records_rejects_single_item_before_graphql():
+    mock_execute = AsyncMock(side_effect=AssertionError("GraphQL should not run for a single-item batch"))
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError) as exc_info:
+        await batch_create_records(object_type="accounts", records=[{"accountName": "Acme"}])
+
+    assert "must include at least two items" in exc_info.value.message
+    mock_execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_batch_delete_records_validation_error_uses_plain_message():
+    mock_execute = AsyncMock(side_effect=AssertionError("GraphQL should not run for invalid record IDs"))
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError) as exc_info:
+        await batch_delete_records(object_type="contacts", record_ids=["contact-1", " contact-2 "])
+
+    assert "record_ids[1]: record_ids[] cannot contain surrounding whitespace" in exc_info.value.message
+    assert "ToolError(" not in exc_info.value.message
+    mock_execute.assert_not_awaited()
 
 
 @pytest.mark.asyncio
@@ -1925,7 +2010,14 @@ async def test_get_record_fields_enriches_builtin_fields_with_matching_mapping_o
                             {"value": "yellow", "label": "Yellow"},
                         ]
                     },
-                }
+                },
+                {
+                    "id": "49",
+                    "name": "readonly_status",
+                    "label": "Readonly Status",
+                    "type": "text",
+                    "readonly": True,
+                },
             ],
             "getSynclyObjectDefinition": [
                 {
@@ -1948,12 +2040,17 @@ async def test_get_record_fields_enriches_builtin_fields_with_matching_mapping_o
             "label": "Health Flag",
             "type": "text",
             "readonly": False,
+            "writable": True,
             "options": [
                 {"value": "green", "label": "Green"},
                 {"value": "yellow", "label": "Yellow"},
             ],
         }
     ]
+    assert {field["name"]: field["writable"] for field in result["fields"]} == {
+        "healthFlag": True,
+        "readonly_status": False,
+    }
 
 
 @pytest.mark.asyncio

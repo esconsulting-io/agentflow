@@ -140,6 +140,14 @@ def _validate_update_field_reference(field_reference: dict[str, Any], *, tool_na
         )
 
 
+def _field_reference_is_writable(field_reference: dict[str, Any]) -> bool:
+    try:
+        _validate_update_field_reference(field_reference, tool_name="get_record_fields")
+    except ToolError:
+        return False
+    return True
+
+
 def _raise_write_field_validation_error(errors: list[str], *, tool_name: str) -> None:
     raise ToolError(
         "Invalid record fields: " + "; ".join(errors),
@@ -167,7 +175,7 @@ def _validate_write_fields_payload(fields: Any, *, tool_name: str) -> dict[str, 
         try:
             field_name = validate_exact_string(raw_name, field_name="field name", tool_name=tool_name)
         except ToolError as exc:
-            errors.append(str(exc))
+            errors.append(exc.message)
             continue
         if field_name in validated:
             errors.append(f"`{field_name}` is duplicated")
@@ -182,23 +190,18 @@ def _validate_write_fields_payload(fields: Any, *, tool_name: str) -> dict[str, 
 async def _coerce_write_fields(object_type: str, fields: Any, *, tool_name: str) -> dict[str, Any]:
     validated_fields = _validate_write_fields_payload(fields, tool_name=tool_name)
     field_mappings, object_definition = await load_record_metadata(object_type, tool_name=tool_name)
-    mapping_references = {
-        str(mapping.get("name")): _build_mapping_field_reference(mapping)
-        for mapping in field_mappings
-        if isinstance(mapping, dict) and isinstance(mapping.get("name"), str)
-    }
-    builtin_references = {
-        str(field.get("name")): _build_builtin_field_reference(field)
-        for field in object_definition
-        if isinstance(field, dict) and isinstance(field.get("name"), str)
-    }
+    mapping_references = {mapping["name"]: _build_mapping_field_reference(mapping) for mapping in field_mappings}
+    builtin_references = {field["name"]: _build_builtin_field_reference(field) for field in object_definition}
 
     coerced: dict[str, Any] = {}
     errors: list[str] = []
     for field_name, value in validated_fields.items():
         field_reference = mapping_references.get(field_name) or builtin_references.get(field_name)
         if field_reference is None:
-            errors.append(f"`{field_name}` is not a field on {object_type}")
+            errors.append(
+                f"`{field_name}` is not a canonical field on {object_type}; "
+                "call get_record_fields for writable field names"
+            )
             continue
         try:
             _validate_update_field_reference(field_reference, tool_name=tool_name)

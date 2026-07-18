@@ -52,6 +52,21 @@ class TestRecordsAgentSimple:
         assert "healthFlag" in system_prompt
 
     @pytest.mark.asyncio
+    async def test_records_agent_prompt_defines_canonical_write_fields(self, records_agent):
+        system_prompt = build_prompt(agent_name=records_agent.name, role=ExecutionType.SUB_AGENT).prompt
+
+        assert "use canonical field names" in system_prompt
+        assert "accountName" in system_prompt
+        assert "firstName" in system_prompt
+        assert "lastName" in system_prompt
+        assert "get_record_fields" in system_prompt
+        assert "provider field names" in system_prompt
+        assert "exactly one record" in system_prompt
+        assert "create_record" in system_prompt
+        assert "batch_create_records" in system_prompt
+        assert "This list does not authorize writes" in system_prompt
+
+    @pytest.mark.asyncio
     async def test_records_agent_main_agent_integration(self, records_agent):
         main = Agent(name="MainAgent", description="Main agent for testing")
         main.register_sub_agent(records_agent)

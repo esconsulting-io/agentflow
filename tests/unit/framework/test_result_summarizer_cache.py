@@ -527,6 +527,31 @@ def test_account_information_summary_includes_drill_in_usage_hint() -> None:
     assert "cache_id" in summary["usage"]
 
 
+def test_record_fields_summary_preserves_canonical_names_and_write_guidance() -> None:
+    summary = result_summarizers._summarize_record_fields(
+        {
+            "object_type": "contacts",
+            "built_in_fields": [
+                {"name": "firstName", "label": "First Name", "type": "text", "writable": True},
+                {"name": "email", "label": "Email", "type": "text", "readonly": True, "writable": False},
+            ],
+            "fields": [
+                {"name": "firstName", "type": "text", "writable": True},
+                {"name": "leadSource", "type": "picklist", "writable": True},
+            ],
+            "metric_fields": [{"name": "meetingsLast30d", "type": "number", "writable": False}],
+            "counts": {"built_in_fields": 2, "fields": 2, "metric_fields": 1},
+        }
+    )
+
+    assert summary["built_in_field_names"] == ["firstName", "email"]
+    assert summary["mapped_field_names"] == ["firstName", "leadSource"]
+    assert summary["metric_field_names"] == ["meetingsLast30d"]
+    assert summary["writable_field_names"] == ["firstName", "leadSource"]
+    assert "exact canonical" in summary["usage"]
+    assert "get_cached_result" in summary["usage"]
+
+
 def test_tasks_tool_summary_includes_sidebar_artifact_ids():
     summary = result_summarizers._summarize_tasks(
         {

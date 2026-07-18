@@ -359,6 +359,7 @@ class TestCrmContextBlockIntegration:
             "mappings": [
                 {"uuid": "1", "fieldObject": "accounts", "fieldName": "revenueKey", "fieldLocator": "AnnualRevenue"},
                 {"uuid": "2", "fieldObject": "opportunities", "fieldName": "closeDateKey", "fieldLocator": "CloseDate"},
+                {"uuid": "3", "fieldObject": "accounts", "fieldName": "revenueKey", "fieldLocator": "Revenue__c"},
             ]
         }
 
@@ -372,10 +373,18 @@ class TestCrmContextBlockIntegration:
             result = await mappings_mod.render()
 
         assert "<crm_field_mappings>" in result
-        assert "accounts:" in result
-        assert "revenueKey: AnnualRevenue" in result
-        assert "opportunities:" in result
-        assert "closeDateKey: CloseDate" in result
+        assert "We centralize provider data in a standardized warehouse." in result
+        assert "Canonical field names:" in result
+        assert "Call get_record_fields for the complete catalog" in result
+        assert "with writable=true" in result
+        assert "Do not assume native Salesforce or HubSpot field names exist in the warehouse." in result
+        assert "  accounts:\n    - revenueKey" in result
+        assert "  opportunities:\n    - closeDateKey" in result
+        assert result.count("revenueKey") == 1
+        assert "AnnualRevenue" not in result
+        assert "Revenue__c" not in result
+        assert "CloseDate" not in result
+        assert "fieldLocator" not in mappings_mod._MAPPINGS_QUERY
 
 
 class TestCrmEntityResolverIntegration:

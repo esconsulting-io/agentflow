@@ -383,11 +383,26 @@ def _summarize_youtube_transcript(result: dict) -> dict:
 
 def _summarize_record_fields(result: dict) -> dict:
     """Summarize record field metadata."""
-    fields = result.get("fields", [])
+    built_in_fields = result.get("built_in_fields", [])
+    mapped_fields = result.get("fields", [])
+    metric_fields = result.get("metric_fields", [])
+
+    writable_field_names = list(
+        dict.fromkeys(field["name"] for field in [*built_in_fields, *mapped_fields] if field["writable"])
+    )
+
     return {
         "object_type": result.get("object_type"),
         "counts": result.get("counts", {}),
-        "field_names": [f.get("name") or f.get("label") for f in fields[:20]],
+        "built_in_field_names": [field["name"] for field in built_in_fields],
+        "mapped_field_names": [field["name"] for field in mapped_fields],
+        "metric_field_names": [field["name"] for field in metric_fields],
+        "writable_field_names": writable_field_names,
+        "usage": (
+            "Use writable_field_names as exact canonical field names for writes. "
+            "Use get_cached_result(cache_id=...) for field IDs, types, picklist options, "
+            "and complete writability metadata."
+        ),
     }
 
 
