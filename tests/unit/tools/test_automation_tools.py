@@ -1075,8 +1075,10 @@ async def test_create_automation_recurring_flow_reaches_backend_without_retry(mo
         }
     ]
     assert result == {
+        "kind": "artifact_output",
         "message": "Automation created",
         "artifact_id": automation_tools.automation_artifact_id_for_call("conv_123", "call_create_1"),
+        "artifact_type": "automation",
         "automation": {
             "journeyUuid": "journey_auto_123",
             "name": "Weekly renewal risk review",
@@ -1117,8 +1119,10 @@ async def test_create_automation_reuses_existing_artifact_for_same_tool_call(mon
     )
 
     assert result == {
+        "kind": "artifact_output",
         "message": "Automation already created for this tool call",
         "artifact_id": "art_existing",
+        "artifact_type": "automation",
         "automation": {"journeyUuid": "journey-123", "name": "Hourly check-in"},
     }
 
@@ -1151,7 +1155,9 @@ async def test_create_automation_returns_in_progress_for_existing_creation_claim
     )
 
     assert result == {
+        "kind": "artifact_output",
         "message": "Automation creation already in progress for this tool call",
         "artifact_id": "art_claim",
+        "artifact_type": "automation",
         "automation": {"name": "Hourly check-in", "status": "CREATING"},
     }

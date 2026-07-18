@@ -4,7 +4,7 @@ import asyncio
 import random
 from typing import TYPE_CHECKING, Any, Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field
 
 from framework.logging.enhanced_logger import get_logger
 
@@ -62,6 +62,7 @@ class ArtifactProgress(BaseModel):
     artifact_type: str
     phase: str
     status: str | None = None
+    presentation_kind: Literal["artifact_output"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class ArtifactResultDelta(BaseModel):
@@ -72,6 +73,7 @@ class ArtifactResultDelta(BaseModel):
     type: Literal["artifact_result_delta"] = ARTIFACT_RESULT_DELTA_CONTENT_TYPE
     artifact_id: str
     artifact_type: str
+    presentation_kind: Literal["artifact_output"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 def _payload_type(payload: Any) -> str | None:

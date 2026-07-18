@@ -92,6 +92,7 @@ from framework.services.graphql_client import get_internal_api_token
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox
+from framework.tools.artifact_output import is_artifact_output
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.clean_validation import (
     parse_tool_input_to_args,
@@ -105,7 +106,6 @@ from framework.tools.result_serialization import (
 )
 from framework.tools.result_summarizers import cache_large_result
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
-from framework.tools.ui_only_fields import llm_facing_result
 from framework.utils.async_tasks import fire_and_forget
 
 if TYPE_CHECKING:
@@ -155,6 +155,14 @@ def _is_nested_reasoning_event(event: Event) -> bool:
     return is_reasoning_content_type(metadata.content_type)
 
 
+def _is_artifact_output_terminal(event: Event) -> bool:
+    return (
+        event.type == EventType.END
+        and isinstance(event.content, dict)
+        and is_artifact_output(event.content.get("result"))
+    )
+
+
 def _should_forward_runner_event(
     event: Event,
     *,
@@ -162,7 +170,12 @@ def _should_forward_runner_event(
     is_sub_agent: bool,
     is_user_interaction_event: bool,
 ) -> bool:
-    if context_verbose or is_user_interaction_event or _is_live_stream_event(event):
+    if (
+        context_verbose
+        or is_user_interaction_event
+        or _is_live_stream_event(event)
+        or _is_artifact_output_terminal(event)
+    ):
         return True
     return is_sub_agent and _is_nested_reasoning_event(event)
 
@@ -1403,15 +1416,12 @@ class ToolExecutor:
                 tool_name = result.get("tool_name")
                 cached = result.get("cached_summary")
                 retrieval_source = _tool_result_retrieval_source_or_none(tool_call_id, result)
-                # Strip UI-only routing fields right before the LLM sees the
-                # result. The raw dict is still used for output_data (DB) and
-                # event streaming — both need the full fields.
                 # Live retrieval intentionally does not wait for the async outbox
                 # apply. The response write is already durably queued; if the next
                 # model round-trip wins the race, get_cached_result returns the
                 # documented retryable ToolResultNotReady payload.
                 content_for_history = tool_result_to_json_string(
-                    llm_facing_result(cached if cached is not None else llm_result, tool_name),
+                    cached if cached is not None else llm_result,
                     tool_name=tool_name,
                     tool_call_id=tool_call_id,
                     error_result=not result.get("success", True),

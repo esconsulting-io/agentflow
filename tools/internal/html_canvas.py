@@ -33,6 +33,7 @@ from framework.models.core_models import LLMParams
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
+from framework.tools.artifact_output import ARTIFACT_OUTPUT_KIND
 from framework.utils.serialization import safe_json_loads
 
 logger = get_logger()
@@ -371,6 +372,7 @@ async def _create_canvas_artifact(
             index=0,
             progress_updates=progress_updates,
             owner_label=tool_name,
+            presentation_kind=ARTIFACT_OUTPUT_KIND,
         )
         yield await advance_artifact_progress(
             artifact_id,
@@ -378,6 +380,7 @@ async def _create_canvas_artifact(
             1,
             progress_updates=progress_updates,
             owner_label=tool_name,
+            presentation_kind=ARTIFACT_OUTPUT_KIND,
         )
         yield await advance_artifact_progress(
             artifact_id,
@@ -385,6 +388,7 @@ async def _create_canvas_artifact(
             2,
             progress_updates=progress_updates,
             owner_label=tool_name,
+            presentation_kind=ARTIFACT_OUTPUT_KIND,
         )
         content, frame_count = await _materialize_html(
             artifact_type=artifact_type,
@@ -403,6 +407,7 @@ async def _create_canvas_artifact(
             3,
             progress_updates=progress_updates,
             owner_label=tool_name,
+            presentation_kind=ARTIFACT_OUTPUT_KIND,
         )
         await ArtifactService.merge_artifact_content(
             artifact_id,
@@ -416,6 +421,7 @@ async def _create_canvas_artifact(
             4,
             progress_updates=progress_updates,
             owner_label=tool_name,
+            presentation_kind=ARTIFACT_OUTPUT_KIND,
             **({"frame_count": frame_count} if frame_count is not None else {}),
         )
         await ArtifactService.update_artifact_state(
@@ -439,6 +445,7 @@ async def _create_canvas_artifact(
         raise
 
     result = {
+        "kind": ARTIFACT_OUTPUT_KIND,
         "type": f"{artifact_type}_result",
         "artifact_id": artifact_id,
         "artifact_type": artifact_type,

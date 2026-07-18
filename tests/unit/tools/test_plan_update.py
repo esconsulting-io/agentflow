@@ -107,6 +107,7 @@ async def test_update_plan_emits_live_artifact_delta_before_terminal_result():
     assert live_delta["type"] == "artifact_result_delta"
     assert live_delta["artifact_id"] == _ART_ID
     assert live_delta["artifact_type"] == "draft_plan"
+    assert "presentation_kind" not in live_delta
     assert live_delta["conversation_id"] == _CONV_ID
     assert live_delta["content"]["version"] == 2
     assert live_delta["content"]["steps"][0]["status"] == "completed"

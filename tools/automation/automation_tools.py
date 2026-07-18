@@ -32,6 +32,7 @@ from framework.services.automation_api_client import (
     update_automation_via_api,
 )
 from framework.services.automation_artifacts import (
+    AUTOMATION_ARTIFACT_TYPE,
     automation_artifact_id_for_call,
     claim_automation_artifact_creation,
     get_automation_artifact,
@@ -40,6 +41,7 @@ from framework.services.automation_artifacts import (
     update_automation_artifact,
 )
 from framework.services.goal_service import GoalService
+from framework.tools.artifact_output import ARTIFACT_OUTPUT_KIND
 from tools.automation.event_guidance import EVENT_TRIGGER_GUIDANCE
 from tools.goals._tool_helpers import _runtime_id, _tool_error
 
@@ -191,8 +193,10 @@ def _existing_create_result(artifact: Any, tool_name: str) -> dict[str, Any] | N
     journey_uuid = artifact.content.get("journeyUuid")
     if isinstance(journey_uuid, str) and journey_uuid and journey_uuid.strip() == journey_uuid:
         return {
-            "message": "Automation already created for this tool call",
+            "kind": ARTIFACT_OUTPUT_KIND,
             "artifact_id": artifact.id,
+            "artifact_type": AUTOMATION_ARTIFACT_TYPE,
+            "message": "Automation already created for this tool call",
             "automation": artifact.content,
         }
     state = artifact.state if isinstance(getattr(artifact, "state", None), dict) else {}
@@ -201,8 +205,10 @@ def _existing_create_result(artifact: Any, tool_name: str) -> dict[str, Any] | N
     if _syncing_claim_is_stale(state):
         return None
     return {
-        "message": "Automation creation already in progress for this tool call",
+        "kind": ARTIFACT_OUTPUT_KIND,
         "artifact_id": artifact.id,
+        "artifact_type": AUTOMATION_ARTIFACT_TYPE,
+        "message": "Automation creation already in progress for this tool call",
         "automation": artifact.content,
     }
 
@@ -541,7 +547,7 @@ async def create_automation(
         verbose: Optional boolean controlling verbose execution details for the automation agent.
 
     Returns:
-        Automation creation result with the automation artifact id and backend automation snapshot.
+        An ArtifactOutput with the automation artifact id and backend snapshot.
     """
     tool_name = "create_automation"
     conversation_id = _runtime_id(runtime.conversation.conversation_id, "conversation_id", tool_name)
@@ -650,7 +656,13 @@ async def create_automation(
         automation=automation,
         tool_name=tool_name,
     )
-    return {"message": result.get("message"), "artifact_id": artifact.id, "automation": automation}
+    return {
+        "kind": ARTIFACT_OUTPUT_KIND,
+        "artifact_id": artifact.id,
+        "artifact_type": AUTOMATION_ARTIFACT_TYPE,
+        "message": result.get("message"),
+        "automation": automation,
+    }
 
 
 @tool(

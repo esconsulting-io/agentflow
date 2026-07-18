@@ -17,6 +17,7 @@ from framework.exceptions import ToolError
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
+from framework.tools.artifact_output import ARTIFACT_OUTPUT_KIND
 from framework.tools.progress import ArtifactProgress
 from tools.internal._model_council_personas import DELIBERATION_STYLES
 from tools.internal._model_election_prompts import build_vote_prompt, build_vote_response_format, render_ballot_question
@@ -482,7 +483,7 @@ async def model_election(
         max_turns: Maximum directed speaker turns.
 
     Returns:
-        {"artifact_id": str, "answer": str, "tally": dict, "votes": list}
+        An ArtifactOutput with the answer, tally, and votes.
     """
     question = _require_question(question)
     if ballot_type not in ("true_false", "single_choice", "multi_choice"):
@@ -696,15 +697,19 @@ async def model_election(
             error=safe_error,
         )
         yield {
+            "kind": ARTIFACT_OUTPUT_KIND,
             "type": "model_election_error",
             "artifact_id": artifact_id,
             "artifact_type": _ARTIFACT_TYPE,
             "error": safe_error,
-            "answer": f"The Model Election could not complete. Partial deliberation is available. Error: {safe_error}",
+            "answer": (
+                f"The Model Election could not complete. Partial deliberation is available. Error: {safe_error}"
+            ),
         }
         return
 
     yield {
+        "kind": ARTIFACT_OUTPUT_KIND,
         "type": "model_election_result",
         "artifact_id": artifact_id,
         "artifact_type": _ARTIFACT_TYPE,

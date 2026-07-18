@@ -44,7 +44,6 @@ from framework.tools.result_serialization import (
     tool_result_to_json_string,
     validate_retrieval_source,
 )
-from framework.tools.ui_only_fields import llm_facing_result
 from framework.utils.async_tasks import fire_and_forget
 from framework.utils.shared_cache import SharedCache
 
@@ -1210,7 +1209,7 @@ class _HistoryRebuilder:
         cached = extra.get("cached_tool_result")
         if isinstance(cached, dict) and cached:
             return _tool_result_to_json_string_with_retrieval_source(
-                llm_facing_result(cached, source.tool_name),
+                cached,
                 source_part=source,
                 tool_name=source.tool_name,
                 tool_call_id=tp.call_id,
@@ -1220,7 +1219,7 @@ class _HistoryRebuilder:
             return _completed_without_output_content(source.tool_name, tp.call_id)
         if source.output_data is not None:
             return _tool_result_to_json_string_with_retrieval_source(
-                llm_facing_result(source.output_data, source.tool_name),
+                source.output_data,
                 source_part=source,
                 tool_name=source.tool_name,
                 tool_call_id=tp.call_id,
@@ -1498,8 +1497,8 @@ def format_tool_response_content(part: Any) -> str:
     """Serialize a persisted tool_response part's output into a tool-message content string.
 
     Routes through ``tool_result_to_json_string`` so the sub-agent rebuild
-    applies the same size-bounding and UI-only-field stripping the root rebuild
-    (``_build_tool_result``) and the live ``ToolExecutor.execute()`` path apply —
+    applies the same size-bounding as the root rebuild (``_build_tool_result``)
+    and the live ``ToolExecutor.execute()`` path —
     an oversized result must be truncated identically on rebuild and live.
     """
     if _is_completed_without_output_marker(part.output_data, part.tool_name) or (
@@ -1508,7 +1507,7 @@ def format_tool_response_content(part: Any) -> str:
         return _completed_without_output_content(part.tool_name, part.call_id)
     if part.output_data is not None:
         return _tool_result_to_json_string_with_retrieval_source(
-            llm_facing_result(part.output_data, part.tool_name),
+            part.output_data,
             source_part=part,
             tool_name=part.tool_name,
             tool_call_id=part.call_id,

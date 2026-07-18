@@ -39,6 +39,7 @@ from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
 from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_api_key, resolve_tenant_model
+from framework.tools.artifact_output import ARTIFACT_OUTPUT_KIND
 from framework.utils.serialization import safe_json_loads
 
 logger = get_logger()
@@ -679,6 +680,7 @@ async def create_podcast_episode(
             index=0,
             progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
             owner_label=_TOOL_NAME,
+            presentation_kind=ARTIFACT_OUTPUT_KIND,
         )
         content = await _generate_script(
             brief=brief,
@@ -701,6 +703,7 @@ async def create_podcast_episode(
             1,
             progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
             owner_label=_TOOL_NAME,
+            presentation_kind=ARTIFACT_OUTPUT_KIND,
             segment_count=len(content["script"]),
         )
         api_key = await _resolve_xai_api_key(tenant)
@@ -712,6 +715,7 @@ async def create_podcast_episode(
             2,
             progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
             owner_label=_TOOL_NAME,
+            presentation_kind=ARTIFACT_OUTPUT_KIND,
         )
         audio_bytes, duration_seconds = await asyncio.to_thread(_stitch_mp3_segments, chunks)
 
@@ -721,6 +725,7 @@ async def create_podcast_episode(
             3,
             progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
             owner_label=_TOOL_NAME,
+            presentation_kind=ARTIFACT_OUTPUT_KIND,
         )
         filename = f"{_slugify(content['title'])}.mp3"
         result = await ingest_bytes(
@@ -755,6 +760,7 @@ async def create_podcast_episode(
             4,
             progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
             owner_label=_TOOL_NAME,
+            presentation_kind=ARTIFACT_OUTPUT_KIND,
             duration_seconds=duration_seconds,
         )
         await ArtifactService.update_artifact_state(
@@ -778,6 +784,7 @@ async def create_podcast_episode(
         raise
 
     yield {
+        "kind": ARTIFACT_OUTPUT_KIND,
         "type": "podcast_episode_result",
         "artifact_id": artifact_id,
         "artifact_type": _ARTIFACT_TYPE,

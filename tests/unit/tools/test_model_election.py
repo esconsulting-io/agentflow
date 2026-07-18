@@ -128,6 +128,7 @@ async def test_happy_path_single_choice_ballot_tallies_votes():
 
     assert model_election.get().show_in_panel is True
     final = results[-1]
+    assert final["kind"] == "artifact_output"
     assert final["type"] == "model_election_result"
     assert final["artifact_type"] == "model_election"
     assert final["answer"] == "Model Election result: Ship. Tally: Ship: 2, Wait: 0"
@@ -143,9 +144,15 @@ async def test_happy_path_single_choice_ballot_tallies_votes():
     assert final["turns_run"] == 2
 
     result_deltas = [r for r in results if r.get("type") == "artifact_result_delta"]
+    assert all(delta["presentation_kind"] == "artifact_output" for delta in result_deltas)
     assert result_deltas[-1]["state"]["stream_status"] == "complete"
     assert result_deltas[-1]["content"]["tally"]["winners"] == ["Ship"]
     phases_seen = [r.get("phase") for r in results if "phase" in r]
+    assert all(
+        result["presentation_kind"] == "artifact_output"
+        for result in results
+        if result.get("type") == "artifact_progress"
+    )
     assert "casting" in phases_seen
     assert "round_1_turn" in phases_seen
     assert "voting" in phases_seen
@@ -210,6 +217,7 @@ async def test_ballot_errors_when_no_panelist_casts_valid_vote():
         )
 
     final = results[-1]
+    assert final["kind"] == "artifact_output"
     assert final["type"] == "model_election_error"
     assert "no panelist cast a valid vote" in final["error"]
     error_delta = [result for result in results if result.get("type") == "artifact_result_delta"][-1]

@@ -8,6 +8,7 @@ from framework.artifacts.progress import artifact_result_delta_payload
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
+from framework.tools.artifact_output import ARTIFACT_OUTPUT_KIND
 from framework.tools.progress import ArtifactProgress
 
 logger = get_logger()
@@ -19,6 +20,7 @@ def model_panel_progress(artifact_type: str, artifact_id: str, phase: str, **ext
     return ArtifactProgress(
         artifact_id=artifact_id,
         artifact_type=artifact_type,
+        presentation_kind=ARTIFACT_OUTPUT_KIND,
         phase=phase,
         status=status,
         **extra,
@@ -44,6 +46,7 @@ def model_panel_result_delta(
         conversation_id=conversation_id,
         content=content,
         state=state,
+        presentation_kind=ARTIFACT_OUTPUT_KIND,
         **payload_extra,
     )
     if payload is None:

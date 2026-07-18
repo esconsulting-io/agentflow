@@ -17,6 +17,7 @@ from framework.artifacts.progress import artifact_result_delta_payload
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.artifact_service import ArtifactService
+from framework.tools.artifact_output import ARTIFACT_OUTPUT_KIND
 from tools.internal.plan_contract import (
     MAX_PLAN_STEP_CONTENT_CHARS,
     MAX_PLAN_STEPS,
@@ -118,7 +119,7 @@ async def planning(
             typical task.
 
     Returns:
-        The plan `artifact_id` (the handle for `update_plan`), version, title, and steps.
+        An ArtifactOutput with the plan handle, version, title, and steps.
     """
     title = _validate_title(title)
     step_bodies = _validate_steps(steps)
@@ -145,12 +146,14 @@ async def planning(
         artifact_type=PLAN_ARTIFACT_TYPE,
         conversation_id=conversation_id,
         content=content,
+        presentation_kind=ARTIFACT_OUTPUT_KIND,
     ):
         yield live_payload
 
     logger.debug(f"Created plan artifact {artifact.id} with {len(step_bodies)} steps")
 
     yield {
+        "kind": ARTIFACT_OUTPUT_KIND,
         "artifact_id": artifact.id,
         "artifact_type": PLAN_ARTIFACT_TYPE,
         "version": PLAN_VERSION,

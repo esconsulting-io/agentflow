@@ -93,6 +93,7 @@ async def test_canvas_artifact_tool_streams_artifact_progress(
     assert progress_events
     assert progress_events[0]["artifact_id"] == created_artifact.id
     assert progress_events[0]["artifact_type"] == artifact_type
+    assert all(event["presentation_kind"] == "artifact_output" for event in progress_events)
     assert [event["phase"] for event in progress_events[:3]] == expected_progress_phases
     assert [event["status_label"] for event in progress_events[:3]] == expected_status_labels
     if artifact_type == "html_canvas":
@@ -100,8 +101,10 @@ async def test_canvas_artifact_tool_streams_artifact_progress(
     else:
         assert progress_events[-1]["frame_count"] == frame_count
     assert not any(item.get("type") == "tool_progress" for item in streamed)
+    assert streamed[-1]["kind"] == "artifact_output"
     assert streamed[-1]["type"] == f"{artifact_type}_result"
     assert streamed[-1]["artifact_id"] == created_artifact.id
+    assert streamed[-1]["artifact_type"] == artifact_type
 
     create_state = create_artifact.await_args.kwargs["state"]
     assert create_state["stream_status"] == "in_progress"

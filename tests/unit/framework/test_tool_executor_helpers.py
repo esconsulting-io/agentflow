@@ -35,6 +35,7 @@ from framework.agents.tool_executor import (
     _remember_failed_tool_call,
     _response_part_type_for_dispatch_role,
     _runner_agent_context,
+    _should_forward_runner_event,
     _should_persist_interaction_event,
     _tool_result_retrieval_source_or_none,
     _ToolCallBatch,
@@ -66,9 +67,61 @@ from framework.services.execution_contract import (
 from framework.tools import result_serialization
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
 from framework.tools.runtime_context import build_tool_runtime_context
-from framework.tools.ui_only_fields import llm_facing_result
 
 pytestmark = [pytest.mark.unit]
+
+
+@pytest.mark.parametrize(
+    ("result", "is_sub_agent", "expected"),
+    [
+        (
+            {
+                "kind": "artifact_output",
+                "artifact_id": "art_nested",
+                "artifact_type": "html_canvas",
+            },
+            False,
+            True,
+        ),
+        (
+            {
+                "artifact_id": "art_nested",
+                "artifact_type": "draft_plan",
+            },
+            False,
+            False,
+        ),
+        (
+            {
+                "artifact_id": "art_nested",
+                "artifact_type": "draft_plan",
+            },
+            True,
+            False,
+        ),
+    ],
+)
+def test_non_verbose_runner_forwards_only_artifact_output_terminals(
+    result: dict[str, str], is_sub_agent: bool, expected: bool
+) -> None:
+    event = Event(
+        type=EventType.END,
+        call_id="nested_tool_call",
+        parent_call_id="sub_agent_call",
+        root_call_id="root_call",
+        content={"result": result},
+        metadata=EventMetadata(),
+    )
+
+    assert (
+        _should_forward_runner_event(
+            event,
+            context_verbose=False,
+            is_sub_agent=is_sub_agent,
+            is_user_interaction_event=False,
+        )
+        is expected
+    )
 
 
 def test_runner_agent_context_restores_parent_tool_catalog() -> None:
@@ -1285,42 +1338,6 @@ async def test_execute_appends_reasoning_content_when_supplied():
     assert turn["content"] == "calling the tool"
     assert turn["tool_calls"] == [tool_call]
     assert turn["reasoning_content"] == "I should call the tool to find out."
-
-
-class TestLLMFacingResult:
-    """``llm_facing_result`` strips UI-only routing fields for tools whose
-    artifact is rendered separately, but only at the LLM-history boundary —
-    the raw dict still flows into ``output_data`` for DB/event paths."""
-
-    def test_strips_artifact_fields_for_listed_tools(self):
-        raw = {"artifact_id": "art_abc", "artifact_type": "model_council", "answer": "ok", "rounds_run": 2}
-        trimmed = llm_facing_result(raw, "model_council")
-        assert trimmed == {"answer": "ok", "rounds_run": 2}
-        # Input dict must NOT be mutated — DB/event paths still need the full fields.
-        assert "artifact_id" in raw
-        assert "artifact_type" in raw
-
-    def test_planning_and_update_plan_keep_artifact_id(self):
-        # artifact_id is the plan's only handle and update_plan needs the model to
-        # pass it back, so plan tools are NOT stripped.
-        raw = {"artifact_id": "art_xyz", "version": 1, "steps": []}
-        for name in ("planning", "update_plan"):
-            assert llm_facing_result(raw, name) is raw
-
-    def test_passes_through_for_unlisted_tools(self):
-        raw = {"artifact_id": "art_abc", "answer": "ok"}
-        # Not in the allowlist → must return as-is (same dict reference is fine).
-        assert llm_facing_result(raw, "search_web") is raw
-
-    def test_passes_through_non_dict_results(self):
-        # Strings, lists, None — nothing to strip.
-        assert llm_facing_result("raw string", "model_council") == "raw string"
-        assert llm_facing_result([1, 2, 3], "model_council") == [1, 2, 3]
-        assert llm_facing_result(None, "model_council") is None
-
-    def test_handles_missing_tool_name(self):
-        raw = {"artifact_id": "art_abc", "answer": "ok"}
-        assert llm_facing_result(raw, None) is raw
 
 
 @pytest.mark.asyncio

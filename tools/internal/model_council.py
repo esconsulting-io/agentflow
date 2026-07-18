@@ -15,7 +15,7 @@ Shape of a single invocation:
        - directed: a hidden Director returns {"next_speaker", "convene_panel"} until
          the panel is convened or max_turns is reached.
   4. Stream synthesis from an Opus-class LLM into artifact.content.synthesis
-  5. Mark artifact complete; return {artifact_id, answer} to the main agent
+  5. Mark artifact complete; return an explicit ArtifactOutput to the main agent
 
 The tool updates the rich artifact for the canvas panel and yields compact
 ``artifact_progress`` / ``artifact_result_delta`` deltas so the panel can
@@ -45,6 +45,7 @@ from framework.models.executable import EventType
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
+from framework.tools.artifact_output import ARTIFACT_OUTPUT_KIND
 from framework.tools.progress import ArtifactProgress
 from framework.utils.event_collection import get_end_event_result, visible_text_delta
 from tools.internal._model_council_personas import (
@@ -1672,9 +1673,8 @@ async def model_council(
             by round_robin and independent.
 
     Returns:
-        {"artifact_id": str, "answer": str} where ``answer`` is the Chair's
-        synthesis of the deliberation. The full transcript lives in the
-        artifact and renders in the right-side canvas panel.
+        An ArtifactOutput with the Chair's synthesis. The full transcript lives
+        in the artifact and renders in the right-side canvas panel.
     """
     question = _require_question(question)
     council_size = _require_int_bound(
@@ -1789,6 +1789,7 @@ async def model_council(
                 status_label=content["status_label"],
             )
             yield {
+                "kind": ARTIFACT_OUTPUT_KIND,
                 "type": "model_council_result",
                 "artifact_id": artifact_id,
                 "artifact_type": _ARTIFACT_TYPE,
@@ -1958,10 +1959,10 @@ async def model_council(
             "error",
             status_label=COUNCIL_ERROR_STATUS,
         )
-        # ``artifact_type`` must round-trip on the error path too so a failed
-        # debate (with partial transcript) can still render the re-open chip
-        # after a page reload. Same reasoning as the success path below.
+        # The error path is still an ArtifactOutput so its partial transcript
+        # remains presentable after a page reload.
         yield {
+            "kind": ARTIFACT_OUTPUT_KIND,
             "type": "model_council_error",
             "artifact_id": artifact_id,
             "artifact_type": _ARTIFACT_TYPE,
@@ -1974,10 +1975,10 @@ async def model_council(
         return
 
     # --- 5. Tool result for the parent agent --------------------------------
-    # ``artifact_type`` is included so the frontend's tool result card can
-    # render the re-open chip on a fresh page load, before the artifact store
-    # has been populated by a live fetch.
+    # ArtifactOutput is the durable presentation contract. The frontend can
+    # render the panel card from the persisted result before fetching content.
     yield {
+        "kind": ARTIFACT_OUTPUT_KIND,
         "type": "model_council_result",
         "artifact_id": artifact_id,
         "artifact_type": _ARTIFACT_TYPE,

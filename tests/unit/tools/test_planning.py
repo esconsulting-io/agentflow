@@ -75,6 +75,7 @@ async def test_planning_creates_single_artifact_with_title_and_steps(monkeypatch
     assert "original_query" not in content
 
     tool_result = results[-1]
+    assert tool_result["kind"] == "artifact_output"
     assert tool_result["artifact_id"] == "art_plan_1"
     assert tool_result["artifact_type"] == "draft_plan"
     assert tool_result["version"] == 1
@@ -93,9 +94,11 @@ async def test_planning_emits_live_delta_before_tool_result(monkeypatch: pytest.
     assert live_delta["type"] == "artifact_result_delta"
     assert live_delta["artifact_id"] == "art_plan_1"
     assert live_delta["artifact_type"] == "draft_plan"
+    assert live_delta["presentation_kind"] == "artifact_output"
     assert live_delta["conversation_id"] == _CONV_ID
     assert live_delta["content"]["steps"][0]["content"] == "Do the thing"
     assert "type" not in tool_result
+    assert tool_result["kind"] == "artifact_output"
 
 
 async def test_planning_rejects_empty_title(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -167,6 +167,7 @@ async def test_happy_path_council_size_2_rounds_1():
 
     assert model_council.get().show_in_panel is True
     final = results[-1]
+    assert final["kind"] == "artifact_output"
     assert final["type"] == "model_council_result"
     assert final["artifact_id"] == _ART_ID
     # ``artifact_type`` must round-trip on the final result so ToolDisplay can
@@ -183,8 +184,14 @@ async def test_happy_path_council_size_2_rounds_1():
 
     phases_seen = [r.get("phase") for r in results if "phase" in r]
     assert all(r["type"] == "artifact_progress" for r in results[:-1] if "phase" in r)
+    assert all(
+        result["presentation_kind"] == "artifact_output"
+        for result in results
+        if result.get("type") == "artifact_progress"
+    )
     result_deltas = [r for r in results if r.get("type") == "artifact_result_delta"]
     assert result_deltas
+    assert all(delta["presentation_kind"] == "artifact_output" for delta in result_deltas)
     assert result_deltas[-1]["state"]["stream_status"] == "complete"
     assert result_deltas[-1]["content"]["synthesis"] == "The Council recommends X."
     # Each phase transition must have been yielded at least once.
@@ -742,6 +749,7 @@ async def test_independent_orchestration_runs_each_member_alone_in_parallel():
         )
 
     final = results[-1]
+    assert final["kind"] == "artifact_output"
     assert final["type"] == "model_council_result"
     assert final["orchestration_mode"] == "independent"
     assert final["answer"] == "Reconciled answer."
@@ -1383,6 +1391,7 @@ async def test_casting_exhausted_raises_when_every_model_fails():
 
     # The exception is caught by the outer handler and surfaced as an error result.
     final = results[-1]
+    assert final["kind"] == "artifact_output"
     assert final["type"] == "model_council_error"
     assert "casting" in final["error"].lower()
 

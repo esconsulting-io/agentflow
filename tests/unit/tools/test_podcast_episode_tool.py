@@ -100,6 +100,7 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
         )
 
     progress_events = [item for item in streamed if item.get("type") == "artifact_progress"]
+    assert all(event["presentation_kind"] == "artifact_output" for event in progress_events)
     assert [event["phase"] for event in progress_events] == [
         "script",
         "voiceover",
@@ -115,6 +116,7 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
         "Podcast episode ready.",
     ]
     assert streamed[-1] == {
+        "kind": "artifact_output",
         "type": "podcast_episode_result",
         "artifact_id": "art_podcast_1",
         "artifact_type": "podcast_episode",

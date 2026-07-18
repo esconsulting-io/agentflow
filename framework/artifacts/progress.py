@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any
+from typing import Any, Literal
 
 from framework.artifacts.defaults import ArtifactDefault, ProgressPhrase, get_artifact_default
 from framework.exceptions import ToolError
@@ -314,6 +314,7 @@ def artifact_result_delta_payload(
     artifact_id: str | None = None,
     artifact_type: str | None = None,
     conversation_id: str | None = None,
+    presentation_kind: Literal["artifact_output"] | None = None,
     **extra: Any,
 ) -> dict[str, Any] | None:
     """Build an ``ArtifactResultDelta`` snapshot for live artifact rendering."""
@@ -355,6 +356,7 @@ def artifact_result_delta_payload(
     return ArtifactResultDelta(
         artifact_id=resolved_id,
         artifact_type=resolved_type,
+        presentation_kind=presentation_kind,
         content=content,
         created_by_part_id=_artifact_string_attr(artifact, "created_by_part_id"),
         updated_by_part_id=_artifact_string_attr(artifact, "updated_by_part_id"),

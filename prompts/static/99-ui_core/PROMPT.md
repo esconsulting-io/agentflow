@@ -86,7 +86,7 @@ Optional fields for scoping the view:
 
 **Artifact references:**
 `<artifact ref="art_xxx" />`
-Use this to surface an existing artifact in your response. Use the `art_xxx` ID from a recent tool result. The runtime resolves the ref to the rendered artifact card; do not write artifact XML inline. If you don't have an `art_xxx` from a tool, do not emit a ref tag.
+Use this to intentionally re-present an existing artifact, such as an older artifact or a nested sub-agent artifact that should be promoted into your response. Use the `art_xxx` ID from a prior result. The runtime resolves the ref to the rendered artifact card; do not write artifact XML inline. Do not emit this tag for an `artifact_output` returned by a tool in your current scope because the runtime presents that output automatically. If you don't have an `art_xxx` from a tool, do not emit a ref tag.
 
 **Artifact streaming:**
 Artifact XML is only for the artifact's saved content (passed to the artifact-creation tool). The runtime emits markers and progress updates while generation is underway — you don't generate them.
