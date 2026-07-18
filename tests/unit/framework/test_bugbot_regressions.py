@@ -390,7 +390,8 @@ async def test_agent_config_rejects_invalid_knowledge_base_ids_before_scalar_upd
     )
     monkeypatch.setattr(management, "get_database", AsyncMock(return_value=db))
 
-    async def _reject(_db, _kb_ids):  # noqa: ANN001
+    async def _reject(_db, _kb_ids, *, agent_id):  # noqa: ANN001
+        assert agent_id == "agent-1"
         raise ValueError("bad kb")
 
     monkeypatch.setattr(management, "validate_knowledge_base_ids", _reject)

@@ -7,6 +7,7 @@ from sqlalchemy.ext.asyncio import AsyncSession
 
 from framework.knowledge.kb_capabilities import KB_CAPABILITY_TOOL_NAMES
 from framework.services.execution_guard import acquire_locks, agent_lock_key
+from framework.services.knowledge_base_assignments import validate_knowledge_base_ids
 from framework.skills.validation import validate_skill_required_tools
 from framework.tools.catalog import ARTIFACT_LOADER_TOOL_NAME, SKILL_LOADER_TOOL_NAME
 
@@ -184,6 +185,14 @@ async def attach_agent_resource_with_required_tools(
         await acquire_locks(session, [agent_lock_key(agent_id)])
         tool_ids, kb_ids, skill_ids, artifact_ids = await _current_resource_ids_in_session(session, agent_id)
         proposed_kb_ids = _with_resource_id(kb_ids, resource_id) if resource_type == "knowledge_base" else kb_ids
+        if resource_type == "knowledge_base":
+            proposed_kb_ids = await validate_knowledge_base_ids(
+                db,
+                proposed_kb_ids,
+                agent_id=agent_id,
+                session=session,
+                lock_for_assignment=True,
+            )
         proposed_skill_ids = _with_resource_id(skill_ids, resource_id) if resource_type == "skill" else skill_ids
         proposed_artifact_ids = (
             _with_resource_id(artifact_ids, resource_id) if resource_type == "artifact" else artifact_ids

@@ -16,6 +16,7 @@ class KnowledgeBase:
     id: str
     name: str
     description: str | None
+    available: bool = True
 
 
 async def list_knowledge_bases(
@@ -56,10 +57,11 @@ async def list_knowledge_bases(
         if agent_id:
             result = await session.execute(
                 sa_text(
-                    "SELECT kb.id::text, kb.name, kb.description "
+                    "SELECT kb.id::text, kb.name, kb.description, kb.available "
                     "FROM knowledge_bases kb "
                     "JOIN agent_knowledge_bases ak ON kb.id = ak.knowledge_base_id "
-                    "WHERE ak.agent_id = :agent_id AND ak.is_active = true AND kb.is_active = true "
+                    "WHERE ak.agent_id = :agent_id AND ak.is_active = true "
+                    "AND kb.is_active = true AND kb.available = true "
                     f"{access_clause} "
                     "ORDER BY kb.name"
                 ),
@@ -68,16 +70,24 @@ async def list_knowledge_bases(
         else:
             result = await session.execute(
                 sa_text(
-                    "SELECT kb.id::text, kb.name, kb.description "
+                    "SELECT kb.id::text, kb.name, kb.description, kb.available "
                     "FROM knowledge_bases kb "
-                    f"WHERE kb.is_active = true {access_clause} "
+                    f"WHERE kb.is_active = true AND kb.available = true {access_clause} "
                     "ORDER BY kb.name"
                 ),
                 access_params,
             )
         rows = result.all()
 
-    catalog = [KnowledgeBase(id=str(r.id), name=r.name, description=r.description) for r in rows]
+    catalog = [
+        KnowledgeBase(
+            id=str(r.id),
+            name=r.name,
+            description=r.description,
+            available=bool(r.available),
+        )
+        for r in rows
+    ]
     if scope is not None:
         allowed = set(scope)
         catalog = [kb for kb in catalog if kb.id in allowed]
@@ -89,10 +99,19 @@ async def get_knowledge_base(db, id_or_name: str) -> KnowledgeBase | None:
     async with db.async_session_factory() as session:
         row = await session.execute(
             sa_text(
-                "SELECT id::text, name, description FROM knowledge_bases "
-                "WHERE (name = :v OR id::text = :v) AND is_active = true LIMIT 1"
+                "SELECT id::text, name, description, available FROM knowledge_bases "
+                "WHERE (name = :v OR id::text = :v) AND is_active = true AND available = true LIMIT 1"
             ),
             {"v": id_or_name},
         )
         result = row.first()
-    return KnowledgeBase(id=str(result.id), name=result.name, description=result.description) if result else None
+    return (
+        KnowledgeBase(
+            id=str(result.id),
+            name=result.name,
+            description=result.description,
+            available=bool(result.available),
+        )
+        if result
+        else None
+    )

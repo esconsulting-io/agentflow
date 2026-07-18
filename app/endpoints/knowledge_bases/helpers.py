@@ -50,13 +50,24 @@ async def get_authorized_kb_from_database(
     current_user: AuthenticatedPrincipal,
     *,
     write: bool = False,
+    require_available: bool = False,
 ) -> KnowledgeBase:
     """Load a KB and enforce same-tenant owner/public/admin access."""
-    kb = await get_kb_from_database(kb_id)
+    is_admin = await _is_tenant_admin(current_user)
+    kb = await get_kb_from_database(
+        kb_id,
+        include_unavailable=write or is_admin,
+    )
+    if require_available and not kb.available:
+        raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
     if write:
-        allowed = await can_write_knowledge_base(kb, current_user)
+        allowed = (kb.created_by_user_id is not None and kb.created_by_user_id == current_user.user_id) or is_admin
     else:
-        allowed = await can_read_knowledge_base(kb, current_user)
+        allowed = _can_read_knowledge_base(
+            kb,
+            user_id=current_user.user_id,
+            is_tenant_admin=is_admin,
+        )
     if not allowed:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
     return kb
@@ -124,9 +135,16 @@ async def ensure_kb_connected(kb: KnowledgeBase) -> None:
             logger.warning(f"Could not connect KB '{kb.name}': {e}")
 
 
-async def get_kb_from_database(kb_id: str) -> KnowledgeBase:
+async def get_kb_from_database(
+    kb_id: str,
+    *,
+    include_unavailable: bool = False,
+) -> KnowledgeBase:
     """Load a knowledge base by id or name. Raises 404 if missing."""
-    kb = await load_knowledge_base(kb_id)
+    kb = await load_knowledge_base(
+        kb_id,
+        include_unavailable=include_unavailable,
+    )
     if not kb:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
     return kb
@@ -142,4 +160,7 @@ async def get_kb_by_name_from_database(name: str) -> KnowledgeBase | None:
     Returns:
         KnowledgeBase instance or None if not found
     """
-    return await load_knowledge_base_by_name(name)
+    return await load_knowledge_base_by_name(
+        name,
+        include_unavailable=True,
+    )

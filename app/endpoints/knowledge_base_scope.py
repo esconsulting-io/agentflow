@@ -72,6 +72,15 @@ async def resolve_agent_knowledge_base_scope(
             detail = "One or more requested knowledge bases are not assigned to this agent."
         raise HTTPException(status_code=403, detail=f"{detail} Denied knowledge base IDs: {denied_ids}")
 
-    await asyncio.gather(*(get_authorized_kb_from_database(kb_id, current_user) for kb_id in requested))
+    await asyncio.gather(
+        *(
+            get_authorized_kb_from_database(
+                kb_id,
+                current_user,
+                require_available=True,
+            )
+            for kb_id in requested
+        )
+    )
 
     return requested

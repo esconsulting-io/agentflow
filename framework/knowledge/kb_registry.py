@@ -122,11 +122,36 @@ async def replace(stale: KnowledgeBase, fresh: KnowledgeBase, auto_initialize: b
         tenant_names.pop(stale.name, None)
 
 
-def unregister(kb_id: str, kb_name: str) -> None:
+def unregister(kb_id: str, kb_name: str) -> KnowledgeBase | None:
     """Remove a knowledge base from the tenant-scoped registry."""
     tenant = _tenant_key()
-    _knowledge_bases.get(tenant, {}).pop(kb_id, None)
+    knowledge_base = _knowledge_bases.get(tenant, {}).pop(kb_id, None)
     _name_to_id.get(tenant, {}).pop(kb_name, None)
+    return knowledge_base
+
+
+def unregister_if_current(knowledge_base: KnowledgeBase) -> KnowledgeBase | None:
+    """Remove ``knowledge_base`` only if it is still the registered instance."""
+    tenant = _tenant_key()
+    tenant_kbs = _knowledge_bases.get(tenant, {})
+    if tenant_kbs.get(knowledge_base.id) is not knowledge_base:
+        return None
+    tenant_kbs.pop(knowledge_base.id, None)
+    tenant_names = _name_to_id.get(tenant, {})
+    if tenant_names.get(knowledge_base.name) == knowledge_base.id:
+        tenant_names.pop(knowledge_base.name, None)
+    return knowledge_base
+
+
+async def evict(kb_id: str, kb_name: str) -> None:
+    """Remove and close a registered knowledge base."""
+    knowledge_base = unregister(kb_id, kb_name)
+    if knowledge_base is None:
+        return
+    try:
+        await knowledge_base.close()
+    except Exception as e:  # noqa: BLE001 — cache eviction must survive cleanup failures
+        logger.warning(f"Failed to close evicted KB {kb_id} ({kb_name}): {e}")
 
 
 def get_all() -> list[KnowledgeBase]:

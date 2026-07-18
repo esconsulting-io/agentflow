@@ -110,6 +110,36 @@ async def test_agent_kb_assignment_validates_before_assigning_and_provisions(mon
 
 
 @pytest.mark.asyncio
+async def test_agent_kb_assignment_rejects_globally_unavailable_kb(monkeypatch):
+    db = object()
+
+    async def _get_agent_by_id(_agent_id: str):
+        return _agent()
+
+    async def _get_database():
+        return db
+
+    async def _get_knowledge_base(_db, _knowledge_base_id: str):
+        return None
+
+    monkeypatch.setattr(catalog, "get_agent_by_id", _get_agent_by_id)
+    monkeypatch.setattr(catalog, "get_database", _get_database)
+    monkeypatch.setattr(catalog, "get_knowledge_base", _get_knowledge_base)
+    attach = AsyncMock()
+    monkeypatch.setattr(catalog, "attach_agent_resource_with_required_tools", attach)
+
+    with pytest.raises(HTTPException) as exc:
+        await catalog.attach_knowledge_base_to_agent(
+            id="MainAgent",
+            knowledge_base_id="kb-1",
+            current_user=_user(admin=True),
+        )
+
+    assert exc.value.status_code == 404
+    attach.assert_not_awaited()
+
+
+@pytest.mark.asyncio
 async def test_agent_kb_assignment_409_leaves_assignment_unpersisted(monkeypatch):
     db = object()
 
@@ -169,7 +199,13 @@ async def test_agent_kb_search_scope_uses_resolved_agent_database_id(monkeypatch
     async def _get_database():
         return _Db()
 
-    async def _get_authorized_kb_from_database(_kb_id: str, _current_user: AuthenticatedPrincipal):
+    async def _get_authorized_kb_from_database(
+        _kb_id: str,
+        _current_user: AuthenticatedPrincipal,
+        *,
+        require_available: bool,
+    ):
+        assert require_available is True
         return _Kb()
 
     async def _resolve_history_for_rewrite(**_kwargs):

@@ -22,7 +22,13 @@ class _FakeDb:
 
 @pytest.mark.asyncio
 async def test_agent_kb_scope_requires_caller_read_access(monkeypatch):
-    async def deny_private_kb(_kb_id: str, _current_user: AuthenticatedPrincipal):
+    async def deny_private_kb(
+        _kb_id: str,
+        _current_user: AuthenticatedPrincipal,
+        *,
+        require_available: bool,
+    ):
+        assert require_available is True
         raise HTTPException(status_code=404, detail="Knowledge base not found")
 
     monkeypatch.setattr(knowledge_base_scope, "get_authorized_kb_from_database", deny_private_kb)
@@ -41,7 +47,13 @@ async def test_agent_kb_scope_requires_caller_read_access(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_agent_kb_scope_returns_assigned_readable_ids(monkeypatch):
-    async def allow_public_kb(_kb_id: str, _current_user: AuthenticatedPrincipal):
+    async def allow_public_kb(
+        _kb_id: str,
+        _current_user: AuthenticatedPrincipal,
+        *,
+        require_available: bool,
+    ):
+        assert require_available is True
         return None
 
     monkeypatch.setattr(knowledge_base_scope, "get_authorized_kb_from_database", allow_public_kb)
@@ -98,7 +110,13 @@ async def test_agent_kb_scope_authorizes_requested_kbs_concurrently(monkeypatch)
     started: list[str] = []
     all_started = asyncio.Event()
 
-    async def allow_public_kb(kb_id: str, _current_user: AuthenticatedPrincipal):
+    async def allow_public_kb(
+        kb_id: str,
+        _current_user: AuthenticatedPrincipal,
+        *,
+        require_available: bool,
+    ):
+        assert require_available is True
         started.append(kb_id)
         if len(started) == 3:
             all_started.set()

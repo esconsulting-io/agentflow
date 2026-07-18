@@ -1076,7 +1076,11 @@ async def _apply_agent_config_updates(
         new_tool_ids = (
             await validate_tool_ids(db, raw_tool_ids, agent_id=agent_id) if "tool_ids" in resource_fields else None
         )
-        new_kb_ids = await validate_knowledge_base_ids(db, raw_kb_ids) if "kb_ids" in resource_fields else None
+        new_kb_ids = (
+            await validate_knowledge_base_ids(db, raw_kb_ids, agent_id=agent_id)
+            if "kb_ids" in resource_fields
+            else None
+        )
         new_skill_ids = await validate_skill_ids(db, raw_skill_ids) if "skill_ids" in resource_fields else None
         new_artifact_ids = (
             await validate_artifact_ids(db, raw_artifact_ids, agent_id=agent_id)
@@ -1108,6 +1112,17 @@ async def _apply_agent_config_updates(
     async with db.async_session_factory() as session:
         resolved_tool_ids: list[str] | None = None
         preserve_existing_tool_sources = False
+        if new_kb_ids is not None:
+            try:
+                new_kb_ids = await validate_knowledge_base_ids(
+                    db,
+                    new_kb_ids,
+                    agent_id=agent_id,
+                    session=session,
+                    lock_for_assignment=True,
+                )
+            except ValueError as exc:
+                raise HTTPException(status_code=422, detail=str(exc)) from exc
         # Resolve the tool snapshot inside the write transaction, under the agent
         # advisory lock, so a resource attach committed concurrently is observed
         # here instead of being clobbered by a stale desired list.

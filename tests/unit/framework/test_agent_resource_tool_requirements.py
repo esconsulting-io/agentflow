@@ -1,5 +1,6 @@
 from types import SimpleNamespace
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
@@ -185,7 +186,7 @@ async def test_missing_required_tool_fails_with_exact_names() -> None:
         )
 
 
-async def _stub_transaction_reads(monkeypatch: pytest.MonkeyPatch) -> None:
+async def _stub_transaction_reads(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     async def _acquire_locks(_session, _keys) -> None:
         return None
 
@@ -195,16 +196,20 @@ async def _stub_transaction_reads(monkeypatch: pytest.MonkeyPatch) -> None:
     async def _expand(_session, **_kwargs):
         return ["tool-current", "tool-required"]
 
+    validate_kbs = AsyncMock(side_effect=lambda _db, kb_ids, **_kwargs: kb_ids)
+
     monkeypatch.setattr(requirements, "acquire_locks", _acquire_locks)
     monkeypatch.setattr(requirements, "_current_resource_ids_in_session", _current)
     monkeypatch.setattr(requirements, "_expand_required_tool_ids_in_session", _expand)
+    monkeypatch.setattr(requirements, "validate_knowledge_base_ids", validate_kbs)
+    return validate_kbs
 
 
 @pytest.mark.asyncio
 async def test_kb_attachment_is_atomic_and_leaves_capability_rows_to_the_marker_owner(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    await _stub_transaction_reads(monkeypatch)
+    validate_kbs = await _stub_transaction_reads(monkeypatch)
     db = _TransactionalDB()
 
     await attach_agent_resource_with_required_tools(
@@ -225,6 +230,13 @@ async def test_kb_attachment_is_atomic_and_leaves_capability_rows_to_the_marker_
     }
     assert db.events == ["enter", "replace", "commit", "exit"]
     assert db.session.exit_exception is None
+    validate_kbs.assert_awaited_once_with(
+        db,
+        ["kb-current", "kb-new"],
+        agent_id="agent-research",
+        session=db.session,
+        lock_for_assignment=True,
+    )
 
 
 @pytest.mark.asyncio

@@ -1290,6 +1290,7 @@ class KnowledgeBaseModel(Base):
     created_at = Column(DateTime(timezone=True), default=func.now(), nullable=False)
     updated_at = Column(DateTime(timezone=True), default=func.now(), onupdate=func.now(), nullable=False)
     enrichment_completed_at = Column(DateTime(timezone=True), nullable=True)
+    available = Column(Boolean, default=True, nullable=False, server_default=sa.text("true"))
     is_active = Column(Boolean, default=True, nullable=False)
     extra_metadata = Column(postgresql.JSONB)
 
@@ -1300,6 +1301,7 @@ class KnowledgeBaseModel(Base):
     __table_args__ = (
         Index("idx_knowledge_bases_name", "name", unique=True),
         Index("idx_knowledge_bases_is_active", "is_active"),
+        Index("idx_knowledge_bases_available_active", "available", "is_active"),
         Index("idx_knowledge_bases_created_at", "created_at"),
         Index("idx_knowledge_bases_public", "is_public"),
         Index("idx_knowledge_bases_created_by", "created_by_user_id"),

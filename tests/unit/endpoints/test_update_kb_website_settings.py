@@ -212,6 +212,7 @@ def test_catalog_row_exposes_reindex_flag_from_source_config() -> None:
         "enrichment_completed_at": None,
         "is_public": False,
         "created_by_user_id": None,
+        "available": True,
     }
 
     assert list_get_endpoint._serialize_catalog_row(row)["requires_reindex"] is True

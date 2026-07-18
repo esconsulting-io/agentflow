@@ -15,6 +15,7 @@ import pytest
 from app.asgi import app
 from app.endpoints import chat_preparation as chat_preparation_endpoints, execution as execution_endpoints
 from app.endpoints.knowledge_bases import (
+    availability as availability_endpoints,
     create_from_files as create_from_files_endpoints,
     list_get as list_get_endpoints,
 )
@@ -42,6 +43,7 @@ class FakeKnowledgeBaseRecord:
     name: str
     is_public: bool
     is_active: bool = True
+    available: bool = True
     description: str = "Test KB"
     config: dict[str, Any] = field(default_factory=lambda: {"source_type": "file", "vector_db_type": "pgvector"})
     created_by_user_id: str = canonical_test_user_id("auth0|kb-test-user")
@@ -112,6 +114,8 @@ class FakeSession:
 
         if "from knowledge_bases k" in statement_lower:
             records = list(self._records)
+            if "k.available = true" in statement_lower:
+                records = [record for record in records if record.available]
             if params and params.get("current_user_id"):
                 current_user_id = str(params["current_user_id"])
                 records = [
@@ -140,6 +144,7 @@ class FakeSession:
                         "created_at": record.created_at,
                         "updated_at": record.updated_at,
                         "enrichment_completed_at": record.enrichment_completed_at,
+                        "available": record.available,
                         "chunk_count": record.chunk_count,
                         "document_count": record.document_count,
                     }
@@ -458,7 +463,11 @@ def kb_catalog(monkeypatch):
         fallback_kb.id: fallback_kb,
     }
 
-    async def _load_from_database(kb_id: str) -> KnowledgeBase | None:
+    async def _load_from_database(
+        kb_id: str,
+        *,
+        include_unavailable: bool = False,
+    ) -> KnowledgeBase | None:
         load_calls.append(kb_id)
         return kbs_by_id.get(kb_id)
 
@@ -644,6 +653,137 @@ async def test_list_knowledge_bases_requires_authentication(monkeypatch):
 
     assert response.status_code == 401, response.text
     _assert_error_detail(response, "Authentication required")
+
+
+async def test_list_unavailable_knowledge_bases_requires_tenant_admin(
+    kb_catalog,
+    auth_user: AuthenticatedPrincipal,
+):
+    kb_catalog["fake_db"].session._records[0].available = False
+    admin_user = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|kb-admin"),
+        email="admin@example.com",
+        tenant_name="test-tenant",
+        token_scopes=["agentflow:admin"],
+    )
+
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            default_catalog = await ac.get("/api/v1/knowledge-bases")
+            forbidden = await ac.get(
+                "/api/v1/knowledge-bases",
+                params={"include_unavailable": True},
+            )
+
+        assert default_catalog.status_code == 200, default_catalog.text
+        assert all(item["id"] != "11111111-1111-1111-1111-111111111111" for item in default_catalog.json())
+        assert forbidden.status_code == 403, forbidden.text
+
+        _set_dependency_override(get_current_user, admin_user)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            allowed = await ac.get(
+                "/api/v1/knowledge-bases",
+                params={"include_unavailable": True},
+            )
+
+        assert allowed.status_code == 200, allowed.text
+        payload = allowed.json()
+        assert len(payload) == 3
+        assert payload[0]["available"] is False
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_availability_route_enforces_tenant_admin_and_updates_catalog(
+    monkeypatch,
+    auth_user: AuthenticatedPrincipal,
+):
+    knowledge_base_id = "11111111-1111-1111-1111-111111111111"
+    database = SimpleNamespace(
+        set_db_knowledge_base_available=AsyncMock(
+            return_value={
+                "id": knowledge_base_id,
+                "name": "PublicKB",
+                "available": False,
+                "changed": True,
+            }
+        )
+    )
+    get_database = AsyncMock(return_value=database)
+    monkeypatch.setattr(availability_endpoints, "get_database", get_database)
+    monkeypatch.setattr(availability_endpoints.kb_registry, "evict", AsyncMock())
+    monkeypatch.setattr(
+        availability_endpoints,
+        "invalidate_tenant_prompt_block_cache",
+        lambda _tenant_name: None,
+    )
+    monkeypatch.setattr(
+        availability_endpoints,
+        "invalidate_tenant_runtime_caches",
+        AsyncMock(),
+    )
+    admin_user = authenticated_principal_fixture(
+        user_id=canonical_test_user_id("auth0|kb-admin"),
+        email="admin@example.com",
+        tenant_name="test-tenant",
+        token_scopes=["agentflow:admin"],
+    )
+
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            forbidden = await ac.patch(
+                f"/api/v1/knowledge-bases/{knowledge_base_id}/availability",
+                json={"available": False},
+            )
+
+        assert forbidden.status_code == 403, forbidden.text
+        get_database.assert_not_awaited()
+
+        _set_dependency_override(get_current_user, admin_user)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            allowed = await ac.patch(
+                f"/api/v1/knowledge-bases/{knowledge_base_id}/availability",
+                json={"available": False},
+            )
+
+        assert allowed.status_code == 200, allowed.text
+        assert allowed.json() == {
+            "id": knowledge_base_id,
+            "name": "PublicKB",
+            "available": False,
+        }
+        database.set_db_knowledge_base_available.assert_awaited_once_with(
+            knowledge_base_id,
+            False,
+        )
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+async def test_availability_route_rejects_malformed_kb_id_before_database_access(
+    monkeypatch,
+    auth_user: AuthenticatedPrincipal,
+):
+    get_database = AsyncMock()
+    monkeypatch.setattr(availability_endpoints, "get_database", get_database)
+
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.patch(
+                "/api/v1/knowledge-bases/not-a-uuid/availability",
+                json={"available": False},
+            )
+
+        assert response.status_code == 422, response.text
+        get_database.assert_not_awaited()
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
 
 
 async def test_search_defaults_route_is_not_shadowed_by_kb_detail_route(monkeypatch):

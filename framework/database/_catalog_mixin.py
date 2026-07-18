@@ -24,6 +24,42 @@ def _json_object_config(value: dict[str, Any] | None, field_name: str) -> dict[s
 
 
 class _ContentCatalogMixin:
+    async def set_db_knowledge_base_available(
+        self,
+        knowledge_base_id: str,
+        available: bool,
+    ) -> dict[str, Any] | None:
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        "WITH target AS ("
+                        "  SELECT id, name, available "
+                        "  FROM knowledge_bases "
+                        "  WHERE id = CAST(:id AS uuid) AND is_active = true "
+                        "  FOR UPDATE"
+                        "), updated AS ("
+                        "  UPDATE knowledge_bases AS kb "
+                        "  SET available = :available, updated_at = CURRENT_TIMESTAMP "
+                        "  FROM target "
+                        "  WHERE kb.id = target.id "
+                        "    AND target.available IS DISTINCT FROM :available "
+                        "  RETURNING kb.id::text, kb.name, kb.available, true AS changed"
+                        ") "
+                        "SELECT id::text, name, available, false AS changed FROM target "
+                        "WHERE NOT EXISTS (SELECT 1 FROM updated) "
+                        "UNION ALL "
+                        "SELECT id, name, available, changed FROM updated"
+                    ),
+                    {"id": knowledge_base_id, "available": available},
+                )
+                row = result.mappings().first()
+                await session.commit()
+                return dict(row) if row else None
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to set knowledge base {knowledge_base_id!r} available={available}: {e}")
+            raise
+
     async def _delete_by_id(self, model: type, row_id: str, label: str) -> bool:
         """Delete a row by primary key. Returns True if a row was deleted."""
         try:

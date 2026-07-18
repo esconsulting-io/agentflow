@@ -314,6 +314,12 @@ class SubAgentService:
             is_active=True,
         )
         async with db.async_session_factory() as session:
+            validated_kb_ids = await validate_knowledge_base_ids(
+                db,
+                validated_kb_ids,
+                session=session,
+                lock_for_assignment=True,
+            )
             await db.create_agent_in_session(session, agent_config)
             await session.flush()
             await SubAgentService._set_parent_agent_ids_in_session(session, agent_id, desired_parent_ids)
@@ -385,7 +391,11 @@ class SubAgentService:
         kb_update_requested = "kb_ids" in updates
         new_kb_ids: list[str] = []
         if kb_update_requested:
-            new_kb_ids = await validate_knowledge_base_ids(db, updates.pop("kb_ids"))
+            new_kb_ids = await validate_knowledge_base_ids(
+                db,
+                updates.pop("kb_ids"),
+                agent_id=agent_id,
+            )
 
         if "label" in updates:
             current_metadata = dict(updates.get("metadata") or original_metadata)
@@ -449,6 +459,14 @@ class SubAgentService:
             updates["metadata"] = current_metadata
 
         async with db.async_session_factory() as session:
+            if kb_update_requested:
+                new_kb_ids = await validate_knowledge_base_ids(
+                    db,
+                    new_kb_ids,
+                    agent_id=agent_id,
+                    session=session,
+                    lock_for_assignment=True,
+                )
             if parent_update_requested:
                 await SubAgentService._set_parent_agent_ids_in_session(session, agent_id, new_parent_ids)
             resolved_tool_ids: list[str] | None = None

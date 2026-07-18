@@ -195,6 +195,7 @@ class KnowledgeBase:
         self._id = str(uuid.uuid4())
         self.name = cfg.name
         self.description = cfg.description
+        self.available = True
 
         # Ownership / Tenant properties
         self._is_public = cfg.is_public
@@ -1719,6 +1720,7 @@ class KnowledgeBase:
         return {
             "name": self.name,
             "description": self.description,
+            "available": self.available,
             "tags": self.tags,
             "group": self.group,
             "icon": self.icon,
@@ -1864,7 +1866,12 @@ class KnowledgeBase:
         return self._id
 
     @classmethod
-    async def load_from_database(cls, kb_id: str) -> Optional["KnowledgeBase"]:
+    async def load_from_database(
+        cls,
+        kb_id: str,
+        *,
+        include_unavailable: bool = False,
+    ) -> Optional["KnowledgeBase"]:
         """Load KB from PostgreSQL by UUID."""
         from framework.database.connection import get_database
         from framework.database.migration_models import KnowledgeBaseModel
@@ -1872,12 +1879,13 @@ class KnowledgeBase:
         db = await get_database()
 
         async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.select(KnowledgeBaseModel).where(
-                    KnowledgeBaseModel.id == kb_id,
-                    KnowledgeBaseModel.is_active.is_(True),
-                )
+            query = sa.select(KnowledgeBaseModel).where(
+                KnowledgeBaseModel.id == kb_id,
+                KnowledgeBaseModel.is_active.is_(True),
             )
+            if not include_unavailable:
+                query = query.where(KnowledgeBaseModel.available.is_(True))
+            result = await session.execute(query)
             record = result.scalar_one_or_none()
 
             if not record:
@@ -1925,6 +1933,7 @@ class KnowledgeBase:
             kb._db_backed = True
             kb._s3_bucket = record.s3_bucket
             kb._s3_prefix = record.s3_prefix
+            kb.available = bool(record.available)
             created_at = cast(datetime | None, record.created_at)
             updated_at = cast(datetime | None, record.updated_at)
             if created_at is not None:
@@ -1936,7 +1945,12 @@ class KnowledgeBase:
             return kb
 
     @classmethod
-    async def load_from_database_by_name(cls, name: str) -> Optional["KnowledgeBase"]:
+    async def load_from_database_by_name(
+        cls,
+        name: str,
+        *,
+        include_unavailable: bool = False,
+    ) -> Optional["KnowledgeBase"]:
         """Load KB from PostgreSQL by name."""
         from framework.database.connection import get_database
         from framework.database.migration_models import KnowledgeBaseModel
@@ -1944,19 +1958,23 @@ class KnowledgeBase:
         db = await get_database()
 
         async with db.async_session_factory() as session:
-            result = await session.execute(
-                sa.select(KnowledgeBaseModel).where(
-                    KnowledgeBaseModel.name == name,
-                    KnowledgeBaseModel.is_active.is_(True),
-                )
+            query = sa.select(KnowledgeBaseModel).where(
+                KnowledgeBaseModel.name == name,
+                KnowledgeBaseModel.is_active.is_(True),
             )
+            if not include_unavailable:
+                query = query.where(KnowledgeBaseModel.available.is_(True))
+            result = await session.execute(query)
             record = result.scalar_one_or_none()
 
             if not record:
                 return None
 
             # Delegate to load_from_database with the found ID
-            return await cls.load_from_database(str(record.id))
+            return await cls.load_from_database(
+                str(record.id),
+                include_unavailable=include_unavailable,
+            )
 
     # ---- Registry delegation (canonical implementation in kb_registry.py) ----
 

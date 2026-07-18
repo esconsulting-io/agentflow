@@ -18,7 +18,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from framework.context.tool_context import clear_context
-from framework.knowledge import kb_registry
+from framework.knowledge import kb_lookup, kb_registry
 from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
 from framework.knowledge.knowledge_base import KnowledgeBase
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
@@ -73,7 +73,13 @@ class _Db:
 
 
 def _record(kb_id: str, name: str, updated_at: datetime) -> SimpleNamespace:
-    return SimpleNamespace(id=kb_id, name=name, description="d", updated_at=updated_at)
+    return SimpleNamespace(
+        id=kb_id,
+        name=name,
+        description="d",
+        updated_at=updated_at,
+        available=True,
+    )
 
 
 def _db_config() -> dict:
@@ -186,10 +192,11 @@ async def test_two_retrievals_reuse_cached_kb_and_embedder(monkeypatch, _mock_em
     built = _real_kb("kb-1", "KB One", updated_at)
     load_calls = 0
 
-    async def _load_once(kb_id: str):
+    async def _load_once(kb_id: str, *, include_unavailable: bool = False):
         nonlocal load_calls
         load_calls += 1
         assert kb_id == "kb-1"
+        assert include_unavailable is False
         return built
 
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(_load_once))
@@ -233,6 +240,7 @@ async def test_load_from_database_hydrates_updated_at(monkeypatch):
         created_at=created_at,
         updated_at=updated_at,
         enrichment_completed_at=None,
+        available=True,
     )
     monkeypatch.setattr(
         "framework.database.connection.get_database",
@@ -264,7 +272,8 @@ async def test_kb_config_change_invalidates_cached_instance(monkeypatch, _mock_e
 
     instances: list[KnowledgeBase] = []
 
-    async def _load(kb_id: str):
+    async def _load(kb_id: str, *, include_unavailable: bool = False):
+        assert include_unavailable is False
         # Each load reflects the current row's updated_at.
         kb = _real_kb(kb_id, "KB One", rows[0].updated_at)
         instances.append(kb)
@@ -312,7 +321,8 @@ async def test_stale_refresh_failure_keeps_cached_kb_registered(monkeypatch, _mo
     fresh.initialize = AsyncMock(side_effect=TimeoutError("init failed"))  # type: ignore[method-assign]
     loads = [first, fresh]
 
-    async def _load(_kb_id: str):
+    async def _load(_kb_id: str, *, include_unavailable: bool = False):
+        assert include_unavailable is False
         return loads.pop(0)
 
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(_load))
@@ -328,6 +338,23 @@ async def test_stale_refresh_failure_keeps_cached_kb_registered(monkeypatch, _mo
     first._vector_db.close.assert_not_awaited()  # type: ignore[union-attr]
     fresh._vector_db.close.assert_awaited_once()  # type: ignore[union-attr]
     fresh.initialize.assert_awaited_once()  # type: ignore[attr-defined]
+
+
+@pytest.mark.asyncio
+async def test_unavailable_cached_kb_is_evicted_before_return(monkeypatch):
+    """A disabled KB must not survive a fresh availability re-check in cache."""
+    t0 = datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc)
+    cached = _real_kb("kb-1", "KB One", t0)
+    cached.close = AsyncMock()  # type: ignore[method-assign]
+    await kb_registry.register(cached, auto_initialize=False)
+
+    monkeypatch.setattr(kb_lookup, "_is_currently_available", AsyncMock(return_value=False))
+
+    result = await kb_lookup._resolve_record(_record("kb-1", "KB One", t0))
+
+    assert result is None
+    assert kb_registry.get_by_id("kb-1") is None
+    cached.close.assert_awaited_once()  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio
@@ -347,9 +374,10 @@ async def test_cached_kb_with_naive_timestamp_can_still_be_reused(monkeypatch, _
     built = _real_kb("kb-1", "KB One", aware_updated_at.replace(tzinfo=None))
     load_calls = 0
 
-    async def _load(_kb_id: str):
+    async def _load(_kb_id: str, *, include_unavailable: bool = False):
         nonlocal load_calls
         load_calls += 1
+        assert include_unavailable is False
         return built
 
     monkeypatch.setattr(KnowledgeBase, "load_from_database", staticmethod(_load))
@@ -373,6 +401,22 @@ async def test_registry_replace_removes_stale_name_alias():
     assert kb_registry.get_by_id("kb-1") is fresh
     assert kb_registry.get_by_name("New Name") is fresh
     assert kb_registry.get_by_name("Old Name") is None
+
+
+@pytest.mark.asyncio
+async def test_registry_evict_closes_removed_knowledge_base():
+    knowledge_base = _real_kb(
+        "kb-1",
+        "KB One",
+        datetime(2026, 5, 16, 12, 0, 0, tzinfo=timezone.utc),
+    )
+    knowledge_base.close = AsyncMock()  # type: ignore[method-assign]
+    await kb_registry.register(knowledge_base, auto_initialize=False)
+
+    await kb_registry.evict(knowledge_base.id, knowledge_base.name)
+
+    assert kb_registry.get_by_id(knowledge_base.id) is None
+    knowledge_base.close.assert_awaited_once()  # type: ignore[attr-defined]
 
 
 @pytest.mark.asyncio

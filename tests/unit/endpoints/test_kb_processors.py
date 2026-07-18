@@ -1,5 +1,6 @@
 import json
 import math
+from unittest.mock import AsyncMock
 
 from fastapi import HTTPException
 import pytest
@@ -131,3 +132,31 @@ async def test_kb_config_rejects_invalid_strategy_before_database_lookup(monkeyp
 
     assert exc.value.status_code == 400
     assert "Invalid chunking_strategy" in exc.value.detail
+
+
+@pytest.mark.asyncio
+async def test_kb_config_rejects_duplicate_name_when_existing_kb_is_unavailable(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    lookup = AsyncMock(return_value=object())
+    monkeypatch.setattr(
+        "app.endpoints.knowledge_bases.helpers.load_knowledge_base_by_name",
+        lookup,
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await validate_kb_config(
+            name="disabled-kb",
+            description="",
+            chunk_size=1000,
+            overlap_percentage=0.15,
+            vector_db_type="pgvector",
+            chunking_strategy="recursive",
+        )
+
+    assert exc.value.status_code == 400
+    assert exc.value.detail == "Knowledge base 'disabled-kb' already exists"
+    lookup.assert_awaited_once_with(
+        "disabled-kb",
+        include_unavailable=True,
+    )

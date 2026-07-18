@@ -18,6 +18,7 @@ from app.endpoints.knowledge_bases.helpers import (
     knowledge_base_access_predicate,
 )
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentResponse
+from app.endpoints.principal_guards import require_tenant_admin_principal
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.database.connection import get_database
 from framework.knowledge.document_source import (
@@ -55,15 +56,26 @@ def _estimate_document_characters(doc: dict, *, size_bytes: int) -> int:
 @router.get("")
 async def list_knowledge_bases(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    include_unavailable: bool = Query(False, description="Include globally unavailable knowledge bases"),
     limit: int = Query(100, ge=1, le=500),
     offset: int = Query(0, ge=0),
     search: str | None = Query(None, max_length=255),
 ):
+    if include_unavailable:
+        await require_tenant_admin_principal(
+            current_user,
+            detail="Tenant admin permission required to list unavailable knowledge bases.",
+        )
     db = await get_database()
     async with db.async_session_factory() as session:
         where_clause = "WHERE k.is_active = true"
+        if not include_unavailable:
+            where_clause += " AND k.available = true"
         params: dict[str, object] = {"limit": limit, "offset": offset}
-        access_clause, access_params = await knowledge_base_access_predicate(current_user)
+        if include_unavailable:
+            access_clause, access_params = "", {}
+        else:
+            access_clause, access_params = await knowledge_base_access_predicate(current_user)
         where_clause += access_clause
         params.update(access_params)
         if search:
@@ -87,6 +99,7 @@ async def list_knowledge_bases(
                     k.created_at,
                     k.updated_at,
                     k.enrichment_completed_at,
+                    k.available,
                     COUNT(d.id) AS chunk_count,
                     COUNT(DISTINCT d.document_id) AS document_count
                 FROM knowledge_bases k
@@ -94,7 +107,8 @@ async def list_knowledge_bases(
                 {where_clause}
                 GROUP BY
                     k.id, k.name, k.description, k.config, k.is_public,
-                    k.created_by_user_id, k.created_at, k.updated_at, k.enrichment_completed_at
+                    k.created_by_user_id, k.created_at, k.updated_at,
+                    k.enrichment_completed_at, k.available
                 ORDER BY k.created_at DESC
                 LIMIT :limit OFFSET :offset
                 """
@@ -171,6 +185,7 @@ def _serialize_catalog_row(row: Any) -> dict:
         ),
         "is_public": row["is_public"],
         "created_by_user_id": row["created_by_user_id"],
+        "available": bool(row["available"]),
         "capabilities": {
             "search_types": ["semantic", "keyword", "hybrid"],
             "features": {

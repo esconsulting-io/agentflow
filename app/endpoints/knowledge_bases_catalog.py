@@ -152,7 +152,11 @@ async def search_agent_knowledge_base(
             detail=f"Agent does not have access to knowledge base '{knowledge_base_id}'",
         )
 
-    kb = await get_authorized_kb_from_database(knowledge_base_id, current_user)
+    kb = await get_authorized_kb_from_database(
+        knowledge_base_id,
+        current_user,
+        require_available=True,
+    )
     raise_if_website_requires_refresh(kb)
     history = await resolve_history_for_rewrite(
         conversation_id=request.conversation_id,
