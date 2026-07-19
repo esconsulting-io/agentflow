@@ -360,16 +360,21 @@ async def evaluate_prompt_guardrails(
     if merged.state == GUARDRAIL_BLOCK_STATE:
         return merged
     if policy_native_failure is not None and policy_native_failed_settings is not None:
-        fallback_verdict = await _evaluate_policy_native_runtime_fallback(
-            user_text=user_text,
-            failed_settings=policy_native_failed_settings,
-            resolved_settings=resolved_settings,
-            primary_error=policy_native_failure,
-            tenant=tenant,
-            conversation_id=conversation_id,
-            root_call_id=root_call_id,
-            model_policy=model_policy,
-        )
+        try:
+            fallback_verdict = await _evaluate_policy_native_runtime_fallback(
+                user_text=user_text,
+                failed_settings=policy_native_failed_settings,
+                resolved_settings=resolved_settings,
+                primary_error=policy_native_failure,
+                tenant=tenant,
+                conversation_id=conversation_id,
+                root_call_id=root_call_id,
+                model_policy=model_policy,
+            )
+        except PolicyNativeGuardrailFallbackError:
+            if verdicts:
+                return merged
+            raise
         verdicts.append(fallback_verdict)
         return _merge_verdicts(verdicts)
     return merged
