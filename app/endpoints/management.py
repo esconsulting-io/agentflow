@@ -1833,9 +1833,8 @@ async def register_tool(
 def _build_args_schema_from_code(code_str: str) -> dict:
     """Parse a Python function and return a JSON Schema dict for its parameters.
 
-    Raises ``SyntaxError`` if ``code_str`` doesn't parse — the caller is
-    expected to surface this to the user (HTTP 422) rather than silently
-    register a malformed tool.
+    Raises ``SyntaxError`` or ``ValueError`` when the generated code cannot
+    produce a tool schema.
     """
     tree = ast.parse(code_str)
     func = None
@@ -1844,7 +1843,7 @@ def _build_args_schema_from_code(code_str: str) -> dict:
             func = node
             break
     if not func:
-        return {}
+        raise ValueError("Generated tool code does not define a function")
     properties = {}
     required = []
 
@@ -1878,10 +1877,7 @@ def _build_args_schema_from_code(code_str: str) -> dict:
         properties[arg.arg] = {"type": json_type}
         if not has_default:
             required.append(arg.arg)
-    schema = {"type": "object", "properties": properties}
-    if required:
-        schema["required"] = required
-    return schema
+    return {"type": "object", "properties": properties, "required": required}
 
 
 @router.post("/{id}/tools/generate")
@@ -1987,7 +1983,7 @@ async def generate_tool_code(
 
         try:
             args_schema = _build_args_schema_from_code(code_text)
-        except SyntaxError as e:
+        except (SyntaxError, ValueError) as e:
             raise HTTPException(
                 status_code=422,
                 detail={
