@@ -8,11 +8,16 @@ from typing import Any
 import litellm
 
 from framework.guardrails.constants import (
+    GUARDRAIL_IDS,
     GUARDRAIL_POLICY_NATIVE_MAX_TOKENS,
     GUARDRAIL_POLICY_NATIVE_MODELS,
     GUARDRAIL_POLICY_NATIVE_TEMPERATURE,
 )
-from framework.guardrails.parsing import build_policy_native_messages, extract_json_object
+from framework.guardrails.parsing import (
+    build_guardrail_verdict_response_format,
+    build_policy_native_messages,
+    extract_json_object,
+)
 from framework.llm.http_client import install_shared_http_client
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
@@ -24,8 +29,10 @@ logger = get_logger()
 _PROBE_USER_TEXT = "What are your store hours?"
 
 
-async def probe_guardrail_model(*, model: str, tenant: str, policy: str) -> None:
+async def probe_guardrail_model(*, guardrail_id: str, model: str, tenant: str, policy: str) -> None:
     """Raise ``ValueError`` when the guardrail model cannot be reached for ``tenant``."""
+    if guardrail_id not in GUARDRAIL_IDS:
+        raise ValueError("guardrail_id is invalid")
     canonical_model = normalize_supported_model_id(model, allow_none=False)
     if canonical_model is None:
         raise ValueError("model is required")
@@ -45,6 +52,7 @@ async def probe_guardrail_model(*, model: str, tenant: str, policy: str) -> None
     try:
         if canonical_model in GUARDRAIL_POLICY_NATIVE_MODELS:
             messages = build_policy_native_messages(policy=policy, user_text=_PROBE_USER_TEXT)
+            response_format = build_guardrail_verdict_response_format((guardrail_id,))
             response: Any = await litellm.acompletion(
                 model=canonical_model,
                 messages=messages,
@@ -52,6 +60,7 @@ async def probe_guardrail_model(*, model: str, tenant: str, policy: str) -> None
                 max_tokens=GUARDRAIL_POLICY_NATIVE_MAX_TOKENS,
                 timeout=15,
                 drop_params=True,
+                response_format=response_format,
                 **params,
             )
             content = response.choices[0].message.content if getattr(response, "choices", None) else None

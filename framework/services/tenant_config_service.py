@@ -657,7 +657,7 @@ async def set_guardrail_setting(
     tenant = get_current_tenant()
     if not tenant:
         raise RuntimeError("Tenant ContextVar is not set — cannot update guardrail settings")
-    await probe_guardrail_model(model=cleaned_model, tenant=tenant, policy=cleaned_policy)
+    await probe_guardrail_model(guardrail_id=key, model=cleaned_model, tenant=tenant, policy=cleaned_policy)
 
     # ``is_custom`` is recomputed in-statement against the row's own ``default_*``
     # columns, the same source GET (``_guardrail_setting_payload``) exposes as the

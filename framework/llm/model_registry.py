@@ -896,7 +896,7 @@ _CANONICAL_REGISTRY: dict[str, ModelSpec] = {
         min_temperature=0.0,
         max_temperature=1.0,
         supports_tools=True,
-        supports_json_schema_response_format=False,
+        supports_json_schema_response_format=True,
         released_at="2025-10-29",
     ),
 }

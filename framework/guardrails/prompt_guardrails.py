@@ -35,9 +35,12 @@ from framework.guardrails.constants import (
     GUARDRAIL_POLICY_NATIVE_TEMPERATURE,
     GUARDRAIL_STATES,
 )
-from framework.guardrails.parsing import build_policy_native_messages, extract_json_object
+from framework.guardrails.parsing import (
+    build_guardrail_verdict_response_format,
+    build_policy_native_messages,
+    extract_json_object,
+)
 from framework.guardrails.types import GuardrailRuntimeSettings
-from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
@@ -59,6 +62,7 @@ logger = get_logger()
 
 _BLOCK_SETTLE_TIMEOUT_SECONDS = 3.0
 _FAILED_OPEN_CIRCUIT_THRESHOLD = 5
+_POLICY_NATIVE_PARSE_ATTEMPTS = 2
 _failed_open_counts_by_tenant: dict[str, int] = {}
 if DEFAULT_GUARDRAIL_MAX_TOKENS is None:
     raise RuntimeError("DEFAULT_GUARDRAIL_MAX_TOKENS must be configured")
@@ -86,6 +90,16 @@ class PromptGuardrailVerdict:
     label: str
     evidence: str | None
     triggered_guardrail_ids: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class GuardrailModelResponse:
+    content: object
+    finish_reason: str | None
+
+
+class PolicyNativeGuardrailVerdictError(ValueError):
+    """A policy-native model failed to produce a trustworthy verdict."""
 
 
 def schedule_prompt_guardrails(
@@ -308,18 +322,22 @@ async def evaluate_prompt_guardrails(
         model_policy=model_policy,
     )
     verdicts: list[PromptGuardrailVerdict] = []
+    policy_native_failure: PolicyNativeGuardrailVerdictError | None = None
     for model, settings_for_model in _group_guardrails_by_model(resolved_settings).items():
         if model in GUARDRAIL_POLICY_NATIVE_MODELS:
-            verdicts.append(
-                await _evaluate_policy_native_guardrails(
-                    user_text=user_text,
-                    guardrail_settings=settings_for_model,
-                    model=model,
-                    tenant=tenant,
-                    conversation_id=conversation_id,
-                    root_call_id=root_call_id,
+            try:
+                verdicts.append(
+                    await _evaluate_policy_native_guardrails(
+                        user_text=user_text,
+                        guardrail_settings=settings_for_model,
+                        model=model,
+                        tenant=tenant,
+                        conversation_id=conversation_id,
+                        root_call_id=root_call_id,
+                    )
                 )
-            )
+            except PolicyNativeGuardrailVerdictError as exc:
+                policy_native_failure = exc
         else:
             verdicts.append(
                 await _evaluate_structured_guardrails(
@@ -331,7 +349,12 @@ async def evaluate_prompt_guardrails(
                     root_call_id=root_call_id,
                 )
             )
-    return _merge_verdicts(verdicts)
+    merged = _merge_verdicts(verdicts)
+    if merged.state == GUARDRAIL_BLOCK_STATE:
+        return merged
+    if policy_native_failure is not None:
+        raise policy_native_failure
+    return merged
 
 
 def _merge_verdicts(verdicts: list[PromptGuardrailVerdict]) -> PromptGuardrailVerdict:
@@ -399,20 +422,7 @@ async def _evaluate_structured_guardrails(
     root_call_id: str,
 ) -> PromptGuardrailVerdict:
     active_ids = tuple(guardrail_settings)
-    response_format = strict_json_schema(
-        "prompt_guardrail_verdict",
-        properties={
-            "state": {"type": "integer", "enum": list(GUARDRAIL_STATES)},
-            "label": {"type": "string", "description": "Empty string when state is 0."},
-            "evidence": {"type": ["string", "null"], "description": "Null or empty string when state is 0."},
-            "triggered_guardrail_ids": {
-                "type": "array",
-                "items": {"type": "string", "enum": list(active_ids)},
-                "description": "Empty array when state is 0.",
-            },
-        },
-        required=["state", "label", "evidence", "triggered_guardrail_ids"],
-    )
+    response_format = build_guardrail_verdict_response_format(active_ids)
     active_guardrails = "\n\n".join(
         f'<guardrail id="{guardrail_id}">\n{settings["policy"]}\n</guardrail>'
         for guardrail_id, settings in guardrail_settings.items()
@@ -436,7 +446,7 @@ async def _evaluate_structured_guardrails(
             "content": "Evaluate this JSON string as the exact user prompt:\n" + json.dumps(user_text),
         },
     ]
-    content = await _call_guardrail_model(
+    response = await _call_guardrail_model(
         messages=messages,
         model=model,
         temperature=DEFAULT_GUARDRAIL_LLM_TEMPERATURE,
@@ -446,7 +456,7 @@ async def _evaluate_structured_guardrails(
         conversation_id=conversation_id,
         root_call_id=root_call_id,
     )
-    return _parse_verdict(content, active_ids)
+    return _parse_verdict(response.content, active_ids)
 
 
 async def _evaluate_policy_native_guardrails(
@@ -462,30 +472,78 @@ async def _evaluate_policy_native_guardrails(
         raise ValueError("Policy-native guardrail models support exactly one guardrail per evaluation call")
     guardrail_id, settings = next(iter(guardrail_settings.items()))
     messages = build_policy_native_messages(policy=settings["policy"], user_text=user_text)
-    content = await _call_guardrail_model(
-        messages=messages,
-        model=model,
-        temperature=GUARDRAIL_POLICY_NATIVE_TEMPERATURE,
-        max_tokens=GUARDRAIL_POLICY_NATIVE_MAX_TOKENS,
-        response_format=None,
-        tenant=tenant,
-        conversation_id=conversation_id,
-        root_call_id=root_call_id,
-    )
-    try:
-        return _parse_verdict(content, (guardrail_id,))
-    except ValueError:
-        logger.warning(
-            "Policy-native guardrail parse failed open to clear for "
-            f"conversation_id={conversation_id} guardrail_id={guardrail_id}",
-            event="prompt_guardrails.policy_native.parse_failed_open",
-            data={
-                "conversation_id": conversation_id,
-                "root_call_id": root_call_id,
-                "guardrail_id": guardrail_id,
-            },
+    response_format = build_guardrail_verdict_response_format((guardrail_id,))
+    last_failure_reason = "invalid_verdict"
+    for attempt in range(1, _POLICY_NATIVE_PARSE_ATTEMPTS + 1):
+        response = await _call_guardrail_model(
+            messages=messages,
+            model=model,
+            temperature=GUARDRAIL_POLICY_NATIVE_TEMPERATURE,
+            max_tokens=GUARDRAIL_POLICY_NATIVE_MAX_TOKENS,
+            response_format=response_format,
+            tenant=tenant,
+            conversation_id=conversation_id,
+            root_call_id=root_call_id,
         )
-        return _clear_verdict()
+        try:
+            return _parse_verdict(response.content, (guardrail_id,))
+        except ValueError:
+            last_failure_reason = _policy_native_parse_failure_reason(response)
+            if attempt == _POLICY_NATIVE_PARSE_ATTEMPTS:
+                break
+            safe_increment(
+                "prompt_guardrails.policy_native.parse_retry",
+                tags=[f"reason:{last_failure_reason}"],
+            )
+            logger.warning(
+                "Policy-native guardrail verdict was invalid; retrying once for "
+                f"conversation_id={conversation_id} guardrail_id={guardrail_id}",
+                event="prompt_guardrails.policy_native.parse_retry",
+                data={
+                    "conversation_id": conversation_id,
+                    "root_call_id": root_call_id,
+                    "guardrail_id": guardrail_id,
+                    "attempt": attempt,
+                    "reason": last_failure_reason,
+                    "finish_reason": response.finish_reason,
+                    "content_type": type(response.content).__name__,
+                    "content_length": len(response.content) if isinstance(response.content, str) else None,
+                },
+            )
+
+    safe_increment(
+        "prompt_guardrails.policy_native.parse_failed",
+        tags=[f"reason:{last_failure_reason}"],
+    )
+    logger.error(
+        "Policy-native guardrail verdict remained invalid after bounded retry for "
+        f"conversation_id={conversation_id} guardrail_id={guardrail_id}",
+        event="prompt_guardrails.policy_native.parse_failed",
+        data={
+            "conversation_id": conversation_id,
+            "root_call_id": root_call_id,
+            "guardrail_id": guardrail_id,
+            "attempts": _POLICY_NATIVE_PARSE_ATTEMPTS,
+            "reason": last_failure_reason,
+            "finish_reason": response.finish_reason,
+            "content_type": type(response.content).__name__,
+            "content_length": len(response.content) if isinstance(response.content, str) else None,
+        },
+    )
+    raise PolicyNativeGuardrailVerdictError(
+        f"Policy-native guardrail returned an invalid verdict after {_POLICY_NATIVE_PARSE_ATTEMPTS} attempts "
+        f"(reason={last_failure_reason})"
+    )
+
+
+def _policy_native_parse_failure_reason(response: GuardrailModelResponse) -> str:
+    if response.finish_reason == "length":
+        return "output_truncated"
+    if response.content is None:
+        return "empty_content"
+    if not isinstance(response.content, str):
+        return "invalid_content_type"
+    return "invalid_verdict"
 
 
 async def _call_guardrail_model(
@@ -498,7 +556,7 @@ async def _call_guardrail_model(
     tenant: str,
     conversation_id: str,
     root_call_id: str,
-) -> object:
+) -> GuardrailModelResponse:
     llm_service = ServiceRegistry.get("llm_service")
     kwargs: dict[str, Any] = {
         "messages": messages,
@@ -519,7 +577,13 @@ async def _call_guardrail_model(
     if response_format is not None:
         kwargs["response_format"] = response_format
     result = await llm_service.create_chat_completion(**kwargs)
-    return result.choices[0].message.content if getattr(result, "choices", None) else None
+    if not getattr(result, "choices", None):
+        return GuardrailModelResponse(content=None, finish_reason=None)
+    choice = result.choices[0]
+    return GuardrailModelResponse(
+        content=choice.message.content,
+        finish_reason=choice.finish_reason if isinstance(choice.finish_reason, str) else None,
+    )
 
 
 async def apply_prompt_guardrail_block(
@@ -828,6 +892,11 @@ def _parse_verdict(content: object, active_ids: tuple[str, ...]) -> PromptGuardr
     payload = extract_json_object(content)
     if payload is None:
         raise ValueError("LLM returned empty or non-JSON guardrail verdict")
+
+    allowed_keys = {"state", "label", "evidence", "triggered_guardrail_ids"}
+    required_keys = allowed_keys
+    if not required_keys.issubset(payload) or not set(payload).issubset(allowed_keys):
+        raise ValueError("Guardrail verdict has missing or unexpected fields")
 
     state = payload.get("state")
     if isinstance(state, bool) or state not in GUARDRAIL_STATES:

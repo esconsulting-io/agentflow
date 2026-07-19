@@ -425,7 +425,12 @@ async def test_set_guardrail_setting_default_values_revert_to_not_custom(monkeyp
     )
 
     assert result["is_custom"] is False
-    probe.assert_awaited_once_with(model="openai/gpt-5.4-mini", tenant="syncly", policy="row default policy")
+    probe.assert_awaited_once_with(
+        guardrail_id="adherence_detection",
+        model="openai/gpt-5.4-mini",
+        tenant="syncly",
+        policy="row default policy",
+    )
     assert session.commits == 1
 
 
@@ -460,6 +465,7 @@ async def test_set_guardrail_setting_idempotent_update_preserves_effective_value
     )
 
     probe.assert_awaited_once_with(
+        guardrail_id="pii_detection",
         model="openai/gpt-5.4-mini",
         tenant="syncly",
         policy="Flag sensitive information.",

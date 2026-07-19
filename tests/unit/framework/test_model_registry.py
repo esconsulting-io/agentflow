@@ -294,6 +294,7 @@ def test_model_registry_declares_strict_json_schema_support() -> None:
     assert supports_json_schema_response_format("xai/grok-4.3") is True
     assert supports_json_schema_response_format("gemini/gemini-3.5-flash") is True
     assert supports_json_schema_response_format("anthropic/claude-opus-4-8") is True
+    assert supports_json_schema_response_format("openrouter/openai/gpt-oss-safeguard-20b") is True
     assert supports_json_schema_response_format("deepseek/deepseek-chat") is False
 
 

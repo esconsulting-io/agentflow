@@ -60,6 +60,7 @@ async def test_platform_openai_probe_allows_environment_credentials_without_expl
     monkeypatch.setattr(model_probe.litellm, "acompletion", fake_acompletion)
 
     await model_probe.probe_guardrail_model(
+        guardrail_id="pii_detection",
         model="openai/gpt-5.4-mini",
         tenant="syncly",
         policy="Policy text.",
@@ -85,6 +86,7 @@ async def test_probe_passes_managed_secret_without_logging_it(monkeypatch: pytes
     monkeypatch.setattr(model_probe.logger, "debug", logger_debug)
 
     await model_probe.probe_guardrail_model(
+        guardrail_id="pii_detection",
         model="openai/gpt-5.4-mini",
         tenant="syncly",
         policy="Policy text.",
@@ -112,6 +114,7 @@ async def test_openrouter_probe_uses_canonical_litellm_params(monkeypatch: pytes
     monkeypatch.setattr(model_probe.litellm, "acompletion", fake_acompletion)
 
     await model_probe.probe_guardrail_model(
+        guardrail_id="roost_open_safety",
         model="openrouter/openai/gpt-oss-safeguard-20b",
         tenant="syncly",
         policy="Policy text.",
@@ -126,6 +129,10 @@ async def test_openrouter_probe_uses_canonical_litellm_params(monkeypatch: pytes
     assert call["api_key"] == "sk-or-managed"
     assert call["base_url"] == "https://openrouter.example/api/v1"
     assert call["extra_headers"] == {"X-OpenRouter-Title": "AgentFlow"}
+    assert call["response_format"]["type"] == "json_schema"
+    schema = call["response_format"]["json_schema"]["schema"]
+    assert schema["additionalProperties"] is False
+    assert schema["properties"]["triggered_guardrail_ids"]["items"]["enum"] == ["roost_open_safety"]
 
 
 @pytest.mark.asyncio
@@ -146,6 +153,7 @@ async def test_bedrock_probe_uses_canonical_litellm_params(monkeypatch: pytest.M
     monkeypatch.setattr(model_probe.litellm, "acompletion", fake_acompletion)
 
     await model_probe.probe_guardrail_model(
+        guardrail_id="pii_detection",
         model="bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
         tenant="syncly",
         policy="Policy text.",
@@ -169,6 +177,7 @@ async def test_byo_missing_key_fails_closed_before_probe(monkeypatch: pytest.Mon
 
     with pytest.raises(ValueError, match="configured to use custom API keys"):
         await model_probe.probe_guardrail_model(
+            guardrail_id="pii_detection",
             model="openai/gpt-5.4-mini",
             tenant="syncly",
             policy="Policy text.",
@@ -185,6 +194,7 @@ async def test_policy_native_probe_rejects_invalid_verdict(monkeypatch: pytest.M
 
     with pytest.raises(ValueError, match="returned an invalid probe verdict"):
         await model_probe.probe_guardrail_model(
+            guardrail_id="roost_open_safety",
             model="openrouter/openai/gpt-oss-safeguard-20b",
             tenant="syncly",
             policy="Policy text.",
@@ -205,6 +215,7 @@ async def test_authentication_error_is_clear_and_redacts_provider_detail(monkeyp
 
     with pytest.raises(ValueError, match="credentials were unavailable or rejected") as exc_info:
         await model_probe.probe_guardrail_model(
+            guardrail_id="pii_detection",
             model="openai/gpt-5.4-mini",
             tenant="syncly",
             policy="Policy text.",

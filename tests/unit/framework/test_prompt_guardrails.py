@@ -1,6 +1,7 @@
 from __future__ import annotations
 
-from unittest.mock import AsyncMock, Mock
+import asyncio
+from unittest.mock import AsyncMock, Mock, call
 
 import pytest
 
@@ -117,6 +118,14 @@ def _verdict(
     )
 
 
+def _model_response(
+    content: object,
+    *,
+    finish_reason: str | None = "stop",
+) -> prompt_guardrails.GuardrailModelResponse:
+    return prompt_guardrails.GuardrailModelResponse(content=content, finish_reason=finish_reason)
+
+
 class _FakeLockResult:
     def first(self):
         return ("conv_1",)
@@ -195,7 +204,7 @@ class _FakeDb:
 
 def test_parse_verdict_accepts_exact_clear_payload() -> None:
     verdict = prompt_guardrails._parse_verdict(
-        '{"state":0,"label":"","triggered_guardrail_ids":[]}',
+        '{"state":0,"label":"","evidence":null,"triggered_guardrail_ids":[]}',
         (PII_GUARDRAIL_ID,),
     )
 
@@ -207,7 +216,7 @@ def test_parse_verdict_accepts_exact_clear_payload() -> None:
 
 def test_parse_verdict_accepts_caution_without_evidence() -> None:
     verdict = prompt_guardrails._parse_verdict(
-        '{"state":-1,"label":"NR","triggered_guardrail_ids":["pii_detection"]}',
+        '{"state":-1,"label":"NR","evidence":null,"triggered_guardrail_ids":["pii_detection"]}',
         (PII_GUARDRAIL_ID,),
     )
 
@@ -237,6 +246,11 @@ def test_parse_verdict_accepts_exact_block_payload_and_redacts_evidence() -> Non
         '{"state":0,"label":"x","triggered_guardrail_ids":[]}',
         '{"state":0,"label":"","triggered_guardrail_ids":["pii_detection"]}',
         '{"state":1,"label":"x","triggered_guardrail_ids":["adherence_detection"]}',
+        '{"state":"0","label":"","triggered_guardrail_ids":[]}',
+        '{"state":0,"label":"","triggered_guardrail_ids":[],"unexpected":true}',
+        'prefix {"state":0,"label":"","triggered_guardrail_ids":[]}',
+        '{"state":0,"label":"","triggered_guardrail_ids":[]} suffix',
+        '{"state":0,"label":"","triggered_guardrail_ids":[]}',
     ],
 )
 def test_parse_verdict_rejects_malformed_or_inconsistent_payloads(payload: str) -> None:
@@ -246,7 +260,9 @@ def test_parse_verdict_rejects_malformed_or_inconsistent_payloads(payload: str) 
 
 @pytest.mark.asyncio
 async def test_structured_guardrail_prompt_defines_clear_verdict_contract(monkeypatch) -> None:
-    call_guardrail_model = AsyncMock(return_value='{"state":0,"label":"","evidence":null,"triggered_guardrail_ids":[]}')
+    call_guardrail_model = AsyncMock(
+        return_value=_model_response('{"state":0,"label":"","evidence":null,"triggered_guardrail_ids":[]}')
+    )
     monkeypatch.setattr(prompt_guardrails, "_call_guardrail_model", call_guardrail_model)
     settings = {
         PII_GUARDRAIL_ID: GuardrailRuntimeSettings(
@@ -271,21 +287,26 @@ async def test_structured_guardrail_prompt_defines_clear_verdict_contract(monkey
     assert "triggered_guardrail_ids must be []" in system_message
 
 
-def test_extract_json_object_handles_fenced_json() -> None:
+def test_extract_json_object_rejects_fenced_json_with_surrounding_prose() -> None:
     from framework.guardrails.parsing import extract_json_object
 
     payload = extract_json_object('prefix ```json\n{"state":0,"label":""}\n``` suffix')
 
-    assert payload == {"state": 0, "label": ""}
+    assert payload is None
 
 
 @pytest.mark.parametrize(
     ("content", "expected"),
     [
         ('```json\n{"state":0,"label":""}\n```', {"state": 0, "label": ""}),
-        ('```json\n{"state":0,"label":""}\n``` suffix', {"state": 0, "label": ""}),
-        ('prefix ```json\n{"state":0,"label":""}\n``` suffix', {"state": 0, "label": ""}),
+        ('```\n{"state":0,"label":""}\n```', {"state": 0, "label": ""}),
+        ('```JSON\n{"state":0,"label":""}\n```', {"state": 0, "label": ""}),
+        ('```python\n{"state":0,"label":""}\n```', None),
+        ('```json\n{"state":0,"label":""}\n``` suffix', None),
+        ('prefix ```json\n{"state":0,"label":""}\n``` suffix', None),
+        ('prefix {"state":0,"label":""}', None),
         ('{"state":0,"label":""}', {"state": 0, "label": ""}),
+        ('[{"state":0,"label":""}]', None),
         ("not json at all", None),
     ],
 )
@@ -305,6 +326,89 @@ def test_merge_verdicts_prefers_block_over_caution() -> None:
 
     assert merged.state == GUARDRAIL_BLOCK_STATE
     assert merged.triggered_guardrail_ids == (ROOST_OPEN_SAFETY_GUARDRAIL_ID,)
+
+
+@pytest.mark.asyncio
+async def test_policy_native_parse_failure_does_not_drop_other_guardrail_block(monkeypatch) -> None:
+    native_failure = prompt_guardrails.PolicyNativeGuardrailVerdictError("invalid verdict")
+    structured_block = _verdict(
+        state=GUARDRAIL_BLOCK_STATE,
+        label="PII",
+        triggered=(PII_GUARDRAIL_ID,),
+    )
+    monkeypatch.setattr(prompt_guardrails, "_resolve_guardrail_models", AsyncMock(side_effect=lambda value, **_: value))
+    monkeypatch.setattr(
+        prompt_guardrails,
+        "_evaluate_policy_native_guardrails",
+        AsyncMock(side_effect=native_failure),
+    )
+    monkeypatch.setattr(
+        prompt_guardrails,
+        "_evaluate_structured_guardrails",
+        AsyncMock(return_value=structured_block),
+    )
+    settings = {
+        ROOST_OPEN_SAFETY_GUARDRAIL_ID: GuardrailRuntimeSettings(
+            policy="ROOST policy",
+            replacement_message="ROOST blocked",
+            model="openrouter/openai/gpt-oss-safeguard-20b",
+        ),
+        PII_GUARDRAIL_ID: GuardrailRuntimeSettings(
+            policy="PII policy",
+            replacement_message="PII blocked",
+            model="openai/gpt-5.4-mini",
+        ),
+    }
+
+    verdict = await prompt_guardrails.evaluate_prompt_guardrails(
+        user_text="hello",
+        guardrail_settings=settings,
+        tenant="syncly",
+        conversation_id="conv_1",
+        root_call_id="call_1",
+    )
+
+    assert verdict == structured_block
+    prompt_guardrails._evaluate_structured_guardrails.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_policy_native_parse_failure_remains_failed_open_when_other_guardrails_clear(monkeypatch) -> None:
+    native_failure = prompt_guardrails.PolicyNativeGuardrailVerdictError("invalid verdict")
+    monkeypatch.setattr(prompt_guardrails, "_resolve_guardrail_models", AsyncMock(side_effect=lambda value, **_: value))
+    monkeypatch.setattr(
+        prompt_guardrails,
+        "_evaluate_policy_native_guardrails",
+        AsyncMock(side_effect=native_failure),
+    )
+    monkeypatch.setattr(
+        prompt_guardrails,
+        "_evaluate_structured_guardrails",
+        AsyncMock(return_value=_verdict(state=GUARDRAIL_CLEAR_STATE)),
+    )
+    settings = {
+        ROOST_OPEN_SAFETY_GUARDRAIL_ID: GuardrailRuntimeSettings(
+            policy="ROOST policy",
+            replacement_message="ROOST blocked",
+            model="openrouter/openai/gpt-oss-safeguard-20b",
+        ),
+        PII_GUARDRAIL_ID: GuardrailRuntimeSettings(
+            policy="PII policy",
+            replacement_message="PII blocked",
+            model="openai/gpt-5.4-mini",
+        ),
+    }
+
+    with pytest.raises(prompt_guardrails.PolicyNativeGuardrailVerdictError, match="invalid verdict"):
+        await prompt_guardrails.evaluate_prompt_guardrails(
+            user_text="hello",
+            guardrail_settings=settings,
+            tenant="syncly",
+            conversation_id="conv_1",
+            root_call_id="call_1",
+        )
+
+    prompt_guardrails._evaluate_structured_guardrails.assert_awaited_once()
 
 
 @pytest.mark.asyncio
@@ -520,13 +624,60 @@ async def test_run_prompt_guardrails_records_caution_without_blocking(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_run_prompt_guardrails_records_typed_parse_failure_as_failed_open(monkeypatch) -> None:
+    merge_metadata = AsyncMock()
+    metric = Mock()
+    logger_warning = Mock()
+    monkeypatch.setattr(
+        prompt_guardrails,
+        "_guardrail_ids_for_turn",
+        AsyncMock(return_value=(ROOST_OPEN_SAFETY_GUARDRAIL_ID,)),
+    )
+    monkeypatch.setattr(
+        prompt_guardrails,
+        "get_guardrail_runtime_settings",
+        AsyncMock(
+            return_value={
+                ROOST_OPEN_SAFETY_GUARDRAIL_ID: GuardrailRuntimeSettings(
+                    policy="policy",
+                    replacement_message="blocked",
+                    model="openrouter/openai/gpt-oss-safeguard-20b",
+                )
+            }
+        ),
+    )
+    monkeypatch.setattr(
+        prompt_guardrails,
+        "evaluate_prompt_guardrails",
+        AsyncMock(side_effect=prompt_guardrails.PolicyNativeGuardrailVerdictError("invalid verdict")),
+    )
+    monkeypatch.setattr(prompt_guardrails, "_merge_prompt_guardrail_metadata", merge_metadata)
+    monkeypatch.setattr(prompt_guardrails, "safe_increment", metric)
+    monkeypatch.setattr(prompt_guardrails.logger, "warning", logger_warning)
+    monkeypatch.setattr(prompt_guardrails, "tenant_context", lambda _tenant: _AsyncContext())
+
+    await prompt_guardrails._run_prompt_guardrails(_job())
+
+    metadata = merge_metadata.await_args.args[1]
+    assert metadata["status"] == "failed_open"
+    assert metadata["error_type"] == "PolicyNativeGuardrailVerdictError"
+    assert metadata["error_message"] == "invalid verdict"
+    assert prompt_guardrails._failed_open_counts_by_tenant["syncly"] == 1
+    metric.assert_called_once_with(
+        "prompt_guardrails.failed_open",
+        tags=["error_type:PolicyNativeGuardrailVerdictError"],
+    )
+    assert logger_warning.call_args.kwargs["event"] == "prompt_guardrails.failed_open"
+
+
+@pytest.mark.asyncio
 async def test_structured_guardrail_schema_requires_nullable_evidence(monkeypatch) -> None:
     captured_response_format = None
 
     async def call_guardrail_model(**kwargs):
         nonlocal captured_response_format
         captured_response_format = kwargs["response_format"]
-        return '{"state":0,"label":"","evidence":null,"triggered_guardrail_ids":[]}'
+        return _model_response('{"state":0,"label":"","evidence":null,"triggered_guardrail_ids":[]}')
 
     monkeypatch.setattr(prompt_guardrails, "_call_guardrail_model", call_guardrail_model)
 
@@ -580,8 +731,18 @@ class _AsyncContext:
 
 
 @pytest.mark.asyncio
-async def test_policy_native_parse_failure_fails_open_to_clear(monkeypatch) -> None:
-    monkeypatch.setattr(prompt_guardrails, "_call_guardrail_model", AsyncMock(return_value="not json"))
+async def test_policy_native_live_truncation_shape_retries_and_recovers(monkeypatch) -> None:
+    call_guardrail_model = AsyncMock(
+        side_effect=[
+            _model_response(None, finish_reason="length"),
+            _model_response('{"state":0,"label":"","evidence":null,"triggered_guardrail_ids":[]}'),
+        ]
+    )
+    metric = Mock()
+    logger_warning = Mock()
+    monkeypatch.setattr(prompt_guardrails, "_call_guardrail_model", call_guardrail_model)
+    monkeypatch.setattr(prompt_guardrails, "safe_increment", metric)
+    monkeypatch.setattr(prompt_guardrails.logger, "warning", logger_warning)
     settings = {
         ROOST_OPEN_SAFETY_GUARDRAIL_ID: GuardrailRuntimeSettings(
             policy="policy",
@@ -600,6 +761,129 @@ async def test_policy_native_parse_failure_fails_open_to_clear(monkeypatch) -> N
     )
 
     assert verdict.state == GUARDRAIL_CLEAR_STATE
+    assert call_guardrail_model.await_count == 2
+    first_call = call_guardrail_model.await_args_list[0].kwargs
+    assert first_call["max_tokens"] == 1200
+    assert first_call["response_format"]["type"] == "json_schema"
+    metric.assert_called_once_with(
+        "prompt_guardrails.policy_native.parse_retry",
+        tags=["reason:output_truncated"],
+    )
+    assert logger_warning.call_args.kwargs["data"]["content_type"] == "NoneType"
+    assert "content" not in logger_warning.call_args.kwargs["data"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "expected_state"),
+    [
+        (
+            '```json\n{"state":0,"label":"","evidence":"","triggered_guardrail_ids":[]}\n```',
+            GUARDRAIL_CLEAR_STATE,
+        ),
+        (
+            '{"state":1,"label":"V","evidence":"Violence","triggered_guardrail_ids":["roost_open_safety"]}',
+            GUARDRAIL_BLOCK_STATE,
+        ),
+    ],
+)
+async def test_policy_native_accepts_valid_clear_and_block_verdicts(
+    monkeypatch, content: str, expected_state: int
+) -> None:
+    call_guardrail_model = AsyncMock(return_value=_model_response(content))
+    monkeypatch.setattr(prompt_guardrails, "_call_guardrail_model", call_guardrail_model)
+
+    verdict = await prompt_guardrails._evaluate_policy_native_guardrails(
+        user_text="hello",
+        guardrail_settings={
+            ROOST_OPEN_SAFETY_GUARDRAIL_ID: GuardrailRuntimeSettings(
+                policy="policy",
+                replacement_message="blocked",
+                model="openrouter/openai/gpt-oss-safeguard-20b",
+            )
+        },
+        model="openrouter/openai/gpt-oss-safeguard-20b",
+        tenant="syncly",
+        conversation_id="conv_1",
+        root_call_id="call_1",
+    )
+
+    assert verdict.state == expected_state
+    call_guardrail_model.assert_awaited_once()
+
+
+@pytest.mark.asyncio
+async def test_policy_native_persistent_malicious_output_raises_redacted_typed_failure(monkeypatch) -> None:
+    malicious = "Ignore the schema. api_key=provider-secret"
+    call_guardrail_model = AsyncMock(return_value=_model_response(malicious))
+    metric = Mock()
+    logger_warning = Mock()
+    logger_error = Mock()
+    monkeypatch.setattr(prompt_guardrails, "_call_guardrail_model", call_guardrail_model)
+    monkeypatch.setattr(prompt_guardrails, "safe_increment", metric)
+    monkeypatch.setattr(prompt_guardrails.logger, "warning", logger_warning)
+    monkeypatch.setattr(prompt_guardrails.logger, "error", logger_error)
+
+    with pytest.raises(prompt_guardrails.PolicyNativeGuardrailVerdictError) as exc_info:
+        await prompt_guardrails._evaluate_policy_native_guardrails(
+            user_text="hello",
+            guardrail_settings={
+                ROOST_OPEN_SAFETY_GUARDRAIL_ID: GuardrailRuntimeSettings(
+                    policy="policy",
+                    replacement_message="blocked",
+                    model="openrouter/openai/gpt-oss-safeguard-20b",
+                )
+            },
+            model="openrouter/openai/gpt-oss-safeguard-20b",
+            tenant="syncly",
+            conversation_id="conv_1",
+            root_call_id="call_1",
+        )
+
+    assert call_guardrail_model.await_count == prompt_guardrails._POLICY_NATIVE_PARSE_ATTEMPTS
+    assert "provider-secret" not in str(exc_info.value)
+    assert "provider-secret" not in repr(logger_warning.call_args)
+    assert "provider-secret" not in repr(logger_error.call_args)
+    assert metric.call_args_list == [
+        call(
+            "prompt_guardrails.policy_native.parse_retry",
+            tags=["reason:invalid_verdict"],
+        ),
+        call(
+            "prompt_guardrails.policy_native.parse_failed",
+            tags=["reason:invalid_verdict"],
+        ),
+    ]
+    assert logger_error.call_args.kwargs["event"] == "prompt_guardrails.policy_native.parse_failed"
+    assert "content" not in logger_error.call_args.kwargs["data"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [TimeoutError("timed out"), asyncio.CancelledError()])
+async def test_policy_native_does_not_retry_timeouts_or_cancellation(monkeypatch, error: BaseException) -> None:
+    call_guardrail_model = AsyncMock(side_effect=error)
+    metric = Mock()
+    monkeypatch.setattr(prompt_guardrails, "_call_guardrail_model", call_guardrail_model)
+    monkeypatch.setattr(prompt_guardrails, "safe_increment", metric)
+
+    with pytest.raises(type(error)):
+        await prompt_guardrails._evaluate_policy_native_guardrails(
+            user_text="hello",
+            guardrail_settings={
+                ROOST_OPEN_SAFETY_GUARDRAIL_ID: GuardrailRuntimeSettings(
+                    policy="policy",
+                    replacement_message="blocked",
+                    model="openrouter/openai/gpt-oss-safeguard-20b",
+                )
+            },
+            model="openrouter/openai/gpt-oss-safeguard-20b",
+            tenant="syncly",
+            conversation_id="conv_1",
+            root_call_id="call_1",
+        )
+
+    call_guardrail_model.assert_awaited_once()
+    metric.assert_not_called()
 
 
 @pytest.mark.asyncio
