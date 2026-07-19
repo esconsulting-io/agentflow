@@ -1,0 +1,414 @@
+"""Schema ownership and Alembic autogenerate safety contracts.
+
+SQLAlchemy metadata is authoritative whenever it declares an object.  The
+registry below only protects reflected-only objects whose DDL is intentionally
+owned by a migration or by PostgreSQL.  Adding a model for a registered object
+therefore transfers comparison back to Alembic automatically.
+"""
+
+from __future__ import annotations
+
+from collections.abc import Iterable, Iterator
+from dataclasses import dataclass
+import importlib.util
+import os
+from pathlib import Path
+import re
+from typing import Literal
+
+from alembic import util
+from alembic.config import Config
+from alembic.operations import ops
+import sqlalchemy as sa
+from sqlalchemy.engine import Connection
+from sqlalchemy.schema import MetaData, SchemaItem
+
+SchemaObjectKind = Literal["table", "column", "index"]
+SchemaObjectOwner = Literal["migration", "postgresql"]
+
+_IDENTIFIER_RE = re.compile(r"^[a-z_][a-z0-9_]*$")
+
+
+@dataclass(frozen=True, order=True)
+class ExternallyOwnedObject:
+    """A reflected schema object that Alembic metadata does not fully own."""
+
+    kind: SchemaObjectKind
+    table_name: str
+    name: str
+    owner: SchemaObjectOwner
+    reason: str
+    expected_type: str | None = None
+
+    @property
+    def key(self) -> tuple[SchemaObjectKind, str, str]:
+        return (self.kind, self.table_name, self.name)
+
+
+def _migration_table(name: str, reason: str) -> ExternallyOwnedObject:
+    return ExternallyOwnedObject("table", name, name, "migration", reason)
+
+
+def _migration_index(table_name: str, name: str, reason: str) -> ExternallyOwnedObject:
+    return ExternallyOwnedObject("index", table_name, name, "migration", reason)
+
+
+def _migration_column(
+    table_name: str,
+    name: str,
+    reason: str,
+    *,
+    expected_type: str | None = None,
+) -> ExternallyOwnedObject:
+    return ExternallyOwnedObject("column", table_name, name, "migration", reason, expected_type)
+
+
+# These tables deliberately began as raw-SQL or migration-local persistence
+# surfaces.  A later ORM mapping takes precedence automatically because the
+# include hook only filters reflected-only objects.
+EXTERNALLY_OWNED_OBJECTS: tuple[ExternallyOwnedObject, ...] = (
+    _migration_table("admin_audit_events", "append-only audit storage is migration-defined"),
+    _migration_table("agent_lab_trace_phase_blobs", "content-addressed trace blobs are raw-SQL storage"),
+    _migration_table("agent_lab_trace_phase_payloads", "trace payload links are raw-SQL storage"),
+    _migration_table("batch_job_items", "batch worker storage is migration-defined"),
+    _migration_table("batch_jobs", "batch worker storage is migration-defined"),
+    _migration_table("brand_profile", "singleton brand data was introduced and evolved by migrations"),
+    _migration_table("cached_results", "tool-result cache storage is migration-defined"),
+    _migration_table("llm_request_blobs", "content-addressed request snapshots are raw-SQL storage"),
+    _migration_table("llm_request_snapshots", "request snapshot metadata is raw-SQL storage"),
+    _migration_table("llm_usage_events", "usage accounting storage is raw-SQL and outbox-managed"),
+    _migration_table("memory_blocks", "legacy memory-block storage remains migration-defined"),
+    _migration_table("persistence_outbox", "transactional outbox DDL is intentionally raw SQL"),
+    _migration_table("scheduled_job_executions", "scheduler execution storage is migration-defined"),
+    _migration_table("scheduled_jobs", "scheduler definition storage is migration-defined"),
+    _migration_table("scheduled_wakeups", "scheduled wake storage is migration-defined"),
+    _migration_column(
+        "kb_documents",
+        "embedding",
+        "pgvector dimension is migration-owned and not represented by the dimensionless ORM type",
+        expected_type="vector(1536)",
+    ),
+    _migration_column(
+        "memories",
+        "content_embedding",
+        "hybrid-recall vector DDL and dimension are migration-owned",
+        expected_type="vector(1536)",
+    ),
+    _migration_index("agents", "uq_agents_name_ci", "case-insensitive expression index"),
+    _migration_index("conversations", "idx_conversations_active_updated_at", "partial descending hot-path index"),
+    _migration_index("conversation_parts", "idx_cp_injection_lookup", "concurrent partial lookup index"),
+    _migration_index("conversation_parts", "idx_cp_visible_messages", "partial visibility expression index"),
+    _migration_index("conversation_parts", "ix_conversation_parts_active_seq", "partial active-part index"),
+    _migration_index("conversation_parts", "idx_cp_usage_tool_request_started", "concurrent covering usage index"),
+    _migration_index("conversation_parts", "idx_cp_usage_sub_agent_request_started", "concurrent covering usage index"),
+    _migration_index("conversation_parts", "idx_cp_usage_sub_agent_call_lookup", "concurrent partial usage index"),
+    _migration_index("conversation_parts", "idx_cp_usage_parent_child_metrics", "concurrent covering usage index"),
+    _migration_index("conversation_parts", "idx_cp_usage_root_agent_steps_started", "concurrent covering usage index"),
+    _migration_index("conversation_parts", "idx_cp_usage_root_agent_feedback", "concurrent covering usage index"),
+    _migration_index("conversation_runs", "idx_conversation_runs_usage_started", "concurrent covering usage index"),
+    _migration_index("kb_documents", "idx_kb_documents_emb_hnsw", "pgvector HNSW operator-class index"),
+    _migration_index("memories", "idx_memories_content_embedding_hnsw", "pgvector HNSW operator-class index"),
+    _migration_index("skills", "idx_skills_tags", "JSONB GIN index"),
+    _migration_index("llm_configurations", "uq_llm_configs_active_provider", "partial expression index"),
+)
+
+_OWNERSHIP_BY_KEY = {entry.key: entry for entry in EXTERNALLY_OWNED_OBJECTS}
+
+MANUAL_REVIEW_CONTRACT: tuple[str, ...] = (
+    "JSONB server defaults and object/array shape",
+    "partial, expression, covering, concurrent, GIN, and HNSW indexes",
+    "pgvector dimensions and operator classes",
+    "enum-like CHECK constraints and allowed values",
+    "tenant data backfills, rewrites, and destructive data operations",
+)
+
+
+def project_root() -> Path:
+    return Path(__file__).resolve().parents[1]
+
+
+def load_target_metadata() -> MetaData:
+    """Load migration metadata without importing the runtime database package."""
+    module_path = project_root() / "framework" / "database" / "migration_models.py"
+    spec = importlib.util.spec_from_file_location("_agentflow_migration_models", module_path)
+    if spec is None or spec.loader is None:
+        raise RuntimeError(f"Could not load migration models from {module_path}")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)  # type: ignore[attr-defined]
+    return module.Base.metadata
+
+
+def get_database_url(config: Config, *, require_environment: bool = False) -> str:
+    """Resolve a synchronous PostgreSQL URL for Alembic and parity inspection."""
+    url = os.getenv("DATABASE_URL")
+    if require_environment and not url:
+        raise RuntimeError("DATABASE_URL must be set explicitly for the read-only schema drift check")
+    url = url or config.get_main_option("sqlalchemy.url")
+    if not url:
+        raise RuntimeError("DATABASE_URL or alembic sqlalchemy.url must be configured")
+    if url.startswith("postgresql+asyncpg://"):
+        return url.replace("postgresql+asyncpg://", "postgresql+psycopg://", 1)
+    if url.startswith("postgresql://"):
+        return url.replace("postgresql://", "postgresql+psycopg://", 1)
+    return url
+
+
+def _object_location(object_: SchemaItem, type_: str) -> tuple[str, str] | None:
+    if type_ == "table":
+        name = getattr(object_, "name", None)
+        return (name, name) if name else None
+
+    table = getattr(object_, "table", None)
+    table_name = getattr(table, "name", None)
+    name = getattr(object_, "name", None)
+    if type_ == "column" and name is not None and table_name is not None:
+        return table_name, name
+    if type_ == "index" and name is not None and table_name is not None:
+        return table_name, name
+    return None
+
+
+def include_object(
+    object_: SchemaItem,
+    name: str | None,
+    type_: str,
+    reflected: bool,
+    compare_to: SchemaItem | None,
+) -> bool:
+    """Exclude only registered reflected-only objects from generated DDL."""
+    del name
+    if not reflected or compare_to is not None:
+        return True
+    location = _object_location(object_, type_)
+    if location is None or type_ not in {"table", "column", "index"}:
+        return True
+    table_name, object_name = location
+    return (type_, table_name, object_name) not in _OWNERSHIP_BY_KEY
+
+
+def compare_type(
+    _context: object,
+    inspected_column: sa.Column[object],
+    _metadata_column: sa.Column[object],
+    _inspected_type: sa.types.TypeEngine[object],
+    _metadata_type: sa.types.TypeEngine[object],
+) -> bool | None:
+    """Delegate normal types to Alembic; catalog-check migration-owned vectors."""
+    table_name = inspected_column.table.name
+    entry = _OWNERSHIP_BY_KEY.get(("column", table_name, inspected_column.name))
+    if entry is not None and entry.expected_type is not None:
+        return False
+    return None
+
+
+_BENIGN_DEFAULT_CAST_RE = re.compile(
+    r"::(?:bigint|boolean|character varying(?:\(\d+\))?|double precision|integer|jsonb?|numeric|text|uuid)"
+    r"(?![a-z0-9_(])",
+    re.IGNORECASE,
+)
+
+
+def _normalize_server_default(value: str | None) -> str | None:
+    if value is None:
+        return None
+    normalized = _BENIGN_DEFAULT_CAST_RE.sub("", value.strip()).strip()
+    normalized = re.sub(r"\bcurrent_timestamp\b", "now()", normalized, flags=re.IGNORECASE)
+    numeric_or_boolean_literal = re.fullmatch(r"'(-?\d+(?:\.\d+)?|true|false)'", normalized, flags=re.IGNORECASE)
+    if numeric_or_boolean_literal is not None:
+        normalized = numeric_or_boolean_literal.group(1).lower()
+    return normalized
+
+
+def compare_server_default(
+    _context: object,
+    _inspected_column: sa.Column[object],
+    _metadata_column: sa.Column[object],
+    inspected_default: str | None,
+    _metadata_default: object,
+    rendered_metadata_default: str | None,
+) -> bool:
+    """Compare rendered defaults without executing default expressions."""
+    return _normalize_server_default(inspected_default) != _normalize_server_default(rendered_metadata_default)
+
+
+def comparison_options() -> dict[str, object]:
+    """Options shared by Alembic env.py and the read-only drift checker."""
+    return {
+        "include_object": include_object,
+        "compare_type": compare_type,
+        "compare_server_default": compare_server_default,
+    }
+
+
+def validate_contract(metadata: MetaData) -> list[str]:
+    """Validate registry shape independently of a database connection."""
+    issues: list[str] = []
+    all_keys = {entry.key for entry in EXTERNALLY_OWNED_OBJECTS}
+    seen: set[tuple[SchemaObjectKind, str, str]] = set()
+    for entry in EXTERNALLY_OWNED_OBJECTS:
+        if entry.key in seen:
+            issues.append(f"duplicate ownership entry: {entry.kind} {entry.table_name}.{entry.name}")
+        seen.add(entry.key)
+        if not _IDENTIFIER_RE.fullmatch(entry.table_name) or not _IDENTIFIER_RE.fullmatch(entry.name):
+            issues.append(f"invalid ownership identifier: {entry.kind} {entry.table_name}.{entry.name}")
+        if not entry.reason.strip():
+            issues.append(f"missing ownership rationale: {entry.kind} {entry.table_name}.{entry.name}")
+        if (
+            entry.kind != "table"
+            and entry.table_name not in metadata.tables
+            and (
+                "table",
+                entry.table_name,
+                entry.table_name,
+            )
+            not in all_keys
+        ):
+            issues.append(f"ownership entry has no modeled or externally owned table: {entry.table_name}.{entry.name}")
+        if entry.expected_type is not None and entry.kind != "column":
+            issues.append(f"expected_type is only valid for columns: {entry.table_name}.{entry.name}")
+    return sorted(issues)
+
+
+def metadata_coverage_gaps(metadata: MetaData) -> list[str]:
+    """Report temporary ownership exceptions that lack metadata parity."""
+    gaps: list[str] = []
+    for entry in EXTERNALLY_OWNED_OBJECTS:
+        table = metadata.tables.get(entry.table_name)
+        if entry.kind == "table" and table is None:
+            gaps.append(f"table {entry.table_name} has no metadata mapping")
+        elif entry.kind == "column" and table is not None and entry.name not in table.columns:
+            gaps.append(f"column {entry.table_name}.{entry.name} has no metadata mapping")
+    return sorted(gaps)
+
+
+def catalog_contract_issues(connection: Connection, *, schema: str = "public") -> list[str]:
+    """Check registered objects through read-only PostgreSQL catalog queries."""
+    rows = connection.execute(
+        sa.text(
+            """
+            SELECT 'table' AS kind, table_class.relname AS table_name,
+                   table_class.relname AS object_name, NULL::text AS formatted_type
+              FROM pg_catalog.pg_class AS table_class
+              JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = table_class.relnamespace
+             WHERE namespace.nspname = :schema AND table_class.relkind IN ('r', 'p')
+            UNION ALL
+            SELECT 'column' AS kind, table_class.relname AS table_name,
+                   attribute.attname AS object_name,
+                   pg_catalog.format_type(attribute.atttypid, attribute.atttypmod) AS formatted_type
+              FROM pg_catalog.pg_attribute AS attribute
+              JOIN pg_catalog.pg_class AS table_class ON table_class.oid = attribute.attrelid
+              JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = table_class.relnamespace
+             WHERE namespace.nspname = :schema
+               AND table_class.relkind IN ('r', 'p')
+               AND attribute.attnum > 0 AND NOT attribute.attisdropped
+            UNION ALL
+            SELECT 'index' AS kind, table_class.relname AS table_name,
+                   index_class.relname AS object_name, NULL::text AS formatted_type
+              FROM pg_catalog.pg_index AS index_entry
+              JOIN pg_catalog.pg_class AS index_class ON index_class.oid = index_entry.indexrelid
+              JOIN pg_catalog.pg_class AS table_class ON table_class.oid = index_entry.indrelid
+              JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = table_class.relnamespace
+             WHERE namespace.nspname = :schema
+            """
+        ),
+        {"schema": schema},
+    )
+    catalog = {(row.kind, row.table_name, row.object_name): row.formatted_type for row in rows}
+
+    issues: list[str] = []
+    for entry in EXTERNALLY_OWNED_OBJECTS:
+        actual_type = catalog.get(entry.key)
+        if entry.key not in catalog:
+            issues.append(f"missing {entry.owner}-owned {entry.kind}: {entry.table_name}.{entry.name}")
+        elif entry.expected_type is not None and actual_type != entry.expected_type:
+            issues.append(
+                f"unexpected type for {entry.owner}-owned column {entry.table_name}.{entry.name}: "
+                f"expected {entry.expected_type}, found {actual_type}"
+            )
+    return sorted(issues)
+
+
+def iter_operations(container: ops.OpContainer) -> Iterator[ops.MigrateOperation]:
+    for operation in container.ops:
+        if isinstance(operation, ops.OpContainer):
+            yield from iter_operations(operation)
+        else:
+            yield operation
+
+
+def describe_operation(operation: ops.MigrateOperation) -> str:
+    """Return a stable, human-readable description of an autogenerate op."""
+    if isinstance(operation, ops.DropTableOp):
+        return f"drop table {operation.table_name}"
+    if isinstance(operation, ops.DropColumnOp):
+        return f"drop column {operation.table_name}.{operation.column_name}"
+    if isinstance(operation, ops.DropIndexOp):
+        return f"drop index {operation.table_name}.{operation.index_name}"
+    if isinstance(operation, ops.DropConstraintOp):
+        constraint_type = operation.constraint_type or "unknown"
+        return f"drop {constraint_type} constraint {operation.table_name}.{operation.constraint_name}"
+    if isinstance(operation, ops.CreateTableOp):
+        return f"create table {operation.table_name}"
+    if isinstance(operation, ops.AddColumnOp):
+        return f"add column {operation.table_name}.{operation.column.name}"
+    if isinstance(operation, ops.CreateIndexOp):
+        return f"create index {operation.table_name}.{operation.index_name}"
+    if isinstance(operation, ops.CreateForeignKeyOp):
+        return f"create foreign key {operation.source_table}.{operation.constraint_name}"
+    if isinstance(operation, ops.CreateUniqueConstraintOp):
+        return f"create unique constraint {operation.table_name}.{operation.constraint_name}"
+    if isinstance(operation, ops.CreateCheckConstraintOp):
+        return f"create check constraint {operation.table_name}.{operation.constraint_name}"
+    if isinstance(operation, ops.AlterColumnOp):
+        changes: list[str] = []
+        if operation.modify_type is not None:
+            changes.append("type")
+        if operation.modify_nullable is not None:
+            changes.append("nullable")
+        if operation.modify_server_default is not False:
+            changes.append("server_default")
+        change_text = ",".join(changes) or "attributes"
+        return f"alter column {operation.table_name}.{operation.column_name} ({change_text})"
+    return operation.__class__.__name__
+
+
+def operation_descriptions(containers: Iterable[ops.OpContainer]) -> list[str]:
+    return sorted(describe_operation(operation) for container in containers for operation in iter_operations(container))
+
+
+def unsafe_operation_descriptions(containers: Iterable[ops.OpContainer]) -> list[str]:
+    destructive_types = (ops.DropTableOp, ops.DropColumnOp, ops.DropIndexOp, ops.DropConstraintOp)
+
+    def is_unsafe(operation: ops.MigrateOperation) -> bool:
+        if isinstance(operation, destructive_types):
+            return True
+        if not isinstance(operation, ops.AlterColumnOp):
+            return False
+        return (
+            operation.modify_type is not None
+            or operation.modify_nullable is False
+            or operation.modify_server_default is not False
+        )
+
+    return sorted(
+        describe_operation(operation)
+        for container in containers
+        for operation in iter_operations(container)
+        if is_unsafe(operation)
+    )
+
+
+def process_revision_directives(_context: object, _revision: object, directives: list[object]) -> None:
+    """Refuse to write autogenerated revisions containing destructive DDL."""
+    if not directives or not isinstance(directives[0], ops.MigrationScript):
+        return
+    script = directives[0]
+    unsafe = unsafe_operation_descriptions(script.upgrade_ops_list)
+    if not unsafe:
+        return
+    rendered = "\n".join(f"  - {description}" for description in unsafe)
+    raise util.CommandError(
+        "Alembic autogenerate found destructive operations and did not create a revision.\n"
+        f"{rendered}\n"
+        "Reconcile model/schema ownership or hand-author the reviewed migration."
+    )

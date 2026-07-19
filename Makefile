@@ -2,7 +2,7 @@
 # AgentFlow Makefile - uv-native developer and Docker workflows
 # =============================================================================
 
-.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-ci test-ci-local test-skip-policy test-graphql-contracts test-verbose format lint type-check security db-setup db-migrate db-migrate-all db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-upgrade db-downgrade db-new-migration db-seed sync-code sync-code-docker redis-shell s3-create-bucket monitor health doctor debug security-scan update prune backup-volumes
+.PHONY: help sync lock check-lock start dev dev-db prod-full stop restart restart-dev logs logs-follow status build build-no-cache clean shell shell-root test test-quick test-ci test-ci-local test-skip-policy test-graphql-contracts test-verbose format lint type-check security db-setup db-migrate db-migrate-all db-migrate-docker db-migrate-main-docker db-check db-reset db-shell db-shell-local db-current db-history db-heads db-autogenerate-check db-upgrade db-downgrade db-new-migration db-seed sync-code sync-code-docker redis-shell s3-create-bucket monitor health doctor debug security-scan update prune backup-volumes
 
 # Default target
 .DEFAULT_GOAL := help
@@ -207,6 +207,9 @@ db-heads: ## Show migration heads (detect conflicts)
 	elif [ "$$HEAD_COUNT" -eq 1 ]; then \
 		echo -e "$(GREEN)✓ Single head - no conflicts$(NC)"; \
 	fi
+
+db-autogenerate-check: ## Report schema drift without creating or applying a migration
+	@$(PYTHON_BIN) scripts/check_alembic_autogenerate.py
 
 db-upgrade: ## Upgrade database to latest migration
 	@echo -e "$(BLUE)Upgrading database to latest migration...$(NC)"
