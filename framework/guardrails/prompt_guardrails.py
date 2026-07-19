@@ -14,6 +14,7 @@ from sqlalchemy import func, select, text
 from sqlalchemy.ext.asyncio import AsyncSession
 
 from config.settings import (
+    DEFAULT_GUARDRAIL_LLM_MODEL,
     DEFAULT_GUARDRAIL_LLM_TEMPERATURE,
     DEFAULT_GUARDRAIL_MAX_TOKENS,
     DEFAULT_GUARDRAIL_REQUEST_TIMEOUT,
@@ -100,6 +101,10 @@ class GuardrailModelResponse:
 
 class PolicyNativeGuardrailVerdictError(ValueError):
     """A policy-native model failed to produce a trustworthy verdict."""
+
+
+class PolicyNativeGuardrailFallbackError(RuntimeError):
+    """Both a policy-native evaluation and its strict-schema fallback failed."""
 
 
 def schedule_prompt_guardrails(
@@ -322,7 +327,8 @@ async def evaluate_prompt_guardrails(
         model_policy=model_policy,
     )
     verdicts: list[PromptGuardrailVerdict] = []
-    policy_native_failure: PolicyNativeGuardrailVerdictError | None = None
+    policy_native_failure: Exception | None = None
+    policy_native_failed_settings: dict[str, GuardrailRuntimeSettings] | None = None
     for model, settings_for_model in _group_guardrails_by_model(resolved_settings).items():
         if model in GUARDRAIL_POLICY_NATIVE_MODELS:
             try:
@@ -336,8 +342,9 @@ async def evaluate_prompt_guardrails(
                         root_call_id=root_call_id,
                     )
                 )
-            except PolicyNativeGuardrailVerdictError as exc:
+            except Exception as exc:  # noqa: BLE001 - preserve enforcement through a strict-schema fallback
                 policy_native_failure = exc
+                policy_native_failed_settings = settings_for_model
         else:
             verdicts.append(
                 await _evaluate_structured_guardrails(
@@ -352,9 +359,101 @@ async def evaluate_prompt_guardrails(
     merged = _merge_verdicts(verdicts)
     if merged.state == GUARDRAIL_BLOCK_STATE:
         return merged
-    if policy_native_failure is not None:
-        raise policy_native_failure
+    if policy_native_failure is not None and policy_native_failed_settings is not None:
+        fallback_verdict = await _evaluate_policy_native_runtime_fallback(
+            user_text=user_text,
+            failed_settings=policy_native_failed_settings,
+            resolved_settings=resolved_settings,
+            primary_error=policy_native_failure,
+            tenant=tenant,
+            conversation_id=conversation_id,
+            root_call_id=root_call_id,
+            model_policy=model_policy,
+        )
+        verdicts.append(fallback_verdict)
+        return _merge_verdicts(verdicts)
     return merged
+
+
+async def _evaluate_policy_native_runtime_fallback(
+    *,
+    user_text: str,
+    failed_settings: dict[str, GuardrailRuntimeSettings],
+    resolved_settings: dict[str, GuardrailRuntimeSettings],
+    primary_error: Exception,
+    tenant: str,
+    conversation_id: str,
+    root_call_id: str,
+    model_policy: TenantModelPolicy | None,
+) -> PromptGuardrailVerdict:
+    primary_error_type = type(primary_error).__name__
+    fallback_model: str | None = next(
+        (
+            settings["model"]
+            for settings in resolved_settings.values()
+            if settings["model"] not in GUARDRAIL_POLICY_NATIVE_MODELS
+        ),
+        None,
+    )
+    try:
+        if fallback_model is None:
+            resolved = await resolve_tenant_model(
+                tenant,
+                DEFAULT_GUARDRAIL_LLM_MODEL,
+                allow_fallback=True,
+                require_json_schema=True,
+                effective_policy=model_policy,
+            )
+            fallback_model = resolved.model
+            if fallback_model in GUARDRAIL_POLICY_NATIVE_MODELS:
+                raise TenantModelPolicyError("No non-policy-native strict-schema fallback model is available")
+
+        safe_increment(
+            "prompt_guardrails.policy_native.runtime_fallback",
+            tags=[f"error_type:{primary_error_type}", f"fallback_model:{fallback_model}"],
+        )
+        logger.warning(
+            "Policy-native guardrail evaluation failed; using strict-schema runtime fallback for "
+            f"conversation_id={conversation_id}",
+            event="prompt_guardrails.policy_native.runtime_fallback",
+            data={
+                "conversation_id": conversation_id,
+                "root_call_id": root_call_id,
+                "guardrail_ids": list(failed_settings),
+                "primary_error_type": primary_error_type,
+                "fallback_model": fallback_model,
+            },
+        )
+        return await _evaluate_structured_guardrails(
+            user_text=user_text,
+            guardrail_settings=failed_settings,
+            model=fallback_model,
+            tenant=tenant,
+            conversation_id=conversation_id,
+            root_call_id=root_call_id,
+        )
+    except Exception as fallback_error:  # noqa: BLE001 - caller records the typed failed-open outcome
+        fallback_error_type = type(fallback_error).__name__
+        safe_increment(
+            "prompt_guardrails.policy_native.runtime_fallback_failed",
+            tags=[f"primary_error_type:{primary_error_type}", f"fallback_error_type:{fallback_error_type}"],
+        )
+        logger.error(
+            f"Policy-native guardrail strict-schema runtime fallback failed for conversation_id={conversation_id}",
+            event="prompt_guardrails.policy_native.runtime_fallback_failed",
+            data={
+                "conversation_id": conversation_id,
+                "root_call_id": root_call_id,
+                "guardrail_ids": list(failed_settings),
+                "primary_error_type": primary_error_type,
+                "fallback_error_type": fallback_error_type,
+                "fallback_model": fallback_model,
+            },
+        )
+        raise PolicyNativeGuardrailFallbackError(
+            "Policy-native guardrail and strict-schema runtime fallback both failed "
+            f"(primary_error={primary_error_type}, fallback_error={fallback_error_type})"
+        ) from fallback_error
 
 
 def _merge_verdicts(verdicts: list[PromptGuardrailVerdict]) -> PromptGuardrailVerdict:

@@ -373,19 +373,29 @@ async def test_policy_native_parse_failure_does_not_drop_other_guardrail_block(m
 
 
 @pytest.mark.asyncio
-async def test_policy_native_parse_failure_remains_failed_open_when_other_guardrails_clear(monkeypatch) -> None:
+async def test_policy_native_failure_uses_existing_structured_model_fallback(monkeypatch) -> None:
     native_failure = prompt_guardrails.PolicyNativeGuardrailVerdictError("invalid verdict")
+    structured_evaluate = AsyncMock(
+        side_effect=[
+            _verdict(state=GUARDRAIL_CLEAR_STATE),
+            _verdict(
+                state=GUARDRAIL_BLOCK_STATE,
+                label="ROOST",
+                triggered=(ROOST_OPEN_SAFETY_GUARDRAIL_ID,),
+            ),
+        ]
+    )
+    metric = Mock()
+    logger_warning = Mock()
     monkeypatch.setattr(prompt_guardrails, "_resolve_guardrail_models", AsyncMock(side_effect=lambda value, **_: value))
     monkeypatch.setattr(
         prompt_guardrails,
         "_evaluate_policy_native_guardrails",
         AsyncMock(side_effect=native_failure),
     )
-    monkeypatch.setattr(
-        prompt_guardrails,
-        "_evaluate_structured_guardrails",
-        AsyncMock(return_value=_verdict(state=GUARDRAIL_CLEAR_STATE)),
-    )
+    monkeypatch.setattr(prompt_guardrails, "_evaluate_structured_guardrails", structured_evaluate)
+    monkeypatch.setattr(prompt_guardrails, "safe_increment", metric)
+    monkeypatch.setattr(prompt_guardrails.logger, "warning", logger_warning)
     settings = {
         ROOST_OPEN_SAFETY_GUARDRAIL_ID: GuardrailRuntimeSettings(
             policy="ROOST policy",
@@ -399,7 +409,115 @@ async def test_policy_native_parse_failure_remains_failed_open_when_other_guardr
         ),
     }
 
-    with pytest.raises(prompt_guardrails.PolicyNativeGuardrailVerdictError, match="invalid verdict"):
+    verdict = await prompt_guardrails.evaluate_prompt_guardrails(
+        user_text="hello",
+        guardrail_settings=settings,
+        tenant="syncly",
+        conversation_id="conv_1",
+        root_call_id="call_1",
+    )
+
+    assert verdict.state == GUARDRAIL_BLOCK_STATE
+    assert verdict.triggered_guardrail_ids == (ROOST_OPEN_SAFETY_GUARDRAIL_ID,)
+    assert structured_evaluate.await_count == 2
+    fallback_call = structured_evaluate.await_args_list[1]
+    assert fallback_call.kwargs["model"] == "openai/gpt-5.4-mini"
+    assert set(fallback_call.kwargs["guardrail_settings"]) == {ROOST_OPEN_SAFETY_GUARDRAIL_ID}
+    metric.assert_called_once_with(
+        "prompt_guardrails.policy_native.runtime_fallback",
+        tags=[
+            "error_type:PolicyNativeGuardrailVerdictError",
+            "fallback_model:openai/gpt-5.4-mini",
+        ],
+    )
+    assert logger_warning.call_args.kwargs["event"] == "prompt_guardrails.policy_native.runtime_fallback"
+    assert "invalid verdict" not in repr(logger_warning.call_args)
+
+
+@pytest.mark.asyncio
+async def test_policy_native_only_guardrail_resolves_policy_compliant_structured_fallback(monkeypatch) -> None:
+    policy = TenantModelPolicy(
+        mode="platform",
+        configured_providers=frozenset({"openai"}),
+        allowed_models=frozenset({"openai/gpt-5.4-mini"}),
+    )
+    resolve_fallback = AsyncMock(
+        return_value=ResolvedTenantModel(model="openai/gpt-5.4-mini", policy=policy, was_remapped=False)
+    )
+    structured_evaluate = AsyncMock(return_value=_verdict(state=GUARDRAIL_CLEAR_STATE))
+    monkeypatch.setattr(prompt_guardrails, "_resolve_guardrail_models", AsyncMock(side_effect=lambda value, **_: value))
+    monkeypatch.setattr(
+        prompt_guardrails,
+        "_evaluate_policy_native_guardrails",
+        AsyncMock(side_effect=TimeoutError("timed out")),
+    )
+    monkeypatch.setattr(prompt_guardrails, "_evaluate_structured_guardrails", structured_evaluate)
+    monkeypatch.setattr(prompt_guardrails, "resolve_tenant_model", resolve_fallback)
+    monkeypatch.setattr(prompt_guardrails, "safe_increment", Mock())
+    monkeypatch.setattr(prompt_guardrails.logger, "warning", Mock())
+    settings = {
+        ROOST_OPEN_SAFETY_GUARDRAIL_ID: GuardrailRuntimeSettings(
+            policy="ROOST policy",
+            replacement_message="ROOST blocked",
+            model="openrouter/openai/gpt-oss-safeguard-20b",
+        )
+    }
+
+    verdict = await prompt_guardrails.evaluate_prompt_guardrails(
+        user_text="hello",
+        guardrail_settings=settings,
+        tenant="syncly",
+        conversation_id="conv_1",
+        root_call_id="call_1",
+        model_policy=policy,
+    )
+
+    assert verdict.state == GUARDRAIL_CLEAR_STATE
+    resolve_fallback.assert_awaited_once_with(
+        "syncly",
+        "openai/gpt-5.4-mini",
+        allow_fallback=True,
+        require_json_schema=True,
+        effective_policy=policy,
+    )
+    assert structured_evaluate.await_args.kwargs["model"] == "openai/gpt-5.4-mini"
+
+
+@pytest.mark.asyncio
+async def test_policy_native_runtime_fallback_failure_is_typed_and_redacted(monkeypatch) -> None:
+    metric = Mock()
+    logger_warning = Mock()
+    logger_error = Mock()
+    structured_evaluate = AsyncMock(
+        side_effect=[
+            _verdict(state=GUARDRAIL_CLEAR_STATE),
+            ValueError("fallback api_key=provider-secret"),
+        ]
+    )
+    monkeypatch.setattr(prompt_guardrails, "_resolve_guardrail_models", AsyncMock(side_effect=lambda value, **_: value))
+    monkeypatch.setattr(
+        prompt_guardrails,
+        "_evaluate_policy_native_guardrails",
+        AsyncMock(side_effect=TimeoutError("primary api_key=provider-secret")),
+    )
+    monkeypatch.setattr(prompt_guardrails, "_evaluate_structured_guardrails", structured_evaluate)
+    monkeypatch.setattr(prompt_guardrails, "safe_increment", metric)
+    monkeypatch.setattr(prompt_guardrails.logger, "warning", logger_warning)
+    monkeypatch.setattr(prompt_guardrails.logger, "error", logger_error)
+    settings = {
+        ROOST_OPEN_SAFETY_GUARDRAIL_ID: GuardrailRuntimeSettings(
+            policy="ROOST policy",
+            replacement_message="ROOST blocked",
+            model="openrouter/openai/gpt-oss-safeguard-20b",
+        ),
+        PII_GUARDRAIL_ID: GuardrailRuntimeSettings(
+            policy="PII policy",
+            replacement_message="PII blocked",
+            model="openai/gpt-5.4-mini",
+        ),
+    }
+
+    with pytest.raises(prompt_guardrails.PolicyNativeGuardrailFallbackError) as exc_info:
         await prompt_guardrails.evaluate_prompt_guardrails(
             user_text="hello",
             guardrail_settings=settings,
@@ -408,7 +526,25 @@ async def test_policy_native_parse_failure_remains_failed_open_when_other_guardr
             root_call_id="call_1",
         )
 
-    prompt_guardrails._evaluate_structured_guardrails.assert_awaited_once()
+    assert "provider-secret" not in str(exc_info.value)
+    assert "provider-secret" not in repr(logger_warning.call_args)
+    assert "provider-secret" not in repr(logger_error.call_args)
+    assert metric.call_args_list == [
+        call(
+            "prompt_guardrails.policy_native.runtime_fallback",
+            tags=["error_type:TimeoutError", "fallback_model:openai/gpt-5.4-mini"],
+        ),
+        call(
+            "prompt_guardrails.policy_native.runtime_fallback_failed",
+            tags=["primary_error_type:TimeoutError", "fallback_error_type:ValueError"],
+        ),
+    ]
+    assert logger_error.call_args.kwargs["event"] == "prompt_guardrails.policy_native.runtime_fallback_failed"
+
+
+def test_guardrail_runtime_defaults_allow_bounded_reasoning_output() -> None:
+    assert prompt_guardrails._STRUCTURED_GUARDRAIL_MAX_TOKENS == 1024
+    assert prompt_guardrails.DEFAULT_GUARDRAIL_REQUEST_TIMEOUT == 15
 
 
 @pytest.mark.asyncio

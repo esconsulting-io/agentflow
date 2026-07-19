@@ -65,7 +65,7 @@ _GOAL_CHECKPOINT_LLM = LLMConfig(_model_env("DEFAULT_GOAL_CHECKPOINT_LLM_MODEL",
 _RECOMMENDER_LLM = LLMConfig(_REFLECTION_LLM.model, 0.0, 512)
 _TRANSCRIPT_SUMMARY_LLM = LLMConfig("openai/gpt-5.4-mini", 0.0, 8192)
 _QUERY_PROCESSOR_LLM = LLMConfig("openai/gpt-5.4-mini", 0.3, 300)
-_GUARDRAIL_LLM = LLMConfig(_TOOL_LLM.model, 0.0, 256)
+_GUARDRAIL_LLM = LLMConfig(_TOOL_LLM.model, 0.0, 1024)
 
 # Scalar exports for callers that need one field; dict exports below are the full config shape.
 DEFAULT_AGENT_LLM_MODEL = _AGENT_LLM.model
@@ -105,7 +105,7 @@ DEFAULT_GUARDRAIL_MAX_TOKENS = _GUARDRAIL_LLM.max_tokens
 DEFAULT_AGENT_LLM_CONFIG = _AGENT_LLM.to_dict()
 DEFAULT_TOOL_LLM_CONFIG = _TOOL_LLM.to_dict()
 DEFAULT_REFLECTION_LLM_CONFIG = _REFLECTION_LLM.to_dict()
-DEFAULT_GUARDRAIL_REQUEST_TIMEOUT = _positive_int_env("GUARDRAIL_LLM_TIMEOUT_SECONDS", "8")
+DEFAULT_GUARDRAIL_REQUEST_TIMEOUT = _positive_int_env("GUARDRAIL_LLM_TIMEOUT_SECONDS", "15")
 GOAL_FEATURE_TENANT_ALLOWLIST = frozenset(
     tenant.strip() for tenant in os.getenv("GOAL_FEATURE_TENANT_ALLOWLIST", "syncly").split(",") if tenant.strip()
 )
