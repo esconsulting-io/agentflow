@@ -40,8 +40,13 @@ def normalize_tasks_table_payload(data: Any) -> Any:
         return data
 
     has_task_uuid_list = isinstance(data.get("taskUuids"), list) or isinstance(data.get("task_uuids"), list)
-    has_task_rows = bool(extract_task_rows(data))
-    if not has_task_uuid_list and not has_task_rows:
+    tasks_value = data.get("tasks")
+    has_task_list_container = (
+        isinstance(tasks_value, list)
+        or (isinstance(tasks_value, dict) and isinstance(tasks_value.get("data"), list))
+        or isinstance(data.get("data"), list)
+    )
+    if not has_task_uuid_list and not has_task_list_container:
         return data
 
     raw_title = data.get("title")

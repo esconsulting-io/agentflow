@@ -1,6 +1,19 @@
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict
+
 from framework.artifacts import StateAction, artifact
+from framework.artifacts.message_attachments import MessageAttachmentContent
+
+
+class DraftSlackMessageContent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    channel: str
+    text: str
+    thread_ts: str | None = None
+    scheduled_at: str | None = None
+    attachments: list[MessageAttachmentContent] | None = None
 
 
 @artifact(
@@ -11,6 +24,7 @@ from framework.artifacts import StateAction, artifact
         "sent": StateAction(timestamp_key="sent_at"),
         "scheduled": StateAction(timestamp_key="scheduled_at"),
     },
+    content_schema=DraftSlackMessageContent,
     requires_review=True,
     review_resolves_on=["sent", "scheduled"],
     in_progress_status="Composing",

@@ -1,6 +1,9 @@
 from typing import Any
 
+from pydantic import BaseModel, ConfigDict
+
 from framework.artifacts import StateAction, artifact
+from framework.artifacts.message_attachments import MessageAttachmentContent
 
 # Defensive cap on ``body_preview``. Normal email bodies fit comfortably under
 # ~16K characters (a few thousand tokens); the cap exists only to bound
@@ -13,11 +16,27 @@ from framework.artifacts import StateAction, artifact
 _MAX_BODY_PREVIEW_CHARS = 16 * 1024
 
 
+class DraftEmailContent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    to: str | list[str]
+    subject: str
+    body: str
+    cc: str | list[str] | None = None
+    bcc: str | list[str] | None = None
+    attachments: list[MessageAttachmentContent] | None = None
+    reply_to_email_id: str | None = None
+    thread_id: str | None = None
+    in_reply_to: str | None = None
+    references: str | None = None
+
+
 @artifact(
     artifact_type="draft_email",
     label="Email",
     icon="email",
     actions={"sent": StateAction(timestamp_key="sent_at")},
+    content_schema=DraftEmailContent,
     requires_review=True,
     review_resolves_on=["sent"],
     in_progress_status="Composing",

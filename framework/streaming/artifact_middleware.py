@@ -1477,7 +1477,7 @@ class ArtifactMiddleware:
         (``draft_email``, ``draft_slack_message``, ``draft_meeting_invite``).
 
         Three responsibilities:
-          1. Coerce a comma-separated string into a list.
+          1. Decode structured JSON text or coerce comma-separated filenames into a list.
           2. Auto-materialize ``{art_id: "art_..."}`` entries into ``{file_id, ...}``
              so the LLM can attach self-generated artifacts without first calling
              ``save_as_file``.
@@ -1488,9 +1488,18 @@ class ArtifactMiddleware:
         if not attachments:
             return content
 
-        # Handle comma-separated string format
+        # XML text fields preserve nested JSON as strings. Decode the documented
+        # structured attachment form before falling back to filename shorthand.
         if isinstance(attachments, str):
-            attachments = [a.strip() for a in attachments.split(",") if a.strip()]
+            try:
+                parsed_attachments = json.loads(attachments)
+            except json.JSONDecodeError:
+                parsed_attachments = None
+            attachments = (
+                parsed_attachments
+                if isinstance(parsed_attachments, list)
+                else [a.strip() for a in attachments.split(",") if a.strip()]
+            )
 
         if not isinstance(attachments, list):
             return content
@@ -1555,7 +1564,7 @@ class ArtifactMiddleware:
         carries ``attachments`` (email, slack message, meeting invite). We splice
         in the ``file_id``, ``name``, ``size``, and ``content_type`` produced by
         the same core materializer the tool uses. Entries that already carry
-        ``file_id`` pass through unchanged.
+        ``file_id`` skip materialization and shed transport-only ``art_id`` / ``format`` keys.
 
         ``art_id`` is a structured reference. If it is malformed, cross-conversation,
         or cannot be materialized, fail finalization instead of silently saving a
@@ -1569,8 +1578,14 @@ class ArtifactMiddleware:
             if not isinstance(att, dict):
                 resolved.append(att)
                 continue
+            if att.get("file_id"):
+                canonical = dict(att)
+                canonical.pop("art_id", None)
+                canonical.pop("format", None)
+                resolved.append(canonical)
+                continue
             art_id = att.get("art_id")
-            if not isinstance(art_id, str) or not art_id.strip() or att.get("file_id"):
+            if not isinstance(art_id, str) or not art_id.strip():
                 resolved.append(att)
                 continue
 

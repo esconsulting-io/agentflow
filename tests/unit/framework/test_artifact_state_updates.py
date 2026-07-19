@@ -780,6 +780,46 @@ async def test_user_content_update_validates_against_content_schema(
     assert db.persisted_content is None
 
 
+async def test_user_content_update_canonicalizes_legacy_message_attachment_fields(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    get_artifact_default("draft_email")
+    content = {
+        "to": "alice@example.com",
+        "subject": "Quarterly update",
+        "body": "Original body",
+        "attachments": [
+            {
+                "art_id": "art_report",
+                "format": "pdf",
+                "file_id": "file-report",
+                "name": "report.pdf",
+            }
+        ],
+    }
+    db = _FakeContentDatabase(_content_artifact("draft_email", content))
+    _patch_artifact_service_database(monkeypatch, db)
+
+    await ArtifactService.update_artifact_content_for_user(
+        artifact_id="art_1",
+        content={**content, "body": "Edited body"},
+        updated_by_part_id="user_1",
+        user_id="user_1",
+    )
+
+    assert db.persisted_content is not None
+    assert db.persisted_content["body"] == "Edited body"
+    assert db.persisted_content["attachments"] == [
+        {
+            "file_id": "file-report",
+            "name": "report.pdf",
+            "size": None,
+            "type": None,
+            "content_type": None,
+        }
+    ]
+
+
 class _ScalarResult:
     def __init__(self, artifact: Any) -> None:
         self.artifact = artifact

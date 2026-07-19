@@ -16,15 +16,20 @@ from unittest.mock import AsyncMock, patch
 
 import pytest
 
+from framework.artifacts.defaults import load_artifact_defaults
+from framework.artifacts.specs import normalize_artifact_content
 from framework.context.tool_context import set_tenant_context
 from framework.database.base import ArtifactData
 from framework.streaming.artifact_middleware import (
     _ATTACHMENT_CARRIER_TYPES,
     ArtifactMiddleware,
 )
+from framework.streaming.artifact_parsers import parse_artifact_xml
 from tools.attachments import save_as_file as save_as_file_module
 
 pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
+
+load_artifact_defaults()
 
 
 def _artifact(
@@ -78,6 +83,99 @@ def _patch_search_attachments(monkeypatch: pytest.MonkeyPatch) -> None:
 async def test_attachment_carrier_set_contains_all_three_draft_types() -> None:
     """The carrier-set is the single gate the middleware checks; keep it explicit."""
     assert frozenset({"draft_email", "draft_slack_message", "draft_meeting_invite"}) == _ATTACHMENT_CARRIER_TYPES
+
+
+@pytest.mark.parametrize(
+    ("artifact_type", "xml_content"),
+    [
+        (
+            "draft_email",
+            "<draft_email><to>a@example.com</to><subject>Hi</subject><body>Hello</body>"
+            '<attachments>[{"file_id":"file-1","name":"brief.pdf"}]</attachments></draft_email>',
+        ),
+        (
+            "draft_slack_message",
+            "<draft_slack_message><channel>C123</channel><text>Hello</text>"
+            '<attachments>[{"file_id":"file-1","name":"brief.pdf"}]</attachments></draft_slack_message>',
+        ),
+    ],
+)
+async def test_structured_attachment_xml_reaches_canonical_content_validation(
+    middleware: ArtifactMiddleware,
+    _patch_search_attachments: None,
+    artifact_type: str,
+    xml_content: str,
+) -> None:
+    parsed = parse_artifact_xml(artifact_type, xml_content)
+
+    enriched = await middleware._enrich_attachment_carrying_content(artifact_type, parsed)
+    normalized = normalize_artifact_content(artifact_type, enriched)
+
+    assert normalized["attachments"][0]["file_id"] == "file-1"
+    assert normalized["attachments"][0]["name"] == "brief.pdf"
+
+
+@pytest.mark.parametrize(
+    ("artifact_type", "content"),
+    [
+        (
+            "draft_email",
+            {"to": "a@example.com", "subject": "Hi", "body": "Hello", "attachments": "missing.pdf"},
+        ),
+        (
+            "draft_slack_message",
+            {"channel": "C123", "text": "Hello", "attachments": "missing.pdf"},
+        ),
+    ],
+)
+async def test_unresolved_filename_fallback_remains_a_valid_draft_attachment(
+    middleware: ArtifactMiddleware,
+    _patch_search_attachments: None,
+    artifact_type: str,
+    content: dict[str, Any],
+) -> None:
+    enriched = await middleware._enrich_attachment_carrying_content(artifact_type, content)
+
+    normalized = normalize_artifact_content(artifact_type, enriched)
+
+    assert normalized["attachments"][0]["file_id"] is None
+    assert normalized["attachments"][0]["name"] == "missing.pdf"
+
+
+@pytest.mark.parametrize(
+    ("artifact_type", "content"),
+    [
+        (
+            "draft_email",
+            {
+                "to": "a@example.com",
+                "subject": "Hi",
+                "body": "Hello",
+                "attachments": [{"file_id": None, "name": "missing.pdf"}],
+            },
+        ),
+        (
+            "draft_slack_message",
+            {
+                "channel": "C123",
+                "text": "Hello",
+                "attachments": [{"file_id": None, "name": "missing.pdf"}],
+            },
+        ),
+    ],
+)
+async def test_structured_unresolved_attachment_reaches_content_validation(
+    middleware: ArtifactMiddleware,
+    _patch_search_attachments: None,
+    artifact_type: str,
+    content: dict[str, Any],
+) -> None:
+    enriched = await middleware._enrich_attachment_carrying_content(artifact_type, content)
+
+    normalized = normalize_artifact_content(artifact_type, enriched)
+
+    assert normalized["attachments"][0]["file_id"] is None
+    assert normalized["attachments"][0]["name"] == "missing.pdf"
 
 
 async def test_draft_slack_message_auto_materializes_art_id(

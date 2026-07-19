@@ -1,10 +1,19 @@
-from typing import Any
+from typing import Annotated, Any
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from framework.artifacts import artifact
 from framework.artifacts.action_specs import EventAction
 from framework.artifacts.task_payloads import extract_task_uuids
+
+TaskUuid = Annotated[str, Field(pattern=r"^\S+$")]
+
+
+class TasksTableContent(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    taskUuids: list[TaskUuid]
+    title: str | None = None
 
 
 class TaskActionSummary(BaseModel):
@@ -36,6 +45,7 @@ class TaskUpdatedSummary(TaskActionSummary):
         "task_updated": EventAction(summary_schema=TaskUpdatedSummary),
         "task_deleted": EventAction(summary_schema=TaskActionSummary),
     },
+    content_schema=TasksTableContent,
     agent=["MainAgent", "TasksAgent"],
 )
 def summarize(content: dict[str, Any]) -> dict[str, Any]:
