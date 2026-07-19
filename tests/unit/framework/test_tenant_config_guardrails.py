@@ -409,9 +409,10 @@ async def test_set_guardrail_setting_default_values_revert_to_not_custom(monkeyp
     )
     session = _RecordingSession(base_row=row)
     db = _FakeDB([row], session=session)
+    probe = AsyncMock()
     monkeypatch.setattr(tenant_config_service, "get_database", AsyncMock(return_value=db))
     monkeypatch.setattr(tenant_config_service, "get_current_tenant", lambda: "syncly")
-    monkeypatch.setattr(tenant_config_service, "probe_guardrail_model", AsyncMock())
+    monkeypatch.setattr(tenant_config_service, "probe_guardrail_model", probe)
     monkeypatch.setattr(tenant_config_service, "invalidate_tenant_cache", lambda _tenant=None: None)
 
     result = await tenant_config_service.set_guardrail_setting(
@@ -424,6 +425,51 @@ async def test_set_guardrail_setting_default_values_revert_to_not_custom(monkeyp
     )
 
     assert result["is_custom"] is False
+    probe.assert_awaited_once_with(model="openai/gpt-5.4-mini", tenant="syncly", policy="row default policy")
+    assert session.commits == 1
+
+
+@pytest.mark.asyncio
+async def test_set_guardrail_setting_idempotent_update_preserves_effective_values(monkeypatch) -> None:
+    row = _row(
+        "pii_detection",
+        policy="Flag sensitive information.",
+        model="openai/gpt-5.4-mini",
+        replacement_message="Blocked PII.",
+        enabled=True,
+        is_custom=False,
+        default_policy="Flag sensitive information.",
+        default_model="openai/gpt-5.4-mini",
+        default_replacement_message="Blocked PII.",
+        default_enabled=True,
+    )
+    session = _RecordingSession(base_row=row)
+    probe = AsyncMock()
+    monkeypatch.setattr(tenant_config_service, "get_database", AsyncMock(return_value=_FakeDB([row], session=session)))
+    monkeypatch.setattr(tenant_config_service, "get_current_tenant", lambda: "syncly")
+    monkeypatch.setattr(tenant_config_service, "probe_guardrail_model", probe)
+    monkeypatch.setattr(tenant_config_service, "invalidate_tenant_cache", lambda _tenant=None: None)
+
+    result = await tenant_config_service.set_guardrail_setting(
+        "pii_detection",
+        policy="Flag sensitive information.",
+        replacement_message="Blocked PII.",
+        model="openai/gpt-5.4-mini",
+        enabled=True,
+        updated_by="auth0|admin",
+    )
+
+    probe.assert_awaited_once_with(
+        model="openai/gpt-5.4-mini",
+        tenant="syncly",
+        policy="Flag sensitive information.",
+    )
+    assert result["policy"] == "Flag sensitive information."
+    assert result["replacement_message"] == "Blocked PII."
+    assert result["model"] == "openai/gpt-5.4-mini"
+    assert result["enabled"] is True
+    assert result["is_custom"] is False
+    assert session.commits == 1
 
 
 @pytest.mark.asyncio

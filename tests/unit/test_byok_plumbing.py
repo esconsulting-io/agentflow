@@ -169,6 +169,43 @@ class TestResolveLiteLLMCredentials:
         svc.secrets_manager = MagicMock()
         return svc
 
+    async def test_platform_openai_without_managed_secret_defers_to_litellm_environment(self, service):
+        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        service.secrets_manager.get_api_key = AsyncMock(return_value=None)
+
+        resolved = await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
+
+        assert resolved.params == {}
+
+    async def test_platform_openai_managed_secret_is_explicit_litellm_key(self, service):
+        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-managed-platform")
+
+        resolved = await service.resolve_litellm_credentials("tenant-a", "openai/gpt-5.4-mini")
+
+        assert resolved.params == {"api_key": "sk-managed-platform"}
+
+    async def test_platform_openrouter_uses_canonical_key_and_request_metadata(self, service, monkeypatch):
+        service._tenant_uses_custom_keys = AsyncMock(return_value=False)
+        service.secrets_manager.get_api_key = AsyncMock(return_value="sk-managed-openrouter")
+        monkeypatch.setenv("OPENROUTER_API_BASE", "https://openrouter.example/api/v1")
+        monkeypatch.setenv("OR_SITE_URL", "https://agentflow.example")
+        monkeypatch.setenv("OR_APP_NAME", "AgentFlow")
+
+        resolved = await service.resolve_litellm_credentials(
+            "tenant-a",
+            "openrouter/openai/gpt-oss-safeguard-20b",
+        )
+
+        assert resolved.params == {
+            "api_key": "sk-managed-openrouter",
+            "base_url": "https://openrouter.example/api/v1",
+            "extra_headers": {
+                "HTTP-Referer": "https://agentflow.example",
+                "X-OpenRouter-Title": "AgentFlow",
+            },
+        }
+
     async def test_bedrock_byo_api_key_auth_returns_region_and_api_key(self, service):
         from framework.services.tenant_llm_service import BEDROCK_AUTH_MODE_API_KEY, BedrockCredentialPayload
 
