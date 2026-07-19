@@ -165,7 +165,7 @@ db-migrate-docker: ## Run database migrations inside Docker (all databases)
 	@echo -e "$(BLUE)Running database migrations in Docker...$(NC)"
 	@$(DOCKER_COMPOSE) --profile database up -d postgres
 	@sleep 3
-	@$(DOCKER_COMPOSE) --profile migrate run --rm db-migrate
+	@$(DOCKER_COMPOSE) --profile database --profile migrate run --rm db-migrate
 
 db-migrate-main-docker: ## Run migrations on main database only (Docker)
 	@echo -e "$(BLUE)Running main database migrations in Docker...$(NC)"
