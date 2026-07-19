@@ -10,11 +10,10 @@ Provides endpoints for:
 from typing import Any
 
 from fastapi import APIRouter, Depends
-from pydantic import BaseModel, field_validator
+from pydantic import BaseModel, ConfigDict
 
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from framework.personalization import validate_personalization_update
-from framework.services.settings_service import get_settings_service, normalize_model_settings
+from framework.services.settings_service import SettingsPatch, get_settings_service
 
 # Router for settings endpoints
 router = APIRouter(prefix="/settings", tags=["Settings"])
@@ -31,25 +30,9 @@ class SettingsResponse(BaseModel):
 class SettingsUpdateRequest(BaseModel):
     """Request model for updating settings."""
 
-    settings: dict[str, Any]
+    model_config = ConfigDict(extra="forbid", strict=True)
 
-    @field_validator("settings")
-    @classmethod
-    def validate_settings(cls, settings: dict[str, Any]) -> dict[str, Any]:
-        validated = dict(settings)
-        if "tools" in validated:
-            raise ValueError("'settings.tools' is no longer supported; use per-run selected_tools")
-        model_settings = settings.get("model")
-        if model_settings is not None:
-            if not isinstance(model_settings, dict):
-                raise ValueError("'settings.model' must be an object")
-            validated["model"] = normalize_model_settings(model_settings, strict=True)
-
-        personalization = settings.get("personalization")
-        if personalization is not None:
-            validated["personalization"] = validate_personalization_update(personalization)
-
-        return validated
+    settings: SettingsPatch
 
 
 @router.get("", response_model=SettingsResponse)
@@ -99,7 +82,8 @@ async def update_settings(
     settings_service = await get_settings_service()
 
     updated_settings = await settings_service.update_user_settings(
-        user_id=current_user.user_id, settings=request.settings
+        user_id=current_user.user_id,
+        settings=request.settings.to_update_dict(),
     )
 
     return SettingsResponse(

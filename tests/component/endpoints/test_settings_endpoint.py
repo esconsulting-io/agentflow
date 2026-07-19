@@ -172,7 +172,7 @@ def test_update_settings_rejects_removed_tool_settings():
         )
 
     assert response.status_code == 422
-    assert "settings.tools' is no longer supported" in response.text
+    assert "settings.tools is no longer supported" in response.text
     mock_svc.update_user_settings.assert_not_called()
 
 
@@ -229,3 +229,241 @@ def test_update_settings_rejects_legacy_personalization_keys():
     assert response.status_code == 422
     assert "Unsupported personalization setting" in response.text
     mock_svc.update_user_settings.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("settings_patch", "expected_patch"),
+    [
+        (
+            {
+                "general": {
+                    "streamingEnabled": False,
+                    "verboseEnabled": False,
+                    "reasoningEffort": "medium",
+                    "reasoningSummary": "concise",
+                    "followUpEnabled": False,
+                    "titleRegenerationInterval": 1,
+                }
+            },
+            {
+                "general": {
+                    "streamingEnabled": False,
+                    "verboseEnabled": False,
+                    "reasoningEffort": "medium",
+                    "reasoningSummary": "concise",
+                    "followUpEnabled": False,
+                    "titleRegenerationInterval": 1,
+                }
+            },
+        ),
+        (
+            {"personalization": {"aboutUser": "  Operations lead  "}},
+            {"personalization": {"aboutUser": "Operations lead"}},
+        ),
+        (
+            {"appearance": {"chatBackgroundCss": "linear-gradient(#fff, #eee)"}},
+            {"appearance": {"chatBackgroundCss": "linear-gradient(#fff, #eee)"}},
+        ),
+        ({"capabilities": {"enableReflection": True}}, {"capabilities": {"enableReflection": True}}),
+        (
+            {
+                "generation": {
+                    "maxTokensOverride": 4096,
+                    "topPOverride": 1,
+                    "frequencyPenaltyOverride": -2,
+                    "presencePenaltyOverride": 2,
+                }
+            },
+            {
+                "generation": {
+                    "maxTokensOverride": 4096,
+                    "topPOverride": 1.0,
+                    "frequencyPenaltyOverride": -2.0,
+                    "presencePenaltyOverride": 2.0,
+                }
+            },
+        ),
+        (
+            {
+                "model": {
+                    "selectedModel": "openai/gpt-5.4",
+                    "pinnedDefaultModel": None,
+                    "backgroundModel": "openai/gpt-5.4-mini",
+                    "subAgentModel": None,
+                    "subAgentReasoningEffort": "high",
+                }
+            },
+            {
+                "model": {
+                    "selectedModel": "openai/gpt-5.4",
+                    "pinnedDefaultModel": None,
+                    "backgroundModel": "openai/gpt-5.4-mini",
+                    "subAgentModel": None,
+                    "subAgentReasoningEffort": "high",
+                }
+            },
+        ),
+        (
+            {"autocomplete": {"enabled": True, "triggerThreshold": 1, "debounceDelay": 0}},
+            {"autocomplete": {"enabled": True, "triggerThreshold": 1, "debounceDelay": 0}},
+        ),
+    ],
+    ids=["general", "personalization", "appearance", "capabilities", "generation", "model", "autocomplete"],
+)
+def test_update_settings_accepts_valid_partial_patch_for_every_section(settings_patch, expected_patch):
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    mock_svc = AsyncMock()
+    mock_svc.update_user_settings = AsyncMock(return_value=expected_patch)
+
+    with patch.object(settings_endpoint, "get_settings_service", new=AsyncMock(return_value=mock_svc)):
+        response = client.patch("/settings", json={"settings": settings_patch})
+
+    assert response.status_code == 200
+    assert mock_svc.update_user_settings.await_args.kwargs["settings"] == expected_patch
+
+
+@pytest.mark.parametrize(
+    ("section", "unknown_field"),
+    [
+        ("general", "auditProbe"),
+        ("personalization", "baseStyleTone"),
+        ("appearance", "backgroundImage"),
+        ("capabilities", "archiveEverything"),
+        ("generation", "temperatureOverride"),
+        ("model", "selected_model"),
+        ("autocomplete", "maxSuggestions"),
+    ],
+)
+def test_update_settings_rejects_unknown_field_in_every_section_without_calling_service(section, unknown_field):
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    get_service = AsyncMock()
+
+    with patch.object(settings_endpoint, "get_settings_service", new=get_service):
+        response = client.patch("/settings", json={"settings": {section: {unknown_field: True}}})
+
+    assert response.status_code == 422
+    assert unknown_field in response.text
+    get_service.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "section",
+    ["general", "personalization", "appearance", "capabilities", "generation", "model", "autocomplete"],
+)
+def test_update_settings_rejects_non_object_section_without_calling_service(section):
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    get_service = AsyncMock()
+
+    with patch.object(settings_endpoint, "get_settings_service", new=get_service):
+        response = client.patch("/settings", json={"settings": {section: "medium"}})
+
+    assert response.status_code == 422
+    assert f"settings.{section} must be an object" in response.text
+    get_service.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    "settings_patch",
+    [
+        {"general": {"streamingEnabled": 1}},
+        {"general": {"reasoningEffort": "extreme"}},
+        {"general": {"reasoningSummary": "full"}},
+        {"general": {"titleRegenerationInterval": 0}},
+        {"personalization": {"aboutUser": 42}},
+        {"appearance": {"chatBackgroundCss": False}},
+        {"capabilities": {"enableReflection": "true"}},
+        {"generation": {"maxTokensOverride": 0}},
+        {"generation": {"topPOverride": 1.1}},
+        {"generation": {"frequencyPenaltyOverride": -2.1}},
+        {"generation": {"presencePenaltyOverride": 2.1}},
+        {"model": {"selectedModel": None}},
+        {"model": {"backgroundModel": "gpt-4.1"}},
+        {"model": {"subAgentReasoningEffort": "extreme"}},
+        {"autocomplete": {"enabled": 1}},
+        {"autocomplete": {"triggerThreshold": 0}},
+        {"autocomplete": {"debounceDelay": -1}},
+    ],
+)
+def test_update_settings_rejects_invalid_values_without_calling_service(settings_patch):
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    get_service = AsyncMock()
+
+    with patch.object(settings_endpoint, "get_settings_service", new=get_service):
+        response = client.patch("/settings", json={"settings": settings_patch})
+
+    assert response.status_code == 422
+    get_service.assert_not_awaited()
+
+
+def test_update_settings_rejects_unknown_top_level_section_and_outer_field():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    get_service = AsyncMock()
+
+    with patch.object(settings_endpoint, "get_settings_service", new=get_service):
+        unknown_section = client.patch("/settings", json={"settings": {"auditProbe": {"enabled": True}}})
+        unknown_outer = client.patch("/settings", json={"settings": {}, "dryRun": True})
+
+    assert unknown_section.status_code == 422
+    assert "auditProbe" in unknown_section.text
+    assert unknown_outer.status_code == 422
+    assert "dryRun" in unknown_outer.text
+    get_service.assert_not_awaited()
+
+
+def test_settings_patch_openapi_schema_is_strict_and_uses_canonical_wire_keys():
+    app = _build_test_app(_test_user)
+    schemas = app.openapi()["components"]["schemas"]
+    request_schema = schemas["SettingsUpdateRequest"]
+    settings_ref = request_schema["properties"]["settings"]["$ref"]
+    settings_schema = schemas[settings_ref.rsplit("/", 1)[-1]]
+
+    assert request_schema["additionalProperties"] is False
+    assert settings_schema["additionalProperties"] is False
+    assert set(settings_schema["properties"]) == {
+        "general",
+        "personalization",
+        "appearance",
+        "capabilities",
+        "generation",
+        "model",
+        "autocomplete",
+    }
+    assert "tools" not in settings_schema["properties"]
+
+    section_properties = {
+        "general": {
+            "streamingEnabled",
+            "verboseEnabled",
+            "reasoningEffort",
+            "reasoningSummary",
+            "followUpEnabled",
+            "titleRegenerationInterval",
+        },
+        "personalization": {"aboutUser"},
+        "appearance": {"chatBackgroundCss"},
+        "capabilities": {"enableReflection"},
+        "generation": {
+            "maxTokensOverride",
+            "topPOverride",
+            "frequencyPenaltyOverride",
+            "presencePenaltyOverride",
+        },
+        "model": {
+            "selectedModel",
+            "pinnedDefaultModel",
+            "backgroundModel",
+            "subAgentModel",
+            "subAgentReasoningEffort",
+        },
+        "autocomplete": {"enabled", "triggerThreshold", "debounceDelay"},
+    }
+    for section_name, expected_fields in section_properties.items():
+        section_ref = settings_schema["properties"][section_name]["$ref"]
+        section_schema = schemas[section_ref.rsplit("/", 1)[-1]]
+        assert section_schema["additionalProperties"] is False
+        assert set(section_schema["properties"]) == expected_fields

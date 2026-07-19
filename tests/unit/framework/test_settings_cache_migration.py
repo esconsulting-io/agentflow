@@ -16,7 +16,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.services import settings_service as settings_service_module
-from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
+from framework.services.settings_service import DEFAULT_SETTINGS, InvalidSettingsUpdateError, SettingsService
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -80,6 +80,25 @@ async def test_get_settings_writes_miss_through_to_cache(monkeypatch, _isolate_s
     # Second call should hit the cache and skip the DB entirely.
     second = await svc.get_settings("user-1")
     assert second["personalization"]["aboutUser"] == "Justin"
+    assert stub_db.get_calls == 1
+
+
+@pytest.mark.asyncio
+async def test_current_cache_hit_does_not_repeat_legacy_normalization(monkeypatch, _isolate_settings_cache):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    svc, stub_db = await _make_service(monkeypatch, override={"general": {"reasoningEffort": "medium"}})
+
+    first = await svc.get_settings("user-1")
+    monkeypatch.setattr(
+        SettingsService,
+        "_normalize_settings",
+        staticmethod(lambda _settings: pytest.fail("current cache entries must already be normalized")),
+    )
+
+    second = await svc.get_settings("user-1")
+
+    assert second == first
+    assert second is not first
     assert stub_db.get_calls == 1
 
 
@@ -383,3 +402,183 @@ async def test_service_resolves_database_per_tenant_call(monkeypatch, _isolate_s
     assert tenant_b_settings["personalization"]["aboutUser"] == "tenant-b"
     assert tenant_a_db.get_calls == 1
     assert tenant_b_db.get_calls == 1
+
+
+@pytest.mark.parametrize(
+    "invalid_settings",
+    [
+        {"auditProbe": {"enabled": True}},
+        {"general": {"auditProbe": True}},
+        {"capabilities": {"archiveEverything": True}},
+        {"general": "medium"},
+        {"generation": {"topPOverride": 1.1}},
+        {"model": {"subAgentReasoningEffort": "extreme"}},
+        {"autocomplete": {"triggerThreshold": 0}},
+        {"personalization": {"voice": "friendly"}},
+        {"tools": {"selectedTools": []}},
+    ],
+)
+@pytest.mark.asyncio
+async def test_update_user_settings_rejects_invalid_contract_before_database_access(
+    monkeypatch,
+    _isolate_settings_cache,
+    invalid_settings,
+):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    get_database = AsyncMock()
+    monkeypatch.setattr(settings_service_module, "get_database", get_database)
+
+    with pytest.raises(InvalidSettingsUpdateError):
+        await SettingsService().update_user_settings("user-1", invalid_settings)
+
+    get_database.assert_not_awaited()
+
+
+@pytest.mark.parametrize(
+    ("settings_patch", "expected_patch"),
+    [
+        ({"general": {"reasoningEffort": "medium"}}, {"general": {"reasoningEffort": "medium"}}),
+        (
+            {"personalization": {"aboutUser": "  Platform lead  "}},
+            {"personalization": {"aboutUser": "Platform lead"}},
+        ),
+        (
+            {"appearance": {"chatBackgroundCss": "linear-gradient(#fff, #eee)"}},
+            {"appearance": {"chatBackgroundCss": "linear-gradient(#fff, #eee)"}},
+        ),
+        ({"capabilities": {"enableReflection": True}}, {"capabilities": {"enableReflection": True}}),
+        (
+            {"generation": {"maxTokensOverride": 2048, "topPOverride": 0.8}},
+            {"generation": {"maxTokensOverride": 2048, "topPOverride": 0.8}},
+        ),
+        (
+            {"model": {"selectedModel": "openai/gpt-5.4", "subAgentReasoningEffort": "high"}},
+            {"model": {"selectedModel": "openai/gpt-5.4", "subAgentReasoningEffort": "high"}},
+        ),
+        (
+            {"autocomplete": {"enabled": True, "triggerThreshold": 5, "debounceDelay": 250}},
+            {"autocomplete": {"enabled": True, "triggerThreshold": 5, "debounceDelay": 250}},
+        ),
+    ],
+    ids=["general", "personalization", "appearance", "capabilities", "generation", "model", "autocomplete"],
+)
+@pytest.mark.asyncio
+async def test_update_user_settings_accepts_valid_partial_patch_for_every_section(
+    monkeypatch,
+    _isolate_settings_cache,
+    settings_patch,
+    expected_patch,
+):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **_: None)
+    svc, stub_db = await _make_service(monkeypatch, override={})
+
+    await svc.update_user_settings("user-1", settings_patch)
+
+    assert stub_db.upserts == [("user-1", expected_patch)]
+
+
+@pytest.mark.asyncio
+async def test_get_settings_normalizes_legacy_stored_data_field_by_field(monkeypatch, _isolate_settings_cache):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    svc, _stub_db = await _make_service(
+        monkeypatch,
+        override={
+            "auditProbe": {"enabled": True},
+            "general": {
+                "auditProbe": True,
+                "reasoningEffort": "extreme",
+                "reasoningSummary": "concise",
+            },
+            "personalization": {"aboutUser": "  Platform lead  ", "voice": "friendly"},
+            "appearance": {"chatBackgroundCss": False, "backgroundImage": "secret"},
+            "capabilities": "medium",
+            "generation": {"maxTokensOverride": 2048, "topPOverride": 1.5},
+            "model": {
+                "selectedModel": "gpt-4.1",
+                "backgroundModel": "openai/gpt-5.4-mini",
+                "selected_model": "openai/gpt-5.4",
+            },
+            "autocomplete": {"enabled": "true", "triggerThreshold": 0, "debounceDelay": 250},
+        },
+    )
+
+    current = await svc.get_settings("user-1")
+
+    assert set(current) == set(DEFAULT_SETTINGS)
+    assert current["general"]["reasoningEffort"] == DEFAULT_SETTINGS["general"]["reasoningEffort"]
+    assert current["general"]["reasoningSummary"] == "concise"
+    assert "auditProbe" not in current["general"]
+    assert current["personalization"] == {"aboutUser": "Platform lead"}
+    assert current["appearance"] == DEFAULT_SETTINGS["appearance"]
+    assert current["capabilities"] == DEFAULT_SETTINGS["capabilities"]
+    assert current["generation"]["maxTokensOverride"] == 2048
+    assert current["generation"]["topPOverride"] is None
+    assert current["model"]["selectedModel"] == DEFAULT_SETTINGS["model"]["selectedModel"]
+    assert current["model"]["backgroundModel"] == "openai/gpt-5.4-mini"
+    assert "selected_model" not in current["model"]
+    assert current["autocomplete"]["enabled"] is False
+    assert current["autocomplete"]["triggerThreshold"] == 30
+    assert current["autocomplete"]["debounceDelay"] == 250
+
+
+@pytest.mark.asyncio
+async def test_get_settings_normalizes_legacy_cached_data_without_database_access(monkeypatch, _isolate_settings_cache):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    get_database = AsyncMock()
+    monkeypatch.setattr(settings_service_module, "get_database", get_database)
+    await _isolate_settings_cache.set(
+        "tenant-a:user-1",
+        {
+            "general": {"reasoningEffort": "medium", "auditProbe": True},
+            "capabilities": {"archiveEverything": True},
+        },
+    )
+
+    current = await SettingsService().get_settings("user-1")
+
+    assert current["general"]["reasoningEffort"] == "medium"
+    assert "auditProbe" not in current["general"]
+    assert current["capabilities"] == DEFAULT_SETTINGS["capabilities"]
+    get_database.assert_not_awaited()
+
+    upgraded = await _isolate_settings_cache.get("tenant-a:user-1")
+    assert upgraded == {"schemaVersion": 1, "settings": current}
+
+
+@pytest.mark.asyncio
+async def test_get_settings_reloads_database_for_unknown_cache_schema(monkeypatch, _isolate_settings_cache):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    await _isolate_settings_cache.set(
+        "tenant-a:user-1",
+        {"schemaVersion": 2, "settings": {"general": {"reasoningEffort": "high"}}},
+    )
+    svc, stub_db = await _make_service(monkeypatch, override={"general": {"reasoningEffort": "medium"}})
+
+    current = await svc.get_settings("user-1")
+
+    assert current["general"]["reasoningEffort"] == "medium"
+    assert stub_db.get_calls == 1
+    upgraded = await _isolate_settings_cache.get("tenant-a:user-1")
+    assert upgraded == {"schemaVersion": 1, "settings": current}
+
+
+@pytest.mark.asyncio
+async def test_update_keeps_legacy_storage_untouched_but_omits_dead_keys_from_response(
+    monkeypatch,
+    _isolate_settings_cache,
+):
+    monkeypatch.setattr(settings_service_module, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(settings_service_module, "invalidate_user_prompt_block_cache", lambda **_: None)
+    svc, stub_db = await _make_service(
+        monkeypatch,
+        override={"auditProbe": {"enabled": True}, "general": {"oldFlag": True}},
+    )
+
+    current = await svc.update_user_settings("user-1", {"general": {"reasoningEffort": "medium"}})
+
+    assert current["general"]["reasoningEffort"] == "medium"
+    assert "oldFlag" not in current["general"]
+    assert "auditProbe" not in current
+    assert stub_db._override["auditProbe"] == {"enabled": True}
+    assert stub_db._override["general"]["oldFlag"] is True
