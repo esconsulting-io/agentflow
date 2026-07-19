@@ -38,7 +38,7 @@ jobs:
     name: Publish ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }} image
     runs-on: ubuntu-latest
     environment: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}
-    timeout-minutes: 45
+    timeout-minutes: 120
     env:
       DEPLOY_ENV: ${{ github.event_name == 'workflow_dispatch' && inputs.environment || 'dev' }}
       AWS_ACCOUNT_ID: ${{ vars.AWS_ACCOUNT_ID }}
@@ -163,7 +163,7 @@ jobs:
           inputs-json: >-
             {"environment":"dev","image_tag":"${{ steps.image.outputs.image_tag }}"}
           wait: "true"
-          timeout-seconds: "2400"
+          timeout-seconds: "5400"
 
       - name: Trigger prod deploy
         if: github.event_name == 'workflow_dispatch' && env.DEPLOY_ENV == 'prod'
@@ -176,7 +176,7 @@ jobs:
           inputs-json: >-
             {"environment":"prod","image_tag":"${{ steps.image.outputs.image_tag }}"}
           wait: "true"
-          timeout-seconds: "2400"
+          timeout-seconds: "5400"
 
       - name: Summarize image
         run: |

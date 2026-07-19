@@ -6,6 +6,7 @@ from pydantic import ValidationError
 import pytest
 
 from framework.database.agent_mapping import agent_model_to_config
+from framework.database.migration_models import Agent
 from framework.models.agent_models import AgentConfig
 from framework.models.prompt_chips import (
     DEFAULT_PROMPT_CHIPS,
@@ -18,14 +19,17 @@ from framework.models.prompt_chips import (
 
 EXPECTED_DEFAULTS = [
     PromptChip(
+        icon="calendar",
         label="Upcoming meetings",
         prompt="Can you show me my upcoming meetings for the week?",
     ),
     PromptChip(
+        icon="clipboard_document_check",
         label="Outstanding tasks",
         prompt="Which of my tasks are still outstanding?",
     ),
     PromptChip(
+        icon="email",
         label="Recent Emails",
         prompt="Can you summarize my recent emails?",
     ),
@@ -37,8 +41,12 @@ def test_prompt_chip_defaults_preserve_the_existing_welcome_contract() -> None:
     assert effective_prompt_chips(None) == EXPECTED_DEFAULTS
 
 
+def test_prompt_chip_inheritance_persists_as_sql_null() -> None:
+    assert Agent.prompt_chips.type.none_as_null is True
+
+
 def test_prompt_chip_resolution_distinguishes_inherited_empty_and_overridden() -> None:
-    custom = [PromptChip(label="Prepare me", prompt="Summarize my next meeting.")]
+    custom = [PromptChip(icon="chat", label="Prepare me", prompt="Summarize my next meeting.")]
 
     inherited = effective_prompt_chips(None)
     assert inherited == EXPECTED_DEFAULTS
@@ -60,10 +68,15 @@ def test_prompt_chip_resolution_distinguishes_inherited_empty_and_overridden() -
     ],
 )
 def test_prompt_chip_rejects_blank_or_untrimmed_values(field: str, value: str) -> None:
-    values = {"label": "Label", "prompt": "Prompt", field: value}
+    values = {"icon": "chat", "label": "Label", "prompt": "Prompt", field: value}
 
     with pytest.raises(ValidationError):
         PromptChip(**values)
+
+
+def test_prompt_chip_rejects_unsupported_icons() -> None:
+    with pytest.raises(ValidationError):
+        PromptChip(icon="unsupported", label="Label", prompt="Prompt")
 
 
 @pytest.mark.parametrize(
@@ -75,7 +88,7 @@ def test_prompt_chip_rejects_blank_or_untrimmed_values(field: str, value: str) -
     ids=["label", "prompt"],
 )
 def test_prompt_chip_rejects_values_over_the_contract_limits(field: str, value: str) -> None:
-    values = {"label": "Label", "prompt": "Prompt", field: value}
+    values = {"icon": "chat", "label": "Label", "prompt": "Prompt", field: value}
 
     with pytest.raises(ValidationError):
         PromptChip(**values)
@@ -83,7 +96,7 @@ def test_prompt_chip_rejects_values_over_the_contract_limits(field: str, value: 
 
 def test_prompt_chip_rejects_unknown_fields() -> None:
     with pytest.raises(ValidationError):
-        PromptChip(label="Label", prompt="Prompt", icon="calendar")
+        PromptChip(icon="calendar", label="Label", prompt="Prompt", color="blue")
 
 
 def test_agent_config_preserves_null_empty_and_ordered_prompt_chip_overrides() -> None:
@@ -91,8 +104,8 @@ def test_agent_config_preserves_null_empty_and_ordered_prompt_chip_overrides() -
     assert AgentConfig(name="Disabled", prompt_chips=[]).prompt_chips == []
 
     custom = [
-        PromptChip(label="First", prompt="First prompt"),
-        PromptChip(label="Second", prompt="Second prompt"),
+        PromptChip(icon="chat", label="First", prompt="First prompt"),
+        PromptChip(icon="chat", label="Second", prompt="Second prompt"),
     ]
     assert AgentConfig(name="Custom", prompt_chips=custom).prompt_chips == custom
 
@@ -100,7 +113,8 @@ def test_agent_config_preserves_null_empty_and_ordered_prompt_chip_overrides() -
         AgentConfig(
             name="Too many",
             prompt_chips=[
-                PromptChip(label=f"Chip {index}", prompt="Prompt") for index in range(PROMPT_CHIP_MAX_ITEMS + 1)
+                PromptChip(icon="chat", label=f"Chip {index}", prompt="Prompt")
+                for index in range(PROMPT_CHIP_MAX_ITEMS + 1)
             ],
         )
 

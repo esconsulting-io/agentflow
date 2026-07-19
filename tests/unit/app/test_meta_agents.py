@@ -11,7 +11,7 @@ pytestmark = pytest.mark.unit
 
 @pytest.mark.asyncio
 async def test_list_agents_exposes_direct_chat_root_eligibility(monkeypatch: pytest.MonkeyPatch) -> None:
-    custom_chip = PromptChip(label="Prepare me", prompt="Summarize my day.")
+    custom_chip = PromptChip(icon="chat", label="Prepare me", prompt="Summarize my day.")
     configs = [
         SimpleNamespace(id="main-id", prompt_chips=None),
         SimpleNamespace(id="default-id", prompt_chips=[custom_chip]),

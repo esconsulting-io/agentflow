@@ -47,7 +47,7 @@ def test_main_agent_config_response_exposes_effective_chips_and_source() -> None
 
 @pytest.mark.asyncio
 async def test_agent_info_exposes_effective_chips_and_source() -> None:
-    custom = [PromptChip(label="Prepare me", prompt="Summarize my day.")]
+    custom = [PromptChip(icon="chat", label="Prepare me", prompt="Summarize my day.")]
 
     info = await _build_agent_info(
         _runtime_agent(custom),
@@ -65,16 +65,18 @@ def test_main_agent_update_distinguishes_omitted_null_empty_and_override() -> No
     omitted = AgentConfigUpdate()
     reset = AgentConfigUpdate(prompt_chips=None)
     disabled = AgentConfigUpdate(prompt_chips=[])
-    overridden = AgentConfigUpdate(prompt_chips=[{"label": "Prepare me", "prompt": "Summarize my day."}])
+    overridden = AgentConfigUpdate(
+        prompt_chips=[{"icon": "chat", "label": "Prepare me", "prompt": "Summarize my day."}]
+    )
 
     assert "prompt_chips" not in omitted.model_fields_set
     assert "prompt_chips" in reset.model_fields_set
     assert reset.prompt_chips is None
     assert disabled.prompt_chips == []
-    assert overridden.prompt_chips == [PromptChip(label="Prepare me", prompt="Summarize my day.")]
+    assert overridden.prompt_chips == [PromptChip(icon="chat", label="Prepare me", prompt="Summarize my day.")]
 
     with pytest.raises(ValidationError):
-        AgentConfigUpdate(prompt_chips=[{"label": " ", "prompt": "Prompt"}])
+        AgentConfigUpdate(prompt_chips=[{"icon": "chat", "label": " ", "prompt": "Prompt"}])
 
 
 def test_sub_agent_update_distinguishes_omitted_null_empty_and_override() -> None:
@@ -82,8 +84,8 @@ def test_sub_agent_update_distinguishes_omitted_null_empty_and_override() -> Non
     assert SubAgentUpdateRequest(prompt_chips=None).prompt_chips is None
     assert SubAgentUpdateRequest(prompt_chips=[]).prompt_chips == []
     assert SubAgentUpdateRequest(
-        prompt_chips=[{"label": "Prepare me", "prompt": "Summarize my day."}]
-    ).prompt_chips == [PromptChip(label="Prepare me", prompt="Summarize my day.")]
+        prompt_chips=[{"icon": "chat", "label": "Prepare me", "prompt": "Summarize my day."}]
+    ).prompt_chips == [PromptChip(icon="chat", label="Prepare me", prompt="Summarize my day.")]
 
 
 def test_sub_agent_create_distinguishes_inherited_empty_and_override() -> None:
@@ -92,12 +94,12 @@ def test_sub_agent_create_distinguishes_inherited_empty_and_override() -> None:
     overridden = SubAgentCreateRequest(
         name="Custom",
         description="Uses custom choices",
-        prompt_chips=[{"label": "Prepare me", "prompt": "Summarize my day."}],
+        prompt_chips=[{"icon": "chat", "label": "Prepare me", "prompt": "Summarize my day."}],
     )
 
     assert inherited.prompt_chips is None
     assert disabled.prompt_chips == []
-    assert overridden.prompt_chips == [PromptChip(label="Prepare me", prompt="Summarize my day.")]
+    assert overridden.prompt_chips == [PromptChip(icon="chat", label="Prepare me", prompt="Summarize my day.")]
 
 
 @pytest.mark.asyncio
