@@ -17,6 +17,7 @@ from app.endpoints.shared import (
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from framework.database.connection import get_database
+from framework.logging.enhanced_logger import get_logger
 from framework.mentions.catalog import get_mention_type, list_mention_types, mention_type_to_dict
 from framework.mentions.defaults import get_builtin_mention_definitions
 from framework.mentions.models import (
@@ -37,13 +38,19 @@ from framework.mentions.providers import (
     filter_available_mention_definitions,
     get_provider,
     hydrate_mention_context,
+    is_mention_provider_registered,
     list_provider_metadata,
     require_mention_provider_available,
     search_mentions,
 )
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
+from framework.security.redaction import redact_text
 
 router = APIRouter(tags=["mention-types"])
+logger = get_logger()
+
+_SYNCLY_DATA_OBJECT_PROVIDER_KEY = "syncly_data_object"
+_SYNCLY_DATA_OBJECT_PROVIDER_DIAGNOSTIC_SLUG = "_syncly_data_object_provider"
 
 
 async def _require_mention_type_admin(current_user: AuthenticatedPrincipal) -> None:
@@ -186,10 +193,31 @@ def _get_syncly_data_object_provider():
     from content_packs.syncly.mentions.data_object_provider import SynclyDataObjectMentionProvider
 
     get_builtin_mention_definitions()
-    provider = get_provider("syncly_data_object")
+    provider = get_provider(_SYNCLY_DATA_OBJECT_PROVIDER_KEY)
     if not isinstance(provider, SynclyDataObjectMentionProvider):
-        raise HTTPException(status_code=500, detail="Syncly data-object mention provider is unavailable.")
+        raise MentionProviderError("Registered Syncly data-object mention provider has an incompatible implementation.")
     return provider
+
+
+def _data_object_catalog_diagnostic(*, code: str, reason: str) -> MentionDataObject:
+    safe_reason = redact_text(reason, max_chars=400)
+    logger.warning(
+        f"Syncly data-object mention catalog is unavailable: {safe_reason}",
+        event="mention.data_object_catalog.unavailable",
+        data={
+            "provider_key": _SYNCLY_DATA_OBJECT_PROVIDER_KEY,
+            "reason_code": code,
+            "reason": safe_reason,
+        },
+    )
+    return MentionDataObject(
+        slug=_SYNCLY_DATA_OBJECT_PROVIDER_DIAGNOSTIC_SLUG,
+        name="Syncly data-object provider",
+        object_type="managed",
+        mention_supported=False,
+        mention_unsupported_reason_code=code,
+        mention_unsupported_reason=safe_reason,
+    )
 
 
 async def _definition_response(
@@ -317,9 +345,33 @@ async def _list_mention_data_object_catalog(
     await _require_mention_type_admin(current_user)
     await set_request_tool_context(current_user=current_user, credentials=credentials)
     try:
-        return await _get_syncly_data_object_provider().list_data_objects()
+        provider = _get_syncly_data_object_provider()
     except MentionProviderError as exc:
-        raise HTTPException(status_code=400, detail=str(exc)) from None
+        if not is_mention_provider_registered(_SYNCLY_DATA_OBJECT_PROVIDER_KEY):
+            return [
+                _data_object_catalog_diagnostic(
+                    code="provider_not_registered",
+                    reason=(
+                        "The Syncly data-object mention provider is not registered in this deployment. "
+                        "Enable the Syncly content pack only when its GraphQL companion is available."
+                    ),
+                )
+            ]
+        return [
+            _data_object_catalog_diagnostic(
+                code="provider_contract_error",
+                reason=f"The registered Syncly data-object mention provider is invalid: {exc}",
+            )
+        ]
+    try:
+        return await provider.list_data_objects()
+    except MentionProviderError as exc:
+        return [
+            _data_object_catalog_diagnostic(
+                code="provider_runtime_error",
+                reason=f"The Syncly data-object catalog request failed: {exc}",
+            )
+        ]
 
 
 @router.get(

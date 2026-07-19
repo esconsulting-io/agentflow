@@ -185,10 +185,37 @@ def load_mention_definitions(*, strict: bool = False) -> MentionDiscoveryResult:
         _scan_mention_root(root, result, strict=strict, layer="syncly")
     for root in extension_mention_roots():
         _scan_mention_root(root, result, strict=strict, layer="extension")
+    _validate_registered_provider_references(strict=strict)
     _DISCOVERED = True
     _LAST_DISCOVERY_RESULT = result
     _refresh_caches()
     return result
+
+
+def _validate_registered_provider_references(*, strict: bool) -> None:
+    """Report mention definitions whose required runtime provider is absent."""
+    from framework.mentions.providers import is_mention_provider_registered
+
+    missing_providers: dict[str, list[str]] = {}
+    for definition in _DEFINITIONS.values():
+        if is_mention_provider_registered(definition.provider_key):
+            continue
+        missing_providers.setdefault(definition.provider_key, []).append(definition.key)
+    if not missing_providers:
+        return
+
+    rendered = "; ".join(
+        f"{provider_key}: {', '.join(sorted(mention_keys))}"
+        for provider_key, mention_keys in sorted(missing_providers.items())
+    )
+    message = f"Mention definitions reference unregistered required providers: {rendered}"
+    if strict:
+        raise ValueError(message)
+    logger.warning(
+        message,
+        event="mention.discovery.provider_missing",
+        data={"missing_providers": missing_providers},
+    )
 
 
 def get_builtin_mention_definitions() -> tuple[MentionDefinition, ...]:

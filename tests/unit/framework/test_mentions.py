@@ -28,6 +28,7 @@ from app.endpoints.mention_types import (
 )
 from app.endpoints.shared import AgentConfigUpdate
 from framework.context.resolvers.dynamic_mentions import resolve_dynamic_mention_entities
+from framework.mentions import defaults as mention_defaults
 from framework.mentions.catalog import get_mention_type, list_mention_types, mention_type_to_dict
 from framework.mentions.defaults import get_builtin_mention_definitions
 from framework.mentions.models import (
@@ -1561,6 +1562,7 @@ async def test_data_object_catalog_route_preserves_unsupported_diagnostics(monke
 
     monkeypatch.setattr(mention_types_endpoint, "_require_mention_type_admin", allow_admin)
     monkeypatch.setattr(mention_types_endpoint, "set_request_tool_context", bind_context)
+    monkeypatch.setattr(mention_types_endpoint, "is_mention_provider_registered", lambda _provider_key: True)
     monkeypatch.setattr(
         mention_types_endpoint,
         "_get_syncly_data_object_provider",
@@ -1574,6 +1576,116 @@ async def test_data_object_catalog_route_preserves_unsupported_diagnostics(monke
     assert "primary_key_field" not in result[0].model_dump(mode="json")
     assert result[1].mention_unsupported_reason_code == "primary_key_required"
     assert result[1].fields == []
+
+
+@pytest.mark.asyncio
+async def test_data_object_routes_report_missing_optional_provider_without_claiming_selectability(monkeypatch):
+    log_calls: list[tuple[str, str | None, dict | None]] = []
+
+    async def allow_admin(_current_user):
+        return None
+
+    async def bind_context(**_kwargs):
+        return None
+
+    def missing_provider():
+        raise MentionProviderError("provider is not registered")
+
+    def capture_warning(message, *, event=None, data=None):
+        log_calls.append((message, event, data))
+
+    monkeypatch.setattr(mention_types_endpoint, "_require_mention_type_admin", allow_admin)
+    monkeypatch.setattr(mention_types_endpoint, "set_request_tool_context", bind_context)
+    monkeypatch.setattr(
+        mention_types_endpoint,
+        "_get_syncly_data_object_provider",
+        missing_provider,
+    )
+    monkeypatch.setattr(mention_types_endpoint, "is_mention_provider_registered", lambda _provider_key: False)
+    monkeypatch.setattr(mention_types_endpoint.logger, "warning", capture_warning)
+
+    catalog = await get_mention_data_object_catalog(SimpleNamespace(), None)
+    selectable = await get_mention_data_objects(SimpleNamespace(), None)
+
+    assert [item.model_dump(mode="json") for item in catalog] == [
+        {
+            "slug": "_syncly_data_object_provider",
+            "name": "Syncly data-object provider",
+            "object_type": "managed",
+            "mention_supported": False,
+            "mention_unsupported_reason_code": "provider_not_registered",
+            "mention_unsupported_reason": (
+                "The Syncly data-object mention provider is not registered in this deployment. "
+                "Enable the Syncly content pack only when its GraphQL companion is available."
+            ),
+            "primary_key_fields": [],
+            "fields": [],
+            "warnings": [],
+        }
+    ]
+    assert selectable == []
+    assert len(log_calls) == 2
+    assert {call[1] for call in log_calls} == {"mention.data_object_catalog.unavailable"}
+    assert {call[2]["reason_code"] for call in log_calls if call[2] is not None} == {"provider_not_registered"}
+
+
+@pytest.mark.asyncio
+async def test_data_object_catalog_reports_redacted_provider_runtime_error(monkeypatch):
+    async def allow_admin(_current_user):
+        return None
+
+    async def bind_context(**_kwargs):
+        return None
+
+    async def fail_catalog():
+        raise MentionProviderError("GraphQL failed with authorization: Bearer super-secret-token-value")
+
+    monkeypatch.setattr(mention_types_endpoint, "_require_mention_type_admin", allow_admin)
+    monkeypatch.setattr(mention_types_endpoint, "set_request_tool_context", bind_context)
+    monkeypatch.setattr(mention_types_endpoint, "is_mention_provider_registered", lambda _provider_key: True)
+    monkeypatch.setattr(
+        mention_types_endpoint,
+        "_get_syncly_data_object_provider",
+        lambda: SimpleNamespace(list_data_objects=fail_catalog),
+    )
+    monkeypatch.setattr(mention_types_endpoint.logger, "warning", lambda *_args, **_kwargs: None)
+
+    result = await get_mention_data_object_catalog(SimpleNamespace(), None)
+
+    assert len(result) == 1
+    assert result[0].mention_supported is False
+    assert result[0].mention_unsupported_reason_code == "provider_runtime_error"
+    assert result[0].mention_unsupported_reason == (
+        "The Syncly data-object catalog request failed: GraphQL failed with authorization: [REDACTED]"
+    )
+    assert "super-secret-token-value" not in result[0].mention_unsupported_reason
+
+
+@pytest.mark.asyncio
+async def test_data_object_catalog_distinguishes_invalid_registered_provider(monkeypatch):
+    async def allow_admin(_current_user):
+        return None
+
+    async def bind_context(**_kwargs):
+        return None
+
+    def invalid_provider():
+        raise MentionProviderError("Registered provider has an incompatible implementation.")
+
+    monkeypatch.setattr(mention_types_endpoint, "_require_mention_type_admin", allow_admin)
+    monkeypatch.setattr(mention_types_endpoint, "set_request_tool_context", bind_context)
+    monkeypatch.setattr(mention_types_endpoint, "is_mention_provider_registered", lambda _provider_key: True)
+    monkeypatch.setattr(mention_types_endpoint, "_get_syncly_data_object_provider", invalid_provider)
+    monkeypatch.setattr(mention_types_endpoint.logger, "warning", lambda *_args, **_kwargs: None)
+
+    result = await get_mention_data_object_catalog(SimpleNamespace(), None)
+
+    assert len(result) == 1
+    assert result[0].mention_unsupported_reason_code == "provider_contract_error"
+    assert result[0].mention_unsupported_reason == (
+        "The registered Syncly data-object mention provider is invalid: "
+        "Registered provider has an incompatible implementation."
+    )
 
 
 @pytest.mark.asyncio
@@ -1592,6 +1704,7 @@ async def test_legacy_data_object_route_returns_only_selectable_objects_and_fiel
 
     monkeypatch.setattr(mention_types_endpoint, "_require_mention_type_admin", allow_admin)
     monkeypatch.setattr(mention_types_endpoint, "set_request_tool_context", bind_context)
+    monkeypatch.setattr(mention_types_endpoint, "is_mention_provider_registered", lambda _provider_key: True)
     monkeypatch.setattr(
         mention_types_endpoint,
         "_get_syncly_data_object_provider",
@@ -2219,3 +2332,55 @@ def test_standalone_agentflow_has_generic_mention_providers():
     assert get_provider("http").custom_config_available is False
     assert get_provider("knowledge_base").custom_config_available is False
     assert get_provider("file").custom_config_available is False
+
+
+def test_mention_discovery_logs_unregistered_required_provider(monkeypatch):
+    definition = MentionDefinition(
+        id="system:support_ticket",
+        key="support_ticket",
+        label="Support ticket",
+        provider_key="missing_provider",
+    )
+    log_calls: list[tuple[str, str | None, dict | None]] = []
+
+    monkeypatch.setattr(mention_defaults, "_DEFINITIONS", {definition.key: definition})
+    monkeypatch.setattr(
+        "framework.mentions.providers.is_mention_provider_registered",
+        lambda provider_key: provider_key != "missing_provider",
+    )
+    monkeypatch.setattr(
+        mention_defaults.logger,
+        "warning",
+        lambda message, *, event=None, data=None: log_calls.append((message, event, data)),
+    )
+
+    mention_defaults._validate_registered_provider_references(strict=False)
+
+    assert log_calls == [
+        (
+            "Mention definitions reference unregistered required providers: missing_provider: support_ticket",
+            "mention.discovery.provider_missing",
+            {"missing_providers": {"missing_provider": ["support_ticket"]}},
+        )
+    ]
+
+
+def test_strict_mention_discovery_rejects_unregistered_required_provider(monkeypatch):
+    definition = MentionDefinition(
+        id="system:support_ticket",
+        key="support_ticket",
+        label="Support ticket",
+        provider_key="missing_provider",
+    )
+
+    monkeypatch.setattr(mention_defaults, "_DEFINITIONS", {definition.key: definition})
+    monkeypatch.setattr(
+        "framework.mentions.providers.is_mention_provider_registered",
+        lambda provider_key: provider_key != "missing_provider",
+    )
+
+    with pytest.raises(
+        ValueError,
+        match="unregistered required providers: missing_provider: support_ticket",
+    ):
+        mention_defaults._validate_registered_provider_references(strict=True)
