@@ -41,8 +41,13 @@ def _enable_llmobs() -> None:
         ml_app = os.environ.get("DD_LLMOBS_ML_APP") or os.environ.get("DD_SERVICE") or "agentflow"
         LLMObs.enable(ml_app=ml_app)
         logger.info(f"Datadog LLM Observability enabled (ml_app={ml_app})")
-    except (ImportError, RuntimeError, OSError):
-        logger.warning("Failed to enable Datadog LLM Observability", exc_info=True)
+    except (ImportError, OSError, RuntimeError, ValueError) as error:
+        logger.warning(
+            "Failed to enable Datadog LLM Observability",
+            event="llmobs.enable_failed",
+            data={"error_type": type(error).__name__},
+            exc_info=True,
+        )
 
 
 @asynccontextmanager
