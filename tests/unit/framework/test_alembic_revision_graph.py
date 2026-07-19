@@ -4,6 +4,8 @@ from alembic.script import ScriptDirectory
 _ARTIFACT_REVIEW_REVISION = "0146_backfill_artifact_review_markers"
 _DATABASE_TELEMETRY_REVISION = "0148_database_query_telemetry"
 _ARTIFACT_REVIEW_MERGE_REVISION = "0149_merge_artifact_review_heads"
+_PROMPT_CHIP_ICON_REVISION = "0147_prompt_chip_icons"
+_PROMPT_CHIP_ICON_MERGE_REVISION = "0150_merge_prompt_chip_icon_heads"
 
 
 def _script_directory() -> ScriptDirectory:
@@ -50,6 +52,23 @@ def test_artifact_review_merge_runs_pending_backfill_after_database_telemetry() 
         for step in script._upgrade_revs(_ARTIFACT_REVIEW_MERGE_REVISION, _DATABASE_TELEMETRY_REVISION)
     ]
     assert upgrade_revisions == [_ARTIFACT_REVIEW_REVISION, _ARTIFACT_REVIEW_MERGE_REVISION]
+
+
+def test_prompt_chip_icon_merge_runs_pending_data_migration_after_artifact_review_merge() -> None:
+    script = _script_directory()
+    merge_revision = script.get_revision(_PROMPT_CHIP_ICON_MERGE_REVISION)
+
+    assert _down_revisions(merge_revision) == (
+        _ARTIFACT_REVIEW_MERGE_REVISION,
+        _PROMPT_CHIP_ICON_REVISION,
+    )
+    assert _PROMPT_CHIP_ICON_REVISION not in _ancestors(script, _ARTIFACT_REVIEW_MERGE_REVISION)
+
+    upgrade_revisions = [
+        step.revision.revision
+        for step in script._upgrade_revs(_PROMPT_CHIP_ICON_MERGE_REVISION, _ARTIFACT_REVIEW_MERGE_REVISION)
+    ]
+    assert upgrade_revisions == [_PROMPT_CHIP_ICON_REVISION, _PROMPT_CHIP_ICON_MERGE_REVISION]
 
 
 def test_merge_revisions_do_not_reference_ancestor_and_descendant() -> None:
