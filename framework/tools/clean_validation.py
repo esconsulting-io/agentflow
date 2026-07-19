@@ -17,7 +17,17 @@ from types import UnionType
 from typing import Annotated, Any, Literal, Union, get_args, get_origin, get_type_hints
 import warnings
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, create_model
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StrictBool,
+    StrictFloat,
+    StrictInt,
+    StrictStr,
+    ValidationError,
+    create_model,
+)
 from pydantic.fields import FieldInfo
 
 from framework.exceptions import MalformedSchemaError, ToolValidationError
@@ -30,8 +40,17 @@ _JSON_SCHEMA_TYPE_TO_PYTHON: dict[str, Any] = {
     "integer": int,
     "number": float,
     "boolean": bool,
+    "null": type(None),
     "object": dict[str, Any],
     "array": list[Any],
+}
+
+_STRICT_JSON_SCHEMA_TYPE_TO_PYTHON: dict[str, Any] = {
+    "string": StrictStr,
+    "integer": StrictInt,
+    "number": StrictFloat,
+    "boolean": StrictBool,
+    "null": type(None),
 }
 
 _NAME_ERROR_PATTERN = re.compile(r"name '([^']+)' is not defined")
@@ -152,15 +171,45 @@ def _inline_local_refs(node: Any, defs: dict[str, Any], ref_stack: tuple[str, ..
     return {key: _inline_local_refs(value, defs, ref_stack) for key, value in node.items()}
 
 
-def _json_schema_to_python_type(prop_name: str, prop_schema: dict[str, Any]) -> Any:
+def _json_schema_to_python_type(
+    prop_name: str,
+    prop_schema: dict[str, Any],
+    *,
+    strict_primitives: bool = False,
+) -> Any:
     """
     Map a limited JSON-schema property definition to a Python type.
 
     Supports:
     - primitive `type`
+    - `anyOf` unions composed of supported JSON types
     - `enum` for constrained values (mapped to Literal)
     - array item typing for simple primitives/enums
+    - object value typing through `additionalProperties`
     """
+    any_of = prop_schema.get("anyOf")
+    if any_of is not None:
+        if not isinstance(any_of, list) or not any_of:
+            raise MalformedSchemaError(f"OpenAI tool schema anyOf for '{prop_name}' must be a non-empty list")
+        union_types: list[Any] = []
+        for index, branch in enumerate(any_of):
+            if not isinstance(branch, dict):
+                raise MalformedSchemaError(
+                    f"OpenAI tool schema anyOf branch {index} for '{prop_name}' must be an object"
+                )
+            branch_type = _json_schema_to_python_type(
+                f"{prop_name}.anyOf[{index}]",
+                branch,
+                strict_primitives=True,
+            )
+            # Strict recursion raises for unsupported types at any nesting depth
+            # before a permissive ``Any`` can enter the union.
+            if branch_type not in union_types:
+                union_types.append(branch_type)
+        if len(union_types) == 1:
+            return union_types[0]
+        return Union.__getitem__(tuple(union_types))
+
     enum_values = prop_schema.get("enum")
     if isinstance(enum_values, list) and enum_values:
         try:
@@ -173,13 +222,33 @@ def _json_schema_to_python_type(prop_name: str, prop_schema: dict[str, Any]) -> 
     if json_type == "array":
         item_schema = prop_schema.get("items")
         if isinstance(item_schema, dict):
-            item_type = _json_schema_to_python_type(f"{prop_name}[]", item_schema)
+            item_type = _json_schema_to_python_type(
+                f"{prop_name}[]",
+                item_schema,
+                strict_primitives=strict_primitives,
+            )
             try:
                 return list[item_type]
             except (json.JSONDecodeError, KeyError, TypeError):
                 return list[Any]
         return list[Any]
 
+    if json_type == "object":
+        additional_properties = prop_schema.get("additionalProperties")
+        if isinstance(additional_properties, dict):
+            value_type = _json_schema_to_python_type(
+                f"{prop_name}.*",
+                additional_properties,
+                strict_primitives=strict_primitives,
+            )
+            return dict[str, value_type]
+        return dict[str, Any]
+
+    if strict_primitives:
+        strict_type = _STRICT_JSON_SCHEMA_TYPE_TO_PYTHON.get(json_type, Any)
+        if strict_type is Any:
+            raise MalformedSchemaError(f"OpenAI tool schema type for '{prop_name}' is not supported: {json_type!r}")
+        return strict_type
     return _JSON_SCHEMA_TYPE_TO_PYTHON.get(json_type, Any)
 
 

@@ -2168,6 +2168,167 @@ async def test_dry_run_validates_args_schema_before_sandbox_execution(monkeypatc
     assert "Missing required parameter 'value'" in exc_info.value.detail["message"]
 
 
+@pytest.mark.asyncio
+async def test_dry_run_infers_and_executes_keyword_only_python_schema(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured_kwargs: dict[str, Any] = {}
+
+    async def fake_require_agent_control_plane_admin(_current_user):
+        return None
+
+    class FakeSecureExecutor:
+        def __init__(self, timeout: float = 10.0, *, mode: str = "auto") -> None:  # noqa: ARG002
+            pass
+
+        def execute_securely(self, _code, _function_name, _args, kwargs):
+            captured_kwargs.update(kwargs)
+            return SimpleNamespace(
+                success=True,
+                result={"query": kwargs["query"], "limit": kwargs.get("limit", 5)},
+                execution_time=0.001,
+                error=None,
+            )
+
+    monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
+    monkeypatch.setattr(tool_module, "SecureExecutor", FakeSecureExecutor)
+
+    response = await management.dry_run_tool(
+        ToolDryRunRequest(
+            function_code=(
+                "def _dry_run_tool(*, query: str, limit: int = 5) -> dict:\n"
+                "    return {'query': query, 'limit': limit}\n"
+            ),
+            arguments={"query": "renewals"},
+        ),
+        id="agent-main",
+        current_user=_user_principal(),
+    )
+
+    assert response == {"success": True, "result": {"query": "renewals", "limit": 5}}
+    assert captured_kwargs == {"query": "renewals"}
+
+
+@pytest.mark.asyncio
+async def test_dry_run_executes_same_top_level_function_used_for_schema_inference(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured_function_names: list[str] = []
+
+    async def fake_require_agent_control_plane_admin(_current_user):
+        return None
+
+    class FakeSecureExecutor:
+        def __init__(self, timeout: float = 10.0, *, mode: str = "auto") -> None:  # noqa: ARG002
+            pass
+
+        def execute_securely(self, _code, function_name, _args, kwargs):
+            captured_function_names.append(function_name)
+            return SimpleNamespace(
+                success=True,
+                result={"query": kwargs["query"]},
+                execution_time=0.001,
+                error=None,
+            )
+
+    monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
+    monkeypatch.setattr(tool_module, "SecureExecutor", FakeSecureExecutor)
+
+    response = await management.dry_run_tool(
+        ToolDryRunRequest(
+            function_code=(
+                "class Helper:\n"
+                "    def nested_method(self, value: int) -> int:\n"
+                "        return value\n\n"
+                "def _dry_run_tool(*, query: str) -> dict:\n"
+                "    return {'query': query}\n"
+            ),
+            arguments={"query": "renewals"},
+        ),
+        id="agent-main",
+        current_user=_user_principal(),
+    )
+
+    assert response == {"success": True, "result": {"query": "renewals"}}
+    assert captured_function_names == ["_dry_run_tool"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("function_code", "message"),
+    [
+        ("async def _dry_run_tool(*, query: str): return query", "must be synchronous"),
+        ("def _dry_run_tool(query: str, /): return query", "positional-only parameters are unsupported"),
+        ("def _dry_run_tool(*args): return args", "may not declare *args or **kwargs"),
+        ("def _dry_run_tool(**kwargs): return kwargs", "may not declare *args or **kwargs"),
+        ("def _dry_run_tool(value: complex): return value", "Unsupported generated tool annotation"),
+        (
+            "def _dry_run_tool(value: set[str]): return value",
+            "Unsupported generated tool container annotation",
+        ),
+    ],
+)
+async def test_dry_run_rejects_unsupported_python_signatures_before_execution(
+    monkeypatch: pytest.MonkeyPatch,
+    function_code: str,
+    message: str,
+) -> None:
+    async def fake_require_agent_control_plane_admin(_current_user):
+        return None
+
+    monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await management.dry_run_tool(
+            ToolDryRunRequest(function_code=function_code, arguments={"query": "renewals"}),
+            id="agent-main",
+            current_user=_user_principal(),
+        )
+
+    assert exc_info.value.status_code == 422
+    assert message in exc_info.value.detail
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "function_code",
+    [
+        "def _dry_run_tool(query): return query",
+        "def _dry_run_tool(query: complex): return query",
+    ],
+)
+async def test_dry_run_uses_explicit_schema_without_inferring_python_annotations(
+    monkeypatch: pytest.MonkeyPatch,
+    function_code: str,
+) -> None:
+    async def fake_require_agent_control_plane_admin(_current_user):
+        return None
+
+    class FakeSecureExecutor:
+        def __init__(self, timeout: float = 10.0, *, mode: str = "auto") -> None:  # noqa: ARG002
+            pass
+
+        def execute_securely(self, _code, _function_name, _args, kwargs):
+            return SimpleNamespace(success=True, result=kwargs["query"], execution_time=0.001, error=None)
+
+    monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_agent_control_plane_admin)
+    monkeypatch.setattr(tool_module, "SecureExecutor", FakeSecureExecutor)
+
+    response = await management.dry_run_tool(
+        ToolDryRunRequest(
+            function_code=function_code,
+            args_schema={
+                "type": "object",
+                "properties": {"query": {"type": "string"}},
+                "required": ["query"],
+            },
+            arguments={"query": "renewals"},
+        ),
+        id="agent-main",
+        current_user=_user_principal(),
+    )
+
+    assert response == {"success": True, "result": "renewals"}
+
+
 def _fake_mcp_tool(*, server_id: str | None) -> SimpleNamespace:
     """Minimal runtime-tool stand-in carrying just what _build_tool_info reads."""
     return SimpleNamespace(

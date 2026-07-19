@@ -10,16 +10,19 @@ from framework.models.enums import ExecutionType
 from framework.services.subagent_service import InvalidToolAssignmentsError
 
 
-def test_sub_agent_mutation_requests_reject_unknown_fields() -> None:
-    with pytest.raises(ValidationError, match="prompt_block_ids"):
+@pytest.mark.parametrize("field_name", ["prompt_block_ids", "system_prompt", "custom_instructions"])
+def test_sub_agent_mutation_requests_reject_unknown_prompt_authority_fields(field_name: str) -> None:
+    with pytest.raises(ValidationError, match=field_name):
         subagents.SubAgentCreateRequest(
             name="Research helper",
             description="Researches an account",
-            prompt_block_ids=["stale-field"],
+            **{field_name: ["stale-field"] if field_name == "prompt_block_ids" else "legacy prompt"},
         )
 
-    with pytest.raises(ValidationError, match="prompt_block_ids"):
-        subagents.SubAgentUpdateRequest(prompt_block_ids=["stale-field"])
+    with pytest.raises(ValidationError, match=field_name):
+        subagents.SubAgentUpdateRequest(
+            **{field_name: ["stale-field"] if field_name == "prompt_block_ids" else "legacy prompt"}
+        )
 
 
 @pytest.mark.parametrize(
@@ -187,6 +190,46 @@ def test_sub_agent_mutation_requests_reject_null_assignment_lists(request_model,
 
     with pytest.raises(ValidationError, match="cannot be null"):
         request_model(**kwargs)
+
+
+def test_sub_agent_assignment_openapi_does_not_advertise_null() -> None:
+    for request_model in (subagents.SubAgentCreateRequest, subagents.SubAgentUpdateRequest):
+        properties = request_model.model_json_schema()["properties"]
+        for field_name in ("tool_ids", "kb_ids", "skill_ids", "artifact_ids", "parent_ids"):
+            assert properties[field_name]["type"] == "array"
+        assert properties["tool_approval_overrides"]["type"] == "object"
+
+
+@pytest.mark.parametrize(
+    "field_name",
+    [
+        "name",
+        "label",
+        "description",
+        "llm_config",
+        "icon",
+        "icon_type",
+        "icon_color",
+        "animation_type",
+        "enable_reflection",
+        "require_approval",
+        "voice",
+        "style",
+        "verbosity",
+        "tool_approval_overrides",
+    ],
+)
+def test_sub_agent_update_rejects_ambiguous_null_fields(field_name: str) -> None:
+    with pytest.raises(ValidationError, match="cannot be null"):
+        subagents.SubAgentUpdateRequest(**{field_name: None})
+
+
+def test_sub_agent_update_openapi_only_advertises_prompt_chip_null_reset() -> None:
+    properties = subagents.SubAgentUpdateRequest.model_json_schema()["properties"]
+
+    assert {variant.get("type") for variant in properties["prompt_chips"]["anyOf"]} == {"array", "null"}
+    for field_name in ("name", "label", "description", "llm_config", "enable_reflection", "require_approval"):
+        assert "anyOf" not in properties[field_name]
 
 
 @pytest.mark.parametrize("request_model", [subagents.SubAgentCreateRequest, subagents.SubAgentUpdateRequest])

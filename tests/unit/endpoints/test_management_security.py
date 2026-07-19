@@ -132,6 +132,127 @@ async def test_persist_tool_disabled_outside_non_production(monkeypatch: pytest.
     assert exc_info.value.status_code == 403
 
 
+@pytest.mark.asyncio
+async def test_persist_generated_tool_accepts_keyword_only_function(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def allow_admin(_current_user):
+        return None
+
+    output_path = tmp_path / "tools" / "user" / "renewal_lookup.py"
+    monkeypatch.setattr(management_endpoints, "_require_agent_control_plane_admin", allow_admin)
+    monkeypatch.setattr(management_endpoints, "_is_non_production_environment", lambda: True)
+    monkeypatch.setattr(management_endpoints, "_resolve_user_tool_path", lambda _request: output_path)
+
+    response = await management_endpoints.persist_tool(
+        _tool_persistence_request(
+            name="renewal_lookup",
+            module_name="renewal_lookup",
+            function_code=(
+                "def renewal_lookup(*, query: str, limit: int = 5) -> dict:\n"
+                "    return {'query': query, 'limit': limit}"
+            ),
+        ),
+        id="MainAgent",
+        current_user=authenticated_principal_fixture(
+            user_id="dev|local-dev-user",
+            tenant_name="syncly",
+            token_scopes=("tools:write",),
+            raw_token=None,
+        ),
+    )
+
+    assert response == {"message": "Tool persisted", "path": str(output_path)}
+    source = output_path.read_text(encoding="utf-8")
+    compile(source, str(output_path), "exec")
+    assert "def renewal_lookup(*, query: str, limit: int = 5)" in source
+
+
+@pytest.mark.asyncio
+async def test_persist_generated_tool_allows_helpers_after_entrypoint(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    async def allow_admin(_current_user):
+        return None
+
+    output_path = tmp_path / "tools" / "user" / "renewal_lookup.py"
+    monkeypatch.setattr(management_endpoints, "_require_agent_control_plane_admin", allow_admin)
+    monkeypatch.setattr(management_endpoints, "_is_non_production_environment", lambda: True)
+    monkeypatch.setattr(management_endpoints, "_resolve_user_tool_path", lambda _request: output_path)
+
+    await management_endpoints.persist_tool(
+        _tool_persistence_request(
+            name="renewal_lookup",
+            module_name="renewal_lookup",
+            function_code=(
+                "def renewal_lookup(query: str) -> str:\n    return normalize(query)\n\n"
+                "def normalize(value: str) -> str:\n    return value.strip()"
+            ),
+        ),
+        id="MainAgent",
+        current_user=authenticated_principal_fixture(
+            user_id="dev|local-dev-user",
+            tenant_name="syncly",
+            token_scopes=("tools:write",),
+            raw_token=None,
+        ),
+    )
+
+    compile(output_path.read_text(encoding="utf-8"), str(output_path), "exec")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("function_code", "message"),
+    [
+        ("async def example_tool(*, query: str): return query", "must be synchronous"),
+        ("def example_tool(query: str, /): return query", "positional-only parameters are unsupported"),
+        ("def example_tool(*args): return args", "may not declare *args or **kwargs"),
+        ("def example_tool(**kwargs): return kwargs", "may not declare *args or **kwargs"),
+        ("def example_tool(value: complex): return value", "Unsupported generated tool annotation"),
+        (
+            "import json\n\ndef example_tool(value: str): return json.loads(value)",
+            "place imports inside the entry or helper function body",
+        ),
+        (
+            "def example_tool(value: tuple[str, ...]): return value",
+            "Unsupported generated tool container annotation",
+        ),
+    ],
+)
+async def test_persist_generated_tool_rejects_unsupported_runtime_signatures(
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    function_code: str,
+    message: str,
+) -> None:
+    async def allow_admin(_current_user):
+        return None
+
+    output_path = tmp_path / "tools" / "user" / "example_tool.py"
+    monkeypatch.setattr(management_endpoints, "_require_agent_control_plane_admin", allow_admin)
+    monkeypatch.setattr(management_endpoints, "_is_non_production_environment", lambda: True)
+    monkeypatch.setattr(management_endpoints, "_resolve_user_tool_path", lambda _request: output_path)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await management_endpoints.persist_tool(
+            _tool_persistence_request(function_code=function_code),
+            id="MainAgent",
+            current_user=authenticated_principal_fixture(
+                user_id="dev|local-dev-user",
+                tenant_name="syncly",
+                token_scopes=("tools:write",),
+                raw_token=None,
+            ),
+        )
+
+    assert exc_info.value.status_code == 422
+    assert message in exc_info.value.detail
+    assert not output_path.exists()
+
+
 def test_tool_update_payload_rejects_null_secure_execution() -> None:
     """``ToolUpdateRequest.secure_execution`` is ``bool | None`` so a client
     can serialize ``{"secure_execution": null}``. The previous ``is False``

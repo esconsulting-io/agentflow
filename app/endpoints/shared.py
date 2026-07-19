@@ -5,7 +5,7 @@ from collections.abc import Awaitable, Callable
 from datetime import datetime, timezone
 import json
 import re
-from typing import Annotated, Any, Literal, cast
+from typing import Annotated, Any, Literal, Self, cast
 import uuid
 
 from fastapi import HTTPException, status
@@ -19,6 +19,7 @@ from pydantic import (
     field_validator,
     model_validator,
 )
+from pydantic.json_schema import SkipJsonSchema
 
 from app.endpoints.principal_guards import (
     MACHINE_PROMPT_BLOCK_SYSTEM_SCOPE,
@@ -1797,25 +1798,38 @@ class AgentConfigUpdate(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    description: str | None = None
-    icon: str | None = None
-    icon_type: str | None = None
-    icon_color: str | None = None
-    llm_config: dict[str, Any] | None = None
-    additional_context: dict[str, Any] | None = None
-    max_turns: int | None = None
-    voice: str | None = None
-    style: str | None = None
-    verbosity: str | None = None
+    description: str | SkipJsonSchema[None] = None
+    icon: str | SkipJsonSchema[None] = None
+    icon_type: str | SkipJsonSchema[None] = None
+    icon_color: str | SkipJsonSchema[None] = None
+    llm_config: dict[str, Any] | SkipJsonSchema[None] = None
+    additional_context: dict[str, Any] | SkipJsonSchema[None] = None
+    max_turns: int | SkipJsonSchema[None] = None
+    voice: str | SkipJsonSchema[None] = None
+    style: str | SkipJsonSchema[None] = None
+    verbosity: str | SkipJsonSchema[None] = None
     prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
-    enable_reflection: bool | None = None
-    max_reflection_attempts: int | None = None
-    tool_ids: list[str] | None = None
-    kb_ids: list[str] | None = None
-    skill_ids: list[str] | None = None
-    artifact_ids: list[str] | None = None
-    tool_approval_overrides: dict[str, StrictBool] | None = None
+    enable_reflection: bool | SkipJsonSchema[None] = None
+    max_reflection_attempts: int | SkipJsonSchema[None] = None
+    tool_ids: list[str] | SkipJsonSchema[None] = None
+    kb_ids: list[str] | SkipJsonSchema[None] = None
+    skill_ids: list[str] | SkipJsonSchema[None] = None
+    artifact_ids: list[str] | SkipJsonSchema[None] = None
+    tool_approval_overrides: dict[str, StrictBool] | SkipJsonSchema[None] = None
     mention_type_keys: list[str] | None = None
+
+    @model_validator(mode="after")
+    def reject_ambiguous_null_updates(self) -> Self:
+        """Keep omission distinct from the two explicit reset operations."""
+        nullable_fields = {"prompt_chips", "mention_type_keys"}
+        invalid_fields = sorted(
+            field_name for field_name in self.model_fields_set - nullable_fields if getattr(self, field_name) is None
+        )
+        if invalid_fields:
+            raise ValueError(
+                f"Fields cannot be null; omit them to preserve existing values: {', '.join(invalid_fields)}"
+            )
+        return self
 
     @field_validator("tool_ids")
     @classmethod

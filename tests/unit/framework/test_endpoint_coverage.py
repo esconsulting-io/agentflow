@@ -972,6 +972,45 @@ class TestModelOverrideValidation:
         with pytest.raises(ValueError, match="llm_config.model is required"):
             AgentConfigUpdate(llm_config={"model": None})
 
+    @pytest.mark.parametrize(
+        "field_name",
+        [
+            "description",
+            "icon",
+            "icon_type",
+            "icon_color",
+            "llm_config",
+            "additional_context",
+            "max_turns",
+            "voice",
+            "style",
+            "verbosity",
+            "enable_reflection",
+            "max_reflection_attempts",
+            "tool_ids",
+            "kb_ids",
+            "skill_ids",
+            "artifact_ids",
+            "tool_approval_overrides",
+        ],
+    )
+    def test_agent_config_update_rejects_ambiguous_null_fields(self, field_name: str):
+        with pytest.raises(ValidationError, match="cannot be null"):
+            AgentConfigUpdate(**{field_name: None})
+
+    def test_agent_config_update_openapi_only_advertises_documented_null_resets(self):
+        properties = AgentConfigUpdate.model_json_schema()["properties"]
+
+        for field_name in ("prompt_chips", "mention_type_keys"):
+            assert "null" in {variant.get("type") for variant in properties[field_name]["anyOf"]}
+        for field_name in ("description", "llm_config", "max_turns", "tool_ids", "tool_approval_overrides"):
+            assert "anyOf" not in properties[field_name]
+
+    @pytest.mark.parametrize("field_name", ["system_prompt", "custom_instructions"])
+    def test_agent_config_update_rejects_legacy_prompt_authority_fields(self, field_name: str):
+        with pytest.raises(ValidationError, match=field_name):
+            AgentConfigUpdate(**{field_name: "legacy prompt"})
+
     def test_agent_config_llm_config_max_tokens_round_trips_and_rejects_invalid(self):
         request = AgentConfigUpdate(llm_config={"model": "openai/gpt-5.4-mini", "temperature": 0.7, "max_tokens": 2048})
         assert request.llm_config == {"model": "openai/gpt-5.4-mini", "temperature": 0.7, "max_tokens": 2048}

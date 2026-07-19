@@ -115,7 +115,7 @@ async def test_sub_agent_responses_expose_effective_chips_and_source() -> None:
         updated_at=now,
     )
 
-    response = await _build_sub_agent_response(agent, [], [], [], _assignments())
+    response = await _build_sub_agent_response(agent, [], [], [], _assignments(), tenant_override=None)
 
     assert response.prompt_chips == []
     assert response.prompt_chips_source == "agent_override"

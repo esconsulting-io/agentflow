@@ -1,6 +1,6 @@
 import pytest
 
-from framework.exceptions import ToolValidationError
+from framework.exceptions import MalformedSchemaError, ToolValidationError
 from framework.models.executable import EventType
 from framework.services.tool_service import (
     ToolData,
@@ -193,6 +193,83 @@ def test_persisted_function_code_tool_validates_provided_args_schema():
 
     with pytest.raises(ToolValidationError, match="Missing required parameter 'value'"):
         tool._parse_and_validate_input({})
+
+
+def test_persisted_function_code_tool_preserves_primitive_union_validation() -> None:
+    tool = tool_runtime_from_data(
+        ToolData(
+            id="tool-runtime-union-schema",
+            name="customer_union_echo",
+            description="Customer union validation probe",
+            function_code="def customer_union_echo(value):\n    return {'value': value}\n",
+            configuration={
+                "secure_execution": False,
+                "args_schema": {
+                    "type": "object",
+                    "properties": {
+                        "value": {
+                            "anyOf": [
+                                {"type": "string"},
+                                {"type": "integer"},
+                                {"type": "null"},
+                            ]
+                        }
+                    },
+                    "required": ["value"],
+                },
+            },
+        )
+    )
+
+    assert tool._parse_and_validate_input({"value": "renewals"}) == {"value": "renewals"}
+    assert tool._parse_and_validate_input({"value": 7}) == {"value": 7}
+    assert tool._parse_and_validate_input({"value": None}) == {"value": None}
+    assert {branch.get("type") for branch in tool.input_schema_openai["properties"]["value"]["anyOf"]} == {
+        "string",
+        "integer",
+        "null",
+    }
+
+    with pytest.raises(ToolValidationError, match="valid string.*valid integer"):
+        tool._parse_and_validate_input({"value": []})
+    with pytest.raises(ToolValidationError):
+        tool._parse_and_validate_input({"value": True})
+
+
+@pytest.mark.parametrize(
+    "unsupported_branch",
+    [
+        {"type": "array", "items": {"type": "unsupported"}},
+        {"type": "object", "additionalProperties": {"type": "unsupported"}},
+    ],
+)
+def test_persisted_function_code_tool_rejects_nested_unsupported_union_schema(
+    unsupported_branch: dict[str, object],
+) -> None:
+    with pytest.raises(MalformedSchemaError, match="is not supported: 'unsupported'"):
+        tool_runtime_from_data(
+            ToolData(
+                id="tool-runtime-invalid-nested-union-schema",
+                name="customer_invalid_union_echo",
+                description="Invalid nested union validation probe",
+                function_code="def customer_invalid_union_echo(value):\n    return {'value': value}\n",
+                configuration={
+                    "secure_execution": False,
+                    "args_schema": {
+                        "type": "object",
+                        "properties": {
+                            "value": {
+                                "anyOf": [
+                                    unsupported_branch,
+                                    {"type": "string"},
+                                ]
+                            }
+                        },
+                        "required": ["value"],
+                    },
+                },
+            )
+        )
 
 
 def test_framework_agents_public_import_exports_subagent():

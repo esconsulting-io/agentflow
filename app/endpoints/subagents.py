@@ -9,11 +9,12 @@ resource assignments remain editable.
 
 import asyncio
 from datetime import datetime
-from typing import Annotated, Any, cast
+from typing import Annotated, Any, Self, cast
 import uuid
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query, status
 from pydantic import BaseModel, ConfigDict, Field, StrictBool, ValidationInfo, field_validator, model_validator
+from pydantic.json_schema import SkipJsonSchema
 
 from app.endpoints.principal_guards import is_tenant_admin_principal, require_tenant_admin_principal
 from app.endpoints.shared import (
@@ -152,15 +153,30 @@ class _SubAgentAssignments(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    tool_ids: list[str] | None = Field(default=None, description="Exact tool catalog IDs to assign")
-    kb_ids: list[str] | None = Field(default=None, description="Exact knowledge base IDs to assign")
-    skill_ids: list[str] | None = Field(default=None, description="List of skill IDs to assign")
-    artifact_ids: list[str] | None = Field(default=None, description="List of artifact type IDs to assign")
-    parent_ids: list[str] | None = Field(default=None, description="Exact active parent agent IDs")
-    tool_approval_overrides: dict[str, StrictBool] | None = Field(
+    tool_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="Exact tool catalog IDs to assign")
+    kb_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="Exact knowledge base IDs to assign")
+    skill_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="List of skill IDs to assign")
+    artifact_ids: list[str] | SkipJsonSchema[None] = Field(
+        default=None, description="List of artifact type IDs to assign"
+    )
+    parent_ids: list[str] | SkipJsonSchema[None] = Field(default=None, description="Exact active parent agent IDs")
+    tool_approval_overrides: dict[str, StrictBool] | SkipJsonSchema[None] = Field(
         default=None,
         description="Per-assignment approval overrides keyed by tool ID",
     )
+
+    @model_validator(mode="after")
+    def reject_null_assignments(self) -> Self:
+        invalid_fields = sorted(
+            field_name
+            for field_name in self.model_fields_set
+            if field_name in _SubAgentAssignments.model_fields and getattr(self, field_name) is None
+        )
+        if invalid_fields:
+            raise ValueError(
+                f"Assignment fields cannot be null; omit them or send a value: {', '.join(invalid_fields)}"
+            )
+        return self
 
     @field_validator("tool_ids")
     @classmethod
@@ -295,20 +311,37 @@ class SubAgentCreateRequest(_SubAgentAssignments):
 class SubAgentUpdateRequest(_SubAgentAssignments):
     """Request model for updating a sub-agent."""
 
-    name: str | None = None
-    label: str | None = Field(default=None, max_length=255, description="Optional display label")
-    description: str | None = None
-    llm_config: dict[str, Any] | None = None
-    icon: str | None = None
-    icon_type: str | None = None
-    icon_color: str | None = None
-    animation_type: str | None = None
-    enable_reflection: StrictBool | None = None
-    require_approval: StrictBool | None = None
-    voice: str | None = None
-    style: str | None = None
-    verbosity: str | None = None
+    name: str | SkipJsonSchema[None] = None
+    label: Annotated[str, Field(max_length=255)] | SkipJsonSchema[None] = Field(
+        default=None,
+        description="Optional display label",
+    )
+    description: str | SkipJsonSchema[None] = None
+    llm_config: dict[str, Any] | SkipJsonSchema[None] = None
+    icon: str | SkipJsonSchema[None] = None
+    icon_type: str | SkipJsonSchema[None] = None
+    icon_color: str | SkipJsonSchema[None] = None
+    animation_type: str | SkipJsonSchema[None] = None
+    enable_reflection: StrictBool | SkipJsonSchema[None] = None
+    require_approval: StrictBool | SkipJsonSchema[None] = None
+    voice: str | SkipJsonSchema[None] = None
+    style: str | SkipJsonSchema[None] = None
+    verbosity: str | SkipJsonSchema[None] = None
     prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
+
+    @model_validator(mode="after")
+    def reject_ambiguous_null_updates(self) -> Self:
+        assignment_fields = set(_SubAgentAssignments.model_fields)
+        invalid_fields = sorted(
+            field_name
+            for field_name in self.model_fields_set - assignment_fields - {"prompt_chips"}
+            if getattr(self, field_name) is None
+        )
+        if invalid_fields:
+            raise ValueError(
+                f"Fields cannot be null; omit them to preserve existing values: {', '.join(invalid_fields)}"
+            )
+        return self
 
     @field_validator("name")
     @classmethod

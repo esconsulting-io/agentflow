@@ -203,6 +203,15 @@ class TestPromptBuilder:
         with pytest.raises(ValueError, match="Unknown static prompt block ids"):
             builder.set_enabled_blocks(["role", "renamed_static_block"])
 
+    def test_set_enabled_blocks_preserves_explicit_caller_order(self):
+        builder = PromptBuilder("MainAgent", role=ExecutionType.AGENT)
+        selected = list(reversed(list(builder.blocks)[:3]))
+
+        builder.set_enabled_blocks(selected)
+
+        assert list(builder.blocks) == selected
+        assert builder.build().blocks_used == selected
+
 
 class TestPromptValidation:
     """Test prompt validation and preview APIs."""

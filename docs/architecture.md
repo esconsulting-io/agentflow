@@ -188,22 +188,23 @@ the prompt:
    `get_agent_blocks(agent_name)` (resolves agent-specific blocks
    declared in each block's frontmatter).
 2. `set_enabled_blocks(ids)` — caller-supplied override (e.g. a
-   tenant prompt configuration).
+   tenant prompt configuration). The explicit list is authoritative,
+   including its order.
 3. `set_block_contents(...)` — per-block content overrides.
-4. `set_custom_instructions(...)` — appended as a trailing block.
-5. `build()` renders enabled blocks in canonical
-   `(order, block_id)` order so two configurations that enable the
-   same set produce byte-identical prompts (keeps provider prompt
-   caches warm across tenants).
+4. `build()` renders default selections in canonical `(order, block_id)`
+   order, while explicit selections preserve the caller's order.
 
-`Agent._do()` emits the static base prompt as the first system
-message (cached via `@cached_property system_prompt` so LiteLLM
-prompt caching stays effective) and a second system message for
+Prompt composition is blocks-only. Agent and sub-agent create/config/update
+requests reject the retired `system_prompt` and `custom_instructions` fields;
+custom prompt text must be represented by a selected Prompt Builder block.
+
+`Agent._do()` emits the assembled static Prompt Builder content as the first
+system message and a second system message for
 per-request additions (datetime, personalization, request context).
 The per-agent-assigned `about_user` block renders the user's escaped
 identity context inside `<about_user>` so it remains clearly scoped
 data instead of markdown-fence text. Response shaping (voice / style /
-verbosity / custom instructions) is agent-owned: every agent renders
+verbosity) is agent-owned: every agent renders
 its own configuration as `<response_preferences>`, with per-call
 overrides merged through the request context.
 

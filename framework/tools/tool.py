@@ -1619,13 +1619,13 @@ class Tool(Executable):
         return await loop.run_in_executor(get_tool_executor(), ctx.run, _call_sync_tool)
 
     def _extract_function_name(self, code: str) -> str:
-        """Extract function name from code."""
+        """Extract the first top-level function exposed by secure tool code."""
         try:
             tree = ast.parse(code)
-            for node in ast.walk(tree):
+            for node in tree.body:
                 if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
                     return node.name
-            raise ValueError("No function definition found in code")
+            raise ValueError("No top-level function definition found in code")
         except Exception as e:
             raise ValueError(f"Failed to extract function name: {e}") from e
 

@@ -407,7 +407,7 @@ async def test_agent_config_rejects_invalid_knowledge_base_ids_before_scalar_upd
 
 
 @pytest.mark.asyncio
-async def test_agent_config_update_persists_icon_color_in_metadata(monkeypatch: pytest.MonkeyPatch):
+async def test_agent_config_update_preserves_omitted_and_clears_null_mention_types(monkeypatch: pytest.MonkeyPatch):
     import importlib
     from pathlib import Path
     import sys
@@ -434,7 +434,11 @@ async def test_agent_config_update_persists_icon_color_in_metadata(monkeypatch: 
 
     db = SimpleNamespace(
         get_agent=AsyncMock(
-            return_value=SimpleNamespace(metadata={"existing": "value"}, is_system_agent=True, name="MainAgent")
+            return_value=SimpleNamespace(
+                metadata={"existing": "value", "mention_type_keys": ["contact"]},
+                is_system_agent=True,
+                name="MainAgent",
+            )
         ),
         update_agent_configuration_in_session=AsyncMock(return_value=SimpleNamespace(id="agent-1")),
         async_session_factory=lambda: _FakeSessionFactory(),
@@ -499,6 +503,19 @@ async def test_agent_config_update_persists_icon_color_in_metadata(monkeypatch: 
         ),
     )
 
+    await management._apply_agent_config_updates(
+        "agent-1",
+        shared.AgentConfigUpdate(description="Updated description", icon_color="green"),
+    )
+
+    preserved_payload = db.update_agent_configuration_in_session.await_args.args[2]
+    assert preserved_payload["metadata"] == {
+        "existing": "value",
+        "mention_type_keys": ["contact"],
+        "icon_color": "green",
+    }
+
+    db.update_agent_configuration_in_session.reset_mock()
     response = await management._apply_agent_config_updates(
         "agent-1",
         shared.AgentConfigUpdate(
@@ -506,6 +523,7 @@ async def test_agent_config_update_persists_icon_color_in_metadata(monkeypatch: 
             icon="cpu_chip",
             icon_color="green",
             prompt_chips=None,
+            mention_type_keys=None,
             tool_ids=[tool_id],
             kb_ids=[kb_id],
             skill_ids=[skill_id],

@@ -449,9 +449,9 @@ class PromptBuilder:
     def _ensure_known_blocks(self, enabled_block_ids: list[str]) -> None:
         """Load any requested static blocks that aren't in the agent's defaults.
 
-        Newly loaded blocks are re-sorted into canonical position so
-        ``self.blocks`` iteration order tracks registry ``order`` regardless
-        of the order they appeared in ``enabled_block_ids``.
+        Registry order is used only while completing the available block map.
+        ``set_enabled_blocks`` then rebuilds the selected map in the caller's
+        explicit ``enabled_block_ids`` order.
         """
         added = False
         for block_id in validate_prompt_block_ids(enabled_block_ids, field_name="block_ids"):

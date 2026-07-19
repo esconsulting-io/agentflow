@@ -74,7 +74,6 @@ from framework.decorators import sub_agent
     name="ResearchAgent",
     parents=[MAIN_AGENT_NAME],         # list[str] — parent agent(s) that can invoke me
     description="Performs research tasks",
-    system_prompt="You are a research agent...",
     enable_reflection=False,
 )
 class ResearchAgent(SubAgent):         # Must inherit SubAgent, NOT Agent
@@ -102,7 +101,7 @@ new agents and sub-agents; it is product guidance, not a type or eligibility rul
 such as reflection are not catalog tools or `agent_tools` assignments; their agent config flag is the sole gate. API
 `tool_count` fields count active direct assignments only, excluding flag-only capabilities and related sub-agents.
 
-Key parameters: `name`, `label`, `description`, `parents` (parent agent names), `system_prompt`, `llm_config`, `reasoning_effort`, `max_tokens`, `icon`, `icon_type`, `enable_reflection`, `require_approval`, `custom_instructions`, `additional_context_for_prompt`, `evictable` (defaults to `True`; see *Sub-Agent Output Eviction* below), plus `voice` and `style` defaults pulled from `framework/personalization.py` (persisted on the `agents.voice` / `agents.style` columns added in `0059_agent_voice_style_defaults.py`). Parent agents can override a sub-agent invocation's `voice` / `style` per call through the sub-agent tool schema. Planning is instruction-driven and exposed through normally registered tools. Retrieval is not an agent capability flag: request-scoped KB context comes from the `knowledge_bases` request field, and direct/model-callable retrieval is exposed through normally registered or assigned tools.
+Key parameters: `name`, `label`, `description`, `parents` (parent agent names), `llm_config`, `icon`, `icon_type`, `enable_reflection`, `require_approval`, `additional_context_for_prompt`, `evictable` (defaults to `True`; see *Sub-Agent Output Eviction* below), plus `voice`, `style`, and `verbosity` defaults pulled from `framework/personalization.py`. Prompt text is blocks-only: use targeted Prompt Builder blocks instead of the retired `system_prompt` / `custom_instructions` fields. Parent agents can override a sub-agent invocation's `voice` / `style` / `verbosity` per call through the sub-agent tool schema. Planning is instruction-driven and exposed through normally registered tools. Retrieval is not an agent capability flag: request-scoped KB context comes from the `knowledge_bases` request field, and direct/model-callable retrieval is exposed through normally registered or assigned tools.
 
 ### Sub-Agent Output Eviction
 Sub-agent invocations satisfy the tool-protocol surface but bypass the `register_cached_tool` summarizer registry, so
@@ -118,8 +117,8 @@ mutated, and the sub-agent context block in `prompts/static/25-sub_agent_context
 keep their final response focused.
 
 ### Response Personalization
-Response shaping is agent-owned. The `agents.voice` / `agents.style` / `agents.verbosity` /
-`agents.custom_instructions` columns are the single source: every agent renders its own configuration as a
+Response shaping is agent-owned. The `agents.voice` / `agents.style` / `agents.verbosity` columns are the single
+source: every agent renders its own configuration as a
 `<response_preferences>` system block (`_build_agent_response_preferences_block`), and per-call overrides —
 chat request fields or the sub-agent tool schema — merge into `RuntimeContext.agent_response_preferences`.
 User settings carry identity context only (`settings.personalization.aboutUser`, validated by

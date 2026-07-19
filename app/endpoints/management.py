@@ -15,6 +15,7 @@ import asyncio
 import copy
 from dataclasses import dataclass
 from datetime import datetime
+import json
 from pathlib import Path as FilesystemPath
 import re
 from typing import Annotated, Any
@@ -1410,7 +1411,7 @@ async def patch_agent_config(
     """
     Update main agent configuration (partial update, authenticated).
 
-    Allows updating system prompt, LLM settings, and knowledge base assignments.
+    Allows updating agent-owned settings and resource assignments. Prompt composition is managed by Prompt Builder.
     Requires authentication.
     """
     await _require_agent_control_plane_admin(current_user)
@@ -1830,51 +1831,106 @@ async def register_tool(
 # -----------------------------------------------------------------------------
 
 
-def _build_args_schema_from_code(code_str: str) -> dict:
-    """Parse a Python function and return a JSON Schema dict for its parameters.
-
-    Raises ``SyntaxError`` or ``ValueError`` when the generated code cannot
-    produce a tool schema.
-    """
+def _python_tool_entry_function(code_str: str) -> tuple[ast.Module, ast.FunctionDef | ast.AsyncFunctionDef]:
+    """Return the first top-level function, matching ``Tool`` runtime dispatch."""
     tree = ast.parse(code_str)
-    func = None
-    for node in ast.walk(tree):
-        if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef):
-            func = node
-            break
-    if not func:
+    func = next(
+        (node for node in tree.body if isinstance(node, ast.FunctionDef | ast.AsyncFunctionDef)),
+        None,
+    )
+    if func is None:
         raise ValueError("Generated tool code does not define a function")
+    if isinstance(func, ast.AsyncFunctionDef):
+        raise ValueError("Generated Python tools must be synchronous; async function_code is not supported")
+    if func.args.posonlyargs:
+        raise ValueError(
+            "Generated tool parameters must be keyword-callable; positional-only parameters are unsupported"
+        )
+    if func.args.vararg is not None or func.args.kwarg is not None:
+        raise ValueError("Generated tool functions may not declare *args or **kwargs")
+    return tree, func
+
+
+def _build_args_schema_from_code(code_str: str, *, require_annotations: bool = True) -> dict:
+    """Infer an exact JSON Schema from the Python tool runtime's entry function.
+
+    ``Tool`` dispatches the first top-level function with keyword arguments.
+    Helper functions may follow that entrypoint; this function intentionally
+    does not impose the generator prompt's single-function preference on the
+    more general dry-run runtime.
+    """
+    _, func = _python_tool_entry_function(code_str)
     properties = {}
     required = []
 
-    def map_type(ann: str) -> str:
-        t = ann.lower()
-        if t in {"int", "float"}:
-            return "number"
-        if t in {"str", "path", "text"}:
-            return "string"
-        if t in {"bool", "boolean"}:
-            return "boolean"
-        if t in {"list", "tuple", "set", "sequence"}:
-            return "array"
-        if t in {"dict", "mapping"}:
-            return "object"
-        return "string"
+    def annotation_name(annotation: ast.expr) -> str | None:
+        if isinstance(annotation, ast.Name):
+            return annotation.id
+        if isinstance(annotation, ast.Attribute):
+            prefix = annotation_name(annotation.value)
+            return f"{prefix}.{annotation.attr}" if prefix else annotation.attr
+        return None
 
-    for arg in func.args.args:
+    def union_members(annotation: ast.expr) -> list[ast.expr]:
+        if isinstance(annotation, ast.BinOp) and isinstance(annotation.op, ast.BitOr):
+            return [*union_members(annotation.left), *union_members(annotation.right)]
+        return [annotation]
+
+    def schema_for_annotation(annotation: ast.expr) -> dict[str, Any]:
+        members = union_members(annotation)
+        if len(members) > 1:
+            schemas = [schema_for_annotation(member) for member in members]
+            unique_schemas = list(dict.fromkeys(json.dumps(schema, sort_keys=True) for schema in schemas))
+            return {"anyOf": [json.loads(schema) for schema in unique_schemas]}
+
+        annotation = members[0]
+        if isinstance(annotation, ast.Constant) and annotation.value is None:
+            return {"type": "null"}
+
+        name = annotation_name(annotation)
+        if name == "str":
+            return {"type": "string"}
+        if name == "int":
+            return {"type": "integer"}
+        if name == "float":
+            return {"type": "number"}
+        if name == "bool":
+            return {"type": "boolean"}
+
+        if isinstance(annotation, ast.Subscript):
+            generic_name = annotation_name(annotation.value)
+            if generic_name == "list":
+                return {"type": "array", "items": schema_for_annotation(annotation.slice)}
+            if generic_name in {"set", "tuple"}:
+                raise ValueError(
+                    f"Unsupported generated tool container annotation: {ast.unparse(annotation)}; "
+                    "JSON arguments cannot reconstruct that Python container"
+                )
+            if generic_name == "dict":
+                if not isinstance(annotation.slice, ast.Tuple) or len(annotation.slice.elts) != 2:
+                    raise ValueError(f"Unsupported generated tool annotation: {ast.unparse(annotation)}")
+                key_annotation, value_annotation = annotation.slice.elts
+                if annotation_name(key_annotation) != "str":
+                    raise ValueError("Generated tool object parameter keys must be strings")
+                return {"type": "object", "additionalProperties": schema_for_annotation(value_annotation)}
+
+        raise ValueError(f"Unsupported generated tool annotation: {ast.unparse(annotation)}")
+
+    defaulted_positional_names = (
+        {arg.arg for arg in func.args.args[-len(func.args.defaults) :]} if func.args.defaults else set()
+    )
+    parameters = [(arg, arg.arg in defaulted_positional_names) for arg in func.args.args]
+    parameters.extend(
+        (arg, default is not None) for arg, default in zip(func.args.kwonlyargs, func.args.kw_defaults, strict=True)
+    )
+    for arg, has_default in parameters:
         if arg.arg in ("self", "cls"):
             continue
-        has_default = False
-        if func.args.defaults:
-            arg_index = func.args.args.index(arg)
-            defaults_start = len(func.args.args) - len(func.args.defaults)
-            if arg_index >= defaults_start:
-                has_default = True
-        ann = ""
-        if arg.annotation is not None:
-            ann = ast.unparse(arg.annotation)
-        json_type = map_type(ann) if ann else "string"
-        properties[arg.arg] = {"type": json_type}
+        if arg.annotation is None:
+            if require_annotations:
+                raise ValueError(f"Generated tool parameter '{arg.arg}' must declare an explicit type annotation")
+            continue
+        properties[arg.arg] = schema_for_annotation(arg.annotation)
         if not has_default:
             required.append(arg.arg)
     return {"type": "object", "properties": properties, "required": required}
@@ -1912,13 +1968,13 @@ async def generate_tool_code(
             f"\nOutput structure (JSON Schema): {request.output_structure}" if request.output_structure else ""
         )
         style_requirements = (
-            "\nRequirements: single Python function, robust docstring, explicit type hints, "
-            "no external network calls, pure function body."
+            "\nRequirements: one synchronous Python entry function, robust docstring, explicit type hints, "
+            "no external network calls, pure function body. Helper functions may follow the entry function."
         )
         prompt = (
             "You are a senior engineer generating a Python tool function.\n"
             f"Specification:\n{spec}{name_hint}{desc_hint}{approval_hint}{inputs_hint}{output_hint}{style_requirements}\n"
-            "Return ONLY the Python code for a single function."
+            "Return ONLY Python function code, with the entry function first."
         )
 
         model = request.model or None
@@ -2042,6 +2098,17 @@ async def dry_run_tool(
             supports_async=request.supports_async,
         )
     )
+    inferred_args_schema = None
+    if runtime_fields["sandbox_mode"] != "deno":
+        try:
+            _python_tool_entry_function(request.function_code)
+            if request.args_schema is None:
+                inferred_args_schema = _build_args_schema_from_code(request.function_code)
+        except (SyntaxError, ValueError) as exc:
+            raise HTTPException(
+                status_code=422, detail=f"function_code is not executable as a Python tool: {exc}"
+            ) from exc
+    args_schema = request.args_schema if request.args_schema is not None else inferred_args_schema
 
     exec_timeout = request.execution_timeout if request.execution_timeout is not None else 10.0
     try:
@@ -2052,7 +2119,7 @@ async def dry_run_tool(
             secure_execution=True,
             execution_timeout=exec_timeout,
             sandbox_mode=runtime_fields["sandbox_mode"],
-            args_schema=runtime_fields.get("args_schema", request.args_schema),
+            args_schema=runtime_fields.get("args_schema") or args_schema,
             supports_async=bool(runtime_fields.get("supports_async", False)),
             auth=request.auth,
         )
@@ -2272,9 +2339,17 @@ async def persist_tool(
 
     code = request.function_code.strip()
     try:
-        ast.parse(code)
-    except SyntaxError as e:
-        raise HTTPException(status_code=422, detail=f"function_code is not valid Python: {e.msg}") from e
+        tree, entry_function = _python_tool_entry_function(code)
+        if tree.body[0] is not entry_function:
+            raise ValueError(
+                "the entry function must be the first statement so the @tool decorator can be applied; "
+                "place imports inside the entry or helper function body"
+            )
+        _build_args_schema_from_code(code)
+    except (SyntaxError, ValueError) as exc:
+        raise HTTPException(
+            status_code=422, detail=f"function_code is not persistable as a generated tool: {exc}"
+        ) from exc
 
     decorator_lines = [
         "from framework.decorators import tool",
