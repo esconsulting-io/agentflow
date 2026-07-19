@@ -1,4 +1,5 @@
 import asyncio
+from datetime import datetime
 import inspect
 from typing import cast
 
@@ -14,6 +15,7 @@ from app.endpoints.usage import (
     _csv_safe_cell,
     _execute_usage_metric_query_batch,
     _failed_execution_call_case,
+    _history_since,
     _sub_agent_calls_cte,
     _tool_call_rows_cte,
     _usage_rows_by_agent_select,
@@ -98,6 +100,13 @@ def test_failed_execution_call_case_applies_table_alias() -> None:
 
 def test_conversation_part_error_info_persists_none_as_sql_null() -> None:
     assert ConversationPart.error_info.type.none_as_null is True
+
+
+def test_history_since_converts_aware_timestamp_to_naive_utc() -> None:
+    since = datetime.fromisoformat("2026-07-13T03:00:00+03:00")
+
+    assert _history_since(since) == datetime(2026, 7, 13)
+    assert _history_since(since).tzinfo is None
 
 
 def test_sub_agent_calls_cte_does_not_select_error_info() -> None:

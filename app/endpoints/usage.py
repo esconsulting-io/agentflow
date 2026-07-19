@@ -2686,7 +2686,7 @@ async def get_usage_latency_stages(
     )
     try:
         async with db.async_session_factory() as session:
-            rows = (await session.execute(sql, {"since": since})).mappings().all()
+            rows = (await session.execute(sql, {"since": _history_since(since)})).mappings().all()
     except SQLAlchemyError as exc:
         logger.error(
             f"Failed to load usage latency stages: {exc}",
