@@ -467,6 +467,7 @@ async def test_agent_config_update_persists_icon_color_in_metadata(monkeypatch: 
             voice="default",
             style="default",
             verbosity="medium",
+            prompt_chips=None,
             enable_reflection=False,
             max_reflection_attempts=3,
         ),
@@ -504,6 +505,7 @@ async def test_agent_config_update_persists_icon_color_in_metadata(monkeypatch: 
             description="Updated description",
             icon="cpu_chip",
             icon_color="green",
+            prompt_chips=None,
             tool_ids=[tool_id],
             kb_ids=[kb_id],
             skill_ids=[skill_id],
@@ -515,6 +517,7 @@ async def test_agent_config_update_persists_icon_color_in_metadata(monkeypatch: 
     assert update_payload["description"] == "Updated description"
     assert update_payload["icon"] == "cpu_chip"
     assert update_payload["metadata"] == {"existing": "value", "icon_color": "green"}
+    assert update_payload["prompt_chips"] is None
     assert "icon_color" not in update_payload
     assert db.update_agent_configuration_in_session.await_args.kwargs == {
         "tool_ids": [tool_id],
@@ -525,6 +528,7 @@ async def test_agent_config_update_persists_icon_color_in_metadata(monkeypatch: 
         "preserve_existing_tool_sources": False,
     }
     assert response.icon_color == "green"
+    assert response.prompt_chips_source == "default"
 
 
 @pytest.mark.asyncio

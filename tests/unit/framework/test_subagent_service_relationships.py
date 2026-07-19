@@ -65,6 +65,7 @@ class _DbAgent:
     llm_config: dict[str, Any] | None = None
     system_prompt: str | None = None
     custom_instructions: str | None = None
+    prompt_chips: list[dict[str, str]] | None = None
     additional_context: dict[str, Any] | None = None
     max_turns: int = 10
     voice: str = "default"
@@ -92,6 +93,11 @@ class _DbAgent:
             is_system_agent=agent.is_system_agent,
             sub_agent_count=agent.sub_agent_count,
             llm_config=agent.llm_config,
+            prompt_chips=(
+                [prompt_chip.model_dump() for prompt_chip in agent.prompt_chips]
+                if agent.prompt_chips is not None
+                else None
+            ),
             additional_context=agent.additional_context,
             max_turns=agent.max_turns,
             voice=agent.voice,
@@ -690,6 +696,18 @@ async def test_update_sub_agent_can_attach_an_unrelated_route_parent(fake_databa
     assert fake_database.session.edges[("a", "user_child")] is True
 
 
+async def test_update_user_sub_agent_preserves_empty_and_null_prompt_chip_overrides(fake_database):
+    disabled = await SubAgentService.update_sub_agent("user_child", {"prompt_chips": []})
+    inherited = await SubAgentService.update_sub_agent("user_child", {"prompt_chips": None})
+
+    assert disabled.prompt_chips == []
+    assert inherited.prompt_chips is None
+    assert fake_database.updates[-2:] == [
+        ("user_child", {"prompt_chips": []}),
+        ("user_child", {"prompt_chips": None}),
+    ]
+
+
 async def test_update_sub_agent_rejects_an_unrelated_route_without_attachment(fake_database):
     with pytest.raises(LookupError, match="not assigned"):
         await SubAgentService.update_sub_agent(
@@ -1084,6 +1102,20 @@ async def test_create_sub_agent_with_explicit_empty_tools_writes_exact_empty_sna
     assert fake_database.assigned_knowledge_bases == []
     assert fake_database.assigned_skills == []
     assert fake_database.assigned_artifacts == []
+
+
+@pytest.mark.asyncio
+async def test_create_sub_agent_preserves_an_explicit_empty_prompt_chip_list(fake_database):
+    created = await SubAgentService.create_sub_agent(
+        parent_agent_id="parent",
+        user_id="user-1",
+        name="No Suggestions Child",
+        description="Created without welcome suggestions",
+        prompt_chips=[],
+    )
+
+    assert created.prompt_chips == []
+    assert fake_database.agents[created.id].prompt_chips == []
 
 
 @pytest.mark.asyncio

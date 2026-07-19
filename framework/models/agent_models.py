@@ -19,6 +19,7 @@ from config.settings import (
 )
 from framework.llm.model_registry import normalize_llm_config
 from framework.models.core_models import BaseAgentInfo
+from framework.models.prompt_chips import PROMPT_CHIP_MAX_ITEMS, PromptChip, PromptChipSource
 from framework.personalization import (
     DEFAULT_STYLE,
     DEFAULT_VERBOSITY,
@@ -99,6 +100,7 @@ class AgentConfig(BaseAgentInfo):
     voice: str = DEFAULT_VOICE
     style: str = DEFAULT_STYLE
     verbosity: str = DEFAULT_VERBOSITY
+    prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
 
     # LLM generation parameters (agent-specific defaults)
     reasoning_effort: str | None = None  # Default reasoning effort for this agent (none, low, medium, high, xhigh, max)
@@ -281,3 +283,6 @@ class AgentInfo(BaseModel):
     tool_count: int = Field(description=AGENT_TOOL_COUNT_DESCRIPTION)
     sub_agent_count: int = 0
     capabilities: dict[str, bool] = Field(default_factory=dict)
+    prompt_chips: list[PromptChip]
+    prompt_chips_source: PromptChipSource
+    default_prompt_chips: list[PromptChip]

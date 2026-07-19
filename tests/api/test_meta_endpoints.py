@@ -148,9 +148,9 @@ async def test_agents_list_excludes_parentless_internal_sub_agents(client_with_s
     class RegistryWithHiddenSubAgent:
         async def list_active_agents(self) -> list:
             return [
-                SimpleNamespace(id="agent-main", name=MAIN_AGENT_NAME),
-                SimpleNamespace(id="agent-slack", name="SlackAgent"),
-                SimpleNamespace(id="agent-council", name="ModelCouncilAgent"),
+                SimpleNamespace(id="agent-main", name=MAIN_AGENT_NAME, prompt_chips=None),
+                SimpleNamespace(id="agent-slack", name="SlackAgent", prompt_chips=None),
+                SimpleNamespace(id="agent-council", name="ModelCouncilAgent", prompt_chips=None),
             ]
 
         async def get_agent_count(self) -> int:
@@ -182,7 +182,7 @@ async def test_agents_list_skips_agent_deactivated_during_assignment_snapshot(cl
 
     class RegistryWithConcurrentDeactivation:
         async def list_active_agents(self) -> list:
-            return [SimpleNamespace(id="agent-slack", name="SlackAgent")]
+            return [SimpleNamespace(id="agent-slack", name="SlackAgent", prompt_chips=None)]
 
         async def get_agent_by_id(self, agent_id: str, *args, **kwargs):  # noqa: ARG002
             return visible_agent

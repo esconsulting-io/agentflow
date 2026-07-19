@@ -64,6 +64,7 @@ class _AgentCatalogMixin:
             voice=agent.voice,
             style=agent.style,
             verbosity=agent.verbosity,
+            prompt_chips=[chip.model_dump() for chip in agent.prompt_chips] if agent.prompt_chips is not None else None,
             enable_reflection=agent.enable_reflection,
             max_reflection_attempts=agent.max_reflection_attempts,
             max_conversation_messages=agent.max_conversation_messages,
@@ -482,6 +483,7 @@ class _AgentCatalogMixin:
                         voice=agent_data.get("voice", "default"),
                         style=agent_data.get("style", "default"),
                         verbosity=agent_data.get("verbosity", "medium"),
+                        prompt_chips=agent_data.get("prompt_chips"),
                         enable_reflection=agent_data.get("enable_reflection", False),
                         max_reflection_attempts=agent_data.get(
                             "max_reflection_attempts", DEFAULT_MAX_REFLECTION_ATTEMPTS

@@ -24,6 +24,7 @@ from framework.llm.model_registry import normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AgentConfig
 from framework.models.enums import ExecutionType
+from framework.models.prompt_chips import PromptChip
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY
 from framework.prompts.catalog import (
     default_prompt_block_ids,
@@ -325,6 +326,7 @@ class SubAgentService:
         voice: str = "default",
         style: str = "default",
         verbosity: str = DEFAULT_SUB_AGENT_VERBOSITY,
+        prompt_chips: list[PromptChip] | None = None,
         tool_ids: list[str] | None = None,
         kb_ids: list[str] | None = None,
         skill_ids: list[str] | None = None,
@@ -402,6 +404,7 @@ class SubAgentService:
             voice=voice,
             style=style,
             verbosity=verbosity,
+            prompt_chips=prompt_chips,
             enable_reflection=enable_reflection,
             max_reflection_attempts=DEFAULT_MAX_REFLECTION_ATTEMPTS,
             knowledge_bases=validated_kb_ids,

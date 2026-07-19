@@ -86,6 +86,7 @@ class Agent(Base):
     voice = Column(String(50), default="default", nullable=False)
     style = Column(String(50), default="default", nullable=False)
     verbosity = Column(String(50), default="medium", nullable=False)
+    prompt_chips = Column(JSONB, nullable=True)
     enable_reflection = Column(Boolean, default=False, nullable=False)
     max_reflection_attempts = Column(Integer, default=DEFAULT_MAX_REFLECTION_ATTEMPTS, nullable=False)
     max_conversation_messages = Column(Integer, default=50, nullable=False)

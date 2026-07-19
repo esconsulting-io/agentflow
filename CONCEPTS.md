@@ -7,3 +7,19 @@ Tenant-wide administrator policy that determines whether a knowledge base may ap
 ## Agent knowledge base registration
 
 The persisted relationship expressing an agent's choice to use a knowledge base. A registration is effective only while the knowledge base is available. Temporarily making a knowledge base unavailable preserves registrations so the agents' prior choices resume if an administrator makes it available again.
+
+## Prompt chip
+
+A welcome action with a display label and the user-message prompt submitted when selected. Prompt-chip order is meaningful.
+
+## Default prompt chips
+
+The code-owned ordered prompt-chip list that applies to an agent with no stored prompt-chip override.
+
+## Agent prompt-chip override
+
+A complete ordered prompt-chip list stored for one agent. An absent override inherits the defaults; a present empty list intentionally shows no prompt chips.
+
+## Effective prompt chips
+
+The list exposed to clients after resolving an agent's prompt-chip override against the defaults. Resolution checks whether the override is absent and never uses list truthiness.

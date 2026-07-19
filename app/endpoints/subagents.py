@@ -40,6 +40,14 @@ from framework.llm.model_registry import normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
 from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION, AgentConfig
 from framework.models.enums import ExecutionType
+from framework.models.prompt_chips import (
+    DEFAULT_PROMPT_CHIPS,
+    PROMPT_CHIP_MAX_ITEMS,
+    PromptChip,
+    PromptChipSource,
+    effective_prompt_chips,
+    prompt_chip_source,
+)
 from framework.personalization import DEFAULT_SUB_AGENT_VERBOSITY, validate_style, validate_verbosity, validate_voice
 from framework.prompts.configuration import validate_prompt_block_ids
 from framework.registry import tool_registry
@@ -215,6 +223,7 @@ class SubAgentCreateRequest(_SubAgentAssignments):
             "Only 'create' mutations are valid at create time; requires block_ids."
         ),
     )
+    prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
 
     @field_validator("name")
     @classmethod
@@ -299,6 +308,7 @@ class SubAgentUpdateRequest(_SubAgentAssignments):
     voice: str | None = None
     style: str | None = None
     verbosity: str | None = None
+    prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
 
     @field_validator("name")
     @classmethod
@@ -359,6 +369,8 @@ class SubAgentResponse(BaseModel):
     voice: str
     style: str
     verbosity: str
+    prompt_chips: list[PromptChip]
+    prompt_chips_source: PromptChipSource
     tool_ids: list[str]
     kb_ids: list[str]
     skill_ids: list[str]
@@ -380,6 +392,9 @@ class SubAgentConfigResponse(BaseModel):
     voice: str
     style: str
     verbosity: str
+    prompt_chips: list[PromptChip]
+    prompt_chips_source: PromptChipSource
+    default_prompt_chips: list[PromptChip]
     enable_reflection: bool
     require_approval: bool
     max_reflection_attempts: int
@@ -441,6 +456,8 @@ async def _build_sub_agent_response(
         voice=agent.voice,
         style=agent.style,
         verbosity=agent.verbosity,
+        prompt_chips=effective_prompt_chips(agent.prompt_chips),
+        prompt_chips_source=prompt_chip_source(agent.prompt_chips),
         tool_ids=list(tool_assignments.tool_ids),
         kb_ids=kb_ids,
         skill_ids=skill_ids,
@@ -619,6 +636,7 @@ async def create_sub_agent(
             voice=request.voice,
             style=request.style,
             verbosity=request.verbosity,
+            prompt_chips=request.prompt_chips,
             tool_ids=request.tool_ids,
             kb_ids=request.kb_ids,
             skill_ids=request.skill_ids,
@@ -759,6 +777,9 @@ async def get_sub_agent_config(
         voice=sub_config.voice,
         style=sub_config.style,
         verbosity=sub_config.verbosity,
+        prompt_chips=effective_prompt_chips(sub_config.prompt_chips),
+        prompt_chips_source=prompt_chip_source(sub_config.prompt_chips),
+        default_prompt_chips=list(DEFAULT_PROMPT_CHIPS),
         enable_reflection=sub_config.enable_reflection,
         require_approval=_require_approval_from_metadata(agent),
         max_reflection_attempts=sub_config.max_reflection_attempts,
@@ -788,9 +809,12 @@ async def update_sub_agent(
     try:
         await _require_sub_agent_control_plane_admin(current_user)
         original_parent_ids = await SubAgentService.list_parent_agent_ids(subagent_id)
+        updates = request.model_dump(exclude_none=True)
+        if "prompt_chips" in request.model_fields_set and request.prompt_chips is None:
+            updates["prompt_chips"] = None
         updated = await SubAgentService.update_sub_agent(
             agent_id=subagent_id,
-            updates=request.model_dump(exclude_none=True),
+            updates=updates,
             parent_agent_id=id,
         )
     except PermissionError as e:

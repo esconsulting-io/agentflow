@@ -4,13 +4,18 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.endpoints import meta
+from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, PromptChip
 
 pytestmark = pytest.mark.unit
 
 
 @pytest.mark.asyncio
 async def test_list_agents_exposes_direct_chat_root_eligibility(monkeypatch: pytest.MonkeyPatch) -> None:
-    configs = [SimpleNamespace(id="main-id"), SimpleNamespace(id="default-id")]
+    custom_chip = PromptChip(label="Prepare me", prompt="Summarize my day.")
+    configs = [
+        SimpleNamespace(id="main-id", prompt_chips=None),
+        SimpleNamespace(id="default-id", prompt_chips=[custom_chip]),
+    ]
     runtime_agents = {
         "main-id": SimpleNamespace(
             name="MainAgent",
@@ -57,3 +62,9 @@ async def test_list_agents_exposes_direct_chat_root_eligibility(monkeypatch: pyt
         ("MainAgent", True),
         ("DefaultSubAgent", False),
     ]
+    assert result[0]["prompt_chips"] == [chip.model_dump() for chip in DEFAULT_PROMPT_CHIPS]
+    assert result[0]["prompt_chips_source"] == "default"
+    assert result[0]["default_prompt_chips"] == [chip.model_dump() for chip in DEFAULT_PROMPT_CHIPS]
+    assert result[1]["prompt_chips"] == [custom_chip.model_dump()]
+    assert result[1]["prompt_chips_source"] == "agent_override"
+    assert result[1]["default_prompt_chips"] == [chip.model_dump() for chip in DEFAULT_PROMPT_CHIPS]

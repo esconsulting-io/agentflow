@@ -63,6 +63,7 @@ from framework.mentions.catalog import list_mention_types
 from framework.models.agent_models import AgentInfo
 from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
 from framework.models.enums import ExecutionType
+from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, effective_prompt_chips, prompt_chip_source
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
 from framework.registry import tool_registry
 from framework.security.redaction import redact_text, redact_value
@@ -490,6 +491,9 @@ def _build_agent_config_response(
         voice=config.voice,
         style=config.style,
         verbosity=config.verbosity,
+        prompt_chips=effective_prompt_chips(config.prompt_chips),
+        prompt_chips_source=prompt_chip_source(config.prompt_chips),
+        default_prompt_chips=list(DEFAULT_PROMPT_CHIPS),
         enable_reflection=config.enable_reflection,
         max_reflection_attempts=config.max_reflection_attempts,
         tool_ids=list(tool_assignments.tool_ids),
@@ -570,6 +574,9 @@ async def _build_agent_info(
         capabilities={
             "reflection": agent.config.enable_reflection,
         },
+        prompt_chips=effective_prompt_chips(agent.config.prompt_chips),
+        prompt_chips_source=prompt_chip_source(agent.config.prompt_chips),
+        default_prompt_chips=list(DEFAULT_PROMPT_CHIPS),
     )
 
 
@@ -1063,8 +1070,11 @@ async def _apply_agent_config_updates(
         raise HTTPException(status_code=403, detail="Cannot edit system agent configuration")
 
     mention_type_keys_was_set = "mention_type_keys" in config_update.model_fields_set
+    prompt_chips_was_set = "prompt_chips" in config_update.model_fields_set
     new_mention_type_keys = config_update.mention_type_keys if mention_type_keys_was_set else None
     updates = config_update.model_dump(exclude_none=True)
+    if prompt_chips_was_set and config_update.prompt_chips is None:
+        updates["prompt_chips"] = None
     resource_fields = config_update.model_fields_set & {"tool_ids", "kb_ids", "skill_ids", "artifact_ids"}
     raw_tool_ids = updates.pop("tool_ids", None)
     raw_kb_ids = updates.pop("kb_ids", None)

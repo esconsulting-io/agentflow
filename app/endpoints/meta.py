@@ -30,6 +30,7 @@ from framework.llm.model_registry import (
     supports_vision,
 )
 from framework.logging.enhanced_logger import get_logger
+from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, effective_prompt_chips, prompt_chip_source
 from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.services.tenant_llm_service import get_tenant_llm_service
@@ -128,6 +129,9 @@ async def list_agents() -> list[dict]:
         agent_dict["tool_count"] = tool_assignments.tool_count
         agent_dict["can_be_chat_root"] = not AgentFactory.inherits_parent_tools(agent.name)
         agent_dict["status"] = "active"
+        agent_dict["prompt_chips"] = [chip.model_dump() for chip in effective_prompt_chips(cfg.prompt_chips)]
+        agent_dict["prompt_chips_source"] = prompt_chip_source(cfg.prompt_chips)
+        agent_dict["default_prompt_chips"] = [chip.model_dump() for chip in DEFAULT_PROMPT_CHIPS]
         response_agents.append(agent_dict)
 
     logger.info(f"Returning {len(response_agents)} agents via /agents endpoint")

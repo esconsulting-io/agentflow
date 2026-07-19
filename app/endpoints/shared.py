@@ -58,6 +58,11 @@ from framework.llm.model_registry import ReasoningEffortValue, SupportedModelId,
 from framework.logging.enhanced_logger import get_logger
 from framework.mentions.models import MENTION_KEY_PATTERN
 from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION
+from framework.models.prompt_chips import (
+    PROMPT_CHIP_MAX_ITEMS,
+    PromptChip,
+    PromptChipSource,
+)
 from framework.personalization import validate_style, validate_verbosity, validate_voice
 from framework.prompts.block_registry import (
     default_prompt_block_message,
@@ -1773,6 +1778,9 @@ class AgentConfigResponse(BaseModel):
     voice: str
     style: str
     verbosity: str
+    prompt_chips: list[PromptChip]
+    prompt_chips_source: PromptChipSource
+    default_prompt_chips: list[PromptChip]
     enable_reflection: bool
     max_reflection_attempts: int
     tool_ids: list[str]
@@ -1799,6 +1807,7 @@ class AgentConfigUpdate(BaseModel):
     voice: str | None = None
     style: str | None = None
     verbosity: str | None = None
+    prompt_chips: list[PromptChip] | None = Field(default=None, max_length=PROMPT_CHIP_MAX_ITEMS)
     enable_reflection: bool | None = None
     max_reflection_attempts: int | None = None
     tool_ids: list[str] | None = None

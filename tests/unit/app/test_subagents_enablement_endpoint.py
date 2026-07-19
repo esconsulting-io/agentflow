@@ -157,6 +157,7 @@ async def test_create_sub_agent_forwards_empty_resource_selections(
             name="Child",
             label="Research Helper",
             description="Child agent",
+            prompt_chips=[],
             tool_ids=[],
             kb_ids=[],
             skill_ids=[],
@@ -169,6 +170,7 @@ async def test_create_sub_agent_forwards_empty_resource_selections(
 
     assert result.label == "Research Helper"
     assert captured_kwargs["label"] == "Research Helper"
+    assert captured_kwargs["prompt_chips"] == []
     assert captured_kwargs["tool_ids"] == []
     assert captured_kwargs["kb_ids"] == []
     assert captured_kwargs["skill_ids"] == []
