@@ -77,7 +77,6 @@ EXTERNALLY_OWNED_OBJECTS: tuple[ExternallyOwnedObject, ...] = (
     _migration_table("llm_request_blobs", "content-addressed request snapshots are raw-SQL storage"),
     _migration_table("llm_request_snapshots", "request snapshot metadata is raw-SQL storage"),
     _migration_table("llm_usage_events", "usage accounting storage is raw-SQL and outbox-managed"),
-    _migration_table("memory_blocks", "legacy memory-block storage remains migration-defined"),
     _migration_table("persistence_outbox", "transactional outbox DDL is intentionally raw SQL"),
     _migration_table("scheduled_job_executions", "scheduler execution storage is migration-defined"),
     _migration_table("scheduled_jobs", "scheduler definition storage is migration-defined"),
