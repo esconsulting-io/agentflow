@@ -286,11 +286,16 @@ class PGVectorDB(HybridSearchMixin):
             # tenants) compatible.
             await conn.execute(f"ALTER TABLE {self.table_name} ADD COLUMN IF NOT EXISTS embedding_dim INTEGER;")
 
-            await conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_kb ON {self.table_name}(kb_id);")
-            await conn.execute(
-                f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_doc_idx "
-                f"ON {self.table_name}(kb_id, document_id, chunk_index);"
-            )
+            # Alembic owns equivalent lookup coverage for the canonical
+            # kb_documents table. Keep these bootstrap indexes for
+            # standalone/custom tables, which do not inherit that schema.
+            if self.table_name != "kb_documents":
+                await conn.execute(f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_kb ON {self.table_name}(kb_id);")
+                await conn.execute(
+                    f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_doc_idx "
+                    f"ON {self.table_name}(kb_id, document_id, chunk_index);"
+                )
+
             await conn.execute(
                 f"CREATE INDEX IF NOT EXISTS idx_{self.table_name}_src_idx "
                 f"ON {self.table_name}(kb_id, source_file, chunk_index);"

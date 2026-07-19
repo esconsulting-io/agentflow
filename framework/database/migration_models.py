@@ -349,7 +349,6 @@ class GoalEvent(Base):
         CheckConstraint("to_version IS NULL OR to_version >= 1", name="check_goal_events_to_version"),
         CheckConstraint("jsonb_typeof(payload) = 'object'", name="check_goal_events_payload_object"),
         CheckConstraint("jsonb_typeof(evidence) = 'array'", name="check_goal_events_evidence_array"),
-        Index("idx_goal_events_goal_sequence", "goal_id", "sequence"),
         Index("uq_goal_events_goal_sequence", "goal_id", "sequence", unique=True),
         Index("idx_goal_events_conversation_created", "conversation_id", "created_at"),
         Index(
@@ -1096,7 +1095,6 @@ class SkillModel(Base):
     is_active = Column(Boolean, default=True, nullable=False)
 
     __table_args__ = (
-        Index("idx_skills_name", "name", unique=True),
         Index("idx_skills_enabled_active", "enabled", "is_active"),
         Index("idx_skills_system_active", "is_system_skill", "is_active"),
         Index("idx_skills_is_active", "is_active"),
@@ -1177,7 +1175,6 @@ class ArtifactModel(Base):
             "render_spec IS NULL OR supports_streaming = false",
             name="ck_artifacts_render_spec_no_streaming",
         ),
-        Index("idx_artifacts_name", "name", unique=True),
         Index("idx_artifacts_available_active", "available", "is_active"),
         Index("idx_artifacts_is_active", "is_active"),
         Index("idx_artifacts_created_at", "created_at"),
@@ -1300,7 +1297,6 @@ class KnowledgeBaseModel(Base):
 
     # Indexes
     __table_args__ = (
-        Index("idx_knowledge_bases_name", "name", unique=True),
         Index("idx_knowledge_bases_is_active", "is_active"),
         Index("idx_knowledge_bases_available_active", "available", "is_active"),
         Index("idx_knowledge_bases_created_at", "created_at"),
@@ -1574,9 +1570,6 @@ class UserSettings(Base):
     settings = Column(postgresql.JSONB, nullable=False)
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
-
-    # Indexes
-    __table_args__ = (Index("idx_user_settings_user_id", "user_id", unique=True),)
 
 
 class UserBudgetConfig(Base):
@@ -1894,7 +1887,6 @@ class ToolModel(Base):
 
     # Indexes
     __table_args__ = (
-        Index("idx_tools_name_unique", "name", unique=True),
         Index("idx_tools_is_active", "is_active"),
         Index("idx_tools_source", "source"),
         Index("idx_tools_created_by_user", "created_by_user_id"),
@@ -2095,7 +2087,7 @@ class LLMConfigurationModel(Base):
     __tablename__ = "llm_configurations"
 
     id = Column(Integer, primary_key=True, autoincrement=True)
-    uuid = Column(String(36), unique=True, nullable=False, index=True)
+    uuid = Column(String(36), unique=True, nullable=False)
     provider = Column(String(50), nullable=False)  # Enum handled by migration
     encrypted_api_key = Column(Text, nullable=True)
     key_source = Column(String(50), nullable=False, server_default="syncly")  # Enum handled by migration
@@ -2188,7 +2180,6 @@ class TenantMappingModel(Base):
             name="uq_tenant_mappings_provider_external_scope",
         ),
         Index("ix_tenant_mappings_provider", "provider"),
-        Index("ix_tenant_mappings_external_scope", "provider", "external_scope_type", "external_scope_id"),
         Index("ix_tenant_mappings_agentflow_tenant", "agentflow_tenant"),
     )
 
@@ -2226,7 +2217,6 @@ class ScopedConfigOverrideModel(Base):
             name="uq_scoped_config_overrides_provider_scope",
         ),
         Index("ix_scoped_config_overrides_provider", "provider"),
-        Index("ix_scoped_config_overrides_scope", "provider", "scope_type", "scope_id"),
         Index("ix_scoped_config_overrides_updated", "updated_at"),
     )
 

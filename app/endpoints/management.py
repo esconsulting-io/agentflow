@@ -1759,7 +1759,7 @@ async def register_tool(
     }
 
     # Create tool in database first (with persistence). The ``tools.name``
-    # column has a unique index (``idx_tools_name_unique``), so duplicate
+    # column has a unique constraint, so duplicate
     # names raise ``IntegrityError`` at commit time. Surface that as a
     # 409 instead of letting the generic 500 handler eat it — callers
     # need to know the conflict is on the name, not a server failure.
