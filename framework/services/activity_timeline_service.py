@@ -15,7 +15,14 @@ from typing import Any
 
 from pydantic import BaseModel, Field
 
+from framework.exceptions import ToolError
+from framework.security.redaction import redact_text
+from framework.services.graphql_client import is_graphql_service_unavailable_error
+
 logger = logging.getLogger(__name__)
+
+ACTIVITY_INTEGRATION_UNAVAILABLE_DETAIL = "Syncly activity timeline integration is unavailable."
+_ACTIVITY_INTEGRATION_INVALID_RESPONSE_DETAIL = "Syncly activity timeline integration returned an invalid response."
 
 SYNCLY_UUID_PATTERN = re.compile(
     r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$",
@@ -127,6 +134,12 @@ class ActivityTimelineError(Exception):
         super().__init__(detail)
         self.detail = detail
         self.status_code = status_code
+
+
+def _activity_timeline_dependency_error(exc: Exception) -> ActivityTimelineError:
+    if isinstance(exc, ToolError) and is_graphql_service_unavailable_error(exc):
+        return ActivityTimelineError(ACTIVITY_INTEGRATION_UNAVAILABLE_DETAIL, status_code=503)
+    return ActivityTimelineError(_ACTIVITY_INTEGRATION_INVALID_RESPONSE_DETAIL, status_code=502)
 
 
 class ActivityTimelineRecipient(BaseModel):
@@ -629,11 +642,12 @@ async def fetch_activity_timeline(
     except ActivityTimelineError:
         raise
     except Exception as exc:
-        logger.error("Activity timeline scope resolution failed", exc_info=True)
-        raise ActivityTimelineError("Failed to load activity timeline data", status_code=502) from exc
+        safe_error = redact_text(str(exc), max_chars=500)
+        logger.error(f"Activity timeline scope resolution failed: error_type={type(exc).__name__} error={safe_error}")
+        raise _activity_timeline_dependency_error(exc) from exc
 
     timeline: list[ActivityTimelineItem] = []
-    domain_errors: dict[str, str] = {}
+    domain_errors: dict[str, Exception] = {}
 
     fetch_coros: dict[str, Any] = {}
     if include_emails:
@@ -677,16 +691,28 @@ async def fetch_activity_timeline(
     if fetch_coros:
         results = await asyncio.gather(*fetch_coros.values(), return_exceptions=True)
         for domain, result in zip(fetch_coros.keys(), results, strict=True):
-            if isinstance(result, Exception):
-                domain_errors[domain] = str(result)
-                logger.error(f"Activity timeline {domain} query failed: {result}")
+            if isinstance(result, BaseException):
+                if not isinstance(result, Exception):
+                    raise result
+                domain_errors[domain] = result
+                safe_error = redact_text(str(result), max_chars=500)
+                logger.error(f"Activity timeline {domain} query failed: {safe_error}")
             else:
                 timeline.extend(result)
 
     if domain_errors:
-        logger.warning(f"Activity timeline partial failure: {domain_errors}")
+        safe_domain_errors = {domain: redact_text(str(error), max_chars=500) for domain, error in domain_errors.items()}
+        logger.warning(f"Activity timeline partial failure: {safe_domain_errors}")
         if not timeline:
-            raise ActivityTimelineError("Failed to load activity timeline data", status_code=502)
+            first_unavailable = next(
+                (
+                    error
+                    for error in domain_errors.values()
+                    if isinstance(error, ToolError) and is_graphql_service_unavailable_error(error)
+                ),
+                None,
+            )
+            raise _activity_timeline_dependency_error(first_unavailable or next(iter(domain_errors.values())))
 
     timeline.sort(key=_timeline_sort_key, reverse=True)
     return ActivityTimelineResult(

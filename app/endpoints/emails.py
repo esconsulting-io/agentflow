@@ -25,13 +25,17 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.email_graphql import SEND_EMAIL_MUTATION
 from framework.email_threading import reply_threading_from_email
+from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from framework.services.graphql_client import get_graphql_client
+from framework.security.redaction import redact_text
+from framework.services.graphql_client import get_graphql_client, is_graphql_service_unavailable_error
 from framework.services.s3_service import get_s3_service
 
 logger = get_logger()
 _EMAIL_QUERY_BACKEND_LIMIT = 100
 _MAX_MERGED_EMAIL_QUERY_WINDOW = 500
+_EMAIL_QUERY_INTEGRATION_UNAVAILABLE_DETAIL = "Syncly email query integration is unavailable."
+_EMAIL_QUERY_INTEGRATION_INVALID_RESPONSE_DETAIL = "Syncly email query integration returned an invalid response."
 
 router = APIRouter(
     prefix="/emails",
@@ -462,6 +466,23 @@ def _map_fetch_email_row(item: dict[str, Any]) -> RelatedEmail:
     )
 
 
+def _email_query_graphql_http_error(exc: ToolError) -> HTTPException:
+    unavailable = is_graphql_service_unavailable_error(exc)
+    detail = (
+        _EMAIL_QUERY_INTEGRATION_UNAVAILABLE_DETAIL if unavailable else _EMAIL_QUERY_INTEGRATION_INVALID_RESPONSE_DETAIL
+    )
+    logger.warning(
+        f"Syncly email query failed: error_type={exc.error_type} message={redact_text(exc.message)}",
+        event="emails.query.integration_failure",
+        data={
+            "error_type": exc.error_type,
+            "retryable": exc.is_retryable is True,
+            "unavailable": unavailable,
+        },
+    )
+    return HTTPException(status_code=503 if unavailable else 502, detail=detail)
+
+
 @router.post("/draft", response_model=CreateDraftResponse)
 async def create_email_draft(
     request: CreateDraftRequest,
@@ -544,7 +565,7 @@ async def query_emails(
 
     client = await get_graphql_client()
     if client is None:
-        raise HTTPException(status_code=503, detail="Email service not available")
+        raise HTTPException(status_code=503, detail=_EMAIL_QUERY_INTEGRATION_UNAVAILABLE_DETAIL)
 
     base_input: dict[str, object] = {
         "days": request.days,
@@ -567,14 +588,17 @@ async def query_emails(
 
     async def _run_query(extra: dict[str, object], *, limit: int, offset: int) -> list[dict[str, Any]]:
         query_input = {**base_input, "limit": limit, "offset": offset, **extra}
-        result = await client.execute(
-            "SearchSynclyEmails",
-            FETCH_RELATED_EMAILS_QUERY,
-            variables={"input": query_input},
-            profile="default",
-            bearer_token_override=bearer,
-            idempotent=True,
-        )
+        try:
+            result = await client.execute(
+                "SearchSynclyEmails",
+                FETCH_RELATED_EMAILS_QUERY,
+                variables={"input": query_input},
+                profile="default",
+                bearer_token_override=bearer,
+                idempotent=True,
+            )
+        except ToolError as exc:
+            raise _email_query_graphql_http_error(exc) from exc
         search_result = extract_graphql_result(result, "searchSynclyEmails")
         payload = search_result.get("data") if isinstance(search_result, dict) else search_result
         return payload if isinstance(payload, list) else []

@@ -15,6 +15,7 @@ from pydantic import BaseModel, Field, field_validator
 
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from framework.services.activity_timeline_service import (
+    ACTIVITY_INTEGRATION_UNAVAILABLE_DETAIL,
     ActivityTimelineError,
     ActivityTimelineItem,
     _fetch_meeting_attendee_emails,
@@ -71,7 +72,7 @@ async def query_activity_timeline(
 
     client = await get_graphql_client()
     if client is None:
-        raise HTTPException(status_code=503, detail="Activity service not available")
+        raise HTTPException(status_code=503, detail=ACTIVITY_INTEGRATION_UNAVAILABLE_DETAIL)
 
     bearer_token = credentials.credentials if credentials else None
     try:
@@ -87,7 +88,7 @@ async def query_activity_timeline(
         )
     except ActivityTimelineError as exc:
         if exc.status_code >= 500:
-            logger.warning("Activity timeline service failure", exc_info=True)
+            logger.warning(f"Activity timeline service failure: status_code={exc.status_code} detail={exc.detail}")
         raise HTTPException(status_code=exc.status_code, detail=exc.detail) from exc
 
     return result.items

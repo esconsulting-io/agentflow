@@ -46,6 +46,15 @@ _RETRY_MAX_ATTEMPTS = 3
 _RETRY_INITIAL_BACKOFF = 0.5
 _RETRY_MAX_BACKOFF = 8.0
 _RETRYABLE_STATUSES = frozenset({429, 502, 503, 504})
+_SERVICE_UNAVAILABLE_ERROR_TYPES = frozenset(
+    {
+        "GRAPHQL_AUTH_ERROR",
+        "GRAPHQL_CONFIGURATION_ERROR",
+        "GRAPHQL_PROFILE_NOT_CONFIGURED",
+        "GRAPHQL_RETRY_EXHAUSTED",
+        "GRAPHQL_TRANSPORT_ERROR",
+    }
+)
 
 
 def _redact_graphql_body(value: Any) -> Any:
@@ -81,6 +90,28 @@ class GraphQLClientError(ToolError):
         )
         self.attempts = attempts
         self.last_status = last_status
+
+
+def is_graphql_service_unavailable_error(exc: ToolError) -> bool:
+    """Return whether a GraphQL failure means the optional service cannot serve the request.
+
+    Transport, authentication, and profile configuration failures are dependency
+    availability problems. GraphQL schema/errors and malformed success responses are
+    upstream contract failures instead and callers should report them as bad gateways.
+    """
+    if exc.tool_name != "graphql_client":
+        return False
+    if exc.is_retryable is True or exc.error_type in _SERVICE_UNAVAILABLE_ERROR_TYPES:
+        return True
+    if exc.error_type != "GRAPHQL_HTTP_ERROR":
+        return False
+
+    http_status = exc.details.get("http_status") if isinstance(exc.details, dict) else None
+    if http_status is None:
+        return False
+    if isinstance(http_status, bool) or not isinstance(http_status, int):
+        return False
+    return http_status in {401, 403, 404, 408, 425, 429} or http_status >= 500
 
 
 def _retry_after_seconds(response: httpx.Response) -> float | None:
@@ -192,6 +223,7 @@ class GraphQLClient:
                 tool_name="graphql_client",
                 details={"available_profiles": list(self._profiles.keys())},
                 is_retryable=False,
+                error_type="GRAPHQL_PROFILE_NOT_CONFIGURED",
             )
         return self._profiles[profile_key]
 
@@ -457,13 +489,18 @@ class GraphQLClient:
                 outcome = attempt.retry_state.outcome
                 if outcome is not None and not outcome.failed:
                     attempt.retry_state.set_result(response)
-        except httpx.HTTPError as exc:
+        except (httpx.HTTPError, httpx.InvalidURL) as exc:
             duration_ms = _emit_graphql_telemetry(None, success=False)
-            # Non-retryable httpx errors (e.g. ``DecodingError``, ``InvalidURL``)
-            # bypass tenacity's retry filter and surface here directly. They
-            # were never retried — keep the ``GRAPHQL_HTTP_ERROR`` label that
-            # callers use to distinguish a request shape problem from a
-            # retry-budget exhaustion (``GRAPHQL_RETRY_EXHAUSTED``).
+            # Non-retryable httpx errors bypass tenacity's retry filter and
+            # surface here directly. Preserve whether the failure is deployment
+            # configuration, transport, or response decoding/request contract so
+            # public callers do not infer availability from missing diagnostics.
+            if isinstance(exc, (httpx.InvalidURL, httpx.UnsupportedProtocol)):
+                error_type = "GRAPHQL_CONFIGURATION_ERROR"
+            elif isinstance(exc, httpx.TransportError):
+                error_type = "GRAPHQL_TRANSPORT_ERROR"
+            else:
+                error_type = "GRAPHQL_HTTP_ERROR"
             logger.error(f"HTTP error during GraphQL request: {exc}")
             raise ToolError(
                 message=f"GraphQL request failed: {exc}",
@@ -477,7 +514,7 @@ class GraphQLClient:
                     "auth_path": auth_path,
                 },
                 is_retryable=False,
-                error_type="GRAPHQL_HTTP_ERROR",
+                error_type=error_type,
             ) from exc
         except RetryError as exc:
             last = exc.last_attempt
@@ -720,4 +757,5 @@ __all__ = [
     "GraphQLClientError",
     "get_graphql_client",
     "get_internal_api_token",
+    "is_graphql_service_unavailable_error",
 ]

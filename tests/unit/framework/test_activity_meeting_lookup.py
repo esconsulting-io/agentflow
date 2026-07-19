@@ -9,6 +9,7 @@ import pytest
 from app.endpoints import activity
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from framework.services import activity_timeline_service
+from framework.services.graphql_client import GraphQLClientError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -330,7 +331,36 @@ async def test_query_activity_timeline_raises_when_requested_domain_fails_withou
         )
 
     assert exc_info.value.status_code == 502
-    assert exc_info.value.detail == "Failed to load activity timeline data"
+    assert exc_info.value.detail == "Syncly activity timeline integration returned an invalid response."
+
+
+@pytest.mark.asyncio
+async def test_query_activity_timeline_reports_graphql_dependency_unavailable_without_internal_error(
+    monkeypatch, caplog
+):
+    client = SimpleNamespace(
+        execute=AsyncMock(
+            side_effect=GraphQLClientError(
+                "All connection attempts failed; password=top-secret",
+                attempts=3,
+            )
+        )
+    )
+    monkeypatch.setattr(activity, "get_graphql_client", AsyncMock(return_value=client))
+
+    with pytest.raises(HTTPException) as exc_info:
+        await activity.query_activity_timeline(
+            activity.ActivityQueryRequest(account_id="acc_1", types=["email"]),
+            _current_user=_test_user(),
+            credentials=_test_credentials(),
+        )
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.detail == "Syncly activity timeline integration is unavailable."
+    assert "graphql_client" not in exc_info.value.detail
+    assert "top-secret" not in exc_info.value.detail
+    assert "top-secret" not in caplog.text
+    assert "password=[REDACTED]" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -440,7 +470,7 @@ async def test_query_activity_timeline_raises_when_account_scope_resolution_fail
         )
 
     assert exc_info.value.status_code == 502
-    assert exc_info.value.detail == "Failed to load activity timeline data"
+    assert exc_info.value.detail == "Syncly activity timeline integration returned an invalid response."
 
 
 @pytest.mark.asyncio

@@ -20,9 +20,63 @@ from framework.services.graphql_client import (
     GraphQLClient,
     GraphQLClientError,
     GraphQLProfile,
+    is_graphql_service_unavailable_error,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.regression]
+
+
+def test_graphql_missing_profile_is_typed_as_service_unavailable() -> None:
+    client = GraphQLClient.__new__(GraphQLClient)
+    client._profiles = {}
+
+    with pytest.raises(ToolError) as exc_info:
+        client._get_profile("default")
+
+    assert exc_info.value.error_type == "GRAPHQL_PROFILE_NOT_CONFIGURED"
+    assert is_graphql_service_unavailable_error(exc_info.value) is True
+
+
+def test_graphql_schema_error_is_not_typed_as_service_unavailable() -> None:
+    error = ToolError(
+        "Cannot query field searchSynclyEmails",
+        tool_name="graphql_client",
+        error_type="GRAPHQL_ERRORS",
+    )
+
+    assert is_graphql_service_unavailable_error(error) is False
+
+
+def test_graphql_http_validation_error_is_not_typed_as_service_unavailable() -> None:
+    error = ToolError(
+        "GraphQL request failed: 400",
+        tool_name="graphql_client",
+        details={"http_status": 400},
+        error_type="GRAPHQL_HTTP_ERROR",
+    )
+
+    assert is_graphql_service_unavailable_error(error) is False
+
+
+def test_graphql_statusless_http_error_is_not_typed_as_service_unavailable() -> None:
+    error = ToolError(
+        "GraphQL response decoding failed",
+        tool_name="graphql_client",
+        error_type="GRAPHQL_HTTP_ERROR",
+    )
+
+    assert is_graphql_service_unavailable_error(error) is False
+
+
+def test_graphql_http_error_rejects_malformed_status_diagnostic() -> None:
+    error = ToolError(
+        "GraphQL request failed",
+        tool_name="graphql_client",
+        details={"http_status": "503"},
+        error_type="GRAPHQL_HTTP_ERROR",
+    )
+
+    assert is_graphql_service_unavailable_error(error) is False
 
 
 def _new_client(handler, *, base_url: str = "https://gql.test/graphql") -> GraphQLClient:
@@ -288,7 +342,8 @@ async def test_non_idempotent_read_timeout_is_not_retried(_patch_sleep: list[flo
 
     assert calls == 1
     assert not isinstance(excinfo.value, GraphQLClientError)
-    assert excinfo.value.error_type == "GRAPHQL_HTTP_ERROR"
+    assert excinfo.value.error_type == "GRAPHQL_TRANSPORT_ERROR"
+    assert is_graphql_service_unavailable_error(excinfo.value) is True
     assert _patch_sleep == []
 
 
@@ -360,7 +415,25 @@ async def test_non_retryable_httpx_error_is_not_labeled_retry_exhausted(_patch_s
 
     assert not isinstance(excinfo.value, GraphQLClientError)
     assert excinfo.value.error_type == "GRAPHQL_HTTP_ERROR"
+    assert is_graphql_service_unavailable_error(excinfo.value) is False
     assert _patch_sleep == []  # never retried
+
+
+@pytest.mark.asyncio
+async def test_invalid_url_is_typed_as_configuration_unavailable(_patch_sleep: list[float]):
+    def handler(_request: httpx.Request) -> httpx.Response:
+        raise httpx.InvalidURL("invalid GraphQL URL")
+
+    client = _new_client(handler)
+    try:
+        with pytest.raises(ToolError) as excinfo:
+            await client.execute("Op", "query { ok }", idempotent=True)
+    finally:
+        await client._http_client.aclose()
+
+    assert excinfo.value.error_type == "GRAPHQL_CONFIGURATION_ERROR"
+    assert is_graphql_service_unavailable_error(excinfo.value) is True
+    assert _patch_sleep == []
 
 
 @pytest.mark.asyncio

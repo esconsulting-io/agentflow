@@ -7,6 +7,8 @@ import pytest
 
 from app.endpoints import emails
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from framework.exceptions import ToolError
+from framework.services.graphql_client import GraphQLClientError
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = pytest.mark.unit
@@ -287,6 +289,73 @@ async def test_query_emails_uses_idempotent_retry_profile_for_search(
             },
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_query_emails_reports_graphql_dependency_unavailable_without_internal_error(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    log_calls: list[tuple[str, dict[str, object]]] = []
+
+    def _capture_warning(message: str, **kwargs: object) -> None:
+        log_calls.append((message, kwargs))
+
+    class UnavailableGraphQLClient:
+        async def execute(self, *_args, **_kwargs):
+            raise GraphQLClientError(
+                "All connection attempts failed; authorization: Bearer secret-token-value",
+                attempts=3,
+            )
+
+    async def _fake_get_graphql_client():
+        return UnavailableGraphQLClient()
+
+    monkeypatch.setattr(emails, "get_graphql_client", _fake_get_graphql_client)
+    monkeypatch.setattr(emails.logger, "warning", _capture_warning)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await emails.query_emails(
+            emails.EmailQueryRequest(sender_emails=["sender@example.com"]),
+            _current_user=_user(),
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 503
+    assert exc_info.value.detail == "Syncly email query integration is unavailable."
+    assert "graphql_client" not in exc_info.value.detail
+    assert "secret-token-value" not in exc_info.value.detail
+    assert "secret-token-value" not in str(log_calls)
+    assert "authorization: [REDACTED]" in log_calls[0][0]
+
+
+@pytest.mark.asyncio
+async def test_query_emails_reports_graphql_contract_failure_as_redacted_bad_gateway(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class BrokenGraphQLClient:
+        async def execute(self, *_args, **_kwargs):
+            raise ToolError(
+                "Cannot query field searchSynclyEmails; api_key=secret-key",
+                tool_name="graphql_client",
+                error_type="GRAPHQL_ERRORS",
+            )
+
+    async def _fake_get_graphql_client():
+        return BrokenGraphQLClient()
+
+    monkeypatch.setattr(emails, "get_graphql_client", _fake_get_graphql_client)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await emails.query_emails(
+            emails.EmailQueryRequest(sender_emails=["sender@example.com"]),
+            _current_user=_user(),
+            credentials=None,
+        )
+
+    assert exc_info.value.status_code == 502
+    assert exc_info.value.detail == "Syncly email query integration returned an invalid response."
+    assert "graphql_client" not in exc_info.value.detail
+    assert "secret-key" not in exc_info.value.detail
 
 
 @pytest.mark.asyncio
