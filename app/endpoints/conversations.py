@@ -864,7 +864,7 @@ class ConversationListResponse(BaseModel):
     total: int
     limit: int
     offset: int
-    has_more: bool | None = None
+    has_more: bool
 
 
 class ConversationCountsResponse(BaseModel):
@@ -2099,6 +2099,7 @@ async def list_all_conversations(
         total=total,
         limit=limit,
         offset=offset,
+        has_more=(offset + limit) < total,
     )
 
 

@@ -513,6 +513,8 @@ def test_list_all_conversations_returns_paginated_results():
     assert body["total"] == 42
     assert body["limit"] == 10
     assert body["offset"] == 0
+    assert body["has_more"] is True
+    assert set(body) == {"conversations", "total", "limit", "offset", "has_more"}
     assert len(body["conversations"]) == 2
     assert body["conversations"][0]["id"] == "conv_1"
     assert body["conversations"][1]["title"] == "New Conversation"
@@ -546,6 +548,54 @@ def test_list_all_conversations_returns_paginated_results():
         unread=None,
         viewer_user_id=canonical_test_user_id("auth0|user_test"),
     )
+
+
+@pytest.mark.parametrize(
+    ("total", "limit", "offset", "returned_count", "expected_has_more"),
+    [
+        pytest.param(51, 50, 0, 50, True, id="full-page-with-more"),
+        pytest.param(1, 50, 0, 1, False, id="partial-page"),
+        pytest.param(51, 50, 50, 1, False, id="final-page"),
+        pytest.param(0, 50, 0, 0, False, id="empty-page"),
+        pytest.param(1, 50, 50, 0, False, id="out-of-range-page"),
+    ],
+)
+def test_list_all_conversations_reports_truthful_page_boundaries(
+    total: int,
+    limit: int,
+    offset: int,
+    returned_count: int,
+    expected_has_more: bool,
+):
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    page = [_make_conversation(conversation_id=f"conv_{index}") for index in range(returned_count)]
+
+    with (
+        patch.object(
+            conversations.ConversationService,
+            "list_conversations",
+            new=AsyncMock(return_value=page),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "count_conversations",
+            new=AsyncMock(return_value=total),
+        ),
+    ):
+        response = client.get("/conversations", params={"limit": limit, "offset": offset})
+
+    assert response.status_code == 200
+    body = response.json()
+    assert len(body["conversations"]) == returned_count
+    assert body["has_more"] is expected_has_more
+
+
+def test_conversation_list_openapi_requires_boolean_has_more():
+    schema = _build_test_app(_test_user).openapi()["components"]["schemas"]["ConversationListResponse"]
+
+    assert set(schema["required"]) == {"conversations", "total", "limit", "offset", "has_more"}
+    assert schema["properties"]["has_more"] == {"type": "boolean", "title": "Has More"}
 
 
 def test_count_conversation_inbox_route_returns_aggregate_counts():
@@ -681,7 +731,7 @@ def test_list_tenant_scope_conversations_all_scope_removes_user_filter():
     assert mock_list.await_args.kwargs["user_id"] is None
 
 
-def test_list_conversations_filters_by_context_ref():
+def test_list_tenant_scope_conversations_applies_all_filters_to_page_and_total():
     app = _build_test_app(_test_machine_with_all_conversations_scope)
     client = TestClient(app)
 
@@ -689,35 +739,60 @@ def test_list_conversations_filters_by_context_ref():
         patch.object(
             conversations.ConversationService,
             "list_conversations",
-            new=AsyncMock(return_value=[]),
+            new=AsyncMock(return_value=[_make_conversation()]),
         ) as mock_list,
         patch.object(
             conversations.ConversationService,
             "count_conversations",
-            new=AsyncMock(return_value=0),
+            new=AsyncMock(return_value=2),
         ) as mock_count,
+        patch.object(
+            conversations,
+            "get_agent_by_id",
+            new=AsyncMock(return_value=SimpleNamespace(id="agent_1")),
+        ) as mock_get_agent,
     ):
         response = client.get(
             "/conversations",
             params={
+                "limit": 1,
                 "scope": "tenant",
-                "origin_type": "workflow_chat",
+                "agent_id": "agent_1",
+                "origin_type": "workflow_chat,user_chat",
+                "exclude_origin_type": "system_chat",
                 "context_ref_system": "syncly",
                 "context_ref_type": "journey",
                 "context_ref_id": "journey-123",
                 "context_ref_relationship": "workflow",
+                "attention_status": "needs_review",
+                "access_level": "viewer",
+                "unread": True,
             },
         )
 
     assert response.status_code == 200
+    assert response.json()["has_more"] is True
     expected_filter = {
         "ref_system": "syncly",
         "ref_type": "journey",
         "ref_id": "journey-123",
         "relationship": "workflow",
     }
-    assert mock_list.await_args.kwargs["context_ref_filter"] == expected_filter
-    assert mock_count.await_args.kwargs["context_ref_filter"] == expected_filter
+    expected_filters = {
+        "user_id": None,
+        "agent_id": "agent_1",
+        "origin_type": "workflow_chat,user_chat",
+        "context_ref_filter": expected_filter,
+        "exclude_origin_type": "system_chat",
+        "attention_status": "needs_review",
+        "attention_user_id": canonical_test_user_id("auth0|user_test"),
+        "access_level": "viewer",
+        "unread": True,
+        "viewer_user_id": canonical_test_user_id("auth0|user_test"),
+    }
+    assert mock_list.await_args.kwargs == {**expected_filters, "limit": 1, "offset": 0}
+    assert mock_count.await_args.kwargs == expected_filters
+    mock_get_agent.assert_awaited_once_with("agent_1")
 
 
 def test_list_conversations_rejects_partial_context_ref_filter():
