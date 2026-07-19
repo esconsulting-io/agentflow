@@ -301,7 +301,7 @@ class TestMiddlewareBasics:
             _unregister_test_artifact("allowed_artifact")
 
     @pytest.mark.asyncio
-    async def test_disallowed_artifact_ref_is_not_rendered(self, monkeypatch):
+    async def test_existing_artifact_ref_is_rendered_outside_authoring_catalog(self, monkeypatch):
         _register_test_artifact("restricted_artifact", supports_streaming=False)
         try:
 
@@ -326,8 +326,9 @@ class TestMiddlewareBasics:
 
             result = await middleware.process_chunk('Before <artifact ref="art_secret_123" /> after')
 
-            assert result == "Before  after"
-            assert "artifact-marker" not in result
+            assert result == (
+                f"Before {artifact_marker('restricted_artifact', 'art_secret_123', 'complete', True)} after"
+            )
         finally:
             _unregister_test_artifact("restricted_artifact")
 

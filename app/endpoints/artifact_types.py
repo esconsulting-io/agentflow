@@ -10,8 +10,10 @@ attach/detach via the ``agent_artifacts`` junction. Layout parallels
 
 from __future__ import annotations
 
+from collections.abc import Callable
+from dataclasses import replace
 import re
-from typing import Annotated, Literal
+from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Depends, HTTPException, Path, Query
 from pydantic import BaseModel, ConfigDict, Field
@@ -38,11 +40,12 @@ from framework.artifacts.custom_renderer import (
 from framework.artifacts.defaults import get_artifact_runtime_config
 from framework.artifacts.manifest import artifact_manifests
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
+from framework.database.base import ArtifactReviewMarkerProjection
 from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.access_control_service import require_conversation_access
+from framework.services.artifact_review_markers import artifact_review_marker_projection
 from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
-from framework.services.conversation_service import ConversationService
 from framework.services.custom_artifact_service import (
     CustomArtifactDraftInvalidError,
     CustomArtifactDraftNotFoundError,
@@ -444,25 +447,55 @@ async def update_artifact_type(
             render_spec=definition.render_spec,
             example_content=definition.example_content,
         )
+    artifact_updates = {
+        "description": request.description,
+        "body": body_update,
+        "label": request.label,
+        "icon": request.icon,
+        "default_status": request.default_status,
+        "in_progress_status": request.in_progress_status,
+        "actions": request.actions,
+        "requires_review": request.requires_review,
+        "review_resolves_on": review_resolves_on_update,
+        "supports_streaming": False if spec.render_spec is not None else request.supports_streaming,
+        "display_mode": request.display_mode,
+        "summarizer_name": request.summarizer_name,
+    }
+    review_projection_fields = {
+        "requires_review",
+        "review_resolves_on",
+        "label",
+        "summarizer_name",
+    }
+    review_marker_projection_factory: (
+        Callable[
+            [dict[str, Any]],
+            ArtifactReviewMarkerProjection,
+        ]
+        | None
+    ) = None
+    if request.model_fields_set.intersection(review_projection_fields):
+
+        def _projection_from_updated_row(row: dict[str, Any]) -> ArtifactReviewMarkerProjection:
+            updated_spec = replace(
+                spec,
+                label=row["label"],
+                requires_review=row["requires_review"],
+                review_resolves_on=tuple(row["review_resolves_on"]),
+                summarizer_name=row["summarizer_name"],
+                updated_at=row["updated_at"],
+            )
+            return artifact_review_marker_projection(updated_spec, allow_missing_resolved=True)
+
+        review_marker_projection_factory = _projection_from_updated_row
     row = await db.update_db_artifact(
         spec.id,
-        description=request.description,
-        body=body_update,
-        label=request.label,
-        icon=request.icon,
-        default_status=request.default_status,
-        in_progress_status=request.in_progress_status,
-        actions=request.actions,
-        requires_review=request.requires_review,
-        review_resolves_on=review_resolves_on_update,
-        supports_streaming=False if spec.render_spec is not None else request.supports_streaming,
-        display_mode=request.display_mode,
-        summarizer_name=request.summarizer_name,
+        spec.name,
+        review_marker_projection_factory,
+        **artifact_updates,
     )
     if not row:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
-    if spec.requires_review and not next_requires_review:
-        await ConversationService.resolve_artifact_review_markers(spec.name)
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
     fresh = await get_artifact(db, spec.id, include_unavailable=True)
     if fresh is None:
@@ -487,10 +520,9 @@ async def delete_artifact_type(
     _guard_editable_artifact(spec)
     # ``delete_db_artifact`` deactivates any agent assignments before the
     # catalog row is soft-deleted.
-    deleted = await db.delete_db_artifact(spec.id)
+    deleted = await db.delete_db_artifact_with_review_resolution(spec.id, spec.name)
     if not deleted:
         raise HTTPException(status_code=404, detail=f"Artifact type '{id_or_name}' not found.")
-    await ConversationService.resolve_artifact_review_markers(spec.name)
     _invalidate_artifact_catalog_caches(current_user.tenant_name)
     await invalidate_tenant_runtime_caches(tools=False, operation="artifact type deletion")
     return MessageResponse(message=f"Artifact type '{spec.name}' deleted.")

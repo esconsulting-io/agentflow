@@ -6,12 +6,16 @@ from datetime import datetime, timezone
 from typing import Any
 import uuid
 
-from framework.artifacts import get_artifact, get_event_actions
+from framework.artifacts import Artifact, get_artifact
 from framework.artifacts.summarizers import get_summarizer
-from framework.database.base import ArtifactData
-from framework.database.connection import get_database
+from framework.database.base import (
+    ArtifactData,
+    ArtifactReviewMarkerProjection,
+    ArtifactReviewMarkerProjector,
+    ConversationMarkerData,
+)
 from framework.logging.enhanced_logger import get_logger
-from framework.services.conversation_service import ConversationService
+from framework.utils.datetime_utils import utc_now_naive
 
 logger = get_logger()
 
@@ -26,95 +30,111 @@ def review_marker_id(conversation_id: str, artifact_id: str) -> str:
     return f"cm_{_NEEDS_REVIEW_KIND}_{uuid.uuid5(uuid.NAMESPACE_URL, key).hex[:24]}"
 
 
-async def sync_review_marker_for_artifact(artifact: ArtifactData | None) -> None:
-    """Create/update/resolve the review marker for a persisted artifact instance."""
-    if artifact is None:
-        return
-    try:
-        await _sync_review_marker_for_artifact(artifact)
-    except Exception as e:  # noqa: BLE001 - marker projection must not break artifact writes
-        logger.warning(
-            f"Failed to sync review marker for artifact_id={getattr(artifact, 'id', None)!r}: {e}",
-            exc_info=True,
-        )
+async def build_review_marker_projection(
+    database: Any,
+    artifact_type: str,
+    *,
+    allow_missing_resolved: bool = False,
+) -> ArtifactReviewMarkerProjection:
+    """Load the catalog version an artifact write must serialize against."""
+    spec = await get_artifact(
+        database,
+        artifact_type,
+        include_unavailable=True,
+        include_deleted_renderer=True,
+    )
+    if spec is None:
+        raise RuntimeError(f"Artifact type {artifact_type!r} is missing from the catalog")
+    return artifact_review_marker_projection(spec, allow_missing_resolved=allow_missing_resolved)
 
 
-async def resolve_review_marker_for_action(artifact: ArtifactData | None, action_name: str) -> None:
-    """Resolve the review marker when an event-style artifact action completes review."""
-    if artifact is None:
-        return
-    try:
-        if action_name not in get_event_actions(artifact.artifact_type):
-            return
-
-        db = await get_database()
-        spec = await get_artifact(db, artifact.artifact_type)
-        if not spec or not spec.requires_review or action_name not in spec.review_resolves_on:
-            return
-        await ConversationService.resolve_marker(review_marker_id(artifact.conversation_id, artifact.id))
-    except Exception as e:  # noqa: BLE001 - marker projection must not break artifact actions
-        logger.warning(
-            f"Failed to resolve review marker for artifact_id={getattr(artifact, 'id', None)!r} "
-            f"action={action_name!r}: {e}",
-            exc_info=True,
-        )
+def artifact_review_marker_projection(
+    spec: Artifact,
+    *,
+    allow_missing_resolved: bool = False,
+) -> ArtifactReviewMarkerProjection:
+    if spec.updated_at is None:
+        raise RuntimeError(f"Artifact type {spec.name!r} is missing its catalog version")
+    return ArtifactReviewMarkerProjection(
+        artifact_type=spec.name,
+        catalog_updated_at=spec.updated_at,
+        review_resolves_on=frozenset(spec.review_resolves_on) if spec.requires_review else frozenset(),
+        projector=review_marker_projector(spec, allow_missing_resolved=allow_missing_resolved),
+    )
 
 
-async def _sync_review_marker_for_artifact(artifact: ArtifactData) -> None:
-    state = artifact.state if isinstance(artifact.state, dict) else {}
-    stream_status = state.get("stream_status")
-    if isinstance(stream_status, str) and stream_status in _PENDING_STREAM_STATUSES:
-        return
-    if isinstance(stream_status, str) and stream_status in _TERMINAL_UNUSABLE_STREAM_STATUSES:
-        await ConversationService.resolve_marker(review_marker_id(artifact.conversation_id, artifact.id))
-        return
+def review_marker_projector(
+    spec: Artifact,
+    *,
+    allow_missing_resolved: bool = False,
+) -> ArtifactReviewMarkerProjector | None:
+    if not spec.requires_review:
+        return None
 
-    db = await get_database()
-    spec = await get_artifact(db, artifact.artifact_type)
-    if not spec or not spec.requires_review:
-        return
+    def project(
+        artifact: ArtifactData,
+        existing: ConversationMarkerData | None,
+    ) -> ConversationMarkerData | None:
+        state = artifact.state
+        stream_status = state.get("stream_status")
+        if stream_status in _PENDING_STREAM_STATUSES:
+            return existing
+        if stream_status in _TERMINAL_UNUSABLE_STREAM_STATUSES:
+            if existing is None or existing.state == "resolved":
+                return existing
+            now = utc_now_naive()
+            return existing.model_copy(update={"state": "resolved", "updated_at": now, "resolved_at": now})
 
-    marker_id = review_marker_id(artifact.conversation_id, artifact.id)
-    if any(state.get(action_name) for action_name in spec.review_resolves_on):
-        await ConversationService.resolve_marker(marker_id)
-        return
+        review_resolved = any(state.get(action_name) is True for action_name in spec.review_resolves_on)
+        if review_resolved and existing is not None:
+            if existing.state == "resolved":
+                return existing
+            now = utc_now_naive()
+            return existing.model_copy(update={"state": "resolved", "updated_at": now, "resolved_at": now})
+        if review_resolved and not allow_missing_resolved:
+            raise RuntimeError(f"Review marker projection missing for artifact_id={artifact.id!r}")
 
-    existing = await ConversationService.get_marker(marker_id)
-    if existing is not None and _marker_resolved_after_artifact_update(existing, artifact):
-        return
+        if existing is not None and _marker_resolved_after_artifact_update(existing, artifact):
+            return existing
 
-    preview = _artifact_preview(spec.summarizer_name, artifact.content)
-    value: dict[str, Any] = {
-        "artifact_type": artifact.artifact_type,
-        "label": spec.label,
-        "reason": f"Review this {spec.label.lower()} before using it.",
-        "review_resolves_on": list(spec.review_resolves_on),
-    }
-    if isinstance(preview, dict):
-        value["preview"] = preview
-        title = preview.get("title")
-        if isinstance(title, str) and title:
-            value["title"] = title
+        preview = _artifact_preview(spec.summarizer_name, artifact.content)
+        value: dict[str, Any] = {
+            "artifact_type": artifact.artifact_type,
+            "label": spec.label,
+            "reason": f"Review this {spec.label.lower()} before using it.",
+            "review_resolves_on": list(spec.review_resolves_on),
+        }
+        if preview is not None:
+            value["preview"] = preview
+            title = preview.get("title")
+            if isinstance(title, str) and title:
+                value["title"] = title
 
-    if existing is None:
-        await ConversationService.create_marker(
+        if (
+            existing is not None
+            and existing.state == "active"
+            and existing.severity == "warning"
+            and existing.value == value
+            and existing.resolved_at is None
+        ):
+            return existing
+
+        now = utc_now_naive()
+        return ConversationMarkerData(
+            id=existing.id if existing is not None else review_marker_id(artifact.conversation_id, artifact.id),
             conversation_id=artifact.conversation_id,
             kind=_NEEDS_REVIEW_KIND,
+            state="resolved" if review_resolved else "active",
             source_type="artifact",
             source_id=artifact.id,
             severity="warning",
             value=value,
-            marker_id=marker_id,
+            created_at=existing.created_at if existing is not None else now,
+            updated_at=now,
+            resolved_at=now if review_resolved else None,
         )
-        return
 
-    await ConversationService.update_marker(
-        marker_id,
-        state="active",
-        severity="warning",
-        value=value,
-        clear_resolved_at=True,
-    )
+    return project
 
 
 def _artifact_preview(summarizer_name: str | None, content: Any) -> dict[str, Any] | None:
@@ -128,10 +148,13 @@ def _artifact_preview(summarizer_name: str | None, content: Any) -> dict[str, An
     return preview if isinstance(preview, dict) else None
 
 
-def _marker_resolved_after_artifact_update(marker: Any, artifact: ArtifactData) -> bool:
-    if getattr(marker, "state", None) != "resolved":
+def _marker_resolved_after_artifact_update(
+    marker: ConversationMarkerData,
+    artifact: ArtifactData,
+) -> bool:
+    if marker.state != "resolved":
         return False
-    resolved_at = getattr(marker, "resolved_at", None)
+    resolved_at = marker.resolved_at
     updated_at = artifact.updated_at
     if not isinstance(resolved_at, datetime) or not isinstance(updated_at, datetime):
         return False

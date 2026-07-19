@@ -7,6 +7,7 @@ with an empty list for unbound types.
 
 from __future__ import annotations
 
+from datetime import datetime, timezone
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -24,6 +25,8 @@ from framework.artifacts import Artifact
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
+_CATALOG_UPDATED_AT = datetime(2026, 1, 1, tzinfo=timezone.utc)
+
 
 def _spec(
     *,
@@ -36,6 +39,7 @@ def _spec(
     created_by_user_id: str | None = None,
     render_spec: dict | None = None,
     example_content: dict | None = None,
+    updated_at: datetime | None = None,
 ) -> Artifact:
     return Artifact(
         id=id,
@@ -53,6 +57,7 @@ def _spec(
         example_content=example_content,
         available=available,
         created_by_user_id=created_by_user_id,
+        updated_at=updated_at,
     )
 
 
@@ -509,6 +514,7 @@ async def test_update_artifact_type_resolves_review_markers_when_review_is_disab
         requires_review=True,
         review_resolves_on=("sent",),
         created_by_user_id="auth0|user",
+        updated_at=_CATALOG_UPDATED_AT,
     )
     fresh_spec = _spec(
         id=artifact_id,
@@ -516,15 +522,32 @@ async def test_update_artifact_type_resolves_review_markers_when_review_is_disab
         actions={"sent": "sent_at"},
         requires_review=False,
         created_by_user_id="auth0|user",
+        updated_at=_CATALOG_UPDATED_AT,
     )
     updated_ids: list[str] = []
     updated_payloads: list[dict] = []
-    cleanup_calls: list[str] = []
 
     class _FakeDB:
-        async def update_db_artifact(self, row_id: str, **updates):
+        async def update_db_artifact(
+            self,
+            row_id: str,
+            artifact_type: str,
+            projector_factory,
+            **updates,
+        ):
             updated_ids.append(row_id)
             updated_payloads.append(updates)
+            assert artifact_type == "custom_artifact"
+            projection = projector_factory(
+                {
+                    "label": fresh_spec.label,
+                    "requires_review": fresh_spec.requires_review,
+                    "review_resolves_on": fresh_spec.review_resolves_on,
+                    "summarizer_name": fresh_spec.summarizer_name,
+                    "updated_at": fresh_spec.updated_at,
+                }
+            )
+            assert projection.projector is None
             return {"id": row_id}
 
         async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
@@ -544,20 +567,10 @@ async def test_update_artifact_type_resolves_review_markers_when_review_is_disab
         get_calls += 1
         return initial_spec if get_calls == 1 else fresh_spec
 
-    async def _resolve_artifact_review_markers(artifact_type: str) -> int:
-        cleanup_calls.append(artifact_type)
-        return 2
-
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
     monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
     monkeypatch.setattr(artifact_types_endpoint, "_invalidate_artifact_catalog_caches", lambda _tenant: None)
-    monkeypatch.setattr(
-        artifact_types_endpoint.ConversationService,
-        "resolve_artifact_review_markers",
-        _resolve_artifact_review_markers,
-    )
-
     response = await artifact_types_endpoint.update_artifact_type(
         artifact_types_endpoint.ArtifactTypeUpdateRequest(
             requires_review=False,
@@ -568,12 +581,11 @@ async def test_update_artifact_type_resolves_review_markers_when_review_is_disab
 
     assert updated_ids == [artifact_id]
     assert updated_payloads[0]["review_resolves_on"] == []
-    assert cleanup_calls == ["custom_artifact"]
     assert response["requires_review"] is False
 
 
 @pytest.mark.asyncio
-async def test_update_declarative_artifact_keeps_review_markers_and_disables_streaming(
+async def test_update_declarative_artifact_reprojects_review_markers_and_disables_streaming(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     artifact_id = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
@@ -586,13 +598,31 @@ async def test_update_declarative_artifact_keeps_review_markers_and_disables_str
         created_by_user_id="auth0|user",
         render_spec=_custom_render_spec(),
         example_content=_custom_example_content(),
+        updated_at=_CATALOG_UPDATED_AT,
     )
-    cleanup_calls: list[str] = []
+    reprojection_calls: list[str] = []
     updates: list[dict] = []
 
     class _FakeDB:
-        async def update_db_artifact(self, row_id: str, **artifact_updates):
+        async def update_db_artifact(
+            self,
+            row_id: str,
+            artifact_type: str,
+            projector_factory,
+            **artifact_updates,
+        ):
             updates.append(artifact_updates)
+            projection = projector_factory(
+                {
+                    "label": "Renamed",
+                    "requires_review": spec.requires_review,
+                    "review_resolves_on": spec.review_resolves_on,
+                    "summarizer_name": spec.summarizer_name,
+                    "updated_at": spec.updated_at,
+                }
+            )
+            assert callable(projection.projector)
+            reprojection_calls.append(artifact_type)
             return {"id": row_id}
 
         async def get_agent_names_by_artifact(self, ids: list[str]) -> dict[str, list[str]]:
@@ -608,27 +638,17 @@ async def test_update_declarative_artifact_keeps_review_markers_and_disables_str
         assert include_unavailable is True
         return spec
 
-    async def _resolve_artifact_review_markers(artifact_type: str) -> int:
-        cleanup_calls.append(artifact_type)
-        return 0
-
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
     monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
     monkeypatch.setattr(artifact_types_endpoint, "_invalidate_artifact_catalog_caches", lambda _tenant: None)
-    monkeypatch.setattr(
-        artifact_types_endpoint.ConversationService,
-        "resolve_artifact_review_markers",
-        _resolve_artifact_review_markers,
-    )
-
     await artifact_types_endpoint.update_artifact_type(
         artifact_types_endpoint.ArtifactTypeUpdateRequest(label="Renamed"),
         id_or_name="custom_artifact",
         current_user=SimpleNamespace(tenant_name="tenant-a"),
     )
 
-    assert cleanup_calls == []
+    assert reprojection_calls == ["custom_artifact"]
     assert updates[0]["supports_streaming"] is False
 
 
@@ -637,11 +657,15 @@ async def test_delete_artifact_type_uses_catalog_delete_cleanup(monkeypatch: pyt
     artifact_id = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
     deleted_ids: list[str] = []
     invalidated_tenants: list[str] = []
-    cleanup_calls: list[str] = []
 
     class _FakeDB:
-        async def delete_db_artifact(self, row_id: str) -> bool:
+        async def delete_db_artifact_with_review_resolution(
+            self,
+            row_id: str,
+            artifact_type: str,
+        ) -> bool:
             deleted_ids.append(row_id)
+            assert artifact_type == "custom_artifact"
             return True
 
     async def _require_artifact_type_write(_current_user) -> None:
@@ -660,29 +684,18 @@ async def test_delete_artifact_type_uses_catalog_delete_cleanup(monkeypatch: pyt
             example_content=_custom_example_content(),
         )
 
-    async def _resolve_artifact_review_markers(artifact_type: str) -> int:
-        cleanup_calls.append(artifact_type)
-        return 1
-
     runtime_invalidation = AsyncMock()
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
     monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
     monkeypatch.setattr(artifact_types_endpoint, "_invalidate_artifact_catalog_caches", invalidated_tenants.append)
     monkeypatch.setattr(artifact_types_endpoint, "invalidate_tenant_runtime_caches", runtime_invalidation)
-    monkeypatch.setattr(
-        artifact_types_endpoint.ConversationService,
-        "resolve_artifact_review_markers",
-        _resolve_artifact_review_markers,
-    )
-
     response = await artifact_types_endpoint.delete_artifact_type(
         id_or_name="custom_artifact",
         current_user=SimpleNamespace(tenant_name="tenant-a"),
     )
 
     assert deleted_ids == [artifact_id]
-    assert cleanup_calls == ["custom_artifact"]
     assert invalidated_tenants == ["tenant-a"]
     # Deleting a type mass-deactivates agent_artifacts rows, so every cached
     # agent tree in the tenant must be rebuilt.
@@ -695,7 +708,11 @@ async def test_delete_artifact_type_raises_when_catalog_delete_misses(monkeypatc
     artifact_id = "77777777-8888-9999-aaaa-bbbbbbbbbbbb"
 
     class _FakeDB:
-        async def delete_db_artifact(self, _row_id: str) -> bool:
+        async def delete_db_artifact_with_review_resolution(
+            self,
+            _row_id: str,
+            _artifact_type: str,
+        ) -> bool:
             return False
 
     async def _require_artifact_type_write(_current_user) -> None:
@@ -708,17 +725,9 @@ async def test_delete_artifact_type_raises_when_catalog_delete_misses(monkeypatc
         assert include_unavailable is True
         return _spec(id=artifact_id, name="custom_artifact", created_by_user_id="auth0|user")
 
-    async def _resolve_artifact_review_markers(_artifact_type: str) -> int:
-        pytest.fail("review marker cleanup should not run after missed delete")
-
     monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
     monkeypatch.setattr(artifact_types_endpoint, "get_database", _get_database)
     monkeypatch.setattr(artifact_types_endpoint, "get_artifact", _get_artifact)
-    monkeypatch.setattr(
-        artifact_types_endpoint.ConversationService,
-        "resolve_artifact_review_markers",
-        _resolve_artifact_review_markers,
-    )
     monkeypatch.setattr(
         artifact_types_endpoint,
         "_invalidate_artifact_catalog_caches",

@@ -19,7 +19,7 @@ import json
 from typing import TYPE_CHECKING, Any, cast as typing_cast
 import uuid
 
-from sqlalchemy import Integer, and_, case, cast, desc, exists, func, or_, select, text
+from sqlalchemy import Integer, and_, case, cast, delete, desc, exists, func, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import IntegrityError, InvalidRequestError, SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncEngine, AsyncSession, async_sessionmaker as sessionmaker, create_async_engine
@@ -53,6 +53,8 @@ from framework.database.base import (
     HNSW_EF_SEARCH_MAX,
     SYSTEM_EVENT_PART_TYPE,
     ArtifactData,
+    ArtifactReviewMarkerProjection,
+    ArtifactReviewMarkerProjector,
     AttachmentData,
     ConversationContextRefData,
     ConversationData,
@@ -93,6 +95,7 @@ from framework.database.migration_models import (
     PromptConfig,
     UserSettings,
 )
+from framework.exceptions import ArtifactActionEventLimitError
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import (
     ARCHIVAL_RECALL_SQL,
@@ -1570,41 +1573,201 @@ class PostgreSQLDatabase(
             },
         )
 
-    async def resolve_artifact_review_markers(self, artifact_type: str) -> int:
-        """Resolve active needs_review markers attached to artifacts of a type."""
+    async def resolve_conversation_attention_markers(
+        self,
+        *,
+        conversation_id: str,
+        user_id: str,
+        marker_ids: Sequence[str],
+    ) -> list[ConversationMarkerData] | None:
+        """Validate and resolve an attention-marker batch atomically."""
         now = utc_now_naive()
+        async with self.async_session_factory() as session, session.begin():
+            result = await session.execute(
+                select(ConversationMarker).where(ConversationMarker.id.in_(marker_ids)).with_for_update()
+            )
+            markers_by_id = {marker.id: marker for marker in result.scalars().all()}
+            if any(
+                marker_id not in markers_by_id
+                or markers_by_id[marker_id].conversation_id != conversation_id
+                or markers_by_id[marker_id].kind not in CONVERSATION_ATTENTION_PRIORITIES
+                or markers_by_id[marker_id].user_id not in (None, user_id)
+                for marker_id in marker_ids
+            ):
+                return None
+            markers = [markers_by_id[marker_id] for marker_id in marker_ids]
+            for marker in markers:
+                marker.state = "resolved"
+                marker.updated_at = now
+                marker.resolved_at = now
+        await notify_conversation_stream_changed(conversation_id)
+        return [self._conversation_marker_to_data(marker) for marker in markers]
+
+    @staticmethod
+    async def _resolve_artifact_review_markers_in_session(
+        session: AsyncSession,
+        artifact_type: str,
+    ) -> list[str]:
+        now = utc_now_naive()
+        result = await session.execute(
+            text(
+                """
+                UPDATE conversation_markers AS markers
+                   SET state = 'resolved',
+                       resolved_at = :now,
+                       updated_at = :now
+                 WHERE markers.kind = 'needs_review'
+                   AND markers.state = 'active'
+                   AND markers.source_type = 'artifact'
+                   AND markers.source_id IS NOT NULL
+                   AND EXISTS (
+                       SELECT 1
+                         FROM artifact_instances AS artifacts
+                        WHERE artifacts.id = markers.source_id
+                          AND artifacts.artifact_type = :artifact_type
+                   )
+                RETURNING markers.conversation_id
+                """
+            ),
+            {"artifact_type": artifact_type, "now": now},
+        )
+        return [row[0] for row in result.fetchall()]
+
+    async def _reproject_artifact_review_markers_in_session(
+        self,
+        session: AsyncSession,
+        artifact_type: str,
+        projection: ArtifactReviewMarkerProjection,
+    ) -> set[str]:
+        projector = projection.projector
+        if projector is None:
+            raise ValueError("Review marker reprojection requires a projector")
+        changed_conversations: set[str] = set()
+        result = await session.execute(
+            select(ArtifactInstance)
+            .where(ArtifactInstance.artifact_type == artifact_type)
+            .order_by(ArtifactInstance.id)
+            .with_for_update()
+        )
+        db_artifacts = result.scalars().all()
+        resolved_by_event: set[str] = set()
+        if projection.review_resolves_on:
+            event_result = await session.execute(
+                text(
+                    """
+                    SELECT DISTINCT instance.id
+                    FROM artifact_instances AS instance
+                    JOIN conversation_parts AS part
+                      ON part.conversation_id = instance.conversation_id
+                     AND part.extra_metadata->>'artifact_id' = instance.id
+                    WHERE instance.artifact_type = :artifact_type
+                      AND part.part_type = 'system_event'
+                      AND part.replaced_at IS NULL
+                      AND part.extra_metadata->>'trigger_type' = 'artifact_action'
+                      AND CAST(:review_resolves_on AS jsonb)
+                          ? (part.extra_metadata->>'artifact_action')
+                      AND part.started_at >= instance.updated_at AT TIME ZONE 'UTC'
+                    """
+                ),
+                {
+                    "artifact_type": artifact_type,
+                    "review_resolves_on": json.dumps(sorted(projection.review_resolves_on)),
+                },
+            )
+            resolved_by_event = {row[0] for row in event_result.fetchall()}
+
+        event_resolver = min(projection.review_resolves_on, default=None)
+        for db_artifact in db_artifacts:
+            artifact = self._artifact_to_data(db_artifact)
+            if artifact.id in resolved_by_event and event_resolver is not None:
+                artifact = artifact.model_copy(update={"state": {**artifact.state, event_resolver: True}})
+            if await self._project_artifact_review_marker(session, artifact, projector):
+                changed_conversations.add(artifact.conversation_id)
+        return changed_conversations
+
+    async def update_db_artifact(
+        self,
+        artifact_id: str,
+        artifact_type: str,
+        review_marker_projection_factory: Callable[
+            [dict[str, Any]],
+            ArtifactReviewMarkerProjection,
+        ]
+        | None,
+        **artifact_updates: Any,
+    ) -> dict[str, Any] | None:
+        """Update an artifact type and its affected markers atomically.
+
+        Callers must explicitly pass the marker factory when review metadata
+        changes. The factory receives the locked, updated catalog row.
+        """
+        changed_conversations: set[str] = set()
         try:
             async with self.async_session_factory() as session:
-                result = await session.execute(
-                    text(
-                        """
-                        UPDATE conversation_markers AS markers
-                           SET state = 'resolved',
-                               resolved_at = :now,
-                               updated_at = :now
-                         WHERE markers.kind = 'needs_review'
-                           AND markers.state = 'active'
-                           AND markers.source_type = 'artifact'
-                           AND markers.source_id IS NOT NULL
-                           AND EXISTS (
-                               SELECT 1
-                                 FROM artifact_instances AS artifacts
-                                WHERE artifacts.id = markers.source_id
-                                  AND artifacts.artifact_type = :artifact_type
-                           )
-                        RETURNING markers.conversation_id
-                        """
-                    ),
-                    {"artifact_type": artifact_type, "now": now},
+                row = await self._update_db_artifact_in_session(
+                    session,
+                    artifact_id,
+                    **artifact_updates,
                 )
-                conversation_ids = [row[0] for row in result.fetchall()]
+                if row is None:
+                    return None
+                if review_marker_projection_factory is not None:
+                    projection = review_marker_projection_factory(row)
+                    if projection.artifact_type != artifact_type or projection.catalog_updated_at != row["updated_at"]:
+                        raise ValueError("Artifact review marker projection does not match the updated catalog row")
+                    if projection.projector is None:
+                        conversation_ids = await self._resolve_artifact_review_markers_in_session(
+                            session,
+                            artifact_type,
+                        )
+                        changed_conversations = set(conversation_ids)
+                    else:
+                        changed_conversations = await self._reproject_artifact_review_markers_in_session(
+                            session,
+                            artifact_type,
+                            projection,
+                        )
                 await session.commit()
-                for conversation_id in sorted(set(conversation_ids)):
-                    await notify_conversation_stream_changed(conversation_id)
-                return len(conversation_ids)
         except SQLAlchemyError as e:
-            logger.error(f"Failed to resolve artifact review markers for type {artifact_type!r}: {e}")
+            logger.error(f"Failed to update artifact {artifact_id!r} with review projection: {e}")
             raise
+
+        for conversation_id in sorted(changed_conversations):
+            await notify_conversation_stream_changed(conversation_id)
+        return row
+
+    async def delete_db_artifact_with_review_resolution(
+        self,
+        artifact_id: str,
+        artifact_type: str,
+    ) -> bool:
+        """Delete an artifact type and resolve its active markers atomically."""
+        try:
+            async with self.async_session_factory() as session:
+                deleted, deactivated_assignments = await self._delete_db_artifact_in_session(
+                    session,
+                    artifact_id,
+                )
+                conversation_ids = (
+                    await self._resolve_artifact_review_markers_in_session(session, artifact_type) if deleted else []
+                )
+                await session.commit()
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to delete artifact {artifact_id!r} with review resolution: {e}")
+            raise
+
+        if deleted:
+            logger.info(
+                f"Deleted artifact {artifact_id!r} and deactivated {deactivated_assignments} agent assignments",
+                event="artifact_deleted",
+                data={
+                    "artifact_id": artifact_id,
+                    "deactivated_assignments": deactivated_assignments,
+                },
+            )
+        for conversation_id in sorted(set(conversation_ids)):
+            await notify_conversation_stream_changed(conversation_id)
+        return deleted
 
     @staticmethod
     def _marker_filter_clauses(
@@ -1639,7 +1802,7 @@ class PostgreSQLDatabase(
         user_id: str | None = None,
         kind: str | None = None,
         state: str | None = None,
-        limit: int = 100,
+        limit: int | None = 100,
         offset: int = 0,
     ) -> list[ConversationMarkerData]:
         """List markers for a conversation."""
@@ -1651,13 +1814,11 @@ class PostgreSQLDatabase(
                     kind=kind,
                     state=state,
                 )
-                stmt = (
-                    select(ConversationMarker)
-                    .where(*clauses)
-                    .order_by(desc(ConversationMarker.updated_at))
-                    .limit(limit)
-                    .offset(offset)
-                )
+                stmt = select(ConversationMarker).where(*clauses).order_by(desc(ConversationMarker.updated_at))
+                if offset:
+                    stmt = stmt.offset(offset)
+                if limit is not None:
+                    stmt = stmt.limit(limit)
                 result = await session.execute(stmt)
                 return [self._conversation_marker_to_data(marker) for marker in result.scalars().all()]
         except SQLAlchemyError as e:
@@ -1934,10 +2095,89 @@ class PostgreSQLDatabase(
             raise
 
     # ArtifactInstance operations
-    async def create_artifact(self, artifact: ArtifactData) -> ArtifactData:
+    @staticmethod
+    async def _lock_artifact_review_marker_projection(
+        session: AsyncSession,
+        projection: ArtifactReviewMarkerProjection,
+    ) -> ArtifactReviewMarkerProjector | None:
+        result = await session.execute(
+            text("SELECT updated_at FROM artifacts WHERE name = :artifact_type AND is_active = true FOR SHARE"),
+            {"artifact_type": projection.artifact_type},
+        )
+        catalog_updated_at = result.scalar_one_or_none()
+        if catalog_updated_at != projection.catalog_updated_at:
+            raise RuntimeError(f"Artifact type {projection.artifact_type!r} changed during artifact persistence")
+        return projection.projector
+
+    async def _lock_artifact_for_review_projection(
+        self,
+        session: AsyncSession,
+        artifact_id: str,
+        projection: ArtifactReviewMarkerProjection,
+    ) -> tuple[ArtifactInstance | None, ArtifactReviewMarkerProjector | None]:
+        projector = await self._lock_artifact_review_marker_projection(session, projection)
+        result = await session.execute(
+            select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
+        )
+        artifact = result.scalar_one_or_none()
+        if artifact is not None and typing_cast(str, artifact.artifact_type) != projection.artifact_type:
+            raise ValueError(
+                f"Artifact {artifact_id!r} has type {artifact.artifact_type!r}, not {projection.artifact_type!r}"
+            )
+        return artifact, projector
+
+    async def _project_artifact_review_marker(
+        self,
+        session: AsyncSession,
+        artifact: ArtifactData,
+        projector: ArtifactReviewMarkerProjector | None,
+    ) -> bool:
+        if projector is None:
+            return False
+
+        result = await session.execute(
+            select(ConversationMarker)
+            .where(
+                ConversationMarker.conversation_id == artifact.conversation_id,
+                ConversationMarker.kind == "needs_review",
+                ConversationMarker.source_type == "artifact",
+                ConversationMarker.source_id == artifact.id,
+            )
+            .with_for_update()
+        )
+        db_marker = result.scalar_one_or_none()
+        existing = self._conversation_marker_to_data(db_marker) if db_marker is not None else None
+        marker = projector(artifact, existing)
+        if marker is None or marker == existing:
+            return False
+        if (
+            marker.conversation_id != artifact.conversation_id
+            or marker.kind != "needs_review"
+            or marker.source_type != "artifact"
+            or marker.source_id != artifact.id
+        ):
+            raise ValueError(f"Invalid review marker projection for artifact {artifact.id}")
+
+        if db_marker is not None and typing_cast(str, db_marker.id) != marker.id:
+            raise ValueError(f"Review marker id changed for artifact {artifact.id}")
+        await session.merge(ConversationMarker(**marker.model_dump()))
+        return True
+
+    async def create_artifact(
+        self,
+        artifact: ArtifactData,
+        *,
+        review_marker_projection: ArtifactReviewMarkerProjection,
+    ) -> ArtifactData:
         """Create a new artifact record."""
+        if artifact.artifact_type != review_marker_projection.artifact_type:
+            raise ValueError("Artifact type does not match its review marker projection")
         try:
             async with self.async_session_factory() as session:
+                review_marker_projector = await self._lock_artifact_review_marker_projection(
+                    session,
+                    review_marker_projection,
+                )
                 db_artifact = ArtifactInstance(
                     id=artifact.id,
                     conversation_id=artifact.conversation_id,
@@ -1949,8 +2189,17 @@ class PostgreSQLDatabase(
                 )
                 session.add(db_artifact)
                 await self._bump_conversation_activity_for_artifact(session, artifact.conversation_id)
+                await session.flush()
+                created = self._artifact_to_data(db_artifact)
+                marker_changed = await self._project_artifact_review_marker(
+                    session,
+                    created,
+                    review_marker_projector,
+                )
                 await session.commit()
-                return self._artifact_to_data(db_artifact)
+                if marker_changed:
+                    await notify_conversation_stream_changed(artifact.conversation_id)
+                return created
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to create artifact {artifact.id}: {e}")
@@ -1960,10 +2209,18 @@ class PostgreSQLDatabase(
         self,
         artifact: ArtifactData,
         system_events: Sequence[dict[str, Any]],
+        *,
+        review_marker_projection: ArtifactReviewMarkerProjection,
     ) -> ArtifactData:
         """Create an artifact and its deterministic replay context in one transaction."""
+        if artifact.artifact_type != review_marker_projection.artifact_type:
+            raise ValueError("Artifact type does not match its review marker projection")
         try:
             async with self.async_session_factory() as session:
+                review_marker_projector = await self._lock_artifact_review_marker_projection(
+                    session,
+                    review_marker_projection,
+                )
                 db_artifact = ArtifactInstance(
                     id=artifact.id,
                     conversation_id=artifact.conversation_id,
@@ -1979,8 +2236,17 @@ class PostgreSQLDatabase(
                     conversation_id=artifact.conversation_id,
                     system_events=system_events,
                 )
+                await session.flush()
+                created = self._artifact_to_data(db_artifact)
+                marker_changed = await self._project_artifact_review_marker(
+                    session,
+                    created,
+                    review_marker_projector,
+                )
                 await session.commit()
-                return self._artifact_to_data(db_artifact)
+                if marker_changed:
+                    await notify_conversation_stream_changed(artifact.conversation_id)
+                return created
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to create artifact and system events {artifact.id}: {e}")
@@ -2160,24 +2426,44 @@ class PostgreSQLDatabase(
             raise
 
     async def delete_artifact(self, artifact_id: str) -> bool:
-        """Delete an artifact instance by ID."""
+        """Delete an artifact and its review marker in one transaction."""
         try:
             async with self.async_session_factory() as session, session.begin():
-                artifact = await session.get(ArtifactInstance, artifact_id)
+                result = await session.execute(
+                    select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
+                )
+                artifact = result.scalar_one_or_none()
                 if artifact is None:
                     return False
+                conversation_id = typing_cast(str, artifact.conversation_id)
+                await session.execute(
+                    delete(ConversationMarker).where(
+                        ConversationMarker.conversation_id == artifact.conversation_id,
+                        ConversationMarker.kind == "needs_review",
+                        ConversationMarker.source_type == "artifact",
+                        ConversationMarker.source_id == artifact_id,
+                    )
+                )
                 await session.delete(artifact)
-                return True
+            await notify_conversation_stream_changed(conversation_id)
+            return True
         except SQLAlchemyError as e:
             logger.error(f"Failed to delete artifact {artifact_id}: {e}")
             raise
 
-    async def update_artifact_state(self, artifact_id: str, state: dict[str, Any]) -> ArtifactData | None:
+    async def update_artifact_state(
+        self,
+        artifact_id: str,
+        state: dict[str, Any],
+        *,
+        review_marker_projection: ArtifactReviewMarkerProjection,
+    ) -> ArtifactData | None:
         """Update an artifact's state (user interaction state like sent, cancelled, etc.)."""
         try:
             artifact, _previous_state = await self._update_artifact_state_locked(
                 artifact_id,
                 state,
+                review_marker_projection=review_marker_projection,
             )
             return artifact
 
@@ -2192,14 +2478,16 @@ class PostgreSQLDatabase(
         expected_state: dict[str, Any],
         *,
         expected_content: dict[str, Any] | None = None,
+        review_marker_projection: ArtifactReviewMarkerProjection,
     ) -> tuple[ArtifactData | None, dict[str, Any], bool]:
         """Update artifact state under lock only if expected current state values still match."""
         try:
             async with self.async_session_factory() as session:
-                result = await session.execute(
-                    select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
+                db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
+                    session,
+                    artifact_id,
+                    review_marker_projection,
                 )
-                db_artifact = result.scalar_one_or_none()
                 if not db_artifact:
                     return None, {}, False
 
@@ -2222,9 +2510,17 @@ class PostgreSQLDatabase(
                 db_artifact.state = next_state
                 db_artifact.updated_at = utc_now_aware()
                 await self._bump_conversation_activity_for_artifact(session, db_artifact.conversation_id)
+                updated_artifact = self._artifact_to_data(db_artifact)
+                marker_changed = await self._project_artifact_review_marker(
+                    session,
+                    updated_artifact,
+                    review_marker_projector,
+                )
 
                 await session.commit()
-                return self._artifact_to_data(db_artifact), previous_state, True
+                if marker_changed:
+                    await notify_conversation_stream_changed(updated_artifact.conversation_id)
+                return updated_artifact, previous_state, True
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to conditionally update artifact state {artifact_id}: {e}")
@@ -2234,12 +2530,15 @@ class PostgreSQLDatabase(
         self,
         artifact_id: str,
         state: dict[str, Any],
+        *,
+        review_marker_projection: ArtifactReviewMarkerProjection,
     ) -> tuple[ArtifactData | None, dict[str, Any]]:
         async with self.async_session_factory() as session:
-            result = await session.execute(
-                select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
+            db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
+                session,
+                artifact_id,
+                review_marker_projection,
             )
-            db_artifact = result.scalar_one_or_none()
             if not db_artifact:
                 return None, {}
 
@@ -2257,9 +2556,17 @@ class PostgreSQLDatabase(
             db_artifact.state = next_state
             db_artifact.updated_at = utc_now_aware()  # ArtifactInstance.updated_at is TIMESTAMPTZ
             await self._bump_conversation_activity_for_artifact(session, db_artifact.conversation_id)
+            updated_artifact = self._artifact_to_data(db_artifact)
+            marker_changed = await self._project_artifact_review_marker(
+                session,
+                updated_artifact,
+                review_marker_projector,
+            )
 
             await session.commit()
-            return self._artifact_to_data(db_artifact), previous_state
+            if marker_changed:
+                await notify_conversation_stream_changed(updated_artifact.conversation_id)
+            return updated_artifact, previous_state
 
     async def update_artifact_state_and_system_events(
         self,
@@ -2272,14 +2579,16 @@ class PostgreSQLDatabase(
             Awaitable[Sequence[dict[str, Any]]] | Sequence[dict[str, Any]],
         ]
         | None = None,
+        review_marker_projection: ArtifactReviewMarkerProjection,
     ) -> tuple[ArtifactData | None, dict[str, Any]]:
         """Update artifact state and upsert deterministic system-event parts atomically."""
         try:
             async with self.async_session_factory() as session:
-                result = await session.execute(
-                    select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
+                db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
+                    session,
+                    artifact_id,
+                    review_marker_projection,
                 )
-                db_artifact = result.scalar_one_or_none()
                 if not db_artifact:
                     return None, {}
 
@@ -2314,9 +2623,14 @@ class PostgreSQLDatabase(
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
                     )
+                marker_changed = await self._project_artifact_review_marker(
+                    session,
+                    updated_artifact,
+                    review_marker_projector,
+                )
 
                 await session.commit()
-                if conversation_changed:
+                if conversation_changed or marker_changed:
                     await notify_conversation_stream_changed(updated_artifact.conversation_id)
                 return updated_artifact, previous_state
 
@@ -2337,14 +2651,16 @@ class PostgreSQLDatabase(
             Awaitable[Sequence[dict[str, Any]]] | Sequence[dict[str, Any]],
         ]
         | None = None,
+        review_marker_projection: ArtifactReviewMarkerProjection,
     ) -> tuple[ArtifactData | None, dict[str, Any], bool]:
         """Update artifact state and upsert deterministic system-event parts atomically if state matches."""
         try:
             async with self.async_session_factory() as session:
-                result = await session.execute(
-                    select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
+                db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
+                    session,
+                    artifact_id,
+                    review_marker_projection,
                 )
-                db_artifact = result.scalar_one_or_none()
                 if not db_artifact:
                     return None, {}, False
 
@@ -2386,9 +2702,14 @@ class PostgreSQLDatabase(
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
                     )
+                marker_changed = await self._project_artifact_review_marker(
+                    session,
+                    updated_artifact,
+                    review_marker_projector,
+                )
 
                 await session.commit()
-                if conversation_changed:
+                if conversation_changed or marker_changed:
                     await notify_conversation_stream_changed(updated_artifact.conversation_id)
                 return updated_artifact, previous_state, True
 
@@ -2413,14 +2734,17 @@ class PostgreSQLDatabase(
         merge_content: bool = False,
         merge_content_base: dict[str, Any] | None = None,
         bump_conversation_activity: bool = True,
+        *,
+        review_marker_projection: ArtifactReviewMarkerProjection,
     ) -> ArtifactData | None:
         """Update an artifact's content (agent updating an existing artifact)."""
         try:
             async with self.async_session_factory() as session:
-                result = await session.execute(
-                    select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
+                db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
+                    session,
+                    artifact_id,
+                    review_marker_projection,
                 )
-                db_artifact = result.scalar_one_or_none()
                 if not db_artifact:
                     return None
 
@@ -2444,9 +2768,17 @@ class PostgreSQLDatabase(
                 db_artifact.updated_at = utc_now_aware()  # ArtifactInstance.updated_at is TIMESTAMPTZ
                 if bump_conversation_activity:
                     await self._bump_conversation_activity_for_artifact(session, db_artifact.conversation_id)
+                updated_artifact = self._artifact_to_data(db_artifact)
+                marker_changed = await self._project_artifact_review_marker(
+                    session,
+                    updated_artifact,
+                    review_marker_projector,
+                )
 
                 await session.commit()
-                return self._artifact_to_data(db_artifact)
+                if marker_changed:
+                    await notify_conversation_stream_changed(updated_artifact.conversation_id)
+                return updated_artifact
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to update artifact content {artifact_id}: {e}")
@@ -2466,14 +2798,16 @@ class PostgreSQLDatabase(
             Awaitable[Sequence[dict[str, Any]]] | Sequence[dict[str, Any]],
         ]
         | None = None,
+        review_marker_projection: ArtifactReviewMarkerProjection,
     ) -> ArtifactData | None:
         """Update artifact content and upsert deterministic system-event parts atomically."""
         try:
             async with self.async_session_factory() as session:
-                result = await session.execute(
-                    select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
+                db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
+                    session,
+                    artifact_id,
+                    review_marker_projection,
                 )
-                db_artifact = result.scalar_one_or_none()
                 if not db_artifact:
                     return None
 
@@ -2510,8 +2844,15 @@ class PostgreSQLDatabase(
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
                     )
+                marker_changed = await self._project_artifact_review_marker(
+                    session,
+                    updated_artifact,
+                    review_marker_projector,
+                )
 
                 await session.commit()
+                if marker_changed:
+                    await notify_conversation_stream_changed(updated_artifact.conversation_id)
                 return updated_artifact
 
         except SQLAlchemyError as e:
@@ -2532,14 +2873,16 @@ class PostgreSQLDatabase(
             Awaitable[Sequence[dict[str, Any]]] | Sequence[dict[str, Any]],
         ]
         | None = None,
+        review_marker_projection: ArtifactReviewMarkerProjection,
     ) -> ArtifactData | None:
         """Update artifact content/state and upsert deterministic system-event parts atomically."""
         try:
             async with self.async_session_factory() as session:
-                result = await session.execute(
-                    select(ArtifactInstance).where(ArtifactInstance.id == artifact_id).with_for_update()
+                db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
+                    session,
+                    artifact_id,
+                    review_marker_projection,
                 )
-                db_artifact = result.scalar_one_or_none()
                 if not db_artifact:
                     return None
 
@@ -2574,9 +2917,14 @@ class PostgreSQLDatabase(
                         conversation_id=updated_artifact.conversation_id,
                         system_events=resolved_system_events,
                     )
+                marker_changed = await self._project_artifact_review_marker(
+                    session,
+                    updated_artifact,
+                    review_marker_projector,
+                )
 
                 await session.commit()
-                if conversation_changed:
+                if conversation_changed or marker_changed:
                     await notify_conversation_stream_changed(updated_artifact.conversation_id)
                 return updated_artifact
 
@@ -2694,6 +3042,79 @@ class PostgreSQLDatabase(
                 ),
                 {"now": now, "conversation_id": conversation_id},
             )
+
+    async def upsert_artifact_action_and_project_review_marker(
+        self,
+        *,
+        conversation_id: str,
+        system_event: dict[str, Any],
+        artifact_id: str,
+        action_name: str,
+        event_limit: int,
+        review_marker_projection: ArtifactReviewMarkerProjection,
+    ) -> bool:
+        """Persist an artifact action against the catalog policy loaded by its caller."""
+        async with self.async_session_factory() as session, session.begin():
+            db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(
+                session,
+                artifact_id,
+                review_marker_projection,
+            )
+            if db_artifact is None:
+                raise ValueError(f"Artifact {artifact_id!r} does not exist")
+            if typing_cast(str, db_artifact.conversation_id) != conversation_id:
+                raise ValueError(f"Artifact {artifact_id!r} does not belong to conversation {conversation_id!r}")
+            part_id = system_event.get("part_id")
+            if not isinstance(part_id, str) or not part_id:
+                raise ValueError("Artifact action system event requires a non-empty part_id")
+            prefix = f"ctx_action_{artifact_id}_{action_name}_"
+            count_result = await session.execute(
+                text(
+                    """
+                    SELECT
+                        EXISTS (
+                            SELECT 1
+                            FROM conversation_parts
+                            WHERE conversation_id = :conversation_id
+                              AND id = :part_id
+                              AND replaced_at IS NULL
+                        ) AS existing_event,
+                        count(*) FILTER (WHERE strpos(id, :prefix) = 1) AS event_count
+                    FROM conversation_parts
+                    WHERE conversation_id = :conversation_id
+                      AND part_type = 'system_event'
+                      AND replaced_at IS NULL
+                    """
+                ),
+                {
+                    "conversation_id": conversation_id,
+                    "part_id": part_id,
+                    "prefix": prefix,
+                },
+            )
+            count = count_result.one()
+            if count.existing_event:
+                return False
+            if int(count.event_count or 0) >= event_limit:
+                raise ArtifactActionEventLimitError(
+                    f"Artifact action {action_name!r} already has {event_limit} recorded events "
+                    f"for artifact {artifact_id}."
+                )
+            await self._upsert_system_event_parts(
+                session,
+                conversation_id=conversation_id,
+                system_events=(system_event,),
+            )
+            if action_name in review_marker_projection.review_resolves_on:
+                artifact = self._artifact_to_data(db_artifact)
+                artifact = artifact.model_copy(update={"state": {**artifact.state, action_name: True}})
+                await self._project_artifact_review_marker(
+                    session,
+                    artifact,
+                    review_marker_projector,
+                )
+        await notify_conversation_stream_changed(conversation_id)
+        return True
 
     def _artifact_to_data(self, db_artifact: ArtifactInstance) -> ArtifactData:
         return ArtifactData(

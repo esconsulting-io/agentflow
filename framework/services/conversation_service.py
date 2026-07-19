@@ -1036,12 +1036,19 @@ class ConversationService:
         return await db.resolve_conversation_marker(marker_id)
 
     @staticmethod
-    async def resolve_artifact_review_markers(artifact_type: str) -> int:
-        """Resolve active review markers for artifacts whose type no longer requires review."""
-        if not isinstance(artifact_type, str) or not artifact_type:
-            raise ValueError("artifact_type is required")
+    async def resolve_attention_markers(
+        *,
+        conversation_id: str,
+        user_id: str,
+        marker_ids: Sequence[str],
+    ) -> list[ConversationMarkerData] | None:
+        """Validate and resolve an attention-marker batch atomically."""
         db = await get_database()
-        return await db.resolve_artifact_review_markers(artifact_type)
+        return await db.resolve_conversation_attention_markers(
+            conversation_id=conversation_id,
+            user_id=user_id,
+            marker_ids=marker_ids,
+        )
 
     @staticmethod
     async def project_marker_and_run_status(
@@ -1200,7 +1207,7 @@ class ConversationService:
         user_id: str | None = None,
         kind: str | None = None,
         state: str | None = None,
-        limit: int = 100,
+        limit: int | None = 100,
         offset: int = 0,
     ) -> list[ConversationMarkerData]:
         """List conversation markers."""

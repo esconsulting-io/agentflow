@@ -14,6 +14,13 @@ from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
+_DB_ARTIFACT_COLUMNS = (
+    "id::text, name, description, body, label, icon, default_status, "
+    "in_progress_status, actions, requires_review, review_resolves_on, "
+    "supports_streaming, display_mode, summarizer_name, render_spec, example_content, available, "
+    "created_by_user_id, created_at, updated_at"
+)
+
 
 def _json_object_config(value: dict[str, Any] | None, field_name: str) -> dict[str, Any]:
     if value is None:
@@ -626,16 +633,10 @@ class _ContentCatalogMixin:
         try:
             async with self.async_session_factory() as session:
                 availability_filter = "" if include_unavailable else " AND available = true"
-                cols = (
-                    "id::text, name, description, body, label, icon, default_status, "
-                    "in_progress_status, actions, requires_review, review_resolves_on, "
-                    "supports_streaming, display_mode, summarizer_name, render_spec, example_content, available, "
-                    "created_by_user_id, created_at, updated_at"
-                )
                 if id:
                     result = await session.execute(
                         text(
-                            f"SELECT {cols} FROM artifacts "
+                            f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts "
                             "WHERE id = CAST(:id AS uuid) AND is_active = true" + availability_filter
                         ),
                         {"id": id},
@@ -643,7 +644,7 @@ class _ContentCatalogMixin:
                 else:
                     result = await session.execute(
                         text(
-                            f"SELECT {cols} FROM artifacts WHERE name = :name AND is_active = true"
+                            f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts WHERE name = :name AND is_active = true"
                             + availability_filter
                         ),
                         {"name": name},
@@ -658,15 +659,11 @@ class _ContentCatalogMixin:
         try:
             async with self.async_session_factory() as session:
                 availability_filter = "" if include_unavailable else " AND available = true"
-                cols = (
-                    "id::text, name, description, body, label, icon, default_status, "
-                    "in_progress_status, actions, requires_review, review_resolves_on, "
-                    "supports_streaming, display_mode, summarizer_name, render_spec, example_content, available, "
-                    "created_by_user_id, created_at, updated_at"
-                )
                 result = await session.execute(
                     text(
-                        f"SELECT {cols} FROM artifacts WHERE is_active = true" + availability_filter + " ORDER BY name"
+                        f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts WHERE is_active = true"
+                        + availability_filter
+                        + " ORDER BY name"
                     )
                 )
                 return [dict(row._mapping) for row in result.fetchall()]
@@ -716,8 +713,9 @@ class _ContentCatalogMixin:
             available=available,
         )
 
-    async def update_db_artifact(
+    async def _update_db_artifact_in_session(
         self,
+        session: AsyncSession,
         artifact_id: str,
         *,
         description: str | None = None,
@@ -780,69 +778,60 @@ class _ContentCatalogMixin:
             sets.append("example_content = CAST(:example_content AS jsonb)")
             params["example_content"] = json.dumps(example_content)
         if not sets:
-            return await self.get_db_artifact(id=artifact_id, include_unavailable=True)
+            result = await session.execute(
+                text(
+                    f"SELECT {_DB_ARTIFACT_COLUMNS} FROM artifacts "
+                    "WHERE id = CAST(:id AS uuid) AND is_active = true FOR UPDATE"
+                ),
+                params,
+            )
+            row = result.mappings().first()
+            return dict(row) if row else None
         sets.append("updated_at = CURRENT_TIMESTAMP")
 
-        try:
-            async with self.async_session_factory() as session:
-                await session.execute(
-                    text(f"UPDATE artifacts SET {', '.join(sets)} WHERE id = CAST(:id AS uuid) AND is_active = true"),
-                    params,
-                )
-                await session.commit()
-            return await self.get_db_artifact(id=artifact_id, include_unavailable=True)
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to update artifact {artifact_id!r}: {e}")
-            raise
+        result = await session.execute(
+            text(
+                f"UPDATE artifacts SET {', '.join(sets)} "
+                "WHERE id = CAST(:id AS uuid) AND is_active = true "
+                f"RETURNING {_DB_ARTIFACT_COLUMNS}"
+            ),
+            params,
+        )
+        row = result.mappings().first()
+        return dict(row) if row else None
 
-    async def delete_db_artifact(self, artifact_id: str) -> bool:
-        try:
-            async with self.async_session_factory() as session:
-                result = await session.execute(
-                    text(
-                        """
-                        WITH deleted_artifact AS (
-                            UPDATE artifacts
-                            SET is_active = false,
-                                updated_at = CURRENT_TIMESTAMP
-                            WHERE id = CAST(:id AS uuid)
-                                AND is_active = true
-                            RETURNING id
-                        ),
-                        deactivated_assignments AS (
-                            UPDATE agent_artifacts
-                            SET is_active = false,
-                                updated_at = CURRENT_TIMESTAMP
-                            WHERE artifact_id IN (SELECT id FROM deleted_artifact)
-                            RETURNING artifact_id
-                        )
-                        SELECT
-                            EXISTS(SELECT 1 FROM deleted_artifact) AS deleted,
-                            (SELECT COUNT(*) FROM deactivated_assignments) AS deactivated_assignments;
-                        """
-                    ),
-                    {"id": artifact_id},
+    @staticmethod
+    async def _delete_db_artifact_in_session(
+        session: AsyncSession,
+        artifact_id: str,
+    ) -> tuple[bool, int]:
+        result = await session.execute(
+            text(
+                """
+                WITH deleted_artifact AS (
+                    UPDATE artifacts
+                    SET is_active = false,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE id = CAST(:id AS uuid)
+                        AND is_active = true
+                    RETURNING id
+                ),
+                deactivated_assignments AS (
+                    UPDATE agent_artifacts
+                    SET is_active = false,
+                        updated_at = CURRENT_TIMESTAMP
+                    WHERE artifact_id IN (SELECT id FROM deleted_artifact)
+                    RETURNING artifact_id
                 )
-                row = result.one_or_none()
-                if row is None:
-                    await session.commit()
-                    return False
-                deleted = bool(row.deleted)
-                deactivated_assignments = int(row.deactivated_assignments)
-                await session.commit()
-                if deleted:
-                    logger.info(
-                        f"Deleted artifact {artifact_id!r} and deactivated {deactivated_assignments} agent assignments",
-                        event="artifact_deleted",
-                        data={
-                            "artifact_id": artifact_id,
-                            "deactivated_assignments": deactivated_assignments,
-                        },
-                    )
-                return deleted
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to delete artifact {artifact_id!r}: {e}")
-            raise
+                SELECT
+                    EXISTS(SELECT 1 FROM deleted_artifact) AS deleted,
+                    (SELECT COUNT(*) FROM deactivated_assignments) AS deactivated_assignments;
+                """
+            ),
+            {"id": artifact_id},
+        )
+        row = result.one()
+        return bool(row.deleted), int(row.deactivated_assignments)
 
     async def set_db_artifact_available(self, artifact_id: str, available: bool) -> dict[str, Any] | None:
         try:

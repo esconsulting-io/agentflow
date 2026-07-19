@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 from framework.database import postgresql as postgresql_module
@@ -17,13 +19,11 @@ class _FakeDeleteRow:
 
 
 class _FakeExecuteResult:
-    def __init__(self, *, deleted: bool | None, deactivated_assignments: int) -> None:
+    def __init__(self, *, deleted: bool, deactivated_assignments: int) -> None:
         self._deleted = deleted
         self._deactivated_assignments = deactivated_assignments
 
-    def one_or_none(self) -> _FakeDeleteRow | None:
-        if self._deleted is None:
-            return None
+    def one(self) -> _FakeDeleteRow:
         return _FakeDeleteRow(
             deleted=self._deleted,
             deactivated_assignments=self._deactivated_assignments,
@@ -31,7 +31,7 @@ class _FakeExecuteResult:
 
 
 class _FakeSession:
-    def __init__(self, *, deleted: bool | None, deactivated_assignments: int = 0) -> None:
+    def __init__(self, *, deleted: bool, deactivated_assignments: int = 0) -> None:
         self._deleted = deleted
         self._deactivated_assignments = deactivated_assignments
         self.executed: list[tuple[str, dict[str, str] | None]] = []
@@ -63,21 +63,17 @@ class _FakeSessionFactory:
 
 
 @pytest.mark.asyncio
-async def test_delete_db_artifact_deactivates_agent_assignments_before_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_delete_db_artifact_deactivates_agent_assignments() -> None:
     session = _FakeSession(deleted=True, deactivated_assignments=2)
     db = make_postgresql_db()
-    db._async_session_factory = _FakeSessionFactory(session)  # type: ignore[assignment]
-    log_calls: list[tuple[str, dict[str, object]]] = []
-
-    def capture_info(message: str, **kwargs: object) -> None:
-        log_calls.append((message, kwargs))
-
-    monkeypatch.setattr(postgresql_module.logger, "info", capture_info)
-
-    deleted = await db.delete_db_artifact("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+    deleted, deactivated_assignments = await db._delete_db_artifact_in_session(
+        session,  # type: ignore[arg-type]
+        "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    )
 
     assert deleted is True
-    assert session.commit_count == 1
+    assert deactivated_assignments == 2
+    assert session.commit_count == 0
     assert len(session.executed) == 1
     assert "WITH deleted_artifact AS" in session.executed[0][0]
     assert "UPDATE artifacts" in session.executed[0][0]
@@ -89,41 +85,49 @@ async def test_delete_db_artifact_deactivates_agent_assignments_before_commit(mo
     assert "EXISTS(SELECT 1 FROM deleted_artifact) AS deleted" in session.executed[0][0]
     assert "AS deactivated_assignments" in session.executed[0][0]
     assert session.executed[0][1] == {"id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee"}
-    assert log_calls == [
-        (
-            "Deleted artifact 'aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee' and deactivated 2 agent assignments",
-            {
-                "event": "artifact_deleted",
-                "data": {
-                    "artifact_id": "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
-                    "deactivated_assignments": 2,
-                },
-            },
-        )
-    ]
 
 
 @pytest.mark.asyncio
 async def test_delete_db_artifact_returns_false_when_artifact_missing_or_inactive() -> None:
     session = _FakeSession(deleted=False)
     db = make_postgresql_db()
-    db._async_session_factory = _FakeSessionFactory(session)  # type: ignore[assignment]
-
-    deleted = await db.delete_db_artifact("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+    deleted, deactivated_assignments = await db._delete_db_artifact_in_session(
+        session,  # type: ignore[arg-type]
+        "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+    )
 
     assert deleted is False
-    assert session.commit_count == 1
+    assert deactivated_assignments == 0
+    assert session.commit_count == 0
     assert len(session.executed) == 1
 
 
 @pytest.mark.asyncio
-async def test_delete_db_artifact_returns_false_when_delete_query_returns_no_row() -> None:
-    session = _FakeSession(deleted=None)
+async def test_delete_db_artifact_resolves_review_markers_in_the_delete_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _FakeSession(deleted=True, deactivated_assignments=2)
     db = make_postgresql_db()
     db._async_session_factory = _FakeSessionFactory(session)  # type: ignore[assignment]
+    delete_row = AsyncMock(return_value=(True, 2))
+    resolve_markers = AsyncMock(return_value=["conv_a"])
+    monkeypatch.setattr(db, "_delete_db_artifact_in_session", delete_row)
+    monkeypatch.setattr(db, "_resolve_artifact_review_markers_in_session", resolve_markers)
+    notified: list[str] = []
 
-    deleted = await db.delete_db_artifact("aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+    async def capture_notification(conversation_id: str) -> None:
+        notified.append(conversation_id)
 
-    assert deleted is False
+    monkeypatch.setattr(postgresql_module, "notify_conversation_stream_changed", capture_notification)
+    monkeypatch.setattr(postgresql_module.logger, "info", lambda *_args, **_kwargs: None)
+
+    deleted = await db.delete_db_artifact_with_review_resolution(
+        "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee",
+        "draft_email",
+    )
+
+    assert deleted is True
+    delete_row.assert_awaited_once_with(session, "aaaaaaaa-bbbb-cccc-dddd-eeeeeeeeeeee")
+    resolve_markers.assert_awaited_once_with(session, "draft_email")
     assert session.commit_count == 1
-    assert "WITH deleted_artifact AS" in session.executed[0][0]
+    assert notified == ["conv_a"]

@@ -17,7 +17,7 @@ from uuid import uuid4
 import pytest
 
 from framework.database.connection import parse_database_url
-from framework.database.migration_models import Conversation, ConversationPart
+from framework.database.migration_models import ArtifactModel, Conversation, ConversationPart
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.services.conversation_service import ConversationService
 from framework.services.execution_contract import build_execution_response_part_id
@@ -139,6 +139,7 @@ async def test_regenerate_supersedes_replaced_turn_artifacts() -> None:
     database = await _make_database()
     suffix = uuid4().hex
     conversation_id = f"test_regen_art_{suffix}"
+    artifact_type = f"regen_art_{suffix}"
     replaced_call_id = f"call_replaced_{suffix}"
     active_call_id = f"call_active_{suffix}"
 
@@ -149,6 +150,14 @@ async def test_regenerate_supersedes_replaced_turn_artifacts() -> None:
                 title="regenerate artifact test",
                 extra_metadata={},
                 next_conversation_part_seq=4,
+            )
+        )
+        session.add(
+            ArtifactModel(
+                id=uuid4(),
+                name=artifact_type,
+                description="Regenerate artifact lifecycle probe",
+                label="Regenerate artifact",
             )
         )
         session.add_all(
@@ -199,7 +208,7 @@ async def test_regenerate_supersedes_replaced_turn_artifacts() -> None:
     # Streamed artifact: created_by_part_id == artifact_creator_part_id(call_id).
     streamed = await ArtifactService.create_artifact(
         conversation_id=conversation_id,
-        artifact_type="draft_email",
+        artifact_type=artifact_type,
         content={"to": ["a@example.com"], "subject": "hi", "body": "draft"},
         created_by_part_id=artifact_creator_part_id(replaced_call_id),
         state={"stream_status": "complete"},
@@ -208,7 +217,7 @@ async def test_regenerate_supersedes_replaced_turn_artifacts() -> None:
     # Tool/automation artifact: created_by_part_id == raw call_id.
     raw = await ArtifactService.create_artifact(
         conversation_id=conversation_id,
-        artifact_type="draft_email",
+        artifact_type=artifact_type,
         content={"to": ["b@example.com"], "subject": "bye", "body": "draft2"},
         created_by_part_id=replaced_call_id,
         state={"stream_status": "complete"},
@@ -218,7 +227,7 @@ async def test_regenerate_supersedes_replaced_turn_artifacts() -> None:
     # is the user-message part id, which is one of the replaced part row ids.
     internal_tool = await ArtifactService.create_artifact(
         conversation_id=conversation_id,
-        artifact_type="draft_email",
+        artifact_type=artifact_type,
         content={"to": ["d@example.com"], "subject": "canvas", "body": "draft3"},
         created_by_part_id=f"user_{suffix}",
         state={"stream_status": "complete"},
@@ -227,7 +236,7 @@ async def test_regenerate_supersedes_replaced_turn_artifacts() -> None:
     # Artifact from the earlier, still-active turn — must be left untouched.
     untouched = await ArtifactService.create_artifact(
         conversation_id=conversation_id,
-        artifact_type="draft_email",
+        artifact_type=artifact_type,
         content={"to": ["c@example.com"], "subject": "keep", "body": "active"},
         created_by_part_id=artifact_creator_part_id(active_call_id),
         state={"stream_status": "complete"},

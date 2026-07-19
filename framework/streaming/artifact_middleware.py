@@ -825,17 +825,10 @@ class ArtifactMiddleware:
                             data={"artifact_id": artifact_id, "conversation_id": self.conversation_id},
                         )
                         # Drop the tag entirely — surrounding prose is preserved.
-                    elif not self._artifact_type_is_allowed(artifact.artifact_type):
-                        logger.warning(
-                            f"Artifact ref {artifact_id} has type {artifact.artifact_type}, which is unavailable",
-                            event="artifact.ref.unauthorized_type",
-                            data={
-                                "artifact_id": artifact_id,
-                                "artifact_type": artifact.artifact_type,
-                                "conversation_id": self.conversation_id,
-                            },
-                        )
                     else:
+                        # The authoring catalog gates new artifact bodies. Existing
+                        # refs are safe to present once reuse has enforced the same
+                        # conversation and rejected internal artifact types.
                         parts.append(self._render_artifact_ref_marker(artifact))
 
             last_end = match.end()

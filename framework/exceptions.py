@@ -101,6 +101,10 @@ class OptimisticLockError(ValueError):
     """
 
 
+class ArtifactActionEventLimitError(ValueError):
+    """A new artifact action event would exceed its persisted event limit."""
+
+
 class ToolError(FrameworkError):
     """Base class for errors related to tool definition or execution."""
 

@@ -14,9 +14,9 @@ from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.specs import ArtifactContentValidationError, ArtifactStateValidationError
 from framework.database import postgresql as postgresql_module
-from framework.database.base import ArtifactData, DatabaseConfig
+from framework.database.base import ArtifactData, ArtifactReviewMarkerProjection, DatabaseConfig
 from framework.database.postgresql import PostgreSQLDatabase
-from framework.exceptions import OptimisticLockError
+from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError
 from framework.models.agent_models import PlanOperation, StepStatus
 from framework.services import artifact_service as artifact_service_module
 from framework.services.artifact_service import (
@@ -40,6 +40,43 @@ pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 # ``import artifacts.draft_plan.ARTIFACT`` would create a second module object
 # and trip the duplicate-registration guard when discovery has already run.
 get_artifact_default(PLAN_ARTIFACT_TYPE)
+
+
+def _review_projection(*, artifact_type: str, projector=None) -> ArtifactReviewMarkerProjection:
+    return ArtifactReviewMarkerProjection(
+        artifact_type=artifact_type,
+        catalog_updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+        review_resolves_on=frozenset({"sent"}) if projector is not None else frozenset(),
+        projector=projector,
+    )
+
+
+def _context_spec(
+    *,
+    label: str = "Email draft",
+    actions: dict[str, str | None] | None = None,
+    artifact_type: str = "draft_email",
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        name=artifact_type,
+        label=label,
+        actions={"sent": "sent_at"} if actions is None else actions,
+        requires_review=False,
+        review_resolves_on=(),
+        updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc),
+    )
+
+
+@pytest.fixture(autouse=True)
+def _accept_review_projection_lock(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _lock(_session, projection: ArtifactReviewMarkerProjection):
+        return projection.projector
+
+    monkeypatch.setattr(
+        PostgreSQLDatabase,
+        "_lock_artifact_review_marker_projection",
+        staticmethod(_lock),
+    )
 
 
 async def test_load_artifact_context_spec_reads_retired_custom_renderer(
@@ -120,8 +157,19 @@ class _FakeArtifactDatabase:
         self.verify_calls.append((conversation_id, user_id, required_access_level))
         return True
 
-    async def update_artifact_state(self, artifact_id: str, state: dict[str, Any]) -> ArtifactData | None:
-        artifact, _previous = await self.update_artifact_state_and_system_events(artifact_id, state, [])
+    async def update_artifact_state(
+        self,
+        artifact_id: str,
+        state: dict[str, Any],
+        *,
+        review_marker_projection: ArtifactReviewMarkerProjection,
+    ) -> ArtifactData | None:
+        artifact, _previous = await self.update_artifact_state_and_system_events(
+            artifact_id,
+            state,
+            [],
+            review_marker_projection=review_marker_projection,
+        )
         return artifact
 
     async def _apply_state_with_events(
@@ -148,6 +196,7 @@ class _FakeArtifactDatabase:
         system_events: Sequence[dict[str, Any]] = (),
         *,
         system_event_builder=None,
+        review_marker_projection: ArtifactReviewMarkerProjection,
     ) -> tuple[ArtifactData | None, dict[str, Any]]:
         previous = dict(self.artifact.state)
         self.artifact = await self._apply_state_with_events(
@@ -167,6 +216,7 @@ class _FakeArtifactDatabase:
         *,
         expected_content: dict[str, Any] | None = None,
         system_event_builder=None,
+        review_marker_projection: ArtifactReviewMarkerProjection,
     ) -> tuple[ArtifactData | None, dict[str, Any], bool]:
         previous = dict(self.artifact.state)
         if expected_content is not None and not json_values_equal(self.artifact.content, expected_content):
@@ -186,16 +236,24 @@ def _patch_artifact_service_database(monkeypatch: pytest.MonkeyPatch, db: _FakeA
     async def _get_database() -> _FakeArtifactDatabase:
         return db
 
-    async def _sync_review_marker(_artifact: ArtifactData | None) -> None:
-        return None
+    async def _build_review_marker_projection(
+        _db: _FakeArtifactDatabase,
+        _artifact_type: str,
+        **_kwargs,
+    ):
+        return _review_projection(artifact_type=_artifact_type)
 
     async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _artifact_type: str):
-        return None, None
+        return _context_spec(label=_artifact_type, actions={}, artifact_type=_artifact_type), None
 
     monkeypatch.setattr(artifact_service_module, "get_database", _get_database)
     monkeypatch.setattr(artifact_service_module, "_load_artifact_context_spec", _load_artifact_context_spec)
     monkeypatch.setattr(artifact_service_module, "_build_artifact_summary_events", AsyncMock(return_value=[]))
-    monkeypatch.setattr(ArtifactService, "_sync_review_marker", staticmethod(_sync_review_marker))
+    monkeypatch.setattr(
+        ArtifactService,
+        "_build_review_marker_projection",
+        staticmethod(_build_review_marker_projection),
+    )
 
 
 async def test_list_approval_requests_skips_malformed_approval_artifacts(
@@ -235,7 +293,7 @@ async def test_artifact_service_state_update_passes_only_delta(monkeypatch: pyte
 
     await ArtifactService.update_artifact_state("art_1", {"active": True})
 
-    assert db.get_calls == 0
+    assert db.get_calls == 1
     assert db.update_states == [{"active": True}]
 
 
@@ -246,7 +304,7 @@ async def test_artifact_service_action_state_records_transition_events(monkeypat
         artifact_type="draft_email",
     )
     _patch_artifact_service_database(monkeypatch, db)
-    spec = SimpleNamespace(label="Email draft", actions={"sent": "sent_at"})
+    spec = _context_spec()
 
     async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _artifact_type: str):
         return spec, lambda _content: {"subject": "Hello"}
@@ -270,7 +328,7 @@ async def test_artifact_service_action_state_records_transition_events(monkeypat
 
 
 def test_artifact_action_event_builder_does_not_mutate_summarizer_result() -> None:
-    spec = SimpleNamespace(label="Email draft", actions={"sent": "sent_at"})
+    spec = _context_spec()
     artifact = _content_artifact("draft_email", {"subject": "Hello"})
     shared_summary = {"subject": "Hello"}
 
@@ -296,7 +354,7 @@ async def test_artifact_service_conditional_action_state_records_events_when_sta
         artifact_type="draft_email",
     )
     _patch_artifact_service_database(monkeypatch, db)
-    spec = SimpleNamespace(label="Email draft", actions={"sent": "sent_at"})
+    spec = _context_spec()
 
     async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _artifact_type: str):
         return spec, lambda _content: {"subject": "Hello"}
@@ -332,7 +390,7 @@ async def test_artifact_service_conditional_action_state_returns_recorded_events
     db = _FakeArtifactDatabase(artifact_type="draft_email")
     db.artifact = _artifact({"sent": False, "sending": True}, artifact_type="draft_email")
     _patch_artifact_service_database(monkeypatch, db)
-    spec = SimpleNamespace(label="Email draft", actions={"sent": "sent_at"})
+    spec = _context_spec()
 
     async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _artifact_type: str):
         return spec, lambda _content: {"subject": "Hello"}
@@ -385,7 +443,7 @@ async def test_artifact_service_action_state_skips_unchanged_action(monkeypatch:
         artifact_type="draft_email",
     )
     _patch_artifact_service_database(monkeypatch, db)
-    spec = SimpleNamespace(label="Email draft", actions={"sent": "sent_at"})
+    spec = _context_spec()
 
     async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _artifact_type: str):
         return spec, lambda _content: {"subject": "Hello"}
@@ -403,7 +461,11 @@ async def test_artifact_service_action_state_skips_unchanged_action(monkeypatch:
 
 def test_tool_backed_action_event_records_artifact_review_authority() -> None:
     artifact = _artifact({}, artifact_type="crm_change")
-    spec = SimpleNamespace(label="CRM change", actions={"applied": "applied_at"})
+    spec = _context_spec(
+        label="CRM change",
+        actions={"applied": "applied_at"},
+        artifact_type="crm_change",
+    )
 
     events = artifact_service_module._build_artifact_action_events_from_spec(
         spec,
@@ -487,7 +549,7 @@ async def test_artifact_service_action_state_rejects_non_boolean_transition(
     db = _FakeArtifactDatabase(artifact_type="draft_email")
     db.artifact = _artifact({"sent": False}, artifact_type="draft_email")
     _patch_artifact_service_database(monkeypatch, db)
-    spec = SimpleNamespace(label="Email draft", actions={"sent": "sent_at"})
+    spec = _context_spec()
 
     async def _load_artifact_context_spec(_db: _FakeArtifactDatabase, _artifact_type: str):
         return spec, lambda _content: {"subject": "Hello"}
@@ -529,6 +591,7 @@ class _FakeContentDatabase:
         artifact_id: str,
         content: dict[str, Any],
         updated_by_part_id: str,
+        **kwargs,
     ) -> ArtifactData:
         return await self.update_artifact_content_with_system_events(artifact_id, content, updated_by_part_id, [])
 
@@ -542,6 +605,7 @@ class _FakeContentDatabase:
         preserve_content_keys: Sequence[str] = (),
         *,
         system_event_builder=None,
+        review_marker_projection: ArtifactReviewMarkerProjection,
     ) -> ArtifactData:
         current_content = self.locked_content
         if current_content is None:
@@ -851,6 +915,44 @@ class _BumpFailingSession:
         raise SQLAlchemyError("conversation bump failed")
 
 
+class _ActionCountResult:
+    def __init__(self, *, existing_event: bool = False, event_count: int = 0) -> None:
+        self.row = SimpleNamespace(existing_event=existing_event, event_count=event_count)
+
+    def one(self) -> SimpleNamespace:
+        return self.row
+
+
+class _ActionTransaction:
+    def __init__(self, session: _ActionSession) -> None:
+        self.session = session
+
+    async def __aenter__(self) -> None:
+        self.session.transaction_open = True
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
+        self.session.transaction_open = False
+
+
+class _ActionSession:
+    def __init__(self, *, existing_event: bool = False, event_count: int = 0) -> None:
+        self.count_result = _ActionCountResult(existing_event=existing_event, event_count=event_count)
+        self.transaction_open = False
+
+    async def __aenter__(self) -> _ActionSession:
+        return self
+
+    async def __aexit__(self, exc_type: object, exc: object, tb: object) -> None:
+        return None
+
+    def begin(self) -> _ActionTransaction:
+        return _ActionTransaction(self)
+
+    async def execute(self, _stmt: object, *_args: object, **_kwargs: object) -> _ActionCountResult:
+        assert self.transaction_open is True
+        return self.count_result
+
+
 def _db_artifact(
     *,
     artifact_type: str = "draft_plan",
@@ -871,6 +973,72 @@ def _db_artifact(
     )
 
 
+async def test_artifact_action_event_and_review_projection_share_one_transaction(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    session = _ActionSession()
+    database = PostgreSQLDatabase(
+        DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
+    )
+    database._async_session_factory = lambda: session
+    db_artifact = _db_artifact(artifact_type="draft_email", state={"stream_status": "complete"})
+
+    def projector(_artifact, existing):
+        return existing
+
+    projection = _review_projection(artifact_type="draft_email", projector=projector)
+    monkeypatch.setattr(
+        database,
+        "_lock_artifact_for_review_projection",
+        AsyncMock(return_value=(db_artifact, projector)),
+    )
+    upserted: list[bool] = []
+
+    async def _upsert(project_session, **_kwargs) -> None:
+        assert project_session is session
+        assert session.transaction_open is True
+        upserted.append(True)
+
+    async def _project(project_session, artifact, callback) -> bool:
+        assert project_session is session
+        assert session.transaction_open is True
+        assert artifact.state["sent"] is True
+        assert callback is projector
+        return True
+
+    monkeypatch.setattr(database, "_upsert_system_event_parts", _upsert)
+    monkeypatch.setattr(database, "_project_artifact_review_marker", _project)
+    notify = AsyncMock()
+    monkeypatch.setattr(postgresql_module, "notify_conversation_stream_changed", notify)
+
+    created = await database.upsert_artifact_action_and_project_review_marker(
+        conversation_id="conv_1",
+        system_event={"part_id": "ctx_action_art_1_sent_evt_1"},
+        artifact_id="art_1",
+        action_name="sent",
+        event_limit=200,
+        review_marker_projection=projection,
+    )
+
+    assert created is True
+    assert session.transaction_open is False
+    notify.assert_awaited_once_with("conv_1")
+
+    session.count_result = _ActionCountResult(event_count=200)
+    with pytest.raises(ArtifactActionEventLimitError):
+        await database.upsert_artifact_action_and_project_review_marker(
+            conversation_id="conv_1",
+            system_event={"part_id": "ctx_action_art_1_sent_evt_201"},
+            artifact_id="art_1",
+            action_name="sent",
+            event_limit=200,
+            review_marker_projection=_review_projection(artifact_type="draft_email"),
+        )
+
+    assert upserted == [True]
+    assert session.transaction_open is False
+
+
 async def test_postgres_state_update_normalizes_after_locked_merge(monkeypatch: pytest.MonkeyPatch) -> None:
     db_artifact = _db_artifact(
         artifact_type="automation",
@@ -889,7 +1057,11 @@ async def test_postgres_state_update_normalizes_after_locked_merge(monkeypatch: 
 
     monkeypatch.setattr(postgresql_module, "normalize_artifact_state", _normalize_artifact_state)
 
-    artifact, previous = await database._update_artifact_state_locked("art_1", {"paused": False})
+    artifact, previous = await database._update_artifact_state_locked(
+        "art_1",
+        {"paused": False},
+        review_marker_projection=_review_projection(artifact_type="automation"),
+    )
 
     assert previous == {"last_operation": "pause", "paused": True, "concurrent": "keep"}
     assert normalize_calls == [
@@ -924,6 +1096,7 @@ async def test_postgres_state_action_update_notifies_conversation_stream(monkeyp
     artifact, previous = await database.update_artifact_state_and_system_events(
         "art_1",
         {"sent": True},
+        review_marker_projection=_review_projection(artifact_type="draft_plan"),
     )
 
     assert previous == {"sent": False}
@@ -932,6 +1105,36 @@ async def test_postgres_state_action_update_notifies_conversation_stream(monkeyp
     assert session.committed is True
     upsert.assert_awaited_once()
     notify.assert_awaited_once_with("conv_1")
+
+
+async def test_postgres_state_update_projects_marker_before_commit(monkeypatch: pytest.MonkeyPatch) -> None:
+    db_artifact = _db_artifact(state={"sent": False})
+    session = _FakeSession(db_artifact)
+    database = PostgreSQLDatabase(
+        DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
+    )
+    database._async_session_factory = lambda: session
+    monkeypatch.setattr(database, "_upsert_system_events_or_bump_conversation_activity", AsyncMock())
+
+    def projector(_artifact: ArtifactData, _existing):
+        raise AssertionError("database projection seam should own invocation")
+
+    async def project_in_transaction(project_session, artifact, callback):
+        assert project_session is session
+        assert artifact.state == {"sent": True}
+        assert callback is projector
+        assert session.committed is False
+        return True
+
+    monkeypatch.setattr(database, "_project_artifact_review_marker", project_in_transaction)
+
+    await database.update_artifact_state_and_system_events(
+        "art_1",
+        {"sent": True},
+        review_marker_projection=_review_projection(artifact_type="draft_plan", projector=projector),
+    )
+
+    assert session.committed is True
 
 
 async def test_postgres_system_event_only_update_notifies_conversation_stream(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -957,6 +1160,7 @@ async def test_postgres_system_event_only_update_notifies_conversation_stream(mo
         "art_1",
         {"sent": True},
         system_events=system_events,
+        review_marker_projection=_review_projection(artifact_type="draft_plan"),
     )
 
     assert previous == {"sent": True}
@@ -983,6 +1187,7 @@ async def test_postgres_content_update_rejects_missing_expected_version() -> Non
             {"version": 2, "steps": []},
             "part_2",
             expected_version=1,
+            review_marker_projection=_review_projection(artifact_type="draft_plan"),
         )
 
     assert session.committed is False
@@ -1009,6 +1214,7 @@ async def test_postgres_content_merge_preserves_keys_changed_since_base() -> Non
         "part_2",
         merge_content=True,
         merge_content_base={"title": "HTML Canvas", "html": "", "source_summary": None},
+        review_marker_projection=_review_projection(artifact_type="draft_plan"),
     )
 
     assert db_artifact.content == {
@@ -1039,6 +1245,7 @@ async def test_postgres_content_update_can_skip_parent_conversation_touch(monkey
         {"title": "Streaming draft"},
         "part_2",
         bump_conversation_activity=False,
+        review_marker_projection=_review_projection(artifact_type="draft_plan"),
     )
 
     assert db_artifact.content == {"title": "Streaming draft"}
@@ -1073,6 +1280,7 @@ async def test_postgres_content_merge_treats_missing_base_key_as_conflict_with_c
         "part_2",
         merge_content=True,
         merge_content_base={"title": "Podcast"},
+        review_marker_projection=_review_projection(artifact_type="draft_plan"),
     )
 
     assert db_artifact.content == {
@@ -1107,6 +1315,7 @@ async def test_postgres_conditional_state_update_normalizes_after_matched_merge(
         "art_1",
         {"paused": False},
         {"last_operation": "pause"},
+        review_marker_projection=_review_projection(artifact_type="automation"),
     )
 
     assert previous == {"last_operation": "pause", "paused": True, "concurrent": "keep"}
@@ -1145,6 +1354,7 @@ async def test_postgres_conditional_state_update_rejects_changed_reviewed_conten
         {"applying": True},
         {"applying": False},
         expected_content={"record_id": "acct-1"},
+        review_marker_projection=_review_projection(artifact_type="crm_change"),
     )
 
     assert updated is False
@@ -1172,6 +1382,7 @@ async def test_postgres_conditional_state_update_uses_strict_json_identity() -> 
         {"applying": True},
         {"applying": False},
         expected_content={"old_value": 1},
+        review_marker_projection=_review_projection(artifact_type="crm_change"),
     )
 
     assert artifact is not None
@@ -1197,6 +1408,7 @@ async def test_postgres_conditional_state_update_uses_strict_state_identity() ->
         {"applying": False},
         {"applying": True},
         expected_content={"record_id": "acct-1"},
+        review_marker_projection=_review_projection(artifact_type="crm_change"),
     )
 
     assert artifact is not None
@@ -1243,6 +1455,7 @@ async def test_postgres_content_update_appends_explicit_system_events_to_builder
         "part_2",
         system_events=(explicit_event,),
         system_event_builder=_builder,
+        review_marker_projection=_review_projection(artifact_type="draft_plan"),
     )
 
     assert recorded_events == [builder_event, explicit_event]
@@ -1273,6 +1486,7 @@ async def test_postgres_content_update_preserves_keys_from_locked_row(monkeypatc
         {"title": "Ep 1 (edited)", "audio_file_id": "att_stale"},
         "part_2",
         preserve_content_keys=("audio_file_id",),
+        review_marker_projection=_review_projection(artifact_type="draft_plan"),
     )
 
     assert db_artifact.content == {"title": "Ep 1 (edited)", "audio_file_id": "att_locked"}
@@ -1316,6 +1530,7 @@ async def test_postgres_content_state_update_appends_explicit_system_events_to_b
         "part_2",
         system_events=(explicit_event,),
         system_event_builder=_builder,
+        review_marker_projection=_review_projection(artifact_type="draft_plan"),
     )
 
     assert recorded_events == [builder_event, explicit_event]
@@ -1634,6 +1849,7 @@ class _ConflictOncePlanDatabase:
         preserve_content_keys: Sequence[str] = (),
         *,
         system_event_builder=None,
+        review_marker_projection: ArtifactReviewMarkerProjection,
     ) -> ArtifactData:
         self.persist_attempts += 1
         current_content = self.artifact.content if isinstance(self.artifact.content, dict) else {}

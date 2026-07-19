@@ -149,12 +149,10 @@ _T = TypeVar("_T")
 CONVERSATION_STREAM_DEFAULT_POLL_INTERVAL_SECONDS = 0.5
 CONVERSATION_STREAM_RUN_LIMIT = 100
 CONVERSATION_GUARDRAIL_REVIEW_RUN_LIMIT = 500
-CONVERSATION_STREAM_MARKER_LIMIT = 200
 STALE_CONVERSATION_RUN_AFTER = timedelta(minutes=15)
 CONTEXT_REF_FILTER_SHORT_MAX_CHARS = 64
 CONTEXT_REF_FILTER_ID_MAX_CHARS = 255
 CONVERSATION_TITLE_MAX_LENGTH = 255
-DISMISSED_PENDING_ATTENTION_METADATA_KEY = "dismissed_pending_attention_item_keys"
 
 
 def _strip_string(value: Any) -> Any:
@@ -174,7 +172,6 @@ ConversationSeedMessage = Annotated[
     Field(min_length=1),
 ]
 ConversationMarkerId = Annotated[str, Field(min_length=1, max_length=255)]
-DismissedAttentionItemKey = Annotated[str, Field(min_length=1, max_length=512)]
 
 
 async def get_conversation_principal(
@@ -552,13 +549,6 @@ class ConversationCachedResultItemsResponse(BaseModel):
     items: Any
 
 
-class ConversationTimelineResponse(BaseModel):
-    """Canonical conversation timeline response."""
-
-    conversation: ConversationMetadataResponse
-    messages: list[dict[str, Any]]
-
-
 class ConversationTitleResponse(BaseModel):
     """Response body for title read/update/generation endpoints."""
 
@@ -640,29 +630,33 @@ class ConversationMarkerListResponse(BaseModel):
     offset: int
 
 
+class ConversationTimelineResponse(BaseModel):
+    """Canonical conversation timeline response."""
+
+    conversation: ConversationMetadataResponse
+    messages: list[dict[str, Any]]
+    markers: list[ConversationMarkerResponse]
+
+
 class ConversationAttentionDismissRequest(BaseModel):
     """Request body for dismissing active attention banners."""
 
     model_config = ConfigDict(extra="forbid")
 
-    marker_ids: list[ConversationMarkerId] = Field(default_factory=list, max_length=100)
-    dismissed_attention_item_keys: list[DismissedAttentionItemKey] = Field(
-        default_factory=list,
-        max_length=100,
-    )
+    marker_ids: list[ConversationMarkerId] = Field(min_length=1)
 
-    @model_validator(mode="after")
-    def _require_dismiss_target(self) -> ConversationAttentionDismissRequest:
-        if self.marker_ids or self.dismissed_attention_item_keys:
-            return self
-        raise ValueError("At least one marker id or dismissed attention item key must be provided")
+    @field_validator("marker_ids")
+    @classmethod
+    def _require_unique_marker_ids(cls, marker_ids: list[str]) -> list[str]:
+        if len(marker_ids) != len(set(marker_ids)):
+            raise ValueError("marker_ids must not contain duplicates")
+        return marker_ids
 
 
 class ConversationAttentionDismissResponse(BaseModel):
     """Response body for dismissed attention banners."""
 
     markers: list[ConversationMarkerResponse]
-    dismissed_attention_item_keys: list[str] = Field(default_factory=list)
 
 
 class ConversationMessageCreateRequest(BaseModel):
@@ -930,37 +924,10 @@ def _conversation_marker_to_response(marker: ConversationMarkerData) -> Conversa
     )
 
 
-def _merge_dismissed_attention_item_keys(metadata: Mapping[str, Any] | None, keys: list[str]) -> list[str]:
-    existing = metadata.get(DISMISSED_PENDING_ATTENTION_METADATA_KEY) if metadata else None
-    merged: list[str] = []
-    seen: set[str] = set()
-    for key in [*(existing if isinstance(existing, list) else []), *keys]:
-        if not isinstance(key, str) or not key or key in seen:
-            continue
-        seen.add(key)
-        merged.append(key)
-    return merged
-
-
-async def _get_attention_marker_for_dismissal(
-    *,
-    conversation_id: str,
-    marker_id: str,
-    user_id: str,
-) -> ConversationMarkerData:
-    marker = await ConversationService.get_marker(marker_id)
-    if (
-        marker is None
-        or marker.conversation_id != conversation_id
-        or marker.kind not in CONVERSATION_ATTENTION_PRIORITIES
-        or (marker.user_id is not None and marker.user_id != user_id)
-    ):
-        raise HTTPException(
-            status_code=404,
-            detail=f"Conversation attention marker {marker_id} not found",
-        )
-
-    return marker
+def _attention_status_from_active_markers(markers: list[ConversationMarkerData]) -> str | None:
+    """Derive attention from the exact active marker set returned to the client."""
+    active_kinds = {marker.kind for marker in markers if marker.kind in CONVERSATION_ATTENTION_PRIORITIES}
+    return next((kind for kind in CONVERSATION_ATTENTION_PRIORITIES if kind in active_kinds), None)
 
 
 async def _goal_overview_for_snapshot(
@@ -1328,7 +1295,7 @@ async def _build_conversation_stream_change_state(conversation_id: str, user_id:
             conversation_id,
             user_id=user_id,
             state="active",
-            limit=CONVERSATION_STREAM_MARKER_LIMIT,
+            limit=None,
         ),
     )
     runs, active_runs = run_result
@@ -1382,16 +1349,16 @@ async def _build_conversation_stream_snapshot(
         run_result_source = _list_conversation_stream_runs(conversation_id)
     else:
         run_result_source = _ready_result(run_result)
-    marker_source: Awaitable[list[ConversationMarkerData]]
-    if markers is None:
-        marker_source = ConversationService.list_markers(
+    marker_source = (
+        ConversationService.list_markers(
             conversation_id,
             user_id=user_id,
             state="active",
-            limit=CONVERSATION_STREAM_MARKER_LIMIT,
+            limit=None,
         )
-    else:
-        marker_source = _ready_result(markers)
+        if markers is None
+        else _ready_result(markers)
+    )
 
     (
         metrics_result,
@@ -1399,14 +1366,12 @@ async def _build_conversation_stream_snapshot(
         parts_result,
         run_result_value,
         markers_result,
-        attention_status_result,
     ) = await asyncio.gather(
         db.get_conversation_metrics(conversation_id),
         db.get_conversation_attachments(conversation_id),
         ConversationService.get_conversation_parts(conversation_id, limit=None),
         run_result_source,
         marker_source,
-        ConversationService.get_attention_status(conversation_id, user_id),
         return_exceptions=True,
     )
     metrics = _unwrap_gathered_result(metrics_result)
@@ -1414,7 +1379,7 @@ async def _build_conversation_stream_snapshot(
     parts = _unwrap_gathered_result(parts_result)
     run_result = _unwrap_gathered_result(run_result_value)
     markers = _unwrap_gathered_result(markers_result)
-    attention_status = _unwrap_gathered_result(attention_status_result)
+    attention_status = _attention_status_from_active_markers(markers)
     runs, active_runs = run_result
 
     messages = _build_timeline_from_parts(
@@ -2608,11 +2573,16 @@ async def get_conversation_timeline(
         raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
 
     db = await get_database()
-    metrics, attachments, conv_parts, attention_status, runs = await asyncio.gather(
+    metrics, attachments, conv_parts, markers, runs = await asyncio.gather(
         db.get_conversation_metrics(conversation_id),
         db.get_conversation_attachments(conversation_id),
         ConversationService.get_conversation_parts(conversation_id, limit=None),
-        ConversationService.get_attention_status(conversation_id, current_user.user_id),
+        ConversationService.list_markers(
+            conversation_id,
+            user_id=current_user.user_id,
+            state="active",
+            limit=None,
+        ),
         ConversationService.list_runs(conversation_id, limit=CONVERSATION_GUARDRAIL_REVIEW_RUN_LIMIT),
     )
     ui_messages = _build_timeline_from_parts(
@@ -2624,11 +2594,12 @@ async def get_conversation_timeline(
     )
 
     conversation_payload = _conversation_metadata_payload(conversation)
-    conversation_payload["attention_status"] = attention_status
+    conversation_payload["attention_status"] = _attention_status_from_active_markers(markers)
 
     return {
         "conversation": conversation_payload,
         "messages": ui_messages,
+        "markers": [_conversation_marker_to_response(marker) for marker in markers],
     }
 
 
@@ -2977,49 +2948,16 @@ async def dismiss_conversation_attention(
         required_access_level="editor",
     )
 
-    marker_ids = list(dict.fromkeys(payload.marker_ids))
-    markers_to_resolve = await asyncio.gather(
-        *[
-            _get_attention_marker_for_dismissal(
-                conversation_id=conversation_id,
-                marker_id=marker_id,
-                user_id=current_user.user_id,
-            )
-            for marker_id in marker_ids
-        ]
+    resolved_markers = await ConversationService.resolve_attention_markers(
+        conversation_id=conversation_id,
+        user_id=current_user.user_id,
+        marker_ids=payload.marker_ids,
     )
-
-    dismissed_keys: list[str] = []
-    if payload.dismissed_attention_item_keys:
-        conversation = await ConversationService.get_conversation(conversation_id)
-        if conversation is None:
-            raise HTTPException(status_code=404, detail=f"Conversation {conversation_id} not found")
-        dismissed_keys = _merge_dismissed_attention_item_keys(
-            conversation.metadata,
-            payload.dismissed_attention_item_keys,
-        )
-
-    resolved_markers: list[ConversationMarkerData] = []
-    # Validate the whole batch before mutating so one bad marker cannot partially dismiss banners.
-    for marker in markers_to_resolve:
-        resolved = await ConversationService.resolve_marker(marker.id)
-        if resolved is None:
-            raise HTTPException(
-                status_code=404,
-                detail=f"Conversation attention marker {marker.id} not found",
-            )
-        resolved_markers.append(resolved)
-
-    if payload.dismissed_attention_item_keys:
-        await ConversationService.update_conversation(
-            conversation_id,
-            metadata={DISMISSED_PENDING_ATTENTION_METADATA_KEY: dismissed_keys},
-            return_updated=False,
-        )
+    if resolved_markers is None:
+        raise HTTPException(status_code=404, detail="Conversation attention marker not found")
 
     return ConversationAttentionDismissResponse(
         markers=[_conversation_marker_to_response(marker) for marker in resolved_markers],
-        dismissed_attention_item_keys=dismissed_keys,
     )
 
 

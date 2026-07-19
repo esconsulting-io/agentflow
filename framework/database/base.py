@@ -6,6 +6,7 @@ aliases live in ``framework.database``.
 """
 
 from collections.abc import Awaitable, Callable, Sequence
+from dataclasses import dataclass
 from datetime import datetime
 import os
 from typing import Annotated, Any, Literal, TypeAlias, TypedDict
@@ -833,3 +834,17 @@ class ArtifactData(BaseModel):
     updated_by_part_id: str | None = None
     created_at: datetime | None = None
     updated_at: datetime | None = None
+
+
+ArtifactReviewMarkerProjector: TypeAlias = Callable[
+    [ArtifactData, ConversationMarkerData | None],
+    ConversationMarkerData | None,
+]
+
+
+@dataclass(frozen=True, slots=True)
+class ArtifactReviewMarkerProjection:
+    artifact_type: str
+    catalog_updated_at: datetime
+    review_resolves_on: frozenset[str]
+    projector: ArtifactReviewMarkerProjector | None

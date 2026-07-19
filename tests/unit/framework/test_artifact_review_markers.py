@@ -2,11 +2,10 @@ from __future__ import annotations
 
 from datetime import datetime, timezone
 from types import SimpleNamespace
-from unittest.mock import AsyncMock
 
 import pytest
 
-from framework.database.base import ArtifactData
+from framework.database.base import ArtifactData, ConversationMarkerData
 from framework.services import artifact_review_markers
 
 pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
@@ -15,7 +14,6 @@ pytestmark = [pytest.mark.unit, pytest.mark.mock_only]
 def _artifact(
     *,
     state: dict | None = None,
-    content: dict | None = None,
     updated_at: datetime | None = None,
 ) -> ArtifactData:
     now = datetime.now(timezone.utc)
@@ -23,7 +21,7 @@ def _artifact(
         id="art_email_1",
         conversation_id="conv_1",
         artifact_type="draft_email",
-        content=content or {"subject": "Renewal follow-up"},
+        content={"subject": "Renewal follow-up"},
         state=state or {"stream_status": "complete"},
         created_by_part_id="part_1",
         created_at=now,
@@ -32,173 +30,137 @@ def _artifact(
 
 
 def _spec(**overrides):
-    defaults = {
+    values = {
+        "name": "draft_email",
         "requires_review": True,
         "review_resolves_on": ("sent",),
         "label": "Email",
         "summarizer_name": "draft_email",
+        "updated_at": datetime(2026, 1, 1, tzinfo=timezone.utc),
     }
-    defaults.update(overrides)
-    return SimpleNamespace(**defaults)
+    values.update(overrides)
+    return SimpleNamespace(**values)
 
 
-def _patch_dependencies(monkeypatch, *, spec=None, existing_marker=None):
-    get_database = AsyncMock(return_value=object())
-    get_artifact = AsyncMock(return_value=spec or _spec())
-    get_marker = AsyncMock(return_value=existing_marker)
-    create_marker = AsyncMock()
-    update_marker = AsyncMock()
-    resolve_marker = AsyncMock()
+def _marker(**overrides) -> ConversationMarkerData:
+    now = datetime.now(timezone.utc)
+    values = {
+        "id": artifact_review_markers.review_marker_id("conv_1", "art_email_1"),
+        "conversation_id": "conv_1",
+        "kind": "needs_review",
+        "state": "active",
+        "source_type": "artifact",
+        "source_id": "art_email_1",
+        "severity": "warning",
+        "value": {},
+        "created_at": now,
+        "updated_at": now,
+    }
+    values.update(overrides)
+    return ConversationMarkerData(**values)
 
-    monkeypatch.setattr(artifact_review_markers, "get_database", get_database)
-    monkeypatch.setattr(artifact_review_markers, "get_artifact", get_artifact)
-    monkeypatch.setattr(artifact_review_markers, "get_event_actions", lambda _artifact_type: frozenset())
+
+@pytest.fixture(autouse=True)
+def _summarizer(monkeypatch):
     monkeypatch.setattr(
         artifact_review_markers,
         "get_summarizer",
-        lambda _name: lambda content: {"title": content.get("subject")},
-    )
-    monkeypatch.setattr(artifact_review_markers.ConversationService, "get_marker", get_marker)
-    monkeypatch.setattr(artifact_review_markers.ConversationService, "create_marker", create_marker)
-    monkeypatch.setattr(artifact_review_markers.ConversationService, "update_marker", update_marker)
-    monkeypatch.setattr(artifact_review_markers.ConversationService, "resolve_marker", resolve_marker)
-    return SimpleNamespace(
-        get_database=get_database,
-        get_artifact=get_artifact,
-        get_marker=get_marker,
-        create_marker=create_marker,
-        update_marker=update_marker,
-        resolve_marker=resolve_marker,
+        lambda _name: lambda content: {"title": content["subject"]},
     )
 
 
-@pytest.mark.asyncio
-async def test_sync_review_marker_creates_marker_for_completed_artifact(monkeypatch):
-    deps = _patch_dependencies(monkeypatch)
+def test_projector_creates_exact_active_marker():
+    projector = artifact_review_markers.review_marker_projector(_spec())
+    assert projector is not None
 
-    await artifact_review_markers.sync_review_marker_for_artifact(_artifact())
+    marker = projector(_artifact(), None)
 
-    deps.create_marker.assert_awaited_once()
-    kwargs = deps.create_marker.await_args.kwargs
-    assert kwargs["kind"] == "needs_review"
-    assert kwargs["conversation_id"] == "conv_1"
-    assert kwargs["source_type"] == "artifact"
-    assert kwargs["source_id"] == "art_email_1"
-    assert kwargs["severity"] == "warning"
-    assert kwargs["marker_id"] == artifact_review_markers.review_marker_id("conv_1", "art_email_1")
-    assert "artifact_id" not in kwargs["value"]
-    assert kwargs["value"]["artifact_type"] == "draft_email"
-    assert kwargs["value"]["reason"] == "Review this email before using it."
-    assert kwargs["value"]["review_resolves_on"] == ["sent"]
-    assert kwargs["value"]["title"] == "Renewal follow-up"
-    deps.resolve_marker.assert_not_awaited()
+    assert marker is not None
+    assert marker.id == artifact_review_markers.review_marker_id("conv_1", "art_email_1")
+    assert marker.state == "active"
+    assert marker.value == {
+        "artifact_type": "draft_email",
+        "label": "Email",
+        "reason": "Review this email before using it.",
+        "review_resolves_on": ["sent"],
+        "preview": {"title": "Renewal follow-up"},
+        "title": "Renewal follow-up",
+    }
 
 
-@pytest.mark.asyncio
-async def test_sync_review_marker_skips_artifact_without_review_requirement(monkeypatch):
-    deps = _patch_dependencies(monkeypatch, spec=_spec(requires_review=False, review_resolves_on=()))
-
-    await artifact_review_markers.sync_review_marker_for_artifact(_artifact())
-
-    deps.get_artifact.assert_awaited_once()
-    deps.get_marker.assert_not_awaited()
-    deps.create_marker.assert_not_awaited()
-    deps.update_marker.assert_not_awaited()
-    deps.resolve_marker.assert_not_awaited()
+def test_projector_is_absent_when_review_is_not_required():
+    assert (
+        artifact_review_markers.review_marker_projector(
+            _spec(requires_review=False, review_resolves_on=()),
+        )
+        is None
+    )
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("stream_status", ["in_progress", "executing"])
-async def test_sync_review_marker_skips_pending_streaming_artifact(monkeypatch, stream_status):
-    deps = _patch_dependencies(monkeypatch)
+def test_projector_does_not_create_marker_for_pending_stream(stream_status):
+    projector = artifact_review_markers.review_marker_projector(_spec())
+    assert projector is not None
 
-    await artifact_review_markers.sync_review_marker_for_artifact(_artifact(state={"stream_status": stream_status}))
-
-    deps.get_database.assert_not_awaited()
-    deps.get_artifact.assert_not_awaited()
-    deps.get_marker.assert_not_awaited()
-    deps.create_marker.assert_not_awaited()
-    deps.update_marker.assert_not_awaited()
-    deps.resolve_marker.assert_not_awaited()
+    assert projector(_artifact(state={"stream_status": stream_status}), None) is None
 
 
-@pytest.mark.asyncio
 @pytest.mark.parametrize("stream_status", ["error", "cancelled"])
-async def test_sync_review_marker_resolves_terminal_unusable_streaming_artifact(monkeypatch, stream_status):
-    deps = _patch_dependencies(monkeypatch)
+def test_projector_resolves_terminal_stream(stream_status):
+    projector = artifact_review_markers.review_marker_projector(_spec())
+    assert projector is not None
 
-    await artifact_review_markers.sync_review_marker_for_artifact(_artifact(state={"stream_status": stream_status}))
+    marker = projector(_artifact(state={"stream_status": stream_status}), _marker())
 
-    deps.get_database.assert_not_awaited()
-    deps.get_artifact.assert_not_awaited()
-    deps.get_marker.assert_not_awaited()
-    deps.create_marker.assert_not_awaited()
-    deps.update_marker.assert_not_awaited()
-    deps.resolve_marker.assert_awaited_once_with(artifact_review_markers.review_marker_id("conv_1", "art_email_1"))
+    assert marker is not None
+    assert marker.state == "resolved"
+    assert marker.resolved_at is not None
 
 
-@pytest.mark.asyncio
-async def test_sync_review_marker_resolves_when_state_action_is_truthy(monkeypatch):
-    deps = _patch_dependencies(monkeypatch)
+def test_projector_requires_existing_marker_for_resolving_action():
+    projector = artifact_review_markers.review_marker_projector(_spec())
+    assert projector is not None
 
-    await artifact_review_markers.sync_review_marker_for_artifact(
-        _artifact(state={"stream_status": "complete", "sent": True})
+    with pytest.raises(RuntimeError, match="Review marker projection missing"):
+        projector(_artifact(state={"stream_status": "complete", "sent": True}), None)
+
+
+def test_projector_can_create_resolved_marker_for_already_resolved_artifact():
+    projector = artifact_review_markers.review_marker_projector(
+        _spec(),
+        allow_missing_resolved=True,
     )
+    assert projector is not None
 
-    deps.resolve_marker.assert_awaited_once_with(artifact_review_markers.review_marker_id("conv_1", "art_email_1"))
-    deps.create_marker.assert_not_awaited()
-    deps.update_marker.assert_not_awaited()
+    marker = projector(_artifact(state={"stream_status": "complete", "sent": True}), None)
 
-
-@pytest.mark.asyncio
-async def test_sync_review_marker_reactivates_existing_marker(monkeypatch):
-    existing = SimpleNamespace(id=artifact_review_markers.review_marker_id("conv_1", "art_email_1"))
-    deps = _patch_dependencies(monkeypatch, existing_marker=existing)
-
-    await artifact_review_markers.sync_review_marker_for_artifact(_artifact())
-
-    deps.create_marker.assert_not_awaited()
-    deps.update_marker.assert_awaited_once()
-    assert deps.update_marker.await_args.args[0] == existing.id
-    assert deps.update_marker.await_args.kwargs["state"] == "active"
-    assert deps.update_marker.await_args.kwargs["clear_resolved_at"] is True
+    assert marker is not None
+    assert marker.state == "resolved"
+    assert marker.resolved_at is not None
 
 
-@pytest.mark.asyncio
-async def test_sync_review_marker_keeps_resolved_marker_for_unchanged_artifact(monkeypatch):
-    resolved_at = datetime(2026, 1, 2)
-    artifact_updated_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
-    existing = SimpleNamespace(
-        id=artifact_review_markers.review_marker_id("conv_1", "art_email_1"),
+def test_projector_keeps_newer_resolved_marker():
+    projector = artifact_review_markers.review_marker_projector(_spec(review_resolves_on=("scheduled",)))
+    assert projector is not None
+    existing = _marker(
         state="resolved",
-        resolved_at=resolved_at,
+        resolved_at=datetime(2026, 1, 2),
     )
-    deps = _patch_dependencies(monkeypatch, spec=_spec(review_resolves_on=("scheduled",)), existing_marker=existing)
 
-    await artifact_review_markers.sync_review_marker_for_artifact(_artifact(updated_at=artifact_updated_at))
+    marker = projector(
+        _artifact(updated_at=datetime(2026, 1, 1, tzinfo=timezone.utc)),
+        existing,
+    )
 
-    deps.get_marker.assert_awaited_once_with(existing.id)
-    deps.create_marker.assert_not_awaited()
-    deps.update_marker.assert_not_awaited()
-    deps.resolve_marker.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_resolve_review_marker_for_event_action(monkeypatch):
-    deps = _patch_dependencies(monkeypatch, spec=_spec(review_resolves_on=("sent", "scheduled")))
-    monkeypatch.setattr(artifact_review_markers, "get_event_actions", lambda _artifact_type: frozenset({"scheduled"}))
-
-    await artifact_review_markers.resolve_review_marker_for_action(_artifact(), "scheduled")
-
-    deps.resolve_marker.assert_awaited_once_with(artifact_review_markers.review_marker_id("conv_1", "art_email_1"))
+    assert marker is existing
 
 
-@pytest.mark.asyncio
-async def test_resolve_review_marker_ignores_state_action(monkeypatch):
-    deps = _patch_dependencies(monkeypatch, spec=_spec(review_resolves_on=("sent",)))
+def test_projection_carries_exact_catalog_version_and_resolution_policy():
+    projection = artifact_review_markers.artifact_review_marker_projection(
+        _spec(review_resolves_on=("sent", "scheduled")),
+    )
 
-    await artifact_review_markers.resolve_review_marker_for_action(_artifact(), "sent")
-
-    deps.get_database.assert_not_awaited()
-    deps.get_artifact.assert_not_awaited()
-    deps.resolve_marker.assert_not_awaited()
+    assert projection.artifact_type == "draft_email"
+    assert projection.catalog_updated_at == datetime(2026, 1, 1, tzinfo=timezone.utc)
+    assert projection.review_resolves_on == frozenset({"sent", "scheduled"})
+    assert projection.projector is not None

@@ -11,12 +11,12 @@ from typing import Any
 from xml.sax.saxutils import escape as xml_escape
 
 from framework.artifacts.attachment_formats import ARTIFACT_FORMATS
+from framework.database.base import ArtifactReviewMarkerProjection
+from framework.database.connection import get_database
 from framework.services.system_events import (
-    BuiltSystemEvent,
     OpenArtifactSystemEventAction,
     SystemEventKind,
     build_system_event,
-    persist_built_system_event,
 )
 
 ArtifactSystemEventPayload = dict[str, Any]
@@ -123,13 +123,6 @@ def build_artifact_action_event_payload(
     }
 
 
-def _built_system_event(payload: ArtifactSystemEventPayload) -> BuiltSystemEvent:
-    return BuiltSystemEvent(
-        content=str(payload["content"]),
-        extra_metadata=dict(payload["extra_metadata"]),
-    )
-
-
 async def write_artifact_action_part(
     conversation_id: str,
     artifact_id: str,
@@ -138,8 +131,10 @@ async def write_artifact_action_part(
     action_name: str,
     timestamp: str | None,
     summary: str,
+    event_limit: int,
+    review_marker_projection: ArtifactReviewMarkerProjection,
     unique_suffix: str | None = None,
-) -> str:
+) -> tuple[str, bool]:
     """Persist a system event with an artifact user-action.
 
     The ``part_id`` is content-addressed so repeat writes upsert in place.
@@ -152,8 +147,7 @@ async def write_artifact_action_part(
     ``ctx_action_{artifact_id}_{action_name}_{unique_suffix}``. The agent
     sees every event in history instead of only the most recent one.
 
-    Returns the resolved ``part_id`` so callers can ack the write without
-    re-deriving the content-addressed id.
+    Returns the resolved ``part_id`` and whether this call created the event.
     """
     payload = build_artifact_action_event_payload(
         artifact_id=artifact_id,
@@ -164,9 +158,13 @@ async def write_artifact_action_part(
         summary=summary,
         unique_suffix=unique_suffix,
     )
-    await persist_built_system_event(
+    db = await get_database()
+    created = await db.upsert_artifact_action_and_project_review_marker(
         conversation_id=conversation_id,
-        part_id=str(payload["part_id"]),
-        event=_built_system_event(payload),
+        system_event=payload,
+        artifact_id=artifact_id,
+        action_name=action_name,
+        event_limit=event_limit,
+        review_marker_projection=review_marker_projection,
     )
-    return str(payload["part_id"])
+    return str(payload["part_id"]), created

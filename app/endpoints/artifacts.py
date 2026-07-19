@@ -13,7 +13,6 @@ from fastapi.responses import Response
 from fastapi.security import HTTPAuthorizationCredentials
 from pydantic import BaseModel, ConfigDict, Field, StrictInt, ValidationError, model_validator
 from pydantic.alias_generators import to_camel
-from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
 from app.endpoints._artifact_action_helpers import (
@@ -41,11 +40,11 @@ from framework.artifacts.specs import (
 )
 from framework.database.base import ArtifactData
 from framework.database.connection import get_database
-from framework.exceptions import OptimisticLockError, ToolError
+from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError, ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
 from framework.services.access_control_service import require_conversation_access
-from framework.services.artifact_review_markers import resolve_review_marker_for_action
+from framework.services.artifact_review_markers import artifact_review_marker_projection
 from framework.services.artifact_service import (
     ARTIFACT_WRITE_ACCESS_LEVEL,
     ArtifactContentPermissionError,
@@ -190,6 +189,12 @@ class ArtifactStateUpdate(BaseModel):
     state: dict[str, Any]
 
 
+class ArtifactStateUpdateResponse(ArtifactResponse):
+    """Artifact plus the exact review marker resolved by this write."""
+
+    resolved_review_marker_id: str | None
+
+
 class PlanStepOp(UserStepUpdate):
     """A single step op on the content-update wire (camelCase: stepId, stepContent, newIndex).
 
@@ -297,66 +302,6 @@ def _serialize_action_summary(summary: dict[str, Any]) -> str:
             ),
         )
     return summary_text
-
-
-def _escape_like_pattern(value: str) -> str:
-    return value.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
-
-
-def _artifact_action_part_id(*, artifact_id: str, action_name: str, event_id: str) -> str:
-    return f"ctx_action_{artifact_id}_{action_name}_{event_id}"
-
-
-async def _enforce_action_event_count_cap(
-    *,
-    conversation_id: str,
-    artifact_id: str,
-    action_name: str,
-    event_id: str,
-) -> bool:
-    """Return false for an idempotent replay; raise if a new event would exceed the cap."""
-    part_id = _artifact_action_part_id(artifact_id=artifact_id, action_name=action_name, event_id=event_id)
-    prefix = f"ctx_action_{artifact_id}_{action_name}_"
-    db = await get_database()
-    async with db.async_session_factory() as session:
-        result = await session.execute(
-            text(
-                """
-                SELECT
-                    EXISTS (
-                        SELECT 1
-                        FROM conversation_parts
-                        WHERE conversation_id = :conversation_id
-                          AND id = :part_id
-                          AND replaced_at IS NULL
-                    ) AS existing_event,
-                    count(*) FILTER (
-                        WHERE id LIKE :prefix_pattern ESCAPE '\\'
-                    ) AS event_count
-                FROM conversation_parts
-                WHERE conversation_id = :conversation_id
-                  AND part_type = 'system_event'
-                  AND replaced_at IS NULL
-                """
-            ),
-            {
-                "conversation_id": conversation_id,
-                "part_id": part_id,
-                "prefix_pattern": f"{_escape_like_pattern(prefix)}%",
-            },
-        )
-        row = result.one()
-    if row.existing_event:
-        return False
-    if int(row.event_count or 0) >= _MAX_ACTION_EVENTS_PER_ARTIFACT_ACTION:
-        raise HTTPException(
-            status_code=409,
-            detail=(
-                f"Artifact action '{action_name}' already has "
-                f"{_MAX_ACTION_EVENTS_PER_ARTIFACT_ACTION} recorded events for artifact {artifact_id}."
-            ),
-        )
-    return True
 
 
 def _tool_error_message(exc: ToolError) -> str:
@@ -630,13 +575,13 @@ async def delete_artifact(
     return None
 
 
-@router.patch("/{artifact_id}/state", response_model=ArtifactResponse)
+@router.patch("/{artifact_id}/state", response_model=ArtifactStateUpdateResponse)
 async def update_artifact_state(
     artifact_id: str = Path(..., description="Artifact ID"),
     body: ArtifactStateUpdate = Body(...),
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
-) -> ArtifactResponse:
+) -> ArtifactStateUpdateResponse:
     """Update an artifact's state.
 
     This endpoint is called when users interact with artifacts (e.g., clicking "Send"
@@ -656,11 +601,12 @@ async def update_artifact_state(
         )
 
     try:
-        artifact, action_events = await ArtifactService.update_artifact_state_for_user_with_action_events(
+        state_result = await ArtifactService.update_artifact_state_for_user_with_action_events(
             artifact_id=artifact_id,
             state=body.state,
             user_id=current_user.user_id,
         )
+        artifact, action_events, review_marker = state_result
     except ArtifactStatePermissionError as exc:
         raise HTTPException(
             status_code=400,
@@ -689,7 +635,12 @@ async def update_artifact_state(
         source="state_patch",
     )
 
-    return _artifact_to_response(artifact)
+    return ArtifactStateUpdateResponse(
+        **_artifact_to_response(artifact).model_dump(),
+        resolved_review_marker_id=(
+            review_marker.id if review_marker is not None and review_marker.state == "resolved" else None
+        ),
+    )
 
 
 @router.post("/{artifact_id}/action", response_model=ArtifactActionResponse, response_model_exclude_none=True)
@@ -756,13 +707,22 @@ async def record_artifact_action(
         summary=summary,
     )
     summary_text = _serialize_action_summary(summary)
-    is_new_action = await _enforce_action_event_count_cap(
-        conversation_id=artifact.conversation_id,
-        artifact_id=artifact.id,
-        action_name=body.action_name,
-        event_id=body.event_id,
-    )
     triggers_follow_up = get_event_action_triggers_follow_up(artifact.artifact_type, body.action_name)
+    try:
+        part_id, is_new_action = await write_artifact_action_part(
+            conversation_id=artifact.conversation_id,
+            artifact_id=artifact.id,
+            artifact_type=artifact.artifact_type,
+            label=spec.label,
+            action_name=body.action_name,
+            timestamp=body.at,
+            summary=summary_text,
+            event_limit=_MAX_ACTION_EVENTS_PER_ARTIFACT_ACTION,
+            review_marker_projection=artifact_review_marker_projection(spec),
+            unique_suffix=body.event_id,
+        )
+    except ArtifactActionEventLimitError as exc:
+        raise HTTPException(status_code=409, detail=str(exc)) from exc
     if not is_new_action:
         follow_up_part_id = (
             artifact_action_follow_up_part_id(
@@ -775,25 +735,10 @@ async def record_artifact_action(
         )
         return ArtifactActionResponse(
             ok=True,
-            part_id=_artifact_action_part_id(
-                artifact_id=artifact.id,
-                action_name=body.action_name,
-                event_id=body.event_id,
-            ),
+            part_id=part_id,
             triggers_follow_up=triggers_follow_up,
             follow_up_part_id=follow_up_part_id,
         )
-    part_id = await write_artifact_action_part(
-        conversation_id=artifact.conversation_id,
-        artifact_id=artifact.id,
-        artifact_type=artifact.artifact_type,
-        label=spec.label,
-        action_name=body.action_name,
-        timestamp=body.at,
-        summary=summary_text,
-        unique_suffix=body.event_id,
-    )
-    await resolve_review_marker_for_action(artifact, body.action_name)
 
     follow_up_part_id = None
     if triggers_follow_up:
@@ -817,7 +762,6 @@ async def record_artifact_action(
             artifact_action_part_id=part_id,
             source="event_action",
         )
-
     return ArtifactActionResponse(
         ok=True,
         part_id=part_id,
