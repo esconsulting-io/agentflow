@@ -116,12 +116,19 @@ def _stale_job_row(
     )
 
 
-def _item_row(status: str, *, result: Any = None, error: str | None = None) -> SimpleNamespace:
-    return SimpleNamespace(status=status, result=result, error=error)
+def _item_row(
+    status: str,
+    *,
+    job_id: str = "job-1",
+    result: Any = None,
+    error: str | None = None,
+) -> SimpleNamespace:
+    return SimpleNamespace(job_id=job_id, status=status, result=result, error=error)
 
 
 def _request_part_row(
     *,
+    part_id: str = "call_abc",
     conversation_id: str = "conv_target",
     call_id: str = "call_abc",
     part_type: str = "tool_request",
@@ -129,6 +136,7 @@ def _request_part_row(
     started_at: datetime | None = None,
 ) -> SimpleNamespace:
     return SimpleNamespace(
+        id=part_id,
         conversation_id=conversation_id,
         part_type=part_type,
         call_id=call_id,
@@ -168,7 +176,7 @@ async def test_recover_stale_async_jobs_bumps_parent_when_writing_response_part(
     results: list[Any] = [
         _RowsResult([stale_row]),  # SELECT stale_jobs
         _RowsResult([_item_row("completed", result={"answer": "done"})]),  # SELECT batch_job_items
-        _RowcountResult(1),  # UPDATE batch_jobs terminal
+        _RowsResult([SimpleNamespace(id="job-1")]),  # UPDATE batch_jobs terminal
         _RowsResult([_request_part_row(conversation_id=conversation_id, call_id=tool_call_id)]),  # SELECT request_row
         _ScalarResult("outbox_1"),  # INSERT persistence_outbox
     ]
@@ -247,7 +255,7 @@ async def test_recover_stale_async_jobs_skips_bump_when_no_response_part_written
     results: list[Any] = [
         _RowsResult([stale_row]),
         _RowsResult([_item_row("completed", result={"answer": "done"})]),
-        _RowcountResult(1),
+        _RowsResult([SimpleNamespace(id="job-1")]),
         _RowsResult([_request_part_row(part_type="agent")]),  # non-request part
         _EmptyResult(),  # UPDATE conversation_parts status
     ]
@@ -292,7 +300,7 @@ async def test_recover_stale_async_jobs_enqueues_failure_follow_up(
     results: list[Any] = [
         _RowsResult([stale_row]),
         _RowsResult([_item_row("failed", error="worker died mid-run")]),
-        _RowcountResult(1),
+        _RowsResult([SimpleNamespace(id="job-1")]),
         _RowsResult(
             [
                 _request_part_row(
@@ -382,7 +390,7 @@ async def test_recover_stale_async_jobs_drops_invalid_persisted_terminal_outcome
     results: list[Any] = [
         _RowsResult([stale_row]),
         _RowsResult([_item_row("completed", result={"terminal_outcome": "legacy_vendor_value", "answer": "done"})]),
-        _RowcountResult(1),
+        _RowsResult([SimpleNamespace(id="job-1")]),
         _RowsResult([_request_part_row(call_id=tool_call_id)]),
         _ScalarResult("outbox_3"),
     ]

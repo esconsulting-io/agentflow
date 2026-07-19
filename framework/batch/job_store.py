@@ -38,6 +38,7 @@ ASYNC_JOB_TERMINAL_STATUSES = frozenset({"completed", "failed", "cancelled"})
 ASYNC_JOB_RUNNING_STATUSES = frozenset({"queued", "processing"})
 SELF_MANAGED_JOB_MARKER = "request_task"
 JOB_ITEM_WRITE_CHUNK_SIZE = 1000
+STALE_ASYNC_RECOVERY_BATCH_SIZE = 100
 _BACKGROUND_COMPLETION_ROLES_BY_OPERATION = {
     "sub_agent_async": "sub-agent",
     "tool_async": "tool",
@@ -87,6 +88,20 @@ class PendingJobItem:
 
     index: int
     data: dict[str, Any]
+
+
+@dataclass(frozen=True)
+class _StaleAsyncRecoveryCandidate:
+    """Parsed stale job plus its persisted item state for one recovery batch."""
+
+    job_id: str
+    total_items: int
+    started_at: datetime
+    metadata: dict[str, Any]
+    config: dict[str, Any]
+    item_rows: list[Any]
+    status: str | None
+    error: str | None
 
 
 def parse_job_metadata(job: dict[str, Any]) -> dict[str, Any]:
@@ -1492,11 +1507,27 @@ def _recovered_background_result(status: str, item_rows: list[Any], error: str |
     return {"error_message": message, "error_type": "RecoveredStaleAsyncJob"}
 
 
+def _classify_stale_async_items(item_rows: list[Any]) -> tuple[str | None, str | None]:
+    """Return the terminal job state implied by persisted items, or requeue."""
+    item_statuses = [str(item_row.status) for item_row in item_rows]
+    if item_statuses and all(status == "completed" for status in item_statuses):
+        return "completed", None
+    if any(status == "failed" for status in item_statuses):
+        return "failed", "Recovered stale async job with failed item state"
+    if any(status == "cancelled" for status in item_statuses):
+        return "cancelled", "Recovered stale async job with cancelled item state"
+    return None, None
+
+
 async def recover_stale_async_jobs(
     tenant_id: str | None = None,
     stale_after_seconds: int = 900,
+    limit: int = STALE_ASYNC_RECOVERY_BATCH_SIZE,
 ) -> int:
-    """Recover stale async jobs that were left processing across restarts."""
+    """Recover one bounded batch of stale async jobs left processing across restarts."""
+    if limit <= 0:
+        raise ValueError("Stale async recovery limit must be positive")
+
     cutoff = datetime.now(timezone.utc) - timedelta(seconds=stale_after_seconds)
     db = await get_database()
     recovered = 0
@@ -1513,15 +1544,42 @@ async def recover_stale_async_jobs(
                     WHERE status = 'processing'
                       AND started_at IS NOT NULL
                       AND COALESCE((metadata->>'processing_lease_at')::timestamptz, started_at) < :cutoff
+                      AND metadata->>'operation' IN {_ASYNC_JOB_OPERATIONS_SQL}
                       {tenant_clause}
-                    ORDER BY started_at ASC
+                    ORDER BY started_at ASC, id ASC
+                    LIMIT :limit
                     """
                 ),
-                {"cutoff": cutoff, **({"tenant_id": tenant_id} if tenant_id is not None else {})},
+                {
+                    "cutoff": cutoff,
+                    "limit": limit,
+                    **({"tenant_id": tenant_id} if tenant_id is not None else {}),
+                },
             )
             stale_jobs = result.fetchall()
             now = datetime.now(timezone.utc)
 
+            if not stale_jobs:
+                await session.commit()
+                return 0
+
+            stale_job_ids = [str(row.id) for row in stale_jobs]
+            item_result = await session.execute(
+                sa.text(
+                    """
+                    SELECT job_id, status, result, error
+                    FROM batch_job_items
+                    WHERE job_id = ANY(CAST(:job_ids AS VARCHAR(255)[]))
+                    ORDER BY job_id, item_index
+                    """
+                ),
+                {"job_ids": stale_job_ids},
+            )
+            item_rows_by_job_id: dict[str, list[Any]] = {job_id: [] for job_id in stale_job_ids}
+            for item_row in item_result.fetchall():
+                item_rows_by_job_id.setdefault(str(item_row.job_id), []).append(item_row)
+
+            candidates: list[_StaleAsyncRecoveryCandidate] = []
             for row in stale_jobs:
                 metadata = row.metadata
                 if isinstance(metadata, str):
@@ -1538,63 +1596,67 @@ async def recover_stale_async_jobs(
                 operation = metadata.get("operation")
                 metadata_tenant_id = metadata.get("tenant_id")
                 config = metadata.get("config") if isinstance(metadata.get("config"), dict) else {}
-                tool_call_id = config.get("tool_call_id")
                 if operation not in ASYNC_JOB_OPERATIONS:
                     continue
                 if tenant_id is not None and metadata_tenant_id != tenant_id:
                     continue
 
                 job_id = str(row.id)
-                item_rows = await session.execute(
+                item_records = item_rows_by_job_id[job_id]
+                status, error = _classify_stale_async_items(item_records)
+                candidates.append(
+                    _StaleAsyncRecoveryCandidate(
+                        job_id=job_id,
+                        total_items=int(row.total_items or 0),
+                        started_at=row.started_at,
+                        metadata=metadata,
+                        config=config,
+                        item_rows=item_records,
+                        status=status,
+                        error=error,
+                    )
+                )
+
+            requeue_candidates = [candidate for candidate in candidates if candidate.status is None]
+            terminal_candidates = [candidate for candidate in candidates if candidate.status is not None]
+
+            if requeue_candidates:
+                requeue_result = await session.execute(
                     sa.text(
                         """
-                        SELECT status, result, error
-                        FROM batch_job_items
-                        WHERE job_id = :job_id
-                        ORDER BY item_index
+                        UPDATE batch_jobs AS jobs
+                        SET status = 'queued',
+                            processed_items = 0,
+                            started_at = NULL,
+                            completed_at = NULL,
+                            error = NULL,
+                            metadata = COALESCE(jobs.metadata, '{}'::jsonb) - 'processing_lease_at'
+                        FROM unnest(
+                            CAST(:job_ids AS VARCHAR(255)[]),
+                            CAST(:started_ats AS TIMESTAMPTZ[])
+                        ) AS candidates(id, started_at)
+                        WHERE jobs.id = candidates.id
+                          AND jobs.status = 'processing'
+                          AND jobs.started_at = candidates.started_at
+                          AND COALESCE(
+                              (jobs.metadata->>'processing_lease_at')::timestamptz,
+                              jobs.started_at
+                          ) < :cutoff
+                        RETURNING jobs.id
                         """
                     ),
-                    {"job_id": job_id},
+                    {
+                        "job_ids": [candidate.job_id for candidate in requeue_candidates],
+                        "started_ats": [candidate.started_at for candidate in requeue_candidates],
+                        "cutoff": cutoff,
+                    },
                 )
-                item_records = item_rows.fetchall()
-                item_statuses = [str(item_row.status) for item_row in item_records]
-                if not item_statuses:
-                    item_statuses = ["pending"]
+                requeued_job_ids = {str(requeued_row.id) for requeued_row in requeue_result.fetchall()}
+                skipped_requeue_ids = {candidate.job_id for candidate in requeue_candidates} - requeued_job_ids
+                for skipped_job_id in sorted(skipped_requeue_ids):
+                    logger.info(f"Skipping stale job {skipped_job_id} — started_at changed (worker still alive?)")
 
-                if all(status == "completed" for status in item_statuses):
-                    status = "completed"
-                    error = None
-                elif any(status == "failed" for status in item_statuses):
-                    status = "failed"
-                    error = "Recovered stale async job with failed item state"
-                elif any(status == "cancelled" for status in item_statuses):
-                    status = "cancelled"
-                    error = "Recovered stale async job with cancelled item state"
-                else:
-                    # CAS guard: only reset if started_at hasn't changed since our
-                    # SELECT — prevents reclaiming a job whose worker is still alive
-                    # and refreshed its lease after the cutoff check.
-                    cas_result = await session.execute(
-                        sa.text(
-                            """
-                            UPDATE batch_jobs
-                            SET status = 'queued',
-                                processed_items = 0,
-                                started_at = NULL,
-                                completed_at = NULL,
-                                error = NULL,
-                                metadata = COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at'
-                            WHERE id = :job_id
-                              AND status = 'processing'
-                              AND started_at = :original_started_at
-                              AND COALESCE((metadata->>'processing_lease_at')::timestamptz, started_at) < :cutoff
-                            """
-                        ),
-                        {"job_id": job_id, "original_started_at": row.started_at, "cutoff": cutoff},
-                    )
-                    if (cas_result.rowcount or 0) == 0:
-                        logger.info(f"Skipping stale job {job_id} — started_at changed (worker still alive?)")
-                        continue
+                if requeued_job_ids:
                     await session.execute(
                         sa.text(
                             """
@@ -1603,133 +1665,182 @@ async def recover_stale_async_jobs(
                                 result = NULL,
                                 error = NULL,
                                 processed_at = NULL
-                            WHERE job_id = :job_id
+                            WHERE job_id = ANY(CAST(:job_ids AS VARCHAR(255)[]))
                             """
                         ),
-                        {"job_id": job_id},
+                        {"job_ids": sorted(requeued_job_ids)},
                     )
-                    if isinstance(tool_call_id, str) and tool_call_id.strip():
+                    requeued_part_ids = sorted(
+                        {
+                            tool_call_id.strip()
+                            for candidate in requeue_candidates
+                            if candidate.job_id in requeued_job_ids
+                            and isinstance((tool_call_id := candidate.config.get("tool_call_id")), str)
+                            and tool_call_id.strip()
+                        }
+                    )
+                    if requeued_part_ids:
                         await session.execute(
                             sa.text(
                                 """
                                 UPDATE conversation_parts
                                 SET status = 'queued'
-                                WHERE id = :part_id
+                                WHERE id = ANY(CAST(:part_ids AS VARCHAR(255)[]))
                                 """
                             ),
-                            {"part_id": tool_call_id.strip()},
+                            {"part_ids": requeued_part_ids},
                         )
-                    recovered += 1
-                    continue
+                    recovered += len(requeued_job_ids)
 
+            terminal_job_ids: set[str] = set()
+            if terminal_candidates:
                 terminal_result = await session.execute(
                     sa.text(
                         """
-                        UPDATE batch_jobs
-                        SET status = :status,
-                            processed_items = :processed_items,
+                        UPDATE batch_jobs AS jobs
+                        SET status = recovered.status,
+                            processed_items = recovered.processed_items,
                             completed_at = :completed_at,
-                            error = :error,
-                            metadata = COALESCE(metadata, '{}'::jsonb) - 'processing_lease_at'
-                        WHERE id = :job_id
-                          AND status = 'processing'
-                          AND COALESCE((metadata->>'processing_lease_at')::timestamptz, started_at) < :cutoff
+                            error = recovered.error,
+                            metadata = COALESCE(jobs.metadata, '{}'::jsonb) - 'processing_lease_at'
+                        FROM unnest(
+                            CAST(:job_ids AS VARCHAR(255)[]),
+                            CAST(:statuses AS VARCHAR(50)[]),
+                            CAST(:processed_items AS INTEGER[]),
+                            CAST(:errors AS TEXT[])
+                        ) AS recovered(id, status, processed_items, error)
+                        WHERE jobs.id = recovered.id
+                          AND jobs.status = 'processing'
+                          AND COALESCE(
+                              (jobs.metadata->>'processing_lease_at')::timestamptz,
+                              jobs.started_at
+                          ) < :cutoff
+                        RETURNING jobs.id
                         """
                     ),
                     {
-                        "job_id": job_id,
-                        "status": status,
-                        "processed_items": int(row.total_items or len(item_statuses)),
+                        "job_ids": [candidate.job_id for candidate in terminal_candidates],
+                        "statuses": [candidate.status for candidate in terminal_candidates],
+                        "processed_items": [
+                            candidate.total_items or len(candidate.item_rows) for candidate in terminal_candidates
+                        ],
+                        "errors": [candidate.error for candidate in terminal_candidates],
                         "completed_at": now,
-                        "error": error,
                         "cutoff": cutoff,
                     },
                 )
-                if (terminal_result.rowcount or 0) == 0:
-                    logger.info(f"Skipping stale job {job_id} — processing lease changed (worker still alive?)")
+                terminal_job_ids = {str(terminal_row.id) for terminal_row in terminal_result.fetchall()}
+                skipped_terminal_ids = {candidate.job_id for candidate in terminal_candidates} - terminal_job_ids
+                for skipped_job_id in sorted(skipped_terminal_ids):
+                    logger.info(f"Skipping stale job {skipped_job_id} — processing lease changed (worker still alive?)")
+
+            terminal_part_ids = sorted(
+                {
+                    tool_call_id.strip()
+                    for candidate in terminal_candidates
+                    if candidate.job_id in terminal_job_ids
+                    and isinstance((tool_call_id := candidate.config.get("tool_call_id")), str)
+                    and tool_call_id.strip()
+                }
+            )
+            request_rows_by_id: dict[str, Any] = {}
+            if terminal_part_ids:
+                request_result = await session.execute(
+                    sa.text(
+                        """
+                        SELECT id, conversation_id, part_type, call_id, parent_call_id, root_call_id,
+                               tool_name, started_at
+                        FROM conversation_parts
+                        WHERE id = ANY(CAST(:part_ids AS VARCHAR(255)[]))
+                        """
+                    ),
+                    {"part_ids": terminal_part_ids},
+                )
+                request_rows_by_id = {str(request_row.id): request_row for request_row in request_result.fetchall()}
+
+            non_request_part_ids_by_status: dict[str, list[str]] = {}
+            for candidate in terminal_candidates:
+                if candidate.job_id not in terminal_job_ids:
                     continue
-                if isinstance(tool_call_id, str) and tool_call_id.strip():
-                    part_id = tool_call_id.strip()
-                    request_result = await session.execute(
-                        sa.text(
-                            """
-                            SELECT conversation_id, part_type, call_id, parent_call_id, root_call_id,
-                                   tool_name, started_at
-                            FROM conversation_parts
-                            WHERE id = :part_id
-                            """
-                        ),
-                        {"part_id": part_id},
-                    )
-                    request_row = request_result.fetchone()
-                    if request_row and is_execution_request_part_type(request_row.part_type):
-                        request_conversation_id = request_row.conversation_id
-                        if (
-                            not isinstance(request_conversation_id, str)
-                            or not request_conversation_id
-                            or request_conversation_id != request_conversation_id.strip()
-                        ):
-                            raise ValueError("Recovered async job request row is missing a valid conversation_id")
-                        background_result = _recovered_background_result(status, item_records, error)
-                        output_data = background_result_output_data(background_result)
-                        error_info = None if status in {"completed", "cancelled"} else output_data
-                        completed_part = await ExecutionService.complete_execution_part(
-                            part_id=part_id,
-                            output_data=output_data,
-                            error_info=error_info,
-                            status=status,
-                            extra_metadata=background_result_extra_metadata(background_result),
-                            session=session,
-                        )
-                        if completed_part is None:
-                            raise ValueError(f"Background execution part not found: {part_id}")
-                        changed_conversations.add(
-                            (
-                                metadata_tenant_id if isinstance(metadata_tenant_id, str) else tenant_id,
-                                str(request_row.conversation_id),
-                            )
-                        )
-                        role = _BACKGROUND_COMPLETION_ROLES_BY_OPERATION.get(operation)
-                        if status in {"completed", "failed"} and role is not None:
-                            display_name = config.get("display_name")
-                            trigger_display = (
-                                f"{display_name} completed"
-                                if isinstance(display_name, str) and display_name
-                                else f"Background {role} completed"
-                            )
-                            follow_up_payload = build_background_completion_follow_up_payload(
-                                job_id=job_id,
-                                conversation_id=request_conversation_id,
-                                role=role,
-                                tool_name=request_row.tool_name,
-                                tool_call_id=part_id,
-                                success=status == "completed",
-                                result=background_result,
-                                trigger_display=trigger_display,
-                            )
-                            outbox_id = await enqueue_outbox_in_session(
-                                session,
-                                HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
-                                follow_up_payload,
-                            )
-                            follow_up_outbox_rows.append((outbox_id, follow_up_payload))
-                    else:
-                        await session.execute(
-                            sa.text(
-                                """
-                                UPDATE conversation_parts
-                                SET status = :status,
-                                    completed_at = COALESCE(completed_at, :completed_at)
-                                WHERE id = :part_id
-                                """
-                            ),
-                            {
-                                "part_id": part_id,
-                                "status": status,
-                                "completed_at": now,
-                            },
-                        )
                 recovered += 1
+                tool_call_id = candidate.config.get("tool_call_id")
+                if not isinstance(tool_call_id, str) or not tool_call_id.strip():
+                    continue
+                part_id = tool_call_id.strip()
+                request_row = request_rows_by_id.get(part_id)
+                if request_row and is_execution_request_part_type(request_row.part_type):
+                    request_conversation_id = request_row.conversation_id
+                    if (
+                        not isinstance(request_conversation_id, str)
+                        or not request_conversation_id
+                        or request_conversation_id != request_conversation_id.strip()
+                    ):
+                        raise ValueError("Recovered async job request row is missing a valid conversation_id")
+                    status = candidate.status
+                    if status is None:
+                        raise AssertionError("Terminal recovery candidate is missing a terminal status")
+                    background_result = _recovered_background_result(status, candidate.item_rows, candidate.error)
+                    output_data = background_result_output_data(background_result)
+                    error_info = None if status in {"completed", "cancelled"} else output_data
+                    completed_part = await ExecutionService.complete_execution_part(
+                        part_id=part_id,
+                        output_data=output_data,
+                        error_info=error_info,
+                        status=status,
+                        extra_metadata=background_result_extra_metadata(background_result),
+                        session=session,
+                    )
+                    if completed_part is None:
+                        raise ValueError(f"Background execution part not found: {part_id}")
+                    metadata_tenant_id = candidate.metadata.get("tenant_id")
+                    changed_conversations.add(
+                        (
+                            metadata_tenant_id if isinstance(metadata_tenant_id, str) else tenant_id,
+                            str(request_row.conversation_id),
+                        )
+                    )
+                    operation = candidate.metadata.get("operation")
+                    role = _BACKGROUND_COMPLETION_ROLES_BY_OPERATION.get(operation)
+                    if status in {"completed", "failed"} and role is not None:
+                        display_name = candidate.config.get("display_name")
+                        trigger_display = (
+                            f"{display_name} completed"
+                            if isinstance(display_name, str) and display_name
+                            else f"Background {role} completed"
+                        )
+                        follow_up_payload = build_background_completion_follow_up_payload(
+                            job_id=candidate.job_id,
+                            conversation_id=request_conversation_id,
+                            role=role,
+                            tool_name=request_row.tool_name,
+                            tool_call_id=part_id,
+                            success=status == "completed",
+                            result=background_result,
+                            trigger_display=trigger_display,
+                        )
+                        outbox_id = await enqueue_outbox_in_session(
+                            session,
+                            HANDLER_TRIGGER_BACKGROUND_FOLLOW_UP,
+                            follow_up_payload,
+                        )
+                        follow_up_outbox_rows.append((outbox_id, follow_up_payload))
+                else:
+                    if candidate.status is None:
+                        raise AssertionError("Terminal recovery candidate is missing a terminal status")
+                    non_request_part_ids_by_status.setdefault(candidate.status, []).append(part_id)
+
+            for status, part_ids in non_request_part_ids_by_status.items():
+                await session.execute(
+                    sa.text(
+                        """
+                        UPDATE conversation_parts
+                        SET status = :status,
+                            completed_at = COALESCE(completed_at, :completed_at)
+                        WHERE id = ANY(CAST(:part_ids AS VARCHAR(255)[]))
+                        """
+                    ),
+                    {"part_ids": sorted(set(part_ids)), "status": status, "completed_at": now},
+                )
 
             await session.commit()
             for outbox_id, payload in follow_up_outbox_rows:

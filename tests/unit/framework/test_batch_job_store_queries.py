@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
@@ -162,7 +163,7 @@ async def test_recover_stale_async_jobs_requeues_itemless_goal_jobs(monkeypatch:
         results=[
             _RowsResult([stale_job]),
             _EmptyResult(),
-            _RowcountResult(1),
+            _RowsResult([type("Row", (), {"id": "goal_start_job"})()]),
             _RowcountResult(0),
         ]
     )
@@ -172,6 +173,55 @@ async def test_recover_stale_async_jobs_requeues_itemless_goal_jobs(monkeypatch:
 
     assert recovered == 1
     assert session.committed is True
+    select_sql = str(session.calls[0]["stmt"])
+    item_sql = str(session.calls[1]["stmt"])
     reset_sql = str(session.calls[2]["stmt"])
+    assert "metadata->>'operation' IN" in select_sql
+    assert "LIMIT :limit" in select_sql
+    assert session.calls[0]["params"]["limit"] == job_store.STALE_ASYNC_RECOVERY_BATCH_SIZE
+    assert "job_id = ANY(CAST(:job_ids AS VARCHAR(255)[]))" in item_sql
+    assert session.calls[1]["params"]["job_ids"] == ["goal_start_job"]
     assert "SET status = 'queued'" in reset_sql
-    assert session.calls[2]["params"]["job_id"] == "goal_start_job"
+    assert "FROM unnest(" in reset_sql
+    assert session.calls[2]["params"]["job_ids"] == ["goal_start_job"]
+
+
+@pytest.mark.asyncio
+async def test_recover_stale_async_jobs_batches_item_reads_and_resets(monkeypatch: pytest.MonkeyPatch) -> None:
+    started_at = datetime(2026, 1, 1, tzinfo=timezone.utc)
+    stale_jobs = [
+        SimpleNamespace(
+            id=f"goal_job_{index}",
+            total_items=1,
+            metadata={
+                "operation": "goal_checkpoint_after_run",
+                "tenant_id": "tenant-a",
+                "config": {"conversation_id": f"conv_{index}"},
+            },
+            started_at=started_at,
+        )
+        for index in range(2)
+    ]
+    item_rows = [SimpleNamespace(job_id=job.id, status="processing", result=None, error=None) for job in stale_jobs]
+    session = _FakeSession(
+        results=[
+            _RowsResult(stale_jobs),
+            _RowsResult(item_rows),
+            _RowsResult([SimpleNamespace(id=job.id) for job in stale_jobs]),
+            _RowcountResult(2),
+        ]
+    )
+    monkeypatch.setattr(job_store, "get_database", AsyncMock(return_value=_FakeDatabase(session)))
+
+    recovered = await job_store.recover_stale_async_jobs(tenant_id="tenant-a", stale_after_seconds=10, limit=2)
+
+    assert recovered == 2
+    assert session.committed is True
+    assert len(session.calls) == 4
+    assert session.calls[0]["params"]["limit"] == 2
+    expected_job_ids = [job.id for job in stale_jobs]
+    assert session.calls[1]["params"]["job_ids"] == expected_job_ids
+    assert session.calls[2]["params"]["job_ids"] == expected_job_ids
+    assert session.calls[3]["params"]["job_ids"] == expected_job_ids
+    assert "WHERE job_id = ANY" in str(session.calls[1]["stmt"])
+    assert "WHERE job_id = ANY" in str(session.calls[3]["stmt"])
