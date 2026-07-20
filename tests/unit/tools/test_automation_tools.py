@@ -21,13 +21,13 @@ from tools.automation.automation_tools import (
     _fetch_automation_trigger_lists,
     _generic_automation_trigger,
     _is_generic_automation_journey,
-    _metadata_update_for_current_conversation,
     _persist_claimed_artifact_or_delete_automation,
     _update_attached_artifact,
     _validate_create_shape,
     _validate_update_shape,
     create_automation,
     get_automation,
+    list_automation_events,
     list_automations,
     update_automation,
 )
@@ -72,11 +72,9 @@ def _validate_update_shape_with_defaults(**overrides):
     args = {
         "tool_name": "update_automation",
         "trigger_kind": None,
-        "run_at": None,
         "schedule": None,
         "timezone": None,
         "run_immediately": None,
-        "expires_at": None,
         "event_config": None,
     }
     args.update(overrides)
@@ -90,10 +88,8 @@ def test_automation_tool_schemas_document_every_model_facing_parameter():
             "edges",
             "enable_reflection",
             "event_config",
-            "expires_at",
             "instructions",
             "knowledge_bases",
-            "launch",
             "max_tokens",
             "max_turns",
             "model",
@@ -101,7 +97,6 @@ def test_automation_tool_schemas_document_every_model_facing_parameter():
             "nodes",
             "object_type",
             "reasoning_effort",
-            "run_at",
             "run_immediately",
             "schedule",
             "selected_tools",
@@ -117,31 +112,13 @@ def test_automation_tool_schemas_document_every_model_facing_parameter():
         },
         "update_automation": {
             "artifact_id",
-            "artifacts",
-            "enable_reflection",
             "event_config",
-            "expires_at",
-            "instructions",
             "journey_uuid",
-            "knowledge_bases",
-            "max_tokens",
-            "max_turns",
-            "model",
             "name",
-            "object_type",
-            "reasoning_effort",
-            "run_at",
             "run_immediately",
             "schedule",
-            "selected_tools",
-            "skills",
-            "target",
-            "temperature",
             "timezone",
-            "title",
-            "tool_approval_policies",
             "trigger_kind",
-            "verbose",
         },
     }
 
@@ -167,9 +144,65 @@ def test_automation_tool_descriptions_include_trigger_requirements():
     for wrapped_tool in (create_automation, update_automation):
         description = wrapped_tool.tool_instance.description
 
-        assert "ONE_TIME requires run_at" in description
         assert "RECURRING requires schedule and timezone" in description
         assert "EVENT requires event_config" in description
+        assert "list_automation_events" in description
+
+
+@pytest.mark.asyncio
+async def test_list_automation_events_filters_to_entry_trigger_surface(monkeypatch):
+    fetch_catalog = AsyncMock(
+        return_value={
+            "journeyEventCatalog": {
+                "sources": [
+                    {
+                        "id": "mail",
+                        "label": "Mail",
+                        "events": [
+                            {
+                                "source": "mail",
+                                "eventType": "automation_started",
+                                "label": "Automation started",
+                                "description": "Starts an automation only",
+                                "supportedSurfaces": ["entry_trigger"],
+                                "objectTypes": ["accounts"],
+                            },
+                            {
+                                "source": "mail",
+                                "eventType": "reply_received",
+                                "label": "Reply received",
+                                "description": "Resumes a goal only",
+                                "supportedSurfaces": ["wait_until", "wait_for_any"],
+                                "objectTypes": ["emails"],
+                            },
+                        ],
+                    }
+                ]
+            }
+        }
+    )
+    monkeypatch.setattr(automation_tools, "fetch_workflow_event_catalog_via_api", fetch_catalog)
+
+    result = await list_automation_events(event_id="mail.automation_started")
+
+    fetch_catalog.assert_awaited_once_with(tool_name="list_automation_events")
+    assert result["event_ids"] == ["mail.automation_started"]
+    assert result["event"]["supported_surfaces"] == ["entry_trigger"]
+    assert result["event"]["object_types"] == ["accounts"]
+    assert [event["event_id"] for event in result["sources"][0]["events"]] == ["mail.automation_started"]
+
+
+def test_automation_creates_drafts_and_gates_mutations():
+    assert create_automation.get().requires_approval() is False
+    for tool_name in (
+        "update_automation",
+        "launch_automation",
+        "pause_automation",
+        "resume_automation",
+        "run_automation_now",
+        "delete_automation",
+    ):
+        assert tool_registry.get_tool(tool_name).requires_approval() is True
 
 
 def test_create_shape_rejects_agent_request_fields_with_explicit_nodes():
@@ -189,25 +222,6 @@ def test_update_shape_rejects_trigger_fields_without_trigger_kind():
 
 def test_update_shape_allows_updates_without_trigger_fields():
     _validate_update_shape_with_defaults()
-
-
-def test_metadata_update_sends_explicit_null_when_target_removed():
-    assert _metadata_update_for_current_conversation(
-        conversation_id="conv_123",
-        artifact_id="art_123",
-        target="none",
-    ) == {
-        "artifactId": "art_123",
-        "target": None,
-    }
-
-
-def test_metadata_update_does_not_rewrite_source_when_target_changes():
-    assert _metadata_update_for_current_conversation(
-        conversation_id="conv_123",
-        artifact_id=None,
-        target="current_conversation",
-    ) == {"target": {"type": "conversation", "id": "conv_123"}}
 
 
 def test_existing_create_result_allows_stale_creation_claim_retry():
@@ -248,54 +262,10 @@ def test_build_recurring_trigger_rejects_mixed_shape():
         _build_trigger(
             tool_name="create_automation",
             trigger_kind="RECURRING",
-            run_at="2026-06-05T13:00:00Z",
             schedule="0 * * * *",
             timezone="America/New_York",
             run_immediately=None,
-            expires_at=None,
-            event_config=None,
-        )
-
-
-def test_build_one_time_trigger_rejects_expiry():
-    with pytest.raises(ToolError, match="ONE_TIME triggers only accept run_at"):
-        _build_trigger(
-            tool_name="create_automation",
-            trigger_kind="ONE_TIME",
-            run_at="2026-06-05T13:00:00Z",
-            schedule=None,
-            timezone=None,
-            run_immediately=None,
-            expires_at="2026-06-06T13:00:00Z",
-            event_config=None,
-        )
-
-
-def test_build_one_time_trigger_rejects_invalid_run_at():
-    with pytest.raises(ToolError, match="run_at must be an ISO datetime"):
-        _build_trigger(
-            tool_name="create_automation",
-            trigger_kind="ONE_TIME",
-            run_at="tomorrow",
-            schedule=None,
-            timezone=None,
-            run_immediately=None,
-            expires_at=None,
-            event_config=None,
-        )
-
-
-def test_build_one_time_trigger_rejects_naive_run_at():
-    with pytest.raises(ToolError, match="run_at must include a timezone"):
-        _build_trigger(
-            tool_name="create_automation",
-            trigger_kind="ONE_TIME",
-            run_at="2026-06-05T13:00:00",
-            schedule=None,
-            timezone=None,
-            run_immediately=None,
-            expires_at=None,
-            event_config=None,
+            event_config={"source": "mail", "eventType": "email_received"},
         )
 
 
@@ -303,11 +273,9 @@ def test_build_event_trigger_requires_exact_source_and_event_type():
     trigger = _build_trigger(
         tool_name="create_automation",
         trigger_kind="EVENT",
-        run_at=None,
         schedule=None,
         timezone=None,
         run_immediately=None,
-        expires_at="2026-06-06T13:00:00Z",
         event_config={
             "source": "slack",
             "eventType": "message_posted",
@@ -322,20 +290,17 @@ def test_build_event_trigger_requires_exact_source_and_event_type():
             "eventType": "message_posted",
             "options": {"includeThreadReplies": True},
         },
-        "expiresAt": "2026-06-06T13:00:00Z",
     }
 
 
-def test_build_event_trigger_rejects_nested_expires_at():
-    with pytest.raises(ToolError, match="Use expires_at"):
+def test_build_event_trigger_rejects_expires_at():
+    with pytest.raises(ToolError, match="event_config.expiresAt is not supported"):
         _build_trigger(
             tool_name="create_automation",
             trigger_kind="EVENT",
-            run_at=None,
             schedule=None,
             timezone=None,
             run_immediately=None,
-            expires_at=None,
             event_config={
                 "source": "slack",
                 "eventType": "message_posted",
@@ -344,34 +309,14 @@ def test_build_event_trigger_rejects_nested_expires_at():
         )
 
 
-def test_build_event_trigger_rejects_nested_null_expires_at():
-    with pytest.raises(ToolError, match="Use expires_at"):
-        _build_trigger(
-            tool_name="create_automation",
-            trigger_kind="EVENT",
-            run_at=None,
-            schedule=None,
-            timezone=None,
-            run_immediately=None,
-            expires_at=None,
-            event_config={
-                "source": "slack",
-                "eventType": "message_posted",
-                "expiresAt": None,
-            },
-        )
-
-
 def test_build_event_trigger_rejects_run_immediately():
-    with pytest.raises(ToolError, match="EVENT triggers only accept event_config and expires_at"):
+    with pytest.raises(ToolError, match="EVENT triggers only accept event_config"):
         _build_trigger(
             tool_name="create_automation",
             trigger_kind="EVENT",
-            run_at=None,
             schedule=None,
             timezone=None,
             run_immediately=True,
-            expires_at=None,
             event_config={
                 "source": "slack",
                 "eventType": "message_posted",
@@ -383,11 +328,9 @@ def test_build_recurring_trigger_omits_optional_run_immediately_by_default():
     trigger = _build_trigger(
         tool_name="create_automation",
         trigger_kind="RECURRING",
-        run_at=None,
         schedule="0 * * * *",
         timezone="America/New_York",
         run_immediately=None,
-        expires_at=None,
         event_config=None,
     )
 
@@ -403,11 +346,9 @@ def test_build_recurring_trigger_rejects_loose_run_immediately():
         _build_trigger(
             tool_name="create_automation",
             trigger_kind="RECURRING",
-            run_at=None,
             schedule="0 * * * *",
             timezone="America/New_York",
             run_immediately="yes",  # type: ignore[arg-type]
-            expires_at=None,
             event_config=None,
         )
 
@@ -445,54 +386,6 @@ def test_build_agent_request_uses_shared_request_validation_and_payload_aliases(
         "reasoningEffort": "medium",
         "verbose": True,
     }
-
-
-def test_build_agent_request_supports_partial_update_without_instructions():
-    payload = _build_agent_request(
-        tool_name="update_automation",
-        instructions=None,
-        title="Updated title",
-        selected_tools=["calendar.search"],
-        tool_approval_policies=None,
-        knowledge_bases=None,
-        skills=None,
-        artifacts=None,
-        model="openai/gpt-5.4",
-        temperature=None,
-        max_tokens=None,
-        max_turns=None,
-        enable_reflection=None,
-        reasoning_effort=None,
-        verbose=None,
-    )
-
-    assert payload == {
-        "title": "Updated title",
-        "selectedTools": ["calendar.search"],
-        "model": "openai/gpt-5.4",
-    }
-
-
-def test_build_agent_request_returns_none_without_agent_request_fields():
-    payload = _build_agent_request(
-        tool_name="update_automation",
-        instructions=None,
-        title=None,
-        selected_tools=None,
-        tool_approval_policies=None,
-        knowledge_bases=None,
-        skills=None,
-        artifacts=None,
-        model=None,
-        temperature=None,
-        max_tokens=None,
-        max_turns=None,
-        enable_reflection=None,
-        reasoning_effort=None,
-        verbose=None,
-    )
-
-    assert payload is None
 
 
 def test_build_agent_request_rejects_loose_booleans():
@@ -617,7 +510,7 @@ def test_compact_automation_row_preserves_empty_last_run_at():
 
 
 def test_automation_trigger_kind_uses_config_kind_without_guessing_schedule_type():
-    assert _automation_trigger_kind({"type": "SCHEDULE", "triggerConfig": {"kind": "ONE_TIME"}}) == "ONE_TIME"
+    assert _automation_trigger_kind({"type": "SCHEDULE", "triggerConfig": {"kind": "RECURRING"}}) == "RECURRING"
     assert _automation_trigger_kind({"type": "SCHEDULE"}) is None
     assert _automation_trigger_kind({"type": "EVENT"}) == "EVENT"
 
@@ -713,7 +606,6 @@ async def test_list_automations_returns_compact_generic_rows(monkeypatch):
                 "name": "Daily digest",
                 "trigger_kind": "RECURRING",
                 "schedule": "0 9 * * *",
-                "run_at": None,
                 "status": "ACTIVE",
                 "target": {"type": "conversation", "id": "conv_123"},
                 "last_run_at": "2026-07-04T13:00:00.000Z",
@@ -723,7 +615,6 @@ async def test_list_automations_returns_compact_generic_rows(monkeypatch):
                 "name": "Slack mention handler",
                 "trigger_kind": "EVENT",
                 "schedule": None,
-                "run_at": None,
                 "status": "PAUSED",
                 "target": "none",
                 "last_run_at": None,
@@ -778,7 +669,6 @@ async def test_list_automations_returns_partial_rows_when_trigger_fetch_fails(mo
         "name": "Slack mention handler",
         "trigger_kind": None,
         "schedule": None,
-        "run_at": None,
         "status": "PAUSED",
         "target": "none",
         "last_run_at": None,
@@ -1057,6 +947,7 @@ async def test_create_automation_recurring_flow_reaches_backend_without_retry(mo
         "schedule": "0 9 * * MON",
         "timezone": "America/New_York",
     }
+    assert input_payload["launch"] is False
     assert input_payload["agentRequest"] == {"instructions": "Review renewal risk every Monday morning."}
     assert persisted_calls == [
         {
@@ -1112,9 +1003,10 @@ async def test_create_automation_reuses_existing_artifact_for_same_tool_call(mon
 
     result = await create_automation(
         name="Hourly check-in",
-        trigger_kind="ONE_TIME",
+        trigger_kind="RECURRING",
         instructions="Check for updates.",
-        run_at="2026-06-08T15:00:00Z",
+        schedule="0 * * * *",
+        timezone="UTC",
         runtime=_runtime(),
     )
 
@@ -1148,9 +1040,10 @@ async def test_create_automation_returns_in_progress_for_existing_creation_claim
 
     result = await create_automation(
         name="Hourly check-in",
-        trigger_kind="ONE_TIME",
+        trigger_kind="RECURRING",
         instructions="Check for updates.",
-        run_at="2026-06-08T15:00:00Z",
+        schedule="0 * * * *",
+        timezone="UTC",
         runtime=_runtime(),
     )
 

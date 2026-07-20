@@ -52,6 +52,7 @@ def test_all_tool_dependent_framework_skills_declare_capability_requirements(mon
         "research-agent-guidance",
         "snowflake-agent-playbook",
         "snowflake-tenant-data-model",
+        "workflow-authoring",
         "xplor-mariana-tek",
     }
 

@@ -41,6 +41,7 @@ from framework.services.automation_artifacts import (
     update_automation_artifact,
 )
 from framework.services.goal_service import GoalService
+from framework.services.workflow_event_catalog_api_client import fetch_workflow_event_catalog_via_api
 from framework.tools.artifact_output import ARTIFACT_OUTPUT_KIND
 from tools.automation.event_guidance import EVENT_TRIGGER_GUIDANCE
 from tools.goals._tool_helpers import _runtime_id, _tool_error
@@ -56,18 +57,19 @@ AutomationJourneyUuid = Annotated[
     ),
 ]
 AutomationInstructions = Annotated[str | None, Field(default=None, max_length=AGENT_REQUEST_MESSAGE_MAX_CHARS)]
-AutomationTriggerKind = Literal["ONE_TIME", "RECURRING", "EVENT"]
+AutomationTriggerKind = Literal["RECURRING", "EVENT"]
 AutomationTarget = Literal["current_conversation", "none"]
-AutomationTargetUpdate = Literal["current_conversation", "none", "leave_unchanged"]
 AutomationWorkflowType = Literal["DETERMINISTIC", "AGENTIC_PLAYBOOK"]
+AutomationEventId = Annotated[
+    str | None,
+    Field(default=None, min_length=3, max_length=241, description="Optional exact event_id to return."),
+]
 GENERIC_AUTOMATION_SOURCE = "agentflow_workflow"
 GENERIC_AUTOMATION_TRIGGER_KEY = "agent-automation-trigger"
 AUTOMATION_TRIGGER_FETCH_CONCURRENCY = 8
 TRIGGER_KIND_REQUIREMENTS = (
-    "Trigger requirements: ONE_TIME requires run_at and accepts no other trigger fields; "
-    "RECURRING requires schedule and timezone, and may include run_immediately or expires_at; "
-    "EVENT requires event_config, may include expires_at, and must not include run_at, schedule, timezone, "
-    "or run_immediately."
+    "Trigger requirements: RECURRING requires schedule and timezone and may include run_immediately; "
+    "EVENT requires event_config and must not include schedule, timezone, or run_immediately."
 )
 CREATE_AUTOMATION_CLAIM_TIMEOUT = timedelta(minutes=10)
 GOAL_WAIT_AUTOMATION_MESSAGE = (
@@ -99,34 +101,106 @@ def _optional_exact_string(value: Any, field_name: str, tool_name: str) -> str |
     return _exact_string(value, field_name, tool_name)
 
 
-def _optional_iso(value: Any, field_name: str, tool_name: str) -> str | None:
-    text = _optional_exact_string(value, field_name, tool_name)
-    if text is None:
-        return None
-    return _validate_iso_text(text, field_name, tool_name)
-
-
-def _exact_iso(value: Any, field_name: str, tool_name: str) -> str:
-    text = _exact_string(value, field_name, tool_name)
-    return _validate_iso_text(text, field_name, tool_name)
-
-
-def _validate_iso_text(text: str, field_name: str, tool_name: str) -> str:
-    try:
-        parsed = datetime.fromisoformat(text)
-    except ValueError as exc:
-        raise _tool_error(tool_name, f"{field_name} must be an ISO datetime") from exc
-    if parsed.tzinfo is None or parsed.utcoffset() is None:
-        raise _tool_error(tool_name, f"{field_name} must include a timezone")
-    return text
-
-
 def _optional_bool(value: Any, field_name: str, tool_name: str) -> bool | None:
     if value is None:
         return None
     if not isinstance(value, bool):
         raise _tool_error(tool_name, f"{field_name} must be a boolean")
     return value
+
+
+def _required_list(value: Any, field_name: str, tool_name: str) -> list[Any]:
+    if not isinstance(value, list):
+        raise _tool_error(tool_name, f"journeyEventCatalog returned invalid {field_name}")
+    return value
+
+
+def _automation_event_catalog_response(
+    response: dict[str, Any],
+    *,
+    event_id_filter: str | None,
+    tool_name: str,
+) -> dict[str, Any]:
+    catalog = response.get("journeyEventCatalog") if isinstance(response, dict) else None
+    if not isinstance(catalog, dict):
+        raise _tool_error(tool_name, "journeyEventCatalog response missing catalog")
+
+    event_ids: list[str] = []
+    sources: list[dict[str, Any]] = []
+    matched_event: dict[str, Any] | None = None
+    for raw_source in _required_list(catalog.get("sources"), "sources", tool_name):
+        if not isinstance(raw_source, dict):
+            raise _tool_error(tool_name, "journeyEventCatalog returned invalid source")
+        source_id = _exact_string(raw_source.get("id"), "source.id", tool_name)
+        events: list[dict[str, Any]] = []
+        for raw_event in _required_list(raw_source.get("events"), f"{source_id}.events", tool_name):
+            if not isinstance(raw_event, dict):
+                raise _tool_error(tool_name, "journeyEventCatalog returned invalid event")
+            supported_surfaces = _required_list(
+                raw_event.get("supportedSurfaces"),
+                f"{source_id}.supportedSurfaces",
+                tool_name,
+            )
+            if "entry_trigger" not in supported_surfaces:
+                continue
+            source = _exact_string(raw_event.get("source"), "event.source", tool_name)
+            event_type = _exact_string(raw_event.get("eventType"), "event.eventType", tool_name)
+            event_id = f"{source}.{event_type}"
+            event_ids.append(event_id)
+            if event_id_filter is not None and event_id != event_id_filter:
+                continue
+            event = {
+                "event_id": event_id,
+                "source": source,
+                "event_type": event_type,
+                "label": _exact_string(raw_event.get("label"), "event.label", tool_name),
+                "description": _exact_string(raw_event.get("description"), "event.description", tool_name),
+                "object_types": _required_list(raw_event.get("objectTypes"), "event.objectTypes", tool_name),
+                "supported_surfaces": supported_surfaces,
+            }
+            events.append(event)
+            matched_event = event
+        if events:
+            sources.append(
+                {
+                    "source": source_id,
+                    "label": _exact_string(raw_source.get("label"), "source.label", tool_name),
+                    "events": events,
+                }
+            )
+
+    result: dict[str, Any] = {"result": "ok", "event_ids": event_ids, "sources": sources}
+    if event_id_filter is not None:
+        if matched_event is None:
+            raise _tool_error(
+                tool_name,
+                f"No automation event matches {event_id_filter}; valid event_ids: {', '.join(event_ids)}",
+            )
+        result["filtered_by"] = {"event_id": event_id_filter}
+        result["event"] = matched_event
+    return result
+
+
+@tool(
+    name="list_automation_events",
+    label="List Automation Events",
+    description=(
+        "Fetch the API-owned event catalog filtered to events supported as automation entry triggers. "
+        "Pass event_id for an exact compact lookup."
+    ),
+    tags=["automation", "workflow", "event"],
+    group="Automation",
+    icon="agentic-playbook",
+)
+async def list_automation_events(event_id: AutomationEventId = None) -> dict[str, Any]:
+    tool_name = "list_automation_events"
+    exact_event_id = _optional_exact_string(event_id, "event_id", tool_name)
+    if exact_event_id is not None:
+        parts = exact_event_id.split(".")
+        if len(parts) != 2 or any(not part or part == "*" for part in parts):
+            raise _tool_error(tool_name, "event_id must be an exact catalog event id like calendar.event_updated")
+    response = await fetch_workflow_event_catalog_via_api(tool_name=tool_name)
+    return _automation_event_catalog_response(response, event_id_filter=exact_event_id, tool_name=tool_name)
 
 
 def _automation_ref(conversation_id: str) -> dict[str, str]:
@@ -145,24 +219,6 @@ def _metadata_for_current_conversation(
     }
     if target == "current_conversation":
         metadata["target"] = _automation_ref(conversation_id)
-    return metadata
-
-
-def _metadata_update_for_current_conversation(
-    *,
-    conversation_id: str,
-    artifact_id: str | None,
-    target: AutomationTargetUpdate,
-) -> dict[str, Any] | None:
-    if target == "leave_unchanged" and artifact_id is None:
-        return None
-    metadata: dict[str, Any] = {}
-    if artifact_id is not None:
-        metadata["artifactId"] = artifact_id
-    if target == "current_conversation":
-        metadata["target"] = _automation_ref(conversation_id)
-    if target == "none":
-        metadata["target"] = None
     return metadata
 
 
@@ -259,19 +315,15 @@ def _validate_update_shape(
     *,
     tool_name: str,
     trigger_kind: AutomationTriggerKind | None,
-    run_at: str | None,
     schedule: str | None,
     timezone: str | None,
     run_immediately: bool | None,
-    expires_at: str | None,
     event_config: dict[str, Any] | None,
 ) -> None:
     if trigger_kind is None and _any_provided(
-        run_at,
         schedule,
         timezone,
         run_immediately,
-        expires_at,
         event_config,
     ):
         raise _tool_error(tool_name, "trigger_kind is required when updating trigger fields")
@@ -281,29 +333,16 @@ def _build_trigger(
     *,
     tool_name: str,
     trigger_kind: AutomationTriggerKind,
-    run_at: str | None,
     schedule: str | None,
     timezone: str | None,
     run_immediately: bool | None,
-    expires_at: str | None,
     event_config: dict[str, Any] | None,
 ) -> dict[str, Any]:
-    if trigger_kind == "ONE_TIME":
-        if (
-            schedule is not None
-            or timezone is not None
-            or run_immediately is not None
-            or expires_at is not None
-            or event_config is not None
-        ):
-            raise _tool_error(tool_name, "ONE_TIME triggers only accept run_at")
-        return {"kind": "ONE_TIME", "runAt": _exact_iso(run_at, "run_at", tool_name)}
-
     if trigger_kind == "RECURRING":
-        if run_at is not None or event_config is not None:
+        if event_config is not None:
             raise _tool_error(
                 tool_name,
-                "RECURRING triggers accept schedule, timezone, run_immediately, and expires_at",
+                "RECURRING triggers accept schedule, timezone, and run_immediately",
             )
         trigger = {
             "kind": "RECURRING",
@@ -312,31 +351,26 @@ def _build_trigger(
         }
         if run_immediately is not None:
             trigger["runImmediately"] = _optional_bool(run_immediately, "run_immediately", tool_name)
-        if expires_at is not None:
-            trigger["expiresAt"] = _optional_iso(expires_at, "expires_at", tool_name)
         return trigger
 
-    if run_at is not None or schedule is not None or timezone is not None or run_immediately is not None:
-        raise _tool_error(tool_name, "EVENT triggers only accept event_config and expires_at")
+    if schedule is not None or timezone is not None or run_immediately is not None:
+        raise _tool_error(tool_name, "EVENT triggers only accept event_config")
     if not isinstance(event_config, dict):
         raise _tool_error(tool_name, "event_config is required for EVENT triggers")
     if "expiresAt" in event_config:
-        raise _tool_error(tool_name, "Use expires_at instead of event_config.expiresAt")
+        raise _tool_error(tool_name, "event_config.expiresAt is not supported")
     source = _exact_string(event_config.get("source"), "event_config.source", tool_name)
     event_type = _exact_string(event_config.get("eventType"), "event_config.eventType", tool_name)
-    trigger = {
+    return {
         "kind": "EVENT",
         "eventConfig": {**event_config, "source": source, "eventType": event_type},
     }
-    if expires_at is not None:
-        trigger["expiresAt"] = _optional_iso(expires_at, "expires_at", tool_name)
-    return trigger
 
 
 def _build_agent_request(
     *,
     tool_name: str,
-    instructions: str | None,
+    instructions: str,
     title: str | None,
     selected_tools: list[str] | None,
     tool_approval_policies: ToolApprovalPoliciesRequest | None,
@@ -350,24 +384,7 @@ def _build_agent_request(
     enable_reflection: bool | None,
     reasoning_effort: str | None,
     verbose: bool | None,
-) -> dict[str, Any] | None:
-    if not _any_provided(
-        instructions,
-        title,
-        selected_tools,
-        tool_approval_policies,
-        knowledge_bases,
-        skills,
-        artifacts,
-        model,
-        temperature,
-        max_tokens,
-        max_turns,
-        enable_reflection,
-        reasoning_effort,
-        verbose,
-    ):
-        return None
+) -> dict[str, Any]:
     try:
         return AgentRequestOptions(
             instructions=instructions,
@@ -473,17 +490,14 @@ async def create_automation(
     trigger_kind: AutomationTriggerKind,
     instructions: AutomationInstructions = None,
     target: AutomationTarget = "current_conversation",
-    run_at: str | None = None,
     schedule: str | None = None,
     timezone: str | None = None,
     run_immediately: bool | None = None,
-    expires_at: str | None = None,
     event_config: dict[str, Any] | None = None,
     object_type: str | None = None,
     workflow_type: AutomationWorkflowType = "AGENTIC_PLAYBOOK",
     nodes: list[dict[str, Any]] | None = None,
     edges: list[dict[str, Any]] | None = None,
-    launch: bool = True,
     title: str | None = None,
     selected_tools: list[str] | None = None,
     tool_approval_policies: ToolApprovalPoliciesRequest | None = None,
@@ -504,21 +518,16 @@ async def create_automation(
 
     Args:
         name: Exact human-readable automation name, 1-255 characters, for example "Daily renewal risk review".
-        trigger_kind: Trigger type. Use "ONE_TIME" with run_at, "RECURRING" with schedule and timezone, or "EVENT"
-            with event_config.
+        trigger_kind: Trigger type. Use "RECURRING" with schedule and timezone or "EVENT" with event_config.
         instructions: Natural-language task for the automation's agentic playbook. Required when nodes is omitted.
             Do not provide this with explicit nodes.
         target: Where future automation run output should go. Use "current_conversation" to append runs to this chat,
             or "none" for a standalone workflow.
-        run_at: ISO 8601 datetime with timezone, required only when trigger_kind is "ONE_TIME", for example
-            "2026-07-05T09:00:00Z" or "2026-07-05T09:00:00-04:00".
         schedule: Cron expression required when trigger_kind is "RECURRING", for example "0 9 * * MON" for Mondays
             at 09:00 in timezone.
         timezone: IANA timezone name required when trigger_kind is "RECURRING", for example "America/New_York".
         run_immediately: Optional RECURRING-only boolean. Set true to queue the first recurring run immediately after
             creation; omit or false to wait for the next scheduled time.
-        expires_at: Optional ISO 8601 datetime with timezone for RECURRING or EVENT triggers, for example
-            "2026-12-31T23:59:59Z". Do not use it with ONE_TIME.
         event_config: EVENT-only configuration object. Must include exact workflow event names as "source" and
             "eventType", for example {"source":"slack","eventType":"message_posted"}.
         object_type: Optional exact backend object type for the automation, when the caller knows the workflow-owned
@@ -528,8 +537,6 @@ async def create_automation(
         nodes: Advanced escape hatch for supplying raw workflow graph nodes directly. Omit for normal automation
             creation; when provided, do not provide agent request fields such as instructions, selected_tools, or model.
         edges: Advanced raw workflow graph edges. Only provide with nodes; omit to let the tool send an empty edge list.
-        launch: Whether to launch the automation immediately after creation. Defaults to true. Set false to create it
-            without launching, then use launch_automation later when ready.
         title: Optional title for the generated agent request/playbook, for example "Renewal risk review".
         selected_tools: Optional run-scoped callable selection. Omit it to use the full runtime callable catalog,
             pass [] to disable every callable, or pass a catalog subset such as ["search_web", "send_email"].
@@ -591,14 +598,12 @@ async def create_automation(
         "trigger": _build_trigger(
             tool_name=tool_name,
             trigger_kind=trigger_kind,
-            run_at=run_at,
             schedule=schedule,
             timezone=timezone,
             run_immediately=run_immediately,
-            expires_at=expires_at,
             event_config=event_config,
         ),
-        "launch": launch,
+        "launch": False,
     }
     if object_type is not None:
         input_payload["objectType"] = _exact_string(object_type, "object_type", tool_name)
@@ -606,6 +611,8 @@ async def create_automation(
         input_payload["nodes"] = nodes
         input_payload["edges"] = [] if edges is None else edges
     else:
+        if instructions is None:
+            raise _tool_error(tool_name, "instructions is required when nodes are not provided")
         agent_request = _build_agent_request(
             tool_name=tool_name,
             instructions=instructions,
@@ -623,10 +630,6 @@ async def create_automation(
             reasoning_effort=reasoning_effort,
             verbose=verbose,
         )
-        if agent_request is None:
-            raise _tool_error(tool_name, "instructions is required when nodes are not provided")
-        if instructions is None:
-            raise _tool_error(tool_name, "instructions is required when nodes are not provided")
         input_payload["agentRequest"] = agent_request
 
     claimed_artifact, is_new_claim = await claim_automation_artifact_creation(
@@ -677,6 +680,7 @@ async def create_automation(
     tags=["automation", "workflow"],
     group="Automation",
     icon="pencil_square",
+    require_approval=True,
     progress_updates=(("updating_automation", "Updating the automation..."),),
 )
 async def update_automation(
@@ -684,28 +688,10 @@ async def update_automation(
     artifact_id: str | None = None,
     name: str | None = None,
     trigger_kind: AutomationTriggerKind | None = None,
-    instructions: AutomationInstructions = None,
-    target: AutomationTargetUpdate = "leave_unchanged",
-    run_at: str | None = None,
     schedule: str | None = None,
     timezone: str | None = None,
     run_immediately: bool | None = None,
-    expires_at: str | None = None,
     event_config: dict[str, Any] | None = None,
-    object_type: str | None = None,
-    title: str | None = None,
-    selected_tools: list[str] | None = None,
-    tool_approval_policies: ToolApprovalPoliciesRequest | None = None,
-    knowledge_bases: list[str] | None = None,
-    skills: list[str] | None = None,
-    artifacts: list[str] | None = None,
-    model: str | None = None,
-    temperature: float | int | None = None,
-    max_tokens: int | None = None,
-    max_turns: int | None = None,
-    enable_reflection: bool | None = None,
-    reasoning_effort: str | None = None,
-    verbose: bool | None = None,
     *,
     runtime: ToolRuntimeContext,
 ) -> dict[str, Any]:
@@ -717,100 +703,40 @@ async def update_automation(
         artifact_id: Optional automation artifact id to refresh after the backend update.
         name: Optional replacement human-readable automation name, 1-255 characters, for example
             "Daily renewal risk review".
-        trigger_kind: Trigger type to set when changing trigger fields. Required if run_at, schedule, timezone,
-            run_immediately, expires_at, or event_config is provided. Use "ONE_TIME", "RECURRING", or "EVENT".
-        instructions: Optional replacement natural-language task for the automation's agentic playbook.
-        target: Output destination update. Use "leave_unchanged" to preserve existing metadata, "current_conversation"
-            to append future runs to this chat, or "none" to remove the conversation target.
-        run_at: ISO 8601 datetime with timezone, required only when trigger_kind is "ONE_TIME", for example
-            "2026-07-05T09:00:00Z" or "2026-07-05T09:00:00-04:00".
+        trigger_kind: Trigger type to set when changing trigger fields. Required if schedule, timezone,
+            run_immediately, or event_config is provided. Use "RECURRING" or "EVENT".
         schedule: Cron expression required when trigger_kind is "RECURRING", for example "0 9 * * MON" for Mondays
             at 09:00 in timezone.
         timezone: IANA timezone name required when trigger_kind is "RECURRING", for example "America/New_York".
         run_immediately: Optional RECURRING-only boolean. Set true to queue the first recurring run immediately after
             the trigger update; omit or false to wait for the next scheduled time.
-        expires_at: Optional ISO 8601 datetime with timezone for RECURRING or EVENT triggers, for example
-            "2026-12-31T23:59:59Z". Do not use it with ONE_TIME.
         event_config: EVENT-only configuration object. Must include exact workflow event names as "source" and
             "eventType", for example {"source":"slack","eventType":"message_posted"}.
-        object_type: Optional exact backend object type to set when the caller knows the workflow-owned object category.
-        title: Optional replacement title for the automation agent request/playbook, for example "Renewal risk review".
-        selected_tools: Optional replacement run-scoped callable selection. Omit it to leave the current selection
-            unchanged, pass [] to disable every callable, or pass a catalog subset such as ["search_web", "send_email"].
-            Context-limited callables still depend on the run; "planning" includes "update_plan" when it is visible.
-        tool_approval_policies: Optional replacement approval policy overrides for tools used by the automation agent.
-        knowledge_bases: Optional replacement list of exact knowledge base identifiers available to the automation
-            agent.
-        skills: Optional replacement list of exact skill identifiers available to the automation agent.
-        artifacts: Optional replacement list of exact artifact identifiers available to the automation agent.
-        model: Optional replacement exact model identifier for the automation agent, for example "openai/gpt-5.4".
-        temperature: Optional replacement model temperature for the automation agent, using the model provider's
-            numeric range.
-        max_tokens: Optional replacement maximum response token budget for each automation agent turn.
-        max_turns: Optional replacement maximum number of automation agent turns before stopping.
-        enable_reflection: Optional boolean controlling whether the automation agent may run reflection.
-        reasoning_effort: Optional replacement reasoning effort for models that support it, for example "low",
-            "medium", or "high".
-        verbose: Optional boolean controlling verbose execution details for the automation agent.
-
     Returns:
         Automation update result with the refreshed artifact id, when available, and backend automation snapshot.
     """
     tool_name = "update_automation"
-    conversation_id = _runtime_id(runtime.conversation.conversation_id, "conversation_id", tool_name)
     call_id = _runtime_id(runtime.execution.call_id, "call_id", tool_name)
     _validate_update_shape(
         tool_name=tool_name,
         trigger_kind=trigger_kind,
-        run_at=run_at,
         schedule=schedule,
         timezone=timezone,
         run_immediately=run_immediately,
-        expires_at=expires_at,
         event_config=event_config,
     )
     input_payload: dict[str, Any] = {"journeyUuid": _exact_string(journey_uuid, "journey_uuid", tool_name)}
     if name is not None:
         input_payload["name"] = _exact_string(name, "name", tool_name)
-    if object_type is not None:
-        input_payload["objectType"] = _exact_string(object_type, "object_type", tool_name)
-    metadata = _metadata_update_for_current_conversation(
-        conversation_id=conversation_id,
-        artifact_id=artifact_id,
-        target=target,
-    )
-    if metadata is not None:
-        input_payload["metadata"] = metadata
     if trigger_kind is not None:
         input_payload["trigger"] = _build_trigger(
             tool_name=tool_name,
             trigger_kind=trigger_kind,
-            run_at=run_at,
             schedule=schedule,
             timezone=timezone,
             run_immediately=run_immediately,
-            expires_at=expires_at,
             event_config=event_config,
         )
-    agent_request = _build_agent_request(
-        tool_name=tool_name,
-        instructions=instructions,
-        title=title,
-        selected_tools=selected_tools,
-        tool_approval_policies=tool_approval_policies,
-        knowledge_bases=knowledge_bases,
-        skills=skills,
-        artifacts=artifacts,
-        model=model,
-        temperature=temperature,
-        max_tokens=max_tokens,
-        max_turns=max_turns,
-        enable_reflection=enable_reflection,
-        reasoning_effort=reasoning_effort,
-        verbose=verbose,
-    )
-    if agent_request is not None:
-        input_payload["agentRequest"] = agent_request
     if len(input_payload) == 1:
         raise _tool_error(tool_name, "at least one automation field is required to update")
     result = await update_automation_via_api(input_payload, tool_name=tool_name)
@@ -857,15 +783,6 @@ def _automation_trigger_kind(trigger: dict[str, Any] | None) -> str | None:
     return trigger_type if isinstance(trigger_type, str) else None
 
 
-def _automation_run_at(trigger: dict[str, Any] | None) -> Any:
-    if trigger is None:
-        return None
-    trigger_config = trigger.get("triggerConfig")
-    if isinstance(trigger_config, dict):
-        return trigger_config.get("runAt")
-    return None
-
-
 def _automation_target(metadata: dict[str, Any]) -> Any:
     target = metadata.get("target")
     if target is None:
@@ -893,7 +810,6 @@ def _compact_automation_row(
         "name": journey.get("name"),
         "trigger_kind": _automation_trigger_kind(trigger),
         "schedule": trigger.get("schedule") if trigger else None,
-        "run_at": _automation_run_at(trigger),
         "status": journey.get("status"),
         "target": _automation_target(metadata),
         "last_run_at": _automation_last_run_at(journey, trigger),
@@ -1044,6 +960,7 @@ async def _automation_lifecycle_tool(
     tags=["automation", "workflow"],
     group="Automation",
     icon="play",
+    require_approval=True,
 )
 async def launch_automation(
     journey_uuid: AutomationJourneyUuid,
@@ -1074,6 +991,7 @@ async def launch_automation(
     tags=["automation", "workflow"],
     group="Automation",
     icon="pause",
+    require_approval=True,
 )
 async def pause_automation(
     journey_uuid: AutomationJourneyUuid,
@@ -1104,6 +1022,7 @@ async def pause_automation(
     tags=["automation", "workflow"],
     group="Automation",
     icon="play",
+    require_approval=True,
 )
 async def resume_automation(
     journey_uuid: AutomationJourneyUuid,
@@ -1137,6 +1056,7 @@ async def resume_automation(
     tags=["automation", "workflow"],
     group="Automation",
     icon="trash",
+    require_approval=True,
 )
 async def delete_automation(
     journey_uuid: AutomationJourneyUuid,
@@ -1167,6 +1087,7 @@ async def delete_automation(
     tags=["automation", "workflow"],
     group="Automation",
     icon="bolt",
+    require_approval=True,
 )
 async def run_automation_now(
     journey_uuid: AutomationJourneyUuid,

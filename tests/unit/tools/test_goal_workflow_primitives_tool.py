@@ -87,7 +87,7 @@ def _runtime_kwargs() -> dict[str, ToolRuntimeContext]:
 def _goal_wait_event_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.setattr(
         primitives,
-        "execute_graphql",
+        "fetch_workflow_event_catalog_via_api",
         AsyncMock(
             return_value={
                 "journeyEventCatalog": {
@@ -142,7 +142,7 @@ def _goal_wait_event_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 async def test_list_goal_wait_events_returns_api_owned_catalog(monkeypatch: pytest.MonkeyPatch) -> None:
-    execute_graphql = AsyncMock(
+    fetch_catalog = AsyncMock(
         return_value={
             "journeyEventCatalog": {
                 "sources": [
@@ -178,16 +178,11 @@ async def test_list_goal_wait_events_returns_api_owned_catalog(monkeypatch: pyte
             }
         }
     )
-    monkeypatch.setattr(primitives, "execute_graphql", execute_graphql)
+    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog_via_api", fetch_catalog)
 
     result = await list_goal_wait_events()
 
-    execute_graphql.assert_awaited_once_with(
-        "GoalWaitEventCatalog",
-        primitives.GOAL_WAIT_EVENT_CATALOG_QUERY,
-        tool_name="list_goal_wait_events",
-        prefer_internal_auth=True,
-    )
+    fetch_catalog.assert_awaited_once_with(tool_name="list_goal_wait_events")
     assert result["event_ids"] == ["mail.email_received"]
     mail_event = result["sources"][0]["events"][0]
     assert mail_event["event_id"] == "mail.email_received"
@@ -201,7 +196,7 @@ async def test_list_goal_wait_events_returns_api_owned_catalog(monkeypatch: pyte
 
 
 async def test_list_goal_wait_events_filters_to_exact_event(monkeypatch: pytest.MonkeyPatch) -> None:
-    execute_graphql = AsyncMock(
+    fetch_catalog = AsyncMock(
         return_value={
             "journeyEventCatalog": {
                 "sources": [
@@ -238,7 +233,7 @@ async def test_list_goal_wait_events_filters_to_exact_event(monkeypatch: pytest.
             }
         }
     )
-    monkeypatch.setattr(primitives, "execute_graphql", execute_graphql)
+    monkeypatch.setattr(primitives, "fetch_workflow_event_catalog_via_api", fetch_catalog)
 
     result = await list_goal_wait_events(event_id="mail.email_received")
 

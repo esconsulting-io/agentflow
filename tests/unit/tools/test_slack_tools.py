@@ -66,6 +66,7 @@ async def test_slack_tool_schemas_expose_bounds_patterns_and_split_reaction_tool
     assert oldest_schema["pattern"] == slack_tools.SLACK_TS_PATTERN
     assert oldest_schema["minLength"] == 1
     assert oldest_schema["maxLength"] == slack_tools.MAX_SLACK_TS_CHARS
+    assert history_schema["properties"]["inclusive"]["type"] == "boolean"
 
     send_schema = _schema_for(slack_tools.send_slack_message)
     assert send_schema["properties"]["channel_id"]["pattern"] == "^[CDG]"
@@ -590,6 +591,43 @@ async def test_get_channel_history_rejects_oversized_timestamp_before_graphql(mo
             channel_id="C123",
             oldest=" 1737678000.123456 ",
         )
+
+
+async def test_get_channel_history_can_fetch_an_exact_timestamp(monkeypatch: pytest.MonkeyPatch) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_execute_graphql(operation_name, query, variables, tool_name):
+        captured.update(operation_name=operation_name, query=query, variables=variables, tool_name=tool_name)
+        return {
+            "slackChannelHistory": {
+                "conversation_id": "C123",
+                "thread_ts": None,
+                "messages": [{"ts": "1737678000.123456", "text": "Exact message"}],
+                "has_more": False,
+                "next_cursor": None,
+            }
+        }
+
+    monkeypatch.setattr(slack_tools, "execute_graphql", fake_execute_graphql)
+
+    result = await slack_tools.get_slack_channel_history(
+        channel_id="C123",
+        limit=1,
+        oldest="1737678000.123456",
+        latest="1737678000.123456",
+        inclusive=True,
+    )
+
+    assert captured["operation_name"] == "SlackChannelHistory"
+    assert "$inclusive: Boolean" in captured["query"]
+    assert captured["variables"] == {
+        "channel": "C123",
+        "limit": 1,
+        "oldest": "1737678000.123456",
+        "latest": "1737678000.123456",
+        "inclusive": True,
+    }
+    assert result["messages"] == [{"ts": "1737678000.123456", "text": "Exact message"}]
 
 
 async def test_send_slack_message_rejects_scheduled_at_without_timezone() -> None:

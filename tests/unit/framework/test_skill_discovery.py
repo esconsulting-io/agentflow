@@ -781,6 +781,33 @@ class TestShippedSkillsHaveTags:
 
         assert by_name["email-drafting"].default_agents == ["MainAgent", "EmailsAgent"]
 
+    def test_workflow_authoring_skill_metadata_and_references(self):
+        from framework.skills.defaults import _default_skills_root, load_skill_defaults
+
+        skills = load_skill_defaults(root=_default_skills_root(), strict=True)
+        workflow_authoring = next(skill for skill in skills if skill.name == "workflow-authoring")
+
+        assert workflow_authoring.default_agents == ["MainAgent"]
+        assert workflow_authoring.tags == ["workflows", "automations", "authoring"]
+        assert workflow_authoring.required_tools == [
+            "create_automation",
+            "delete_automation",
+            "get_automation",
+            "launch_automation",
+            "list_automation_events",
+            "list_automations",
+            "pause_automation",
+            "resume_automation",
+            "run_automation_now",
+            "update_automation",
+        ]
+        assert sorted(workflow_authoring.files) == [
+            "references/agent-playbooks.md",
+            "references/event-triggers.md",
+            "references/recurring-triggers.md",
+            "references/workflow-model.md",
+        ]
+
     def test_redundant_tasks_playbook_is_not_shipped_as_on_demand_skill(self):
         from framework.skills.defaults import _default_skills_root, load_skill_defaults
 

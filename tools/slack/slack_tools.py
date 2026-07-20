@@ -8,7 +8,7 @@ These tools interact with the Slack endpoints defined in the API's GraphQL schem
 import time
 from typing import Annotated, Any, Literal
 
-from pydantic import Field
+from pydantic import Field, StrictBool
 
 from config.settings import AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED
 from framework.attachments import resolve_file_attachments
@@ -376,6 +376,7 @@ async def find_slack_users(
     label="Get Slack Channel History",
     description=(
         "Get recent message history for a Slack conversation. "
+        "To fetch one exact message, set oldest and latest to its timestamp, inclusive=true, and limit=1. "
         "Returns {conversation_id, messages: [{ts, user, text, ...}], has_more, next_cursor}."
     ),
     tags=["slack", "history", "messages", "graphql"],
@@ -391,6 +392,7 @@ async def get_slack_channel_history(
     cursor: SlackCursor | None = None,
     oldest: SlackTimestamp | None = None,
     latest: SlackTimestamp | None = None,
+    inclusive: StrictBool = False,
 ) -> dict[str, Any]:
     """
     Get recent message history for a Slack channel or conversation.
@@ -403,6 +405,8 @@ async def get_slack_channel_history(
         cursor: Pagination cursor from a previous response's next_cursor.
         oldest: Only return messages after this Slack ts (epoch format, e.g. "1234567890.123456").
         latest: Only return messages before this Slack ts (epoch format, e.g. "1234567890.123456").
+        inclusive: Include messages exactly at the oldest/latest boundary. Use true with identical boundaries to fetch
+            one exact message by timestamp.
     """
     tool_name = "get_slack_channel_history"
     limit = validate_int_range(
@@ -428,6 +432,8 @@ async def get_slack_channel_history(
         variables["oldest"] = oldest
     if latest:
         variables["latest"] = latest
+    if inclusive:
+        variables["inclusive"] = True
     data = await _execute_slack_graphql(
         "SlackChannelHistory",
         SLACK_CHANNEL_HISTORY_QUERY,

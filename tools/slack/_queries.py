@@ -42,6 +42,7 @@ query SlackChannelHistory(
   $cursor: String
   $oldest: String
   $latest: String
+  $inclusive: Boolean
 ) {
   slackChannelHistory(
     channel: $channel
@@ -49,6 +50,7 @@ query SlackChannelHistory(
     cursor: $cursor
     oldest: $oldest
     latest: $latest
+    inclusive: $inclusive
   ) {
     conversation_id
     thread_ts

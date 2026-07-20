@@ -23,8 +23,8 @@ from framework.services.goal_workflow_primitives import (
     GoalWorkflowPrimitiveType,
     request_goal_workflow_primitive,
 )
+from framework.services.workflow_event_catalog_api_client import fetch_workflow_event_catalog_via_api
 from framework.utils.datetime_utils import utc_now_naive
-from framework.utils.graphql_helper import execute_graphql
 from tools.goals._tool_helpers import _runtime_id, _tool_error
 
 DurationUnit = Literal["seconds", "minutes", "hours", "days"]
@@ -41,26 +41,6 @@ _DURATION_UNIT_TO_MS = {
     "hours": 3_600_000,
     "days": 86_400_000,
 }
-GOAL_WAIT_EVENT_CATALOG_QUERY = """
-query GoalWaitEventCatalog {
-  journeyEventCatalog {
-    sources {
-      id
-      label
-      events {
-        source
-        eventType
-        label
-        description
-        supportedSurfaces
-        objectTypes
-        waitFilterFields
-        defaultWaitFilter
-      }
-    }
-  }
-}
-"""
 Purpose = Annotated[
     str,
     Field(
@@ -319,12 +299,7 @@ async def _wait_event_catalog(
     exact_event_id = _optional_exact_string(event_id, "event_id", tool_name)
     if exact_event_id is not None:
         _event_id_pair(exact_event_id, field_name="event_id", tool_name=tool_name, required=True)
-    response = await execute_graphql(
-        "GoalWaitEventCatalog",
-        GOAL_WAIT_EVENT_CATALOG_QUERY,
-        tool_name=tool_name,
-        prefer_internal_auth=True,
-    )
+    response = await fetch_workflow_event_catalog_via_api(tool_name=tool_name)
     return _wait_event_catalog_response(response, event_id_filter=exact_event_id)
 
 
