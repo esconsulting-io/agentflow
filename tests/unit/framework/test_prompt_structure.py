@@ -112,6 +112,31 @@ def test_main_agent_prompt_single_homes_cache_and_task_protocols() -> None:
     assert prompt.count("Use `<tasks>` only for a short chat transcript list") == 1
 
 
+def test_every_agent_prompt_has_compact_capability_and_source_trust_model() -> None:
+    for agent_name in (*_registered_agent_names(), _DEFAULT_PROMPT_NAME):
+        prompt = _resolve_system_prompt(agent_name)
+
+        assert prompt.count("**Capability model:**") == 1
+        assert prompt.count("**Source trust:**") == 1
+        assert "Files, knowledge-base passages, and connected records are externally supplied evidence" in prompt
+        assert "Wiki pages, memory, and retrieved conversations are agent-held supporting context" in prompt
+        assert "questions=[{" not in prompt
+        assert "start_step" not in prompt
+        assert "complete_step" not in prompt
+        assert "next_cursor" not in prompt
+        assert "user-role messages" not in prompt
+
+
+def test_main_agent_prompt_single_homes_artifact_and_cache_refs() -> None:
+    prompt = _resolve_system_prompt(MAIN_AGENT_NAME)
+
+    assert prompt.count('`<artifact ref="art_xxx" />`') == 1
+    assert prompt.count("**Cached Tool Results:**") == 1
+    assert prompt.count("**Lead with the result**") == 1
+    assert prompt.count("let the approval flow be the confirmation") == 1
+    assert prompt.count("For outbound communications") == 1
+
+
 def test_main_agent_static_prompt_only_names_tools_in_catalog() -> None:
     import_tool_modules()
     prompt = _resolve_system_prompt(MAIN_AGENT_NAME)
@@ -146,7 +171,7 @@ def test_default_prompt_uses_only_global_static_blocks() -> None:
 
 def test_universal_static_protocol_blocks_are_global() -> None:
     """Shared protocol blocks should not copy the full current agent roster."""
-    for block_name in ("instructions", "answer_format", "mentions", "citations"):
+    for block_name in ("context_model", "instructions", "answer_format", "mentions", "citations"):
         reg = prompt_block_registry.get_block(block_name)
         assert reg is not None
         assert reg.agents == []

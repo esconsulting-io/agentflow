@@ -28,7 +28,6 @@ def _render_xml(skills: Sequence[Skill]) -> str:
     lines = ["<available_skills>"]
     for skill in skills:
         lines.append("  <skill>")
-        lines.append(f"    <id>{escape(skill.id)}</id>")
         lines.append(f"    <name>{escape(skill.name)}</name>")
         lines.append(f"    <description>{escape(skill.description)}</description>")
         lines.append("  </skill>")

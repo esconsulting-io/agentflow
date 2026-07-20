@@ -52,6 +52,8 @@ async def test_renders_catalog_when_load_skill_bound() -> None:
 
     assert "<available_skills>" in rendered
     assert "<name>Brand</name>" in rendered
+    assert "<id>" not in rendered
+    assert "s1" not in rendered
 
 
 @pytest.mark.asyncio

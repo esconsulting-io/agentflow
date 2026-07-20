@@ -19,7 +19,6 @@ from framework.memory.memory_service import (
     recall_archival_entries,
 )
 from framework.memory.sleep_time import suppress_memory_creation
-from framework.prompts.system_context import untrusted_context_data
 
 MemoryContent = Annotated[
     str,
@@ -224,4 +223,4 @@ async def recall_memory(query: MemoryQuery = "") -> str:
         payload = json.dumps(items, indent=2)
     except ValueError as e:
         raise ToolError("recall_memory received malformed memory result", tool_name="recall_memory") from e
-    return untrusted_context_data(payload, source="memory recall")
+    return payload

@@ -1750,6 +1750,7 @@ async def test_full_prompt_preview_auto_memory_policy_injects_archival_memory(pr
     assert "<system_reminders>" in user_content
     assert "<archival_memory>" in user_content
     assert "Acme renewal: CFO wants options by May 12." in user_content
+    assert "externally supplied data" not in user_content
     assert "<past_conversations>" not in user_content
     recall_archival.assert_awaited_once()
     recall_kwargs = recall_archival.await_args.kwargs
@@ -1851,6 +1852,7 @@ async def test_full_prompt_preview_auto_memory_policy_injects_past_conversations
     assert "<system_reminders>" in user_content
     assert "<past_conversations>" in user_content
     assert "[seq:11 | User] When does Acme renewal close?" in user_content
+    assert "externally supplied data" not in user_content
     assert "<archival_memory>" not in user_content
     recall_conversations.assert_awaited_once()
     kwargs = recall_conversations.await_args.kwargs
@@ -1900,6 +1902,7 @@ async def test_full_prompt_preview_injects_both_archival_and_past_conversations(
     assert "Acme renewal closes 2026-09-30." in user_content
     assert "<past_conversations>" in user_content
     assert "What's the latest on Acme?" in user_content
+    assert "externally supplied data" not in user_content
     # Token-saving invariant: when matches exist in both stores, both blocks
     # appear. Conversely, when both return None (covered by the default test
     # above), no reminder block leaks.

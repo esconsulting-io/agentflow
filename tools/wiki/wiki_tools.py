@@ -104,10 +104,11 @@ def _format_page(path: str, content: str, updated_at: datetime) -> str:
     label="Load Wiki",
     description=(
         "Read, list, or grep the user's wiki memory. This follows the load_skill pattern: one loader with "
-        "action='read' | 'list' | 'search' and an optional relative path. The wiki is synthesized, living "
-        "knowledge stored as a markdown page tree. List returns immediate child directories/pages only; use "
-        "path to progressively explore one directory at a time and pass next_cursor back as cursor while has_more "
-        "is true. Use attachments/read_file for raw evidence."
+        "action='read' | 'list' | 'search'. The relative path identifies a page for read and a directory for "
+        "list/search; omitting it for read loads home.md. The wiki is synthesized, living knowledge stored as a "
+        "markdown page tree. List returns immediate child directories/pages only; use path to progressively explore "
+        "one directory at a time and pass next_cursor back as cursor while has_more is true. Use attachments/read_file "
+        "for raw evidence."
     ),
     tags=["memory", "wiki"],
     group="Memory",

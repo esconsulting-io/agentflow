@@ -11,15 +11,23 @@ from prompts.dynamic.crm_context.PROMPT import (
     _CRM_CONTEXT_GRAPHQL_MAX_ATTEMPTS,
     _CRM_CONTEXT_GRAPHQL_TIMEOUT_SEC,
     _fetch_crm_user_context_data,
+    _render_crm_context_lines,
 )
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 
 class _FakeGraphQLClient:
-    def __init__(self, *, me_response: dict[str, Any] | None = None, me_error: ToolError | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        me_response: dict[str, Any] | None = None,
+        me_error: ToolError | None = None,
+        fail_operation: str | None = None,
+    ) -> None:
         self.calls: list[dict[str, Any]] = []
         self._me_response = me_response
         self._me_error = me_error
+        self._fail_operation = fail_operation
 
     async def execute(
         self,
@@ -42,6 +50,8 @@ class _FakeGraphQLClient:
                 "max_attempts": max_attempts,
             }
         )
+        if operation_name == self._fail_operation:
+            raise RuntimeError(f"{operation_name} failed")
         if operation_name == "MeProfile":
             if self._me_error is not None:
                 raise self._me_error
@@ -58,8 +68,6 @@ class _FakeGraphQLClient:
             }
         if operation_name == "Integrations":
             return {"integrations": [{"type": "salesforce", "isConnected": True, "identity": {"userId": "crm-user-1"}}]}
-        if operation_name == "GetRepHierarchy":
-            return {"getRepHierarchy": {"reps": [], "tree": {canonical_test_user_id("user-1"): ["user-2"]}}}
         if operation_name == "GetAllFiscalQuarters":
             return {"getAllFiscalQuarters": [{"uuid": "q1", "year": 2026, "quarter": 1}]}
         if operation_name == "GetOwnedAccounts":
@@ -132,7 +140,6 @@ async def test_crm_context_graphql_reads_are_explicitly_idempotent(monkeypatch: 
     assert [call["operation_name"] for call in fake_client.calls] == [
         "MeProfile",
         "Integrations",
-        "GetRepHierarchy",
         "GetAllFiscalQuarters",
         "GetOwnedAccounts",
     ]
@@ -182,7 +189,37 @@ async def test_crm_context_reuses_request_preparation_profile_lookup(monkeypatch
     assert [call["operation_name"] for call in fake_client.calls] == [
         "MeProfile",
         "Integrations",
-        "GetRepHierarchy",
         "GetAllFiscalQuarters",
         "GetOwnedAccounts",
     ]
+
+
+@pytest.mark.asyncio
+async def test_crm_context_omits_owned_account_count_when_query_fails(monkeypatch: pytest.MonkeyPatch) -> None:
+    fake_client = _FakeGraphQLClient(fail_operation="GetOwnedAccounts")
+    _install_fake_client(monkeypatch, fake_client)
+
+    data = await _fetch_crm_user_context_data()
+
+    assert data is not None
+    assert data["owned_accounts_count"] is None
+    assert not any("accounts_owned" in line for line in _render_crm_context_lines(data))
+
+
+def test_crm_context_does_not_repeat_current_user_identity_or_role() -> None:
+    lines = _render_crm_context_lines(
+        {
+            "me": {"title": "AE", "department": "Sales"},
+            "owned_accounts_count": 2,
+            "is_manager": False,
+            "direct_report_ids": [],
+            "fiscal_quarters": [],
+        }
+    )
+    rendered = "\n".join(lines)
+
+    assert "accounts_owned: 2" in rendered
+    assert "title:" not in rendered
+    assert "department:" not in rendered
+    assert "rep_hierarchy:" not in rendered
+    assert "role:" not in rendered

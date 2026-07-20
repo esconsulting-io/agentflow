@@ -325,8 +325,6 @@ class TestCrmContextBlockIntegration:
                         {"uuid": "i1", "type": "salesforce", "isConnected": True, "identity": {"userId": "005xx"}}
                     ]
                 }
-            if operation_name == "GetRepHierarchy":
-                return {"getRepHierarchy": {"reps": {}, "tree": {}}}
             if operation_name == "GetAllFiscalQuarters":
                 return {"getAllFiscalQuarters": []}
             if operation_name == "GetOwnedAccounts":
@@ -351,7 +349,9 @@ class TestCrmContextBlockIntegration:
         assert "<crm_context>" in result
         assert "crm_user_id: 005xx" in result
         assert "accounts_owned: 1" in result
-        assert "title: CSM" in result
+        assert "title:" not in result
+        assert "department:" not in result
+        assert "rep_hierarchy:" not in result
         assert "</crm_context>" in result
 
     async def test_crm_field_mappings_block(self):

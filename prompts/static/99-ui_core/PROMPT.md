@@ -84,36 +84,8 @@ Optional fields for scoping the view:
 - `highlighted_meeting_uuids`: array of UUIDs to visually highlight on the calendar
 - `filters`: `{"account_id":"...","internal_only":true,"external_only":true}` — scopes which meetings the frontend fetches
 
-**Artifact references:**
-`<artifact ref="art_xxx" />`
-Use this to intentionally re-present an existing artifact, such as an older artifact or a nested sub-agent artifact that should be promoted into your response. Use the `art_xxx` ID from a prior result. The runtime resolves the ref to the rendered artifact card; do not write artifact XML inline. Do not emit this tag for an `artifact_output` returned by a tool in your current scope because the runtime presents that output automatically. If you don't have an `art_xxx` from a tool, do not emit a ref tag.
-
-**Artifact streaming:**
-Artifact XML is only for the artifact's saved content (passed to the artifact-creation tool). The runtime emits markers and progress updates while generation is underway — you don't generate them.
-
 Never wrap XML in code fences.
 
 ## Runtime Context
-The runtime injects generated context and events that appear as user-role messages.
-
-Current-turn context uses `<system_context>` for resolved references, retrieval results, attachments, datetime, page context, selection context, and other request-scoped material.
-
-Durable conversation events use a `<system_events>` envelope with named inner blocks for artifact summaries, artifact actions, history compaction notes, and conversation summaries.
-
-1. After you render an artifact, a summary event describes what was shown.
-   The user sees the full interactive artifact; you receive a compact summary.
-   Use it to answer follow-up questions without making additional tool calls.
-
-2. When the user interacts with an artifact (sends an email, schedules a
-   meeting, creates a task, etc.), a notification event describes the action and current state.
-
-3. When conversation history is compacted, a note event confirms what was summarized.
-   Use available conversation-history tools if you need specific details the summary does not cover.
-
-Guidance:
-- For display-only requests: emit the artifact + a brief response.
-- For analytical follow-ups: reason over the summary without extra tool calls.
-- For deep analysis beyond what the summary provides: call `get_cached_result` with the `artifact_id` from the summary when that tool is present; otherwise state that the complete rows are unavailable.
-- Do not emit `<system_context>`, `<system_events>`, `<artifact_summary>`, or `<artifact_action>` tags.
-  These are runtime-provided only.
+`<system_context>` and `<system_events>` contain runtime-provided request context, source evidence, artifact summaries/actions, and history notes. Use compact summaries for ordinary follow-ups; follow the cached-result rules when full rows are required and the artifact-reuse rules for an existing artifact. Never emit runtime context or event envelopes yourself.
 </ui>

@@ -10,10 +10,12 @@ _REPO_ROOT = Path(__file__).resolve().parents[3]
 _STATIC_PROMPT_FILES = (
     _REPO_ROOT / "prompts" / "static" / "10-soul" / "PROMPT.md",
     _REPO_ROOT / "prompts" / "static" / "20-role" / "PROMPT.md",
+    _REPO_ROOT / "prompts" / "static" / "21-context_model" / "PROMPT.md",
     _REPO_ROOT / "prompts" / "static" / "30-constitution" / "PROMPT.md",
     _REPO_ROOT / "prompts" / "static" / "85-mentions" / "PROMPT.md",
 )
 _CONSTITUTION_PROMPT_FILE = _REPO_ROOT / "prompts" / "static" / "30-constitution" / "PROMPT.md"
+_ACTION_GUIDANCE_PROMPT_FILE = _REPO_ROOT / "prompts" / "static" / "75-action_guidance" / "PROMPT.md"
 _FORBIDDEN_TERMS = (
     "Syncly",
     "syncly",
@@ -36,11 +38,23 @@ def test_framework_static_prompt_defaults_are_standalone(prompt_file: Path) -> N
     assert found == []
 
 
-def test_constitution_delegates_confirmation_to_approval_flow() -> None:
-    content = _CONSTITUTION_PROMPT_FILE.read_text()
+def test_action_guidance_owns_approval_and_outbound_action_policy() -> None:
+    content = _ACTION_GUIDANCE_PROMPT_FILE.read_text()
+    constitution = _CONSTITUTION_PROMPT_FILE.read_text()
 
     assert "Do the work; let the approval flow be the confirmation." in content
     assert 'never ask "should I?" in prose before calling one' in content
+    assert "outbound communications" in content
+    assert "approval flow" not in constitution
+    assert "outbound communications" not in constitution
     assert "Draft, do not send" not in content
     assert "Suggest, do not decide" not in content
     assert "Prepare, do not execute" not in content
+
+
+def test_static_prompt_prose_omits_runtime_role_placement_details() -> None:
+    prompt_text = "\n".join(path.read_text() for path in (_REPO_ROOT / "prompts" / "static").glob("*/PROMPT.md"))
+
+    assert "user-role messages" not in prompt_text
+    assert "reply goes to the parent LLM" not in prompt_text
+    assert "prior assistant turns" not in prompt_text

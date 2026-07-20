@@ -12,9 +12,9 @@ from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCa
 from framework.prompts.catalog_block import make_tool_scope_key, tools_enabled
 from framework.wiki import count_wiki_pages, list_wiki_directory_summaries, list_wiki_page_summaries
 
-MAX_ROOT_PAGES = 20
+MAX_ROOT_PAGES = 12
 MAX_ROOT_PAGE_QUERY_ROWS = MAX_ROOT_PAGES + 1
-MAX_TOP_LEVEL_DIRECTORIES = 40
+MAX_TOP_LEVEL_DIRECTORIES = 12
 MAX_TOP_LEVEL_DIRECTORY_QUERY_ROWS = MAX_TOP_LEVEL_DIRECTORIES + 1
 
 logger = get_logger()
@@ -37,47 +37,24 @@ def _render_xml(
 
     lines = ["<available_wiki>"]
     lines.append(f"  <page_count>{page_count}</page_count>")
-    lines.append(
-        "  <guidance>"
-        "Wiki pages are durable, synthesized markdown notes organized like a folder tree. This block shows only "
-        "root pages and top-level directories. load_wiki follows the same action pattern as load_skill: "
-        "action='read' reads a page (home.md when path is omitted), action='list' explores one directory, and "
-        "action='search' greps relevant pages. When a list returns has_more=true, call it again with the same path "
-        "and limit and pass next_cursor as cursor. Use attachments, search_attachments, and read_file for raw "
-        "evidence; citations are optional."
-        "</guidance>"
-    )
     if visible_directories:
-        lines.append(
-            f'  <top_level_directories limit="{MAX_TOP_LEVEL_DIRECTORIES}" '
-            f'truncated="{str(directories_truncated).lower()}">'
-        )
+        lines.append("  <top_level_directories>")
         for directory in visible_directories:
             lines.append(f'    <directory name="{_attr(directory.name)}" pages="{directory.page_count}" />')
         lines.append("  </top_level_directories>")
     else:
-        lines.append(f'  <top_level_directories limit="{MAX_TOP_LEVEL_DIRECTORIES}" truncated="false" />')
+        lines.append("  <top_level_directories />")
 
     if root_pages:
-        lines.append(f'  <root_pages limit="{MAX_ROOT_PAGES}" truncated="{str(root_pages_truncated).lower()}">')
+        lines.append("  <root_pages>")
         for path in root_pages:
             lines.append(f'    <page path="{_attr(path)}" />')
         lines.append("  </root_pages>")
     else:
-        lines.append(f'  <root_pages limit="{MAX_ROOT_PAGES}" truncated="false" />')
+        lines.append("  <root_pages />")
 
-    if root_pages_truncated:
-        lines.append(
-            "  <root_pages_truncation_notice>"
-            "Use load_wiki(action='list') to inspect root pages, following next_cursor while has_more is true."
-            "</root_pages_truncation_notice>"
-        )
-    if directories_truncated:
-        lines.append(
-            "  <directory_truncation_notice>"
-            "Use load_wiki(action='list') to inspect the wiki root, following next_cursor while has_more is true."
-            "</directory_truncation_notice>"
-        )
+    if root_pages_truncated or directories_truncated:
+        lines.append("  <more_available>true</more_available>")
     lines.append("</available_wiki>")
     return "\n".join(lines)
 

@@ -822,23 +822,16 @@ def _inject_memory_reminders(
     """
     # Local imports avoid potential cycles between app.endpoints.shared and
     # the framework/tools modules during application bootstrap.
-    from framework.prompts.system_context import named_context_block, untrusted_context_data
+    from framework.prompts.system_context import named_context_block
     from tools.conversations._render import count_rendered_conversations
 
     if archival_results:
-        memory_reminder_blocks.append(
-            named_context_block("archival_memory", untrusted_context_data("\n".join(archival_results), source="memory"))
-        )
+        memory_reminder_blocks.append(named_context_block("archival_memory", "\n".join(archival_results)))
         if enrichment_data is None:
             enrichment_data = {}
         enrichment_data["archival_recall"] = {"count": len(archival_results)}
     if conversation_body:
-        memory_reminder_blocks.append(
-            named_context_block(
-                "past_conversations",
-                untrusted_context_data(conversation_body, source="past conversation recall"),
-            )
-        )
+        memory_reminder_blocks.append(named_context_block("past_conversations", conversation_body))
         if enrichment_data is None:
             enrichment_data = {}
         enrichment_data["conversation_recall"] = {"count": count_rendered_conversations(conversation_body)}

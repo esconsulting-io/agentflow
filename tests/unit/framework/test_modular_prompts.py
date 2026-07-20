@@ -82,7 +82,7 @@ class TestBuildPrompt:
         # Rendered in the final prompt
         result = build_prompt(agent_name="MainAgent", role=ExecutionType.AGENT)
         assert "action_guidance" in result.blocks_used
-        assert "Drafting vs. Sending" in result.prompt
+        assert "Actions, Approval, and Drafts" in result.prompt
 
     def test_ask_policy_renders_for_agents_with_ask_question(self):
         """The shared ask/proceed policy must reach every agent that can pause for user input."""
@@ -138,11 +138,9 @@ class TestBuildPrompt:
 
         tool_guidance = prompt_block_registry.get_block("tool_guidance")
         assert tool_guidance is not None
-        assert "ask-vs-proceed policy in your instructions" in tool_guidance.content
-        assert "only the current tool catalog is authoritative" in tool_guidance.content
-        assert "only call `load_skill` for a skill listed in the current `<available_skills>` catalog" in (
-            tool_guidance.content
-        )
+        assert "follow the ask-vs-proceed policy" in tool_guidance.content
+        assert "Follow the current tool schema exactly" in tool_guidance.content
+        assert "Load only skills listed in the current `<available_skills>` catalog" in tool_guidance.content
         for phrase in ASK_POLICY_TOOL_GUIDANCE_BANNED_PHRASES:
             assert phrase not in tool_guidance.content
 

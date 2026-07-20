@@ -18,9 +18,13 @@ from __future__ import annotations
 from dataclasses import dataclass
 from typing import Any
 
-from framework.context.tool_context import get_tools
 from framework.knowledge.citation_locator import build_kb_document_locator
-from framework.prompts.system_context import wrap_system_context
+from framework.prompts.system_context import (
+    data_provenance_disclosure,
+    escape_context_body,
+    named_context_block,
+    wrap_system_context,
+)
 from framework.prompts.utils import xml_attr
 
 
@@ -130,6 +134,7 @@ def _format_document_tag(
     file_id = _safe_str(metadata.get("file_id") or "unknown")
 
     text, page_count = _get_attachment_text(file_info)
+    text = escape_context_body(text)
     text = _middle_truncate(
         text,
         max_chars=max_chars,
@@ -137,13 +142,11 @@ def _format_document_tag(
         tail_chars=tail_chars,
     )
 
-    attrs = f'id="{xml_attr(file_id)}" file="{xml_attr(filename)}" type="file"'
-    if page_count is not None:
-        attrs += f' page_count="{page_count}"'
-
-    hint = f'Use read_file("{file_id}") for full content.'
-    body = f"{hint}\n{text}".strip()
-    return f"<attached_document {attrs}>\n{body}\n</attached_document>"
+    return named_context_block(
+        "attached_document",
+        text,
+        attrs={"id": file_id, "file": filename, "type": "file", "page_count": page_count},
+    )
 
 
 def _group_kb_results(
@@ -151,7 +154,6 @@ def _group_kb_results(
     *,
     max_results_per_kb: int,
     snippet_chars: int,
-    available_tools: set[str] | None,
 ) -> tuple[list[str], int, int, list[str]]:
     """
     Return:
@@ -178,15 +180,9 @@ def _group_kb_results(
     blocks: list[str] = []
     included = 0
     kb_ids_in_order: list[str] = []
-    kb_sources: list[str] = []
 
     for kb_id, kb_name in kb_order:
         kb_ids_in_order.append(kb_id)
-        kb_sources.append(kb_name)
-        attrs = f'name="{xml_attr(kb_name)}"'
-        if kb_id:
-            attrs += f' uuid="{xml_attr(kb_id)}"'
-
         result_lines: list[str] = []
         for i, r in enumerate(per_kb[(kb_id, kb_name)][:max_results_per_kb], 1):
             chunk = r.get("chunk") or {}
@@ -199,41 +195,42 @@ def _group_kb_results(
             # serializer owns canonical locator creation; prompt packing only
             # propagates a locator that was already authorized there.
             citation_id = _safe_str(chunk.get("citation_id") or "")
-            snippet = _safe_str(chunk.get("content"))
+            snippet = escape_context_body(_safe_str(chunk.get("content")))
             snippet = _middle_truncate(
                 snippet,
                 max_chars=snippet_chars,
                 head_chars=int(snippet_chars * 0.7),
                 tail_chars=int(snippet_chars * 0.3),
             )
-            r_attrs = f'index="{i}" file="{xml_attr(source_file)}" type="kb"'
-            if citation_id:
-                r_attrs += f' id="{xml_attr(citation_id)}"'
-            if kb_id:
-                r_attrs += f' kb_id="{xml_attr(kb_id)}"'
             chunk_id = _safe_str(chunk.get("id") or "")
-            if chunk_id:
-                r_attrs += f' chunk_id="{xml_attr(chunk_id)}"'
-            if chunk_index is not None:
-                r_attrs += f' chunk_index="{xml_attr(chunk_index)}"'
             document_id = _safe_str(chunk.get("document_id") or "")
             source = _safe_str(chunk.get("source") or "")
             if not source and kb_id and document_id:
                 source = build_kb_document_locator(kb_id, document_id)
-            if document_id:
-                r_attrs += f' document_id="{xml_attr(document_id)}"'
-            if source:
-                r_attrs += f' source="{xml_attr(source)}"'
-            result_lines.append(f"<result {r_attrs}>{snippet}</result>")
+            result_lines.append(
+                named_context_block(
+                    "result",
+                    snippet,
+                    attrs={
+                        "index": i,
+                        "file": source_file,
+                        "type": "kb",
+                        "id": citation_id or None,
+                        "kb_id": kb_id or None,
+                        "chunk_id": chunk_id or None,
+                        "chunk_index": chunk_index,
+                        "document_id": document_id or None,
+                        "source": source or None,
+                    },
+                )
+            )
             included += 1
 
-        hints: list[str] = []
-        if available_tools and "retrieval" in available_tools:
-            hints.append("Use retrieval(...) to search this knowledge base further.")
-        if available_tools and "read_kb_document" in available_tools:
-            hints.append("Use read_kb_document(kb://<kb_id>/<document_id>) to fetch a full source document.")
-        body = "\n".join([*hints, *result_lines]).strip()
-        blocks.append(f"<retrieved_knowledge {attrs}>\n{body}\n</retrieved_knowledge>")
+        attrs = f'name="{xml_attr(kb_name)}"'
+        if kb_id:
+            attrs += f' uuid="{xml_attr(kb_id)}"'
+        results_body = "\n".join(result_lines)
+        blocks.append(f"<retrieved_knowledge {attrs}>\n{results_body}\n</retrieved_knowledge>")
 
     return blocks, total, included, kb_ids_in_order
 
@@ -255,7 +252,7 @@ def _format_entity_tags(
         ent_type = _safe_str(ent.get("type") or "")
         ent_id = _safe_str(ent.get("id") or "")
         name = _safe_str(ent.get("name") or "")
-        content = _safe_str(ent.get("content") or "")
+        content = escape_context_body(_safe_str(ent.get("content") or ""))
 
         content = _middle_truncate(
             content,
@@ -264,14 +261,13 @@ def _format_entity_tags(
             tail_chars=tail_chars,
         )
 
-        attrs = f'system="{xml_attr(system)}"'
-        if ent_type:
-            attrs += f' type="{xml_attr(ent_type)}"'
-        if ent_id:
-            attrs += f' id="{xml_attr(ent_id)}"'
-        if name:
-            attrs += f' name="{xml_attr(name)}"'
-        prefix = f"<resolved_mention {attrs}>\n"
+        attrs = {
+            "system": system,
+            "type": ent_type or None,
+            "id": ent_id or None,
+            "name": name or None,
+        }
+        prefix = named_context_block("resolved_mention", "", attrs=attrs).split("\n", 1)[0] + "\n"
         suffix = "\n</resolved_mention>"
         if remaining_total is not None:
             content_budget = remaining_total - len(prefix) - len(suffix)
@@ -284,7 +280,7 @@ def _format_entity_tags(
                     head_chars=min(head_chars, max(0, int(content_budget * 0.7))),
                     tail_chars=min(tail_chars, max(0, int(content_budget * 0.3))),
                 )
-        tag = f"{prefix}{content}{suffix}"
+        tag = named_context_block("resolved_mention", content, attrs=attrs)
         tags.append(tag)
         if remaining_total is not None:
             remaining_total -= len(tag)
@@ -306,7 +302,6 @@ def build_llm_input_with_context_tags(
     max_entity_total_chars: int = 100_000,
     entity_head_chars: int = 10_000,
     entity_tail_chars: int = 10_000,
-    available_tools: set[str] | None = None,
 ) -> AggregatedInput:
     file_contents = file_contents or []
     kb_results = kb_results or {}
@@ -320,15 +315,10 @@ def build_llm_input_with_context_tags(
         tail_chars=entity_tail_chars,
     )
 
-    if available_tools is None:
-        bound_tools = get_tools()
-        available_tools = set(bound_tools) if bound_tools is not None else None
-
     kb_blocks, kb_total, kb_included, kb_ids = _group_kb_results(
         kb_results,
         max_results_per_kb=max_kb_results_per_kb,
         snippet_chars=kb_snippet_chars,
-        available_tools=available_tools,
     )
 
     doc_tags = [
@@ -346,7 +336,11 @@ def build_llm_input_with_context_tags(
     parts: list[str] = []
     context_parts = [*entity_tags, *kb_blocks, *doc_tags]
     if context_parts:
-        parts.append(wrap_system_context("\n\n".join(context_parts)))
+        connected_source_data = data_provenance_disclosure(
+            "\n\n".join(context_parts),
+            source="connected-source content",
+        )
+        parts.append(wrap_system_context(connected_source_data))
     parts.append(message)
 
     llm_input = "\n\n".join([p for p in parts if p and str(p).strip()]).strip()

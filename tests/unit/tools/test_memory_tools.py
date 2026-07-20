@@ -286,7 +286,7 @@ async def test_recall_memory_passes_user_and_agent_id_through():
     assert '"content": "match line"' in result
     assert '"kind": "archival"' in result
     assert '"scope": "agent"' in result
-    assert "untrusted data" in result
+    assert "externally supplied data" not in result
     assert captured == {"user_id": canonical_test_user_id("u1"), "query": "Globex", "agent_id": "agent-x"}
 
 
@@ -322,7 +322,7 @@ async def test_recall_memory_returns_numbered_items_with_ids():
     assert '"number": 2' in result
     assert '"id": "id-b"' in result
     assert '"agent_id": "agent-x"' in result
-    assert "untrusted data" in result
+    assert "externally supplied data" not in result
 
 
 @pytest.mark.parametrize(

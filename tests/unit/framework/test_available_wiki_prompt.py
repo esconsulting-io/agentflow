@@ -148,10 +148,11 @@ async def test_available_wiki_renders_map() -> None:
         rendered = await available_wiki_prompt.render()
 
     assert "<page_count>1</page_count>" in rendered
-    assert '<top_level_directories limit="40" truncated="false" />' in rendered
-    assert '<root_pages limit="20" truncated="false" />' in rendered
-    assert "organized like a folder tree" in rendered
-    assert "Use attachments, search_attachments, and read_file for raw evidence" in rendered
+    assert "<top_level_directories />" in rendered
+    assert "<root_pages />" in rendered
+    assert "<guidance>" not in rendered
+    assert "action='" not in rendered
+    assert "cursor" not in rendered
 
 
 async def test_available_wiki_renders_directories_and_root_pages_only() -> None:
@@ -191,8 +192,8 @@ async def test_available_wiki_renders_directories_and_root_pages_only() -> None:
     assert "updated_at=" not in rendered
 
 
-async def test_available_wiki_truncates_root_pages_with_notice() -> None:
-    summaries = [_summary(f"root-page-{i:03d}.md") for i in range(21)]
+async def test_available_wiki_truncates_root_pages_with_compact_signal() -> None:
+    summaries = [_summary(f"root-page-{i:03d}.md") for i in range(available_wiki_prompt.MAX_ROOT_PAGES + 1)]
     with (
         patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=21)),
         patch.object(available_wiki_prompt, "list_wiki_page_summaries", new=AsyncMock(return_value=summaries)),
@@ -204,16 +205,15 @@ async def test_available_wiki_truncates_root_pages_with_notice() -> None:
     ):
         rendered = await available_wiki_prompt.render()
 
-    assert 'truncated="true"' in rendered
-    assert 'path="root-page-019.md"' in rendered
-    assert 'path="root-page-020.md"' not in rendered
-    assert (
-        "Use load_wiki(action='list') to inspect root pages, following next_cursor while has_more is true." in rendered
-    )
+    last_visible = available_wiki_prompt.MAX_ROOT_PAGES - 1
+    assert f'path="root-page-{last_visible:03d}.md"' in rendered
+    assert f'path="root-page-{available_wiki_prompt.MAX_ROOT_PAGES:03d}.md"' not in rendered
+    assert "<more_available>true</more_available>" in rendered
+    assert "cursor" not in rendered
 
 
-async def test_available_wiki_truncates_directories_at_40_with_notice() -> None:
-    directories = [_directory(f"domain-{i:02d}", 1) for i in range(41)]
+async def test_available_wiki_truncates_directories_with_compact_signal() -> None:
+    directories = [_directory(f"domain-{i:02d}", 1) for i in range(available_wiki_prompt.MAX_TOP_LEVEL_DIRECTORIES + 1)]
     with (
         patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=41)),
         patch.object(available_wiki_prompt, "list_wiki_page_summaries", new=AsyncMock(return_value=[])),
@@ -225,10 +225,8 @@ async def test_available_wiki_truncates_directories_at_40_with_notice() -> None:
     ):
         rendered = await available_wiki_prompt.render()
 
-    assert '<top_level_directories limit="40" truncated="true">' in rendered
-    assert 'name="domain-39"' in rendered
-    assert 'name="domain-40"' not in rendered
-    assert (
-        "Use load_wiki(action='list') to inspect the wiki root, following next_cursor while has_more is true."
-        in rendered
-    )
+    last_visible = available_wiki_prompt.MAX_TOP_LEVEL_DIRECTORIES - 1
+    assert f'name="domain-{last_visible:02d}"' in rendered
+    assert f'name="domain-{available_wiki_prompt.MAX_TOP_LEVEL_DIRECTORIES:02d}"' not in rendered
+    assert "<more_available>true</more_available>" in rendered
+    assert "cursor" not in rendered

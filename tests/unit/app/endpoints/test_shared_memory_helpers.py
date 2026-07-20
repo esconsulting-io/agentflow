@@ -59,6 +59,7 @@ def test_inject_memory_reminders_appends_archival_only():
     assert "<archival_memory>" in block
     assert "Acme deadline is May 12." in block
     assert "Project Phoenix slip." in block
+    assert "externally supplied data" not in block
     assert enrichment == {"archival_recall": {"count": 2}}
 
 
@@ -70,6 +71,7 @@ def test_inject_memory_reminders_appends_conversation_only():
     block = blocks[0]
     assert "<past_conversations>" in block
     assert "Renewal" in block
+    assert "externally supplied data" not in block
     assert enrichment == {"conversation_recall": {"count": 1}}
 
 
