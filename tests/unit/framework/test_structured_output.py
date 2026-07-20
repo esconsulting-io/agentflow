@@ -509,7 +509,7 @@ class TestCompanyNewsSchemaShape:
         (
             "tools.research.account_research.company_news",
             "_COMPANY_NEWS_SCHEMA",
-            {"summary", "sources"},
+            {"summary", "entity_match", "matched_company_name", "matched_domain", "sources"},
         ),
         (
             "tools.meetings.transcript_summary",

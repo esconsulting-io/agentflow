@@ -16,7 +16,7 @@ from framework.context.tool_context import set_tenant_context
 from framework.exceptions import ToolError
 from tools.research.account_research import account_recommendations as generator
 
-_ACCOUNT_ID = "acct-1"
+_ACCOUNT_ID = "cba5b2a3-22e9-40f2-94a2-79628ea0c8c4"
 _TENANT_ID = "tenant-7"
 
 
@@ -66,11 +66,13 @@ def _install(monkeypatch, *, llm_payload: dict[str, Any], mutation_result: list[
     async def fake_read_account_field(account_id, field_name, **_kwargs):
         return None
 
-    async def fake_write_account_field(account_id, field_name, value, **_kwargs):
-        captured.setdefault("field_writes", []).append({"field": field_name, "value": value})
+    async def fake_write_generated_account_field(account_id, field_name, value, generated_at, **_kwargs):
+        captured.setdefault("field_writes", []).append(
+            {"field": field_name, "value": value, "generated_at": generated_at}
+        )
 
     monkeypatch.setattr(generator, "read_account_field", fake_read_account_field)
-    monkeypatch.setattr(generator, "write_account_field", fake_write_account_field)
+    monkeypatch.setattr(generator, "write_generated_account_field", fake_write_generated_account_field)
     return captured
 
 
@@ -239,7 +241,27 @@ async def test_non_string_account_name_is_rejected(monkeypatch):
     monkeypatch.setattr(generator, "execute_graphql", fake_execute_graphql)
 
     with pytest.raises(ToolError, match="Account name missing"):
-        await _run()
+        await _run(force_refresh=True)
+
+
+@pytest.mark.asyncio
+async def test_different_returned_account_id_is_rejected(monkeypatch):
+    set_tenant_context(_TENANT_ID)
+
+    async def fake_execute_graphql(operation_name, query, variables, **kwargs):
+        assert operation_name == "AccountSummaryPrompt"
+        return {
+            "accountSummaryPrompt": {
+                "prompt": "Acme has not met with us in 60 days.",
+                "accountName": "Acme",
+                "accountId": "2b475be0-1111-4eee-8aaa-111111111111",
+            }
+        }
+
+    monkeypatch.setattr(generator, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match=f"does not match requested account_id {_ACCOUNT_ID}"):
+        await _run(force_refresh=True)
 
 
 @pytest.mark.asyncio
@@ -502,7 +524,7 @@ async def test_non_list_persist_response_raises_write_failed(monkeypatch):
     monkeypatch.setattr(generator, "execute_graphql", fake_execute_graphql)
 
     with pytest.raises(ToolError, match="invalid payload"):
-        await _run()
+        await _run(force_refresh=True)
 
 
 @pytest.mark.asyncio
@@ -513,8 +535,8 @@ async def test_rejects_unclean_account_id_before_any_io(monkeypatch):
     set_tenant_context(_TENANT_ID)
     monkeypatch.setattr(generator, "execute_graphql", fake_execute_graphql)
 
-    with pytest.raises(ToolError, match="without whitespace"):
-        await _run(" acct-1 ")
+    with pytest.raises(ToolError, match="canonical Syncly account UUID"):
+        await _run(f" {_ACCOUNT_ID} ")
 
 
 @pytest.mark.asyncio
@@ -530,9 +552,10 @@ async def test_empty_llm_recommendations_is_a_success(monkeypatch):
     mutation_call = next(c for c in captured["graphql"] if c["operation_name"] == "UpsertGeneratedRecommendations")
     assert mutation_call["variables"]["input"]["recommendations"] == []
     # The empty outcome is still cached so the gate skips re-running a thin account.
-    written_fields = {w["field"] for w in captured.get("field_writes", [])}
-    assert "account_recommendations" in written_fields
-    assert "account_recommendations_generated_at" in written_fields
+    writes = captured.get("field_writes", [])
+    assert len(writes) == 1
+    assert writes[0]["field"] == "account_recommendations"
+    assert writes[0]["generated_at"] == result["generated_at"]
 
 
 @pytest.mark.asyncio
@@ -578,35 +601,8 @@ async def test_freshness_gate_skips_regeneration_when_cached(monkeypatch):
 
 
 @pytest.mark.asyncio
-async def test_corrupt_cached_payload_triggers_regeneration(monkeypatch):
-    """A cached payload whose items aren't objects is a cache miss, not a silent hit."""
-    llm_payload = {
-        "recommendations": [
-            {
-                "title": "Schedule QBR",
-                "description": "Reconnect before renewal.",
-                "type": "schedule_qbr_ebr",
-                "customType": None,
-                "proposedAction": None,
-            }
-        ]
-    }
-    captured = _install(
-        monkeypatch,
-        llm_payload=llm_payload,
-        mutation_result=[
-            {
-                "uuid": "rec-fresh",
-                "title": "Schedule QBR",
-                "description": "Reconnect before renewal.",
-                "proposedAction": None,
-                "customType": None,
-                "recommendationType": {"type": "schedule_qbr_ebr"},
-            }
-        ],
-    )
-
-    # Cached payload whose recommendations list contains a non-object item.
+async def test_corrupt_cached_payload_is_rejected(monkeypatch):
+    set_tenant_context(_TENANT_ID)
     cached_payload = {
         "account_id": _ACCOUNT_ID,
         "account_name": "Acme",
@@ -623,12 +619,8 @@ async def test_corrupt_cached_payload_triggers_regeneration(monkeypatch):
 
     monkeypatch.setattr(generator, "read_account_field", corrupt_read)
 
-    result = await _run()
-
-    # The corrupt cache was rejected, so a fresh generation ran.
-    assert result.get("cached") is not True
-    assert "llm_kwargs" in captured
-    assert [r["uuid"] for r in result["recommendations"]] == ["rec-fresh"]
+    with pytest.raises(ToolError, match="invalid payload"):
+        await _run()
 
 
 @pytest.mark.asyncio

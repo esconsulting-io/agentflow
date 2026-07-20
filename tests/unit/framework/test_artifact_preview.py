@@ -123,7 +123,7 @@ def test_account_health_preview_includes_agent_context_details():
             {"label": "Renewal in 30 days with no mutual plan", "severity": "high"},
             {"label": "Support escalations increased", "severity": "medium"},
         ],
-        "cached_at": "2026-05-07T12:00:00Z",
+        "generated_at": "2026-05-07T12:00:00Z",
     }
 
     preview = compute_artifact_preview("account_health", content)
@@ -134,7 +134,7 @@ def test_account_health_preview_includes_agent_context_details():
     assert preview["assessment"] == content["assessment"]
     assert preview["signals"] == content["signals"]
     assert preview["risk_factors"] == content["risk_factors"]
-    assert preview["cached_at"] == content["cached_at"]
+    assert preview["generated_at"] == content["generated_at"]
     assert preview["signal_count"] == 2
     assert preview["risk_factor_count"] == 2
 

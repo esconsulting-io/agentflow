@@ -29,9 +29,9 @@ from framework.security.redaction import redact_text, redact_value
 from framework.tools.progress import ToolProgress
 from framework.tools.streaming import AwaitableToolStream
 from framework.utils.graphql_helper import execute_graphql
-from tools.internal.field_writer import read_account_field, write_account_field
-from tools.records.queries import GET_ACCOUNT_QUERY as SYNCLY_ACCOUNT
+from tools.internal.field_writer import read_account_field, write_generated_account_field
 from tools.research.account_research._cache import read_cached_account_payload
+from tools.research.account_research._contracts import AccountId, require_account_id, require_account_id_match
 from tools.research.account_research.sources._utils import (
     domain_from_url,
     preview_text,
@@ -45,6 +45,15 @@ from tools.research.account_research.sources.x_api import search_company_x_menti
 from tools.research.search_web import search_web_text
 
 logger = get_logger()
+
+ACCOUNT_CONTEXT_QUERY = """\
+query GetAccountResearchContext($accountId: String!) {
+  synclyAccount(accountId: $accountId) {
+    accountId: uuid
+    accountName
+    website
+  }
+}"""
 
 COMPANY_NEWS_CACHE_MAX_AGE_DAYS = 1
 SYNTHESIS_INPUT_MAX_CHARS = 60_000
@@ -65,7 +74,6 @@ COMPANY_NEWS_SOURCE_TIMEOUTS_SECONDS = {
     "job_postings": 12.0,
     "technology_stack": 8.0,
 }
-_FIELD_IO_ERRORS = (ToolError, RuntimeError, ValueError, KeyError, TypeError, ConnectionError, TimeoutError)
 
 # Source objects returned alongside the synthesis summary.
 # Field names match SYNTHESIS_SYSTEM_PROMPT and the frontend renderer
@@ -74,6 +82,9 @@ _COMPANY_NEWS_SCHEMA = strict_json_schema(
     "company_news_synthesis",
     properties={
         "summary": {"type": "string"},
+        "entity_match": {"type": "boolean"},
+        "matched_company_name": {"type": ["string", "null"]},
+        "matched_domain": {"type": ["string", "null"]},
         "sources": {
             "type": "array",
             "items": {
@@ -89,7 +100,7 @@ _COMPANY_NEWS_SCHEMA = strict_json_schema(
             },
         },
     },
-    required=["summary", "sources"],
+    required=["summary", "entity_match", "matched_company_name", "matched_domain", "sources"],
 )
 
 # ---------------------------------------------------------------------------
@@ -104,19 +115,24 @@ Reddit discussions, public job postings, and technology stack data). Synthesize 
 and public account-signal digest.
 
 Guidelines:
-1. Focus on factual, verifiable information from reputable sources
-2. Prioritize recent news (within the last 30 days when possible)
-3. Include specific dates when available
-4. Mention the source of key information
-5. Organize by importance and recency
-6. Use the Source Freshness Priority section to prefer newer source URLs when there are duplicates or conflicts
-7. If SEC filings are available, highlight key financial disclosures
-8. Treat job postings, public X posts, Reddit discussions, and technology stack data as signals, not news
-9. Do not infer headcount growth, purchasing intent, or strategy from job postings without saying it is an inference
-10. If no recent news is found, state that clearly
+1. Verify that each included claim is about the exact Target Company, not a similarly named person or organization
+2. When a Target Domain is provided, set entity_match=true only if the evidence identifies that exact domain/company
+3. Exclude ambiguous name-only sources; if the exact entity cannot be verified, set entity_match=false and sources=[]
+4. Focus on factual, verifiable information from reputable sources
+5. Prioritize recent news (within the last 30 days when possible)
+6. Include specific dates when available
+7. Mention the source of key information
+8. Use the Source Freshness Priority section to prefer newer source URLs when there are duplicates or conflicts
+9. If SEC filings are available, highlight key financial disclosures
+10. Treat job postings, public X posts, Reddit discussions, and technology stack data as signals, not news
+11. Do not infer headcount growth, purchasing intent, or strategy from job postings without saying it is an inference
+12. If no recent verified news is found, state that clearly
 
 Respond with valid JSON:
 - "summary": A 2-3 paragraph news digest
+- "entity_match": Whether the evidence unambiguously identifies the exact Target Company
+- "matched_company_name": The exact Target Company name when entity_match=true, otherwise null
+- "matched_domain": The exact Target Domain when provided and entity_match=true, otherwise null
 - "sources": Array of source objects with "title", "url", "snippet", and optionally "published_date"\
 """
 
@@ -164,7 +180,7 @@ Summarize the most important and recent news in 2-3 paragraphs."""
     evictable=True,
 )
 def company_news(
-    account_id: str,
+    account_id: AccountId,
     force_refresh: bool = False,
 ) -> AwaitableToolStream:
     """
@@ -192,22 +208,41 @@ async def _company_news_stream(
     account_id: str,
     force_refresh: bool,
 ) -> AsyncIterator[ToolProgress | dict[str, Any]]:
+    account_id = require_account_id(account_id, tool_name="company_news")
     yield ToolProgress(phase="loading_account", status="Loading account details")
     data = await execute_graphql(
-        "GetSynclyAccount",
-        SYNCLY_ACCOUNT,
+        "GetAccountResearchContext",
+        ACCOUNT_CONTEXT_QUERY,
         {"accountId": account_id},
         tool_name="company_news",
     )
-    account = (data or {}).get("synclyAccount") or {}
-    company_name = str(account.get("accountName") or "").strip()
-    domain = domain_from_url(str(account.get("website") or "")) if account.get("website") else None
-    if not company_name:
+    account = (data or {}).get("synclyAccount")
+    if not isinstance(account, dict):
+        raise ToolError(
+            f"No account returned for account {account_id}.",
+            tool_name="company_news",
+            error_type="NOT_FOUND",
+        )
+    require_account_id_match(
+        account.get("accountId"),
+        account_id=account_id,
+        tool_name="company_news",
+    )
+    company_name = account.get("accountName")
+    if not isinstance(company_name, str) or not company_name.strip():
         raise ToolError(
             f"Could not resolve company name for account {account_id}.",
             tool_name="company_news",
             error_type="NOT_FOUND",
         )
+    website = account.get("website")
+    if website is not None and not isinstance(website, str):
+        raise ToolError(
+            f"Account website for {account_id} had an invalid shape.",
+            tool_name="company_news",
+            error_type="INVALID_PAYLOAD",
+        )
+    domain = domain_from_url(website) if website else None
 
     if not force_refresh:
         yield ToolProgress(phase="checking_cache", status="Checking for existing company news")
@@ -249,7 +284,14 @@ async def _company_news_stream(
     )
 
     fresh_sources = _collect_fresh_sources(web_payload, sec_filings, public_signals)
-    combined_text = _build_synthesis_input(company_name, web_payload, sec_filings, public_signals, fresh_sources)
+    combined_text = _build_synthesis_input(
+        company_name,
+        web_payload,
+        sec_filings,
+        public_signals,
+        fresh_sources,
+        domain=domain,
+    )
 
     yield ToolProgress(phase="synthesizing", status="Synthesizing the company news digest")
     from framework.llm.litellm_service import LiteLLMService
@@ -269,51 +311,42 @@ async def _company_news_stream(
         tenant_id=get_tenant_id(),
     )
     content = response.choices[0].message.content or "" if response and response.choices else ""
-    summary_text, sources = _parse_synthesis_response(content)
-    sources = _merge_sources_with_freshness(sources, fresh_sources)
+    summary_text, sources, entity_match, matched_company_name, matched_domain = _parse_synthesis_response(
+        content,
+        expected_company_name=company_name,
+        expected_domain=domain,
+    )
+    if entity_match:
+        sources = _merge_sources_with_freshness(sources, fresh_sources)
+    else:
+        fresh_sources = []
 
     generated_at = datetime.now(timezone.utc).isoformat()
-    try:
-        yield ToolProgress(phase="saving", status="Saving the company news digest")
-        payload = json.dumps(
-            {
-                "account_id": account_id,
-                "company_name": company_name,
-                "summary": summary_text,
-                "sources": sources,
-                "fresh_sources": fresh_sources,
-                "sec_filings": sec_filings,
-                "public_signals": public_signals,
-                "search_query": search_query,
-                "provider": "multi_source",
-                "generated_at": generated_at,
-            }
-        )
-        await write_account_field(account_id, "company_news", payload, tool_name="company_news")
-        await write_account_field(
-            account_id,
-            "company_news_generated_at",
-            generated_at,
-            tool_name="company_news",
-        )
-    except _FIELD_IO_ERRORS as e:
-        logger.warning(f"Failed to persist company news fields: {e}")
-
-    yield ToolProgress(phase="complete", status="Company news ready")
-    yield {
-        "account_id": account_id,
+    yield ToolProgress(phase="saving", status="Saving the company news digest")
+    result = {
         "company_name": company_name,
         "domain": domain,
         "summary": summary_text,
+        "entity_match": entity_match,
+        "matched_company_name": matched_company_name,
+        "matched_domain": matched_domain,
         "sources": sources,
         "fresh_sources": fresh_sources,
-        "sec_filings": sec_filings,
-        "public_signals": public_signals,
+        "sec_filings": sec_filings if entity_match else [],
+        "public_signals": public_signals if entity_match else {},
         "search_query": search_query,
         "provider": "multi_source",
-        "generated_at": generated_at,
-        "cached_at": generated_at,
     }
+    await write_generated_account_field(
+        account_id,
+        "company_news",
+        json.dumps(result),
+        generated_at,
+        tool_name="company_news",
+    )
+
+    yield ToolProgress(phase="complete", status="Company news ready")
+    yield {"account_id": account_id, **result, "generated_at": generated_at}
 
 
 async def _read_cached_company_news(
@@ -327,8 +360,11 @@ async def _read_cached_company_news(
         field="company_news",
         max_age_days=COMPANY_NEWS_CACHE_MAX_AGE_DAYS,
         tool_name="company_news",
-        parse_payload=_parse_cached_company_news_payload,
-        has_required_payload=_has_required_cached_company_news_payload,
+        has_required_payload=lambda parsed: _has_required_cached_company_news_payload(
+            parsed,
+            company_name=company_name,
+            domain=domain,
+        ),
         read_field=read_account_field,
     )
     if cached_result is None:
@@ -338,32 +374,65 @@ async def _read_cached_company_news(
     summary = parsed.get("summary")
 
     return {
-        "account_id": parsed.get("account_id") or account_id,
-        "company_name": parsed.get("company_name") or company_name,
-        "domain": parsed.get("domain") or domain,
-        "summary": summary.strip(),
-        "sources": parsed.get("sources", []),
-        "fresh_sources": parsed.get("fresh_sources", []),
-        "sec_filings": parsed.get("sec_filings", []),
-        "public_signals": parsed.get("public_signals", {}),
-        "search_query": parsed.get("search_query", ""),
-        "provider": parsed.get("provider", "multi_source"),
-        "generated_at": generated_at or "",
-        "cached_at": generated_at or "",
+        "account_id": account_id,
+        "company_name": company_name,
+        "domain": domain,
+        "summary": summary,
+        "entity_match": parsed["entity_match"],
+        "matched_company_name": parsed.get("matched_company_name"),
+        "matched_domain": parsed.get("matched_domain"),
+        "sources": parsed["sources"],
+        "fresh_sources": parsed["fresh_sources"],
+        "sec_filings": parsed["sec_filings"],
+        "public_signals": parsed["public_signals"],
+        "search_query": parsed["search_query"],
+        "provider": parsed["provider"],
+        "generated_at": generated_at,
         "cached": True,
     }
 
 
-def _parse_cached_company_news_payload(cached: str) -> Any:
-    try:
-        return json.loads(cached)
-    except (json.JSONDecodeError, TypeError):
-        return None
-
-
-def _has_required_cached_company_news_payload(parsed: dict[str, Any]) -> bool:
+def _has_required_cached_company_news_payload(
+    parsed: dict[str, Any],
+    *,
+    company_name: str,
+    domain: str | None,
+) -> bool:
     summary = parsed.get("summary")
-    return isinstance(summary, str) and bool(summary.strip())
+    if not isinstance(summary, str) or not summary.strip():
+        return False
+    if parsed.get("company_name") != company_name or parsed.get("domain") != domain:
+        return False
+    entity_match = parsed.get("entity_match")
+    if not isinstance(entity_match, bool):
+        return False
+    if (
+        not isinstance(parsed.get("sources"), list)
+        or not all(
+            isinstance(source, dict)
+            and isinstance(source.get("title"), str)
+            and bool(source["title"].strip())
+            and isinstance(source.get("url"), str)
+            and bool(source["url"].strip())
+            and isinstance(source.get("snippet"), str)
+            and (source.get("published_date") is None or isinstance(source.get("published_date"), str))
+            for source in parsed["sources"]
+        )
+        or not isinstance(parsed.get("fresh_sources"), list)
+        or not isinstance(parsed.get("sec_filings"), list)
+        or not isinstance(parsed.get("public_signals"), dict)
+        or not isinstance(parsed.get("search_query"), str)
+        or not isinstance(parsed.get("provider"), str)
+        or not parsed["provider"].strip()
+    ):
+        return False
+    if not entity_match:
+        return (
+            parsed.get("matched_company_name") is None
+            and parsed.get("matched_domain") is None
+            and not parsed["sources"]
+        )
+    return parsed.get("matched_company_name") == company_name and parsed.get("matched_domain") == domain
 
 
 async def _fetch_company_news_sources(
@@ -788,7 +857,6 @@ def _merge_sources_with_freshness(
         if url:
             fresh_by_url[url] = source
     merged: list[dict[str, Any]] = []
-    seen_urls: set[str] = set()
 
     for source in sources:
         if not isinstance(source, dict):
@@ -802,25 +870,6 @@ def _merge_sources_with_freshness(
             "published_date": _optional_text(source.get("published_date")) or fresh.get("published_date"),
         }
         merged.append(merged_source)
-        if url:
-            seen_urls.add(url)
-
-    for fresh in fresh_sources:
-        url = _optional_text(fresh.get("url"))
-        if url and url in seen_urls:
-            continue
-        merged.append(
-            {
-                "title": _optional_text(fresh.get("title")) or "Source",
-                "url": url,
-                "snippet": _optional_text(fresh.get("snippet")),
-                "published_date": fresh.get("published_date"),
-            }
-        )
-        if url:
-            seen_urls.add(url)
-        if len(merged) >= COMPANY_NEWS_FRESH_SOURCE_LIMIT:
-            break
 
     return merged[:COMPANY_NEWS_FRESH_SOURCE_LIMIT]
 
@@ -864,8 +913,12 @@ def _build_synthesis_input(
     sec_filings: list[dict[str, Any]],
     public_signals: dict[str, Any] | None = None,
     fresh_sources: list[dict[str, Any]] | None = None,
+    *,
+    domain: str | None = None,
 ) -> str:
-    sections: list[str] = [f"Research data for {company_name}:\n"]
+    sections: list[str] = [f"Target Company: {company_name}"]
+    sections.append(f"Target Domain: {domain or 'not available'}")
+    sections.append(f"\nResearch data for {company_name}:\n")
 
     if fresh_sources:
         sections.append("## Source Freshness Priority\n")
@@ -990,7 +1043,12 @@ def _build_synthesis_input(
     return _truncate_synthesis_input("\n".join(sections))
 
 
-def _parse_synthesis_response(content: str) -> tuple[str, list[dict[str, Any]]]:
+def _parse_synthesis_response(
+    content: str,
+    *,
+    expected_company_name: str | None = None,
+    expected_domain: str | None = None,
+) -> tuple[str, list[dict[str, Any]], bool, str | None, str | None]:
     if not content.strip():
         raise ToolError(
             "LLM returned an empty company news synthesis.",
@@ -1020,7 +1078,28 @@ def _parse_synthesis_response(content: str) -> tuple[str, list[dict[str, Any]]]:
             error_type="PARSE_ERROR",
         )
 
+    entity_match = parsed.get("entity_match")
+    matched_company_name = parsed.get("matched_company_name")
+    matched_domain = parsed.get("matched_domain")
     raw_sources = parsed.get("sources")
+    if not isinstance(entity_match, bool):
+        raise ToolError(
+            "LLM returned company news without an entity match decision.",
+            tool_name="company_news",
+            error_type="PARSE_ERROR",
+        )
+    if matched_company_name is not None and not isinstance(matched_company_name, str):
+        raise ToolError(
+            "LLM returned an invalid matched company name.",
+            tool_name="company_news",
+            error_type="PARSE_ERROR",
+        )
+    if matched_domain is not None and not isinstance(matched_domain, str):
+        raise ToolError(
+            "LLM returned an invalid matched company domain.",
+            tool_name="company_news",
+            error_type="PARSE_ERROR",
+        )
     if not isinstance(raw_sources, list):
         raise ToolError(
             "LLM returned company news sources in an invalid format.",
@@ -1028,27 +1107,73 @@ def _parse_synthesis_response(content: str) -> tuple[str, list[dict[str, Any]]]:
             error_type="PARSE_ERROR",
         )
 
+    if not entity_match:
+        if matched_company_name is not None or matched_domain is not None or raw_sources:
+            raise ToolError(
+                "LLM returned an inconsistent no-match company news synthesis.",
+                tool_name="company_news",
+                error_type="PARSE_ERROR",
+            )
+        target = expected_company_name or "the requested company"
+        return (
+            f"No recent public information could be verified for {target} without risking a similarly named entity.",
+            [],
+            False,
+            None,
+            None,
+        )
+
+    if expected_company_name is not None and matched_company_name != expected_company_name:
+        raise ToolError(
+            "Company news synthesis matched a different company name.",
+            tool_name="company_news",
+            error_type="ENTITY_MISMATCH",
+        )
+    if matched_domain != expected_domain:
+        raise ToolError(
+            "Company news synthesis did not verify the requested company domain.",
+            tool_name="company_news",
+            error_type="ENTITY_MISMATCH",
+        )
+
     sources = []
     for source in raw_sources:
         if not isinstance(source, dict):
-            continue
-        source_payload = _synthesis_source_payload(source)
-        if source_payload["title"] or source_payload["url"] or source_payload["snippet"]:
-            sources.append(source_payload)
-    return summary.strip(), sources
+            raise ToolError(
+                "LLM returned an invalid company news source.",
+                tool_name="company_news",
+                error_type="PARSE_ERROR",
+            )
+        title = source.get("title")
+        url = source.get("url")
+        snippet = source.get("snippet")
+        published_date = source.get("published_date")
+        if (
+            not isinstance(title, str)
+            or not title.strip()
+            or not isinstance(url, str)
+            or not url.strip()
+            or not isinstance(snippet, str)
+            or (published_date is not None and not isinstance(published_date, str))
+        ):
+            raise ToolError(
+                "LLM returned an invalid company news source.",
+                tool_name="company_news",
+                error_type="PARSE_ERROR",
+            )
+        sources.append(
+            {
+                "title": title,
+                "url": url,
+                "snippet": snippet,
+                "published_date": published_date,
+            }
+        )
+    return summary, sources, True, matched_company_name, matched_domain
 
 
 def _optional_text(value: Any) -> str:
-    return value.strip() if isinstance(value, str) else ""
-
-
-def _synthesis_source_payload(source: dict[str, Any]) -> dict[str, Any]:
-    return {
-        "title": _optional_text(source.get("title")),
-        "url": _optional_text(source.get("url")),
-        "snippet": _optional_text(source.get("snippet")),
-        "published_date": _optional_text(source.get("published_date")) or None,
-    }
+    return value if isinstance(value, str) else ""
 
 
 def _truncate_synthesis_input(text: str, max_chars: int = SYNTHESIS_INPUT_MAX_CHARS) -> str:

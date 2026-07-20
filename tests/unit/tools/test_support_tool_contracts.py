@@ -11,10 +11,13 @@ from tools.research.account_research import (
     account_recommendations,
     account_summary,
     churn_likelihood,
+    company_news,
 )
 from tools.research.account_research.sources import opencorporates
 
 pytestmark = [pytest.mark.unit]
+
+_ACCOUNT_ID = "cba5b2a3-22e9-40f2-94a2-79628ea0c8c4"
 
 
 def _schema_for(tool_func):
@@ -77,9 +80,9 @@ def test_account_research_tool_schemas_share_account_id_contract() -> None:
         account_recommendations.generate_account_recommendations,
         account_summary.account_summary,
         churn_likelihood.get_churn_likelihood,
+        company_news.company_news,
     ):
         account_schema = _schema_for(tool_func)["properties"]["account_id"]
-        assert account_schema["maxLength"] == _contracts.MAX_ACCOUNT_ID_CHARS
         assert account_schema["pattern"] == _contracts.ACCOUNT_ID_PATTERN
 
 
@@ -165,8 +168,8 @@ async def test_shared_account_id_contract_rejects_whitespace_before_graphql(monk
 
     monkeypatch.setattr(account_health, "execute_graphql", fake_execute_graphql)
 
-    with pytest.raises(ToolError, match="without whitespace"):
-        await account_health.get_account_health(" acct-1")
+    with pytest.raises(ToolError, match="canonical Syncly account UUID"):
+        await account_health.get_account_health(f" {_ACCOUNT_ID}")
 
 
 @pytest.mark.asyncio
@@ -177,4 +180,4 @@ async def test_account_health_rejects_missing_nonnullable_fields(monkeypatch: py
     monkeypatch.setattr(account_health, "execute_graphql", fake_execute_graphql)
 
     with pytest.raises(ToolError, match="healthScore"):
-        await account_health.get_account_health("acct-1")
+        await account_health.get_account_health(_ACCOUNT_ID)

@@ -6,6 +6,7 @@ from collections.abc import Callable
 from datetime import datetime, timedelta, timezone
 import json
 from math import isfinite
+import re
 from typing import Any
 from urllib.parse import urlparse
 
@@ -155,22 +156,18 @@ def is_cache_fresh(generated_at: Any, *, max_age_days: int) -> bool:
     return datetime.now(timezone.utc) - generated_at_dt <= timedelta(days=max_age_days)
 
 
+_CACHE_TIMESTAMP_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:\d{2})$")
+
+
 def parse_cache_timestamp(value: Any) -> datetime | None:
-    """Coerce a cached timestamp value to a UTC ``datetime`` or ``None``."""
-    if isinstance(value, datetime):
-        return value.astimezone(timezone.utc) if value.tzinfo else value.replace(tzinfo=timezone.utc)
-    if not isinstance(value, str):
+    """Parse an exact timezone-bearing cache timestamp."""
+    if not isinstance(value, str) or _CACHE_TIMESTAMP_PATTERN.fullmatch(value) is None:
         return None
-    candidate = value.strip()
-    if not candidate:
-        return None
-    if candidate.upper().endswith("Z"):
-        candidate = f"{candidate[:-1]}+00:00"
     try:
-        parsed = datetime.fromisoformat(candidate)
+        parsed = datetime.fromisoformat(value)
     except ValueError:
         return None
-    return parsed.astimezone(timezone.utc) if parsed.tzinfo else parsed.replace(tzinfo=timezone.utc)
+    return parsed.astimezone(timezone.utc)
 
 
 def redacted_http_error_message(

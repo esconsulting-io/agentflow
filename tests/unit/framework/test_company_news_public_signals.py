@@ -277,7 +277,7 @@ def test_collect_fresh_sources_sorts_by_published_date() -> None:
     assert "Fresh announcement" in text
 
 
-def test_merge_sources_with_freshness_uses_fresh_source_limit() -> None:
+def test_merge_sources_with_freshness_only_enriches_selected_sources() -> None:
     fresh_sources = [
         {
             "title": f"Source {index}",
@@ -288,10 +288,24 @@ def test_merge_sources_with_freshness_uses_fresh_source_limit() -> None:
         for index in range(company_news.COMPANY_NEWS_FRESH_SOURCE_LIMIT + 5)
     ]
 
-    merged = company_news._merge_sources_with_freshness([], fresh_sources)
+    selected_sources = [
+        {
+            "title": "Selected source",
+            "url": "https://example.com/0",
+            "snippet": "Selected by synthesis",
+            "published_date": None,
+        }
+    ]
+    merged = company_news._merge_sources_with_freshness(selected_sources, fresh_sources)
 
-    assert len(merged) == company_news.COMPANY_NEWS_FRESH_SOURCE_LIMIT
-    assert merged[-1]["url"] == f"https://example.com/{company_news.COMPANY_NEWS_FRESH_SOURCE_LIMIT - 1}"
+    assert merged == [
+        {
+            "title": "Selected source",
+            "url": "https://example.com/0",
+            "snippet": "Selected by synthesis",
+            "published_date": "2026-05-01T10:00:00z",
+        }
+    ]
 
 
 @pytest.mark.asyncio

@@ -4,15 +4,22 @@ from __future__ import annotations
 
 from framework.context.tool_context import ensure_request_cache
 from framework.exceptions import ToolError
-from framework.logging.enhanced_logger import get_logger
 from framework.utils.graphql_helper import execute_graphql
-
-logger = get_logger()
 
 UPSERT_FIELD_VALUE_MUTATION = """\
 mutation UpsertFieldObjectValue($input: UpsertFieldObjectValueInput!) {
   upsertFieldObjectValue(input: $input) {
     success
+  }
+}"""
+
+UPSERT_GENERATED_ACCOUNT_FIELD_MUTATION = """\
+mutation UpsertGeneratedAccountField($input: UpsertGeneratedAccountFieldInput!) {
+  upsertGeneratedAccountField(input: $input) {
+    success
+    accountId
+    fieldName
+    generatedAt
   }
 }"""
 
@@ -87,32 +94,26 @@ async def read_account_field(
     """Read a value from an account custom field via GQL.
 
     Returns the string value, or None if the field or value does not exist.
-    Failures are logged and return None.
+    GraphQL failures propagate to the caller.
     """
-    try:
-        field_id = await _resolve_field_id(field_name, tool_name=tool_name)
-        if not field_id:
-            return None
-
-        data = await execute_graphql(
-            "GetFieldObjectValue",
-            GET_FIELD_VALUE_QUERY,
-            {
-                "input": {
-                    "fieldUuid": field_id,
-                    "objectType": "accounts",
-                    "objectUuid": account_id,
-                }
-            },
-            tool_name=tool_name,
-        )
-        result = (data or {}).get("getFieldObjectValue")
-        if not result:
-            return None
-        return result.get("value")
-    except (RuntimeError, ValueError, KeyError) as e:
-        logger.warning(f"Failed to read field {field_name} for account {account_id}: {e}")
+    field_id = await _resolve_field_id(field_name, tool_name=tool_name)
+    if not field_id:
         return None
+
+    data = await execute_graphql(
+        "GetFieldObjectValue",
+        GET_FIELD_VALUE_QUERY,
+        {
+            "input": {
+                "fieldUuid": field_id,
+                "objectType": "accounts",
+                "objectUuid": account_id,
+            }
+        },
+        tool_name=tool_name,
+    )
+    result = (data or {}).get("getFieldObjectValue")
+    return result.get("value") if result else None
 
 
 async def write_account_field(
@@ -155,6 +156,42 @@ async def write_account_field(
     if not payload.get("success"):
         raise ToolError(
             f"Failed to persist {field_name} for account {account_id}.",
+            tool_name=tool_name,
+            error_type="WRITE_FAILED",
+        )
+
+
+async def write_generated_account_field(
+    account_id: str,
+    field_name: str,
+    value: str,
+    generated_at: str,
+    *,
+    tool_name: str = "field_writer",
+) -> None:
+    """Atomically persist a supported generated account value and its timestamp."""
+    response = await execute_graphql(
+        "UpsertGeneratedAccountField",
+        UPSERT_GENERATED_ACCOUNT_FIELD_MUTATION,
+        {
+            "input": {
+                "accountId": account_id,
+                "fieldName": field_name,
+                "value": value,
+                "generatedAt": generated_at,
+            }
+        },
+        tool_name=tool_name,
+    )
+    payload = (response or {}).get("upsertGeneratedAccountField") or {}
+    if (
+        payload.get("success") is not True
+        or payload.get("accountId") != account_id
+        or payload.get("fieldName") != field_name
+        or payload.get("generatedAt") != generated_at
+    ):
+        raise ToolError(
+            f"Failed to persist {field_name} and its generated timestamp for account {account_id}.",
             tool_name=tool_name,
             error_type="WRITE_FAILED",
         )

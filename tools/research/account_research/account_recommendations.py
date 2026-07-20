@@ -35,9 +35,14 @@ from framework.tools.progress import ToolProgress
 from framework.tools.streaming import AwaitableToolStream
 from framework.utils.graphql_helper import execute_graphql
 from framework.utils.serialization import safe_json_loads
-from tools.internal.field_writer import read_account_field, write_account_field
+from tools.internal.field_writer import read_account_field, write_generated_account_field
 from tools.research.account_research._cache import read_cached_account_payload
-from tools.research.account_research._contracts import RECOMMENDATION_TYPES, AccountId, require_account_id
+from tools.research.account_research._contracts import (
+    RECOMMENDATION_TYPES,
+    AccountId,
+    require_account_id,
+    require_account_id_match,
+)
 
 logger = get_logger()
 
@@ -50,8 +55,6 @@ _RECOMMENDATION_SOURCE = "agent"
 # scheduled job forces regeneration; on-demand/chat callers honor the gate.
 RECOMMENDATIONS_CACHE_MAX_AGE_DAYS = 7
 _RECOMMENDATIONS_FIELD = "account_recommendations"
-_RECOMMENDATIONS_GENERATED_AT_FIELD = "account_recommendations_generated_at"
-_FIELD_IO_ERRORS = (ToolError, RuntimeError, ValueError, KeyError, TypeError, ConnectionError, TimeoutError)
 
 _RECOMMENDATIONS_SCHEMA = strict_json_schema(
     "account_recommendations",
@@ -242,8 +245,6 @@ async def _generate_recommendations_stream(
             tool_name=_TOOL_NAME,
             error_type="NOT_FOUND",
         )
-    user_prompt = user_prompt.strip()
-
     account_name = prompt_data.get("accountName")
     if not isinstance(account_name, str) or not account_name.strip():
         raise ToolError(
@@ -251,34 +252,35 @@ async def _generate_recommendations_stream(
             tool_name=_TOOL_NAME,
             error_type="NOT_FOUND",
         )
-    account_name = account_name.strip()
-
-    try:
-        canonical_account_id = require_account_id(prompt_data.get("accountId"), tool_name=_TOOL_NAME)
-    except ToolError as e:
-        raise ToolError(
-            f"Canonical account ID missing for account {account_id}.",
-            tool_name=_TOOL_NAME,
-            error_type="NOT_FOUND",
-        ) from e
+    require_account_id_match(
+        prompt_data.get("accountId"),
+        account_id=account_id,
+        tool_name=_TOOL_NAME,
+    )
 
     yield ToolProgress(phase="synthesizing", status="Generating recommendations")
-    recommendations = await _generate_recommendations(account_id=canonical_account_id, user_prompt=user_prompt)
+    recommendations = await _generate_recommendations(account_id=account_id, user_prompt=user_prompt)
 
     yield ToolProgress(phase="saving", status="Saving recommendations")
     saved = await _persist_recommendations(
-        account_id=canonical_account_id,
+        account_id=account_id,
         recommendations=recommendations,
     )
 
     generated_at = datetime.now(timezone.utc).isoformat()
     payload: dict[str, Any] = {
-        "account_id": canonical_account_id,
+        "account_id": account_id,
         "account_name": account_name,
         "recommendations": saved,
         "generated_at": generated_at,
     }
-    await _write_recommendations_cache(payload)
+    await write_generated_account_field(
+        account_id,
+        _RECOMMENDATIONS_FIELD,
+        json.dumps(payload),
+        generated_at,
+        tool_name=_TOOL_NAME,
+    )
 
     yield ToolProgress(phase="complete", status="Recommendations ready")
     yield payload
@@ -381,13 +383,11 @@ def _validate_recommendation(item: Any, *, account_id: str) -> dict[str, Any]:
         )
 
     return {
-        "title": title.strip(),
-        "description": description.strip(),
+        "title": title,
+        "description": description,
         "type": rec_type,
-        "customType": custom_type.strip() if isinstance(custom_type, str) and custom_type.strip() else None,
-        "proposedAction": proposed_action.strip()
-        if isinstance(proposed_action, str) and proposed_action.strip()
-        else None,
+        "customType": custom_type,
+        "proposedAction": proposed_action,
     }
 
 
@@ -515,37 +515,17 @@ def _flatten_persisted(entity: Any, *, account_id: str) -> dict[str, Any]:
     }
 
 
-async def _write_recommendations_cache(payload: dict[str, Any]) -> None:
-    """Persist the generation result + timestamp to account fields for the freshness gate.
-
-    Mirrors ``account_summary``: a write failure (e.g. the custom field is not
-    defined for the tenant) is logged and tolerated — the gate simply degrades
-    to always-regenerate rather than failing the generation that already ran.
-    """
-    account_id = payload["account_id"]
-    generated_at = payload["generated_at"]
-    try:
-        await write_account_field(account_id, _RECOMMENDATIONS_FIELD, json.dumps(payload), tool_name=_TOOL_NAME)
-        await write_account_field(account_id, _RECOMMENDATIONS_GENERATED_AT_FIELD, generated_at, tool_name=_TOOL_NAME)
-    except _FIELD_IO_ERRORS as e:
-        logger.warning(f"Failed to persist recommendations cache for {account_id}: {e}")
-
-
 async def _read_cached_recommendations(account_id: str) -> dict[str, Any] | None:
-    """Return a fresh cached generation result, or None to trigger regeneration.
-
-    A missing field, malformed payload, or a stale timestamp is a cache miss
-    (None), so the caller regenerates. An empty ``recommendations`` list is a
-    valid cache hit — it records "nothing to recommend" so a thin account is not
-    re-run on every open within the TTL.
-    """
+    """Return a fresh cached generation result, or None when absent or stale."""
     cached_result = await read_cached_account_payload(
         account_id,
         field=_RECOMMENDATIONS_FIELD,
         max_age_days=RECOMMENDATIONS_CACHE_MAX_AGE_DAYS,
         tool_name=_TOOL_NAME,
-        parse_payload=lambda cached: safe_json_loads(cached, fallback=None),
-        has_required_payload=_has_required_cached_recommendations_payload,
+        has_required_payload=lambda parsed: _has_required_cached_recommendations_payload(
+            parsed,
+            account_id=account_id,
+        ),
         read_field=read_account_field,
     )
     if cached_result is None:
@@ -553,31 +533,29 @@ async def _read_cached_recommendations(account_id: str) -> dict[str, Any] | None
     parsed, generated_at = cached_result
 
     recommendations = parsed.get("recommendations")
-    cached_account_id = require_account_id(parsed.get("account_id"), tool_name=_TOOL_NAME)
     account_name = parsed.get("account_name")
 
     return {
-        "account_id": cached_account_id,
-        "account_name": account_name.strip(),
+        "account_id": account_id,
+        "account_name": account_name,
         "recommendations": recommendations,
-        "generated_at": generated_at or "",
+        "generated_at": generated_at,
         "cached": True,
     }
 
 
-def _has_required_cached_recommendations_payload(parsed: dict[str, Any]) -> bool:
+def _has_required_cached_recommendations_payload(
+    parsed: dict[str, Any],
+    *,
+    account_id: str,
+) -> bool:
     recommendations = parsed.get("recommendations")
-    # Shape guard only — trust the persisted payload, mirroring the sibling cache
-    # readers (account_summary / company_news) and the fresh path, which returns
-    # _flatten_persisted output without re-validating. Re-validating here against
-    # the stricter _validate_recommendation contract would diverge from the fresh
-    # path and could reject a Core-API-echoed item on every read, busting the
-    # gate into perpetual regeneration.
     if not isinstance(recommendations, list) or not all(isinstance(item, dict) for item in recommendations):
         return False
-    try:
-        require_account_id(parsed.get("account_id"), tool_name=_TOOL_NAME)
-    except ToolError:
-        return False
+    require_account_id_match(
+        parsed.get("account_id"),
+        account_id=account_id,
+        tool_name=_TOOL_NAME,
+    )
     account_name = parsed.get("account_name")
     return isinstance(account_name, str) and bool(account_name.strip())

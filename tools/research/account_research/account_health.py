@@ -83,7 +83,7 @@ async def get_account_health(
     risk_level = health.get("riskLevel")
     health_score = health.get("healthScore")
     assessment = health.get("assessment")
-    cached_at = health.get("cachedAt")
+    generated_at = health.get("cachedAt")
     signals = health.get("signals")
     risk_factors = health.get("riskFactors")
     if risk_level not in _VALID_RISK_LEVELS:
@@ -102,7 +102,7 @@ async def get_account_health(
             tool_name=_TOOL_NAME,
             error_type="INVALID_PAYLOAD",
         )
-    if not isinstance(cached_at, str) or not cached_at:
+    if not isinstance(generated_at, str) or not generated_at:
         raise ToolError(
             "Health payload is missing cachedAt.",
             tool_name=_TOOL_NAME,
@@ -139,5 +139,5 @@ async def get_account_health(
         "assessment": assessment,
         "signals": [{"name": s.get("name"), "value": s.get("value"), "status": s.get("status")} for s in signals],
         "risk_factors": [{"label": rf.get("label"), "severity": rf.get("severity")} for rf in risk_factors],
-        "cached_at": cached_at,
+        "generated_at": generated_at,
     }

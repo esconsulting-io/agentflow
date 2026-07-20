@@ -29,9 +29,9 @@ from framework.tools.progress import ToolProgress
 from framework.tools.streaming import AwaitableToolStream
 from framework.utils.graphql_helper import execute_graphql
 from framework.utils.serialization import safe_json_loads
-from tools.internal.field_writer import read_account_field, write_account_field
+from tools.internal.field_writer import read_account_field, write_generated_account_field
 from tools.research.account_research._cache import read_cached_account_payload
-from tools.research.account_research._contracts import AccountId, require_account_id
+from tools.research.account_research._contracts import AccountId, require_account_id, require_account_id_match
 
 _ACCOUNT_SUMMARY_SCHEMA = strict_json_schema(
     "account_summary",
@@ -44,7 +44,6 @@ _ACCOUNT_SUMMARY_SCHEMA = strict_json_schema(
 logger = get_logger()
 
 ACCOUNT_SUMMARY_CACHE_MAX_AGE_DAYS = 7
-_FIELD_IO_ERRORS = (ToolError, RuntimeError, ValueError, KeyError, TypeError, ConnectionError, TimeoutError)
 
 SUMMARY_PROMPT_QUERY = """\
 query AccountSummaryPrompt($accountId: ID!) {
@@ -147,8 +146,6 @@ async def _account_summary_stream(
             tool_name="account_summary",
             error_type="NOT_FOUND",
         )
-    user_prompt = user_prompt.strip()
-
     account_name = prompt_data.get("accountName")
     if not isinstance(account_name, str) or not account_name.strip():
         raise ToolError(
@@ -156,17 +153,11 @@ async def _account_summary_stream(
             tool_name="account_summary",
             error_type="NOT_FOUND",
         )
-    account_name = account_name.strip()
-    # accountSummaryPrompt resolves accountId/uuid to the canonical accountId; use it
-    # for the stored payload so a uuid-keyed call still records the canonical id.
-    try:
-        canonical_account_id = require_account_id(prompt_data.get("accountId"), tool_name="account_summary")
-    except ToolError as e:
-        raise ToolError(
-            f"Canonical account ID missing for account {account_id}.",
-            tool_name="account_summary",
-            error_type="NOT_FOUND",
-        ) from e
+    require_account_id_match(
+        prompt_data.get("accountId"),
+        account_id=account_id,
+        tool_name="account_summary",
+    )
 
     try:
         yield ToolProgress(phase="synthesizing", status="Synthesizing the account summary")
@@ -214,34 +205,21 @@ async def _account_summary_stream(
         ) from e
 
     generated_at = datetime.now(timezone.utc).isoformat()
-    try:
-        yield ToolProgress(phase="saving", status="Saving the generated account summary")
-        payload = json.dumps(
-            {
-                "account_id": canonical_account_id,
-                "account_name": account_name,
-                "summary": summary,
-                "generated_at": generated_at,
-            }
-        )
-        await write_account_field(canonical_account_id, "account_summary", payload, tool_name="account_summary")
-        await write_account_field(
-            canonical_account_id,
-            "account_summary_generated_at",
-            generated_at,
-            tool_name="account_summary",
-        )
-    except _FIELD_IO_ERRORS as e:
-        logger.warning(f"Failed to persist account summary fields: {e}")
-
-    yield ToolProgress(phase="complete", status="Account summary ready")
-    yield {
-        "account_id": canonical_account_id,
+    yield ToolProgress(phase="saving", status="Saving the generated account summary")
+    result = {
         "account_name": account_name,
         "summary": summary,
-        "generated_at": generated_at,
-        "cached_at": generated_at,
     }
+    await write_generated_account_field(
+        account_id,
+        "account_summary",
+        json.dumps(result),
+        generated_at,
+        tool_name="account_summary",
+    )
+
+    yield ToolProgress(phase="complete", status="Account summary ready")
+    yield {"account_id": account_id, **result, "generated_at": generated_at}
 
 
 async def _read_cached_account_summary(account_id: str) -> dict[str, Any] | None:
@@ -250,7 +228,6 @@ async def _read_cached_account_summary(account_id: str) -> dict[str, Any] | None
         field="account_summary",
         max_age_days=ACCOUNT_SUMMARY_CACHE_MAX_AGE_DAYS,
         tool_name="account_summary",
-        parse_payload=lambda cached: safe_json_loads(cached, fallback=None),
         has_required_payload=_has_required_cached_summary_payload,
         read_field=read_account_field,
     )
@@ -259,17 +236,13 @@ async def _read_cached_account_summary(account_id: str) -> dict[str, Any] | None
     parsed, generated_at = cached_result
 
     summary = parsed.get("summary")
-    cached_account_id = parsed.get("account_id")
     account_name = parsed.get("account_name")
-    cached_account_id = require_account_id(cached_account_id, tool_name="account_summary")
-    account_name = account_name.strip()
 
     return {
-        "account_id": cached_account_id,
+        "account_id": account_id,
         "account_name": account_name,
         "summary": summary,
-        "generated_at": generated_at or "",
-        "cached_at": generated_at or "",
+        "generated_at": generated_at,
         "cached": True,
     }
 
@@ -277,10 +250,6 @@ async def _read_cached_account_summary(account_id: str) -> dict[str, Any] | None
 def _has_required_cached_summary_payload(parsed: dict[str, Any]) -> bool:
     summary = parsed.get("summary")
     if not isinstance(summary, str) or not summary.strip():
-        return False
-    try:
-        require_account_id(parsed.get("account_id"), tool_name="account_summary")
-    except ToolError:
         return False
     account_name = parsed.get("account_name")
     return isinstance(account_name, str) and bool(account_name.strip())

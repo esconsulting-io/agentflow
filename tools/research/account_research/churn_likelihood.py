@@ -16,13 +16,13 @@ from framework import tool
 from framework.base_client import depends_on_client
 from framework.exceptions import ToolError
 from framework.utils.graphql_helper import execute_graphql
-from tools.research.account_research._contracts import AccountId, require_account_id
+from tools.research.account_research._contracts import AccountId, require_account_id, require_account_id_match
 
 _TOOL_NAME = "get_churn_likelihood"
 ACCOUNT_CHURN_LIKELIHOOD_QUERY = """\
 query AccountChurnLikelihood($accountId: String!) {
   synclyAccount(accountId: $accountId) {
-    accountId
+    accountId: uuid
     accountName
     website
     metrics
@@ -89,7 +89,7 @@ def _build_payload(
     account: dict[str, Any],
     payload: dict[str, Any],
 ) -> dict[str, Any]:
-    returned_account_id = require_account_id(account.get("accountId"), tool_name=_TOOL_NAME)
+    require_account_id_match(account.get("accountId"), account_id=account_id, tool_name=_TOOL_NAME)
     score = _require_score(payload.get("churn_score"))
     risk_band = payload.get("risk_band")
     if risk_band not in _VALID_RISK_BANDS:
@@ -122,7 +122,7 @@ def _build_payload(
         )
 
     return {
-        "account_id": returned_account_id,
+        "account_id": account_id,
         "account_name": account.get("accountName"),
         "website": account.get("website"),
         "churn_score": score,

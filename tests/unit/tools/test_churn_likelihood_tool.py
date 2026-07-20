@@ -3,6 +3,8 @@ import pytest
 from framework.exceptions import ToolError
 from tools.research.account_research import churn_likelihood
 
+_ACCOUNT_ID = "cba5b2a3-22e9-40f2-94a2-79628ea0c8c4"
+
 
 @pytest.mark.asyncio
 async def test_get_churn_likelihood_reads_saved_graphql_payload(monkeypatch):
@@ -15,7 +17,7 @@ async def test_get_churn_likelihood_reads_saved_graphql_payload(monkeypatch):
         captured["kwargs"] = kwargs
         return {
             "synclyAccount": {
-                "accountId": "acct-1",
+                "accountId": _ACCOUNT_ID,
                 "accountName": "Acme",
                 "website": "https://acme.example",
                 "updatedAt": "2026-04-27T12:00:00Z",
@@ -35,14 +37,14 @@ async def test_get_churn_likelihood_reads_saved_graphql_payload(monkeypatch):
 
     monkeypatch.setattr(churn_likelihood, "execute_graphql", fake_execute_graphql)
 
-    result = await churn_likelihood.get_churn_likelihood("acct-1")
+    result = await churn_likelihood.get_churn_likelihood(_ACCOUNT_ID)
 
     assert captured["operation_name"] == "AccountChurnLikelihood"
-    assert captured["variables"] == {"accountId": "acct-1"}
+    assert captured["variables"] == {"accountId": _ACCOUNT_ID}
     assert captured["kwargs"]["tool_name"] == "get_churn_likelihood"
     assert "synclyAccount" in captured["query"]
     assert result == {
-        "account_id": "acct-1",
+        "account_id": _ACCOUNT_ID,
         "account_name": "Acme",
         "website": "https://acme.example",
         "churn_score": 42,
@@ -61,7 +63,7 @@ async def test_get_churn_likelihood_accepts_empty_factors(monkeypatch):
     async def fake_execute_graphql(*_args, **_kwargs):
         return {
             "synclyAccount": {
-                "accountId": "acct-1",
+                "accountId": _ACCOUNT_ID,
                 "accountName": "Acme",
                 "updatedAt": "2026-04-27T12:00:00Z",
                 "metrics": {
@@ -80,7 +82,7 @@ async def test_get_churn_likelihood_accepts_empty_factors(monkeypatch):
 
     monkeypatch.setattr(churn_likelihood, "execute_graphql", fake_execute_graphql)
 
-    result = await churn_likelihood.get_churn_likelihood("acct-1")
+    result = await churn_likelihood.get_churn_likelihood(_ACCOUNT_ID)
 
     assert result["factors"] == []
     assert result["trajectory"] == [31, 42]
@@ -93,7 +95,7 @@ async def test_get_churn_likelihood_errors_when_score_not_synced(monkeypatch):
     async def fake_execute_graphql(*_args, **_kwargs):
         return {
             "synclyAccount": {
-                "accountId": "acct-1",
+                "accountId": _ACCOUNT_ID,
                 "accountName": "Acme",
                 "metrics": {},
             },
@@ -102,7 +104,7 @@ async def test_get_churn_likelihood_errors_when_score_not_synced(monkeypatch):
     monkeypatch.setattr(churn_likelihood, "execute_graphql", fake_execute_graphql)
 
     with pytest.raises(ToolError, match="No churn likelihood score is saved") as exc_info:
-        await churn_likelihood.get_churn_likelihood("acct-1")
+        await churn_likelihood.get_churn_likelihood(_ACCOUNT_ID)
 
     assert "Train the churn model" not in exc_info.value.message
 
@@ -112,7 +114,7 @@ async def test_get_churn_likelihood_rejects_noncanonical_payload_shape(monkeypat
     async def fake_execute_graphql(*_args, **_kwargs):
         return {
             "synclyAccount": {
-                "accountId": "acct-1",
+                "accountId": _ACCOUNT_ID,
                 "accountName": "Acme",
                 "updatedAt": "2026-04-27T12:00:00Z",
                 "metrics": {
@@ -131,7 +133,7 @@ async def test_get_churn_likelihood_rejects_noncanonical_payload_shape(monkeypat
     monkeypatch.setattr(churn_likelihood, "execute_graphql", fake_execute_graphql)
 
     with pytest.raises(ToolError, match="numeric churn_score"):
-        await churn_likelihood.get_churn_likelihood("acct-1")
+        await churn_likelihood.get_churn_likelihood(_ACCOUNT_ID)
 
 
 @pytest.mark.asyncio
@@ -141,8 +143,24 @@ async def test_get_churn_likelihood_rejects_unclean_account_id_before_graphql(mo
 
     monkeypatch.setattr(churn_likelihood, "execute_graphql", fake_execute_graphql)
 
-    with pytest.raises(ToolError, match="without whitespace"):
-        await churn_likelihood.get_churn_likelihood(" acct-1 ")
+    with pytest.raises(ToolError, match="canonical Syncly account UUID"):
+        await churn_likelihood.get_churn_likelihood(f" {_ACCOUNT_ID} ")
+
+
+@pytest.mark.asyncio
+async def test_get_churn_likelihood_rejects_a_different_returned_account_id(monkeypatch):
+    async def fake_execute_graphql(*_args, **_kwargs):
+        return {
+            "synclyAccount": {
+                "accountId": "ab6ca1c6-2661-4c64-859d-42f1a6ff825d",
+                "metrics": {"churnLikelihood": {}},
+            }
+        }
+
+    monkeypatch.setattr(churn_likelihood, "execute_graphql", fake_execute_graphql)
+
+    with pytest.raises(ToolError, match=f"does not match requested account_id {_ACCOUNT_ID}"):
+        await churn_likelihood.get_churn_likelihood(_ACCOUNT_ID)
 
 
 @pytest.mark.asyncio
@@ -150,7 +168,7 @@ async def test_get_churn_likelihood_rejects_legacy_metric_key(monkeypatch):
     async def fake_execute_graphql(*_args, **_kwargs):
         return {
             "synclyAccount": {
-                "accountId": "acct-1",
+                "accountId": _ACCOUNT_ID,
                 "accountName": "Acme",
                 "updatedAt": "2026-04-27T12:00:00Z",
                 "metrics": {
@@ -165,4 +183,4 @@ async def test_get_churn_likelihood_rejects_legacy_metric_key(monkeypatch):
     monkeypatch.setattr(churn_likelihood, "execute_graphql", fake_execute_graphql)
 
     with pytest.raises(ToolError, match="No churn likelihood score is saved"):
-        await churn_likelihood.get_churn_likelihood("acct-1")
+        await churn_likelihood.get_churn_likelihood(_ACCOUNT_ID)

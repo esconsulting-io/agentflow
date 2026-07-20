@@ -38,7 +38,7 @@ def summarize(result: dict[str, Any]) -> dict[str, Any]:
         "assessment": result.get("assessment"),
         "signals": signals,
         "risk_factors": risk_factors,
-        "cached_at": result.get("cached_at"),
+        "generated_at": result.get("generated_at"),
         "signal_count": len(signals),
         "risk_factor_count": len(risk_factors),
     }
