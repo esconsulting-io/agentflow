@@ -15,7 +15,7 @@ import threading
 from typing import Any, Literal
 
 from fastapi import Depends, HTTPException, Request, status
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer, SecurityScopes
 import jwt
 
 from config.settings import AUTH0_CLAIM_KEY, AUTH0_CLAIM_NAMESPACE, local_development_features_enabled, settings
@@ -33,6 +33,7 @@ _jwks_clients_lock = threading.Lock()
 MACHINE_TOKEN_CLASSIFICATION_DETAIL = "Bearer token is not a client-credentials machine token."
 MACHINE_TOKEN_ON_USER_PATH_DETAIL = "Bearer token is a client-credentials machine token."
 RUNTIME_SESSION_TOKEN_USE = "runtime_session"
+AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE = "user_exchange"
 RUNTIME_LOCAL_SESSION_SECRET = "agentflow-local-runtime-session-secret"
 
 
@@ -607,8 +608,12 @@ def _extract_auth_service_claim(claims: dict, claim_name: str, *, syncly_name: s
     return _extract_namespaced_claim(claims, syncly_name or claim_name)
 
 
+def _auth_service_token_use(claims: dict) -> str:
+    return str(claims.get("token_use") or "").strip().lower()
+
+
 def _auth_service_principal_type(claims: dict) -> Literal["user", "machine"]:
-    token_use = str(claims.get("token_use") or "").strip().lower()
+    token_use = _auth_service_token_use(claims)
     actor_type = str(claims.get("actor_type") or "").strip().lower()
     declared_type = str(claims.get("principal_type") or "").strip().lower()
     if token_use == "client_credentials":
@@ -618,7 +623,7 @@ def _auth_service_principal_type(claims: dict) -> Literal["user", "machine"]:
                 detail="Auth-service token has contradictory machine principal claims.",
             )
         return "machine"
-    if token_use == "user_exchange":
+    if token_use == AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE:
         if actor_type not in {"", "user", "human"} or declared_type not in {"", "user", "human"}:
             raise HTTPException(
                 status_code=status.HTTP_401_UNAUTHORIZED,
@@ -858,7 +863,7 @@ async def _build_auth_service_principal(
         or None
     )
     email = str(claims.get("email") or "").strip() or None
-    token_use = str(claims.get("token_use") or "").strip() or None
+    token_use = _auth_service_token_use(claims) or None
 
     await _apply_tenant_service_tier_context()
 
@@ -1289,9 +1294,27 @@ def _get_dev_user(request: Request | None = None) -> AuthenticatedPrincipal:
     )
 
 
-async def get_current_user(
+def is_delegated_user_exchange_principal(principal: AuthenticatedPrincipal) -> bool:
+    return principal.token_use == AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE and principal.delegated_actor is not None
+
+
+def _require_delegated_user_exchange_scopes(
+    principal: AuthenticatedPrincipal,
+    required_scopes: tuple[str, ...],
+) -> None:
+    if not is_delegated_user_exchange_principal(principal):
+        return
+    if required_scopes and set(required_scopes).issubset(principal.token_scopes):
+        return
+    detail = "Delegated user token is not authorized for this endpoint."
+    if required_scopes:
+        detail = f"Delegated user token is missing required scope: {' '.join(required_scopes)}"
+    raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
+
+
+async def _get_current_user(
     request: Request,
-    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+    credentials: HTTPAuthorizationCredentials | None,
 ) -> AuthenticatedPrincipal:
     """
     FastAPI dependency to get current authenticated user.
@@ -1389,9 +1412,18 @@ async def get_current_user(
     )
 
 
-async def get_current_principal(
+async def get_current_user(
     request: Request,
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> AuthenticatedPrincipal:
+    principal = await _get_current_user(request, credentials)
+    _require_delegated_user_exchange_scopes(principal, ())
+    return principal
+
+
+async def _get_current_principal(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None,
 ) -> AuthenticatedPrincipal:
     """
     FastAPI dependency that accepts either a normal user token or a verified
@@ -1469,6 +1501,16 @@ async def get_current_principal(
 
     _store_verified_token(request, token, "user", user_claims)
     return await _principal_from_verified(request, token, "user", user_claims)
+
+
+async def get_current_principal(
+    request: Request,
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+    security_scopes: SecurityScopes = SecurityScopes(),
+) -> AuthenticatedPrincipal:
+    principal = await _get_current_principal(request, credentials)
+    _require_delegated_user_exchange_scopes(principal, tuple(security_scopes.scopes))
+    return principal
 
 
 async def _principal_from_verified(

@@ -27,7 +27,11 @@ def set_resolved_request_tool_context(
     tenant_name = current_user.tenant_name
     user_id = current_user.user_id
     set_current_tenant(tenant_name)
-    bearer_token = None if principal_type == "machine" else (credentials.credentials if credentials else None)
+    bearer_token = (
+        None
+        if principal_type == "machine" or current_user.delegated_actor is not None
+        else (credentials.credentials if credentials else None)
+    )
     set_full_context(
         bearer_token=bearer_token,
         tenant_id=tenant_name,

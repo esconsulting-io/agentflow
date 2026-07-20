@@ -1,7 +1,7 @@
 from types import SimpleNamespace
 
 from fastapi import HTTPException
-from fastapi.security import HTTPAuthorizationCredentials
+from fastapi.security import HTTPAuthorizationCredentials, SecurityScopes
 from pydantic import ValidationError
 import pytest
 from starlette.requests import Request
@@ -316,7 +316,7 @@ async def test_get_current_user_accepts_auth_service_user_token(monkeypatch):
             "sub": canonical_test_user_id("auth0|user-1"),
             "email": "user@example.com",
             "name": "User Name",
-            "token_use": "user_exchange",
+            "token_use": "UsEr_ExChAnGe",
             "tenant": "tenant-good",
             "account_id": "acct-1",
             "authorized_account_id": "root-acct",
@@ -1415,15 +1415,17 @@ async def test_auth_service_user_exchange_preserves_authenticated_actor_user_id(
             "email": "user@example.com",
             "token_use": "user_exchange",
             "tenant": "tenant-good",
+            "scope": "agentflow:conversations",
         }
     )
     _install_auth_service_jwks(monkeypatch, jwks)
     monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
 
     try:
-        user = await auth0_middleware.get_current_user(
+        user = await auth0_middleware.get_current_principal(
             _request(),
             HTTPAuthorizationCredentials(scheme="Bearer", credentials=token),
+            SecurityScopes(scopes=["agentflow:conversations"]),
         )
         tenant_context = get_tenant_context()
     finally:
@@ -1498,9 +1500,10 @@ async def test_signed_user_exchange_actor_reaches_per_user_budget_reservation(mo
     monkeypatch.setattr(litellm_service, "_check_llm_rate_limit_for_user", _no_rate_limit)
     monkeypatch.setattr(litellm_service, "_enqueue_llm_usage_event_payload", _capture_usage)
 
-    principal = await auth0_middleware.get_current_user(
+    principal = await auth0_middleware.get_current_principal(
         _request({"x-agentflow-actor-user-id": "auth0|unsigned-header-attacker"}),
         HTTPAuthorizationCredentials(scheme="Bearer", credentials=token),
+        SecurityScopes(scopes=["agentflow:conversations"]),
     )
     await litellm_service.check_and_reserve_tenant_capacity("tenant-good")
     recorded = await litellm_service.record_llm_usage_event(
@@ -1535,6 +1538,45 @@ async def test_signed_user_exchange_actor_reaches_per_user_budget_reservation(mo
         for key, cap, recorded_spend in reservations
     )
     assert all("unsigned-header-attacker" not in key for key, _cap, _spend in reservations)
+
+
+@pytest.mark.asyncio
+async def test_delegated_user_exchange_requires_an_explicit_matching_endpoint_scope(monkeypatch):
+    _configure_auth_service(monkeypatch)
+    token, jwks = _auth_service_token(
+        {
+            "sub": "agentflow_backend",
+            "actor_user_id": "auth0|owner-1",
+            "actor_provider": "auth0",
+            "actor_issuer": "https://example.auth0.com",
+            "token_use": "UsEr_ExChAnGe",
+            "tenant": "tenant-good",
+            "scope": "agentflow:conversations",
+        }
+    )
+    _install_auth_service_jwks(monkeypatch, jwks)
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+    credentials = HTTPAuthorizationCredentials(scheme="Bearer", credentials=token)
+
+    with pytest.raises(HTTPException) as unscoped_exc:
+        await auth0_middleware.get_current_principal(_request(), credentials)
+    assert unscoped_exc.value.status_code == 403
+
+    with pytest.raises(HTTPException) as wrong_scope_exc:
+        await auth0_middleware.get_current_principal(
+            _request(),
+            credentials,
+            SecurityScopes(scopes=["agentflow:agent:chat"]),
+        )
+    assert wrong_scope_exc.value.status_code == 403
+
+    principal = await auth0_middleware.get_current_principal(
+        _request(),
+        credentials,
+        SecurityScopes(scopes=["agentflow:conversations"]),
+    )
+    assert principal.identity.subject == "auth0|owner-1"
+    assert principal.token_use == "user_exchange"
 
 
 @pytest.mark.asyncio

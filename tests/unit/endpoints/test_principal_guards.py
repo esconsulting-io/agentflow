@@ -24,7 +24,7 @@ from app.endpoints.principal_guards import (
     require_tenant_admin_principal,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
-from framework.identity.principal import PrincipalRef
+from framework.identity.principal import DelegatedActor, PrincipalRef
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 
@@ -37,6 +37,7 @@ def _principal(
     token_use: str | None = None,
     tenant_name: str = "test-tenant",
     admin_tenant_name: str | None = None,
+    delegated: bool = False,
 ) -> AuthenticatedPrincipal:
     kind = "service" if principal_type == "machine" else "human"
     identity = PrincipalRef(
@@ -45,9 +46,20 @@ def _principal(
         subject=auth0_user_id,
         kind=kind,
     )
+    credential_identity = identity
+    delegated_actor = None
+    if delegated:
+        credential_identity = PrincipalRef(
+            provider="agentflow-auth",
+            issuer="https://auth.example.com",
+            subject="agentflow_backend",
+            kind="service",
+        )
+        delegated_actor = DelegatedActor(identity=identity)
     return authenticated_principal_fixture(
         identity=identity,
-        credential_identity=identity,
+        credential_identity=credential_identity,
+        delegated_actor=delegated_actor,
         email="test@example.com",
         tenant_name=tenant_name,
         token_scopes=scopes or [],
@@ -155,6 +167,25 @@ async def test_auth_service_user_exchange_without_admin_scope_falls_back_to_core
         )
     assert exc_info.value.status_code == 403
     mock_lookup.assert_awaited_once_with(auth0_user_id="auth0|test", tenant_name="test-tenant")
+
+
+@pytest.mark.asyncio
+async def test_delegated_user_exchange_without_admin_scope_never_uses_core_lookup():
+    mock_lookup = AsyncMock(return_value="admin")
+    with (
+        patch("app.endpoints.principal_guards.get_user_permission_type", new=mock_lookup),
+        pytest.raises(HTTPException) as exc_info,
+    ):
+        await require_tenant_admin_principal(
+            _principal(
+                scopes=["agentflow:conversations"],
+                token_use="user_exchange",
+                delegated=True,
+            ),
+            detail="Tenant admin required.",
+        )
+    assert exc_info.value.status_code == 403
+    mock_lookup.assert_not_awaited()
 
 
 @pytest.mark.asyncio

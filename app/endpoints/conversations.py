@@ -15,7 +15,7 @@ import hashlib
 import json
 from typing import Annotated, Any, Literal, TypeVar, cast
 
-from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query
+from fastapi import APIRouter, Body, Depends, Header, HTTPException, Path, Query, Security
 from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, field_validator, model_validator
 
 from app.endpoints.cancellation import cancel_active_runs_for_conversation
@@ -175,7 +175,10 @@ ConversationMarkerId = Annotated[str, Field(min_length=1, max_length=255)]
 
 
 async def get_conversation_principal(
-    current_principal: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_principal: AuthenticatedPrincipal = Security(
+        get_current_principal,
+        scopes=[MACHINE_CONVERSATIONS_SCOPE],
+    ),
 ) -> AuthenticatedPrincipal:
     """Authenticate user-owned conversation APIs, including scoped M2M delegated-user calls."""
     _require_conversation_api_access(current_principal)
@@ -1958,7 +1961,10 @@ async def revoke_conversation_grant(
 
 @router.get("", response_model=ConversationListResponse)
 async def list_all_conversations(
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Security(
+        get_current_principal,
+        scopes=[MACHINE_CONVERSATIONS_SCOPE],
+    ),
     limit: int = Query(50, ge=1, le=100, description="Number of conversations to return"),
     offset: int = Query(0, ge=0, description="Number of conversations to skip"),
     agent_id: str | None = Query(None, description="Filter by agent ID"),
@@ -2070,7 +2076,10 @@ async def list_all_conversations(
 
 @router.get("/counts", response_model=ConversationCountsResponse)
 async def count_conversation_inbox(
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Security(
+        get_current_principal,
+        scopes=[MACHINE_CONVERSATIONS_SCOPE],
+    ),
     agent_id: str | None = Query(None, description="Filter by agent ID"),
     scope: Literal["visible", "tenant"] = Query(
         "visible",

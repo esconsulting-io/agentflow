@@ -13,7 +13,7 @@ from datetime import datetime, timezone
 import time
 from typing import Any, NamedTuple, Protocol
 
-from fastapi import APIRouter, Depends, HTTPException, Path
+from fastapi import APIRouter, Depends, HTTPException, Path, Security
 from fastapi.security import HTTPAuthorizationCredentials
 
 from app.endpoints.chat_configuration_events import (
@@ -75,7 +75,12 @@ from app.endpoints.shared import (
     resolve_memory_policy,
 )
 from app.endpoints.sse_event_shapes import stream_accepted_event, stream_progress_event, stream_run_started_event
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user, security
+from app.middleware.auth0_middleware import (
+    AuthenticatedPrincipal,
+    get_current_principal,
+    get_current_user,
+    security,
+)
 
 # Third-party / framework imports
 from framework.agents.agent_factory import AgentFactory
@@ -1721,7 +1726,10 @@ async def preload_context(
 async def chat_with_agent(
     request: BaseAgentRequest,
     id: str = Path(..., description="The agent ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Security(
+        get_current_principal,
+        scopes=[MACHINE_AGENT_CHAT_SCOPE],
+    ),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> Any:
     """Execute an agent with the given message (tenant-scoped, user or machine auth)."""
@@ -1768,7 +1776,10 @@ async def _build_prewarm_request_context(*, user_id: str) -> RuntimeContext:
 @router.post("/{id}/prewarm", status_code=202)
 async def prewarm_agent_cache(
     id: str = Path(..., description="The agent ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Security(
+        get_current_principal,
+        scopes=[MACHINE_AGENT_CHAT_SCOPE],
+    ),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ) -> dict[str, Any]:
     """Pre-warm the provider prompt cache for an agent's stable prefix.

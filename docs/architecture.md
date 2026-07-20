@@ -21,9 +21,11 @@ HTTP POST /api/v1/agent/{id}/chat      (router in app/endpoints/execution.py)
 TracingMiddleware + SelectiveGZipMiddleware + CORS   (mounted in app/asgi.py)
   |
   v
-Depends(get_current_principal)         (app/middleware/auth0_middleware.py)
+Security(get_current_principal)        (app/middleware/auth0_middleware.py)
   |-- JWT verified via JWKS (user token OR client-credentials machine token)
   |-- User and machine principals resolved from verified JWT claims
+  |-- Service-delegated user exchange requires the route's signed scope
+  |     (unscoped routes reject delegated tokens by default)
   |-- _apply_tenant_context()
   |     -> validate_tenant_name()
   |     -> set_current_tenant()        (framework/database/connection.py)
@@ -77,7 +79,8 @@ check `context.cancellation_token`.
   authZ, then delegate to framework services. `app/endpoints/shared.py`
   holds cross-endpoint helpers. `app/middleware/` owns ASGI/auth
   middleware. `app/endpoints/principal_guards.py` scopes machine
-  principals to specific endpoints.
+  principals to specific endpoints; scoped FastAPI dependencies also keep
+  service-delegated user tokens confined to their signed runtime scopes.
 - `framework/` — the engine. `agents/` (base `Agent`, `SubAgent`,
   `AgentFactory`, `ToolExecutor`, memory, history), `models/` (the
   `Executable` protocol, `Event`, `ExecutionContext`), `tools/`

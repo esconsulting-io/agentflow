@@ -15,7 +15,10 @@ product user row.
 
 from fastapi import HTTPException, status
 
-from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from app.middleware.auth0_middleware import (
+    AuthenticatedPrincipal,
+    is_delegated_user_exchange_principal,
+)
 import config.settings as config_settings
 from config.settings import settings
 from framework.plugins.defaults import SYNCLY_ADMIN_PROVIDER_ID
@@ -33,7 +36,6 @@ MACHINE_LLM_KEY_RESOLVE_SCOPE = "agentflow:llm-key:resolve"
 MACHINE_GOAL_CONTINUATIONS_REQUEST_SCOPE = "agentflow:goals:continuations:request"
 MACHINE_RECOMMENDATIONS_GENERATE_SCOPE = "agentflow:recommendations:generate"
 MACHINE_TENANT_ADMIN_SCOPE = "agentflow:admin"
-AUTH_SERVICE_USER_EXCHANGE_TOKEN_USE = "user_exchange"
 
 # Local-dev convenience: the bypass user from ``_get_dev_user`` has no Auth0
 # token, so we can't call the Core API on its behalf. Treat it as admin so
@@ -186,6 +188,9 @@ async def require_tenant_admin_principal(current_principal: AuthenticatedPrincip
 
     if _user_has_tenant_admin_scope(current_principal):
         return
+
+    if is_delegated_user_exchange_principal(current_principal):
+        raise HTTPException(status_code=status.HTTP_403_FORBIDDEN, detail=detail)
 
     if is_dev_bypass_principal(current_principal):
         return

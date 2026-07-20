@@ -7,7 +7,7 @@ import time
 from typing import Any, Literal, TypeAlias, cast
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Security
 from fastapi.responses import JSONResponse
 import litellm
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_serializer, model_validator
@@ -20,7 +20,11 @@ from app.endpoints.principal_guards import (
     require_user_or_scoped_machine_principal,
 )
 from app.endpoints.shared import SuccessResponse
-from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user
+from app.middleware.auth0_middleware import (
+    AuthenticatedPrincipal,
+    get_current_principal,
+    get_current_user,
+)
 from config.settings import (
     DEFAULT_AGENT_LLM_MODEL,
     DEFAULT_AGENT_LLM_TEMPERATURE,
@@ -333,10 +337,15 @@ def _extract_finish_reason(chunk: Any) -> str | None:
 
 
 @router.post("/chat")
-async def llm_chat(request: LLMChatRequest, current_user: AuthenticatedPrincipal = Depends(get_current_principal)):
-    # Machine tokens must carry the same chat-execution scope as /agent/{id}/chat
-    # and direct tool-run. get_current_principal verifies the token and captures
-    # scopes, but does not enforce endpoint-specific grants.
+async def llm_chat(
+    request: LLMChatRequest,
+    current_user: AuthenticatedPrincipal = Security(
+        get_current_principal,
+        scopes=[MACHINE_AGENT_CHAT_SCOPE],
+    ),
+):
+    # Keep the explicit machine-token guard because the scoped dependency also
+    # accepts normal user principals after constraining delegated user exchange.
     require_user_or_scoped_machine_principal(
         current_user,
         required_scope=MACHINE_AGENT_CHAT_SCOPE,

@@ -5,7 +5,7 @@ from collections.abc import AsyncIterator, Awaitable, Callable
 from typing import Any
 import uuid
 
-from fastapi import Depends, Header, HTTPException, Path
+from fastapi import Depends, Header, HTTPException, Path, Security
 from fastapi.security import HTTPAuthorizationCredentials
 
 from app.endpoints.chat_preparation import (
@@ -60,7 +60,6 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import (
     AuthenticatedPrincipal,
     get_current_principal,
-    get_current_user,
     security,
 )
 from framework.context.tool_context import (
@@ -308,7 +307,10 @@ async def run_tool_directly(
     id: str = Path(..., description="The agent ID"),
     tool_id: str = Path(..., description="The tool ID or name"),
     idempotency_key_header: str | None = Header(None, alias="Idempotency-Key"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_principal),
+    current_user: AuthenticatedPrincipal = Security(
+        get_current_principal,
+        scopes=[MACHINE_AGENT_CHAT_SCOPE],
+    ),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Run a tool directly for a user or an ``agentflow:agent:chat`` machine principal.
@@ -626,13 +628,21 @@ async def run_sub_agent_directly(
     request: SubAgentCallRequest,
     id: str = Path(..., description="The agent ID"),
     subagent_id: str = Path(..., description="The sub-agent ID"),
-    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    current_user: AuthenticatedPrincipal = Security(
+        get_current_principal,
+        scopes=[MACHINE_AGENT_CHAT_SCOPE],
+    ),
     credentials: HTTPAuthorizationCredentials | None = Depends(security),
 ):
     """Run a sub-agent directly with the given message (tenant-scoped with bearer token)."""
     _persisted_conversation_id: str | None = None
     lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
     try:
+        require_user_or_scoped_machine_principal(
+            current_user,
+            required_scope=MACHINE_AGENT_CHAT_SCOPE,
+            detail="Machine token is missing required scope for direct sub-agent execution.",
+        )
         user_settings, agent = await _init_authenticated_request(
             current_user=current_user,
             credentials=credentials,
