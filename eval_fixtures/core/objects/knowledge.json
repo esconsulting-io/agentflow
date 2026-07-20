@@ -1,0 +1,52 @@
+{
+  "description": "Canonical knowledge base, wiki, and memory eval fixtures.",
+  "knowledge_bases": [
+    {
+      "id": "kb-cs-001",
+      "name": "Customer Success",
+      "description": "CS playbooks and onboarding docs"
+    }
+  ],
+  "documents": {
+    "onboarding-playbook": {
+      "eval_description": "Onboarding playbook with 4 steps; answer for KB retrieval scenarios",
+      "kb_id": "kb-cs-001",
+      "uri": "kb://kb-cs-001/onboarding-playbook",
+      "title": "Onboarding Playbook",
+      "content": "Onboarding Playbook\n\n1. Kickoff call\n2. Configure integrations\n3. Train champions\n4. 30-day check-in",
+      "retrieval_excerpt": "1. Kickoff call\n2. Configure integrations\n3. Train champions\n4. 30-day check-in"
+    }
+  },
+  "wiki_pages": {
+    "projects/launch.md": {
+      "eval_description": "Launch checklist wiki page; read and edit scenarios",
+      "updated_at": "2026-07-10T09:00:00+00:00",
+      "content": "# Launch checklist\n\n- Finalize release notes\n- Run accessibility smoke test\n- Publish customer announcement",
+      "edited_content": "# Launch checklist\n\n- Finalize release notes\n- Run accessibility smoke test\n- Publish customer announcement\n- Send stakeholder update",
+      "edited_updated_at": "2026-07-15T10:05:00+00:00"
+    },
+    "projects/q3-planning.md": {
+      "eval_description": "Listed under projects/ but not in initial_state until write_wiki creates notes/q3-planning.md",
+      "list_only": true
+    }
+  },
+  "wiki_listings": {
+    "projects/": {
+      "eval_description": "Directory listing for projects/ wiki path",
+      "entries": ["launch.md", "q3-planning.md"]
+    }
+  },
+  "memories": {
+    "mem-001": {
+      "eval_description": "User prefers bullet-point summaries; save/recall/forget scenarios",
+      "content": "User prefers bullet-point summaries"
+    }
+  },
+  "write_templates": {
+    "notes/q3-planning.md": {
+      "eval_description": "New wiki page created by write_wiki scenario",
+      "content": "Q3 planning outline",
+      "updated_at": "2026-07-15T10:00:00+00:00"
+    }
+  }
+}

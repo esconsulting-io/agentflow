@@ -1,6 +1,8 @@
 from __future__ import annotations
 
 from dataclasses import replace
+import json
+from pathlib import Path
 
 import pytest
 
@@ -525,8 +527,12 @@ async def test_core_fixture_empty_arguments_fall_through_to_default_not_first_ru
         tool_name="search_meetings",
         arguments={},
     )
-    assert meetings["count"] == 2
-    assert {meeting["uuid"] for meeting in meetings["meetings"]} == {"mtg-standup-001", "mtg-globex-001"}
+    assert meetings["count"] == 3
+    assert {meeting["uuid"] for meeting in meetings["meetings"]} == {
+        "mtg-standup-001",
+        "mtg-globex-001",
+        "mtg-adams-001",
+    }
 
     emails = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",
@@ -784,6 +790,12 @@ async def test_core_fixture_world_loads_from_disk():
         arguments={},
     )
     assert result["knowledge_bases"]
+
+
+def test_core_fixture_world_seeds_memories_from_knowledge_objects():
+    world_path = Path(__file__).resolve().parents[3] / "eval_fixtures" / "core" / "world.v1.json"
+    world = json.loads(world_path.read_text(encoding="utf-8"))
+    assert world["initial_state"]["memories"] == ["User prefers bullet-point summaries"]
 
 
 @pytest.mark.asyncio

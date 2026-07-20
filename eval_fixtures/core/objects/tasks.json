@@ -1,0 +1,64 @@
+{
+  "description": "Canonical eval tasks. Evaluators: list_tasks returns open + completed; match by name or uuid.",
+  "tasks": {
+    "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601": {
+      "eval_description": "Open follow-up on Adams Group renewal; used for get/update/complete scenarios",
+      "name": "Follow up on Adams Group renewal",
+      "status": "open",
+      "due_at": "2026-07-18T17:00:00Z",
+      "updated_due_at": "2026-07-17T17:00:00Z",
+      "completion_at": "2026-07-15T12:00:00Z"
+    },
+    "a9b8c7d6-e5f4-4321-9876-543210fedcba": {
+      "eval_description": "Completed archive task; used for delete scenario",
+      "name": "Archive Adams Group pricing notes",
+      "status": "completed",
+      "completed_at": "2026-07-14T10:00:00Z"
+    }
+  },
+  "create_templates": [
+    {
+      "eval_description": "Contract renewal follow-up created next Monday",
+      "uuid": "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823",
+      "name": "Follow up with client about contract renewal",
+      "due_at": "2026-07-21T17:00:00Z",
+      "match_query_contains": "contract renewal"
+    },
+    {
+      "eval_description": "Adams Group 3-day no-reply follow-up",
+      "uuid": "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934",
+      "name": "Follow up if Adams Group does not reply within 3 days",
+      "due_at": "2026-07-18T17:00:00Z",
+      "match_query_contains": "does not reply"
+    },
+    {
+      "eval_description": "Globex 3-day no-response follow-up (record_uuid scoped)",
+      "uuid": "b7c2d8e9-8192-4a5b-6c7d-8e9f0a1b2c3d",
+      "name": "Follow up if Globex Industries does not respond within 3 days",
+      "due_at": "2026-07-18T17:00:00Z",
+      "match_arguments": {"record_uuid": "acc-globex-001"},
+      "match_query_contains": "does not respond"
+    },
+    {
+      "eval_description": "Standup action items task from meeting workflow",
+      "uuid": "f1e2d3c4-b5a6-4789-8abc-def012345678",
+      "name": "Review standup action items",
+      "due_at": "2026-07-16T17:00:00Z",
+      "match_query_contains": "action item"
+    },
+    {
+      "eval_description": "Tasks owed from Adams Group email triage",
+      "uuid": "aabbccdd-eeff-4001-8002-001122334455",
+      "name": "Follow up on Adams Group email commitments",
+      "due_at": "2026-07-18T17:00:00Z",
+      "match_query_contains": "anything i owe"
+    },
+    {
+      "eval_description": "Generic fallback create_task",
+      "uuid": "00000000-0000-4000-8000-000000000099",
+      "name": "Follow-up task",
+      "due_at": "2026-07-18T17:00:00Z",
+      "is_default": true
+    }
+  ]
+}

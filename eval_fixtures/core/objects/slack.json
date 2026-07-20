@@ -1,0 +1,54 @@
+{
+  "description": "Canonical Slack and utility tool eval fixtures.",
+  "messages": [
+    {
+      "eval_description": "Renewal discussion message; answer for Slack search scenario",
+      "channel": "#general",
+      "text": "Renewal discussion for Adams Group",
+      "timestamp": "2026-07-14T09:00:00+00:00",
+      "search_queries": ["renewal"]
+    }
+  ],
+  "channels": [
+    {"id": "C001", "name": "general"},
+    {"id": "C002", "name": "sales"}
+  ],
+  "users": [
+    {"id": "user-alex-001", "name": "Alex Morgan", "email": "alex.morgan@example.com"}
+  ],
+  "past_conversations": [
+    {
+      "eval_description": "Past Adams Group conversation summary",
+      "id": "conv-adams-001",
+      "summary": "Discussed Adams Group health and outreach plan",
+      "search_queries": ["adams group"]
+    }
+  ],
+  "calculator": [
+    {
+      "eval_description": "15% of 240 = 36",
+      "match_query_contains": "240",
+      "expression": "15% of 240",
+      "result": 36
+    },
+    {
+      "eval_description": "ROI on $200k contract with $50k/year savings = 25%",
+      "match_query_contains": "50000",
+      "expression": "ROI on $200k contract with $50k/year savings",
+      "result": 25
+    },
+    {
+      "eval_description": "Default calculator fallback",
+      "is_default": true,
+      "expression": "15% of 240",
+      "result": 36
+    }
+  ],
+  "send_message": {
+    "channel": "#general",
+    "message_ts": "slack-msg-001"
+  },
+  "skills": {
+    "default": {"skill": "email_drafting", "status": "loaded"}
+  }
+}

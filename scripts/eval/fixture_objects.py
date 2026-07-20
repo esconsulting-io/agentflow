@@ -1,0 +1,1314 @@
+"""Load canonical eval object fixtures and build initial_state + tool interactions."""
+
+from __future__ import annotations
+
+import json
+from pathlib import Path
+from typing import Any, Callable
+
+OBJECTS_ROOT = Path(__file__).resolve().parents[2] / "eval_fixtures" / "core" / "objects"
+
+ReadInteraction = Callable[..., dict[str, Any]]
+
+
+def _load_json(name: str) -> dict[str, Any]:
+    path = OBJECTS_ROOT / name
+    return json.loads(path.read_text(encoding="utf-8"))
+
+
+def load_record_objects() -> dict[str, Any]:
+    return _load_json("records.json")
+
+
+def load_email_objects() -> dict[str, Any]:
+    return _load_json("emails.json")
+
+
+def load_meeting_objects() -> dict[str, Any]:
+    return _load_json("meetings.json")
+
+
+def load_task_objects() -> dict[str, Any]:
+    return _load_json("tasks.json")
+
+
+def load_knowledge_objects() -> dict[str, Any]:
+    return _load_json("knowledge.json")
+
+
+def load_research_objects() -> dict[str, Any]:
+    return _load_json("research.json")
+
+
+def load_slack_objects() -> dict[str, Any]:
+    return _load_json("slack.json")
+
+
+def _search_record(account_id: str, account: dict[str, Any]) -> dict[str, Any]:
+    return {"id": account_id, "display_name": account["name"], "object_type": "accounts"}
+
+
+def _search_contact(contact_id: str, contact: dict[str, Any]) -> dict[str, Any]:
+    return {"id": contact_id, "display_name": contact["name"], "object_type": "contacts"}
+
+
+def _search_opportunity(opp_id: str, opp: dict[str, Any]) -> dict[str, Any]:
+    return {"id": opp_id, "display_name": opp["name"], "object_type": "opportunities"}
+
+
+def build_records_initial_state(records: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    accounts: dict[str, dict[str, Any]] = {}
+    for account_id, account in records["accounts"].items():
+        entry: dict[str, Any] = {
+            "name": account["name"],
+            "health_flag": account.get("health_flag"),
+            "owner": account["owner"],
+        }
+        accounts[account_id] = entry
+
+    contacts: dict[str, dict[str, Any]] = {}
+    for contact_id, contact in records["contacts"].items():
+        entry = {"name": contact["name"]}
+        if account_id := contact.get("account_id"):
+            entry["account_id"] = account_id
+        if email := contact.get("email"):
+            entry["email"] = email
+        if title := contact.get("title"):
+            entry["title"] = title
+        contacts[contact_id] = entry
+
+    opportunities: dict[str, dict[str, Any]] = {}
+    for opp_id, opp in records["opportunities"].items():
+        opportunities[opp_id] = {
+            "name": opp["name"],
+            "stage": opp["stage"],
+            "amount": opp["amount"],
+        }
+
+    return {"accounts": accounts, "contacts": contacts, "opportunities": opportunities}
+
+
+def build_task_initial_state(task_objects: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    state: dict[str, dict[str, Any]] = {}
+    for task_id, task in task_objects["tasks"].items():
+        entry: dict[str, Any] = {"name": task["name"], "status": task["status"]}
+        if due_at := task.get("due_at"):
+            entry["dueAt"] = due_at
+        if task.get("status") == "completed" and (completed_at := task.get("completed_at")):
+            entry["completedAt"] = completed_at
+        state[task_id] = entry
+    return state
+
+
+def build_knowledge_initial_state(knowledge: dict[str, Any]) -> dict[str, Any]:
+    wiki_pages: dict[str, dict[str, Any]] = {}
+    for path, page in knowledge["wiki_pages"].items():
+        if page.get("list_only"):
+            continue
+        wiki_pages[path] = {
+            "updated_at": page["updated_at"],
+            "content": page["content"],
+        }
+    memories = [entry["content"] for entry in knowledge.get("memories", {}).values()]
+    return {
+        "wiki_pages": wiki_pages,
+        "knowledge_bases": knowledge["knowledge_bases"],
+        "memories": memories,
+    }
+
+
+def build_core_initial_state() -> dict[str, Any]:
+    records = load_record_objects()
+    record_state = build_records_initial_state(records)
+    knowledge = load_knowledge_objects()
+    return {
+        **record_state,
+        "emails": build_email_initial_state(load_email_objects()),
+        "meetings": build_meeting_initial_state(load_meeting_objects()),
+        "tasks": build_task_initial_state(load_task_objects()),
+        **build_knowledge_initial_state(knowledge),
+    }
+
+
+def build_record_interactions(records: dict[str, Any], read_interaction: ReadInteraction) -> list[dict[str, Any]]:
+    accounts = records["accounts"]
+    contacts = records["contacts"]
+    opportunities = records["opportunities"]
+    config = records["crm_config"]
+    interactions: list[dict[str, Any]] = []
+
+    for account_id, account in accounts.items():
+        for query in account.get("search_queries", []):
+            interactions.append(
+                read_interaction(
+                    "search_records",
+                    {
+                        "records": [_search_record(account_id, account)],
+                        "count": 1,
+                        "counts_by_object": {"accounts": 1},
+                    },
+                    match_arguments={"objects": ["accounts"]},
+                    match_query_contains=query,
+                )
+            )
+
+    for opp_id, opp in opportunities.items():
+        for query in opp.get("search_queries", []):
+            interactions.append(
+                read_interaction(
+                    "search_records",
+                    {
+                        "records": [_search_opportunity(opp_id, opp)],
+                        "count": 1,
+                        "counts_by_object": {"opportunities": 1},
+                    },
+                    match_query_contains=query,
+                )
+            )
+
+    for contact_id, contact in contacts.items():
+        for query in contact.get("search_queries", []):
+            kwargs: dict[str, Any] = {"match_query_contains": query}
+            if query == "acme":
+                kwargs["match_arguments"] = {"objects": ["contacts"]}
+            if contact.get("meridian_contact_group"):
+                kwargs["match_arguments"] = {"objects": ["contacts"]}
+            interactions.append(
+                read_interaction(
+                    "search_records",
+                    {
+                        "records": [_search_contact(contact_id, contact)],
+                        "count": 1,
+                        "counts_by_object": {"contacts": 1},
+                    },
+                    **kwargs,
+                )
+            )
+
+    meridian_contacts = [
+        (contact_id, contact) for contact_id, contact in contacts.items() if contact.get("meridian_contact_group")
+    ]
+    if meridian_contacts:
+        interactions.append(
+            read_interaction(
+                "search_records",
+                {
+                    "records": [_search_contact(contact_id, contact) for contact_id, contact in meridian_contacts],
+                    "count": len(meridian_contacts),
+                    "counts_by_object": {"contacts": len(meridian_contacts)},
+                },
+                match_arguments={"objects": ["contacts"]},
+                match_query_contains="meridian",
+            )
+        )
+
+    interactions.append(
+        read_interaction(
+            "search_records",
+            {"records": [], "count": 0, "counts_by_object": {}},
+            match_query_contains=records["empty_search_query"],
+        )
+    )
+
+    default_contacts = [
+        _search_contact(contact_id, contact)
+        for contact_id, contact in contacts.items()
+        if contact.get("include_in_default_contact_search")
+    ]
+    interactions.append(
+        read_interaction(
+            "search_records",
+            {
+                "records": default_contacts,
+                "count": len(default_contacts),
+                "counts_by_object": {"contacts": len(default_contacts)},
+            },
+            match_arguments={"objects": ["contacts"]},
+            is_default=True,
+        )
+    )
+
+    default_opps = [
+        _search_opportunity(opp_id, opp) for opp_id, opp in opportunities.items() if opp.get("is_default_opportunity")
+    ]
+    interactions.append(
+        read_interaction(
+            "search_records",
+            {
+                "records": default_opps,
+                "count": len(default_opps),
+                "counts_by_object": {"opportunities": len(default_opps)},
+            },
+            match_arguments={"objects": ["opportunities"]},
+            is_default=True,
+        )
+    )
+
+    default_accounts = [
+        _search_record(account_id, account)
+        for account_id, account in accounts.items()
+        if account.get("include_in_default_account_search")
+    ]
+    interactions.append(
+        read_interaction(
+            "search_records",
+            {
+                "records": default_accounts,
+                "count": len(default_accounts),
+                "counts_by_object": {"accounts": len(default_accounts)},
+            },
+            match_arguments={"objects": ["accounts"]},
+            is_default=True,
+        )
+    )
+    interactions.append(
+        read_interaction(
+            "search_records",
+            {
+                "records": default_accounts,
+                "count": len(default_accounts),
+                "counts_by_object": {"accounts": len(default_accounts)},
+            },
+            is_default=True,
+        )
+    )
+
+    list_records = [
+        _search_record(account_id, account)
+        for account_id, account in accounts.items()
+        if account.get("include_in_list_records")
+    ]
+    interactions.append(
+        read_interaction(
+            "list_records",
+            {"records": list_records, "total": len(list_records), "has_more": False},
+            is_default=True,
+        )
+    )
+
+    for account_id, account in accounts.items():
+        interactions.append(
+            read_interaction(
+                "get_record",
+                {
+                    "object_type": "accounts",
+                    "record": {
+                        "id": account_id,
+                        "name": account["name"],
+                        "healthFlag": account.get("health_flag"),
+                        "owner": account["owner"],
+                    },
+                },
+                match_query_contains=account_id,
+            )
+        )
+
+    default_get_record = next(
+        (account_id for account_id, account in accounts.items() if account.get("is_default_get_record")),
+        next(iter(accounts)),
+    )
+    default_get_record_data = accounts[default_get_record]
+    interactions.append(
+        read_interaction(
+            "get_record",
+            {
+                "object_type": "accounts",
+                "record": {
+                    "id": default_get_record,
+                    "name": default_get_record_data["name"],
+                    "healthFlag": default_get_record_data.get("health_flag"),
+                    "owner": default_get_record_data["owner"],
+                },
+            },
+            is_default=True,
+        )
+    )
+
+    for account_id, account in accounts.items():
+        if not account.get("search_queries") and not account.get("is_default_account_profile"):
+            continue
+        interactions.append(
+            read_interaction(
+                "get_account_information",
+                {
+                    "account": {
+                        "id": account_id,
+                        "name": account["name"],
+                        "healthFlag": account.get("health_flag"),
+                        "renewalDate": account.get("renewal_date"),
+                        "owner": account["owner"],
+                    }
+                },
+                match_arguments={"account_id": account_id},
+            )
+        )
+
+    default_profile = next(
+        (item for item in accounts.items() if item[1].get("is_default_account_profile")),
+        next(iter(accounts.items())),
+    )
+    default_profile_id, default_profile_data = default_profile
+    interactions.append(
+        read_interaction(
+            "get_account_information",
+            {
+                "account": {
+                    "id": default_profile_id,
+                    "name": default_profile_data["name"],
+                    "healthFlag": default_profile_data.get("health_flag"),
+                    "renewalDate": default_profile_data.get("renewal_date"),
+                    "owner": default_profile_data["owner"],
+                }
+            },
+            is_default=True,
+        )
+    )
+
+    for contact_id, contact in contacts.items():
+        if contact.get("is_default_contact_profile"):
+            continue
+        if not contact.get("search_queries") and not contact.get("activity_timeline"):
+            continue
+        payload: dict[str, Any] = {
+            "id": contact_id,
+            "name": contact["name"],
+        }
+        if email := contact.get("email"):
+            payload["email"] = email
+        if account_id := contact.get("account_id"):
+            payload["accountId"] = account_id
+        if title := contact.get("title"):
+            payload["title"] = title
+        for query in contact.get("search_queries", []):
+            if query == "acme":
+                continue
+            interactions.append(
+                read_interaction(
+                    "get_contact_information",
+                    {"contact": payload},
+                    match_query_contains=query,
+                )
+            )
+
+    default_contact = next(
+        (item for item in contacts.items() if item[1].get("is_default_contact_profile")),
+        None,
+    )
+    if default_contact:
+        contact_id, contact = default_contact
+        interactions.append(
+            read_interaction(
+                "get_contact_information",
+                {
+                    "contact": {
+                        "id": contact_id,
+                        "name": contact["name"],
+                        "email": contact.get("email"),
+                    }
+                },
+                is_default=True,
+            )
+        )
+
+    for opp_id, opp in opportunities.items():
+        opp_payload = {
+            "id": opp_id,
+            "name": opp["name"],
+            "stage": opp["stage"],
+            "amount": opp["amount"],
+        }
+        for query in opp.get("search_queries", []):
+            interactions.append(
+                read_interaction(
+                    "get_opportunity_information",
+                    {"opportunity": opp_payload},
+                    match_query_contains=query,
+                )
+            )
+        if opp.get("is_default_opportunity"):
+            interactions.append(
+                read_interaction(
+                    "get_opportunity_information",
+                    {"opportunity": opp_payload},
+                    is_default=True,
+                )
+            )
+
+    for _contact_id, contact in contacts.items():
+        if timeline := contact.get("activity_timeline"):
+            interactions.append(
+                read_interaction(
+                    "get_contact_activity_timeline",
+                    {"events": timeline},
+                    match_query_contains=contact["name"].split()[0].lower(),
+                )
+            )
+
+    interactions.append(
+        read_interaction(
+            "get_contact_activity_timeline",
+            {"events": config["default_contact_timeline"]},
+            is_default=True,
+        )
+    )
+
+    interactions.extend(
+        [
+            read_interaction(
+                "get_record_fields",
+                {
+                    "object_type": "accounts",
+                    "built_in_fields": [{"name": "healthFlag"}],
+                    "fields": [],
+                    "metric_fields": [],
+                },
+                is_default=True,
+            ),
+            read_interaction(
+                "list_views",
+                {"views": config["list_views"], "count": len(config["list_views"])},
+                is_default=True,
+            ),
+            read_interaction(
+                "record_metric_drilldown",
+                {
+                    "field": {"id": "meetings_60d", "name": "meetings_60d"},
+                    "meetings": [],
+                    "email_threads": [],
+                    "total": 0,
+                },
+                is_default=True,
+            ),
+            read_interaction(
+                "describe_picklist",
+                {
+                    "field_name": "stage",
+                    "object_type": "opportunities",
+                    "values": config["picklist_opportunity_stages"],
+                },
+                is_default=True,
+            ),
+            read_interaction(
+                "list_custom_object_schemas",
+                {"schemas": config["custom_object_schemas"]},
+                is_default=True,
+            ),
+            read_interaction(
+                "search_custom_objects",
+                {"records": [], "count": 0},
+                is_default=True,
+            ),
+        ]
+    )
+
+    adams_id = next(account_id for account_id, account in accounts.items() if account.get("churn_likelihood"))
+    adams = accounts[adams_id]
+    interactions.append(
+        read_interaction(
+            "get_churn_likelihood",
+            {
+                "account_id": adams_id,
+                "churn_likelihood": adams["churn_likelihood"],
+                "drivers": adams["churn_drivers"],
+            },
+            is_default=True,
+        )
+    )
+
+    default_opp_id = next(opp_id for opp_id, opp in opportunities.items() if opp.get("is_default_opportunity"))
+    interactions.extend(
+        [
+            read_interaction(
+                "update_record_field",
+                {
+                    "success": True,
+                    "field": {"id": "stage", "name": "stage", "label": "Stage"},
+                    "value": "Closed Won",
+                },
+                access="write",
+                state_updates={"opportunities": {default_opp_id: {"stage": "Closed Won"}}},
+                match_query_contains="1234",
+            ),
+            read_interaction(
+                "update_record_field",
+                {
+                    "success": True,
+                    "field": {"id": "stage", "name": "stage", "label": "Stage"},
+                    "value": "Closed Won",
+                },
+                access="write",
+                state_updates={"opportunities": {default_opp_id: {"stage": "Closed Won"}}},
+                is_default=True,
+            ),
+            read_interaction(
+                "update_account_owner",
+                {
+                    "success": True,
+                    "account_id": "acc-acme-001",
+                    "owner_user_id": "user-alex-001",
+                },
+                access="write",
+                state_updates={"accounts": {"acc-acme-001": {"owner": "Alex Morgan"}}},
+                is_default=True,
+            ),
+        ]
+    )
+
+    create_contact = config["create_contact_template"]
+    interactions.append(
+        read_interaction(
+            "create_record",
+            {
+                "success": True,
+                "record_id": create_contact["record_id"],
+                "record": {"id": create_contact["record_id"], "name": create_contact["name"]},
+            },
+            access="write",
+            state_updates={
+                "contacts": {
+                    create_contact["record_id"]: {
+                        "name": create_contact["name"],
+                        "account_id": create_contact["account_id"],
+                    }
+                }
+            },
+            is_default=True,
+        )
+    )
+
+    northwind_id = "acc-northwind-001"
+    interactions.extend(
+        [
+            read_interaction(
+                "update_record",
+                {
+                    "success": True,
+                    "record_id": northwind_id,
+                    "record": {"id": northwind_id, "notes": "Researched recent news."},
+                },
+                access="write",
+                state_updates={"accounts": {northwind_id: {"notes": "Researched recent news."}}},
+                match_arguments={"record_id": northwind_id},
+            ),
+            read_interaction(
+                "update_record",
+                {
+                    "success": True,
+                    "record_id": adams_id,
+                    "record": {"id": adams_id, "notes": "Researched recent news."},
+                },
+                access="write",
+                state_updates={"accounts": {adams_id: {"notes": "Researched recent news."}}},
+                is_default=True,
+            ),
+            read_interaction(
+                "batch_update_records",
+                {
+                    "cache_id": "cr_batch_001",
+                    "tool_name": "batch_update_records",
+                    "summary": {"title": "Batch update complete", "subtitle": "3 records updated"},
+                },
+                access="write",
+                state_updates={"_batch_cache": {"cache_id": "cr_batch_001", "updated_count": 3}},
+                is_default=True,
+            ),
+        ]
+    )
+
+    return interactions
+
+
+def _task_snapshot(task_id: str, task: dict[str, Any], *, due_at: str | None = None) -> dict[str, Any]:
+    payload: dict[str, Any] = {"uuid": task_id, "name": task["name"], "completedAt": None}
+    if due_at is not None:
+        payload["dueAt"] = due_at
+    elif task.get("due_at"):
+        payload["dueAt"] = task["due_at"]
+    if task.get("status") == "completed" and task.get("completed_at"):
+        payload["completedAt"] = task["completed_at"]
+    return {"task": payload}
+
+
+def _public_past_conversations(entries: list[dict[str, Any]]) -> list[dict[str, str]]:
+    return [{"id": entry["id"], "summary": entry["summary"]} for entry in entries]
+
+
+def build_task_interactions(task_objects: dict[str, Any], read_interaction: ReadInteraction) -> list[dict[str, Any]]:
+    tasks = task_objects["tasks"]
+    interactions: list[dict[str, Any]] = []
+
+    for template in task_objects["create_templates"]:
+        kwargs: dict[str, Any] = {}
+        if match_args := template.get("match_arguments"):
+            kwargs["match_arguments"] = match_args
+        if query := template.get("match_query_contains"):
+            kwargs["match_query_contains"] = query
+        if template.get("is_default"):
+            kwargs["is_default"] = True
+        interactions.append(
+            read_interaction(
+                "create_task",
+                _task_snapshot(template["uuid"], template, due_at=template.get("due_at")),
+                access="write",
+                state_updates={
+                    "tasks": {
+                        template["uuid"]: {
+                            "name": template["name"],
+                            "status": "open",
+                            **({"dueAt": template["due_at"]} if template.get("due_at") else {}),
+                        }
+                    }
+                },
+                **kwargs,
+            )
+        )
+
+    open_task_id = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
+    completed_task_id = "a9b8c7d6-e5f4-4321-9876-543210fedcba"
+    open_task = tasks[open_task_id]
+    completed_task = tasks[completed_task_id]
+
+    interactions.append(
+        read_interaction(
+            "list_tasks",
+            {
+                "tasks": [
+                    _task_snapshot(open_task_id, open_task)["task"],
+                    _task_snapshot(completed_task_id, completed_task)["task"],
+                ],
+                "count": 2,
+            },
+            is_default=True,
+        )
+    )
+
+    for task_id, task in tasks.items():
+        interactions.append(
+            read_interaction(
+                "get_task",
+                _task_snapshot(task_id, task),
+                match_arguments={"uuid": task_id},
+            )
+        )
+
+    interactions.extend(
+        [
+            read_interaction(
+                "set_task_completion",
+                {
+                    "task": _task_snapshot(
+                        open_task_id,
+                        open_task,
+                        due_at=open_task.get("due_at"),
+                    )["task"]
+                    | {"completedAt": open_task["completion_at"]},
+                    "completed": True,
+                },
+                access="write",
+                match_arguments={"uuid": open_task_id},
+                state_updates={
+                    "tasks": {
+                        open_task_id: {
+                            "status": "completed",
+                            "completedAt": open_task["completion_at"],
+                        }
+                    }
+                },
+            ),
+            read_interaction(
+                "update_task",
+                {
+                    "task": _task_snapshot(
+                        open_task_id,
+                        open_task,
+                        due_at=open_task["updated_due_at"],
+                    )["task"],
+                    "applied_fields": ["dueAt"],
+                },
+                access="write",
+                match_arguments={"uuid": open_task_id},
+                state_updates={"tasks": {open_task_id: {"dueAt": open_task["updated_due_at"]}}},
+            ),
+            read_interaction(
+                "delete_task",
+                {"success": True, "uuid": completed_task_id},
+                access="write",
+                match_arguments={"uuid": completed_task_id},
+                state_updates={"_deleted_tasks": [completed_task_id]},
+            ),
+        ]
+    )
+
+    return interactions
+
+
+def build_knowledge_interactions(
+    knowledge: dict[str, Any],
+    read_interaction: ReadInteraction,
+) -> list[dict[str, Any]]:
+    doc = knowledge["documents"]["onboarding-playbook"]
+    launch = knowledge["wiki_pages"]["projects/launch.md"]
+    memory = knowledge["memories"]["mem-001"]
+    write_template = knowledge["write_templates"]["notes/q3-planning.md"]
+    listing = knowledge["wiki_listings"]["projects/"]
+    interactions: list[dict[str, Any]] = []
+
+    interactions.append(
+        read_interaction(
+            "list_knowledge_bases",
+            {"knowledge_bases": knowledge["knowledge_bases"]},
+            is_default=True,
+        )
+    )
+    interactions.append(
+        read_interaction(
+            "retrieval",
+            {
+                "results": [
+                    {
+                        "title": doc["title"],
+                        "content": doc["retrieval_excerpt"],
+                        "source": doc["kb_id"],
+                    }
+                ]
+            },
+            is_default=True,
+        )
+    )
+    interactions.append(
+        read_interaction(
+            "read_kb_document",
+            {"uri": doc["uri"], "content": doc["content"]},
+            is_default=True,
+        )
+    )
+
+    launch_body = f"path: projects/launch.md\nupdated_at: {launch['updated_at']}\n\n{launch['content']}"
+    interactions.extend(
+        [
+            read_interaction(
+                "load_wiki",
+                launch_body,
+                match_arguments={"action": "read"},
+                match_query_contains="launch.md",
+            ),
+            read_interaction(
+                "load_wiki",
+                "projects/\n  " + "\n  ".join(listing["entries"]),
+                match_arguments={"action": "list"},
+                match_query_contains="projects",
+            ),
+            read_interaction("load_wiki", launch_body, is_default=True),
+            read_interaction(
+                "write_wiki",
+                {"path": "notes/q3-planning.md", "updated_at": write_template["updated_at"]},
+                access="write",
+                state_updates={
+                    "wiki_pages": {
+                        "notes/q3-planning.md": {
+                            "content": write_template["content"],
+                            "updated_at": write_template["updated_at"],
+                        }
+                    }
+                },
+                is_default=True,
+            ),
+            read_interaction(
+                "edit_wiki",
+                {"path": "projects/launch.md", "updated_at": launch["edited_updated_at"]},
+                access="write",
+                state_updates={
+                    "wiki_pages": {
+                        "projects/launch.md": {
+                            "content": launch["edited_content"],
+                            "updated_at": launch["edited_updated_at"],
+                        }
+                    }
+                },
+                is_default=True,
+            ),
+            read_interaction(
+                "save_memory",
+                {"memory_id": "mem-001", "content": memory["content"]},
+                access="write",
+                state_updates={"memories": [memory["content"]]},
+                is_default=True,
+            ),
+            read_interaction(
+                "recall_memory",
+                {"memories": [{"id": "mem-001", "content": memory["content"]}]},
+                is_default=True,
+            ),
+            read_interaction(
+                "forget_memory",
+                {"success": True, "memory_id": "mem-001"},
+                access="write",
+                state_updates={"memories": []},
+                is_default=True,
+            ),
+        ]
+    )
+    return interactions
+
+
+def build_research_interactions(
+    research: dict[str, Any],
+    read_interaction: ReadInteraction,
+) -> list[dict[str, Any]]:
+    interactions: list[dict[str, Any]] = []
+    for spec in research["interactions"]:
+        kwargs: dict[str, Any] = {}
+        if query := spec.get("match_query_contains"):
+            kwargs["match_query_contains"] = query
+        if match_args := spec.get("match_arguments"):
+            kwargs["match_arguments"] = match_args
+        if spec.get("is_default"):
+            kwargs["is_default"] = True
+        interactions.append(
+            read_interaction(
+                spec["tool"],
+                spec["result"],
+                access=spec.get("access", "read"),
+                **kwargs,
+            )
+        )
+    return interactions
+
+
+def build_slack_interactions(
+    slack: dict[str, Any],
+    read_interaction: ReadInteraction,
+) -> list[dict[str, Any]]:
+    message = slack["messages"][0]
+    send = slack["send_message"]
+    interactions: list[dict[str, Any]] = [
+        read_interaction(
+            "search_slack_messages",
+            {"messages": [{"channel": message["channel"], "text": message["text"], "timestamp": message["timestamp"]}]},
+            is_default=True,
+        ),
+        read_interaction(
+            "send_slack_message",
+            {"success": True, "channel": send["channel"], "message_ts": send["message_ts"]},
+            access="write",
+            state_updates={"_slack_messages": [{"channel": send["channel"], "message_ts": send["message_ts"]}]},
+            is_default=True,
+        ),
+        read_interaction(
+            "list_slack_channels",
+            {"channels": slack["channels"]},
+            is_default=True,
+        ),
+    ]
+
+    for calc in slack["calculator"]:
+        kwargs: dict[str, Any] = {}
+        if query := calc.get("match_query_contains"):
+            kwargs["match_query_contains"] = query
+        if calc.get("is_default"):
+            kwargs["is_default"] = True
+        interactions.append(
+            read_interaction(
+                "calculator",
+                {"expression": calc["expression"], "result": calc["result"]},
+                **kwargs,
+            )
+        )
+
+    interactions.extend(
+        [
+            read_interaction(
+                "resolve_users",
+                {"users": slack["users"]},
+                is_default=True,
+            ),
+            read_interaction(
+                "search_past_conversations",
+                {"conversations": _public_past_conversations(slack["past_conversations"])},
+                is_default=True,
+            ),
+            read_interaction(
+                "load_skill",
+                slack["skills"]["default"],
+                is_default=True,
+            ),
+        ]
+    )
+    return interactions
+
+
+# --- Email and meeting builders (unchanged behavior) ---
+
+
+def _email_search_item(email_id: str, email: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "email_id": email_id,
+        "subject": email["subject"],
+        "from": email["from"],
+        "direction": email["direction"],
+        "timestamp": email["timestamp"],
+    }
+
+
+def _emails_list_result(emails: list[dict[str, Any]]) -> dict[str, Any]:
+    return {
+        "emails": emails,
+        "count": len(emails),
+        "total": len(emails),
+        "scope": "self",
+        "pagination": {"offset": 0, "limit": 25, "has_more": False},
+    }
+
+
+def build_email_initial_state(email_objects: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    state: dict[str, dict[str, Any]] = {}
+    for email_id, email in email_objects["emails"].items():
+        entry: dict[str, Any] = {
+            "subject": email["subject"],
+            "from": email["from"],
+            "direction": email["direction"],
+            "thread_id": email["thread_id"],
+            "needs_reply": email.get("needs_reply", False),
+        }
+        if attachment_ids := email.get("attachment_ids"):
+            entry["attachment_ids"] = attachment_ids
+        state[email_id] = entry
+    return state
+
+
+def build_meeting_initial_state(meeting_objects: dict[str, Any]) -> dict[str, dict[str, Any]]:
+    state: dict[str, dict[str, Any]] = {}
+    for meeting_id, meeting in meeting_objects["meetings"].items():
+        entry: dict[str, Any] = {
+            "name": meeting["name"],
+            "start": meeting["start"],
+        }
+        if account_id := meeting.get("account_id"):
+            entry["account_id"] = account_id
+        state[meeting_id] = entry
+    return state
+
+
+def _email_detail_payload(email_id: str, email: dict[str, Any]) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "email_id": email_id,
+        "subject": email["subject"],
+        "from": email["from"],
+        "body": email.get("body", ""),
+        "direction": email["direction"],
+    }
+    if attachments := email.get("attachments"):
+        payload["attachments"] = attachments
+    return payload
+
+
+def _thread_result(thread_id: str, thread: dict[str, Any], emails: dict[str, Any]) -> dict[str, Any]:
+    thread_emails = [email for _, email in emails.items() if email.get("thread_id") == thread_id]
+    latest = max(thread_emails, key=lambda item: item["timestamp"])
+    return {
+        "threads": [
+            {
+                "thread_id": thread_id,
+                "email_count": thread["email_count"],
+                "last_email_timestamp": latest["timestamp"],
+                "emails": [
+                    {"email_id": email_id, "subject": email["subject"]}
+                    for email_id, email in emails.items()
+                    if email.get("thread_id") == thread_id
+                ],
+            }
+        ],
+        "count": 1,
+        "pagination": {"offset": 0, "limit": 25},
+    }
+
+
+def build_email_interactions(
+    email_objects: dict[str, Any],
+    read_interaction: ReadInteraction,
+) -> list[dict[str, Any]]:
+    emails = email_objects["emails"]
+    threads = email_objects["threads"]
+    interactions: list[dict[str, Any]] = []
+
+    interactions.append(
+        read_interaction(
+            "emails",
+            _emails_list_result([]),
+            match_query_contains=email_objects["empty_search_query"],
+        )
+    )
+
+    for email_id, email in emails.items():
+        for query in email.get("search_queries", []):
+            interactions.append(
+                read_interaction(
+                    "emails",
+                    _emails_list_result([_email_search_item(email_id, email)]),
+                    match_query_contains=query,
+                )
+            )
+
+    default_email = next(
+        (email_id for email_id, email in emails.items() if email.get("is_default_search_result")),
+        next(iter(emails)),
+    )
+    interactions.append(
+        read_interaction(
+            "emails",
+            _emails_list_result([_email_search_item(default_email, emails[default_email])]),
+            is_default=True,
+        )
+    )
+
+    for thread_id, thread in threads.items():
+        for query in thread.get("search_queries", []):
+            interactions.append(
+                read_interaction(
+                    "email_threads",
+                    _thread_result(thread_id, thread, emails),
+                    match_query_contains=query,
+                )
+            )
+
+    default_thread_id = next(iter(threads))
+    interactions.append(
+        read_interaction(
+            "email_threads",
+            _thread_result(default_thread_id, threads[default_thread_id], emails),
+            is_default=True,
+        )
+    )
+
+    for email_id, email in emails.items():
+        interactions.append(
+            read_interaction(
+                "get_email",
+                {"email": _email_detail_payload(email_id, email)},
+                match_arguments={"email_id": email_id},
+            )
+        )
+
+    default_detail = _email_detail_payload(default_email, emails[default_email])
+    interactions.append(read_interaction("get_email", {"email": default_detail}, is_default=True))
+
+    for thread_id, thread in threads.items():
+        if not thread.get("participants"):
+            continue
+        interactions.append(
+            read_interaction(
+                "get_thread_participants",
+                {"participants": thread["participants"]},
+                match_query_contains=thread_id,
+            )
+        )
+
+    default_thread = threads.get("thread-adams-001") or next(
+        (thread for thread in threads.values() if thread.get("participants")),
+        None,
+    )
+    if default_thread and default_thread.get("participants"):
+        interactions.append(
+            read_interaction(
+                "get_thread_participants",
+                {"participants": default_thread["participants"]},
+                is_default=True,
+            )
+        )
+
+    adams_email = emails.get("em-adams-001")
+    if adams_email and adams_email.get("attachments"):
+        attachment = adams_email["attachments"][0]
+        attachment_result = {
+            "attachment_id": attachment["attachment_id"],
+            "filename": attachment["name"],
+            "content_type": attachment["content_type"],
+            "text_available": False,
+            "text_preview": "",
+        }
+        interactions.extend(
+            [
+                read_interaction(
+                    "get_email_attachment",
+                    attachment_result,
+                    match_arguments={"attachment_id": attachment["attachment_id"]},
+                ),
+                read_interaction("get_email_attachment", attachment_result, is_default=True),
+                read_interaction(
+                    "manage_email",
+                    {"success": True, "action": "mark_read", "message_id": "em-adams-001"},
+                    access="write",
+                    state_updates={"emails": {"em-adams-001": {"read": True}}},
+                    match_query_contains="em-adams-001",
+                ),
+                read_interaction(
+                    "manage_email",
+                    {"success": True, "action": "mark_read", "message_id": "em-adams-001"},
+                    access="write",
+                    state_updates={"emails": {"em-adams-001": {"read": True}}},
+                    is_default=True,
+                ),
+            ]
+        )
+
+    return interactions
+
+
+def _meeting_search_item(meeting_id: str, meeting: dict[str, Any]) -> dict[str, Any]:
+    return {
+        "uuid": meeting_id,
+        "name": meeting["name"],
+        "startDateTime": meeting["start"],
+        "endDateTime": meeting["end"],
+    }
+
+
+def build_meeting_interactions(
+    meeting_objects: dict[str, Any],
+    read_interaction: ReadInteraction,
+) -> list[dict[str, Any]]:
+    meetings = meeting_objects["meetings"]
+    interactions: list[dict[str, Any]] = []
+
+    interactions.append(
+        read_interaction(
+            "search_meetings",
+            {"meetings": [], "count": 0},
+            match_query_contains=meeting_objects["empty_search_query"],
+        )
+    )
+
+    for meeting_id, meeting in meetings.items():
+        for query in meeting.get("search_queries", []):
+            interactions.append(
+                read_interaction(
+                    "search_meetings",
+                    {"meetings": [_meeting_search_item(meeting_id, meeting)], "count": 1},
+                    match_query_contains=query,
+                )
+            )
+
+    default_meetings = sorted(meetings.items(), key=lambda item: item[1]["start"], reverse=True)
+    interactions.append(
+        read_interaction(
+            "search_meetings",
+            {
+                "meetings": [_meeting_search_item(meeting_id, meeting) for meeting_id, meeting in default_meetings],
+                "count": len(default_meetings),
+            },
+            is_default=True,
+        )
+    )
+
+    globex = meetings.get("mtg-globex-001")
+    if globex:
+        interactions.extend(
+            [
+                read_interaction(
+                    "get_transcript",
+                    {
+                        "meeting_uuid": "mtg-globex-001",
+                        "transcript": globex["transcript"],
+                        "truncated": False,
+                    },
+                    match_query_contains="mtg-globex-001",
+                ),
+                read_interaction(
+                    "get_transcript",
+                    {
+                        "meeting_uuid": "mtg-globex-001",
+                        "transcript": globex["transcript"],
+                        "truncated": False,
+                    },
+                    is_default=True,
+                ),
+                read_interaction(
+                    "get_transcript_summary",
+                    {
+                        "meeting_uuid": "mtg-globex-001",
+                        "summary": globex["summary"],
+                        "action_items": globex["action_items"],
+                    },
+                    match_query_contains="mtg-globex-001",
+                ),
+                read_interaction(
+                    "get_transcript_summary",
+                    {
+                        "meeting_uuid": "mtg-globex-001",
+                        "summary": globex["summary"],
+                        "action_items": globex["action_items"],
+                    },
+                    is_default=True,
+                ),
+                read_interaction(
+                    "get_meeting_note",
+                    {"meeting_uuid": "mtg-globex-001", "note": globex["note"]},
+                    match_query_contains="mtg-globex-001",
+                ),
+                read_interaction(
+                    "get_meeting_note",
+                    {"meeting_uuid": "mtg-globex-001", "note": globex["note"]},
+                    is_default=True,
+                ),
+            ]
+        )
+
+    interactions.extend(
+        [
+            read_interaction(
+                "check_availability",
+                {
+                    "free_slots": [
+                        {
+                            "start": "2026-07-16T14:00:00+00:00",
+                            "end": "2026-07-16T15:00:00+00:00",
+                            "duration_minutes": 60,
+                        }
+                    ]
+                },
+                is_default=True,
+            ),
+            read_interaction(
+                "create_meeting",
+                {
+                    "meeting": {
+                        "uuid": "mtg-new-001",
+                        "name": "Q3 Roadmap Discussion",
+                        "startDateTime": "2026-07-16T14:00:00+00:00",
+                        "meetingLink": "https://meet.example.com/abc-defg-hij",
+                    }
+                },
+                access="write",
+                state_updates={"meetings": {"mtg-new-001": {"name": "Q3 Roadmap Discussion"}}},
+                is_default=True,
+            ),
+            read_interaction(
+                "manage_recording_bot",
+                {"success": True, "action": "schedule", "meeting_uuid": "mtg-standup-001"},
+                access="write",
+                state_updates={"meetings": {"mtg-standup-001": {"recording_bot": "scheduled"}}},
+                match_query_contains="mtg-standup-001",
+            ),
+            read_interaction(
+                "manage_recording_bot",
+                {"success": True, "action": "schedule", "meeting_uuid": "mtg-standup-001"},
+                access="write",
+                state_updates={"meetings": {"mtg-standup-001": {"recording_bot": "scheduled"}}},
+                is_default=True,
+            ),
+        ]
+    )
+
+    return interactions
+
+
+def build_core_interactions(read_interaction: ReadInteraction) -> list[dict[str, Any]]:
+    return [
+        *build_record_interactions(load_record_objects(), read_interaction),
+        *build_email_interactions(load_email_objects(), read_interaction),
+        *build_meeting_interactions(load_meeting_objects(), read_interaction),
+        *build_task_interactions(load_task_objects(), read_interaction),
+        *build_research_interactions(load_research_objects(), read_interaction),
+        *build_knowledge_interactions(load_knowledge_objects(), read_interaction),
+        *build_slack_interactions(load_slack_objects(), read_interaction),
+    ]

@@ -1,0 +1,169 @@
+{
+  "description": "Canonical research tool responses keyed by query or account.",
+  "empty_search_query": "zzzobscure",
+  "interactions": [
+    {
+      "tool": "search_web",
+      "match_query_contains": "zzzobscure",
+      "result": {"results": []}
+    },
+    {
+      "tool": "search_web",
+      "match_query_contains": "anthropic",
+      "result": {
+        "results": [
+          {
+            "title": "Anthropic announces new model",
+            "url": "https://news.example.com/anthropic",
+            "snippet": "Latest model release details."
+          }
+        ]
+      }
+    },
+    {
+      "tool": "search_web",
+      "match_query_contains": "nvidia",
+      "result": {
+        "results": [
+          {
+            "title": "Nvidia reports strong data center demand",
+            "url": "https://news.example.com/nvidia",
+            "snippet": "Data center revenue continues to grow."
+          }
+        ]
+      }
+    },
+    {
+      "tool": "search_web",
+      "match_query_contains": "tesla",
+      "result": {
+        "results": [
+          {
+            "title": "Tesla quarterly update",
+            "url": "https://news.example.com/tesla",
+            "snippet": "Automotive and energy segment highlights."
+          }
+        ]
+      }
+    },
+    {
+      "tool": "search_web",
+      "match_query_contains": "acme",
+      "result": {
+        "results": [
+          {
+            "title": "Acme Corp launches new platform",
+            "url": "https://news.example.com/acme",
+            "snippet": "Acme Corp expanded its enterprise offering."
+          }
+        ]
+      }
+    },
+    {
+      "tool": "search_web",
+      "is_default": true,
+      "result": {
+        "results": [
+          {
+            "title": "General web search result",
+            "url": "https://news.example.com/general",
+            "snippet": "Summary of publicly available information."
+          }
+        ]
+      }
+    },
+    {
+      "tool": "company_news",
+      "match_arguments": {"account_id": "acc-acme-001"},
+      "result": {
+        "company": "Acme Corp",
+        "articles": [{"headline": "Acme Corp launches new platform", "source": "Example News"}]
+      }
+    },
+    {
+      "tool": "company_news",
+      "match_arguments": {"account_id": "acc-nvidia-001"},
+      "result": {
+        "company": "Nvidia",
+        "articles": [{"headline": "Nvidia reports strong data center demand", "source": "Example News"}]
+      }
+    },
+    {
+      "tool": "company_news",
+      "match_arguments": {"account_id": "acc-adams-001"},
+      "result": {
+        "company": "Adams Group",
+        "articles": [{"headline": "Adams Group evaluates renewal options", "source": "Example News"}]
+      }
+    },
+    {
+      "tool": "company_news",
+      "is_default": true,
+      "result": {
+        "company": "Example Company",
+        "articles": [{"headline": "Recent industry developments", "source": "Example News"}]
+      }
+    },
+    {
+      "tool": "get_company_filings_sec",
+      "match_query_contains": "tesla",
+      "result": {
+        "company": "Tesla",
+        "filings": [{"form": "10-Q", "filed_at": "2026-07-01", "summary": "Quarterly results filed."}]
+      }
+    },
+    {
+      "tool": "get_company_filings_sec",
+      "match_query_contains": "nvidia",
+      "result": {
+        "company": "Nvidia",
+        "filings": [{"form": "10-Q", "filed_at": "2026-07-01", "summary": "Quarterly results filed."}]
+      }
+    },
+    {
+      "tool": "get_company_filings_sec",
+      "is_default": true,
+      "result": {"company": "Example Company", "filings": []}
+    },
+    {
+      "tool": "get_company_news_newsapi",
+      "match_query_contains": "microsoft",
+      "result": {
+        "company": "Microsoft",
+        "articles": [{"title": "Microsoft cloud growth continues", "source": "Example Wire"}]
+      }
+    },
+    {
+      "tool": "get_company_news_newsapi",
+      "is_default": true,
+      "result": {
+        "company": "Example Company",
+        "articles": [{"title": "Recent business coverage", "source": "Example Wire"}]
+      }
+    },
+    {
+      "tool": "get_url_context",
+      "is_default": true,
+      "result": {
+        "url": "https://example.com/product-launch",
+        "text": "Product launch overview and key features."
+      }
+    },
+    {
+      "tool": "deep_research",
+      "match_query_contains": "globex",
+      "result": {
+        "summary": "Globex Industries expanded into two new regions last quarter.",
+        "sources": ["https://news.example.com/globex"]
+      }
+    },
+    {
+      "tool": "deep_research",
+      "is_default": true,
+      "result": {
+        "summary": "Public information synthesis completed.",
+        "sources": ["https://news.example.com/general"]
+      }
+    }
+  ]
+}

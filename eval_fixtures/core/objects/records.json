@@ -1,0 +1,182 @@
+{
+  "description": "Canonical CRM eval records. Evaluators: use search_queries to find records via search_records, or id for get_record/get_account_information.",
+  "empty_search_query": "xyznonexistent",
+  "accounts": {
+    "acc-acme-001": {
+      "eval_description": "Acme Corp; green health; renewal 2026-09-30; main contact is David Park",
+      "name": "Acme Corp",
+      "health_flag": "Green",
+      "owner": "Alex Morgan",
+      "renewal_date": "2026-09-30",
+      "search_queries": ["acme"],
+      "include_in_list_records": true,
+      "include_in_default_account_search": true,
+      "is_default_get_record": true
+    },
+    "acc-adams-001": {
+      "eval_description": "Adams Group; yellow health; no renewal date; moderate churn risk",
+      "name": "Adams Group",
+      "health_flag": "Yellow",
+      "owner": "Alex Morgan",
+      "renewal_date": null,
+      "search_queries": ["adams"],
+      "include_in_list_records": true,
+      "include_in_default_account_search": true,
+      "is_default_account_profile": true,
+      "churn_likelihood": "moderate",
+      "churn_drivers": ["missing renewal date", "low recent engagement"]
+    },
+    "acc-globex-001": {
+      "eval_description": "Globex Industries; green health; renewal 2026-12-31",
+      "name": "Globex Industries",
+      "health_flag": "Green",
+      "owner": "Alex Morgan",
+      "renewal_date": "2026-12-31",
+      "search_queries": ["globex"],
+      "include_in_list_records": true,
+      "include_in_default_account_search": true
+    },
+    "acc-northwind-001": {
+      "eval_description": "Northwind Trading; green health; used for research-then-CRM-update scenario",
+      "name": "Northwind Trading",
+      "health_flag": "Green",
+      "owner": "Alex Morgan",
+      "renewal_date": null,
+      "search_queries": ["northwind"],
+      "include_in_list_records": true
+    },
+    "acc-meridian-001": {
+      "eval_description": "Meridian Labs; green health; 3 contacts for re-engagement scenario",
+      "name": "Meridian Labs",
+      "health_flag": "Green",
+      "owner": "Alex Morgan",
+      "renewal_date": "2026-11-15",
+      "search_queries": ["meridian"],
+      "include_in_list_records": true
+    },
+    "acc-smith-001": {
+      "eval_description": "Smith-Sanders; filler account (not referenced by CORE-100 scenarios)",
+      "name": "Smith-Sanders",
+      "health_flag": null,
+      "owner": "Alex Morgan"
+    },
+    "acc-baker-001": {
+      "eval_description": "Baker-Gonzalez; filler account (not referenced by CORE-100 scenarios)",
+      "name": "Baker-Gonzalez",
+      "health_flag": "Green",
+      "owner": "Alex Morgan"
+    },
+    "acc-nvidia-001": {
+      "eval_description": "Nvidia account; used for research/company news scenarios",
+      "name": "Nvidia",
+      "health_flag": "Green",
+      "owner": "Alex Morgan",
+      "renewal_date": null,
+      "search_queries": ["nvidia"]
+    }
+  },
+  "contacts": {
+    "con-sarah-001": {
+      "eval_description": "Sarah Chen at Adams Group; primary Adams contact",
+      "name": "Sarah Chen",
+      "account_id": "acc-adams-001",
+      "email": "sarah.chen@adams-group.example",
+      "search_queries": ["sarah"],
+      "include_in_default_contact_search": true
+    },
+    "con-john-001": {
+      "eval_description": "John Mitchell; used for meeting scheduling scenario",
+      "name": "John Mitchell",
+      "email": "john@example.com",
+      "is_default_contact_profile": true
+    },
+    "con-bradley-001": {
+      "eval_description": "Bradley Miller at Adams Group; VP Finance; custom activity timeline",
+      "name": "Bradley Miller",
+      "account_id": "acc-adams-001",
+      "title": "VP Finance",
+      "email": "bradley.miller@adams-group.example",
+      "search_queries": ["bradley"],
+      "include_in_default_contact_search": true,
+      "activity_timeline": [
+        {"type": "email", "summary": "Budget review follow-up sent"},
+        {"type": "meeting", "summary": "Finance QBR held 30 days ago"}
+      ]
+    },
+    "con-rebecca-001": {
+      "eval_description": "Rebecca Martinez at Adams Group; filler contact",
+      "name": "Rebecca Martinez",
+      "account_id": "acc-adams-001",
+      "title": "Director of Operations"
+    },
+    "con-david-001": {
+      "eval_description": "David Park at Acme Corp; main Acme contact for renewal scenarios",
+      "name": "David Park",
+      "account_id": "acc-acme-001",
+      "email": "david.park@acme-corp.example",
+      "title": "VP Customer Success",
+      "search_queries": ["david", "acme"],
+      "include_in_default_contact_search": true
+    },
+    "con-elena-001": {
+      "eval_description": "Elena Torres at Meridian Labs; re-engagement candidate",
+      "name": "Elena Torres",
+      "account_id": "acc-meridian-001",
+      "email": "elena.torres@meridian-labs.example",
+      "title": "Director of Product",
+      "search_queries": ["elena"],
+      "meridian_contact_group": true
+    },
+    "con-james-001": {
+      "eval_description": "James Wu at Meridian Labs; re-engagement candidate",
+      "name": "James Wu",
+      "account_id": "acc-meridian-001",
+      "email": "james.wu@meridian-labs.example",
+      "title": "Head of Engineering",
+      "search_queries": ["james"],
+      "meridian_contact_group": true
+    },
+    "con-kim-001": {
+      "eval_description": "Kim Alvarez at Meridian Labs; re-engagement candidate",
+      "name": "Kim Alvarez",
+      "account_id": "acc-meridian-001",
+      "email": "kim.alvarez@meridian-labs.example",
+      "title": "Customer Success Manager",
+      "search_queries": ["kim"],
+      "meridian_contact_group": true
+    }
+  },
+  "opportunities": {
+    "opp-henderson-1234": {
+      "eval_description": "Henderson Enterprise Expansion; deal #1234; Negotiation stage; $120k",
+      "name": "Henderson Enterprise Expansion",
+      "stage": "Negotiation",
+      "amount": 120000,
+      "search_queries": ["henderson", "1234"],
+      "is_default_opportunity": true
+    }
+  },
+  "crm_config": {
+    "default_contact_timeline": [
+      {"type": "email", "summary": "Pricing follow-up sent"},
+      {"type": "meeting", "summary": "QBR held 45 days ago"}
+    ],
+    "list_views": [
+      {
+        "uuid": "view-triage-001",
+        "name": "Weekly Triage",
+        "object_type": "accounts",
+        "access_type": "private"
+      }
+    ],
+    "picklist_opportunity_stages": ["Prospecting", "Negotiation", "Closed Won", "Closed Lost"],
+    "custom_object_schemas": [
+      {"uuid": "schema-support-001", "slug": "support_tickets", "name": "Support Tickets"}
+    ],
+    "create_contact_template": {
+      "record_id": "con-jane-001",
+      "name": "Jane Doe",
+      "account_id": "acc-acme-001"
+    }
+  }
+}

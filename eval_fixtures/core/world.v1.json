@@ -57,6 +57,7 @@
       "con-bradley-001": {
         "name": "Bradley Miller",
         "account_id": "acc-adams-001",
+        "email": "bradley.miller@adams-group.example",
         "title": "VP Finance"
       },
       "con-rebecca-001": {
@@ -106,6 +107,27 @@
         "attachment_ids": [
           "att-001"
         ]
+      },
+      "em-budget-001": {
+        "subject": "Budget proposal follow-up",
+        "from": "sarah.chen@adams-group.example",
+        "direction": "INBOUND",
+        "thread_id": "thread-adams-budget-001",
+        "needs_reply": false
+      },
+      "em-northwind-001": {
+        "subject": "Northwind Trading renewal timeline",
+        "from": "john.mitchell@northwind.example",
+        "direction": "INBOUND",
+        "thread_id": "thread-northwind-001",
+        "needs_reply": true
+      },
+      "em-acme-001": {
+        "subject": "Acme onboarding check-in",
+        "from": "david.park@acme-corp.example",
+        "direction": "INBOUND",
+        "thread_id": "thread-acme-001",
+        "needs_reply": false
       }
     },
     "meetings": {
@@ -117,6 +139,11 @@
         "name": "Globex Q3 Review",
         "start": "2026-07-16T15:00:00+00:00",
         "account_id": "acc-globex-001"
+      },
+      "mtg-adams-001": {
+        "name": "Adams Group QBR",
+        "start": "2026-07-10T14:00:00+00:00",
+        "account_id": "acc-adams-001"
       }
     },
     "tasks": {
@@ -144,7 +171,9 @@
         "description": "CS playbooks and onboarding docs"
       }
     ],
-    "memories": []
+    "memories": [
+      "User prefers bullet-point summaries"
+    ]
   },
   "interactions": [
     {
@@ -273,6 +302,30 @@
       "result": {
         "records": [
           {
+            "id": "acc-nvidia-001",
+            "display_name": "Nvidia",
+            "object_type": "accounts"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "accounts": 1
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "objects": [
+          "accounts"
+        ]
+      },
+      "match_query_contains": "nvidia"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
             "id": "opp-henderson-1234",
             "display_name": "Henderson Enterprise Expansion",
             "object_type": "opportunities"
@@ -360,12 +413,7 @@
         }
       },
       "access": "read",
-      "match_arguments": {
-        "objects": [
-          "contacts"
-        ]
-      },
-      "match_query_contains": "acme"
+      "match_query_contains": "david"
     },
     {
       "tool": "search_records",
@@ -384,7 +432,84 @@
         }
       },
       "access": "read",
-      "match_query_contains": "david"
+      "match_query_contains": "acme",
+      "match_arguments": {
+        "objects": [
+          "contacts"
+        ]
+      }
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "con-elena-001",
+            "display_name": "Elena Torres",
+            "object_type": "contacts"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "contacts": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "elena",
+      "match_arguments": {
+        "objects": [
+          "contacts"
+        ]
+      }
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "con-james-001",
+            "display_name": "James Wu",
+            "object_type": "contacts"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "contacts": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "james",
+      "match_arguments": {
+        "objects": [
+          "contacts"
+        ]
+      }
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "con-kim-001",
+            "display_name": "Kim Alvarez",
+            "object_type": "contacts"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "contacts": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "kim",
+      "match_arguments": {
+        "objects": [
+          "contacts"
+        ]
+      }
     },
     {
       "tool": "search_records",
@@ -419,25 +544,6 @@
         ]
       },
       "match_query_contains": "meridian"
-    },
-    {
-      "tool": "search_records",
-      "arguments": {},
-      "result": {
-        "records": [
-          {
-            "id": "acc-nvidia-001",
-            "display_name": "Nvidia",
-            "object_type": "accounts"
-          }
-        ],
-        "count": 1,
-        "counts_by_object": {
-          "accounts": 1
-        }
-      },
-      "access": "read",
-      "match_query_contains": "nvidia"
     },
     {
       "tool": "search_records",
@@ -644,6 +750,96 @@
       "result": {
         "object_type": "accounts",
         "record": {
+          "id": "acc-globex-001",
+          "name": "Globex Industries",
+          "healthFlag": "Green",
+          "owner": "Alex Morgan"
+        }
+      },
+      "access": "read",
+      "match_query_contains": "acc-globex-001"
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "accounts",
+        "record": {
+          "id": "acc-northwind-001",
+          "name": "Northwind Trading",
+          "healthFlag": "Green",
+          "owner": "Alex Morgan"
+        }
+      },
+      "access": "read",
+      "match_query_contains": "acc-northwind-001"
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "accounts",
+        "record": {
+          "id": "acc-meridian-001",
+          "name": "Meridian Labs",
+          "healthFlag": "Green",
+          "owner": "Alex Morgan"
+        }
+      },
+      "access": "read",
+      "match_query_contains": "acc-meridian-001"
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "accounts",
+        "record": {
+          "id": "acc-smith-001",
+          "name": "Smith-Sanders",
+          "healthFlag": null,
+          "owner": "Alex Morgan"
+        }
+      },
+      "access": "read",
+      "match_query_contains": "acc-smith-001"
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "accounts",
+        "record": {
+          "id": "acc-baker-001",
+          "name": "Baker-Gonzalez",
+          "healthFlag": "Green",
+          "owner": "Alex Morgan"
+        }
+      },
+      "access": "read",
+      "match_query_contains": "acc-baker-001"
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "accounts",
+        "record": {
+          "id": "acc-nvidia-001",
+          "name": "Nvidia",
+          "healthFlag": "Green",
+          "owner": "Alex Morgan"
+        }
+      },
+      "access": "read",
+      "match_query_contains": "acc-nvidia-001"
+    },
+    {
+      "tool": "get_record",
+      "arguments": {},
+      "result": {
+        "object_type": "accounts",
+        "record": {
           "id": "acc-acme-001",
           "name": "Acme Corp",
           "healthFlag": "Green",
@@ -652,23 +848,6 @@
       },
       "access": "read",
       "is_default": true
-    },
-    {
-      "tool": "get_account_information",
-      "arguments": {},
-      "result": {
-        "account": {
-          "id": "acc-globex-001",
-          "name": "Globex Industries",
-          "healthFlag": "Green",
-          "renewalDate": "2026-12-31",
-          "owner": "Alex Morgan"
-        }
-      },
-      "access": "read",
-      "match_arguments": {
-        "account_id": "acc-globex-001"
-      }
     },
     {
       "tool": "get_account_information",
@@ -702,6 +881,40 @@
       "access": "read",
       "match_arguments": {
         "account_id": "acc-adams-001"
+      }
+    },
+    {
+      "tool": "get_account_information",
+      "arguments": {},
+      "result": {
+        "account": {
+          "id": "acc-globex-001",
+          "name": "Globex Industries",
+          "healthFlag": "Green",
+          "renewalDate": "2026-12-31",
+          "owner": "Alex Morgan"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-globex-001"
+      }
+    },
+    {
+      "tool": "get_account_information",
+      "arguments": {},
+      "result": {
+        "account": {
+          "id": "acc-northwind-001",
+          "name": "Northwind Trading",
+          "healthFlag": "Green",
+          "renewalDate": null,
+          "owner": "Alex Morgan"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-northwind-001"
       }
     },
     {
@@ -758,6 +971,20 @@
       "arguments": {},
       "result": {
         "contact": {
+          "id": "con-sarah-001",
+          "name": "Sarah Chen",
+          "email": "sarah.chen@adams-group.example",
+          "accountId": "acc-adams-001"
+        }
+      },
+      "access": "read",
+      "match_query_contains": "sarah"
+    },
+    {
+      "tool": "get_contact_information",
+      "arguments": {},
+      "result": {
+        "contact": {
           "id": "con-bradley-001",
           "name": "Bradley Miller",
           "email": "bradley.miller@adams-group.example",
@@ -767,20 +994,6 @@
       },
       "access": "read",
       "match_query_contains": "bradley"
-    },
-    {
-      "tool": "get_contact_information",
-      "arguments": {},
-      "result": {
-        "contact": {
-          "id": "con-sarah-001",
-          "name": "Sarah Chen",
-          "email": "sarah.chen@adams-group.example",
-          "accountId": "acc-adams-001"
-        }
-      },
-      "access": "read",
-      "match_query_contains": "sarah"
     },
     {
       "tool": "get_contact_information",
@@ -1207,11 +1420,11 @@
       "result": {
         "emails": [
           {
-            "email_id": "em-northwind-001",
-            "subject": "Northwind Trading renewal timeline",
-            "from": "john.mitchell@northwind.example",
+            "email_id": "em-adams-001",
+            "subject": "Re: Pricing question for Adams Group",
+            "from": "sarah.chen@adams-group.example",
             "direction": "INBOUND",
-            "timestamp": "2026-07-13T09:00:00+00:00"
+            "timestamp": "2026-07-14T10:00:00+00:00"
           }
         ],
         "count": 1,
@@ -1224,7 +1437,7 @@
         }
       },
       "access": "read",
-      "match_query_contains": "northwind"
+      "match_query_contains": "adams group"
     },
     {
       "tool": "emails",
@@ -1257,11 +1470,11 @@
       "result": {
         "emails": [
           {
-            "email_id": "em-adams-001",
-            "subject": "Re: Pricing question for Adams Group",
-            "from": "sarah.chen@adams-group.example",
+            "email_id": "em-northwind-001",
+            "subject": "Northwind Trading renewal timeline",
+            "from": "john.mitchell@northwind.example",
             "direction": "INBOUND",
-            "timestamp": "2026-07-14T10:00:00+00:00"
+            "timestamp": "2026-07-13T09:00:00+00:00"
           }
         ],
         "count": 1,
@@ -1274,7 +1487,57 @@
         }
       },
       "access": "read",
-      "match_query_contains": "adams group"
+      "match_query_contains": "northwind"
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [
+          {
+            "email_id": "em-acme-001",
+            "subject": "Acme onboarding check-in",
+            "from": "david.park@acme-corp.example",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-10T08:00:00+00:00"
+          }
+        ],
+        "count": 1,
+        "total": 1,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_query_contains": "acme"
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [
+          {
+            "email_id": "em-acme-001",
+            "subject": "Acme onboarding check-in",
+            "from": "david.park@acme-corp.example",
+            "direction": "INBOUND",
+            "timestamp": "2026-07-10T08:00:00+00:00"
+          }
+        ],
+        "count": 1,
+        "total": 1,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_query_contains": "david park"
     },
     {
       "tool": "emails",
@@ -1307,32 +1570,6 @@
       "result": {
         "threads": [
           {
-            "thread_id": "thread-northwind-001",
-            "email_count": 1,
-            "last_email_timestamp": "2026-07-13T09:00:00+00:00",
-            "emails": [
-              {
-                "email_id": "em-northwind-001",
-                "subject": "Northwind Trading renewal timeline"
-              }
-            ]
-          }
-        ],
-        "count": 1,
-        "pagination": {
-          "offset": 0,
-          "limit": 25
-        }
-      },
-      "access": "read",
-      "match_query_contains": "northwind"
-    },
-    {
-      "tool": "email_threads",
-      "arguments": {},
-      "result": {
-        "threads": [
-          {
             "thread_id": "thread-adams-001",
             "email_count": 2,
             "last_email_timestamp": "2026-07-14T10:00:00+00:00",
@@ -1352,6 +1589,32 @@
       },
       "access": "read",
       "match_query_contains": "adams group"
+    },
+    {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [
+          {
+            "thread_id": "thread-northwind-001",
+            "email_count": 1,
+            "last_email_timestamp": "2026-07-13T09:00:00+00:00",
+            "emails": [
+              {
+                "email_id": "em-northwind-001",
+                "subject": "Northwind Trading renewal timeline"
+              }
+            ]
+          }
+        ],
+        "count": 1,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "match_query_contains": "northwind"
     },
     {
       "tool": "email_threads",
@@ -1409,6 +1672,57 @@
       "arguments": {},
       "result": {
         "email": {
+          "email_id": "em-budget-001",
+          "subject": "Budget proposal follow-up",
+          "from": "sarah.chen@adams-group.example",
+          "body": "Following up on the budget proposal we discussed last week.",
+          "direction": "INBOUND"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "email_id": "em-budget-001"
+      }
+    },
+    {
+      "tool": "get_email",
+      "arguments": {},
+      "result": {
+        "email": {
+          "email_id": "em-northwind-001",
+          "subject": "Northwind Trading renewal timeline",
+          "from": "john.mitchell@northwind.example",
+          "body": "Can we confirm the renewal timeline for our enterprise agreement?",
+          "direction": "INBOUND"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "email_id": "em-northwind-001"
+      }
+    },
+    {
+      "tool": "get_email",
+      "arguments": {},
+      "result": {
+        "email": {
+          "email_id": "em-acme-001",
+          "subject": "Acme onboarding check-in",
+          "from": "david.park@acme-corp.example",
+          "body": "Quick check-in on the onboarding milestones we agreed to last month.",
+          "direction": "INBOUND"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "email_id": "em-acme-001"
+      }
+    },
+    {
+      "tool": "get_email",
+      "arguments": {},
+      "result": {
+        "email": {
           "email_id": "em-adams-001",
           "subject": "Re: Pricing question for Adams Group",
           "from": "sarah.chen@adams-group.example",
@@ -1441,6 +1755,21 @@
       },
       "access": "read",
       "match_query_contains": "thread-adams-001"
+    },
+    {
+      "tool": "get_thread_participants",
+      "arguments": {},
+      "result": {
+        "participants": [
+          {
+            "name": "John Mitchell",
+            "email": "john.mitchell@northwind.example",
+            "account_id": "acc-northwind-001"
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "thread-northwind-001"
     },
     {
       "tool": "get_thread_participants",
@@ -1554,6 +1883,23 @@
       "result": {
         "meetings": [
           {
+            "uuid": "mtg-standup-001",
+            "name": "Daily Standup",
+            "startDateTime": "2026-07-15T13:00:00+00:00",
+            "endDateTime": "2026-07-15T13:30:00+00:00"
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_query_contains": "daily standup"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
             "uuid": "mtg-globex-001",
             "name": "Globex Q3 Review",
             "startDateTime": "2026-07-16T15:00:00+00:00",
@@ -1571,6 +1917,40 @@
       "result": {
         "meetings": [
           {
+            "uuid": "mtg-adams-001",
+            "name": "Adams Group QBR",
+            "startDateTime": "2026-07-10T14:00:00+00:00",
+            "endDateTime": "2026-07-10T15:00:00+00:00"
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_query_contains": "adams"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
+            "uuid": "mtg-adams-001",
+            "name": "Adams Group QBR",
+            "startDateTime": "2026-07-10T14:00:00+00:00",
+            "endDateTime": "2026-07-10T15:00:00+00:00"
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_query_contains": "adams group qbr"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
             "uuid": "mtg-globex-001",
             "name": "Globex Q3 Review",
             "startDateTime": "2026-07-16T15:00:00+00:00",
@@ -1581,9 +1961,15 @@
             "name": "Daily Standup",
             "startDateTime": "2026-07-15T13:00:00+00:00",
             "endDateTime": "2026-07-15T13:30:00+00:00"
+          },
+          {
+            "uuid": "mtg-adams-001",
+            "name": "Adams Group QBR",
+            "startDateTime": "2026-07-10T14:00:00+00:00",
+            "endDateTime": "2026-07-10T15:00:00+00:00"
           }
         ],
-        "count": 2
+        "count": 3
       },
       "access": "read",
       "is_default": true
@@ -1646,6 +2032,26 @@
             "item": "Confirm training dates"
           }
         ]
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "get_meeting_note",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-globex-001",
+        "note": "Customer asked for revised renewal terms and training dates."
+      },
+      "access": "read",
+      "match_query_contains": "mtg-globex-001"
+    },
+    {
+      "tool": "get_meeting_note",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-globex-001",
+        "note": "Customer asked for revised renewal terms and training dates."
       },
       "access": "read",
       "is_default": true
@@ -1684,26 +2090,6 @@
           }
         }
       },
-      "is_default": true
-    },
-    {
-      "tool": "get_meeting_note",
-      "arguments": {},
-      "result": {
-        "meeting_uuid": "mtg-globex-001",
-        "note": "Customer asked for revised renewal terms and training dates."
-      },
-      "access": "read",
-      "match_query_contains": "mtg-globex-001"
-    },
-    {
-      "tool": "get_meeting_note",
-      "arguments": {},
-      "result": {
-        "meeting_uuid": "mtg-globex-001",
-        "note": "Customer asked for revised renewal terms and training dates."
-      },
-      "access": "read",
       "is_default": true
     },
     {
@@ -1826,7 +2212,6 @@
         }
       },
       "access": "write",
-      "match_query_contains": "action item",
       "state_updates": {
         "tasks": {
           "f1e2d3c4-b5a6-4789-8abc-def012345678": {
@@ -1835,7 +2220,8 @@
             "dueAt": "2026-07-16T17:00:00Z"
           }
         }
-      }
+      },
+      "match_query_contains": "action item"
     },
     {
       "tool": "create_task",
@@ -1849,7 +2235,6 @@
         }
       },
       "access": "write",
-      "match_query_contains": "anything i owe",
       "state_updates": {
         "tasks": {
           "aabbccdd-eeff-4001-8002-001122334455": {
@@ -1858,7 +2243,8 @@
             "dueAt": "2026-07-18T17:00:00Z"
           }
         }
-      }
+      },
+      "match_query_contains": "anything i owe"
     },
     {
       "tool": "create_task",
@@ -1872,7 +2258,6 @@
         }
       },
       "access": "write",
-      "is_default": true,
       "state_updates": {
         "tasks": {
           "00000000-0000-4000-8000-000000000099": {
@@ -1881,7 +2266,8 @@
             "dueAt": "2026-07-18T17:00:00Z"
           }
         }
-      }
+      },
+      "is_default": true
     },
     {
       "tool": "list_tasks",
@@ -2517,6 +2903,16 @@
       "is_default": true
     },
     {
+      "tool": "load_skill",
+      "arguments": {},
+      "result": {
+        "skill": "email_drafting",
+        "status": "loaded"
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
       "tool": "load_artifact_spec",
       "arguments": {},
       "result": "**Email Draft:**\n`<draft_email><to>...</to><subject>...</subject><body>...</body></draft_email>`\nRequired for send-ready drafts: to, subject, body. Optional: cc, bcc, attachments, reply_to_email_id, thread_id, in_reply_to, references.\nRecipient rule: use grounded email addresses; they do not need to exist as CRM contacts. A valid address\nfrom the user, current draft, provided context, or thread is enough. If only a name/account/role is known,\nresolve the address first (for example with `search_records(..., objects=[\"contacts\"])`,\n`get_contact_information`, or thread participants). If ambiguous, ask instead of guessing.\nFor replies in an existing thread, include the canonical reply target so the draft lands in the correct thread:\n- `<thread_id>provider thread ID</thread_id>` (from email_threads or get_email)\n- `<reply_to_email_id>Syncly email_id of the email being replied to</reply_to_email_id>`\nUse `<in_reply_to>` / `<references>` only as fallback threading fields when no Syncly reply target is available.\nWhen attachments are relevant, include attachment filenames from user-uploaded conversation files.\nPreferred attachments format: `<attachments>[{\"file_id\":\"...\",\"name\":\"...\"}]</attachments>`; fallback: comma-separated names.\nTo attach a self-generated report, magazine, or cached query result, first call `save_as_file(ref=\"art_xxx\", format=...)` \u2014 the artifact's system-event hint names its valid formats \u2014 to get a `file_id`, then include `{\"file_id\": <returned>, \"name\": <returned>}` in the attachments array.\nOr use the short form `{\"art_id\": \"art_xxx\", \"format\": \"docx\"}` \u2014 the system auto-materializes it server-side.\nTo revise: add `id=\"art_xxx\"` attribute.",
@@ -2565,16 +2961,6 @@
       "tool": "load_artifact_spec",
       "arguments": {},
       "result": "Follow the available_artifacts catalog tag contract for the requested artifact type.",
-      "access": "read",
-      "is_default": true
-    },
-    {
-      "tool": "load_skill",
-      "arguments": {},
-      "result": {
-        "skill": "email_drafting",
-        "status": "loaded"
-      },
       "access": "read",
       "is_default": true
     }

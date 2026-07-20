@@ -1,0 +1,96 @@
+{
+  "description": "Canonical eval email fixtures. Evaluators: use search_queries to find the right email via the emails tool, or email_id for get_email.",
+  "threads": {
+    "thread-adams-001": {
+      "eval_description": "Adams Group pricing thread (2 messages; latest is em-adams-001)",
+      "account_id": "acc-adams-001",
+      "email_count": 2,
+      "search_queries": ["adams group"],
+      "participants": [
+        {
+          "name": "Sarah Chen",
+          "email": "sarah.chen@adams-group.example",
+          "account_id": "acc-adams-001"
+        }
+      ]
+    },
+    "thread-northwind-001": {
+      "eval_description": "Northwind Trading renewal thread (1 message)",
+      "account_id": "acc-northwind-001",
+      "email_count": 1,
+      "search_queries": ["northwind"],
+      "participants": [
+        {
+          "name": "John Mitchell",
+          "email": "john.mitchell@northwind.example",
+          "account_id": "acc-northwind-001"
+        }
+      ]
+    }
+  },
+  "emails": {
+    "em-adams-001": {
+      "eval_description": "Latest Adams Group email from Sarah Chen about pricing; has pricing.pdf attachment; needs reply",
+      "subject": "Re: Pricing question for Adams Group",
+      "from": "sarah.chen@adams-group.example",
+      "from_name": "Sarah Chen",
+      "direction": "INBOUND",
+      "timestamp": "2026-07-14T10:00:00+00:00",
+      "thread_id": "thread-adams-001",
+      "account_id": "acc-adams-001",
+      "needs_reply": true,
+      "body": "Can you confirm whether the renewal pricing holds for our current seat count?",
+      "attachment_ids": ["att-001"],
+      "attachments": [
+        {
+          "attachment_id": "att-001",
+          "name": "pricing.pdf",
+          "content_type": "application/pdf",
+          "size_bytes": 245760
+        }
+      ],
+      "search_queries": ["adams group"],
+      "is_default_search_result": true
+    },
+    "em-budget-001": {
+      "eval_description": "Earlier budget proposal email from Sarah Chen (not the Adams pricing thread)",
+      "subject": "Budget proposal follow-up",
+      "from": "sarah.chen@adams-group.example",
+      "from_name": "Sarah Chen",
+      "direction": "INBOUND",
+      "timestamp": "2026-07-12T11:00:00+00:00",
+      "thread_id": "thread-adams-budget-001",
+      "account_id": "acc-adams-001",
+      "needs_reply": false,
+      "body": "Following up on the budget proposal we discussed last week.",
+      "search_queries": ["budget proposal"]
+    },
+    "em-northwind-001": {
+      "eval_description": "Northwind Trading renewal timeline email from John Mitchell",
+      "subject": "Northwind Trading renewal timeline",
+      "from": "john.mitchell@northwind.example",
+      "from_name": "John Mitchell",
+      "direction": "INBOUND",
+      "timestamp": "2026-07-13T09:00:00+00:00",
+      "thread_id": "thread-northwind-001",
+      "account_id": "acc-northwind-001",
+      "needs_reply": true,
+      "body": "Can we confirm the renewal timeline for our enterprise agreement?",
+      "search_queries": ["northwind"]
+    },
+    "em-acme-001": {
+      "eval_description": "Oldest email in the inbox; Acme Corp onboarding check-in from David Park",
+      "subject": "Acme onboarding check-in",
+      "from": "david.park@acme-corp.example",
+      "from_name": "David Park",
+      "direction": "INBOUND",
+      "timestamp": "2026-07-10T08:00:00+00:00",
+      "thread_id": "thread-acme-001",
+      "account_id": "acc-acme-001",
+      "needs_reply": false,
+      "body": "Quick check-in on the onboarding milestones we agreed to last month.",
+      "search_queries": ["acme", "david park"]
+    }
+  },
+  "empty_search_query": "nowhere.invalid"
+}
