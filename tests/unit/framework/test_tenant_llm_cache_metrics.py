@@ -287,6 +287,7 @@ async def test_update_model_preferences_filters_to_active_configuration():
         return_value=SimpleNamespace(
             mode="platform",
             disabled_providers=frozenset(),
+            enabled_models=frozenset(),
             disabled_models=frozenset(),
         )
     )

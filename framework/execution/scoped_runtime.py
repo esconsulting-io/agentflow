@@ -143,6 +143,7 @@ def apply_runtime_model_policy_overlay(
         mode=policy.mode,
         configured_providers=policy.configured_providers,
         allowed_models=overlay.allowed_models if overlay.allowed_models is not None else policy.allowed_models,
+        enabled_models=policy.enabled_models,
         disabled_providers=(
             overlay.disabled_providers if overlay.disabled_providers is not None else policy.disabled_providers
         ),

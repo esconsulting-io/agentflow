@@ -23,8 +23,8 @@ def test_openrouter_model_option_is_chat_only() -> None:
     assert option.supported_reasoning_efforts is None
 
 
-def test_byo_model_option_openapi_contract_includes_tool_capability() -> None:
-    schema = llm_endpoint.BYOModelOption.model_json_schema()
+def test_llm_model_option_openapi_contract_includes_tool_capability() -> None:
+    schema = llm_endpoint.LLMModelOption.model_json_schema()
 
     assert schema["properties"]["supports_tools"]["type"] == "boolean"
     assert "supports_tools" in schema["required"]

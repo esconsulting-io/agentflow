@@ -20,9 +20,13 @@ from framework.database._sqlstate import PG_UNDEFINED_COLUMN, PG_UNDEFINED_TABLE
 from framework.database.connection import get_database, tenant_context
 from framework.database.migration_models import LLMConfigurationModel
 from framework.llm.model_registry import (
+    get_agentflow_model_catalog_ids,
+    get_default_enabled_model_ids,
     get_known_model_ids,
+    get_model_category,
     get_model_provider,
     get_supported_model_ids,
+    is_agentflow_model_catalog_id,
     sort_model_ids_for_display,
     supports_json_schema_response_format,
     supports_tools,
@@ -81,8 +85,11 @@ EXTRA_BYO_MODELS_BY_PROVIDER: dict[str, frozenset[str]] = {
         if model
     ),
 }
-BYOModelCategory = Literal["chat", "embedding", "rerank"]
-
+_PLATFORM_NON_CHAT_MODEL_IDS = frozenset(
+    model
+    for model in [*get_supported_model_ids(), DEFAULT_EMBEDDING_MODEL]
+    if model and get_model_category(model) != "chat"
+)
 __all__ = [
     "BEDROCK_AUTH_MODE_API_KEY",
     "BEDROCK_AUTH_MODE_AWS_CREDENTIALS",
@@ -98,12 +105,9 @@ __all__ = [
     "TenantModelPolicy",
     "TenantModelPolicyError",
     "bedrock_litellm_params",
-    "byo_model_category",
     "get_supported_byo_model_ids",
     "get_supported_provider_ids",
     "get_tenant_llm_service",
-    "is_byo_chat_model",
-    "is_byo_embedding_model",
     "is_supported_provider_id",
     "openrouter_litellm_params",
     "resolve_tenant_api_key",
@@ -112,28 +116,12 @@ __all__ = [
 ]
 
 
-def byo_model_category(model_id: str) -> BYOModelCategory:
-    normalized = model_id.split("/", 1)[-1].lower()
-    if "embedding" in normalized:
-        return "embedding"
-    if "rerank" in normalized:
-        return "rerank"
-    return "chat"
-
-
-def is_byo_embedding_model(model_id: str) -> bool:
-    return byo_model_category(model_id) == "embedding"
-
-
-def is_byo_chat_model(model_id: str) -> bool:
-    return byo_model_category(model_id) == "chat"
-
-
 @dataclass(frozen=True)
 class TenantModelPolicy:
     mode: Literal["platform", "byo"]
     configured_providers: frozenset[str]
     allowed_models: frozenset[str]
+    enabled_models: frozenset[str] = field(default_factory=lambda: frozenset(get_default_enabled_model_ids()))
     disabled_providers: frozenset[str] = field(default_factory=frozenset)
     disabled_models: frozenset[str] = field(default_factory=frozenset)
 
@@ -146,7 +134,13 @@ class TenantModelPolicy:
 
     def is_model_enabled(self, model: str) -> bool:
         provider = get_model_provider(model, default="")
-        return self.is_provider_enabled(provider) and model not in self.disabled_models
+        if not self.is_provider_enabled(provider) or model in self.disabled_models:
+            return False
+        if get_model_category(model) == "chat" and (
+            model not in self.enabled_models or not is_agentflow_model_catalog_id(model)
+        ):
+            return False
+        return not self.uses_byo or model in self.allowed_models
 
 
 @dataclass(frozen=True)
@@ -165,6 +159,7 @@ class ResolvedLiteLLMCredentials:
 class _TenantModelPolicyState:
     mode: Literal["platform", "byo"]
     disabled_providers: frozenset[str]
+    enabled_models: frozenset[str]
     disabled_models: frozenset[str]
 
 
@@ -173,7 +168,7 @@ class TenantModelPolicyError(RuntimeError):
 
 
 def get_supported_byo_model_ids(provider: str | None = None) -> list[str]:
-    """Return model ids admins may include in a BYO model policy."""
+    """Return model IDs accepted in persisted BYO policy allowlists."""
     model_ids = set(get_known_model_ids())
     for extra_models in EXTRA_BYO_MODELS_BY_PROVIDER.values():
         model_ids.update(extra_models)
@@ -309,7 +304,7 @@ class TenantLLMService:
                 raise ValueError(f"Unsupported model for BYO policy: {model!r}")
             if not TenantLLMService._model_matches_provider(model, provider):
                 raise ValueError(f"Model {model!r} does not belong to provider {provider!r}")
-            if is_byo_chat_model(model) and not has_model_pricing(model):
+            if get_model_category(model) == "chat" and not has_model_pricing(model):
                 raise ValueError(f"Model {model!r} does not have configured pricing.")
             if model in validated:
                 raise ValueError(f"Duplicate BYO model id: {model!r}")
@@ -322,7 +317,7 @@ class TenantLLMService:
         *,
         field_name: str,
         item_label: str,
-        supported_ids: set[str] | frozenset[str],
+        supported_ids: set[str] | frozenset[str] | None,
     ) -> list[str]:
         if not isinstance(values, list):
             raise ValueError(f"{field_name} must be a list.")
@@ -336,7 +331,7 @@ class TenantLLMService:
                 raise ValueError(f"{item_label} id cannot be empty.")
             if value != value.strip():
                 raise ValueError(f"{item_label} id cannot include leading or trailing whitespace.")
-            if value not in supported_ids:
+            if supported_ids is not None and value not in supported_ids:
                 raise ValueError(f"Unsupported {item_label} id: {value!r}")
             if value in seen:
                 raise ValueError(f"Duplicate {item_label} id: {value!r}")
@@ -354,46 +349,91 @@ class TenantLLMService:
         )
 
     @staticmethod
-    def _validate_disabled_model_ids(models: object) -> list[str]:
-        supported = set(get_known_model_ids())
-        if DEFAULT_EMBEDDING_MODEL:
-            supported.add(DEFAULT_EMBEDDING_MODEL)
+    def _validate_enabled_model_ids(models: object) -> list[str]:
         return TenantLLMService._validate_exact_id_list(
             models,
+            field_name="enabled_models",
+            item_label="enabled model",
+            supported_ids=set(get_agentflow_model_catalog_ids()),
+        )
+
+    @staticmethod
+    def _validate_persisted_enabled_model_ids(models: object) -> list[str]:
+        return TenantLLMService._validate_exact_id_list(
+            models,
+            field_name="enabled_models",
+            item_label="enabled model",
+            supported_ids=None,
+        )
+
+    @staticmethod
+    def _enabled_models_from_legacy_disabled_models(
+        enabled_models: list[str],
+        disabled_models: list[str],
+    ) -> list[str]:
+        """Convert a legacy deny-list write without granting newly cataloged models."""
+        return sort_model_ids_for_display(
+            (set(get_default_enabled_model_ids()) | set(enabled_models)) - set(disabled_models)
+        )
+
+    @classmethod
+    def _validate_legacy_disabled_model_ids(
+        cls,
+        disabled_models: object,
+    ) -> list[str]:
+        """Validate the previous availability contract during rollout."""
+        legacy_model_ids = set(get_known_model_ids()) | set(get_supported_byo_model_ids())
+        validated_disabled_models = cls._validate_exact_id_list(
+            disabled_models,
             field_name="disabled_models",
             item_label="disabled model",
-            supported_ids=supported,
+            supported_ids=legacy_model_ids,
         )
+        if DEFAULT_EMBEDDING_MODEL in validated_disabled_models:
+            raise ValueError(
+                f"Model availability must keep the default embedding model enabled: {DEFAULT_EMBEDDING_MODEL}"
+            )
+        return validated_disabled_models
+
+    @classmethod
+    def _legacy_non_chat_disabled_model_ids(cls, models: object) -> list[str]:
+        """Convert the rollout-era deny-list to its remaining non-chat restrictions."""
+        return [
+            model
+            for model in cls._validate_exact_id_list(
+                models,
+                field_name="disabled_models",
+                item_label="disabled model",
+                supported_ids=None,
+            )
+            if get_model_category(model) != "chat"
+        ]
 
     @classmethod
     def _validate_model_availability(
         cls,
         *,
         disabled_providers: object,
-        disabled_models: object,
+        enabled_models: object,
     ) -> tuple[list[str], list[str]]:
         disabled_provider_ids = cls._validate_disabled_provider_ids(disabled_providers)
-        disabled_model_ids = cls._validate_disabled_model_ids(disabled_models)
+        enabled_model_ids = cls._validate_enabled_model_ids(enabled_models)
         disabled_provider_set = set(disabled_provider_ids)
-        disabled_model_set = set(disabled_model_ids)
 
         if DEFAULT_EMBEDDING_MODEL:
             embedding_provider = get_model_provider(DEFAULT_EMBEDDING_MODEL, default="")
-            if embedding_provider in disabled_provider_set or DEFAULT_EMBEDDING_MODEL in disabled_model_set:
+            if embedding_provider in disabled_provider_set:
                 raise ValueError(
                     f"Model availability must keep the default embedding model enabled: {DEFAULT_EMBEDDING_MODEL}"
                 )
 
         has_enabled_chat_model = any(
-            is_byo_chat_model(model)
-            and model not in disabled_model_set
-            and get_model_provider(model, default="") not in disabled_provider_set
-            for model in get_supported_model_ids()
+            get_model_provider(model, default="") not in disabled_provider_set for model in enabled_model_ids
         )
         if not has_enabled_chat_model:
             raise ValueError("Model availability must leave at least one chat model enabled.")
 
-        return disabled_provider_ids, disabled_model_ids
+        return disabled_provider_ids, enabled_model_ids
 
     @staticmethod
     def _key_metadata(api_key: str) -> tuple[str, str]:
@@ -432,8 +472,6 @@ class TenantLLMService:
             configured_providers.add(provider)
 
             explicit_allowed = config.allowed_models
-            if explicit_allowed is None:
-                explicit_allowed = []
             if not isinstance(explicit_allowed, list):
                 raise ValueError(f"allowed_models for provider {provider!r} must be a list.")
 
@@ -459,12 +497,14 @@ class TenantLLMService:
         policy: TenantModelPolicy,
         *,
         disabled_providers: frozenset[str],
+        enabled_models: frozenset[str],
         disabled_models: frozenset[str],
     ) -> TenantModelPolicy:
         return TenantModelPolicy(
             mode=policy.mode,
             configured_providers=policy.configured_providers,
             allowed_models=policy.allowed_models,
+            enabled_models=enabled_models,
             disabled_providers=disabled_providers,
             disabled_models=disabled_models,
         )
@@ -475,13 +515,13 @@ class TenantLLMService:
 
         enabled_models = frozenset(model for model in policy.allowed_models if policy.is_model_enabled(model))
 
-        if not any(is_byo_chat_model(model) for model in enabled_models):
+        if not any(get_model_category(model) == "chat" for model in enabled_models):
             raise ValueError("BYO mode requires at least one chat model in the tenant model allowlist.")
 
         if DEFAULT_EMBEDDING_MODEL:
             embedding_provider = get_model_provider(DEFAULT_EMBEDDING_MODEL, default="")
             has_embedding_model = any(
-                get_model_provider(model, default="") == embedding_provider and is_byo_embedding_model(model)
+                get_model_provider(model, default="") == embedding_provider and get_model_category(model) == "embedding"
                 for model in enabled_models
             )
             if not has_embedding_model:
@@ -513,7 +553,7 @@ class TenantLLMService:
         result = await session.execute(
             sa.text(
                 """
-                SELECT llm_key_mode, llm_disabled_providers, llm_disabled_models
+                SELECT llm_key_mode, llm_disabled_providers, llm_enabled_models, llm_disabled_models
                 FROM tenant_config
                 WHERE id = CAST(:id AS UUID)
                 FOR UPDATE
@@ -522,13 +562,13 @@ class TenantLLMService:
             {"id": _TENANT_CONFIG_SINGLETON_ID},
         )
         row = result.one()
-        disabled_providers, disabled_models = self._validate_model_availability(
-            disabled_providers=row[1] if row[1] is not None else [],
-            disabled_models=row[2] if row[2] is not None else [],
-        )
+        disabled_providers = self._validate_disabled_provider_ids(row[1])
+        enabled_models = self._validate_persisted_enabled_model_ids(row[2])
+        disabled_models = self._legacy_non_chat_disabled_model_ids(row[3])
         return _TenantModelPolicyState(
             mode="byo" if row[0] == "byo" else "platform",
             disabled_providers=frozenset(disabled_providers),
+            enabled_models=frozenset(enabled_models),
             disabled_models=frozenset(disabled_models),
         )
 
@@ -552,6 +592,7 @@ class TenantLLMService:
         policy = self._with_model_availability(
             policy,
             disabled_providers=policy_state.disabled_providers,
+            enabled_models=policy_state.enabled_models,
             disabled_models=policy_state.disabled_models,
         )
         try:
@@ -588,49 +629,62 @@ class TenantLLMService:
             return "byo" if await self._tenant_has_active_keys_uncached(tenant_id) else "platform"
         return "byo" if mode == "byo" else "platform"
 
-    async def _get_model_availability(self, tenant_id: str) -> tuple[frozenset[str], frozenset[str]]:
+    async def _get_model_availability(
+        self,
+        tenant_id: str,
+    ) -> tuple[frozenset[str], frozenset[str], frozenset[str]]:
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
-            try:
-                result = await session.execute(
-                    sa.text(
-                        """
-                        SELECT llm_disabled_providers, llm_disabled_models
-                        FROM tenant_config
-                        WHERE id = CAST(:id AS UUID)
-                        """
-                    ),
-                    {"id": _TENANT_CONFIG_SINGLETON_ID},
-                )
-                row = result.first()
-            except ProgrammingError as exc:
-                if sqlstate(exc) in (PG_UNDEFINED_TABLE, PG_UNDEFINED_COLUMN):
-                    return frozenset(), frozenset()
-                raise
+            result = await session.execute(
+                sa.text(
+                    """
+                    SELECT llm_disabled_providers, llm_enabled_models, llm_disabled_models
+                    FROM tenant_config
+                    WHERE id = CAST(:id AS UUID)
+                    """
+                ),
+                {"id": _TENANT_CONFIG_SINGLETON_ID},
+            )
+            row = result.first()
 
         if row is None:
-            return frozenset(), frozenset()
-        disabled_providers_raw = row[0] if row[0] is not None else []
-        disabled_models_raw = row[1] if row[1] is not None else []
-        disabled_providers, disabled_models = self._validate_model_availability(
-            disabled_providers=disabled_providers_raw,
-            disabled_models=disabled_models_raw,
+            return frozenset(), frozenset(get_default_enabled_model_ids()), frozenset()
+        disabled_providers = self._validate_disabled_provider_ids(row[0])
+        enabled_models = self._validate_persisted_enabled_model_ids(row[1])
+        disabled_models = self._legacy_non_chat_disabled_model_ids(row[2])
+        return (
+            frozenset(disabled_providers),
+            frozenset(enabled_models),
+            frozenset(disabled_models),
         )
-        return frozenset(disabled_providers), frozenset(disabled_models)
 
     async def set_model_availability(
         self,
         tenant_id: str,
         *,
         disabled_providers: list[str],
-        disabled_models: list[str],
+        enabled_models: list[str] | None,
+        disabled_models: list[str] | None,
         updated_by: str,
     ) -> TenantModelPolicy:
-        disabled_provider_ids, disabled_model_ids = self._validate_model_availability(
-            disabled_providers=disabled_providers,
-            disabled_models=disabled_models,
-        )
+        if (enabled_models is None) == (disabled_models is None):
+            raise ValueError("Provide exactly one of enabled_models or disabled_models.")
         async with self._database_for_tenant(tenant_id) as db, db.async_session_factory() as session:
             policy_state = await self._lock_model_policy_state_in_session(session)
+            if disabled_models is not None:
+                legacy_disabled_model_ids = self._validate_legacy_disabled_model_ids(disabled_models)
+                enabled_models = self._enabled_models_from_legacy_disabled_models(
+                    sorted(policy_state.enabled_models & set(get_agentflow_model_catalog_ids())),
+                    legacy_disabled_model_ids,
+                )
+                persisted_disabled_model_ids = [
+                    model for model in legacy_disabled_model_ids if get_model_category(model) != "chat"
+                ]
+            else:
+                persisted_disabled_model_ids = sort_model_ids_for_display(policy_state.disabled_models)
+            disabled_provider_ids, enabled_model_ids = self._validate_model_availability(
+                disabled_providers=disabled_providers,
+                enabled_models=enabled_models,
+            )
             if policy_state.mode == "byo":
                 result = await session.execute(
                     sa.select(LLMConfigurationModel).where(
@@ -645,7 +699,8 @@ class TenantLLMService:
                     self._with_model_availability(
                         policy,
                         disabled_providers=frozenset(disabled_provider_ids),
-                        disabled_models=frozenset(disabled_model_ids),
+                        enabled_models=frozenset(enabled_model_ids),
+                        disabled_models=frozenset(persisted_disabled_model_ids),
                     )
                 )
             await session.execute(
@@ -654,6 +709,7 @@ class TenantLLMService:
                     INSERT INTO tenant_config (
                         id,
                         llm_disabled_providers,
+                        llm_enabled_models,
                         llm_disabled_models,
                         updated_by_user_id,
                         updated_at
@@ -661,12 +717,14 @@ class TenantLLMService:
                     VALUES (
                         CAST(:id AS UUID),
                         CAST(:disabled_providers AS jsonb),
+                        CAST(:enabled_models AS jsonb),
                         CAST(:disabled_models AS jsonb),
                         :updated_by,
                         NOW()
                     )
                     ON CONFLICT (id) DO UPDATE SET
                         llm_disabled_providers = EXCLUDED.llm_disabled_providers,
+                        llm_enabled_models = EXCLUDED.llm_enabled_models,
                         llm_disabled_models = EXCLUDED.llm_disabled_models,
                         updated_by_user_id = EXCLUDED.updated_by_user_id,
                         updated_at = NOW()
@@ -675,7 +733,8 @@ class TenantLLMService:
                 {
                     "id": _TENANT_CONFIG_SINGLETON_ID,
                     "disabled_providers": json.dumps(disabled_provider_ids),
-                    "disabled_models": json.dumps(disabled_model_ids),
+                    "enabled_models": json.dumps(enabled_model_ids),
+                    "disabled_models": json.dumps(persisted_disabled_model_ids),
                     "updated_by": updated_by,
                 },
             )
@@ -705,6 +764,7 @@ class TenantLLMService:
                     self._with_model_availability(
                         policy,
                         disabled_providers=policy_state.disabled_providers,
+                        enabled_models=policy_state.enabled_models,
                         disabled_models=policy_state.disabled_models,
                     )
                 )
@@ -889,10 +949,11 @@ class TenantLLMService:
         mode = await self.get_llm_key_mode(tenant_id)
         configs = await self.get_tenant_configurations(tenant_id)
         policy = self._build_model_policy_from_configs(mode, configs)
-        disabled_providers, disabled_models = await self._get_model_availability(tenant_id)
+        disabled_providers, enabled_models, disabled_models = await self._get_model_availability(tenant_id)
         policy = self._with_model_availability(
             policy,
             disabled_providers=disabled_providers,
+            enabled_models=enabled_models,
             disabled_models=disabled_models,
         )
         if len(self._policy_cache) >= _POLICY_CACHE_MAX:
@@ -919,10 +980,12 @@ class TenantLLMService:
             return ResolvedTenantModel(model=requested, policy=TenantModelPolicy("platform", frozenset(), frozenset()))
 
         policy = effective_policy if effective_policy is not None else await self.get_model_policy(tenant_id)
-        supported_model_ids = set(get_supported_model_ids())
-        if DEFAULT_EMBEDDING_MODEL:
-            supported_model_ids.add(DEFAULT_EMBEDDING_MODEL)
-        requested_known = requested in supported_model_ids or (policy.uses_byo and requested in policy.allowed_models)
+        requested_category = get_model_category(requested)
+        requested_known = (
+            requested in _PLATFORM_NON_CHAT_MODEL_IDS
+            or is_agentflow_model_catalog_id(requested)
+            or (policy.uses_byo and requested in policy.allowed_models)
+        )
         if not requested_known:
             raise TenantModelPolicyError(
                 f"Unsupported model '{requested}' for tenant '{tenant_id}'. "
@@ -942,7 +1005,6 @@ class TenantLLMService:
         ):
             return ResolvedTenantModel(model=requested, policy=policy)
 
-        requested_category = byo_model_category(requested)
         if (
             policy.uses_byo
             and requested_enabled
@@ -969,11 +1031,16 @@ class TenantLLMService:
                 "Choose a model from the tenant BYO LLM policy."
             )
 
-        candidate_model_ids = policy.allowed_models if policy.uses_byo else supported_model_ids
+        if policy.uses_byo:
+            candidate_model_ids = policy.allowed_models
+        elif requested_category == "chat":
+            candidate_model_ids = policy.enabled_models
+        else:
+            candidate_model_ids = _PLATFORM_NON_CHAT_MODEL_IDS
         candidates = [
             candidate
             for candidate in sort_model_ids_for_display(candidate_model_ids)
-            if byo_model_category(candidate) == requested_category
+            if get_model_category(candidate) == requested_category
         ]
 
         for candidate in candidates:
@@ -1587,6 +1654,7 @@ class TenantLLMService:
                     self._with_model_availability(
                         self._build_model_policy_from_configs("byo", remaining_configs),
                         disabled_providers=policy_state.disabled_providers,
+                        enabled_models=policy_state.enabled_models,
                         disabled_models=policy_state.disabled_models,
                     )
                 )

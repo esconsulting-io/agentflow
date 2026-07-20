@@ -91,8 +91,8 @@ Application deploys are split across two repositories:
    `.github/workflows/publish-image.yml`.
 2. `esconsulting-io/agentflow-infra` owns the Terraform/ECS rollout with
    `.github/workflows/terraform-deploy.yml`.
-3. The infra workflow updates the ECS task definitions, waits for service
-   steady state, and runs the tenant-aware ECS migration task.
+3. The infra workflow runs the tenant-aware ECS migration task before
+   promoting the new API and worker task definitions.
 4. Smoke-test `/health`, `/ready`, and a versioned API route after rollout.
 
 On push to `main`, `publish-image.yml` publishes the dev image and triggers the

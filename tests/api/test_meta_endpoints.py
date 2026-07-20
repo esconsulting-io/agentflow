@@ -20,6 +20,7 @@ from app.middleware.auth0_middleware import get_current_user
 from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.database.connection import set_current_tenant
+from framework.llm.model_registry import ModelSpec, clear_spec_overrides, set_catalog_model_specs
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -240,7 +241,7 @@ async def test_models_mounted_under_api_v1(client_with_stub_registry):
 
 
 @pytest.mark.asyncio
-async def test_models_excludes_tenant_disabled_models_and_providers(client_with_stub_registry, monkeypatch):
+async def test_models_equals_tenant_enabled_catalog_subset(client_with_stub_registry, monkeypatch):
     monkeypatch.setattr(
         _StubTenantLLMService,
         "policy",
@@ -248,8 +249,13 @@ async def test_models_excludes_tenant_disabled_models_and_providers(client_with_
             "platform",
             frozenset(),
             frozenset(),
+            enabled_models=frozenset(
+                {
+                    "openai/gpt-5.4-mini",
+                    "xai/grok-4.3",
+                }
+            ),
             disabled_providers=frozenset({"xai"}),
-            disabled_models=frozenset({"openai/gpt-5.4"}),
         ),
     )
 
@@ -258,8 +264,75 @@ async def test_models_excludes_tenant_disabled_models_and_providers(client_with_
 
     assert response.status_code == 200
     body = response.json()
-    assert not any(item["provider"] == "xai" for item in body)
-    assert not any(item["id"] == "openai/gpt-5.4" for item in body)
+    assert [item["id"] for item in body] == ["openai/gpt-5.4-mini"]
+
+
+@pytest.mark.asyncio
+async def test_models_intersects_tenant_approval_with_byo_allowance(client_with_stub_registry, monkeypatch):
+    monkeypatch.setattr(
+        _StubTenantLLMService,
+        "policy",
+        TenantModelPolicy(
+            "byo",
+            frozenset({"openai"}),
+            frozenset({"openai/gpt-5.4", "openai/gpt-5.4-mini"}),
+            enabled_models=frozenset({"openai/gpt-5.4-mini"}),
+        ),
+    )
+
+    async with client_with_stub_registry as client:
+        response = await client.get("/api/v1/models")
+
+    assert response.status_code == 200
+    assert [item["id"] for item in response.json()] == ["openai/gpt-5.4-mini"]
+
+
+@pytest.mark.asyncio
+async def test_models_keeps_new_catalog_models_off_until_tenant_enables_them(
+    client_with_stub_registry,
+    monkeypatch,
+):
+    model_id = "openrouter/example/future-model"
+    set_catalog_model_specs(
+        overrides={},
+        discovered={
+            model_id: ModelSpec(
+                "Future Model",
+                128000,
+                "openrouter",
+                supports_tools=True,
+                released_at="2026-07-04",
+                catalog_source="openrouter",
+            )
+        },
+        snapshot_id="catalog:test",
+    )
+    try:
+        monkeypatch.setattr(
+            _StubTenantLLMService,
+            "policy",
+            TenantModelPolicy("platform", frozenset(), frozenset()),
+        )
+        async with client_with_stub_registry as client:
+            disabled_response = await client.get("/api/v1/models")
+            monkeypatch.setattr(
+                _StubTenantLLMService,
+                "policy",
+                TenantModelPolicy(
+                    "platform",
+                    frozenset(),
+                    frozenset(),
+                    enabled_models=frozenset({model_id}),
+                ),
+            )
+            enabled_response = await client.get("/api/v1/models")
+    finally:
+        clear_spec_overrides()
+
+    assert disabled_response.status_code == 200
+    assert not any(item["id"] == model_id for item in disabled_response.json())
+    assert enabled_response.status_code == 200
+    assert [item["id"] for item in enabled_response.json()] == [model_id]
 
 
 @pytest.mark.asyncio

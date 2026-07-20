@@ -88,6 +88,7 @@ class ModelSpec:
 
 TEXT_VERBOSITY_VALUES: tuple[str, ...] = ("low", "medium", "high")
 ReasoningEffortValue: TypeAlias = Literal["none", "low", "medium", "high", "xhigh", "max"]
+ModelCategory: TypeAlias = Literal["chat", "embedding", "rerank"]
 REASONING_EFFORT_VALUES: frozenset[str] = frozenset(get_args(ReasoningEffortValue))
 DEFAULT_REASONING_EFFORT = "low"
 ANTHROPIC_REASONING_EFFORTS: list[str] = ["none", "low", "medium", "high"]
@@ -102,6 +103,60 @@ LLM_CONFIG_KEYS: frozenset[str] = frozenset(
         "frequency_penalty",
         "presence_penalty",
     }
+)
+
+# Immutable initial tenant selection. New catalog entries must be explicitly
+# enabled by an admin, including entries later added to the code-owned registry.
+DEFAULT_ENABLED_MODEL_IDS: tuple[str, ...] = (
+    "openai/gpt-5.5",
+    "openai/gpt-5.5-pro",
+    "openai/gpt-5.4",
+    "openai/gpt-5.4-mini",
+    "openai/gpt-5.4-nano",
+    "anthropic/claude-sonnet-4-20250514",
+    "anthropic/claude-opus-4-20250522",
+    "anthropic/claude-opus-4-1-20250805",
+    "anthropic/claude-opus-4-5-20251101",
+    "anthropic/claude-opus-4-6",
+    "anthropic/claude-sonnet-4-6",
+    "anthropic/claude-opus-4-7",
+    "anthropic/claude-opus-4-8",
+    "anthropic/claude-sonnet-4-5-20250929",
+    "anthropic/claude-haiku-4-5-20251001",
+    "bedrock/anthropic.claude-sonnet-4-20250514-v1:0",
+    "bedrock/anthropic.claude-3-7-sonnet-20250219-v1:0",
+    "bedrock/anthropic.claude-3-5-sonnet-20241022-v2:0",
+    "bedrock/anthropic.claude-3-5-haiku-20241022-v1:0",
+    "xai/grok-3",
+    "xai/grok-3-mini",
+    "xai/grok-4",
+    "xai/grok-4.3",
+    "xai/grok-4.20",
+    "xai/grok-4.20-0309-reasoning",
+    "xai/grok-4.20-non-reasoning",
+    "xai/grok-4.20-0309-non-reasoning",
+    "xai/grok-4.20-multi-agent",
+    "xai/grok-4.20-multi-agent-0309",
+    "xai/grok-4-1-fast-reasoning",
+    "xai/grok-4-1-fast-non-reasoning",
+    "gemini/gemini-3.1-pro-preview",
+    "gemini/gemini-3-flash-preview",
+    "gemini/gemini-3.5-flash",
+    "gemini/gemini-3.1-flash-lite",
+    "gemini/gemini-2.5-pro",
+    "gemini/gemini-2.5-flash",
+    "gemini/gemini-2.5-flash-lite",
+    "openrouter/openai/gpt-5.4",
+    "openrouter/openai/gpt-5.4-mini",
+    "openrouter/openai/gpt-5.4-nano",
+    "openrouter/anthropic/claude-opus-4.8",
+    "openrouter/anthropic/claude-sonnet-4.6",
+    "openrouter/anthropic/claude-haiku-4.5",
+    "openrouter/google/gemini-3.1-pro-preview",
+    "openrouter/google/gemini-3.5-flash",
+    "openrouter/x-ai/grok-4.3",
+    "openrouter/meta-llama/llama-3.3-70b-instruct",
+    "openrouter/openai/gpt-oss-safeguard-20b",
 )
 
 
@@ -1091,13 +1146,41 @@ def get_known_model_ids() -> list[str]:
     return [*get_supported_model_ids(), *get_catalog_model_ids()]
 
 
-def _model_category_for_display(model: str) -> str:
+def get_model_category(model: str) -> ModelCategory:
+    """Return the runtime and display category for an exact model ID."""
     normalized = model.split("/", 1)[-1].lower()
     if "embedding" in normalized:
         return "embedding"
     if "rerank" in normalized:
         return "rerank"
     return "chat"
+
+
+def get_agentflow_model_catalog_ids() -> list[str]:
+    """Return the exact chat models AgentFlow can run for interactive agents.
+
+    Provider catalogs may describe models that cannot satisfy AgentFlow's
+    runtime contract. Keep that eligibility decision here so admin clients and
+    the user-facing model picker consume the same catalog instead of
+    re-implementing capability filters.
+    """
+    return sort_model_ids_for_display(
+        model_id for model_id in get_known_model_ids() if is_agentflow_model_catalog_id(model_id)
+    )
+
+
+def is_agentflow_model_catalog_id(model_id: str) -> bool:
+    """Return whether a model satisfies AgentFlow's interactive-agent contract."""
+    return (
+        is_provider_qualified_catalog_model_id(model_id)
+        and get_model_category(model_id) == "chat"
+        and supports_tools(model_id)
+    )
+
+
+def get_default_enabled_model_ids() -> tuple[str, ...]:
+    """Return the immutable initial selection used for tenant provisioning."""
+    return tuple(sort_model_ids_for_display(DEFAULT_ENABLED_MODEL_IDS))
 
 
 def _release_date_sort_rank(released_at: str | None) -> int:
@@ -1113,7 +1196,7 @@ def model_display_sort_key(model: str) -> tuple[int, int, int, str, str]:
     """Sort models for user-facing selectors: provider groups, then newest first."""
     provider = get_model_provider(model, default="unknown") or "unknown"
     spec = get_model_spec(model)
-    category = _model_category_for_display(model)
+    category = get_model_category(model)
     release_rank = _release_date_sort_rank(spec.released_at if spec else None)
     display_name = spec.name if spec else model
 

@@ -22,10 +22,10 @@ from framework.database.connection import get_database
 from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 from framework.goals.feature_policy import is_goal_feature_enabled
 from framework.llm.model_registry import (
+    get_agentflow_model_catalog_ids,
     get_default_reasoning_effort,
     get_model_provider,
     get_model_spec,
-    get_supported_model_ids_for_display,
     sort_model_ids_for_display,
     supports_vision,
 )
@@ -147,21 +147,16 @@ async def list_available_models(current_user: AuthenticatedPrincipal = Depends(g
     tenant_service = get_tenant_llm_service()
     tenant_policy = await tenant_service.get_model_policy(current_user.tenant_name)
     policy = merge_runtime_effective_model_policy(tenant_policy, current_user)
-    model_ids = set(get_supported_model_ids_for_display())
+    model_ids = set(get_agentflow_model_catalog_ids()) & set(policy.enabled_models)
     if policy.uses_byo:
-        model_ids.update(policy.allowed_models)
+        model_ids &= set(policy.allowed_models)
 
     for model_str in sort_model_ids_for_display(model_ids):
         spec = get_model_spec(model_str)
         provider = get_model_provider(model_str, default="unknown")
         if not spec or "/" not in model_str:
             continue
-        if not spec.supports_tools:
-            continue
-        is_available = policy.is_model_enabled(model_str) and (
-            not policy.uses_byo or model_str in policy.allowed_models
-        )
-        if not is_available:
+        if not policy.is_model_enabled(model_str):
             continue
 
         model_name = spec.name
@@ -181,8 +176,8 @@ async def list_available_models(current_user: AuthenticatedPrincipal = Depends(g
             "supportedReasoningEfforts": spec.supported_reasoning_efforts,
             "defaultReasoningEffort": get_default_reasoning_effort(model_str),
             "supportedTextVerbosity": list(spec.supported_text_verbosity) if spec.supported_text_verbosity else None,
-            "available": is_available,
-            "byoAllowed": is_available,
+            "available": True,
+            "byoAllowed": True,
         }
         if spec.cost_per_1k_tokens is not None:
             model_info["costPer1kTokens"] = spec.cost_per_1k_tokens

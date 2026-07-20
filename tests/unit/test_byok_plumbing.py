@@ -542,6 +542,7 @@ class TestKeyCaching:
             return_value=SimpleNamespace(
                 mode="platform",
                 disabled_providers=frozenset(),
+                enabled_models=frozenset(),
                 disabled_models=frozenset(),
             )
         )
@@ -576,6 +577,7 @@ class TestKeyCaching:
             return_value=SimpleNamespace(
                 mode="platform",
                 disabled_providers=frozenset(),
+                enabled_models=frozenset(),
                 disabled_models=frozenset(),
             )
         )
@@ -612,6 +614,7 @@ class TestKeyCaching:
             return_value=SimpleNamespace(
                 mode="platform",
                 disabled_providers=frozenset(),
+                enabled_models=frozenset(),
                 disabled_models=frozenset(),
             )
         )

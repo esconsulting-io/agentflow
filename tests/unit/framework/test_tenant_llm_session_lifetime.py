@@ -1,11 +1,13 @@
 from __future__ import annotations
 
 import contextlib
+import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 
+from framework.llm.model_registry import get_default_enabled_model_ids
 from framework.services.bedrock_llm import BedrockCredentialPayload, BedrockDiscoveredModel
 from framework.services.tenant_llm_service import (
     BEDROCK_AUTH_MODE_AWS_CREDENTIALS,
@@ -80,6 +82,7 @@ def _platform_policy_state() -> _TenantModelPolicyState:
     return _TenantModelPolicyState(
         mode="platform",
         disabled_providers=frozenset(),
+        enabled_models=frozenset(),
         disabled_models=frozenset(),
     )
 
@@ -89,7 +92,14 @@ async def test_policy_state_lock_uses_singleton_row_for_update() -> None:
     service = TenantLLMService()
     session = SimpleNamespace(execute=AsyncMock())
     locked_result = MagicMock()
-    locked_result.one.return_value = ("byo", ["anthropic"], ["openai/gpt-5.4"])
+    selected_model = "openrouter/example/new-model"
+    non_chat_restriction = "openai/text-embedding-3-large"
+    locked_result.one.return_value = (
+        "byo",
+        ["anthropic"],
+        [selected_model],
+        ["openai/gpt-5.4", non_chat_restriction],
+    )
     session.execute.side_effect = [MagicMock(), locked_result]
 
     state = await service._lock_model_policy_state_in_session(session)
@@ -97,12 +107,85 @@ async def test_policy_state_lock_uses_singleton_row_for_update() -> None:
     assert state == _TenantModelPolicyState(
         mode="byo",
         disabled_providers=frozenset({"anthropic"}),
-        disabled_models=frozenset({"openai/gpt-5.4"}),
+        enabled_models=frozenset({selected_model}),
+        disabled_models=frozenset({non_chat_restriction}),
     )
     insert_sql = str(session.execute.await_args_list[0].args[0])
     lock_sql = str(session.execute.await_args_list[1].args[0])
     assert "ON CONFLICT (id) DO NOTHING" in insert_sql
     assert "FOR UPDATE" in lock_sql
+
+
+@pytest.mark.asyncio
+async def test_model_availability_read_uses_exact_persisted_selection() -> None:
+    service = TenantLLMService()
+    selected_model = "openrouter/example/new-model"
+    non_chat_restriction = "openai/text-embedding-3-large"
+    result = MagicMock()
+    result.first.return_value = (
+        [],
+        [selected_model],
+        ["openai/gpt-5.4", non_chat_restriction],
+    )
+    session = MagicMock()
+    session.execute = AsyncMock(return_value=result)
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
+
+    @contextlib.asynccontextmanager
+    async def database_for_tenant(_tenant_id: str):
+        yield database
+
+    service._database_for_tenant = database_for_tenant  # type: ignore[method-assign]
+
+    availability = await service._get_model_availability("tenant-a")
+
+    assert availability == (
+        frozenset(),
+        frozenset({selected_model}),
+        frozenset({non_chat_restriction}),
+    )
+
+
+@pytest.mark.asyncio
+async def test_platform_availability_write_persists_only_non_chat_restrictions() -> None:
+    service = TenantLLMService()
+    selected_model = "anthropic/claude-haiku-4-5-20251001"
+    non_chat_restriction = "openai/text-embedding-3-large"
+    session = MagicMock()
+    session.execute = AsyncMock()
+    session.commit = AsyncMock()
+    session.__aenter__ = AsyncMock(return_value=session)
+    session.__aexit__ = AsyncMock(return_value=False)
+    database = SimpleNamespace(async_session_factory=MagicMock(return_value=session))
+
+    @contextlib.asynccontextmanager
+    async def database_for_tenant(_tenant_id: str):
+        yield database
+
+    service._database_for_tenant = database_for_tenant  # type: ignore[method-assign]
+    service._lock_model_policy_state_in_session = AsyncMock(
+        return_value=_TenantModelPolicyState(
+            mode="platform",
+            disabled_providers=frozenset(),
+            enabled_models=frozenset(get_default_enabled_model_ids()),
+            disabled_models=frozenset({non_chat_restriction}),
+        )
+    )
+    service.get_model_policy = AsyncMock()
+
+    await service.set_model_availability(
+        "tenant-a",
+        disabled_providers=[],
+        enabled_models=[selected_model],
+        disabled_models=None,
+        updated_by="auth0|user",
+    )
+
+    persisted = session.execute.await_args.args[1]
+    assert json.loads(persisted["enabled_models"]) == [selected_model]
+    assert json.loads(persisted["disabled_models"]) == [non_chat_restriction]
 
 
 @pytest.mark.asyncio
@@ -190,6 +273,7 @@ async def test_delete_uses_locked_policy_state_and_aborts_invalid_byo_policy() -
         return_value=_TenantModelPolicyState(
             mode="byo",
             disabled_providers=frozenset(),
+            enabled_models=frozenset(),
             disabled_models=frozenset(),
         )
     )

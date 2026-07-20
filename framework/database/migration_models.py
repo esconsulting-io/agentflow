@@ -1,5 +1,6 @@
 """SQLAlchemy ORM models for the tenant database schema."""
 
+import json
 import uuid
 
 import sqlalchemy as sa
@@ -39,6 +40,7 @@ from framework.goals.models import (
     GOAL_OPEN_STATUS_VALUES,
     GOAL_STATUS_VALUES,
 )
+from framework.llm.model_registry import get_default_enabled_model_ids
 
 Base = declarative_base()
 
@@ -1596,6 +1598,11 @@ class TenantConfigModel(Base):
     llm_key_mode = Column(String(20), nullable=False, server_default="platform")
     llm_disabled_providers = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     llm_disabled_models = Column(postgresql.JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
+    llm_enabled_models = Column(
+        postgresql.JSONB,
+        nullable=False,
+        server_default=sa.text(f"'{json.dumps(get_default_enabled_model_ids())}'::jsonb"),
+    )
     website_url = Column(String(2048), nullable=True)
     favicon_url = Column(String(2048), nullable=True)
     logo_url = Column(String(2048), nullable=True)
@@ -2092,7 +2099,7 @@ class LLMConfigurationModel(Base):
     encrypted_api_key = Column(Text, nullable=True)
     key_source = Column(String(50), nullable=False, server_default="syncly")  # Enum handled by migration
     model_preferences = Column(JSONB, nullable=True)
-    allowed_models = Column(JSONB, nullable=True)
+    allowed_models = Column(JSONB, nullable=False, server_default=sa.text("'[]'::jsonb"))
     key_last_four = Column(String(16), nullable=True)
     key_fingerprint = Column(String(64), nullable=True)
     is_active = Column(Boolean, nullable=False, server_default=sa.text("true"), index=True)
