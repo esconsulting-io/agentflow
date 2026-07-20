@@ -27,6 +27,7 @@ from framework.prompts.configuration import (
     validate_prompt_custom_instructions,
 )
 from framework.prompts.runtime_blocks import RuntimePromptBlockGroups, compose_user_content_with_runtime_context
+from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.api, pytest.mark.asyncio, pytest.mark.sub_agents]
@@ -128,15 +129,18 @@ class InMemorySettingsService:
         self.update_calls: list[tuple[str, dict[str, Any]]] = []
 
     def _default_settings(self) -> dict[str, Any]:
-        return {
-            "personalization": {
-                "voice": "friendly",
-                "style": "balanced",
-                "verbosity": "medium",
-                "customInstructions": "Prefer concise, structured answers.",
-                "aboutUser": "Prompt Tester",
-            }
-        }
+        return SettingsService._deep_merge(
+            DEFAULT_SETTINGS,
+            {
+                "personalization": {
+                    "voice": "friendly",
+                    "style": "balanced",
+                    "verbosity": "medium",
+                    "customInstructions": "Prefer concise, structured answers.",
+                    "aboutUser": "Prompt Tester",
+                }
+            },
+        )
 
     async def get_settings(self, user_id: str) -> dict[str, Any]:
         settings = self._settings.setdefault(user_id, self._default_settings())
@@ -1318,6 +1322,36 @@ async def test_full_prompt_preview_is_deterministic(prompt_api_harness):
     prompt_api_harness["recall_archival"].assert_not_awaited()
     prompt_api_harness["recall_conversations"].assert_not_awaited()
     assert "<archival_memory>" not in data["messages"][-1]["content"]
+
+
+async def test_full_prompt_preview_uses_persisted_memory_defaults(prompt_api_harness):
+    agent_id = prompt_api_harness["agent_id"]
+    user_id = canonical_test_user_id("auth0|prompt-test-user")
+    await prompt_api_harness["settings_service"].update_user_settings(
+        user_id,
+        {
+            "capabilities": {
+                "archivalAutoRecall": True,
+                "conversationAutoRecall": False,
+            }
+        },
+    )
+    recall_archival = prompt_api_harness["recall_archival"]
+    recall_archival.return_value = ["Persisted recall default was applied."]
+
+    response = await _request(
+        "POST",
+        f"/api/v1/agent/{agent_id}/prompts/full-preview",
+        json={"message": "What should I remember?"},
+    )
+
+    assert response.status_code == 200
+    assert "Persisted recall default was applied." in response.json()["messages"][-1]["content"]
+    recall_archival.assert_awaited_once()
+    policy = recall_archival.await_args.kwargs["memory_policy"]
+    assert policy.archival_auto_recall is True
+    assert policy.conversation_auto_recall is False
+    assert prompt_api_harness["primary_agent"].system_message_requests[0].memory_policy == policy.model_dump()
 
 
 async def test_full_prompt_preview_loads_configs_before_pre_gather_tasks(prompt_api_harness, monkeypatch):

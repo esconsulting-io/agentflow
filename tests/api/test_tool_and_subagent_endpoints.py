@@ -27,6 +27,7 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
 from framework.utils import request_dedup as request_dedup_module
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.settings import user_settings_fixture
 
 # Mark all tests in this module as API tests
 pytestmark = [pytest.mark.api, pytest.mark.sub_agents, pytest.mark.streaming]
@@ -90,7 +91,7 @@ def test_registry(monkeypatch):
 
     class _MockSettingsService:
         async def get_settings(self, user_id: str):  # noqa: ARG002
-            return {}
+            return user_settings_fixture()
 
     async def _mock_get_settings_service():
         return _MockSettingsService()
@@ -1487,7 +1488,7 @@ async def test_subagent_run_direct_skips_main_reasoning_default_and_forwards_ove
 
     class _MockSettingsService:
         async def get_settings(self, user_id: str):  # noqa: ARG002
-            return {"general": {"reasoningEffort": "low", "reasoningSummary": "auto"}}
+            return user_settings_fixture({"general": {"reasoningEffort": "low", "reasoningSummary": "auto"}})
 
     async def _mock_get_settings_service():
         return _MockSettingsService()

@@ -22,6 +22,7 @@ from framework.context.tool_context import set_tenant_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm._prompt_cache import _openai_prompt_cache_key
 from framework.models.enums import ExecutionType
+from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -146,7 +147,10 @@ class _FakeAgent:
 
 def _patch_prewarm_dependencies(monkeypatch: pytest.MonkeyPatch, agent: _FakeAgent) -> None:
     async def _init(*, current_user, credentials, agent_id):
-        return ({"model": {"selectedModel": None}}, agent)
+        return (
+            user_settings_fixture({"model": {"selectedModel": agent.config.llm_config["model"]}}),
+            agent,
+        )
 
     async def _load_prompt_configs(_user_id):
         return {}
@@ -239,13 +243,13 @@ async def test_openai_warm_uses_minimal_budget_and_matching_prompt_cache_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     set_tenant_context("tenant-x")
-    agent = _FakeAgent("openai/gpt-5.1")
+    agent = _FakeAgent("openai/gpt-5.4")
     _patch_prewarm_dependencies(monkeypatch, agent)
 
     result = await prewarm_agent_cache(id="agent-db-id", current_user=_fake_user(), credentials=None)
     await _drain_background_warm()
 
-    assert result == {"status": "scheduled", "model": "openai/gpt-5.1"}
+    assert result == {"status": "scheduled", "model": "openai/gpt-5.4"}
     assert agent.llm_service.chat_kwargs == []
     assert len(agent.llm_service.response_kwargs) == 1
     kw = agent.llm_service.response_kwargs[0]
@@ -254,7 +258,7 @@ async def test_openai_warm_uses_minimal_budget_and_matching_prompt_cache_key(
     assert kw["tool_choice"] == "auto"
     assert "model_" + "use_case" not in kw
     warm_key = _openai_prompt_cache_key(model=kw["model"], tenant_id=kw["tenant_id"], agent_name=agent.name)
-    real_chat_key = _openai_prompt_cache_key(model="openai/gpt-5.1", tenant_id="tenant-x", agent_name=agent.name)
+    real_chat_key = _openai_prompt_cache_key(model="openai/gpt-5.4", tenant_id="tenant-x", agent_name=agent.name)
     assert warm_key is not None
     assert warm_key == real_chat_key
 
@@ -280,7 +284,7 @@ async def test_sub_agent_openai_warm_matches_real_sub_agent_cache_key(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     set_tenant_context("tenant-x")
-    agent = _FakeAgent("openai/gpt-5.1", role=ExecutionType.SUB_AGENT)
+    agent = _FakeAgent("openai/gpt-5.4", role=ExecutionType.SUB_AGENT)
     _patch_prewarm_dependencies(monkeypatch, agent)
 
     await prewarm_agent_cache(id="agent-db-id", current_user=_fake_user(), credentials=None)
@@ -290,7 +294,7 @@ async def test_sub_agent_openai_warm_matches_real_sub_agent_cache_key(
     kw = agent.llm_service.response_kwargs[0]
     assert "model_" + "use_case" not in kw
     warm_key = _openai_prompt_cache_key(model=kw["model"], tenant_id=kw["tenant_id"], agent_name=agent.name)
-    real_sub_agent_key = _openai_prompt_cache_key(model="openai/gpt-5.1", tenant_id="tenant-x", agent_name=agent.name)
+    real_sub_agent_key = _openai_prompt_cache_key(model="openai/gpt-5.4", tenant_id="tenant-x", agent_name=agent.name)
     assert warm_key is not None
     assert warm_key == real_sub_agent_key
 

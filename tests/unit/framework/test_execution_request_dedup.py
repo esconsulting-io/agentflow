@@ -22,6 +22,7 @@ from framework.models.enums import ExecutionType
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.request_dedup import RequestLockLease
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = pytest.mark.unit
 
@@ -305,7 +306,7 @@ def _patch_common_chat_dependencies(
     fake_agent = fake_agent or _FakeAgent()
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
-        return {}, fake_agent
+        return user_settings_fixture(), fake_agent
 
     async def _fake_resolve_or_create_conversation(**kwargs):
         if ensure_conversation_result is not None:
@@ -460,7 +461,7 @@ def _patch_direct_subagent_lock_dependencies(
             return set(selected_tools)
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
-        return {}, SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
+        return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
 
     async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
         return _FakeSubAgent()
@@ -1042,7 +1043,7 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
             return _events()
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
-        return {}, SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
+        return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
 
     async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
         return _FakeSubAgent()
@@ -1144,7 +1145,7 @@ async def test_direct_subagent_cancels_started_pre_llm_tasks_when_prompt_configs
             return set(selected_tools or [])
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
-        return {}, SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
+        return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
 
     async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
         return _FakeSubAgent()
@@ -4053,7 +4054,7 @@ async def test_direct_subagent_second_turn_with_different_message_id_gets_turn_i
             return set(selected_tools or [])
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
-        return {}, SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
+        return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
 
     async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
         return _FakeSubAgent()
@@ -4115,7 +4116,7 @@ async def test_direct_subagent_concurrent_conversation_turn_lock_rejects_second_
             return set(selected_tools or [])
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
-        return {}, SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
+        return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
 
     async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
         return _FakeSubAgent()
@@ -4208,7 +4209,7 @@ def _patch_direct_subagent_execution_deps(
             return _events()
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
-        return {}, SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
+        return user_settings_fixture(), SimpleNamespace(name="ParentAgent", _active_sub_agent_fingerprints=None)
 
     async def _fake_require_sub_agent(_agent, _subagent_id):  # noqa: ARG001
         return _FakeSubAgent()

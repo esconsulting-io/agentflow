@@ -46,9 +46,14 @@ from framework.agent_request_options import (
 )
 from framework.llm.model_registry import get_supported_model_ids, is_supported_model
 from framework.models.enums import ExecutionType
+from framework.services.settings_service import DEFAULT_SETTINGS, SettingsService
 from framework.tools.tool import Tool
 
 pytestmark = [pytest.mark.unit, pytest.mark.smoke]
+
+
+def _user_settings(overrides: dict[str, Any]) -> dict[str, Any]:
+    return SettingsService._deep_merge(DEFAULT_SETTINGS, overrides)
 
 
 class TestRemovedFieldsRejected:
@@ -203,14 +208,8 @@ class TestRemovedFieldsRejected:
         request = AgentConfigUpdate(enable_reflection=True)
         assert request.max_reflection_attempts is None
 
-    def test_chat_request_does_not_default_capabilities_from_user_settings(self):
-        """User settings must NOT silently populate per-request capability flags.
-
-        Capabilities like ``enable_reflection`` are admin-controlled
-        — letting user settings auto-fill them would route around that gate.
-        Explicit values in the request body still flow through
-        ``_build_runtime_kwargs(include_capability_overrides=True)``.
-        """
+    def test_chat_request_does_not_default_reflection_from_user_settings(self):
+        """Admin-controlled reflection must not be populated from user settings."""
         request = BaseAgentRequest(
             message="Test message",
             conversation_id="conv-123",
@@ -219,11 +218,12 @@ class TestRemovedFieldsRejected:
 
         _apply_user_setting_defaults(
             request,
-            {"capabilities": {"enableReflection": True}},
+            _user_settings({"capabilities": {"enableReflection": True}}),
             include_model=False,
         )
 
         assert request.enable_reflection is None
+        assert request.memory_policy is None
 
     def test_chat_request_applies_reasoning_defaults_from_user_settings(self):
         request = BaseAgentRequest(
@@ -234,15 +234,68 @@ class TestRemovedFieldsRejected:
 
         _apply_user_setting_defaults(
             request,
-            {"general": {"reasoningEffort": "low", "reasoningSummary": "concise"}},
+            _user_settings({"general": {"reasoningEffort": "low", "reasoningSummary": "concise"}}),
             include_model=False,
         )
 
         assert request.reasoning_effort == "low"
         assert request.reasoning_summary == "concise"
 
+    def test_chat_request_applies_memory_recall_defaults_from_user_settings(self):
+        request = BaseAgentRequest(
+            message="Test message",
+            conversation_id="conv-123",
+            message_id="msg-456",
+        )
+
+        _apply_user_setting_defaults(
+            request,
+            _user_settings(
+                {
+                    "capabilities": {
+                        "archivalAutoRecall": True,
+                        "conversationAutoRecall": False,
+                    }
+                }
+            ),
+            include_model=False,
+        )
+
+        assert request.memory_policy == MemoryPolicy(
+            archival_auto_recall=True,
+            conversation_auto_recall=False,
+        )
+
+    def test_chat_request_preserves_explicit_memory_policy(self):
+        explicit_policy = MemoryPolicy(
+            archival_auto_recall=False,
+            conversation_auto_recall=True,
+            min_score=0.4,
+        )
+        request = BaseAgentRequest(
+            message="Test message",
+            conversation_id="conv-123",
+            message_id="msg-456",
+            memory_policy=explicit_policy,
+        )
+
+        _apply_user_setting_defaults(
+            request,
+            _user_settings(
+                {
+                    "capabilities": {
+                        "archivalAutoRecall": True,
+                        "conversationAutoRecall": False,
+                    }
+                }
+            ),
+            include_model=False,
+        )
+
+        assert request.memory_policy is explicit_policy
+
     def test_direct_sub_agent_request_can_skip_reasoning_defaults_from_user_settings(self):
-        user_settings = {"general": {"reasoningEffort": "high", "reasoningSummary": "detailed"}}
+        user_settings = _user_settings({"general": {"reasoningEffort": "high", "reasoningSummary": "detailed"}})
         request_without_overrides = BaseAgentRequest(
             message="Test message",
             conversation_id="conv-123",
@@ -286,10 +339,12 @@ class TestRemovedFieldsRejected:
 
         _apply_direct_sub_agent_setting_defaults(
             request,
-            {
-                "general": {"reasoningEffort": "high", "reasoningSummary": "detailed"},
-                "model": {"subAgentReasoningEffort": "none"},
-            },
+            _user_settings(
+                {
+                    "general": {"reasoningEffort": "high", "reasoningSummary": "detailed"},
+                    "model": {"subAgentReasoningEffort": "none"},
+                }
+            ),
         )
 
         assert request.reasoning_effort == "none"
@@ -304,7 +359,7 @@ class TestRemovedFieldsRejected:
 
         _apply_direct_sub_agent_setting_defaults(
             request,
-            {"general": {"reasoningEffort": "high", "reasoningSummary": "detailed"}},
+            _user_settings({"general": {"reasoningEffort": "high", "reasoningSummary": "detailed"}}),
         )
 
         assert request.reasoning_effort is None
@@ -315,20 +370,6 @@ class TestRemovedFieldsRejected:
 
         assert DEFAULT_SETTINGS["model"]["subAgentReasoningEffort"] is None
 
-    def test_chat_request_rejects_invalid_selected_model_setting(self):
-        request = BaseAgentRequest(
-            message="Test message",
-            conversation_id="conv-123",
-            message_id="msg-456",
-        )
-
-        with pytest.raises(ValueError, match="Unsupported settings.model.selectedModel 'null'"):
-            _apply_user_setting_defaults(
-                request,
-                {"model": {"selectedModel": "null"}},
-                include_model=True,
-            )
-
     def test_chat_request_user_model_default_applies_when_no_explicit_model(self):
         request = BaseAgentRequest(
             message="Test message",
@@ -338,10 +379,12 @@ class TestRemovedFieldsRejected:
 
         _apply_user_setting_defaults(
             request,
-            {
-                "model": {"selectedModel": "openai/gpt-5.4"},
-                "general": {"reasoningEffort": "high", "reasoningSummary": "detailed"},
-            },
+            _user_settings(
+                {
+                    "model": {"selectedModel": "openai/gpt-5.4"},
+                    "general": {"reasoningEffort": "high", "reasoningSummary": "detailed"},
+                }
+            ),
             include_model=True,
         )
 

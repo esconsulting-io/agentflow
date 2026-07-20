@@ -4,14 +4,13 @@ Settings service for application and user settings.
 
 from typing import Annotated, Any, Final, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from config.settings import DEFAULT_AGENT_LLM_MODEL, DEFAULT_TOOL_LLM_MODEL, settings as app_settings
 from framework.database.connection import get_current_tenant, get_database
 from framework.llm.model_registry import (
     ReasoningEffortValue,
-    get_supported_model_ids,
-    normalize_supported_model_id,
+    SupportedModelId,
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.personalization import (
@@ -19,28 +18,11 @@ from framework.personalization import (
     validate_personalization_update,
 )
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
-from framework.utils.shared_cache import SharedCache
 
 logger = get_logger()
 
 # Sentinel used by _deep_merge to distinguish "missing key" from "explicit None".
 _SENTINEL: Final[object] = object()
-
-# Shared-cache for merged user settings. Backed by Redis when ``REDIS_URL``
-# is configured so every worker doesn't independently pay the DB fetch +
-# deep-merge cost once per TTL window. Falls back to in-process TTL+LRU
-# when Redis is unavailable.
-#
-# Cache key: ``{tenant}:{user_id}`` — same scheme the per-process cache
-# used, so the cross-worker sharing is transparent to callers.
-_SETTINGS_CACHE_TTL_SEC = 300  # 5min TTL — settings rarely change mid-session
-_SETTINGS_CACHE_MAX_SIZE = 500  # Max cached user settings per process (local fallback)
-_SETTINGS_CACHE_SCHEMA_VERSION = 1
-_settings_cache = SharedCache(
-    cache_name="user_settings",
-    ttl_sec=_SETTINGS_CACHE_TTL_SEC,
-    max_local_entries=_SETTINGS_CACHE_MAX_SIZE,
-)
 
 
 class _SettingsSectionPatch(BaseModel):
@@ -56,6 +38,7 @@ class GeneralSettingsPatch(_SettingsSectionPatch):
     reasoning_summary: Literal["auto", "concise", "detailed"] = Field(default="auto", alias="reasoningSummary")
     follow_up_enabled: bool = Field(default=True, alias="followUpEnabled")
     title_regeneration_interval: int = Field(default=10, alias="titleRegenerationInterval", ge=1)
+    show_reasoning: bool = Field(default=True, alias="showReasoning")
 
 
 class PersonalizationSettingsPatch(_SettingsSectionPatch):
@@ -73,6 +56,8 @@ class AppearanceSettingsPatch(_SettingsSectionPatch):
 
 class CapabilitiesSettingsPatch(_SettingsSectionPatch):
     enable_reflection: bool = Field(default=False, alias="enableReflection")
+    archival_auto_recall: bool = Field(default=False, alias="archivalAutoRecall")
+    conversation_auto_recall: bool = Field(default=False, alias="conversationAutoRecall")
 
 
 class GenerationSettingsPatch(_SettingsSectionPatch):
@@ -88,53 +73,34 @@ class GenerationSettingsPatch(_SettingsSectionPatch):
     )
 
 
-_MODEL_ID_SCHEMA = {"enum": get_supported_model_ids()}
-
-
 class ModelSettingsPatch(_SettingsSectionPatch):
-    selected_model: str = Field(
+    selected_model: SupportedModelId = Field(
         default=DEFAULT_AGENT_LLM_MODEL,
         alias="selectedModel",
-        json_schema_extra=_MODEL_ID_SCHEMA,
     )
-    pinned_default_model: str | None = Field(
+    pinned_default_model: SupportedModelId | None = Field(
         default=None,
         alias="pinnedDefaultModel",
-        json_schema_extra=_MODEL_ID_SCHEMA,
     )
-    background_model: str = Field(
+    background_model: SupportedModelId = Field(
         default=DEFAULT_TOOL_LLM_MODEL,
         alias="backgroundModel",
-        json_schema_extra=_MODEL_ID_SCHEMA,
     )
-    sub_agent_model: str | None = Field(
+    sub_agent_model: SupportedModelId | None = Field(
         default=DEFAULT_TOOL_LLM_MODEL,
         alias="subAgentModel",
-        json_schema_extra=_MODEL_ID_SCHEMA,
     )
     sub_agent_reasoning_effort: ReasoningEffortValue | None = Field(
         default=None,
         alias="subAgentReasoningEffort",
     )
-
-    @field_validator("selected_model", "background_model", mode="before")
-    @classmethod
-    def validate_required_model(cls, value: Any, info) -> str:
-        field = cls.model_fields[info.field_name]
-        normalized = normalize_supported_model_id(
-            value,
-            field_name=f"settings.model.{field.alias}",
-            allow_none=False,
-        )
-        if normalized is None:  # pragma: no cover - allow_none=False guarantees a string
-            raise ValueError(f"settings.model.{field.alias} is required")
-        return normalized
-
-    @field_validator("pinned_default_model", "sub_agent_model", mode="before")
-    @classmethod
-    def validate_nullable_model(cls, value: Any, info) -> str | None:
-        field = cls.model_fields[info.field_name]
-        return normalize_supported_model_id(value, field_name=f"settings.model.{field.alias}")
+    selected_chat_agent_id: str | None = Field(
+        default=None,
+        alias="selectedChatAgentId",
+        min_length=1,
+        max_length=255,
+        pattern=r"^\S(?:.*\S)?$",
+    )
 
 
 class AutocompleteSettingsPatch(_SettingsSectionPatch):
@@ -182,11 +148,77 @@ class SettingsPatch(_SettingsSectionPatch):
         return self.model_dump(mode="python", by_alias=True, exclude_unset=True)
 
 
+class GeneralSettings(_SettingsSectionPatch):
+    streaming_enabled: bool = Field(alias="streamingEnabled")
+    verbose_enabled: bool = Field(alias="verboseEnabled")
+    reasoning_effort: ReasoningEffortValue = Field(alias="reasoningEffort")
+    reasoning_summary: Literal["auto", "concise", "detailed"] = Field(alias="reasoningSummary")
+    follow_up_enabled: bool = Field(alias="followUpEnabled")
+    title_regeneration_interval: int = Field(alias="titleRegenerationInterval", ge=1)
+    show_reasoning: bool = Field(alias="showReasoning")
+
+
+class PersonalizationSettings(_SettingsSectionPatch):
+    about_user: str = Field(alias="aboutUser")
+
+    @model_validator(mode="before")
+    @classmethod
+    def validate_personalization(cls, value: Any) -> Any:
+        return validate_personalization_update(value)
+
+
+class AppearanceSettings(_SettingsSectionPatch):
+    chat_background_css: str = Field(alias="chatBackgroundCss")
+
+
+class CapabilitiesSettings(_SettingsSectionPatch):
+    enable_reflection: bool = Field(alias="enableReflection")
+    archival_auto_recall: bool = Field(alias="archivalAutoRecall")
+    conversation_auto_recall: bool = Field(alias="conversationAutoRecall")
+
+
+class GenerationSettings(_SettingsSectionPatch):
+    max_tokens_override: int | None = Field(alias="maxTokensOverride", ge=1)
+    top_p_override: Annotated[float, Field(ge=0.0, le=1.0)] | None = Field(alias="topPOverride")
+    frequency_penalty_override: Annotated[float, Field(ge=-2.0, le=2.0)] | None = Field(
+        alias="frequencyPenaltyOverride"
+    )
+    presence_penalty_override: Annotated[float, Field(ge=-2.0, le=2.0)] | None = Field(alias="presencePenaltyOverride")
+
+
+class ModelSettings(_SettingsSectionPatch):
+    selected_model: SupportedModelId = Field(alias="selectedModel")
+    pinned_default_model: SupportedModelId | None = Field(alias="pinnedDefaultModel")
+    background_model: SupportedModelId = Field(alias="backgroundModel")
+    sub_agent_model: SupportedModelId | None = Field(alias="subAgentModel")
+    sub_agent_reasoning_effort: ReasoningEffortValue | None = Field(alias="subAgentReasoningEffort")
+    selected_chat_agent_id: str | None = Field(
+        alias="selectedChatAgentId",
+        min_length=1,
+        max_length=255,
+        pattern=r"^\S(?:.*\S)?$",
+    )
+
+
+class AutocompleteSettings(_SettingsSectionPatch):
+    enabled: bool
+    trigger_threshold: int = Field(alias="triggerThreshold", ge=1)
+    debounce_delay: int = Field(alias="debounceDelay", ge=0)
+
+
+class SettingsDocument(_SettingsSectionPatch):
+    """Canonical complete settings document returned by every read or mutation."""
+
+    general: GeneralSettings
+    personalization: PersonalizationSettings
+    appearance: AppearanceSettings
+    capabilities: CapabilitiesSettings
+    generation: GenerationSettings
+    model: ModelSettings
+    autocomplete: AutocompleteSettings
+
+
 DEFAULT_SETTINGS = SettingsPatch().model_dump(mode="python", by_alias=True)
-
-
-class InvalidSettingsUpdateError(ValueError):
-    """A direct service call supplied settings outside the public PATCH contract."""
 
 
 class SettingsService:
@@ -202,60 +234,27 @@ class SettingsService:
     async def get_settings(self, user_id: str) -> dict[str, Any]:
         """Get settings for a user. Hierarchy: DEFAULT <- user.
 
-        Results are cached in a ``SharedCache`` keyed by
-        ``{tenant}:{user_id}``. Redis-backed when ``REDIS_URL`` is set so
-        multi-worker deployments share hits across replicas; falls back to
-        in-process TTL+LRU otherwise. Every call returns a freshly owned
-        dict (Redis deserialization guarantees no shared references; local
-        fallback returns the same stored reference), so callers must still
-        treat the result as immutable.
-
         Args:
             user_id: Auth0 user ID string
 
         Returns:
             Merged settings dictionary (treat as immutable)
         """
-        # Cache key includes tenant to prevent cross-tenant hits in shared process
-        tenant = self._require_tenant_context("get_settings")
-        cache_key = f"{tenant}:{user_id}"
+        self._require_tenant_context("get_settings")
 
-        cached = await _settings_cache.get(cache_key)
-        if isinstance(cached, dict):
-            logger.debug(f"Settings cache HIT for {user_id}")
-            current_settings = self._get_current_cached_settings(cached)
-            if current_settings is not None:
-                return self._deep_merge(current_settings, {})
-
-            if "schemaVersion" not in cached:
-                # Upgrade flat cache entries written before the versioned
-                # envelope. This path is paid once per legacy entry.
-                merged = self._deep_merge(DEFAULT_SETTINGS, self._normalize_settings(cached))
-                await _settings_cache.set(cache_key, self._build_cache_value(merged))
-                return merged
-
-            # A different or malformed versioned envelope is not safe to
-            # interpret. Treat it as a cache miss and reload the database.
-            logger.debug(f"Settings cache version MISS for {user_id}")
-
-        tenant = self._require_tenant_context("get_settings")
         try:
             db = await get_database()
             user_settings = await db.get_user_settings(user_id)
-            override = self._normalize_settings(user_settings.settings if user_settings else {})
-            merged = self._deep_merge(DEFAULT_SETTINGS, override)
-
-            await _settings_cache.set(cache_key, self._build_cache_value(merged))
-            logger.debug(f"Settings cache MISS for {user_id} (cached new result)")
-
-            return merged
         except (ValueError, TypeError, RuntimeError) as e:
-            logger.error(f"Error getting settings for user {user_id}: {e}")
-            # Return a freshly owned copy rather than DEFAULT_SETTINGS directly
-            # so accidental mutation by the caller doesn't poison the constant.
-            return self._deep_merge(DEFAULT_SETTINGS, {})
+            if app_settings.DEV_AUTH_BYPASS:
+                logger.warning(f"Dev mode: returning default settings without persistence (error: {e})")
+                return self._complete_settings({})
+            raise
 
-    async def update_user_settings(self, user_id: str, settings: dict[str, Any]) -> dict[str, Any]:
+        override = self._validate_stored_settings(user_settings.settings if user_settings else {})
+        return self._complete_settings(override)
+
+    async def update_user_settings(self, user_id: str, settings: SettingsPatch) -> dict[str, Any]:
         """
         Update user-level settings (partial update supported).
 
@@ -267,27 +266,30 @@ class SettingsService:
             Updated merged settings
         """
         tenant = self._require_tenant_context("update_user_settings")
-        incoming_settings = self._validate_settings_update(settings)
+        incoming_settings = settings.to_update_dict()
         try:
             db = await get_database()
-            updated = await db.upsert_user_settings(user_id, incoming_settings)
-            updated_settings = self._normalize_settings(updated.settings)
-            merged = self._deep_merge(DEFAULT_SETTINGS, updated_settings)
-            await _settings_cache.set(f"{tenant}:{user_id}", self._build_cache_value(merged))
+            updated = await db.upsert_user_settings(
+                user_id,
+                incoming_settings,
+                validate_merged=self._validate_stored_settings,
+            )
+        except ValidationError:
+            raise
         except Exception as e:
             # In dev mode, just return merged settings without persisting
             if app_settings.DEV_AUTH_BYPASS:
                 logger.warning(f"Dev mode: returning merged settings without persisting (error: {e})")
-                merged = self._deep_merge(DEFAULT_SETTINGS, incoming_settings)
+                merged = self._complete_settings(incoming_settings)
             else:
                 logger.error(f"Error updating user settings for {user_id}: {e}")
                 raise
+        else:
+            merged = self._complete_settings(updated.settings)
 
-        # Cache invalidation runs after the DB + settings-cache write so a
-        # failure here can't masquerade as a database error. Best-effort:
-        # the next read will repopulate from the source of truth. The
-        # only realistic failure is ``_validate_cache_context_value``
-        # raising ``ValueError`` on a bad tenant/user id.
+        # Prompt-block invalidation is best-effort after the durable settings
+        # write; a bad cache-context value must not turn a successful update
+        # into an apparent database failure.
         try:
             invalidate_user_prompt_block_cache(tenant_id=tenant, user_id=user_id)
         except ValueError as e:
@@ -306,16 +308,11 @@ class SettingsService:
         """
         tenant = self._require_tenant_context("reset_user_settings")
         db = await get_database()
-        await db.upsert_user_settings(user_id, {})
+        await db.replace_user_settings(user_id, {})
 
-        # Write defaults through the cache so every worker sees the reset.
-        merged = self._deep_merge(DEFAULT_SETTINGS, {})
-        await _settings_cache.set(f"{tenant}:{user_id}", self._build_cache_value(merged))
+        merged = self._complete_settings({})
 
-        # Best-effort cache invalidation — see update_user_settings for
-        # the rationale. ValueError surfaces on bad tenant/user id, which
-        # we don't want to convert into a 500 after the reset has
-        # already persisted.
+        # Best-effort prompt-block invalidation; see update_user_settings.
         try:
             invalidate_user_prompt_block_cache(tenant_id=tenant, user_id=user_id)
         except ValueError as e:
@@ -325,64 +322,17 @@ class SettingsService:
 
     def get_default_settings(self) -> dict[str, Any]:
         """Get default application settings (freshly owned copy)."""
-        return self._deep_merge(DEFAULT_SETTINGS, {})
+        return self._complete_settings({})
 
     @staticmethod
-    def _validate_settings_update(settings: Any) -> dict[str, Any]:
-        """Validate a direct service call against the public PATCH contract."""
-        try:
-            return SettingsPatch.model_validate(settings).to_update_dict()
-        except ValidationError as exc:
-            raise InvalidSettingsUpdateError(str(exc)) from exc
+    def _validate_stored_settings(settings: Any) -> dict[str, Any]:
+        """Validate persisted settings against the same public wire contract."""
+        return SettingsPatch.model_validate(settings).to_update_dict()
 
     @staticmethod
-    def _build_cache_value(settings: dict[str, Any]) -> dict[str, Any]:
-        """Wrap normalized merged settings in a versioned cache contract."""
-        return {"schemaVersion": _SETTINGS_CACHE_SCHEMA_VERSION, "settings": settings}
-
-    @staticmethod
-    def _get_current_cached_settings(cached: dict[str, Any]) -> dict[str, Any] | None:
-        """Return settings from the current cache contract, or None for legacy data."""
-        if type(cached.get("schemaVersion")) is not int:  # bool is not a valid version
-            return None
-        if cached["schemaVersion"] != _SETTINGS_CACHE_SCHEMA_VERSION:
-            return None
-        settings = cached.get("settings")
-        return settings if isinstance(settings, dict) else None
-
-    @staticmethod
-    def _normalize_settings(settings: Any) -> dict[str, Any]:
-        """Return the valid canonical subset of legacy stored settings.
-
-        Stored settings predate the strict PATCH contract. Reads therefore
-        validate each known field independently, retaining valid siblings while
-        dropping unknown sections, dead keys, malformed section shapes, and
-        invalid values. The stored JSON is not rewritten.
-        """
-        if not isinstance(settings, dict):
-            return {}
-
-        normalized: dict[str, Any] = {}
-        for section_name, section_model in SETTINGS_SECTION_MODELS.items():
-            raw_section = settings.get(section_name)
-            if not isinstance(raw_section, dict):
-                continue
-
-            normalized_section: dict[str, Any] = {}
-            for field_name, field in section_model.model_fields.items():
-                wire_name = field.alias or field_name
-                if wire_name not in raw_section:
-                    continue
-                try:
-                    field_patch = section_model.model_validate({wire_name: raw_section[wire_name]})
-                except (ValueError, TypeError):
-                    continue
-                normalized_section.update(field_patch.model_dump(mode="python", by_alias=True, exclude_unset=True))
-
-            if normalized_section:
-                normalized[section_name] = normalized_section
-
-        return normalized
+    def _complete_settings(override: dict[str, Any]) -> dict[str, Any]:
+        merged = SettingsService._deep_merge(DEFAULT_SETTINGS, override)
+        return SettingsDocument.model_validate(merged).model_dump(mode="python", by_alias=True)
 
     @staticmethod
     def _deep_merge(base: dict[str, Any], override: dict[str, Any]) -> dict[str, Any]:

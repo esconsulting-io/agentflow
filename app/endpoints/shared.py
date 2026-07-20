@@ -874,6 +874,26 @@ class MemoryPolicy(BaseModel):
     include_agent_core: bool = True
 
 
+def resolve_memory_policy(
+    explicit_policy: MemoryPolicy | None,
+    user_settings: dict[str, Any],
+) -> MemoryPolicy | None:
+    """Resolve the request policy, falling back to the persisted user contract."""
+    if explicit_policy is not None:
+        return explicit_policy
+
+    capabilities = user_settings["capabilities"]
+    archival_auto_recall = capabilities["archivalAutoRecall"]
+    conversation_auto_recall = capabilities["conversationAutoRecall"]
+    if not archival_auto_recall and not conversation_auto_recall:
+        return None
+
+    return MemoryPolicy(
+        archival_auto_recall=archival_auto_recall,
+        conversation_auto_recall=conversation_auto_recall,
+    )
+
+
 async def recall_archival_for_memory_policy(
     *,
     memory_policy: MemoryPolicy | None,

@@ -3165,7 +3165,13 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to get user settings for {user_id}: {e}")
             raise
 
-    async def upsert_user_settings(self, user_id: str, settings: dict[str, Any]) -> UserSettingsData:
+    async def upsert_user_settings(
+        self,
+        user_id: str,
+        settings: dict[str, Any],
+        *,
+        validate_merged: Callable[[Any], dict[str, Any]],
+    ) -> UserSettingsData:
         """Create or atomically deep-merge user settings.
 
         Args:
@@ -3191,12 +3197,41 @@ class PostgreSQLDatabase(
                     db_settings = result.scalar_one_or_none()
                     if db_settings is None:
                         raise ValueError(f"User settings row not found after insert for {user_id}")
-                    existing_settings = db_settings.settings if isinstance(db_settings.settings, dict) else {}
-                    db_settings.settings = _deep_merge_settings(existing_settings, settings)
+                    existing_settings = validate_merged(db_settings.settings)
+                    merged_settings = _deep_merge_settings(existing_settings, settings)
+                    db_settings.settings = validate_merged(merged_settings)
                     db_settings.updated_at = now
                 return self._user_settings_to_data(db_settings)
         except SQLAlchemyError as e:
             logger.error(f"Failed to upsert user settings for {user_id}: {e}")
+            raise
+
+    async def replace_user_settings(self, user_id: str, settings: dict[str, Any]) -> UserSettingsData:
+        """Create or atomically replace a user's settings document."""
+        try:
+            async with self.async_session_factory() as session:
+                now = utc_now_naive()
+                async with session.begin():
+                    await session.execute(
+                        pg_insert(UserSettings)
+                        .values(
+                            user_id=user_id,
+                            settings={},
+                            created_at=now,
+                            updated_at=now,
+                        )
+                        .on_conflict_do_nothing(index_elements=[UserSettings.user_id])
+                    )
+                    stmt = select(UserSettings).where(UserSettings.user_id == user_id).with_for_update()
+                    result = await session.execute(stmt)
+                    db_settings = result.scalar_one_or_none()
+                    if db_settings is None:
+                        raise ValueError(f"User settings row not found after insert for {user_id}")
+                    db_settings.settings = settings
+                    db_settings.updated_at = now
+                return self._user_settings_to_data(db_settings)
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to replace user settings for {user_id}: {e}")
             raise
 
     # Prompt config operations

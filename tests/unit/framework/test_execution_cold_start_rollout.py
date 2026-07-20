@@ -12,6 +12,7 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.services.conversation_service import ConversationService
 from tests.fixtures.principals import authenticated_principal_fixture
+from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = pytest.mark.unit
 
@@ -571,7 +572,7 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
     agent._db_agent_id = "agent-db-id"
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
-        return {}, agent
+        return user_settings_fixture(), agent
 
     async def _fake_resolve_or_create_conversation(**kwargs):  # noqa: ARG001
         return exec_mod.ConversationResolveResult(
@@ -751,7 +752,7 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     release_calls: list[tuple[str, str, str]] = []
 
     async def _fake_init_authenticated_request(*, current_user, credentials, agent_id):  # noqa: ARG001
-        return {}, fake_agent
+        return user_settings_fixture(), fake_agent
 
     class _FakeConversation:
         id = "conv_test"

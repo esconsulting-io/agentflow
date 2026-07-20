@@ -1,5 +1,7 @@
 from types import SimpleNamespace
 
+import pytest
+
 from framework.execution.scoped_runtime import (
     RuntimeModelPolicyOverlay,
     apply_runtime_effective_resources_to_request,
@@ -8,6 +10,7 @@ from framework.execution.scoped_runtime import (
     merge_runtime_effective_settings,
     runtime_effective_resources,
     runtime_model_policy_overlay,
+    validate_runtime_effective_config,
 )
 from framework.services.tenant_llm_service import TenantModelPolicy
 
@@ -93,6 +96,24 @@ def test_runtime_scoped_config_applies_settings_and_resource_bindings() -> None:
     assert request.knowledge_bases == ["kb-bound"]
     assert request.skills == ["skill-bound"]
     assert request.artifacts == ["explicit-artifact"]
+
+
+@pytest.mark.parametrize(
+    "settings",
+    [
+        {"model": {"selectedModel": "unsupported/model"}},
+        {"general": {"reasoningEffort": "extreme"}},
+        {"general": {"reasoningSummary": "verbose"}},
+    ],
+)
+def test_runtime_effective_config_rejects_invalid_settings(settings: dict) -> None:
+    with pytest.raises(ValueError):
+        validate_runtime_effective_config({"settings": settings})
+
+
+def test_runtime_effective_config_rejects_legacy_top_level_settings() -> None:
+    with pytest.raises(ValueError, match="must be nested under settings: model"):
+        validate_runtime_effective_config({"model": {"selectedModel": "openai/gpt-5.4-mini"}})
 
 
 def test_runtime_scoped_config_applies_model_policy_availability() -> None:

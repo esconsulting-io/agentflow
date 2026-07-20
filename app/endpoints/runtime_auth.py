@@ -21,6 +21,7 @@ from app.middleware.auth0_middleware import (
 )
 import config.settings as config_settings
 from framework.database.connection import validate_tenant_name
+from framework.execution.scoped_runtime import validate_runtime_effective_config
 from framework.identity.principal import PrincipalRef
 from framework.logging.enhanced_logger import get_logger
 from framework.plugins.contracts import AuthPrincipal, ScopePath, ScopeRef, TenantMapping
@@ -192,11 +193,18 @@ def _tenant_mapping_payload(mapping: TenantMapping | None) -> dict[str, Any] | N
 def _effective_config_payload(effective_config: EffectiveScopedConfig | None) -> dict[str, Any] | None:
     if effective_config is None:
         return None
+    try:
+        validated_config = validate_runtime_effective_config(effective_config.config)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_500_INTERNAL_SERVER_ERROR,
+            detail="Runtime effective config violates the settings contract.",
+        ) from exc
     return jsonable_encoder(
         {
             "provider": effective_config.provider,
             "path": [_scope_ref_payload(ref) for ref in effective_config.path],
-            "config": effective_config.config,
+            "config": validated_config,
             "sources": [asdict(source) for source in effective_config.sources],
             "resourceBindings": [asdict(binding) for binding in effective_config.resource_bindings],
         }

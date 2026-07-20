@@ -72,6 +72,7 @@ from app.endpoints.shared import (
     logger,
     require_conversation_agent_scope,
     require_main_agent,
+    resolve_memory_policy,
 )
 from app.endpoints.sse_event_shapes import stream_accepted_event, stream_progress_event, stream_run_started_event
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_principal, get_current_user, security
@@ -114,7 +115,6 @@ from framework.execution.scoped_runtime import (
     runtime_model_policy_overlay,
 )
 from framework.guardrails.prompt_guardrails import schedule_prompt_guardrails
-from framework.llm.model_registry import normalize_supported_model_id
 from framework.llm.utils import extract_provider
 from framework.memory.sleep_time import schedule_memory_creation
 from framework.observability.request_debug import request_debug_capture
@@ -269,20 +269,16 @@ def _apply_user_setting_defaults(
 ) -> None:
     """Apply persisted per-user chat defaults unless the request overrides them."""
     if include_model and not request.model:
-        selected_model = user_settings.get("model", {}).get("selectedModel")
-        if selected_model is not None:
-            request.model = normalize_supported_model_id(selected_model, field_name="settings.model.selectedModel")
+        request.model = user_settings["model"]["selectedModel"]
 
     if include_reasoning_defaults:
-        general_settings = user_settings.get("general", {})
+        general_settings = user_settings["general"]
         if request.reasoning_effort is None:
-            settings_effort = general_settings.get("reasoningEffort")
-            if settings_effort is not None:
-                request.reasoning_effort = settings_effort
+            request.reasoning_effort = general_settings["reasoningEffort"]
         if request.reasoning_summary is None:
-            settings_summary = general_settings.get("reasoningSummary")
-            if settings_summary is not None:
-                request.reasoning_summary = settings_summary
+            request.reasoning_summary = general_settings["reasoningSummary"]
+
+    request.memory_policy = resolve_memory_policy(request.memory_policy, user_settings)
 
 
 def _apply_direct_sub_agent_setting_defaults(
@@ -293,7 +289,7 @@ def _apply_direct_sub_agent_setting_defaults(
     _apply_user_setting_defaults(request, user_settings, include_model=False, include_reasoning_defaults=False)
 
     if request.reasoning_effort is None:
-        sub_agent_reasoning_effort = user_settings.get("model", {}).get("subAgentReasoningEffort")
+        sub_agent_reasoning_effort = user_settings["model"]["subAgentReasoningEffort"]
         if sub_agent_reasoning_effort is not None:
             request.reasoning_effort = sub_agent_reasoning_effort
 
@@ -1808,16 +1804,10 @@ async def prewarm_agent_cache(
         set_agent_id(agent._db_agent_id)
     set_agent_name(agent.name)
 
-    # Resolve the model the same way a real first turn does when the request
-    # carries no override: the user's persisted default, else the agent's
-    # configured model. The SPA must warm with — and then send — the same model
+    # Resolve the model from the same validated user-settings contract used by
+    # a real first turn. The SPA must warm with — and then send — the same model
     # for the prefixes to match.
-    selected_model = user_settings.get("model", {}).get("selectedModel")
-    requested_model = (
-        normalize_supported_model_id(selected_model, field_name="settings.model.selectedModel")
-        if selected_model is not None
-        else agent.config.llm_config["model"]
-    )
+    requested_model = user_settings["model"]["selectedModel"]
     tenant_id = get_tenant_id()
     resolved = await resolve_tenant_model(tenant_id, requested_model, allow_fallback=True)
     target_model = resolved.model

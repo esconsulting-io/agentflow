@@ -21,6 +21,7 @@ import jwt
 from config.settings import AUTH0_CLAIM_KEY, AUTH0_CLAIM_NAMESPACE, local_development_features_enabled, settings
 from framework.context.tool_context import set_auth_principal, set_tenant_context
 from framework.database.connection import set_current_tenant, validate_tenant_name
+from framework.execution.scoped_runtime import validate_runtime_effective_config
 from framework.identity.principal import AuthenticatedPrincipal, DelegatedActor, PrincipalRef
 from framework.logging.enhanced_logger import get_logger
 from framework.utils.timeout_utils import run_with_timeout
@@ -955,9 +956,19 @@ async def _build_runtime_session_principal(
     scope_path = runtime_context.get("scopePath")
     if not isinstance(scope_path, list):
         scope_path = []
-    effective_config = runtime_context.get("effectiveConfig")
+    effective_config = runtime_context.get("effectiveConfig", {})
     if not isinstance(effective_config, dict):
-        effective_config = {}
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid runtime session token: effectiveConfig violates the settings contract.",
+        )
+    try:
+        effective_config = validate_runtime_effective_config(effective_config)
+    except ValueError as exc:
+        raise HTTPException(
+            status_code=status.HTTP_401_UNAUTHORIZED,
+            detail="Invalid runtime session token: effectiveConfig violates the settings contract.",
+        ) from exc
 
     await _apply_tenant_service_tier_context()
 

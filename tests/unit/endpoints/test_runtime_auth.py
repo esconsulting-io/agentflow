@@ -85,8 +85,12 @@ class _FakeScopeResolver:
 
 
 class _FakeEffectiveConfigService:
-    def __init__(self) -> None:
+    def __init__(self, config: dict[str, Any] | None = None) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.config = config or {
+            "features": {"runtimeScoped": True},
+            "theme": {"density": "compact"},
+        }
 
     async def get_effective_config(
         self,
@@ -99,7 +103,7 @@ class _FakeEffectiveConfigService:
         return EffectiveScopedConfig(
             provider=provider,
             path=path,
-            config={"features": {"runtimeScoped": True}, "theme": {"density": "compact"}},
+            config=self.config,
             sources=(
                 EffectiveConfigSource(
                     source_type="tenant_baseline",
@@ -220,6 +224,21 @@ async def test_runtime_exchange_issues_scoped_session_for_existing_principal(con
     assert probe_body["runtimeProvider"] == "fake"
     assert probe_body["accountId"] == "demo-account"
     assert probe_body["context"]["effectiveConfig"]["features"]["runtimeScoped"] is True
+
+
+@pytest.mark.asyncio
+async def test_runtime_exchange_rejects_invalid_effective_settings(configured_runtime):
+    effective_service = _FakeEffectiveConfigService({"settings": {"model": {"selectedModel": "unsupported/model"}}})
+    app = _test_app(effective_service)
+
+    async with AsyncClient(transport=ASGITransport(app=app), base_url="http://test") as client:
+        response = await client.post(
+            "/api/v1/auth/runtime/exchange",
+            json={"token": "external-runtime-token"},
+        )
+
+    assert response.status_code == 500
+    assert response.json() == {"detail": "Runtime effective config violates the settings contract."}
 
 
 @pytest.mark.asyncio

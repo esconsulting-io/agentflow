@@ -34,10 +34,9 @@ _BROWSER_LOCATION_SCALAR_TYPES = (str, int, float, bool)
 
 
 async def _load_user_settings(user_id: str) -> dict[str, Any]:
-    """Load merged user settings as a dictionary."""
+    """Load the canonical merged user settings document."""
     settings_service = await get_settings_service()
-    settings = await settings_service.get_settings(user_id=user_id)
-    return settings if isinstance(settings, dict) else {}
+    return await settings_service.get_settings(user_id=user_id)
 
 
 def _extract_personalization(user_settings: dict[str, Any]) -> dict[str, str] | None:

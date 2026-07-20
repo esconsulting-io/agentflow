@@ -32,6 +32,7 @@ from app.endpoints.shared import (
     recall_archival_for_memory_policy,
     recall_conversations_for_memory_policy,
     require_sub_agent,
+    resolve_memory_policy,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user, security
 from config.settings import (
@@ -654,6 +655,7 @@ async def _preview_system_prompt_for_agent(
     try:
         await _set_request_tool_context(current_user=current_user, credentials=credentials)
         user_settings = await _load_user_settings(current_user.user_id)
+        request.memory_policy = resolve_memory_policy(request.memory_policy, user_settings)
 
         personalization_data = _extract_personalization(user_settings)
         if personalization_data is not None:

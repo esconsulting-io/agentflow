@@ -1704,6 +1704,38 @@ async def test_runtime_machine_session_uses_authenticated_service_subject(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("invalid_effective_config", [None, [], "invalid"])
+async def test_runtime_session_rejects_non_object_effective_config(
+    monkeypatch,
+    _reset_usage_context,
+    invalid_effective_config: object,
+):
+    claims = {
+        "iss": "agentflow://runtime",
+        "sub": "runtime-service|credential-subject",
+        "tenant": "tenant-good",
+        "principal_type": "service",
+        "principal_provider": "runtime-provider",
+        "principal_issuer": "https://runtime.example.com/",
+        "principal_subject": "runtime-service|credential-subject",
+        "user_id": PrincipalRef(
+            provider="runtime-provider",
+            issuer="https://runtime.example.com/",
+            subject="runtime-service|credential-subject",
+            kind="service",
+        ).user_id,
+        "runtime": {"effectiveConfig": invalid_effective_config},
+    }
+    monkeypatch.setattr(auth0_middleware, "set_current_tenant", lambda _: None)
+
+    with pytest.raises(HTTPException) as exc_info:
+        await auth0_middleware._build_runtime_session_principal(claims, raw_token="token")
+
+    assert exc_info.value.status_code == 401
+    assert exc_info.value.detail == ("Invalid runtime session token: effectiveConfig violates the settings contract.")
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize("invalid_user_id", [None, "", "   ", " oidc|originating-user "])
 async def test_runtime_session_rejects_invalid_canonical_user_id(
     monkeypatch,

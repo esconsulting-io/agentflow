@@ -7,13 +7,11 @@ Provides endpoints for:
 - Resetting user settings to defaults
 """
 
-from typing import Any
-
 from fastapi import APIRouter, Depends
 from pydantic import BaseModel, ConfigDict
 
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
-from framework.services.settings_service import SettingsPatch, get_settings_service
+from framework.services.settings_service import SettingsDocument, SettingsPatch, get_settings_service
 
 # Router for settings endpoints
 router = APIRouter(prefix="/settings", tags=["Settings"])
@@ -22,9 +20,9 @@ router = APIRouter(prefix="/settings", tags=["Settings"])
 class SettingsResponse(BaseModel):
     """Response model for settings."""
 
-    settings: dict[str, Any]
-    user_id: str | None = None
-    tenant_name: str | None = None
+    settings: SettingsDocument
+    user_id: str | None
+    tenant_name: str | None
 
 
 class SettingsUpdateRequest(BaseModel):
@@ -83,7 +81,7 @@ async def update_settings(
 
     updated_settings = await settings_service.update_user_settings(
         user_id=current_user.user_id,
-        settings=request.settings.to_update_dict(),
+        settings=request.settings,
     )
 
     return SettingsResponse(
@@ -129,4 +127,4 @@ async def get_default_settings() -> SettingsResponse:
     settings_service = await get_settings_service()
 
     settings = settings_service.get_default_settings()
-    return SettingsResponse(settings=settings)
+    return SettingsResponse(settings=settings, user_id=None, tenant_name=None)

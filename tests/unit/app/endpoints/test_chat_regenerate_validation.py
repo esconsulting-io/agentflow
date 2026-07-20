@@ -32,6 +32,7 @@ from framework.services.conversation_service import ConversationService
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.datetime_utils import utc_now_naive
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -125,7 +126,7 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
     async def _stub_init_authenticated_request(
         *, current_user: AuthenticatedPrincipal, credentials: Any, agent_id: str
     ) -> tuple[dict[str, Any], _StubAgent]:
-        return {}, _StubAgent()
+        return user_settings_fixture(), _StubAgent()
 
     async def _stub_prime_artifact_cache(_tenant_id: str) -> None:
         return None

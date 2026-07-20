@@ -26,6 +26,7 @@ from framework.knowledge.base import Document as KBDocument
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.utils import request_dedup as request_dedup_module
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
+from tests.fixtures.settings import user_settings_fixture
 
 pytestmark = [
     pytest.mark.api,
@@ -519,7 +520,7 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
     release_lock = AsyncMock(return_value=None)
     search_knowledge_bases = AsyncMock(return_value={"results": [], "total_results": 0})
 
-    init_authenticated_request = AsyncMock(return_value=({}, fake_agent))
+    init_authenticated_request = AsyncMock(return_value=(user_settings_fixture(), fake_agent))
     resolve_or_create_conversation = AsyncMock(
         return_value=execution_endpoints.ConversationResolveResult(
             was_created=True,

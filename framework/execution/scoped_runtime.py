@@ -11,12 +11,9 @@ import copy
 from dataclasses import dataclass
 from typing import Any
 
-from framework.logging.enhanced_logger import get_logger
+from framework.services.settings_service import SETTINGS_SECTION_MODELS, SettingsPatch
 from framework.services.tenant_llm_service import TenantModelPolicy
 
-logger = get_logger()
-
-_USER_SETTING_KEYS = frozenset(("model", "general", "personalization", "tools"))
 _MODEL_ACCESS_KEYS = ("modelAccess", "model_access", "llm", "models")
 _RESOURCE_BINDINGS_KEY = "resourceBindings"
 _RESOURCE_BINDINGS_SNAKE_KEY = "resource_bindings"
@@ -69,8 +66,8 @@ def merge_runtime_effective_settings(user_settings: dict[str, Any], principal: A
     Expected effective-config shape:
       {"settings": {"model": {...}, "general": {...}, ...}}
 
-    For compatibility with early admin/demo payloads, top-level user-setting
-    buckets are also accepted when no ``settings`` object is present.
+    Runtime-session authentication validates the scoped settings document
+    before placing it on the principal, so this consumer only merges it.
     """
     if not has_runtime_scope_context(principal):
         return user_settings
@@ -83,11 +80,20 @@ def merge_runtime_effective_settings(user_settings: dict[str, Any], principal: A
     if not scoped_settings:
         return user_settings
 
-    try:
-        return _merge_json_objects(user_settings, scoped_settings)
-    except Exception as exc:  # noqa: BLE001 - scoped config should not break tenant-level chat
-        logger.warning(f"Skipping malformed runtime scoped settings: {exc}", exc_info=True)
-        return user_settings
+    return _merge_json_objects(user_settings, scoped_settings)
+
+
+def validate_runtime_effective_config(effective_config: dict[str, Any]) -> dict[str, Any]:
+    """Validate settings embedded in a signed runtime effective config."""
+    misplaced_sections = sorted(SETTINGS_SECTION_MODELS.keys() & effective_config.keys())
+    if misplaced_sections:
+        joined = ", ".join(misplaced_sections)
+        raise ValueError(f"runtime effective settings must be nested under settings: {joined}")
+
+    validated = copy.deepcopy(effective_config)
+    if _SETTINGS_KEY in effective_config:
+        validated[_SETTINGS_KEY] = SettingsPatch.model_validate(effective_config[_SETTINGS_KEY]).to_update_dict()
+    return validated
 
 
 def merge_runtime_effective_model_policy(policy: TenantModelPolicy, principal: Any) -> TenantModelPolicy:
@@ -178,9 +184,7 @@ def runtime_effective_resources(principal: Any) -> ScopedRuntimeResources:
 
 def _settings_document(effective_config: dict[str, Any]) -> dict[str, Any]:
     settings = effective_config.get(_SETTINGS_KEY)
-    if isinstance(settings, dict):
-        return copy.deepcopy(settings)
-    return {key: copy.deepcopy(value) for key, value in effective_config.items() if key in _USER_SETTING_KEYS}
+    return copy.deepcopy(settings) if isinstance(settings, dict) else {}
 
 
 def _model_access_document(effective_config: dict[str, Any]) -> dict[str, Any]:
