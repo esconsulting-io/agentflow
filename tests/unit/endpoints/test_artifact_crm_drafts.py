@@ -52,7 +52,10 @@ def _artifact(
             "changes": [
                 {
                     "field": "renewalDate",
+                    "field_id": "field-renewal-date",
                     "label": "Renewal date",
+                    "field_type": "date",
+                    "options": None,
                     "old_value": None,
                     "new_value": "2026-07-31",
                 }
@@ -94,10 +97,11 @@ async def test_apply_crm_change_runs_declared_tools_and_persists_terminal_state(
 ) -> None:
     artifact = _artifact()
     _patch_request_services(monkeypatch)
+    claim = AsyncMock(return_value=ArtifactToolActionClaim(artifact=artifact, already_completed=False))
     monkeypatch.setattr(
         crm_drafts,
         "claim_artifact_tool_action",
-        AsyncMock(return_value=ArtifactToolActionClaim(artifact=artifact, already_completed=False)),
+        claim,
     )
     preflight_tool = AsyncMock(
         return_value={
@@ -147,6 +151,15 @@ async def test_apply_crm_change_runs_declared_tools_and_persists_terminal_state(
     )
 
     assert response.record_id == "acct-1"
+    assert claim.await_args.kwargs["expected_content"]["changes"][0] == {
+        "field": "renewalDate",
+        "field_id": "field-renewal-date",
+        "label": "Renewal date",
+        "field_type": "date",
+        "options": None,
+        "old_value": None,
+        "new_value": "2026-07-31",
+    }
     assert preflight_tool.await_args.kwargs["tool_name"] == "get_record"
     assert mutation_tool.await_args.kwargs["tool_name"] == "update_record"
     assert mutation_tool.await_args.kwargs["arguments"] == {

@@ -17,7 +17,21 @@ SortOrder = Literal["asc", "desc"]
 RECORD_OFFSET_MAX = 10_000
 
 _RECORD_OBJECT_TYPE_VALUES: frozenset[str] = frozenset(get_args(RecordObjectType))
-_PICKLIST_FIELD_TYPES = frozenset({"enum", "picklist", "select", "single_select", "dropdown"})
+_OPTION_FIELD_TYPES = frozenset(
+    {
+        "array",
+        "dropdown",
+        "enum",
+        "multi_picklist",
+        "multi_select",
+        "multipicklist",
+        "multiselect",
+        "multiselect_list",
+        "picklist",
+        "select",
+        "single_select",
+    }
+)
 
 
 def _require_limit(limit: int, *, tool_name: str, max_limit: int = 100) -> int:
@@ -305,7 +319,7 @@ def _field_options_from_mapping(mapping: dict[str, Any]) -> list[dict[str, Any]]
 
 
 def _field_requires_options(field_type: Any) -> bool:
-    return isinstance(field_type, str) and field_type.lower() in _PICKLIST_FIELD_TYPES
+    return isinstance(field_type, str) and field_type.lower() in _OPTION_FIELD_TYPES
 
 
 def _require_picklist_options(field_name: Any, options: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -351,6 +365,10 @@ def _compact_builtin_field(
         "type": field_definition.get("type"),
     }
     if isinstance(field_mapping, dict):
+        if field_mapping.get("id") is not None:
+            field_data["id"] = field_mapping["id"]
+        if field_mapping.get("type") is not None:
+            field_data["type"] = field_mapping["type"]
         field_data["readonly"] = field_mapping.get("readonly")
         options = _field_options_from_mapping(field_mapping)
         field_type = field_mapping.get("type") or field_definition.get("type")

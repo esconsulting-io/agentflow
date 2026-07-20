@@ -319,8 +319,14 @@ def _coerce_update_value(value: Any, field_reference: dict[str, Any], *, tool_na
     field_type = _field_type_name(field_reference)
     options = field_reference.get("field_options")
 
-    multiselect_types = {"array", "multi_select", "multiselect", "multipicklist", "multiselect_list"}
-    picklist_types = {"enum", "picklist", "select", "single_select", "dropdown"}
+    multiselect_types = {
+        "multi_picklist",
+        "multi_select",
+        "multipicklist",
+        "multiselect",
+        "multiselect_list",
+    }
+    picklist_types = {"array", "dropdown", "enum", "picklist", "select", "single_select"}
     numeric_types = {"currency", "decimal", "double", "float", "number", "percent"}
     integer_types = {"int", "integer"}
     boolean_types = {"bool", "boolean", "checkbox"}

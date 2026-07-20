@@ -47,6 +47,11 @@ def test_crm_change_prompt_uses_canonical_writable_field_contract() -> None:
     prompt = get_artifact_default("crm_change").body
 
     assert "canonical field names" in prompt
+    assert "field_id" in prompt
+    assert "field_type" in prompt
+    assert "options" in prompt
+    assert "get_cached_result" in prompt
+    assert "does not contain the field IDs, types, or options" in prompt
     assert "CRM-provider API names" in prompt
     assert "`writable=true`" in prompt
     assert "read/filter catalog does not authorize writes" in prompt
@@ -62,7 +67,9 @@ def test_crm_change_schema_accepts_and_summarizes_update():
             "changes": [
                 {
                     "field": "renewalDate",
+                    "field_id": "field-17",
                     "label": "Renewal Date",
+                    "field_type": "date",
                     "old_value": "2026-01-01",
                     "new_value": "2027-01-01",
                 }
@@ -76,6 +83,57 @@ def test_crm_change_schema_accepts_and_summarizes_update():
         "title": "Update account: Acme",
         "subtitle": "1 field(s)",
     }
+    assert content.changes[0].field_id == "field-17"
+    assert content.changes[0].field_type == "date"
+
+
+def test_crm_change_schema_requires_typed_editor_metadata_for_writes():
+    with pytest.raises(ValidationError, match="field_type"):
+        CrmChangeContent.model_validate(
+            {
+                "operation": "update",
+                "object_type": "accounts",
+                "record_id": "acct-1",
+                "record_name": "Acme",
+                "changes": [
+                    {
+                        "field": "renewalDate",
+                        "field_id": "field-17",
+                        "old_value": "2026-01-01",
+                        "new_value": "2027-01-01",
+                    }
+                ],
+            }
+        )
+
+
+def test_crm_change_schema_preserves_picklist_options_for_review():
+    content = CrmChangeContent.model_validate(
+        {
+            "operation": "update",
+            "object_type": "accounts",
+            "record_id": "acct-1",
+            "record_name": "Acme",
+            "changes": [
+                {
+                    "field": "renewalRisk",
+                    "field_id": "field-18",
+                    "field_type": "picklist",
+                    "old_value": "medium",
+                    "new_value": "low",
+                    "options": [
+                        {"value": "low", "label": "Low"},
+                        {"value": "medium", "label": "Medium"},
+                    ],
+                }
+            ],
+        }
+    )
+
+    assert [option.model_dump() for option in content.changes[0].options or []] == [
+        {"value": "low", "label": "Low", "color": None, "icon": None},
+        {"value": "medium", "label": "Medium", "color": None, "icon": None},
+    ]
 
 
 def test_crm_change_schema_rejects_invalid_record_id_contracts():
@@ -89,7 +147,7 @@ def test_crm_change_schema_rejects_invalid_record_id_contracts():
                 "object_type": "accounts",
                 "record_id": "acct-1",
                 "record_name": "Acme",
-                "changes": [{"field": "accountName", "old_value": None, "new_value": "Acme"}],
+                "changes": [{"field": "accountName", "field_type": "text", "old_value": None, "new_value": "Acme"}],
             }
         )
 
@@ -100,7 +158,7 @@ def test_crm_change_schema_rejects_invalid_record_id_contracts():
                 "object_type": "accounts",
                 "record_id": " acct-1 ",
                 "record_name": "Acme",
-                "changes": [{"field": "accountName", "old_value": "Old", "new_value": "Acme"}],
+                "changes": [{"field": "accountName", "field_type": "text", "old_value": "Old", "new_value": "Acme"}],
             }
         )
 
@@ -111,7 +169,7 @@ def test_crm_change_schema_rejects_invalid_record_id_contracts():
                 "object_type": "accounts",
                 "record_id": 123,
                 "record_name": "Acme",
-                "changes": [{"field": "accountName", "old_value": "Old", "new_value": "Acme"}],
+                "changes": [{"field": "accountName", "field_type": "text", "old_value": "Old", "new_value": "Acme"}],
             }
         )
 
@@ -136,7 +194,7 @@ def test_crm_change_schema_enforces_operation_changes_contract():
                 "object_type": "accounts",
                 "record_id": "acct-1",
                 "record_name": "Acme",
-                "changes": [{"field": "accountName", "old_value": "Acme", "new_value": None}],
+                "changes": [{"field": "accountName", "field_type": "text", "old_value": "Acme", "new_value": None}],
             }
         )
 
@@ -148,7 +206,7 @@ def test_crm_change_schema_rejects_padded_field_names():
                 "operation": "create",
                 "object_type": "accounts",
                 "record_name": "Acme",
-                "changes": [{"field": " accountName ", "old_value": None, "new_value": "Acme"}],
+                "changes": [{"field": " accountName ", "field_type": "text", "old_value": None, "new_value": "Acme"}],
             }
         )
 
@@ -164,11 +222,13 @@ def test_crm_change_schema_rejects_duplicate_field_changes():
                 "changes": [
                     {
                         "field": "renewalDate",
+                        "field_type": "date",
                         "old_value": "2026-01-01",
                         "new_value": "2026-07-01",
                     },
                     {
                         "field": "renewalDate",
+                        "field_type": "date",
                         "old_value": "2026-01-01",
                         "new_value": "2026-08-01",
                     },
@@ -185,7 +245,7 @@ def test_crm_change_schema_requires_reviewed_old_values():
                 "object_type": "accounts",
                 "record_id": "acct-1",
                 "record_name": "Acme",
-                "changes": [{"field": "accountName", "new_value": "New Acme"}],
+                "changes": [{"field": "accountName", "field_type": "text", "new_value": "New Acme"}],
             }
         )
 
@@ -195,7 +255,14 @@ def test_crm_change_schema_requires_reviewed_old_values():
                 "operation": "create",
                 "object_type": "accounts",
                 "record_name": "Acme",
-                "changes": [{"field": "accountName", "old_value": "Old Acme", "new_value": "Acme"}],
+                "changes": [
+                    {
+                        "field": "accountName",
+                        "field_type": "text",
+                        "old_value": "Old Acme",
+                        "new_value": "Acme",
+                    }
+                ],
             }
         )
 
@@ -263,7 +330,10 @@ def test_custom_field_schema_matches_tool_validation(
   <object_type>accounts</object_type>
   <record_id>acct-1</record_id>
   <record_name>Acme</record_name>
-  <changes>[{"field":"renewalDate","label":"Renewal Date","old_value":"2026-01-01","new_value":"2027-01-01"}]</changes>
+  <changes>[
+    {"field":"renewalDate","field_id":"field-17","label":"Renewal Date","field_type":"date",
+     "old_value":"2026-01-01","new_value":"2027-01-01"}
+  ]</changes>
 </crm_change>
 """,
             lambda content: len(content["changes"]) == 1 and content["changes"][0]["field"] == "renewalDate",
@@ -275,7 +345,10 @@ def test_custom_field_schema_matches_tool_validation(
   <operation>create</operation>
   <object_type>contacts</object_type>
   <record_name>Ada Lovelace</record_name>
-  <changes>[{"field":"firstName","old_value":null,"new_value":"Ada"},{"field":"lastName","old_value":null,"new_value":"Lovelace"}]</changes>
+  <changes>[
+    {"field":"firstName","field_type":"text","old_value":null,"new_value":"Ada"},
+    {"field":"lastName","field_type":"text","old_value":null,"new_value":"Lovelace"}
+  ]</changes>
 </crm_change>
 """,
             lambda content: len(content["changes"]) == 2 and content["record_id"] is None,

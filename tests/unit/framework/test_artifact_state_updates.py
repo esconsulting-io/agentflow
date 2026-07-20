@@ -691,6 +691,7 @@ async def test_user_content_update_allows_tool_backed_draft_edits_before_claim(
                 "changes": [
                     {
                         "field": "renewalDate",
+                        "field_type": "date",
                         "old_value": None,
                         "new_value": "2026-07-31",
                     }
@@ -728,6 +729,7 @@ async def test_user_content_update_rejects_tool_backed_edits_after_claim(
                 "changes": [
                     {
                         "field": "renewalDate",
+                        "field_type": "date",
                         "old_value": None,
                         "new_value": "2026-07-31",
                     }

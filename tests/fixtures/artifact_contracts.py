@@ -51,7 +51,15 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
         "object_type": "accounts",
         "record_id": "acct-123",
         "record_name": "Acme",
-        "changes": [{"field": "status", "old_value": "Inactive", "new_value": "Active"}],
+        "changes": [
+            {
+                "field": "status",
+                "field_id": "field-status",
+                "field_type": "text",
+                "old_value": "Inactive",
+                "new_value": "Active",
+            }
+        ],
     },
     "draft_custom_field": {
         "object_type": "accounts",

@@ -1,30 +1,71 @@
 import json
 from typing import Any, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, JsonValue, field_validator, model_validator
+from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationInfo, field_validator, model_validator
+
+CRM_OPTION_FIELD_TYPES = frozenset(
+    {
+        "array",
+        "dropdown",
+        "enum",
+        "multi_select",
+        "multi_picklist",
+        "multipicklist",
+        "multiselect",
+        "multiselect_list",
+        "picklist",
+        "select",
+        "single_select",
+    }
+)
+
+
+class CrmFieldOption(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+    value: str = Field(min_length=1)
+    label: str | None = None
+    color: str | None = None
+    icon: str | None = None
+
+    @field_validator("value")
+    @classmethod
+    def validate_value(cls, value: str) -> str:
+        if value.strip() != value:
+            raise ValueError("option value cannot contain surrounding whitespace")
+        return value
 
 
 class CrmFieldChange(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     field: str = Field(min_length=1)
+    field_id: str | None = Field(default=None, min_length=1)
     label: str | None = None
+    field_type: str = Field(min_length=1)
+    options: list[CrmFieldOption] | None = None
     old_value: JsonValue
     new_value: JsonValue
 
-    @field_validator("field")
+    @field_validator("field", "field_type")
     @classmethod
-    def validate_field(cls, value: str) -> str:
+    def validate_required_metadata(cls, value: str, info: ValidationInfo) -> str:
         if value.strip() != value:
-            raise ValueError("field cannot contain surrounding whitespace")
+            raise ValueError(f"{info.field_name} cannot contain surrounding whitespace")
         return value
 
-    @field_validator("label")
+    @field_validator("field_id", "label")
     @classmethod
-    def validate_label(cls, value: str | None) -> str | None:
+    def validate_optional_metadata(cls, value: str | None, info: ValidationInfo) -> str | None:
         if value is not None and value.strip() != value:
-            raise ValueError("label cannot contain surrounding whitespace")
+            raise ValueError(f"{info.field_name} cannot contain surrounding whitespace")
         return value
+
+    @model_validator(mode="after")
+    def validate_options_contract(self) -> "CrmFieldChange":
+        if self.field_type.lower() in CRM_OPTION_FIELD_TYPES and not self.options:
+            raise ValueError(f"{self.field_type} fields require options")
+        return self
 
 
 class CrmChangeContent(BaseModel):
@@ -82,4 +123,4 @@ class CrmChangeContent(BaseModel):
         return self
 
 
-__all__ = ["CrmChangeContent", "CrmFieldChange"]
+__all__ = ["CrmChangeContent", "CrmFieldChange", "CrmFieldOption"]

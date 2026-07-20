@@ -44,7 +44,7 @@ from tools.records.records_tools import (
     update_record_field,
 )
 from tools.records.search import FIELD_FILTER_OPERATORS, _compact_search_record
-from tools.records.value_coercion import _validate_temporal_value
+from tools.records.value_coercion import _coerce_update_value, _validate_temporal_value
 from tools.records.views import _days_from_date_preset
 
 
@@ -1644,6 +1644,78 @@ async def test_update_record_rejects_unknown_and_bad_fields_before_graphql_mutat
 
 
 @pytest.mark.asyncio
+async def test_update_record_coerces_multi_picklist_values_from_reviewed_artifacts():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [
+                    {
+                        "id": "17",
+                        "name": "renewal_tags",
+                        "label": "Renewal Tags",
+                        "type": "multi_picklist",
+                        "readonly": False,
+                        "systemLocked": False,
+                        "metadata": {
+                            "options": [
+                                {"value": "expansion", "label": "Expansion"},
+                                {"value": "renewal", "label": "Renewal"},
+                            ]
+                        },
+                    }
+                ],
+                "getSynclyObjectDefinition": [],
+            },
+            {
+                "updateRecord": {
+                    "record": {"id": "acct-1"},
+                    "objectType": "accounts",
+                    "recordId": "acct-1",
+                    "outbox": {"ids": [], "status": "skipped", "targetSourceSystems": []},
+                }
+            },
+        ]
+    )
+
+    with patch_graphql(mock_execute):
+        result = await update_record(
+            object_type="accounts",
+            record_id="acct-1",
+            fields={"renewal_tags": ["expansion", "renewal"]},
+        )
+
+    assert result["success"] is True
+    mutation_variables = mock_execute.await_args_list[1].args[2]
+    assert mutation_variables["input"]["fields"] == {
+        "renewal_tags": '["expansion","renewal"]',
+    }
+
+
+def test_record_value_coercion_distinguishes_single_and_multi_picklists():
+    options = [
+        {"value": "expansion", "label": "Expansion"},
+        {"value": "renewal", "label": "Renewal"},
+    ]
+
+    assert (
+        _coerce_update_value(
+            "Expansion",
+            {"name": "renewal_status", "type": "array", "field_options": options},
+            tool_name="update_record",
+        )
+        == "expansion"
+    )
+    assert (
+        _coerce_update_value(
+            ["Expansion", "renewal"],
+            {"name": "renewal_tags", "type": "multi_picklist", "field_options": options},
+            tool_name="update_record",
+        )
+        == '["expansion","renewal"]'
+    )
+
+
+@pytest.mark.asyncio
 async def test_create_record_field_payload_error_uses_plain_tool_error_message():
     mock_execute = AsyncMock(side_effect=AssertionError("GraphQL should not run for invalid field names"))
 
@@ -2036,9 +2108,10 @@ async def test_get_record_fields_enriches_builtin_fields_with_matching_mapping_o
 
     assert result["built_in_fields"] == [
         {
+            "id": "48",
             "name": "healthFlag",
             "label": "Health Flag",
-            "type": "text",
+            "type": "picklist",
             "readonly": False,
             "writable": True,
             "options": [
@@ -2054,7 +2127,8 @@ async def test_get_record_fields_enriches_builtin_fields_with_matching_mapping_o
 
 
 @pytest.mark.asyncio
-async def test_get_record_fields_rejects_picklist_mapping_without_options():
+@pytest.mark.parametrize("field_type", ["picklist", "multi_picklist"])
+async def test_get_record_fields_rejects_option_field_mapping_without_options(field_type):
     mock_execute = AsyncMock(
         return_value={
             "getFieldMappings": [
@@ -2062,7 +2136,7 @@ async def test_get_record_fields_rejects_picklist_mapping_without_options():
                     "id": "17",
                     "name": "healthFlag",
                     "label": "Health Flag",
-                    "type": "picklist",
+                    "type": field_type,
                     "readonly": False,
                 }
             ],
