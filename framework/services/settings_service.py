@@ -235,7 +235,7 @@ class SettingsService:
         """Get settings for a user. Hierarchy: DEFAULT <- user.
 
         Args:
-            user_id: Auth0 user ID string
+            user_id: Canonical principal ID string
 
         Returns:
             Merged settings dictionary (treat as immutable)
@@ -259,7 +259,7 @@ class SettingsService:
         Update user-level settings (partial update supported).
 
         Args:
-            user_id: Auth0 user ID string
+            user_id: Canonical principal ID string
             settings: Partial or complete settings to update
 
         Returns:
@@ -301,7 +301,7 @@ class SettingsService:
         """Reset user settings to defaults.
 
         Args:
-            user_id: Auth0 user ID string
+            user_id: Canonical principal ID string
 
         Returns:
             Default settings

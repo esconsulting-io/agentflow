@@ -33,6 +33,7 @@ import pytest
 import sqlalchemy as sa
 
 from framework.database.connection import get_database, set_current_tenant
+from tests.fixtures.principals import canonical_test_user_id
 
 pytestmark = [
     pytest.mark.asyncio,
@@ -525,14 +526,7 @@ class TestAttachmentIsolation:
 
 
 async def _seed_user_settings(tenant: str, *, user_id: str, settings_json: str) -> None:
-    """Seed a ``user_settings`` row for a given auth0 user id.
-
-    The settings endpoint keys everything by ``current_user.user_id``
-    (no id-by-body path), so the probe shape is different from conversations:
-    we seed the same auth0 user id in tenant A's DB, then authenticate as
-    the same auth0 id in tenant B and assert tenant B's read returns
-    defaults, not tenant A's override.
-    """
+    """Seed a ``user_settings`` row for a canonical principal ID."""
     set_current_tenant(tenant)
     try:
         db = await get_database()
@@ -546,36 +540,31 @@ async def _seed_user_settings(tenant: str, *, user_id: str, settings_json: str) 
         set_current_tenant(None)
 
 
-def _extract_custom_instructions(payload: Any) -> str:
-    """Pull ``personalization.customInstructions`` out of a settings response."""
-    if not isinstance(payload, dict):
-        return ""
-    settings = payload.get("settings")
-    if not isinstance(settings, dict):
-        return ""
-    personalization = settings.get("personalization")
-    if not isinstance(personalization, dict):
-        return ""
-    return str(personalization.get("customInstructions") or "")
+async def _read_about_user(tenant: str, user_id: str) -> str | None:
+    set_current_tenant(tenant)
+    try:
+        db = await get_database()
+        async with db.async_session_factory() as session:
+            return await session.scalar(
+                sa.text(
+                    "SELECT settings #>> '{personalization,aboutUser}' FROM user_settings WHERE user_id = :user_id"
+                ),
+                {"user_id": user_id},
+            )
+    finally:
+        set_current_tenant(None)
 
 
 class TestSettingsIsolation:
-    """User settings cross-tenant isolation.
-
-    ``user_settings`` is keyed by auth0 user id inside each tenant's DB.
-    Two tenants can legitimately host the same auth0 user id (e.g. an
-    Anthropic-internal tester logging into both), so the isolation bug
-    we care about is a read in tenant B returning tenant A's override
-    when the same user id is present in both DBs.
-    """
+    """User settings stay isolated when the same principal belongs to two tenants."""
 
     async def test_seed_lives_in_tenant_a_only(self, isolated_tenants: tuple[str, str]):
         tenant_a, tenant_b = isolated_tenants
-        user_id = f"auth0|user-shared-{uuid.uuid4().hex[:6]}"
+        user_id = canonical_test_user_id(f"auth0|user-shared-{uuid.uuid4().hex[:6]}")
         await _seed_user_settings(
             tenant_a,
             user_id=user_id,
-            settings_json='{"personalization": {"customInstructions": "TENANT_A_SECRET_MARKER"}}',
+            settings_json='{"personalization": {"aboutUser": "TENANT_A_SECRET_MARKER"}}',
         )
 
         assert await _count_rows(tenant_a, "user_settings", "user_id", user_id) == 1
@@ -587,15 +576,15 @@ class TestSettingsIsolation:
         self, isolated_tenants: tuple[str, str], asgi_client_as
     ):
         tenant_a, tenant_b = isolated_tenants
-        # Use the same auth0 user id in both tenants so the only thing
+        # Use the same principal id in both tenants so the only thing
         # that differs between the two reads is the tenant boundary.
         user_id = f"shared-{uuid.uuid4().hex[:6]}"
-        auth0_id = f"auth0|{user_id}"
+        principal_id = canonical_test_user_id(f"auth0|{user_id}")
         marker = f"TENANT_A_ONLY_{uuid.uuid4().hex[:8]}"
         await _seed_user_settings(
             tenant_a,
-            user_id=auth0_id,
-            settings_json=f'{{"personalization": {{"customInstructions": "{marker}"}}}}',
+            user_id=principal_id,
+            settings_json=f'{{"personalization": {{"aboutUser": "{marker}"}}}}',
         )
 
         client_b = await asgi_client_as(tenant_b, user_id=user_id)
@@ -604,62 +593,32 @@ class TestSettingsIsolation:
             f"Tenant B GET /settings returned {resp.status_code} (body={resp.text!r}); "
             "the defaults-merge path must work for the happy case so the isolation assertion is meaningful"
         )
-        # A leak would show up as tenant A's marker in the customInstructions
-        # field. Defaults ship with an empty string.
-        seen_instructions = _extract_custom_instructions(resp.json())
-        assert marker not in seen_instructions, (
-            f"Tenant B GET /settings leaked tenant A's customInstructions marker {marker!r}. "
-            f"Seen value: {seen_instructions!r}"
-        )
+        assert resp.json()["settings"]["personalization"]["aboutUser"] == ""
 
     async def test_cross_tenant_update_does_not_touch_other_tenants_row(
         self, isolated_tenants: tuple[str, str], asgi_client_as
     ):
-        """Tenant B's PATCH must write into tenant B's DB, not tenant A's.
-
-        The settings endpoint upserts by ``auth0_user_id`` without touching
-        the tenant name. If the upsert were to reach across databases
-        (e.g. via a shared engine cache), tenant B's write would overwrite
-        tenant A's row with the same user id. Seed tenant A, PATCH as the
-        same user id on tenant B, then verify tenant A's row is unchanged.
-        """
+        """Tenant B's PATCH must write into tenant B's DB, not tenant A's."""
         tenant_a, tenant_b = isolated_tenants
         user_id = f"shared-{uuid.uuid4().hex[:6]}"
-        auth0_id = f"auth0|{user_id}"
+        principal_id = canonical_test_user_id(f"auth0|{user_id}")
         tenant_a_marker = f"TENANT_A_UNCHANGED_{uuid.uuid4().hex[:8]}"
         await _seed_user_settings(
             tenant_a,
-            user_id=auth0_id,
-            settings_json=f'{{"personalization": {{"customInstructions": "{tenant_a_marker}"}}}}',
+            user_id=principal_id,
+            settings_json=f'{{"personalization": {{"aboutUser": "{tenant_a_marker}"}}}}',
         )
 
         client_b = await asgi_client_as(tenant_b, user_id=user_id)
+        tenant_b_value = "TENANT_B_WROTE_THIS"
         resp = await client_b.patch(
             "/api/v1/settings",
-            json={"settings": {"personalization": {"customInstructions": "TENANT_B_WROTE_THIS"}}},
+            json={"settings": {"personalization": {"aboutUser": tenant_b_value}}},
         )
-        assert resp.status_code < 500, f"Tenant B PATCH /settings returned 5xx ({resp.status_code}) body={resp.text!r}"
-
-        # Tenant A's row must still carry the original marker.
-        set_current_tenant(tenant_a)
-        try:
-            db = await get_database()
-            async with db.async_session_factory() as session:
-                result = await session.execute(
-                    sa.text(
-                        "SELECT settings #>> '{personalization,customInstructions}' AS ci "
-                        "FROM user_settings WHERE user_id = :user_id"
-                    ),
-                    {"user_id": auth0_id},
-                )
-                row = result.first()
-        finally:
-            set_current_tenant(None)
-        assert row is not None, "Tenant A's seeded user_settings row disappeared after tenant B's PATCH"
-        assert row.ci == tenant_a_marker, (
-            f"Tenant A's user_settings.customInstructions changed from {tenant_a_marker!r} to {row.ci!r} "
-            "after tenant B's PATCH. Write crossed the tenant boundary."
-        )
+        assert resp.status_code == 200, f"Tenant B PATCH /settings failed ({resp.status_code}) body={resp.text!r}"
+        assert resp.json()["settings"]["personalization"]["aboutUser"] == tenant_b_value
+        assert await _read_about_user(tenant_b, principal_id) == tenant_b_value
+        assert await _read_about_user(tenant_a, principal_id) == tenant_a_marker
 
     async def test_reset_in_one_tenant_does_not_clear_other_tenants_row(
         self, isolated_tenants: tuple[str, str], asgi_client_as
@@ -667,35 +626,26 @@ class TestSettingsIsolation:
         """Tenant B's /settings/reset must be tenant-local."""
         tenant_a, tenant_b = isolated_tenants
         user_id = f"shared-{uuid.uuid4().hex[:6]}"
-        auth0_id = f"auth0|{user_id}"
+        principal_id = canonical_test_user_id(f"auth0|{user_id}")
         tenant_a_marker = f"TENANT_A_SURVIVES_{uuid.uuid4().hex[:8]}"
         await _seed_user_settings(
             tenant_a,
-            user_id=auth0_id,
-            settings_json=f'{{"personalization": {{"customInstructions": "{tenant_a_marker}"}}}}',
+            user_id=principal_id,
+            settings_json=f'{{"personalization": {{"aboutUser": "{tenant_a_marker}"}}}}',
+        )
+        await _seed_user_settings(
+            tenant_b,
+            user_id=principal_id,
+            settings_json='{"personalization": {"aboutUser": "TENANT_B_RESET_ME"}}',
         )
 
         client_b = await asgi_client_as(tenant_b, user_id=user_id)
         resp = await client_b.post("/api/v1/settings/reset")
-        assert resp.status_code < 500, (
-            f"Tenant B POST /settings/reset returned 5xx ({resp.status_code}) body={resp.text!r}"
-        )
+        assert resp.status_code == 200, f"Tenant B POST /settings/reset failed ({resp.status_code}) body={resp.text!r}"
+        assert resp.json()["settings"]["personalization"]["aboutUser"] == ""
 
-        set_current_tenant(tenant_a)
-        try:
-            db = await get_database()
-            async with db.async_session_factory() as session:
-                result = await session.execute(
-                    sa.text(
-                        "SELECT settings #>> '{personalization,customInstructions}' AS ci "
-                        "FROM user_settings WHERE user_id = :user_id"
-                    ),
-                    {"user_id": auth0_id},
-                )
-                row = result.first()
-        finally:
-            set_current_tenant(None)
-        assert row is not None and row.ci == tenant_a_marker, (
+        assert await _read_about_user(tenant_b, principal_id) is None
+        assert await _read_about_user(tenant_a, principal_id) == tenant_a_marker, (
             "Tenant B's /settings/reset cleared tenant A's row. Reset crossed the tenant boundary."
         )
 
