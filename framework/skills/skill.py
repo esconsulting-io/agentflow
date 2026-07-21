@@ -17,6 +17,7 @@ from collections.abc import Sequence
 from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Any
+import uuid
 
 from sqlalchemy import text as sa_text
 
@@ -98,7 +99,10 @@ class Skill:
         (excludes SKILL.md). The byte size is harmless when the caller only wants
         paths and lets ``_list_file_paths`` and ``list_file_entries`` share one
         query + session block."""
-        sql = "SELECT path, octet_length(content) FROM skill_files WHERE skill_id = CAST(:skill_id AS uuid)"
+        sql = (
+            "SELECT path, octet_length(content) FROM skill_files "
+            "WHERE skill_id = CAST(:skill_id AS uuid) AND path <> 'SKILL.md'"
+        )
         params: dict[str, str] = {"skill_id": self.id}
         if directory:
             sql += " AND path LIKE :prefix"
@@ -114,6 +118,32 @@ class Skill:
     async def list_file_entries(self, db) -> list[dict]:
         """Path + byte size for every support file (excludes SKILL.md), sorted by path."""
         return [{"path": path, "size": size} for path, size in await self._list_file_rows(db)]
+
+
+async def list_skill_file_entries(db, skill_ids: Sequence[str]) -> dict[str, list[dict]]:
+    """Return support-file metadata grouped by skill id in one tenant DB query.
+
+    Every requested skill id is present in the result, including skills without
+    support files. Entries are sorted by path and exclude the root ``SKILL.md``
+    body, which is stored on the parent ``skills`` row.
+    """
+    entries_by_skill: dict[str, list[dict]] = {skill_id: [] for skill_id in skill_ids}
+    if not entries_by_skill:
+        return entries_by_skill
+
+    async with db.async_session_factory() as session:
+        rows = await session.execute(
+            sa_text(
+                "SELECT skill_id::text, path, octet_length(content) "
+                "FROM skill_files "
+                "WHERE skill_id = ANY(:skill_ids) AND path <> 'SKILL.md' "
+                "ORDER BY skill_id, path"
+            ),
+            {"skill_ids": [uuid.UUID(skill_id) for skill_id in entries_by_skill]},
+        )
+        for skill_id, path, size in rows.all():
+            entries_by_skill[skill_id].append({"path": path, "size": int(size)})
+    return entries_by_skill
 
 
 def _row_value(row: Any, key: str, index: int, default: Any = None) -> Any:

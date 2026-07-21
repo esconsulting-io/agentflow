@@ -435,9 +435,9 @@ skills/_template/
 ```
 Registry: `framework/skills/`
 
-`app/endpoints/skills.py` exposes the skill catalog under `/api/v1/skills`. List/detail responses
-accept `include_files=true` to inline the support-file metadata (path + byte size) sourced from
-`skill.list_file_entries(db)`, and `GET /skills/{id_or_name}/content?file_path=...` returns the
+`app/endpoints/skills.py` exposes the skill catalog under `/api/v1/skills`. Catalog and per-agent list responses
+batch support-file metadata (path + byte size) through `list_skill_file_entries(db, skill_ids)`, while single-skill
+detail responses use `skill.list_file_entries(db)`. `GET /skills/{id_or_name}/content?file_path=...` returns the
 SKILL.md body or one named support file (404 on unknown path).
 
 Skill folders are canonical like prompts. Static skills use `SKILL.md`; templated tenant skills use `SKILL.md.j2`

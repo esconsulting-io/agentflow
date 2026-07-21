@@ -139,11 +139,12 @@ async def test_list_endpoint_can_include_registered_support_files(monkeypatch: p
         assert include_disabled is False
         return [skill]
 
-    async def _list_file_entries(self: Skill, db) -> list[dict[str, int | str]]:
-        return [{"path": "references/voice.md", "size": 42}] if self.id == skill.id else []
+    async def _list_skill_file_entries(db, skill_ids: list[str]) -> dict[str, list[dict[str, int | str]]]:
+        assert skill_ids == [skill.id]
+        return {skill.id: [{"path": "references/voice.md", "size": 42}]}
 
     monkeypatch.setattr(skills_endpoint, "list_skills", _list_skills)
-    monkeypatch.setattr(Skill, "list_file_entries", _list_file_entries)
+    monkeypatch.setattr(skills_endpoint, "list_skill_file_entries", _list_skill_file_entries)
     _patch_db(monkeypatch, {skill.id: ["MainAgent"]})
 
     response = await skills_endpoint.get_skills(include_files=True)
@@ -159,6 +160,52 @@ async def test_list_endpoint_can_include_registered_support_files(monkeypatch: p
             "files": [{"path": "references/voice.md", "size": 42}],
         }
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("skill_count", [1, 7])
+async def test_list_endpoint_file_query_count_is_constant(
+    monkeypatch: pytest.MonkeyPatch,
+    skill_count: int,
+) -> None:
+    skills = [
+        _skill(id=f"{index:08d}-1111-4111-8111-111111111111", name=f"skill-{index:02d}")
+        for index in range(1, skill_count + 1)
+    ]
+    query_counts = {"catalog": 0, "agents": 0, "files": 0}
+
+    class _FakeDB:
+        async def get_agent_names_by_skill(self, skill_ids: list[str]) -> dict[str, list[str]]:
+            query_counts["agents"] += 1
+            return {skill_id: [] for skill_id in skill_ids}
+
+    async def _get_database() -> _FakeDB:
+        return _FakeDB()
+
+    async def _list_skills(*, db: _FakeDB, include_disabled: bool = False) -> list[Skill]:
+        query_counts["catalog"] += 1
+        return skills
+
+    async def _list_skill_file_entries(
+        db: _FakeDB,
+        skill_ids: list[str],
+    ) -> dict[str, list[dict[str, int | str]]]:
+        query_counts["files"] += 1
+        assert skill_ids == [skill.id for skill in skills]
+        return {skill_id: [{"path": "references/guide.md", "size": 8}] for skill_id in skill_ids}
+
+    async def _individual_file_query_must_not_run(self: Skill, db: _FakeDB) -> list[dict]:
+        raise AssertionError(f"per-skill file query ran for {self.id}")
+
+    monkeypatch.setattr(skills_endpoint, "get_database", _get_database)
+    monkeypatch.setattr(skills_endpoint, "list_skills", _list_skills)
+    monkeypatch.setattr(skills_endpoint, "list_skill_file_entries", _list_skill_file_entries)
+    monkeypatch.setattr(Skill, "list_file_entries", _individual_file_query_must_not_run)
+
+    response = await skills_endpoint.get_skills(include_files=True)
+
+    assert len(response) == skill_count
+    assert query_counts == {"catalog": 1, "agents": 1, "files": 1}
 
 
 @pytest.mark.asyncio

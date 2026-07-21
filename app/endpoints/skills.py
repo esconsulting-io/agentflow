@@ -31,7 +31,7 @@ from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.admin_audit_log_service import record_audit_event
-from framework.skills import Skill, get_skill, list_skills
+from framework.skills import Skill, get_skill, list_skill_file_entries, list_skills
 from framework.skills.draft import SkillDraftContent, parse_skill_import
 from framework.skills.validation import (
     MAX_DESCRIPTION_LENGTH,
@@ -219,10 +219,11 @@ async def _skill_response_item(
     agents: list[str],
     include_body: bool = False,
     include_files: bool = False,
+    file_entries: list[dict] | None = None,
 ) -> dict:
     item = _skill_to_dict(skill, agents=agents, include_body=include_body)
     if include_files:
-        item["files"] = await skill.list_file_entries(db)
+        item["files"] = file_entries if file_entries is not None else await skill.list_file_entries(db)
     return item
 
 
@@ -252,6 +253,7 @@ async def get_skills(
     db = await get_database()
     skills = await list_skills(db=db, include_disabled=include_disabled)
     agents_map = await db.get_agent_names_by_skill([s.id for s in skills])
+    file_entries_by_skill = await list_skill_file_entries(db, [s.id for s in skills]) if include_files else {}
     result = []
     for skill in skills:
         result.append(
@@ -260,6 +262,7 @@ async def get_skills(
                 skill,
                 agents=agents_map.get(skill.id, []),
                 include_files=include_files,
+                file_entries=file_entries_by_skill[skill.id] if include_files else None,
             )
         )
     return result
@@ -543,6 +546,7 @@ async def get_agent_skills(
     agent_db_id = _resolve_agent_db_id(agent, id)
     skills = await list_skills(db=db, agent_id=agent_db_id, include_disabled=include_disabled)
     agents_map = await db.get_agent_names_by_skill([s.id for s in skills])
+    file_entries_by_skill = await list_skill_file_entries(db, [s.id for s in skills])
     result = []
     for skill in skills:
         result.append(
@@ -551,6 +555,7 @@ async def get_agent_skills(
                 skill,
                 agents=agents_map.get(skill.id, []),
                 include_files=True,
+                file_entries=file_entries_by_skill[skill.id],
             )
         )
     return result
