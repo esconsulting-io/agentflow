@@ -22,6 +22,12 @@ Usage:
         --dataset-file eval_datasets/local/demo_smoke.json \
         --skip-preflight \
         --output tmp/evals/demo_smoke.tsv
+
+    uv run python -m scripts.eval.run \
+        --dataset-file eval_datasets/local/core_100.json \
+        --fixture-set core \
+        --concurrency 4 \
+        --output tmp/evals/core_100.tsv
 """
 
 from __future__ import annotations
@@ -50,6 +56,7 @@ DEFAULT_AGENT_ID = os.environ.get("EVAL_AGENT_ID", "")
 DEFAULT_AGENT_SELECTION = os.environ.get("EVAL_AGENT_SELECTION", "single")
 DEFAULT_AGENT_SCOPE = os.environ.get("EVAL_AGENT_SCOPE", "roots")
 DEFAULT_AUTH_MODE = os.environ.get("EVAL_AUTH_MODE", "auto")
+DEFAULT_CONCURRENCY = int(os.environ.get("EVAL_CONCURRENCY", "1"))
 SNC_TENANT_HEADER = "snc-tenant"
 SNC_USERID_HEADER = "snc-userid"
 EVAL_FIXTURE_SET_HEADER = "X-AgentFlow-Eval-Fixture-Set"
@@ -1338,6 +1345,160 @@ def _resolve_dataset_root_target(
     return _resolve_agent_target("MainAgent", by_id, by_name)
 
 
+@dataclass
+class _RunAbortState:
+    consecutive_instant_failures: int = 0
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+
+
+@dataclass(frozen=True)
+class _ReplayWorkItem:
+    dataset: EvalDataset
+    root_target: AgentTarget
+    run_index: int
+
+
+@dataclass
+class _ReplayWorkResult:
+    total_turns: int = 0
+    total_errors: int = 0
+    aborted: bool = False
+    skipped: bool = False
+
+
+async def _replay_work_item(
+    *,
+    client: httpx.AsyncClient,
+    args: argparse.Namespace,
+    auth_context: AuthContext,
+    by_id: dict[str, AgentTarget],
+    by_name: dict[str, AgentTarget],
+    item: _ReplayWorkItem,
+    run_log_path: str,
+    trace_jsonl_path: str,
+    semaphore: asyncio.Semaphore,
+    write_lock: asyncio.Lock,
+    print_lock: asyncio.Lock,
+    abort_event: asyncio.Event,
+    abort_state: _RunAbortState,
+) -> _ReplayWorkResult:
+    """Replay one scenario/root/repeat unit; turns stay sequential within the unit."""
+    if abort_event.is_set():
+        return _ReplayWorkResult(skipped=True)
+
+    async with semaphore:
+        if abort_event.is_set():
+            return _ReplayWorkResult(skipped=True)
+
+        if not await _check_server(client, args.base_url):
+            abort_event.set()
+            async with print_lock:
+                print(f"\n  {_FAIL} Server unreachable — aborting remaining scenarios.")
+            return _ReplayWorkResult(skipped=True)
+
+        async with abort_state.lock:
+            abort_state.consecutive_instant_failures = 0
+
+        dataset = item.dataset
+        root_target = item.root_target
+        run_index = item.run_index
+        root_slug = _slugify(root_target.name)
+        eval_run_id = f"{dataset.id}__root_{root_slug}"
+        repeat_suffix = f" run {run_index + 1}/{args.repeat}" if args.repeat > 1 else ""
+        async with print_lock:
+            print(f"Replaying {dataset.id} as root '{root_target.name}' ({len(dataset.turns)} turns{repeat_suffix})...")
+
+        conversation_id: str | None = None
+        run_prefix = f"r{run_index} " if args.repeat > 1 else ""
+        total_turns = 0
+        total_errors = 0
+        dataset_default_ref = dataset.agent if args.agent_selection == "dataset" else None
+
+        for turn_index, turn in enumerate(dataset.turns):
+            if abort_event.is_set():
+                break
+
+            turn_target = _resolve_dataset_turn_target(
+                turn_agent_ref=turn.agent,
+                dataset_agent_ref=dataset_default_ref,
+                root_target=root_target,
+                by_id=by_id,
+                by_name=by_name,
+            )
+
+            result = await _replay_turn(
+                client=client,
+                base_url=args.base_url,
+                auth_context=auth_context,
+                agent_id=turn_target.id,
+                agent_name=turn_target.name,
+                root_agent_name=root_target.name,
+                conversation_id=conversation_id,
+                user_message=turn.user_message,
+                eval_id=eval_run_id,
+                turn_index=turn_index,
+                run_index=run_index,
+                tag=args.tag,
+                model=args.model,
+                temperature=args.temperature,
+            )
+            can_continue_conversation = _enforce_conversation_continuity(
+                result,
+                has_followup_turn=turn_index + 1 < len(dataset.turns),
+            )
+
+            description = f"{turn.user_message[:60].replace(chr(9), ' ')} - {args.tag}"
+            async with write_lock:
+                _append_tsv_row(args.output, result, description)
+                _append_run_log(run_log_path, result)
+                _append_trace_jsonl(trace_jsonl_path, result)
+
+            conversation_id = result.conversation_id
+
+            status_icon = "x" if result.error else "ok"
+            tools_str = ",".join(result.direct_tool_calls[:3]) or "-"
+            sub_agents_str = ",".join(result.sub_agent_calls[:2]) or "-"
+            tasks_str = ",".join(result.task_calls[:2]) or "-"
+            async with print_lock:
+                print(
+                    f"  {run_prefix}t{turn_index}: [{status_icon}] agent={turn_target.name} "
+                    f"{result.latency_ms:.0f}ms ${result.cost_usd:.4f} "
+                    f"tools=[{tools_str}] sub_agents=[{sub_agents_str}] tasks=[{tasks_str}]"
+                )
+
+            total_turns += 1
+            if result.error:
+                total_errors += 1
+
+            should_abort = False
+            async with abort_state.lock:
+                if result.error:
+                    if result.latency_ms < 100:
+                        abort_state.consecutive_instant_failures += 1
+                    else:
+                        abort_state.consecutive_instant_failures = 0
+                else:
+                    abort_state.consecutive_instant_failures = 0
+                should_abort = abort_state.consecutive_instant_failures >= 3
+
+            if not can_continue_conversation:
+                async with print_lock:
+                    print(f"  {_FAIL} Missing conversation id — skipping remaining turns in this repeat.")
+                break
+
+            if should_abort:
+                abort_event.set()
+                async with print_lock:
+                    print(f"\n  {_FAIL} 3 consecutive instant failures — server appears down. Aborting.")
+                return _ReplayWorkResult(
+                    total_turns=total_turns,
+                    total_errors=total_errors,
+                    aborted=True,
+                )
+
+        return _ReplayWorkResult(total_turns=total_turns, total_errors=total_errors)
+
+
 def _print_scenarios(scenarios: list[dict]) -> None:
     """Print available scenario ids with agent and turn count."""
     print(f"Scenarios in dataset ({len(scenarios)}):")
@@ -1360,7 +1521,11 @@ def _build_parser() -> argparse.ArgumentParser:
         help="Only run the given scenario id. Repeat to run multiple scenarios.",
     )
     parser.add_argument("--list-scenarios", action="store_true", help="List scenario ids in the dataset and exit")
-    parser.add_argument("--model", default=None, help="Model override for replay")
+    parser.add_argument(
+        "--model",
+        default=os.environ.get("EVAL_MODEL"),
+        help="Model override for replay (default: EVAL_MODEL env or agent config)",
+    )
     parser.add_argument("--temperature", type=float, default=None, help="Temperature override")
     parser.add_argument(
         "--fixture-set",
@@ -1429,6 +1594,15 @@ def _build_parser() -> argparse.ArgumentParser:
             "Each repeat runs in its own conversation; rows are tagged with run_index 0..k-1."
         ),
     )
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=DEFAULT_CONCURRENCY,
+        help=(
+            "Maximum number of scenario/root/repeat units to replay concurrently "
+            "(default: EVAL_CONCURRENCY env or 1). Turns within a unit stay sequential."
+        ),
+    )
     return parser
 
 
@@ -1437,6 +1611,9 @@ async def main():
 
     if args.repeat < 1:
         print(f"ERROR: --repeat must be >= 1, got {args.repeat}", file=sys.stderr)
+        sys.exit(1)
+    if args.concurrency < 1:
+        print(f"ERROR: --concurrency must be >= 1, got {args.concurrency}", file=sys.stderr)
         sys.exit(1)
 
     if args.list_scenarios:
@@ -1528,13 +1705,11 @@ async def main():
         else:
             print("Auth: none (requires DEV_AUTH_BYPASS or public endpoints)")
         print(f"Selection: {args.agent_selection} | Scope: {args.agent_scope} | Roots: {root_names}")
+        if args.concurrency > 1:
+            print(f"Concurrency: {args.concurrency}")
 
-        total_turns = 0
-        total_errors = 0
-        consecutive_instant_failures = 0
-        abort_all = False
-
-        for dataset_index, dataset in enumerate(datasets):
+        work_items: list[_ReplayWorkItem] = []
+        for dataset in datasets:
             dataset_roots = root_targets
             if args.agent_selection == "all" and _dataset_has_turn_agent_overrides(dataset):
                 dataset_roots = [
@@ -1544,112 +1719,45 @@ async def main():
                         by_name=by_name,
                     )
                 ]
-
-            for root_index, root_target in enumerate(dataset_roots):
-                if dataset_index > 0 or root_index > 0:
-                    try:
-                        health = await client.get(f"{args.base_url}/health", timeout=5.0)
-                        if health.status_code != 200:
-                            print(
-                                f"\n  {_FAIL} Server returned HTTP {health.status_code} — aborting remaining scenarios."
-                            )
-                            abort_all = True
-                            break
-                    except (httpx.ConnectError, httpx.TimeoutException):
-                        print(f"\n  {_FAIL} Server unreachable between scenarios — aborting remaining scenarios.")
-                        abort_all = True
-                        break
-                    consecutive_instant_failures = 0
-
-                root_slug = _slugify(root_target.name)
-                eval_run_id = f"{dataset.id}__root_{root_slug}"
-                repeat_suffix = f" x{args.repeat}" if args.repeat > 1 else ""
-                print(
-                    f"Replaying {dataset.id} as root '{root_target.name}' "
-                    f"({len(dataset.turns)} turns{repeat_suffix})..."
-                )
-
-                scenario_aborted = False
+            for root_target in dataset_roots:
                 for run_index in range(args.repeat):
-                    # Each repeat is an independent pass through the scenario, so it
-                    # needs a fresh conversation; otherwise repeats would accumulate
-                    # in one conversation and contaminate each other's history.
-                    conversation_id: str | None = None
-                    run_prefix = f"r{run_index} " if args.repeat > 1 else ""
-                    for turn_index, turn in enumerate(dataset.turns):
-                        dataset_default_ref = dataset.agent if args.agent_selection == "dataset" else None
-                        turn_target = _resolve_dataset_turn_target(
-                            turn_agent_ref=turn.agent,
-                            dataset_agent_ref=dataset_default_ref,
+                    work_items.append(
+                        _ReplayWorkItem(
+                            dataset=dataset,
                             root_target=root_target,
-                            by_id=by_id,
-                            by_name=by_name,
-                        )
-
-                        result = await _replay_turn(
-                            client=client,
-                            base_url=args.base_url,
-                            auth_context=auth_context,
-                            agent_id=turn_target.id,
-                            agent_name=turn_target.name,
-                            root_agent_name=root_target.name,
-                            conversation_id=conversation_id,
-                            user_message=turn.user_message,
-                            eval_id=eval_run_id,
-                            turn_index=turn_index,
                             run_index=run_index,
-                            tag=args.tag,
-                            model=args.model,
-                            temperature=args.temperature,
                         )
-                        can_continue_conversation = _enforce_conversation_continuity(
-                            result,
-                            has_followup_turn=turn_index + 1 < len(dataset.turns),
-                        )
+                    )
 
-                        description = f"{turn.user_message[:60].replace(chr(9), ' ')} - {args.tag}"
-                        _append_tsv_row(args.output, result, description)
-                        _append_run_log(run_log_path, result)
-                        _append_trace_jsonl(trace_jsonl_path, result)
-                        conversation_id = result.conversation_id
+        semaphore = asyncio.Semaphore(args.concurrency)
+        write_lock = asyncio.Lock()
+        print_lock = asyncio.Lock()
+        abort_event = asyncio.Event()
+        abort_state = _RunAbortState()
 
-                        status_icon = "x" if result.error else "ok"
-                        tools_str = ",".join(result.direct_tool_calls[:3]) or "-"
-                        sub_agents_str = ",".join(result.sub_agent_calls[:2]) or "-"
-                        tasks_str = ",".join(result.task_calls[:2]) or "-"
-                        print(
-                            f"  {run_prefix}t{turn_index}: [{status_icon}] agent={turn_target.name} "
-                            f"{result.latency_ms:.0f}ms ${result.cost_usd:.4f} "
-                            f"tools=[{tools_str}] sub_agents=[{sub_agents_str}] tasks=[{tasks_str}]"
-                        )
+        work_results = await asyncio.gather(
+            *[
+                _replay_work_item(
+                    client=client,
+                    args=args,
+                    auth_context=auth_context,
+                    by_id=by_id,
+                    by_name=by_name,
+                    item=item,
+                    run_log_path=run_log_path,
+                    trace_jsonl_path=trace_jsonl_path,
+                    semaphore=semaphore,
+                    write_lock=write_lock,
+                    print_lock=print_lock,
+                    abort_event=abort_event,
+                    abort_state=abort_state,
+                )
+                for item in work_items
+            ]
+        )
 
-                        total_turns += 1
-                        if result.error:
-                            total_errors += 1
-                            if result.latency_ms < 100:
-                                consecutive_instant_failures += 1
-                            else:
-                                consecutive_instant_failures = 0
-                        else:
-                            consecutive_instant_failures = 0
-
-                        if not can_continue_conversation:
-                            print(f"  {_FAIL} Missing conversation id — skipping remaining turns in this repeat.")
-                            break
-
-                        if consecutive_instant_failures >= 3:
-                            print(f"\n  {_FAIL} 3 consecutive instant failures — server appears down. Aborting.")
-                            scenario_aborted = True
-                            break
-
-                    if scenario_aborted:
-                        break
-
-                if scenario_aborted:
-                    abort_all = True
-                    break
-            if abort_all:
-                break
+        total_turns = sum(result.total_turns for result in work_results)
+        total_errors = sum(result.total_errors for result in work_results)
 
     print(f"\nDone: {total_turns} turns, {total_errors} errors")
     print(f"Results: {args.output}")

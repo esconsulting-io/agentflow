@@ -46,6 +46,7 @@ def test_dataset_sources_are_required_and_mutually_exclusive() -> None:
 
     assert parser.parse_args(["--dataset", "hosted"]).dataset == "hosted"
     assert parser.parse_args(["--dataset-file", "local.json"]).dataset_file == "local.json"
+    assert parser.parse_args(["--dataset", "hosted", "--concurrency", "4"]).concurrency == 4
     assert parser.parse_args(
         [
             "--dataset-file",

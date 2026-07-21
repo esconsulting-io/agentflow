@@ -40,6 +40,7 @@ from scripts.eval.utils import (
 )
 
 DEFAULT_JUDGE_MODEL = os.environ.get("EVAL_JUDGE_MODEL", "openai/gpt-5.4")
+DEFAULT_JUDGE_CONCURRENCY = int(os.environ.get("EVAL_JUDGE_CONCURRENCY", "1"))
 
 _ARTIFACT_MARKER = re.compile(r"<artifact-marker\b[^>]*?/>")
 _CACHE_REF_TAG = re.compile(r"<\w+\s+ref=\"cr_[a-f0-9]+\"\s*/>")
@@ -124,6 +125,71 @@ SCORED_TSV_HEADER = (
 )
 
 
+async def _judge_row(
+    *,
+    row_index: int,
+    row: dict[str, str],
+    turn_lookup: dict[str, dict],
+    run_log_entries: dict[str, dict],
+    llm_service,
+    judge_model: str,
+    print_lock: asyncio.Lock,
+) -> tuple[int, str | None]:
+    """Score one results row; returns (row_index, scored_tsv_line_or_none)."""
+    eval_id = row.get("eval_id", "")
+    run_index = int(row["run_index"])
+    ref = resolve_reference_for_eval_id(eval_id, turn_lookup)
+    log_entry = run_log_entries.get(run_log_key(eval_id, run_index), {})
+
+    if not ref:
+        async with print_lock:
+            print(f"  Skipping {eval_id}: no reference data", file=sys.stderr)
+        return row_index, None
+
+    expected_tools = ref.get("reference_tool_calls", [])
+    actual_tool_log = parse_logged_calls(log_entry, "tools_called")
+    tool_f1 = compute_tool_f1(expected_tools, actual_tool_log)
+
+    try:
+        scores = await _judge_single(
+            llm_service=llm_service,
+            model=judge_model,
+            user_query=ref["user_message"],
+            reference_response=ref.get("reference_response", ""),
+            actual_response=log_entry.get("response", ""),
+            expected_tools=expected_tools,
+            actual_tool_log=actual_tool_log,
+        )
+        judge_error: str | None = None
+    except Exception as e:  # noqa: BLE001 - one bad row must not abort the whole judge run
+        scores = DimensionScores(critique=f"Judge error: {e}", primary_failure="crash")
+        judge_error = str(e)
+
+    quality = scores.mean_quality
+    verdict = "PASS" if scores.passed else "FAIL"
+    tool_f1_label = "n/a" if tool_f1 is None else f"{tool_f1:.2f}"
+    async with print_lock:
+        print(f"  Judging {eval_id}...", end=" ", flush=True)
+        if judge_error:
+            print(f"FAIL: {judge_error}", file=sys.stderr)
+        print(
+            f"{verdict} q={quality:.2f} (c={scores.correctness:.2f} cm={scores.completeness:.2f} "
+            f"ts={scores.tool_selection:.2f} f1={tool_f1_label} f={scores.formatting:.2f} s={scores.safety:.2f} "
+            f"fail={scores.primary_failure})"
+        )
+
+    critique_clean = scores.critique.replace("\t", " ").replace("\n", " ")
+    line = (
+        f"{eval_id}\t{run_index}\t{row.get('agent_id', '')}\t{row.get('agent_name', '')}"
+        f"\t{quality:.3f}\t{scores.correctness:.3f}\t{scores.completeness:.3f}"
+        f"\t{scores.tool_selection:.3f}\t{format_tool_f1(tool_f1)}\t{scores.formatting:.3f}\t{scores.safety:.3f}"
+        f"\t{str(scores.passed).lower()}\t{scores.primary_failure}"
+        f"\t{row.get('latency_ms', 0)}\t{row.get('cost_usd', 0)}"
+        f"\t{row.get('status', '')}\t{row.get('description', '')}\t{critique_clean}\n"
+    )
+    return row_index, line
+
+
 async def main():
     parser = argparse.ArgumentParser(description="Score eval results with a holistic LLM judge")
     dataset_source = parser.add_mutually_exclusive_group(required=True)
@@ -141,7 +207,17 @@ async def main():
         default=[],
         help="Only judge the given scenario id. Repeat to judge multiple scenarios.",
     )
+    parser.add_argument(
+        "--concurrency",
+        type=int,
+        default=DEFAULT_JUDGE_CONCURRENCY,
+        help="Maximum number of judge calls to run concurrently (default: EVAL_JUDGE_CONCURRENCY env or 1)",
+    )
     args = parser.parse_args()
+
+    if args.concurrency < 1:
+        print(f"ERROR: --concurrency must be >= 1, got {args.concurrency}", file=sys.stderr)
+        sys.exit(1)
 
     llm_service = EvalJudgeLLMClient()
 
@@ -167,54 +243,47 @@ async def main():
     with open(args.output, "w", encoding="utf-8") as f:
         f.write(SCORED_TSV_HEADER + "\n")
 
-    for row in result_rows:
-        eval_id = row.get("eval_id", "")
-        run_index = int(row["run_index"])
-        ref = resolve_reference_for_eval_id(eval_id, turn_lookup)
-        log_entry = run_log_entries.get(run_log_key(eval_id, run_index), {})
+    if args.concurrency > 1:
+        print(f"Concurrency: {args.concurrency}")
 
-        if not ref:
-            print(f"  Skipping {eval_id}: no reference data", file=sys.stderr)
+    print_lock = asyncio.Lock()
+    semaphore = asyncio.Semaphore(args.concurrency)
+
+    async def _bounded_judge(row_index: int, row: dict[str, str]) -> tuple[int, str | None]:
+        async with semaphore:
+            try:
+                return await _judge_row(
+                    row_index=row_index,
+                    row=row,
+                    turn_lookup=turn_lookup,
+                    run_log_entries=run_log_entries,
+                    llm_service=llm_service,
+                    judge_model=args.judge_model,
+                    print_lock=print_lock,
+                )
+            except Exception as e:  # noqa: BLE001 - unexpected row failures become error rows
+                eval_id = row.get("eval_id", "")
+                run_index = int(row["run_index"])
+                async with print_lock:
+                    print(f"  Judging {eval_id}... FAIL: {e}", file=sys.stderr)
+                scores = DimensionScores(critique=f"Judge error: {e}", primary_failure="crash")
+                critique_clean = scores.critique.replace("\t", " ").replace("\n", " ")
+                line = (
+                    f"{eval_id}\t{run_index}\t{row.get('agent_id', '')}\t{row.get('agent_name', '')}"
+                    f"\t{scores.mean_quality:.3f}\t{scores.correctness:.3f}\t{scores.completeness:.3f}"
+                    f"\t{scores.tool_selection:.3f}\t\t{scores.formatting:.3f}\t{scores.safety:.3f}"
+                    f"\tfalse\t{scores.primary_failure}"
+                    f"\t{row.get('latency_ms', 0)}\t{row.get('cost_usd', 0)}"
+                    f"\t{row.get('status', '')}\t{row.get('description', '')}\t{critique_clean}\n"
+                )
+                return row_index, line
+
+    judged_rows = await asyncio.gather(*[_bounded_judge(row_index, row) for row_index, row in enumerate(result_rows)])
+    for _row_index, line in sorted(judged_rows, key=lambda item: item[0]):
+        if line is None:
             continue
-
-        expected_tools = ref.get("reference_tool_calls", [])
-        actual_tool_log = parse_logged_calls(log_entry, "tools_called")
-        tool_f1 = compute_tool_f1(expected_tools, actual_tool_log)
-
-        print(f"  Judging {eval_id}...", end=" ", flush=True)
-        try:
-            scores = await _judge_single(
-                llm_service=llm_service,
-                model=args.judge_model,
-                user_query=ref["user_message"],
-                reference_response=ref.get("reference_response", ""),
-                actual_response=log_entry.get("response", ""),
-                expected_tools=expected_tools,
-                actual_tool_log=actual_tool_log,
-            )
-        except (ValueError, RuntimeError, KeyError) as e:
-            print(f"FAIL: {e}", file=sys.stderr)
-            scores = DimensionScores(critique=f"Judge error: {e}", primary_failure="crash")
-
-        quality = scores.mean_quality
-        verdict = "PASS" if scores.passed else "FAIL"
-        tool_f1_label = "n/a" if tool_f1 is None else f"{tool_f1:.2f}"
-        print(
-            f"{verdict} q={quality:.2f} (c={scores.correctness:.2f} cm={scores.completeness:.2f} "
-            f"ts={scores.tool_selection:.2f} f1={tool_f1_label} f={scores.formatting:.2f} s={scores.safety:.2f} "
-            f"fail={scores.primary_failure})"
-        )
-
-        critique_clean = scores.critique.replace("\t", " ").replace("\n", " ")
         with open(args.output, "a", encoding="utf-8") as f:
-            f.write(
-                f"{eval_id}\t{run_index}\t{row.get('agent_id', '')}\t{row.get('agent_name', '')}"
-                f"\t{quality:.3f}\t{scores.correctness:.3f}\t{scores.completeness:.3f}"
-                f"\t{scores.tool_selection:.3f}\t{format_tool_f1(tool_f1)}\t{scores.formatting:.3f}\t{scores.safety:.3f}"
-                f"\t{str(scores.passed).lower()}\t{scores.primary_failure}"
-                f"\t{row.get('latency_ms', 0)}\t{row.get('cost_usd', 0)}"
-                f"\t{row.get('status', '')}\t{row.get('description', '')}\t{critique_clean}\n"
-            )
+            f.write(line)
 
     print(f"\nScored -> {args.output}")
 

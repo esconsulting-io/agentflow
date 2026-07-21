@@ -252,6 +252,22 @@ def test_load_eval_scenarios_limits_fetch_to_requested_remote_scenarios(monkeypa
     assert datasets[0].turns[0].user_message == "find record"
 
 
+def test_fetch_remote_scenarios_parallel_includes_scenario_id_in_error(monkeypatch) -> None:
+    def _fetch(scenario_id: str):
+        if scenario_id == "scenario_one":
+            raise ValueError("dashboard timeout")
+        return EvalDataset(
+            id=scenario_id,
+            source_conversation_id="conv",
+            turns=[{"user_message": "hello"}],
+        )
+
+    monkeypatch.setattr(eval_utils, "fetch_remote_scenario", _fetch)
+
+    with pytest.raises(ValueError, match="Failed to fetch scenario 'scenario_one': dashboard timeout"):
+        eval_utils._fetch_remote_scenarios_parallel(["scenario_one", "scenario_two"])
+
+
 def test_checked_in_local_smoke_dataset_uses_safe_namespace() -> None:
     dataset_file = eval_utils.PROJECT_ROOT / "eval_datasets" / "local" / "demo_smoke.json"
 

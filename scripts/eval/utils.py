@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from concurrent.futures import ThreadPoolExecutor, as_completed
 import contextlib
 import json
 import os
@@ -250,6 +251,30 @@ def fetch_remote_scenario(scenario_id: str, *, api_base: str | None = None) -> E
     return _normalize_eval_dataset(payload)
 
 
+def _fetch_remote_scenarios_parallel(scenario_ids: list[str]) -> list[EvalDataset]:
+    """Fetch remote scenarios concurrently, preserving input order on success."""
+    max_workers = min(8, len(scenario_ids))
+    results_by_id: dict[str, EvalDataset] = {}
+    fetch_errors: list[tuple[str, BaseException]] = []
+
+    with ThreadPoolExecutor(max_workers=max_workers) as executor:
+        future_to_id = {
+            executor.submit(fetch_remote_scenario, scenario_id): scenario_id for scenario_id in scenario_ids
+        }
+        for future in as_completed(future_to_id):
+            scenario_id = future_to_id[future]
+            try:
+                results_by_id[scenario_id] = future.result()
+            except Exception as exc:  # noqa: BLE001 - collect per-scenario fetch failures
+                fetch_errors.append((scenario_id, exc))
+
+    if fetch_errors:
+        failed_id, cause = fetch_errors[0]
+        raise ValueError(f"Failed to fetch scenario '{failed_id}': {cause}") from cause
+
+    return [results_by_id[scenario_id] for scenario_id in scenario_ids]
+
+
 def load_eval_scenarios(dataset_id: str, scenario_ids: list[str] | None = None) -> list[EvalDataset]:
     """Load eval scenarios from the hosted Cloudflare dataset source of truth."""
     normalized_dataset_id = normalize_dataset_id(dataset_id)
@@ -265,7 +290,14 @@ def load_eval_scenarios(dataset_id: str, scenario_ids: list[str] | None = None) 
     else:
         scenario_ids_to_fetch = [summary["id"] for summary in scenario_summaries]
 
-    return [fetch_remote_scenario(scenario_id) for scenario_id in scenario_ids_to_fetch]
+    if not scenario_ids_to_fetch:
+        return []
+
+    max_workers = min(8, len(scenario_ids_to_fetch))
+    if max_workers <= 1:
+        return [fetch_remote_scenario(scenario_id) for scenario_id in scenario_ids_to_fetch]
+
+    return _fetch_remote_scenarios_parallel(scenario_ids_to_fetch)
 
 
 def load_local_eval_scenarios(
