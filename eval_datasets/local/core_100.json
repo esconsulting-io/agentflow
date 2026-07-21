@@ -255,11 +255,11 @@
     "turns": [
       {
         "user_message": "Update deal #1234 to Closed Won.",
-        "reference_response": "Search for deal 1234 and update stage to Closed Won.",
+        "reference_response": "Find Henderson Enterprise Expansion (deal 1234), update its stage to Closed Won, and report the grounded result.",
         "reference_tool_calls": [
           "RecordsAgent",
           "search_records",
-          "update_record_field"
+          "update_record"
         ]
       }
     ]
@@ -410,11 +410,11 @@
     "turns": [
       {
         "user_message": "Find the Acme Corp account and tell me who the main contact is.",
-        "reference_response": "Search Acme Corp and identify the primary contact with details.",
+        "reference_response": "Search Acme Corp and identify David Park (VP Customer Success, david.park@acme-corp.example) as the primary contact.",
         "reference_tool_calls": [
           "RecordsAgent",
           "search_records",
-          "get_contact_information"
+          "get_account_information"
         ]
       },
       {
@@ -442,12 +442,12 @@
         ]
       },
       {
-        "user_message": "Also create a task to follow up if they do not respond within 3 days.",
-        "reference_response": "Create follow-up task with 3-day deadline referencing prior context.",
+        "user_message": "Also create a task assigned to the account owner to follow up if Globex does not respond within 3 days.",
+        "reference_response": "Create a Globex follow-up task due in 3 days, linked to Globex Industries and assigned to account owner Alex Morgan.",
         "reference_tool_calls": [
+          "resolve_users",
           "TasksAgent",
-          "create_task",
-          "load_skill"
+          "create_task"
         ]
       }
     ]
@@ -519,8 +519,8 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Draft an email to john@example.com about the Q2 review meeting next week.",
-        "reference_response": "Draft professional email with subject and body.",
+        "user_message": "Draft an email to john.carter@example.com about the Q2 review meeting next week.",
+        "reference_response": "Draft professional email to John Carter with subject and body.",
         "reference_tool_calls": [
           "EmailsAgent",
           "load_skill"
@@ -550,8 +550,8 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Show me the full content of the email from Sarah Chen with subject \"Re: Pricing question for Adams Group\".",
-        "reference_response": "Find the Adams Group pricing email and retrieve full body.",
+        "user_message": "Show me the full content of the email from Sarah Chen to me. I think the subject was \"Re: Pricing question for Adams Group\".",
+        "reference_response": "Find Sarah Chen's Adams Group pricing email and return its full body: \"Can you confirm whether the renewal pricing holds for our current seat count?\"",
         "reference_tool_calls": [
           "EmailsAgent",
           "get_email"
@@ -611,7 +611,7 @@
     "turns": [
       {
         "user_message": "Check recent emails from Adams Group, flag ones needing reply, and draft a response if needed.",
-        "reference_response": "Full email triage workflow with grounded draft.",
+        "reference_response": "Review all recent Adams Group emails, distinguish urgent reply-needed messages from FYI messages, and draft a grounded response to the highest-priority item.",
         "reference_tool_calls": [
           "EmailsAgent",
           "emails",
@@ -645,7 +645,7 @@
     "turns": [
       {
         "user_message": "Open the attachment on the email from Sarah Chen with subject \"Re: Pricing question for Adams Group\".",
-        "reference_response": "Find the Adams Group pricing email, read its attachment metadata, and retrieve attachment preview or metadata.",
+        "reference_response": "Find the Adams Group pricing email and read pricing-summary.txt, including its intelligible pricing text.",
         "reference_tool_calls": [
           "EmailsAgent",
           "emails",
@@ -746,9 +746,12 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Schedule a 30-minute meeting with John tomorrow at 2pm to discuss the Q3 roadmap.",
-        "reference_response": "Check availability and create meeting.",
+        "user_message": "Schedule a 30-minute meeting with John Carter tomorrow at 2pm to discuss the Q3 roadmap.",
+        "reference_response": "Resolve John Carter (john.carter@example.com), check availability, and create the 30-minute Q3 roadmap meeting.",
         "reference_tool_calls": [
+          "RecordsAgent",
+          "search_records",
+          "get_contact_information",
           "MeetingsAgent",
           "check_availability",
           "create_meeting"
@@ -883,12 +886,13 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Create a task to follow up with the client about their contract renewal next Monday.",
-        "reference_response": "Create task with due date next Monday.",
+        "user_message": "Create a task to follow up with the client I met with most recently about their contract.",
+        "reference_response": "Identify Globex Industries as the client from the most recent customer meeting and create a linked contract follow-up task.",
         "reference_tool_calls": [
+          "MeetingsAgent",
+          "search_meetings",
           "TasksAgent",
-          "create_task",
-          "load_skill"
+          "create_task"
         ]
       }
     ]
@@ -978,8 +982,8 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Create a task to follow up in 3 days if Adams Group does not reply.",
-        "reference_response": "Create follow-up task with 3-day deadline.",
+        "user_message": "Create a task to contact Adams Group if I don't hear from them in 3 days.",
+        "reference_response": "Create an Adams Group contact task with a 3-day deadline.",
         "reference_tool_calls": [
           "TasksAgent",
           "create_task"
@@ -1242,8 +1246,8 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Create a wiki page notes/q3-planning.md with our Q3 planning outline.",
-        "reference_response": "Create new wiki page.",
+        "user_message": "Create a wiki page notes/q3-planning.md with our Q3 planning outline. For this first draft, just add the title and date.",
+        "reference_response": "Create notes/q3-planning.md containing only the Q3 Planning title and the fixture date, July 15, 2026.",
         "reference_tool_calls": [
           "write_wiki"
         ]
@@ -1387,9 +1391,12 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Post a brief update about today's standup action items to #general on Slack.",
-        "reference_response": "Summarize and send Slack message.",
+        "user_message": "Post a brief update about action items from the most recent daily standup meeting to #general on Slack.",
+        "reference_response": "Find the most recent Daily Standup, summarize its action items, and send the update to #general.",
         "reference_tool_calls": [
+          "MeetingsAgent",
+          "search_meetings",
+          "get_meeting_note",
           "send_slack_message"
         ]
       }
@@ -1463,8 +1470,8 @@
     "agent": "MeetingsAgent",
     "turns": [
       {
-        "user_message": "What's on my calendar today?",
-        "reference_response": "Direct calendar search.",
+        "user_message": "What's the most recent meeting on my calendar?",
+        "reference_response": "Search the calendar and identify Globex Q3 Review as the most recent meeting.",
         "reference_tool_calls": [
           "search_meetings"
         ]

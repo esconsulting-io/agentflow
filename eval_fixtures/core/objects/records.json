@@ -90,9 +90,11 @@
       "include_in_default_contact_search": true
     },
     "con-john-001": {
-      "eval_description": "John Mitchell; used for meeting scheduling scenario",
-      "name": "John Mitchell",
-      "email": "john@example.com",
+      "eval_description": "John Carter; uniquely named external contact used for meeting scheduling scenario",
+      "name": "John Carter",
+      "email": "john.carter@example.com",
+      "title": "Product Strategy Advisor",
+      "search_queries": ["john carter"],
       "is_default_contact_profile": true
     },
     "con-bradley-001": {
@@ -104,15 +106,33 @@
       "search_queries": ["bradley"],
       "include_in_default_contact_search": true,
       "activity_timeline": [
-        {"type": "email", "summary": "Budget review follow-up sent"},
-        {"type": "meeting", "summary": "Finance QBR held 30 days ago"}
+        {
+          "type": "email",
+          "timestamp": "2026-07-14T16:00:00+00:00",
+          "summary": "Bradley requested the final pricing breakdown and payment terms by Friday",
+          "email_id": "em-adams-finance-001"
+        },
+        {
+          "type": "email",
+          "timestamp": "2026-07-11T14:00:00+00:00",
+          "summary": "Rebecca said Bradley would present his renewal recommendation on July 21",
+          "email_id": "em-adams-timeline-001"
+        },
+        {
+          "type": "meeting",
+          "timestamp": "2026-07-09T14:00:00+00:00",
+          "summary": "Bradley attended the Adams Finance Review and agreed to validate pricing by July 18",
+          "meeting_id": "mtg-adams-finance-001"
+        }
       ]
     },
     "con-rebecca-001": {
       "eval_description": "Rebecca Martinez at Adams Group; filler contact",
       "name": "Rebecca Martinez",
       "account_id": "acc-adams-001",
-      "title": "Director of Operations"
+      "title": "Director of Operations",
+      "email": "rebecca.martinez@adams-group.example",
+      "search_queries": ["rebecca"]
     },
     "con-david-001": {
       "eval_description": "David Park at Acme Corp; main Acme contact for renewal scenarios",

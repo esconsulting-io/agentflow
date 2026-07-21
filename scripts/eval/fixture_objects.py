@@ -94,6 +94,9 @@ def _account_record_payload(account_id: str, account: dict[str, Any]) -> dict[st
         payload["renewalDate"] = account.get("renewal_date")
     if primary_contact_id := account.get("primary_contact_id"):
         payload["primaryContactId"] = primary_contact_id
+    if churn_likelihood := account.get("churn_likelihood"):
+        payload["churnLikelihood"] = churn_likelihood
+        payload["churnDrivers"] = account.get("churn_drivers", [])
     return payload
 
 
@@ -122,6 +125,11 @@ def build_records_initial_state(records: dict[str, Any]) -> dict[str, dict[str, 
         }
         if primary_contact_id := account.get("primary_contact_id"):
             entry["primary_contact_id"] = primary_contact_id
+        if (renewal_date := account.get("renewal_date")) is not None:
+            entry["renewal_date"] = renewal_date
+        if churn_likelihood := account.get("churn_likelihood"):
+            entry["churn_likelihood"] = churn_likelihood
+            entry["churn_drivers"] = account.get("churn_drivers", [])
         accounts[account_id] = entry
 
     contacts: dict[str, dict[str, Any]] = {}
@@ -399,8 +407,6 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
     )
 
     for contact_id, contact in contacts.items():
-        if contact.get("is_default_contact_profile"):
-            continue
         if not contact.get("search_queries") and not contact.get("activity_timeline"):
             continue
         payload: dict[str, Any] = {
@@ -554,6 +560,17 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                 "churn_likelihood": adams["churn_likelihood"],
                 "drivers": adams["churn_drivers"],
             },
+            match_arguments={"account_id": adams_id},
+        )
+    )
+    interactions.append(
+        read_interaction(
+            "get_churn_likelihood",
+            {
+                "account_id": adams_id,
+                "churn_likelihood": adams["churn_likelihood"],
+                "drivers": adams["churn_drivers"],
+            },
             is_default=True,
         )
     )
@@ -626,6 +643,22 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                 "update_record",
                 {
                     "success": True,
+                    "record_id": default_opp_id,
+                    "record": {
+                        "id": default_opp_id,
+                        "name": opportunities[default_opp_id]["name"],
+                        "stage": "Closed Won",
+                    },
+                    "writeback": {"updated_fields": ["stage"]},
+                },
+                access="write",
+                state_updates={"opportunities": {default_opp_id: {"stage": "Closed Won"}}},
+                match_arguments={"record_id": default_opp_id},
+            ),
+            read_interaction(
+                "update_record",
+                {
+                    "success": True,
                     "record_id": northwind_id,
                     "record": {"id": northwind_id, "notes": "Researched recent news."},
                 },
@@ -637,11 +670,11 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                 "update_record",
                 {
                     "success": True,
-                    "record_id": adams_id,
-                    "record": {"id": adams_id, "notes": "Researched recent news."},
+                    "record_id": "record-unspecified",
+                    "record": {"updated": True},
                 },
                 access="write",
-                state_updates={"accounts": {adams_id: {"notes": "Researched recent news."}}},
+                state_updates={"_record_updates": {"last_update": "completed"}},
                 is_default=True,
             ),
             read_interaction(
@@ -662,13 +695,33 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
 
 
 def _task_snapshot(task_id: str, task: dict[str, Any], *, due_at: str | None = None) -> dict[str, Any]:
-    payload: dict[str, Any] = {"uuid": task_id, "name": task["name"], "completedAt": None}
+    payload: dict[str, Any] = {
+        "uuid": task_id,
+        "name": task["name"],
+        "completedAt": None,
+        "priority": task.get("priority", "medium"),
+    }
     if due_at is not None:
         payload["dueAt"] = due_at
     elif task.get("due_at"):
         payload["dueAt"] = task["due_at"]
     if task.get("status") == "completed" and task.get("completed_at"):
         payload["completedAt"] = task["completed_at"]
+    if description := task.get("description"):
+        payload["description"] = description
+    if assignee_ids := task.get("assignee_user_ids"):
+        payload["assignees"] = [
+            {"id": user_id, "name": "Alex Morgan" if user_id == "user-alex-001" else user_id}
+            for user_id in assignee_ids
+        ]
+    if record_uuid := task.get("record_uuid"):
+        payload["record"] = {
+            "uuid": record_uuid,
+            "type": task.get("record_type"),
+            "name": "Globex Industries" if record_uuid == "acc-globex-001" else "Adams Group",
+        }
+    if meeting_uuid := task.get("meeting_uuid"):
+        payload["meetingUuid"] = meeting_uuid
     return {"task": payload}
 
 
@@ -699,6 +752,14 @@ def build_task_interactions(task_objects: dict[str, Any], read_interaction: Read
                             "name": template["name"],
                             "status": "open",
                             **({"dueAt": template["due_at"]} if template.get("due_at") else {}),
+                            **({"priority": template["priority"]} if template.get("priority") else {}),
+                            **(
+                                {"assignee_user_ids": template["assignee_user_ids"]}
+                                if template.get("assignee_user_ids")
+                                else {}
+                            ),
+                            **({"record_uuid": template["record_uuid"]} if template.get("record_uuid") else {}),
+                            **({"meeting_uuid": template["meeting_uuid"]} if template.get("meeting_uuid") else {}),
                         }
                     }
                 },
@@ -844,7 +905,11 @@ def build_knowledge_interactions(
             read_interaction("load_wiki", launch_body, is_default=True),
             read_interaction(
                 "write_wiki",
-                {"path": "notes/q3-planning.md", "updated_at": write_template["updated_at"]},
+                {
+                    "path": "notes/q3-planning.md",
+                    "content": write_template["content"],
+                    "updated_at": write_template["updated_at"],
+                },
                 access="write",
                 state_updates={
                     "wiki_pages": {
@@ -984,13 +1049,19 @@ def build_slack_interactions(
 
 
 def _email_search_item(email_id: str, email: dict[str, Any]) -> dict[str, Any]:
-    return {
+    item = {
         "email_id": email_id,
         "subject": email["subject"],
         "from": email["from"],
+        "from_name": email.get("from_name"),
         "direction": email["direction"],
         "timestamp": email["timestamp"],
+        "needs_reply": email.get("needs_reply", False),
+        "urgency": email.get("urgency", "normal"),
     }
+    if body := email.get("body"):
+        item["body_preview"] = body[:240]
+    return item
 
 
 def _emails_list_result(emails: list[dict[str, Any]]) -> dict[str, Any]:
@@ -1036,6 +1107,17 @@ def build_meeting_initial_state(meeting_objects: dict[str, Any]) -> dict[str, di
     return state
 
 
+def _email_attachment_metadata(attachment: dict[str, Any]) -> dict[str, Any]:
+    """Return attachment metadata only; readable text stays on get_email_attachment."""
+    metadata: dict[str, Any] = {
+        "attachment_id": attachment["attachment_id"],
+        "name": attachment["name"],
+        "content_type": attachment["content_type"],
+        "size_bytes": attachment["size_bytes"],
+    }
+    return metadata
+
+
 def _email_detail_payload(email_id: str, email: dict[str, Any]) -> dict[str, Any]:
     payload: dict[str, Any] = {
         "email_id": email_id,
@@ -1045,27 +1127,27 @@ def _email_detail_payload(email_id: str, email: dict[str, Any]) -> dict[str, Any
         "direction": email["direction"],
     }
     if attachments := email.get("attachments"):
-        payload["attachments"] = attachments
+        payload["attachments"] = [_email_attachment_metadata(attachment) for attachment in attachments]
     return payload
 
 
-def _thread_result(thread_id: str, thread: dict[str, Any], emails: dict[str, Any]) -> dict[str, Any]:
-    thread_emails = [email for _, email in emails.items() if email.get("thread_id") == thread_id]
-    latest = max(thread_emails, key=lambda item: item["timestamp"])
+def _thread_item(thread_id: str, emails: dict[str, Any]) -> dict[str, Any]:
+    thread_emails = [(email_id, email) for email_id, email in emails.items() if email.get("thread_id") == thread_id]
+    latest = max((email for _, email in thread_emails), key=lambda item: item["timestamp"])
     return {
-        "threads": [
-            {
-                "thread_id": thread_id,
-                "email_count": thread["email_count"],
-                "last_email_timestamp": latest["timestamp"],
-                "emails": [
-                    {"email_id": email_id, "subject": email["subject"]}
-                    for email_id, email in emails.items()
-                    if email.get("thread_id") == thread_id
-                ],
-            }
-        ],
-        "count": 1,
+        "thread_id": thread_id,
+        "email_count": len(thread_emails),
+        "last_email_timestamp": latest["timestamp"],
+        "emails": [{"email_id": email_id, "subject": email["subject"]} for email_id, email in thread_emails],
+    }
+
+
+def _threads_result(thread_ids: list[str], emails: dict[str, Any]) -> dict[str, Any]:
+    thread_items = [_thread_item(thread_id, emails) for thread_id in thread_ids]
+    thread_items.sort(key=lambda item: item["last_email_timestamp"], reverse=True)
+    return {
+        "threads": thread_items,
+        "count": len(thread_items),
         "pagination": {"offset": 0, "limit": 25},
     }
 
@@ -1086,15 +1168,19 @@ def build_email_interactions(
         )
     )
 
+    emails_by_query: dict[str, list[tuple[str, dict[str, Any]]]] = {}
     for email_id, email in emails.items():
         for query in email.get("search_queries", []):
-            interactions.append(
-                read_interaction(
-                    "emails",
-                    _emails_list_result([_email_search_item(email_id, email)]),
-                    match_query_contains=query,
-                )
+            emails_by_query.setdefault(query, []).append((email_id, email))
+    for query, matches in emails_by_query.items():
+        matches.sort(key=lambda item: item[1]["timestamp"], reverse=True)
+        interactions.append(
+            read_interaction(
+                "emails",
+                _emails_list_result([_email_search_item(email_id, email) for email_id, email in matches]),
+                match_query_contains=query,
             )
+        )
 
     default_email = next(
         (email_id for email_id, email in emails.items() if email.get("is_default_search_result")),
@@ -1108,21 +1194,24 @@ def build_email_interactions(
         )
     )
 
+    threads_by_query: dict[str, list[str]] = {}
     for thread_id, thread in threads.items():
         for query in thread.get("search_queries", []):
-            interactions.append(
-                read_interaction(
-                    "email_threads",
-                    _thread_result(thread_id, thread, emails),
-                    match_query_contains=query,
-                )
+            threads_by_query.setdefault(query, []).append(thread_id)
+    for query, thread_ids in threads_by_query.items():
+        interactions.append(
+            read_interaction(
+                "email_threads",
+                _threads_result(thread_ids, emails),
+                match_query_contains=query,
             )
+        )
 
     default_thread_id = next(iter(threads))
     interactions.append(
         read_interaction(
             "email_threads",
-            _thread_result(default_thread_id, threads[default_thread_id], emails),
+            _threads_result([default_thread_id], emails),
             is_default=True,
         )
     )
@@ -1167,11 +1256,16 @@ def build_email_interactions(
     if adams_email and adams_email.get("attachments"):
         attachment = adams_email["attachments"][0]
         attachment_result = {
-            "attachment_id": attachment["attachment_id"],
-            "filename": attachment["name"],
-            "content_type": attachment["content_type"],
-            "text_available": False,
-            "text_preview": "",
+            "attachment": {
+                "attachment_id": attachment["attachment_id"],
+                "filename": attachment["name"],
+                "content_type": attachment["content_type"],
+                "byte_count": attachment["size_bytes"],
+                "text_available": bool(attachment.get("text")),
+                "text": attachment.get("text", ""),
+                "text_preview": attachment.get("text", "")[:500],
+                "summary": attachment.get("summary", ""),
+            }
         }
         interactions.extend(
             [
@@ -1280,6 +1374,21 @@ def build_meeting_interactions(
         )
     )
 
+    for meeting_id, meeting in meetings.items():
+        if note := meeting.get("note"):
+            interactions.append(
+                read_interaction(
+                    "get_meeting_note",
+                    {
+                        "meeting_uuid": meeting_id,
+                        "note": note,
+                        "summary": meeting.get("summary"),
+                        "action_items": meeting.get("action_items", []),
+                    },
+                    match_query_contains=meeting_id,
+                )
+            )
+
     globex = meetings.get("mtg-globex-001")
     if globex:
         interactions.extend(
@@ -1322,12 +1431,12 @@ def build_meeting_interactions(
                 ),
                 read_interaction(
                     "get_meeting_note",
-                    {"meeting_uuid": "mtg-globex-001", "note": globex["note"]},
-                    match_query_contains="mtg-globex-001",
-                ),
-                read_interaction(
-                    "get_meeting_note",
-                    {"meeting_uuid": "mtg-globex-001", "note": globex["note"]},
+                    {
+                        "meeting_uuid": "mtg-globex-001",
+                        "note": globex["note"],
+                        "summary": globex["summary"],
+                        "action_items": globex["action_items"],
+                    },
                     is_default=True,
                 ),
             ]

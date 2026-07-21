@@ -527,11 +527,12 @@ async def test_core_fixture_empty_arguments_fall_through_to_default_not_first_ru
         tool_name="search_meetings",
         arguments={},
     )
-    assert meetings["count"] == 3
+    assert meetings["count"] == 4
     assert {meeting["uuid"] for meeting in meetings["meetings"]} == {
         "mtg-standup-001",
         "mtg-globex-001",
         "mtg-adams-001",
+        "mtg-adams-finance-001",
     }
 
     emails = await dispatcher.dispatch_fixture_tool(
@@ -568,7 +569,11 @@ async def test_core_fixture_returns_bradley_contact_and_timeline():
         tool_name="get_contact_activity_timeline",
         arguments={"contact_id": "con-bradley-001"},
     )
-    assert timeline["events"][0]["summary"] == "Budget review follow-up sent"
+    assert [event.get("email_id") or event.get("meeting_id") for event in timeline["events"]] == [
+        "em-adams-finance-001",
+        "em-adams-timeline-001",
+        "mtg-adams-finance-001",
+    ]
 
 
 @pytest.mark.asyncio
@@ -665,7 +670,14 @@ async def test_core_fixture_email_rules_avoid_budget_adams_ambiguity():
         tool_name="emails",
         arguments={"query": "recent emails from Adams Group"},
     )
-    assert adams["emails"][0]["email_id"] == "em-adams-001"
+    assert adams["emails"][0]["email_id"] == "em-adams-ops-001"
+    assert adams["count"] == 6
+    assert "em-adams-001" in {email["email_id"] for email in adams["emails"]}
+    assert {email["from_name"] for email in adams["emails"]} == {
+        "Sarah Chen",
+        "Rebecca Martinez",
+        "Bradley Miller",
+    }
 
 
 @pytest.mark.asyncio
@@ -702,13 +714,15 @@ async def test_core_fixture_create_task_followup_does_not_ambiguous_match():
         conversation_id="core-task-followup",
         tool_name="create_task",
         arguments={
-            "name": "Follow up if Adams Group does not reply within 3 days",
+            "name": "Contact Adams Group if I don't hear from them in 3 days",
             "due_at": "2026-07-18T17:00:00Z",
             "record_uuid": "acc-adams-001",
             "record_type": "Account",
         },
     )
-    assert result["task"]["name"] == "Follow up if Adams Group does not reply within 3 days"
+    assert result["task"]["name"] == "Contact Adams Group if I don't hear from them in 3 days"
+    assert result["task"]["record"]["uuid"] == "acc-adams-001"
+    assert result["task"]["assignees"][0]["name"] == "Alex Morgan"
 
 
 @pytest.mark.asyncio
@@ -724,7 +738,7 @@ async def test_core_fixture_create_task_adams_record_uuid_does_not_match_followu
             "record_type": "Account",
         },
     )
-    assert result["task"]["name"] != "Follow up if Adams Group does not reply within 3 days"
+    assert result["task"]["name"] != "Contact Adams Group if I don't hear from them in 3 days"
 
 
 @pytest.mark.asyncio
@@ -808,6 +822,165 @@ async def test_core_fixture_company_news_matches_nvidia_by_account_id():
     )
     assert news["company"] == "Nvidia"
     assert "data center" in news["articles"][0]["headline"].lower()
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_attachment_returns_readable_live_contract():
+    email = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-readable-attachment-email",
+        tool_name="get_email",
+        arguments={"email_id": "em-adams-001"},
+    )
+    email_attachment = email["email"]["attachments"][0]
+    assert email_attachment["name"] == "pricing-summary.txt"
+    assert "text" not in email_attachment
+    assert "summary" not in email_attachment
+
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-readable-attachment",
+        tool_name="get_email_attachment",
+        arguments={"email_id": "em-adams-001", "attachment_id": "att-001"},
+    )
+    attachment = result["attachment"]
+    assert attachment["filename"] == "pricing-summary.txt"
+    assert attachment["content_type"] == "text/plain"
+    assert attachment["text_available"] is True
+    assert "$48 per seat per month" in attachment["text"]
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_exposes_adams_churn_in_account_and_intelligence_tools():
+    account = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-adams-churn-account",
+        tool_name="get_account_information",
+        arguments={"account_id": "acc-adams-001"},
+    )
+    assert account["account"]["churnLikelihood"] == "moderate"
+    assert "low recent engagement" in account["account"]["churnDrivers"]
+
+    churn = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-adams-churn-tool",
+        tool_name="get_churn_likelihood",
+        arguments={"account_id": "acc-adams-001"},
+    )
+    assert churn["churn_likelihood"] == "moderate"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_resolves_unique_scheduling_contact():
+    search = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-john-carter-search",
+        tool_name="search_records",
+        arguments={"query": "John Carter", "objects": ["contacts"], "limit": 10},
+    )
+    assert search["records"][0]["id"] == "con-john-001"
+
+    contact = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-john-carter-contact",
+        tool_name="get_contact_information",
+        arguments={"contact_id": "con-john-001"},
+    )
+    assert contact["contact"]["name"] == "John Carter"
+    assert contact["contact"]["email"] == "john.carter@example.com"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_update_record_returns_opportunity_stage_change():
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-henderson-update-record",
+        tool_name="update_record",
+        arguments={"record_id": "opp-henderson-1234", "fields": {"stage": "Closed Won"}},
+    )
+    assert result["record"]["name"] == "Henderson Enterprise Expansion"
+    assert result["record"]["stage"] == "Closed Won"
+    state = await dispatcher.fixture_state_snapshot("core", "core-henderson-update-record")
+    assert state["opportunities"]["opp-henderson-1234"]["stage"] == "Closed Won"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_returns_rich_globex_task_templates():
+    owner_followup = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-globex-owner-task",
+        tool_name="create_task",
+        arguments={
+            "name": "Follow up if Globex does not respond within 3 days",
+            "due_at": "2026-07-18T17:00:00Z",
+            "assignee_user_ids": ["user-alex-001"],
+        },
+    )
+    assert owner_followup["task"]["name"] == "Follow up if Globex does not respond within 3 days"
+    assert owner_followup["task"]["assignees"] == [{"id": "user-alex-001", "name": "Alex Morgan"}]
+    assert owner_followup["task"]["record"]["uuid"] == "acc-globex-001"
+
+    contract = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-globex-contract-task",
+        tool_name="create_task",
+        arguments={"name": "Follow up with Globex Industries about their contract"},
+    )
+    assert contract["task"]["meetingUuid"] == "mtg-globex-001"
+    assert contract["task"]["record"]["name"] == "Globex Industries"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_supports_standup_update_and_most_recent_meeting():
+    meetings = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-most-recent-meeting",
+        tool_name="search_meetings",
+        arguments={},
+    )
+    assert meetings["meetings"][0]["uuid"] == "mtg-globex-001"
+
+    standup = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-standup-search",
+        tool_name="search_meetings",
+        arguments={"name": "daily standup"},
+    )
+    note = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-standup-note",
+        tool_name="get_meeting_note",
+        arguments={"meeting_uuid": standup["meetings"][0]["uuid"]},
+    )
+    assert len(note["action_items"]) == 3
+    assert "SSO configuration guide" in note["note"]
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_lists_multiple_kbs_and_writes_minimal_q3_page():
+    knowledge_bases = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-kb-list-expanded",
+        tool_name="list_knowledge_bases",
+        arguments={},
+    )
+    assert {kb["name"] for kb in knowledge_bases["knowledge_bases"]} == {
+        "Customer Success",
+        "Sales Playbooks",
+        "Product Documentation",
+        "Legal and Compliance",
+    }
+
+    page = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-q3-page-minimal",
+        tool_name="write_wiki",
+        arguments={
+            "path": "notes/q3-planning.md",
+            "content": "# Q3 Planning\n\nDate: July 15, 2026",
+        },
+    )
+    assert page["content"] == "# Q3 Planning\n\nDate: July 15, 2026"
 
 
 @pytest.mark.asyncio

@@ -18,26 +18,40 @@
   },
   "create_templates": [
     {
-      "eval_description": "Contract renewal follow-up created next Monday",
+      "eval_description": "Contract follow-up for the client in the most recent customer meeting",
       "uuid": "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823",
-      "name": "Follow up with client about contract renewal",
-      "due_at": "2026-07-21T17:00:00Z",
-      "match_query_contains": "contract renewal"
+      "name": "Follow up with Globex Industries about their contract",
+      "description": "Follow up after the most recent customer meeting about Globex Industries' contract and renewal terms.",
+      "priority": "medium",
+      "assignee_user_ids": ["user-alex-001"],
+      "record_type": "Account",
+      "record_uuid": "acc-globex-001",
+      "meeting_uuid": "mtg-globex-001",
+      "match_query_contains": "globex industries about their contract"
     },
     {
-      "eval_description": "Adams Group 3-day no-reply follow-up",
+      "eval_description": "Adams Group 3-day no-contact follow-up",
       "uuid": "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934",
-      "name": "Follow up if Adams Group does not reply within 3 days",
+      "name": "Contact Adams Group if I don't hear from them in 3 days",
+      "description": "Contact Adams Group if no response is received within three days.",
       "due_at": "2026-07-18T17:00:00Z",
-      "match_query_contains": "does not reply"
+      "priority": "medium",
+      "assignee_user_ids": ["user-alex-001"],
+      "record_type": "Account",
+      "record_uuid": "acc-adams-001",
+      "match_query_contains": "contact adams group"
     },
     {
-      "eval_description": "Globex 3-day no-response follow-up (record_uuid scoped)",
+      "eval_description": "Globex 3-day no-response follow-up assigned to account owner",
       "uuid": "b7c2d8e9-8192-4a5b-6c7d-8e9f0a1b2c3d",
-      "name": "Follow up if Globex Industries does not respond within 3 days",
+      "name": "Follow up if Globex does not respond within 3 days",
+      "description": "Follow up with Globex Industries if no response is received within three days.",
       "due_at": "2026-07-18T17:00:00Z",
-      "match_arguments": {"record_uuid": "acc-globex-001"},
-      "match_query_contains": "does not respond"
+      "priority": "medium",
+      "assignee_user_ids": ["user-alex-001"],
+      "record_type": "Account",
+      "record_uuid": "acc-globex-001",
+      "match_query_contains": "globex does not respond"
     },
     {
       "eval_description": "Standup action items task from meeting workflow",

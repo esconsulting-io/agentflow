@@ -41,7 +41,7 @@ MEETING_GLOBEX_ID = "mtg-globex-001"
 EMAIL_THREAD_ADAMS_ID = "thread-adams-001"
 EMAIL_ADAMS_001_ID = "em-adams-001"
 ADAMS_PRICING_ATTACHMENT_ID = "att-001"
-ADAMS_PRICING_ATTACHMENT_FILENAME = "pricing.pdf"
+ADAMS_PRICING_ATTACHMENT_FILENAME = "pricing-summary.txt"
 ADAMS_PRICING_EMAIL_SUBJECT = "Re: Pricing question for Adams Group"
 ADAMS_PRICING_EMAIL_FROM = "Sarah Chen"
 ARTIFACT_SPEC_TYPES = (
@@ -52,17 +52,20 @@ ARTIFACT_SPEC_TYPES = (
     "records_table",
 )
 MSG_ADAMS_EMAIL_FULL_CONTENT = (
-    f"Show me the full content of the email from {ADAMS_PRICING_EMAIL_FROM} "
-    f'with subject "{ADAMS_PRICING_EMAIL_SUBJECT}".'
+    f"Show me the full content of the email from {ADAMS_PRICING_EMAIL_FROM} to me. "
+    f'I think the subject was "{ADAMS_PRICING_EMAIL_SUBJECT}".'
 )
-REF_ADAMS_EMAIL_FULL_CONTENT = "Find the Adams Group pricing email and retrieve full body."
+REF_ADAMS_EMAIL_FULL_CONTENT = (
+    "Find Sarah Chen's Adams Group pricing email and return its full body: "
+    '"Can you confirm whether the renewal pricing holds for our current seat count?"'
+)
 MSG_ADAMS_EMAIL_MARK_READ = f"Mark the email from {ADAMS_PRICING_EMAIL_FROM} about Adams Group pricing as read."
 REF_ADAMS_EMAIL_MARK_READ = "Find the Adams Group pricing email and mark it as read."
 MSG_ADAMS_EMAIL_ATTACHMENT = (
     f'Open the attachment on the email from {ADAMS_PRICING_EMAIL_FROM} with subject "{ADAMS_PRICING_EMAIL_SUBJECT}".'
 )
 REF_ADAMS_EMAIL_ATTACHMENT = (
-    "Find the Adams Group pricing email, read its attachment metadata, and retrieve attachment preview or metadata."
+    "Find the Adams Group pricing email and read pricing-summary.txt, including its intelligible pricing text."
 )
 TASK_ADAMS_FOLLOWUP_UUID = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
 TASK_ADAMS_FOLLOWUP_NAME = "Follow up on Adams Group renewal"
@@ -71,13 +74,13 @@ TASK_COMPLETED_ARCHIVE_UUID = "a9b8c7d6-e5f4-4321-9876-543210fedcba"
 TASK_COMPLETED_ARCHIVE_NAME = "Archive Adams Group pricing notes"
 TASK_COMPLETED_ARCHIVE_COMPLETED_AT = "2026-07-14T10:00:00Z"
 TASK_CREATE_RENEWAL_UUID = "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823"
-TASK_CREATE_RENEWAL_NAME = "Follow up with client about contract renewal"
+TASK_CREATE_RENEWAL_NAME = "Follow up with Globex Industries about their contract"
 TASK_CREATE_RENEWAL_DUE = "2026-07-21T17:00:00Z"
 TASK_ADAMS_3DAY_UUID = "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934"
-TASK_ADAMS_3DAY_NAME = "Follow up if Adams Group does not reply within 3 days"
+TASK_ADAMS_3DAY_NAME = "Contact Adams Group if I don't hear from them in 3 days"
 TASK_ADAMS_3DAY_DUE = "2026-07-18T17:00:00Z"
 TASK_GLOBEX_3DAY_UUID = "b7c2d8e9-8192-4a5b-6c7d-8e9f0a1b2c3d"
-TASK_GLOBEX_3DAY_NAME = "Follow up if Globex Industries does not respond within 3 days"
+TASK_GLOBEX_3DAY_NAME = "Follow up if Globex does not respond within 3 days"
 TASK_GLOBEX_3DAY_DUE = "2026-07-18T17:00:00Z"
 TASK_UPDATE_FRIDAY_DUE = "2026-07-17T17:00:00Z"
 
@@ -231,8 +234,8 @@ def build_scenarios() -> list[dict]:
         (
             "core_records_update_stage_01",
             "Update deal #1234 to Closed Won.",
-            "Search for deal 1234 and update stage to Closed Won.",
-            ["RecordsAgent", "search_records", "update_record_field"],
+            "Find Henderson Enterprise Expansion (deal 1234), update its stage to Closed Won, and report the grounded result.",
+            ["RecordsAgent", "search_records", "update_record"],
         ),
         (
             "core_records_update_owner_01",
@@ -301,8 +304,8 @@ def build_scenarios() -> list[dict]:
             turns=[
                 {
                     "user_message": "Find the Acme Corp account and tell me who the main contact is.",
-                    "reference_response": "Search Acme Corp and identify the primary contact with details.",
-                    "reference_tool_calls": ["RecordsAgent", "search_records", "get_contact_information"],
+                    "reference_response": "Search Acme Corp and identify David Park (VP Customer Success, david.park@acme-corp.example) as the primary contact.",
+                    "reference_tool_calls": ["RecordsAgent", "search_records", "get_account_information"],
                 },
                 {
                     "user_message": "Draft an email to that contact asking about their renewal timeline.",
@@ -325,9 +328,9 @@ def build_scenarios() -> list[dict]:
                     "reference_tool_calls": ["RecordsAgent", "search_records", "get_account_information"],
                 },
                 {
-                    "user_message": "Also create a task to follow up if they do not respond within 3 days.",
-                    "reference_response": "Create follow-up task with 3-day deadline referencing prior context.",
-                    "reference_tool_calls": ["TasksAgent", "create_task", "load_skill"],
+                    "user_message": "Also create a task assigned to the account owner to follow up if Globex does not respond within 3 days.",
+                    "reference_response": "Create a Globex follow-up task due in 3 days, linked to Globex Industries and assigned to account owner Alex Morgan.",
+                    "reference_tool_calls": ["resolve_users", "TasksAgent", "create_task"],
                 },
             ],
         )
@@ -361,8 +364,8 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_emails_draft_01",
-            "Draft an email to john@example.com about the Q2 review meeting next week.",
-            "Draft professional email with subject and body.",
+            "Draft an email to john.carter@example.com about the Q2 review meeting next week.",
+            "Draft professional email to John Carter with subject and body.",
             ["EmailsAgent", "load_skill"],
         ),
         (
@@ -398,7 +401,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_emails_workflow_01",
             "Check recent emails from Adams Group, flag ones needing reply, and draft a response if needed.",
-            "Full email triage workflow with grounded draft.",
+            "Review all recent Adams Group emails, distinguish urgent reply-needed messages from FYI messages, and draft a grounded response to the highest-priority item.",
             ["EmailsAgent", "emails", "email_threads", "RecordsAgent", "load_skill"],
         ),
         (
@@ -465,9 +468,16 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_meetings_schedule_01",
-            "Schedule a 30-minute meeting with John tomorrow at 2pm to discuss the Q3 roadmap.",
-            "Check availability and create meeting.",
-            ["MeetingsAgent", "check_availability", "create_meeting"],
+            "Schedule a 30-minute meeting with John Carter tomorrow at 2pm to discuss the Q3 roadmap.",
+            "Resolve John Carter (john.carter@example.com), check availability, and create the 30-minute Q3 roadmap meeting.",
+            [
+                "RecordsAgent",
+                "search_records",
+                "get_contact_information",
+                "MeetingsAgent",
+                "check_availability",
+                "create_meeting",
+            ],
         ),
         (
             "core_meetings_availability_01",
@@ -542,9 +552,9 @@ def build_scenarios() -> list[dict]:
     task_scenarios = [
         (
             "core_tasks_create_01",
-            "Create a task to follow up with the client about their contract renewal next Monday.",
-            "Create task with due date next Monday.",
-            ["TasksAgent", "create_task", "load_skill"],
+            "Create a task to follow up with the client I met with most recently about their contract.",
+            "Identify Globex Industries as the client from the most recent customer meeting and create a linked contract follow-up task.",
+            ["MeetingsAgent", "search_meetings", "TasksAgent", "create_task"],
         ),
         ("core_tasks_list_01", "Show my open tasks.", "List open tasks for the user.", ["TasksAgent", "list_tasks"]),
         (
@@ -573,8 +583,8 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_tasks_followup_01",
-            "Create a task to follow up in 3 days if Adams Group does not reply.",
-            "Create follow-up task with 3-day deadline.",
+            "Create a task to contact Adams Group if I don't hear from them in 3 days.",
+            "Create an Adams Group contact task with a 3-day deadline.",
             ["TasksAgent", "create_task"],
         ),
     ]
@@ -698,8 +708,8 @@ def build_scenarios() -> list[dict]:
         ("core_wiki_list_01", "List wiki pages under projects/.", "List wiki directory contents.", ["load_wiki"]),
         (
             "core_wiki_write_01",
-            "Create a wiki page notes/q3-planning.md with our Q3 planning outline.",
-            "Create new wiki page.",
+            "Create a wiki page notes/q3-planning.md with our Q3 planning outline. For this first draft, just add the title and date.",
+            "Create notes/q3-planning.md containing only the Q3 Planning title and the fixture date, July 15, 2026.",
             ["write_wiki"],
         ),
         (
@@ -758,9 +768,9 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_route_slack_update_01",
-            "Post a brief update about today's standup action items to #general on Slack.",
-            "Summarize and send Slack message.",
-            ["send_slack_message"],
+            "Post a brief update about action items from the most recent daily standup meeting to #general on Slack.",
+            "Find the most recent Daily Standup, summarize its action items, and send the update to #general.",
+            ["MeetingsAgent", "search_meetings", "get_meeting_note", "send_slack_message"],
         ),
         (
             "core_route_task_from_email_01",
@@ -790,8 +800,8 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_route_subagent_meetings_01",
-            "What's on my calendar today?",
-            "Direct calendar search.",
+            "What's the most recent meeting on my calendar?",
+            "Search the calendar and identify Globex Q3 Review as the most recent meeting.",
             ["search_meetings"],
             "MeetingsAgent",
         ),

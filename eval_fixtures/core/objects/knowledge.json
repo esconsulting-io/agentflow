@@ -5,6 +5,21 @@
       "id": "kb-cs-001",
       "name": "Customer Success",
       "description": "CS playbooks and onboarding docs"
+    },
+    {
+      "id": "kb-sales-001",
+      "name": "Sales Playbooks",
+      "description": "Opportunity qualification, pricing, and renewal guidance"
+    },
+    {
+      "id": "kb-product-001",
+      "name": "Product Documentation",
+      "description": "Product capabilities, configuration, and integration guides"
+    },
+    {
+      "id": "kb-legal-001",
+      "name": "Legal and Compliance",
+      "description": "Contract standards, security reviews, and compliance policies"
     }
   ],
   "documents": {
@@ -44,8 +59,8 @@
   },
   "write_templates": {
     "notes/q3-planning.md": {
-      "eval_description": "New wiki page created by write_wiki scenario",
-      "content": "Q3 planning outline",
+      "eval_description": "Minimal first draft created by write_wiki with title and date only",
+      "content": "# Q3 Planning\n\nDate: July 15, 2026",
       "updated_at": "2026-07-15T10:00:00+00:00"
     }
   }

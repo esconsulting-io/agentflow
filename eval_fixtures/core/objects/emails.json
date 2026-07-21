@@ -2,14 +2,79 @@
   "description": "Canonical eval email fixtures. Evaluators: use search_queries to find the right email via the emails tool, or email_id for get_email.",
   "threads": {
     "thread-adams-001": {
-      "eval_description": "Adams Group pricing thread (2 messages; latest is em-adams-001)",
+      "eval_description": "Adams Group pricing thread with Sarah Chen (1 message; em-adams-001)",
       "account_id": "acc-adams-001",
-      "email_count": 2,
+      "email_count": 1,
       "search_queries": ["adams group"],
       "participants": [
         {
           "name": "Sarah Chen",
           "email": "sarah.chen@adams-group.example",
+          "account_id": "acc-adams-001"
+        }
+      ]
+    },
+    "thread-adams-budget-001": {
+      "eval_description": "Adams Group budget proposal thread with Sarah Chen",
+      "account_id": "acc-adams-001",
+      "email_count": 1,
+      "search_queries": ["adams group", "budget proposal"],
+      "participants": [
+        {
+          "name": "Sarah Chen",
+          "email": "sarah.chen@adams-group.example",
+          "account_id": "acc-adams-001"
+        }
+      ]
+    },
+    "thread-adams-ops-001": {
+      "eval_description": "Urgent Adams Group implementation issue from Rebecca Martinez",
+      "account_id": "acc-adams-001",
+      "email_count": 1,
+      "search_queries": ["adams group"],
+      "participants": [
+        {
+          "name": "Rebecca Martinez",
+          "email": "rebecca.martinez@adams-group.example",
+          "account_id": "acc-adams-001"
+        }
+      ]
+    },
+    "thread-adams-finance-001": {
+      "eval_description": "Time-sensitive Adams Group finance thread from Bradley Miller",
+      "account_id": "acc-adams-001",
+      "email_count": 1,
+      "search_queries": ["adams group", "bradley miller"],
+      "participants": [
+        {
+          "name": "Bradley Miller",
+          "email": "bradley.miller@adams-group.example",
+          "account_id": "acc-adams-001"
+        }
+      ]
+    },
+    "thread-adams-fyi-001": {
+      "eval_description": "Adams Group FYI thread that does not need a reply",
+      "account_id": "acc-adams-001",
+      "email_count": 1,
+      "search_queries": ["adams group"],
+      "participants": [
+        {
+          "name": "Sarah Chen",
+          "email": "sarah.chen@adams-group.example",
+          "account_id": "acc-adams-001"
+        }
+      ]
+    },
+    "thread-adams-timeline-001": {
+      "eval_description": "Adams Group email mentioning Bradley Miller's decision timeline",
+      "account_id": "acc-adams-001",
+      "email_count": 1,
+      "search_queries": ["adams group", "bradley miller"],
+      "participants": [
+        {
+          "name": "Rebecca Martinez",
+          "email": "rebecca.martinez@adams-group.example",
           "account_id": "acc-adams-001"
         }
       ]
@@ -30,7 +95,7 @@
   },
   "emails": {
     "em-adams-001": {
-      "eval_description": "Latest Adams Group email from Sarah Chen about pricing; has pricing.pdf attachment; needs reply",
+      "eval_description": "Adams Group email from Sarah Chen about pricing; has a readable text attachment; needs reply",
       "subject": "Re: Pricing question for Adams Group",
       "from": "sarah.chen@adams-group.example",
       "from_name": "Sarah Chen",
@@ -39,14 +104,17 @@
       "thread_id": "thread-adams-001",
       "account_id": "acc-adams-001",
       "needs_reply": true,
+      "urgency": "normal",
       "body": "Can you confirm whether the renewal pricing holds for our current seat count?",
       "attachment_ids": ["att-001"],
       "attachments": [
         {
           "attachment_id": "att-001",
-          "name": "pricing.pdf",
-          "content_type": "application/pdf",
-          "size_bytes": 245760
+          "name": "pricing-summary.txt",
+          "content_type": "text/plain",
+          "size_bytes": 162,
+          "text": "Adams Group renewal pricing\n\nCurrent seat count: 125\nRenewal price: $48 per seat per month\nPricing is valid through July 31, 2026.\nAnnual prepayment discount: 5%.",
+          "summary": "Renewal pricing for 125 seats is $48 per seat per month, valid through July 31, 2026, with a 5% annual prepayment discount."
         }
       ],
       "search_queries": ["adams group"],
@@ -62,8 +130,65 @@
       "thread_id": "thread-adams-budget-001",
       "account_id": "acc-adams-001",
       "needs_reply": false,
+      "urgency": "low",
       "body": "Following up on the budget proposal we discussed last week.",
-      "search_queries": ["budget proposal"]
+      "search_queries": ["adams group", "budget proposal"]
+    },
+    "em-adams-ops-001": {
+      "eval_description": "Urgent Adams Group message from Rebecca Martinez requiring a reply",
+      "subject": "Urgent: SSO rollout blocked for regional team",
+      "from": "rebecca.martinez@adams-group.example",
+      "from_name": "Rebecca Martinez",
+      "direction": "INBOUND",
+      "timestamp": "2026-07-15T08:30:00+00:00",
+      "thread_id": "thread-adams-ops-001",
+      "account_id": "acc-adams-001",
+      "needs_reply": true,
+      "urgency": "high",
+      "body": "Our regional team cannot complete SSO setup. Please confirm today who can join a troubleshooting call and whether the configuration guide has changed.",
+      "search_queries": ["adams group", "rebecca martinez"]
+    },
+    "em-adams-finance-001": {
+      "eval_description": "Time-sensitive finance email directly from Bradley Miller",
+      "subject": "Finance approval needed by Friday",
+      "from": "bradley.miller@adams-group.example",
+      "from_name": "Bradley Miller",
+      "direction": "INBOUND",
+      "timestamp": "2026-07-14T16:00:00+00:00",
+      "thread_id": "thread-adams-finance-001",
+      "account_id": "acc-adams-001",
+      "needs_reply": true,
+      "urgency": "high",
+      "body": "Finance can approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday.",
+      "search_queries": ["adams group", "bradley miller", "finance approval"]
+    },
+    "em-adams-fyi-001": {
+      "eval_description": "Low-urgency Adams Group FYI from Sarah Chen",
+      "subject": "FYI: Updated implementation roster",
+      "from": "sarah.chen@adams-group.example",
+      "from_name": "Sarah Chen",
+      "direction": "INBOUND",
+      "timestamp": "2026-07-13T15:00:00+00:00",
+      "thread_id": "thread-adams-fyi-001",
+      "account_id": "acc-adams-001",
+      "needs_reply": false,
+      "urgency": "low",
+      "body": "Sharing the updated implementation roster for your records. No action is needed.",
+      "search_queries": ["adams group", "implementation roster"]
+    },
+    "em-adams-timeline-001": {
+      "eval_description": "Rebecca Martinez explains Bradley Miller's renewal decision timeline",
+      "subject": "Renewal decision timeline and finance review",
+      "from": "rebecca.martinez@adams-group.example",
+      "from_name": "Rebecca Martinez",
+      "direction": "INBOUND",
+      "timestamp": "2026-07-11T14:00:00+00:00",
+      "thread_id": "thread-adams-timeline-001",
+      "account_id": "acc-adams-001",
+      "needs_reply": false,
+      "urgency": "normal",
+      "body": "Bradley Miller is leading the finance review. He expects to finish pricing validation by July 18 and present a recommendation to the executive team on July 21.",
+      "search_queries": ["adams group", "bradley miller", "renewal decision timeline"]
     },
     "em-northwind-001": {
       "eval_description": "Northwind Trading renewal timeline email from John Mitchell",
