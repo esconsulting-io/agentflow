@@ -57,7 +57,10 @@ from framework.agents.identity import is_main_agent
 from framework.database._sqlstate import PG_UNIQUE_VIOLATION, sqlstate
 from framework.database.connection import get_database
 from framework.exceptions import ToolError, ToolExecutionError, ToolValidationError
-from framework.integrations.availability import get_tool_integration_availability
+from framework.integrations.availability import (
+    build_tool_integration_availability_snapshot,
+    get_tool_integration_availability,
+)
 from framework.integrations.tool_dependencies import integration_dependency_payload
 from framework.mcp.service import McpService
 from framework.mentions.catalog import list_mention_types
@@ -628,16 +631,50 @@ async def _tool_integration_availability_for_response(tool) -> dict[str, Any] | 
     try:
         availability = await get_tool_integration_availability(tool, include_runtime_only=False)
     except Exception as exc:  # noqa: BLE001 - catalog metadata must remain visible if availability lookup fails.
-        reason = redact_text(str(exc), max_chars=500)
-        logger.warning(
-            f"Could not resolve integration availability for tool '{tool.name}': {reason}",
-            event="tool_catalog.integration_availability_lookup_failed",
-            data={"tool_name": getattr(tool, "name", None), "error_type": type(exc).__name__},
-        )
+        _log_tool_integration_availability_failure(tool, exc)
         return None
     if not availability.dependencies:
         return None
     return availability.to_dict()
+
+
+async def _tool_integration_availability_map_for_response(
+    tools: list[Any],
+) -> dict[str, dict[str, Any] | None]:
+    """Batch catalog-visible availability while preserving per-tool fail-open behavior."""
+    tools_with_dependencies = [tool for tool in tools if _tool_integration_dependencies_for_response(tool)]
+    if not tools_with_dependencies:
+        return {}
+
+    try:
+        snapshot = await build_tool_integration_availability_snapshot(
+            tools_with_dependencies,
+            include_runtime_only=False,
+        )
+    except Exception as exc:  # noqa: BLE001 - catalog metadata must remain visible if snapshot setup fails.
+        for tool in tools_with_dependencies:
+            _log_tool_integration_availability_failure(tool, exc)
+        return {tool.name: None for tool in tools_with_dependencies}
+
+    availability_by_tool_name: dict[str, dict[str, Any] | None] = {}
+    for tool in tools_with_dependencies:
+        try:
+            availability = snapshot.for_tool(tool.name)
+        except Exception as exc:  # noqa: BLE001 - one provider failure must not hide catalog metadata.
+            _log_tool_integration_availability_failure(tool, exc)
+            availability_by_tool_name[tool.name] = None
+            continue
+        availability_by_tool_name[tool.name] = availability.to_dict() if availability.dependencies else None
+    return availability_by_tool_name
+
+
+def _log_tool_integration_availability_failure(tool, exc: Exception) -> None:
+    reason = redact_text(str(exc), max_chars=500)
+    logger.warning(
+        f"Could not resolve integration availability for tool '{tool.name}': {reason}",
+        event="tool_catalog.integration_availability_lookup_failed",
+        data={"tool_name": getattr(tool, "name", None), "error_type": type(exc).__name__},
+    )
 
 
 async def _build_tool_info(
@@ -650,12 +687,14 @@ async def _build_tool_info(
     persisted_tool: ToolData | None = None,
     mcp_server_names: dict[str, str] | None = None,
     assigned_agents: list[ToolAgentInfo] | None = None,
+    integration_availability_by_tool_name: dict[str, dict[str, Any] | None] | None = None,
 ) -> ToolInfo:
     """Build a ToolInfo response, honoring per-agent approval overrides.
 
     ``mcp_server_names`` is an optional ``{server_id: display_name}`` map for batch
     server-name resolution on list endpoints. When omitted (single-tool endpoints),
-    the name is resolved with one ``get_server`` lookup.
+    the name is resolved with one ``get_server`` lookup. List endpoints likewise
+    pass ``integration_availability_by_tool_name`` to avoid per-tool provider reads.
     """
     tool_manager = getattr(agent, "tool_manager", None)
     approval_getter = getattr(tool_manager, "get_effective_approval_config", None)
@@ -748,7 +787,11 @@ async def _build_tool_info(
         supports_async=getattr(tool, "supports_async", False),
         client_dependencies=list(getattr(tool, "client_dependencies", ()) or []),
         integration_dependencies=_tool_integration_dependencies_for_response(tool),
-        integration_availability=await _tool_integration_availability_for_response(tool),
+        integration_availability=(
+            await _tool_integration_availability_for_response(tool)
+            if integration_availability_by_tool_name is None
+            else integration_availability_by_tool_name.get(tool.name)
+        ),
         has_credentials=getattr(tool, "credentials", None) is not None,
         source=source,
         default_for_new_agent=is_default_for_new_agent(tool.name),
@@ -1206,8 +1249,7 @@ async def list_global_tools(
     await _sync_tool_catalog_for_settings()
 
     persisted_tools = await ToolService.list_tools(include_system=True, include_inactive=include_disabled)
-    mcp_server_names, agents_by_tool_id = await asyncio.gather(_mcp_server_name_map(), _active_agents_by_tool_id())
-    tool_infos: list[ToolInfo] = []
+    catalog_tools: list[tuple[Any, ToolData]] = []
     for persisted in persisted_tools:
         if not _belongs_in_global_tool_catalog(persisted):
             continue
@@ -1218,6 +1260,16 @@ async def list_global_tools(
             continue
         if runtime_tool is None:
             continue
+        catalog_tools.append((runtime_tool, persisted))
+
+    runtime_tools = [runtime_tool for runtime_tool, _persisted in catalog_tools]
+    mcp_server_names, agents_by_tool_id, integration_availability_by_tool_name = await asyncio.gather(
+        _mcp_server_name_map(),
+        _active_agents_by_tool_id(),
+        _tool_integration_availability_map_for_response(runtime_tools),
+    )
+    tool_infos: list[ToolInfo] = []
+    for runtime_tool, persisted in catalog_tools:
         tool_infos.append(
             await _build_tool_info(
                 runtime_tool,
@@ -1227,6 +1279,7 @@ async def list_global_tools(
                 persisted_tool=persisted,
                 mcp_server_names=mcp_server_names,
                 assigned_agents=agents_by_tool_id.get(persisted.id, []),
+                integration_availability_by_tool_name=integration_availability_by_tool_name,
             )
         )
 
@@ -1466,7 +1519,10 @@ async def list_tools(
     disabled_tools = _runtime_tools_for_disabled_assignments(disabled_assignments)
 
     all_tools = [*visible_runtime_tools, *disabled_tools]
-    mcp_server_names = await _mcp_server_name_map()
+    mcp_server_names, integration_availability_by_tool_name = await asyncio.gather(
+        _mcp_server_name_map(),
+        _tool_integration_availability_map_for_response(all_tools),
+    )
     tool_infos: list[ToolInfo] = []
     for tool in all_tools:
         assignment = assignment_statuses.get(tool.name)
@@ -1480,6 +1536,7 @@ async def list_tools(
                 assignment_config=assignment.config if assignment is not None else None,
                 persisted_tool=assignment.persisted_tool if assignment is not None else None,
                 mcp_server_names=mcp_server_names,
+                integration_availability_by_tool_name=integration_availability_by_tool_name,
             )
         )
     return tool_infos

@@ -2,9 +2,10 @@
 
 from __future__ import annotations
 
-from collections.abc import Awaitable, Callable
-from dataclasses import dataclass
-from typing import Protocol, TypeVar
+import asyncio
+from collections.abc import Awaitable, Callable, Iterable
+from dataclasses import dataclass, replace
+from typing import Protocol, TypeVar, cast
 
 from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
 from framework.database.connection import get_current_tenant
@@ -18,6 +19,7 @@ from framework.services.tenant_external_api_key_service import (
 )
 from framework.tools.integration_dependencies import (
     TOOL_INTEGRATION_DEPENDENCY_VISIBILITY_RUNTIME,
+    IntegrationDependencySource,
     ToolIntegrationAvailability,
     ToolIntegrationDependency,
     ToolIntegrationDependencyAvailability,
@@ -31,6 +33,7 @@ class _NamedTool(Protocol):
 
 
 _NamedToolT = TypeVar("_NamedToolT", bound=_NamedTool)
+IntegrationDependencyKey = tuple[str, str | None]
 
 
 @dataclass(frozen=True)
@@ -40,6 +43,34 @@ class IntegrationAvailability:
     source: str
     status: str
     reason: str | None = None
+
+
+@dataclass(frozen=True)
+class ToolIntegrationAvailabilitySnapshot:
+    """Request-scoped integration state shared across tool response construction."""
+
+    dependencies_by_tool_name: dict[str, tuple[ToolIntegrationDependency, ...]]
+    availability_by_dependency: dict[IntegrationDependencyKey, ToolIntegrationDependencyAvailability]
+    errors_by_dependency: dict[IntegrationDependencyKey, Exception]
+    errors_by_tool_name: dict[str, Exception]
+
+    def for_tool(self, tool_name: str) -> ToolIntegrationAvailability:
+        """Project deduplicated provider/capability state onto one tool's dependency contract."""
+        tool_error = self.errors_by_tool_name.get(tool_name)
+        if tool_error is not None:
+            raise tool_error
+
+        dependencies = self.dependencies_by_tool_name.get(tool_name, ())
+        projected_dependencies: list[ToolIntegrationDependencyAvailability] = []
+        for dependency in dependencies:
+            dependency_key = _integration_dependency_key(dependency)
+            dependency_error = self.errors_by_dependency.get(dependency_key)
+            if dependency_error is not None:
+                raise dependency_error
+            projected_dependencies.append(
+                _project_dependency_availability(self.availability_by_dependency[dependency_key], dependency)
+            )
+        return ToolIntegrationAvailability(tool_name=tool_name, dependencies=tuple(projected_dependencies))
 
 
 IntegrationAvailabilityResolver = Callable[[str | None], Awaitable[IntegrationAvailability]]
@@ -128,6 +159,13 @@ async def get_integration_availability(
         )
 
     statuses = await get_tenant_external_api_key_service().list_integration_status(effective_tenant_id)
+    return _integration_availability_from_statuses(integration_id, statuses)
+
+
+def _integration_availability_from_statuses(
+    integration_id: str,
+    statuses: Iterable[IntegrationStatus],
+) -> IntegrationAvailability:
     for status in statuses:
         if status.integration_id != integration_id:
             continue
@@ -199,6 +237,73 @@ async def get_tool_integration_availability(
     return ToolIntegrationAvailability(tool_name=tool.name, dependencies=tuple(dependency_availability))
 
 
+async def build_tool_integration_availability_snapshot(
+    tools: Iterable[_NamedTool],
+    *,
+    tenant_id: str | None = None,
+    include_runtime_only: bool = True,
+) -> ToolIntegrationAvailabilitySnapshot:
+    """Resolve tool integration state once per concrete provider/capability dependency."""
+    dependencies_by_tool_name: dict[str, tuple[ToolIntegrationDependency, ...]] = {}
+    errors_by_tool_name: dict[str, Exception] = {}
+    unique_dependencies: dict[IntegrationDependencyKey, ToolIntegrationDependency] = {}
+    for tool in tools:
+        try:
+            dependencies = _integration_dependencies_for_tool(
+                tool,
+                include_runtime_only=include_runtime_only,
+                include_declared_dependencies=True,
+            )
+        except Exception as exc:  # noqa: BLE001 - preserve per-tool lookup failure isolation in catalog callers.
+            errors_by_tool_name[tool.name] = exc
+            continue
+        dependencies_by_tool_name[tool.name] = dependencies
+        for dependency in dependencies:
+            unique_dependencies.setdefault(_integration_dependency_key(dependency), dependency)
+
+    effective_tenant_id = tenant_id if tenant_id is not None else get_current_tenant()
+    external_statuses_task: asyncio.Task[list[IntegrationStatus]] | None = None
+
+    async def resolve_dependency(
+        dependency: ToolIntegrationDependency,
+    ) -> ToolIntegrationDependencyAvailability:
+        nonlocal external_statuses_task
+        spec = INTEGRATION_SPECS[dependency.provider_id]
+        if spec.uses_external_api_keys and dependency.provider_id not in _CUSTOM_AVAILABILITY_RESOLVERS:
+            if external_statuses_task is None:
+                external_statuses_task = asyncio.create_task(
+                    get_tenant_external_api_key_service().list_integration_status(effective_tenant_id)
+                )
+            statuses = await external_statuses_task
+            integration_availability = _integration_availability_from_statuses(dependency.provider_id, statuses)
+            return _dependency_availability_from_integration(dependency, integration_availability)
+        return await get_integration_dependency_availability(dependency, tenant_id=effective_tenant_id)
+
+    dependency_keys = tuple(unique_dependencies)
+    resolved_dependencies = await asyncio.gather(
+        *(resolve_dependency(unique_dependencies[key]) for key in dependency_keys),
+        return_exceptions=True,
+    )
+    availability_by_dependency: dict[IntegrationDependencyKey, ToolIntegrationDependencyAvailability] = {}
+    errors_by_dependency: dict[IntegrationDependencyKey, Exception] = {}
+    for dependency_key, result in zip(dependency_keys, resolved_dependencies, strict=True):
+        if isinstance(result, asyncio.CancelledError):
+            raise result
+        if isinstance(result, Exception):
+            errors_by_dependency[dependency_key] = result
+        elif isinstance(result, BaseException):
+            raise result
+        else:
+            availability_by_dependency[dependency_key] = result
+
+    return ToolIntegrationAvailabilitySnapshot(
+        dependencies_by_tool_name=dependencies_by_tool_name,
+        availability_by_dependency=availability_by_dependency,
+        errors_by_dependency=errors_by_dependency,
+        errors_by_tool_name=errors_by_tool_name,
+    )
+
+
 async def get_integration_dependency_availability(
     dependency: ToolIntegrationDependency,
     *,
@@ -216,9 +321,17 @@ async def get_integration_dependency_availability(
         return await resolve_slack_dependency_availability(effective_tenant_id, dependency)
 
     availability = await get_integration_availability(dependency.provider_id, tenant_id=effective_tenant_id)
+    return _dependency_availability_from_integration(dependency, availability)
+
+
+def _dependency_availability_from_integration(
+    dependency: ToolIntegrationDependency,
+    availability: IntegrationAvailability,
+) -> ToolIntegrationDependencyAvailability:
     configured = availability.configured
-    source = (
-        availability.source if availability.source in {"tenant", "platform", "default", "shared", "mixed"} else "none"
+    source = cast(
+        IntegrationDependencySource,
+        availability.source if availability.source in {"tenant", "platform", "default", "shared", "mixed"} else "none",
     )
     missing_capabilities = (
         (dependency.capability,) if dependency.required and dependency.capability and not configured else ()
@@ -235,6 +348,27 @@ async def get_integration_dependency_availability(
         fields=(),
         missing_capabilities=missing_capabilities,
         reason=availability.reason,
+    )
+
+
+def _integration_dependency_key(dependency: ToolIntegrationDependency) -> IntegrationDependencyKey:
+    return dependency.provider_id, dependency.capability
+
+
+def _project_dependency_availability(
+    availability: ToolIntegrationDependencyAvailability,
+    dependency: ToolIntegrationDependency,
+) -> ToolIntegrationDependencyAvailability:
+    return replace(
+        availability,
+        required=dependency.required,
+        visibility=dependency.visibility,
+        available=availability.configured or not dependency.required,
+        missing_capabilities=(
+            (dependency.capability,)
+            if dependency.required and dependency.capability is not None and not availability.configured
+            else ()
+        ),
     )
 
 
@@ -361,6 +495,7 @@ async def resolve_required_integration_api_key(
 
 __all__ = [
     "agent_available_for_integrations",
+    "build_tool_integration_availability_snapshot",
     "clear_integration_availability_resolvers",
     "get_required_integration_ids_for_agent",
     "IntegrationAvailability",
@@ -371,4 +506,5 @@ __all__ = [
     "get_tool_integration_availability",
     "register_integration_availability_resolver",
     "resolve_required_integration_api_key",
+    "ToolIntegrationAvailabilitySnapshot",
 ]

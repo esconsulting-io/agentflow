@@ -332,12 +332,105 @@ async def test_build_tool_info_includes_catalog_visible_integration_availability
 
 
 @pytest.mark.asyncio
+async def test_build_tool_info_uses_prefetched_integration_availability(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    runtime_tool = _runtime_tool(
+        "search_web",
+        integration_dependencies=(ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),),
+    )
+    prefetched = ToolIntegrationAvailability(
+        tool_name="search_web",
+        dependencies=(
+            ToolIntegrationDependencyAvailability(
+                provider_id="perplexity",
+                required=True,
+                capability="web_search",
+                visibility="catalog",
+                configured=True,
+                available=True,
+                source="tenant",
+                missing_fields=(),
+                fields=(),
+            ),
+        ),
+    ).to_dict()
+
+    async def fail_individual_lookup(_tool):
+        raise AssertionError("prefetched list responses must not resolve availability per tool")
+
+    monkeypatch.setattr(management, "_tool_integration_availability_for_response", fail_individual_lookup)
+
+    result = await management._build_tool_info(
+        runtime_tool,
+        SimpleNamespace(name="MainAgent"),
+        agent_id="agent-main",
+        integration_availability_by_tool_name={"search_web": prefetched},
+    )
+
+    assert result.integration_availability is not None
+    assert result.integration_availability.available is True
+    assert result.integration_availability.dependencies[0].provider_id == "perplexity"
+
+
+@pytest.mark.asyncio
+async def test_tool_integration_availability_map_keeps_unrelated_tool_metadata_on_lookup_failure(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    available_tool = _runtime_tool(
+        "search_web",
+        integration_dependencies=(ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),),
+    )
+    failed_tool = _runtime_tool(
+        "search_slack_messages",
+        integration_dependencies=(ToolIntegrationDependency(provider_id="slack_agent", capability="message_search"),),
+    )
+    available = ToolIntegrationAvailability(
+        tool_name="search_web",
+        dependencies=(
+            ToolIntegrationDependencyAvailability(
+                provider_id="perplexity",
+                required=True,
+                capability="web_search",
+                visibility="catalog",
+                configured=True,
+                available=True,
+                source="platform",
+                missing_fields=(),
+                fields=(),
+            ),
+        ),
+    )
+
+    class FakeSnapshot:
+        @staticmethod
+        def for_tool(tool_name: str):
+            if tool_name == "search_slack_messages":
+                raise RuntimeError("shared availability unavailable")
+            return available
+
+    async def fake_snapshot_builder(tools, *, tenant_id=None, include_runtime_only=True):
+        assert list(tools) == [available_tool, failed_tool]
+        assert tenant_id is None
+        assert include_runtime_only is False
+        return FakeSnapshot()
+
+    monkeypatch.setattr(management, "build_tool_integration_availability_snapshot", fake_snapshot_builder)
+
+    result = await management._tool_integration_availability_map_for_response([available_tool, failed_tool])
+
+    assert result["search_web"] == available.to_dict()
+    assert result["search_slack_messages"] is None
+
+
+@pytest.mark.asyncio
 async def test_list_tools_uses_assignment_persisted_rows(monkeypatch: pytest.MonkeyPatch) -> None:
     runtime_tool = _runtime_tool(
         "customer_echo",
         id="runtime-customer-echo",
         description="Echo a value.",
         version=2,
+        integration_dependencies=(ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),),
     )
 
     class FakeToolManager:
@@ -392,9 +485,33 @@ async def test_list_tools_uses_assignment_persisted_rows(monkeypatch: pytest.Mon
         assert list(agent_ids or []) == ["MainAgent"]
         return _assignment_snapshot("MainAgent", "customer_echo")
 
+    availability_batches: list[list[str]] = []
+
+    async def fake_availability_map(tools):
+        availability_batches.append([tool.name for tool in tools])
+        return {
+            "customer_echo": ToolIntegrationAvailability(
+                tool_name="customer_echo",
+                dependencies=(
+                    ToolIntegrationDependencyAvailability(
+                        provider_id="perplexity",
+                        required=True,
+                        capability="web_search",
+                        visibility="catalog",
+                        configured=True,
+                        available=True,
+                        source="tenant",
+                        missing_fields=(),
+                        fields=(),
+                    ),
+                ),
+            ).to_dict()
+        }
+
     monkeypatch.setattr(management, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(management, "get_database", fake_get_database)
     monkeypatch.setattr(management, "get_active_agent_tool_assignments", fake_get_active_agent_tool_assignments)
+    monkeypatch.setattr(management, "_tool_integration_availability_map_for_response", fake_availability_map)
     monkeypatch.setattr(ToolService, "get_tool", fail_single_tool_lookup)
     monkeypatch.setattr(ToolService, "get_tool_by_name", fail_single_tool_lookup)
 
@@ -403,6 +520,9 @@ async def test_list_tools_uses_assignment_persisted_rows(monkeypatch: pytest.Mon
     assert len(result) == 1
     assert result[0].id == "persisted-tool"
     assert result[0].source == "toolkit"
+    assert result[0].integration_availability is not None
+    assert result[0].integration_availability.available is True
+    assert availability_batches == [["customer_echo"]]
 
 
 @pytest.mark.asyncio
@@ -771,6 +891,7 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
         id="system-runtime-id",
         description="Search the web.",
         group="Web",
+        integration_dependencies=(ToolIntegrationDependency(provider_id="perplexity", capability="web_search"),),
     )
     user_tool = _runtime_tool(
         "customer_echo",
@@ -860,6 +981,31 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
     async def fake_active_agents_by_tool_id():
         return {}
 
+    availability_batches: list[list[str]] = []
+
+    async def fake_availability_map(tools):
+        availability_batches.append([tool.name for tool in tools])
+        return {
+            "search_web": ToolIntegrationAvailability(
+                tool_name="search_web",
+                dependencies=(
+                    ToolIntegrationDependencyAvailability(
+                        provider_id="perplexity",
+                        required=True,
+                        capability="web_search",
+                        visibility="catalog",
+                        configured=False,
+                        available=False,
+                        source="none",
+                        missing_fields=(),
+                        fields=(),
+                        missing_capabilities=("web_search",),
+                        reason="Perplexity integration is not configured.",
+                    ),
+                ),
+            ).to_dict()
+        }
+
     def fake_runtime_tool(persisted):
         return {
             "search_web": system_tool,
@@ -873,6 +1019,7 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
     monkeypatch.setattr(ToolService, "list_tools", fake_list_tools)
     monkeypatch.setattr(management, "_runtime_tool_from_catalog_row", fake_runtime_tool)
     monkeypatch.setattr(management, "_active_agents_by_tool_id", fake_active_agents_by_tool_id)
+    monkeypatch.setattr(management, "_tool_integration_availability_map_for_response", fake_availability_map)
 
     result = await management.list_global_tools(include_disabled=True, current_user=SimpleNamespace())
 
@@ -882,6 +1029,8 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
     assert by_name["search_web"].enabled is False
     assert by_name["search_web"].source == "system"
     assert by_name["search_web"].agents == []
+    assert by_name["search_web"].integration_availability is not None
+    assert by_name["search_web"].integration_availability.available is False
     assert by_name["customer_echo"].id == "user-tool-id"
     assert by_name["customer_echo"].enabled is True
     assert by_name["customer_echo"].source == "custom"
@@ -892,6 +1041,9 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
     assert by_name["mcp_retail_demo_return_policy"].enabled is False
     assert "deleted_customer_echo" not in by_name
     assert "legacy_inactive_customer_echo" not in by_name
+    assert availability_batches == [
+        ["search_web", "customer_echo", "disabled_customer_echo", "mcp_retail_demo_return_policy"]
+    ]
 
 
 @pytest.mark.asyncio
