@@ -1,11 +1,13 @@
 # pyright: reportCallIssue=false, reportArgumentType=false
 from __future__ import annotations
 
+from collections.abc import Collection, Sequence
 from datetime import datetime
+import json
 from typing import Any
 import uuid
 
-from sqlalchemy import and_, desc, exists, or_, select
+from sqlalchemy import and_, desc, exists, or_, select, text
 from sqlalchemy.dialects.postgresql import insert as pg_insert
 from sqlalchemy.exc import SQLAlchemyError
 from sqlalchemy.ext.asyncio import AsyncSession
@@ -140,6 +142,180 @@ class _GrantsMixin:
                 return True
         except SQLAlchemyError as e:
             logger.error(f"Failed to revoke conversation grant {grant_id} for {conversation_id}: {e}")
+            raise
+
+    async def reconcile_managed_conversation_grants(
+        self,
+        conversation_id: str,
+        desired_grants: Sequence[ConversationGrantData],
+        *,
+        managed_sources: Collection[str],
+    ) -> None:
+        """Atomically replace API-managed grants while preserving user-controlled rows.
+
+        The parent conversation lock serializes whole-policy reconciliation. It is intentionally
+        acquired in a separate statement so a waiter receives a fresh READ COMMITTED snapshot
+        before the set-based write runs.
+        """
+        validated_sources = sorted(
+            source
+            for source in (validate_conversation_grant_source(source) for source in managed_sources)
+            if source is not None
+        )
+        if not validated_sources:
+            return
+        managed_source_set = set(validated_sources)
+        desired_payload: list[dict[str, Any]] = []
+        for grant in desired_grants:
+            grantee_type, grantee_id, access_level = validate_conversation_grant_values(
+                grant.grantee_type,
+                grant.grantee_id,
+                grant.access_level,
+            )
+            grant_source = validate_conversation_grant_source(grant.grant_source)
+            if grant_source not in managed_source_set:
+                continue
+            desired_payload.append(
+                {
+                    "id": grant.id or self._grant_id(conversation_id, grantee_type, grantee_id),
+                    "grantee_type": grantee_type,
+                    "grantee_id": grantee_id,
+                    "access_level": access_level,
+                    "grant_source": grant_source,
+                    "granted_by_user_id": grant.granted_by_user_id,
+                    "created_at": grant.created_at.isoformat() if grant.created_at is not None else None,
+                    "updated_at": grant.updated_at.isoformat() if grant.updated_at is not None else None,
+                }
+            )
+
+        now = utc_now_naive()
+        try:
+            async with self.async_session_factory() as session, session.begin():
+                await session.execute(
+                    select(Conversation.id).where(Conversation.id == conversation_id).with_for_update()
+                )
+                await session.execute(
+                    text(
+                        """
+                        WITH desired_grants AS (
+                            SELECT *
+                            FROM jsonb_to_recordset(CAST(:desired_grants_json AS jsonb)) AS desired(
+                                id text,
+                                grantee_type text,
+                                grantee_id text,
+                                access_level text,
+                                grant_source text,
+                                granted_by_user_id text,
+                                created_at timestamp,
+                                updated_at timestamp
+                            )
+                        ),
+                        revoked_grants AS (
+                            UPDATE conversation_grants AS stored
+                            SET revoked_at = :now,
+                                updated_at = :now
+                            WHERE stored.conversation_id = :conversation_id
+                              AND stored.revoked_at IS NULL
+                              AND stored.grant_source = ANY(CAST(:managed_sources AS text[]))
+                              AND stored.grant_source IS DISTINCT FROM :owner_source
+                              AND stored.access_level IS DISTINCT FROM 'owner'
+                              AND NOT EXISTS (
+                                  SELECT 1
+                                  FROM desired_grants AS desired
+                                  WHERE desired.grantee_type = stored.grantee_type
+                                    AND desired.grantee_id = stored.grantee_id
+                              )
+                            RETURNING stored.id
+                        ),
+                        upserted_grants AS (
+                            INSERT INTO conversation_grants (
+                                id,
+                                conversation_id,
+                                grantee_type,
+                                grantee_id,
+                                access_level,
+                                grant_source,
+                                granted_by_user_id,
+                                created_at,
+                                updated_at,
+                                revoked_at
+                            )
+                            SELECT
+                                COALESCE(active_grant.id, desired.id),
+                                :conversation_id,
+                                desired.grantee_type,
+                                desired.grantee_id,
+                                desired.access_level,
+                                desired.grant_source,
+                                desired.granted_by_user_id,
+                                COALESCE(desired.created_at, :now),
+                                COALESCE(desired.updated_at, :now),
+                                NULL
+                            FROM desired_grants AS desired
+                            LEFT JOIN conversation_grants AS active_grant
+                              ON active_grant.conversation_id = :conversation_id
+                             AND active_grant.grantee_type = desired.grantee_type
+                             AND active_grant.grantee_id = desired.grantee_id
+                             AND active_grant.revoked_at IS NULL
+                            WHERE NOT EXISTS (
+                                SELECT 1
+                                FROM conversation_grants AS protected_grant
+                                WHERE protected_grant.conversation_id = :conversation_id
+                                  AND protected_grant.grantee_type = desired.grantee_type
+                                  AND protected_grant.grantee_id = desired.grantee_id
+                                  AND protected_grant.revoked_at IS NULL
+                                  AND (
+                                      protected_grant.grant_source = :owner_source
+                                      OR protected_grant.access_level = 'owner'
+                                      OR protected_grant.grant_source IS NULL
+                                      OR NOT (
+                                          protected_grant.grant_source = ANY(CAST(:managed_sources AS text[]))
+                                      )
+                                  )
+                            )
+                            ON CONFLICT (id) DO UPDATE
+                            SET access_level = EXCLUDED.access_level,
+                                grant_source = EXCLUDED.grant_source,
+                                granted_by_user_id = EXCLUDED.granted_by_user_id,
+                                revoked_at = NULL,
+                                updated_at = :now
+                            WHERE conversation_grants.conversation_id = EXCLUDED.conversation_id
+                              AND conversation_grants.grantee_type = EXCLUDED.grantee_type
+                              AND conversation_grants.grantee_id = EXCLUDED.grantee_id
+                              AND conversation_grants.grant_source IS DISTINCT FROM :owner_source
+                              AND conversation_grants.access_level IS DISTINCT FROM 'owner'
+                              AND (
+                                  conversation_grants.revoked_at IS NOT NULL
+                                  OR conversation_grants.grant_source = ANY(CAST(:managed_sources AS text[]))
+                              )
+                              AND ROW(
+                                  conversation_grants.access_level,
+                                  conversation_grants.grant_source,
+                                  conversation_grants.granted_by_user_id,
+                                  conversation_grants.revoked_at
+                              ) IS DISTINCT FROM ROW(
+                                  EXCLUDED.access_level,
+                                  EXCLUDED.grant_source,
+                                  EXCLUDED.granted_by_user_id,
+                                  NULL
+                              )
+                            RETURNING id
+                        )
+                        SELECT
+                            (SELECT count(*) FROM revoked_grants) AS revoked_count,
+                            (SELECT count(*) FROM upserted_grants) AS upserted_count
+                        """
+                    ),
+                    {
+                        "conversation_id": conversation_id,
+                        "desired_grants_json": json.dumps(desired_payload, separators=(",", ":")),
+                        "managed_sources": validated_sources,
+                        "owner_source": CONVERSATION_OWNER_GRANT_SOURCE,
+                        "now": now,
+                    },
+                )
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to reconcile managed conversation grants for {conversation_id}: {e}")
             raise
 
     async def verify_conversation_access(

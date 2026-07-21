@@ -24,7 +24,6 @@ from framework.database.base import (
     CONVERSATION_MARKER_SOURCE_TYPES,
     CONVERSATION_MARKER_STATES,
     CONVERSATION_ORIGIN_TYPES,
-    CONVERSATION_OWNER_GRANT_SOURCE,
     CONVERSATION_RUN_STATUSES,
     CONVERSATION_RUN_TERMINAL_STATUSES,
     SYSTEM_EVENT_PART_TYPE,
@@ -642,29 +641,6 @@ class ConversationService:
         if not managed_source_set:
             return
 
-        db = await get_database()
-        existing_grants = await db.list_conversation_grants(conversation_id)
-        protected_keys: set[tuple[str, str]] = set()
-        existing_managed: dict[tuple[str, str], ConversationGrantData] = {}
-
-        for grant in existing_grants:
-            grant_source = validate_conversation_grant_source(grant.grant_source)
-            grantee_type, grantee_id, access_level = validate_conversation_grant_values(
-                grant.grantee_type,
-                grant.grantee_id,
-                grant.access_level,
-                allow_owner_grant=grant_source == CONVERSATION_OWNER_GRANT_SOURCE and grant.access_level == "owner",
-            )
-            grant_key = (grantee_type, grantee_id)
-            if (
-                grant_source == CONVERSATION_OWNER_GRANT_SOURCE
-                or access_level == "owner"
-                or grant_source not in managed_source_set
-            ):
-                protected_keys.add(grant_key)
-                continue
-            existing_managed[grant_key] = grant
-
         desired: dict[tuple[str, str], ConversationGrantData] = {}
         for grant in ConversationService._build_access_grant_rows(conversation_id, access_grants):
             grant_source = validate_conversation_grant_source(grant.grant_source)
@@ -676,8 +652,6 @@ class ConversationService:
                 grant.access_level,
             )
             grant_key = (grantee_type, grantee_id)
-            if grant_key in protected_keys:
-                continue
             current = desired.get(grant_key)
             if (
                 current
@@ -695,11 +669,12 @@ class ConversationService:
                 }
             )
 
-        for grant_key, existing in existing_managed.items():
-            if grant_key not in desired and existing.id:
-                await db.revoke_conversation_grant(conversation_id, existing.id)
-        for grant in desired.values():
-            await db.upsert_conversation_grant(grant)
+        db = await get_database()
+        await db.reconcile_managed_conversation_grants(
+            conversation_id,
+            list(desired.values()),
+            managed_sources=managed_source_set,
+        )
 
     @staticmethod
     async def sync_context_refs(

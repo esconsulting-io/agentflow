@@ -10,7 +10,6 @@ from framework.database.base import (
     AGENT_LAB_ORIGIN_TYPE,
     SYSTEM_EVENT_PART_TYPE,
     ConversationContextRefData,
-    ConversationGrantData,
     validate_conversation_grant_source,
     validate_conversation_grant_values,
 )
@@ -868,40 +867,6 @@ def test_agent_lab_child_cleanup_requires_session_record_type():
 @pytest.mark.asyncio
 async def test_sync_managed_access_grants_reconciles_policy_without_touching_direct_shares():
     db = AsyncMock()
-    db.list_conversation_grants.return_value = [
-        ConversationGrantData(
-            id="cg_owner",
-            conversation_id="conv_1",
-            grantee_type="user",
-            grantee_id="auth0|owner",
-            access_level="owner",
-            grant_source="owner",
-        ),
-        ConversationGrantData(
-            id="cg_tenant",
-            conversation_id="conv_1",
-            grantee_type="tenant",
-            grantee_id="*",
-            access_level="viewer",
-            grant_source="conversation_access_visibility",
-        ),
-        ConversationGrantData(
-            id="cg_share",
-            conversation_id="conv_1",
-            grantee_type="user",
-            grantee_id="auth0|shared",
-            access_level="viewer",
-            grant_source="conversation_access_share",
-        ),
-        ConversationGrantData(
-            id="cg_direct",
-            conversation_id="conv_1",
-            grantee_type="user",
-            grantee_id="auth0|direct",
-            access_level="editor",
-            grant_source="direct_share",
-        ),
-    ]
 
     with patch("framework.services.conversation_service.get_database", new=AsyncMock(return_value=db)):
         await ConversationService.sync_managed_access_grants(
@@ -915,6 +880,12 @@ async def test_sync_managed_access_grants_reconciles_policy_without_touching_dir
                 },
                 {
                     "grantee_type": "user",
+                    "grantee_id": "auth0|shared",
+                    "access_level": "viewer",
+                    "grant_source": "conversation_access_share",
+                },
+                {
+                    "grantee_type": "user",
                     "grantee_id": "auth0|direct",
                     "access_level": "viewer",
                     "grant_source": "conversation_access_share",
@@ -923,9 +894,17 @@ async def test_sync_managed_access_grants_reconciles_policy_without_touching_dir
             managed_sources=frozenset({"conversation_access_visibility", "conversation_access_share"}),
         )
 
-    db.revoke_conversation_grant.assert_awaited_once_with("conv_1", "cg_tenant")
-    db.upsert_conversation_grant.assert_awaited_once()
-    upserted = db.upsert_conversation_grant.await_args.args[0]
-    assert upserted.grantee_id == "auth0|shared"
-    assert upserted.access_level == "editor"
-    assert upserted.grant_source == "conversation_access_share"
+    db.reconcile_managed_conversation_grants.assert_awaited_once()
+    conversation_id, desired = db.reconcile_managed_conversation_grants.await_args.args
+    assert conversation_id == "conv_1"
+    assert [(grant.grantee_id, grant.access_level) for grant in desired] == [
+        ("auth0|shared", "editor"),
+        ("auth0|direct", "viewer"),
+    ]
+    assert db.reconcile_managed_conversation_grants.await_args.kwargs["managed_sources"] == {
+        "conversation_access_share",
+        "conversation_access_visibility",
+    }
+    db.list_conversation_grants.assert_not_awaited()
+    db.revoke_conversation_grant.assert_not_awaited()
+    db.upsert_conversation_grant.assert_not_awaited()
