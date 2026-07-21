@@ -989,6 +989,109 @@ async def test_mcp_list_imported_tools_includes_deleted_only_when_requested() ->
 
 
 @pytest.mark.asyncio
+async def test_mcp_batch_imported_tool_counts_use_one_query_and_filter_deleted_tools() -> None:
+    class _Result:
+        def __init__(self, rows: list[SimpleNamespace]) -> None:
+            self._rows = rows
+
+        def fetchall(self) -> list[SimpleNamespace]:
+            return self._rows
+
+    class _Session:
+        def __init__(self) -> None:
+            self.executions: list[tuple[str, dict[str, Any]]] = []
+
+        async def execute(self, statement, params):  # noqa: ANN001
+            self.executions.append((str(statement), params))
+            return _Result(
+                [
+                    SimpleNamespace(server_id=server_ids[0], imported_tool_count=2),
+                    SimpleNamespace(server_id=server_ids[2], imported_tool_count=1),
+                ]
+            )
+
+    server_ids = [str(uuid.uuid4()) for _ in range(3)]
+    session = _Session()
+
+    counts = await McpService.count_imported_tools_by_server(server_ids, session=cast(Any, session))
+
+    assert counts == {server_ids[0]: 2, server_ids[1]: 0, server_ids[2]: 1}
+    assert len(session.executions) == 1
+    sql, params = session.executions[0]
+    assert "= ANY(CAST(:server_ids AS text[]))" in sql
+    assert "COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason" in sql
+    assert params == {"server_ids": server_ids, "deleted_reason": TOOL_INACTIVE_REASON_DELETED}
+
+
+@pytest.mark.asyncio
+async def test_mcp_batch_visible_credential_summaries_use_one_query_and_preserve_order() -> None:
+    caller_user_id = "auth0|batch-visible-user"
+    server_ids = [str(uuid.uuid4()) for _ in range(3)]
+
+    class _Result:
+        def fetchall(self) -> list[SimpleNamespace]:
+            return [
+                SimpleNamespace(
+                    server_id=server_ids[0],
+                    credential_scope="tenant",
+                    user_id=None,
+                    auth_type="none",
+                    status="active",
+                    background_safe=True,
+                    refreshable=False,
+                ),
+                SimpleNamespace(
+                    server_id=server_ids[0],
+                    credential_scope="user",
+                    user_id=caller_user_id,
+                    auth_type="oauth",
+                    status="needs_reauth",
+                    background_safe=False,
+                    refreshable=True,
+                ),
+                SimpleNamespace(
+                    server_id=server_ids[2],
+                    credential_scope="tenant",
+                    user_id=None,
+                    auth_type="none",
+                    status="active",
+                    background_safe=True,
+                    refreshable=False,
+                ),
+            ]
+
+    class _Session:
+        def __init__(self) -> None:
+            self.executions: list[tuple[str, dict[str, Any]]] = []
+
+        async def execute(self, statement, params):  # noqa: ANN001
+            self.executions.append((str(statement), params))
+            return _Result()
+
+    session = _Session()
+
+    summaries = await McpService.list_visible_credential_summaries_by_server(
+        server_ids=server_ids,
+        user_id=caller_user_id,
+        session=cast(Any, session),
+    )
+
+    assert list(summaries) == server_ids
+    assert [summary.credential_scope for summary in summaries[server_ids[0]]] == ["tenant", "user"]
+    assert summaries[server_ids[1]] == []
+    assert [summary.credential_scope for summary in summaries[server_ids[2]]] == ["tenant"]
+    assert all(not hasattr(summary, "encrypted_payload") for group in summaries.values() for summary in group)
+    assert len(session.executions) == 1
+    sql, params = session.executions[0]
+    assert "server_id = ANY(CAST(:server_ids AS uuid[]))" in sql
+    assert "credential_scope = 'tenant'" in sql
+    assert "credential_scope = 'user' AND user_id = CAST(:user_id AS text)" in sql
+    assert "encrypted_payload" not in sql
+    assert "ORDER BY server_id ASC, credential_scope ASC, created_at DESC" in sql
+    assert params == {"server_ids": server_ids, "user_id": caller_user_id}
+
+
+@pytest.mark.asyncio
 async def test_mcp_service_create_wraps_server_record_validation_errors() -> None:
     with pytest.raises(McpServiceError, match="default_credential_scope must be included"):
         await McpService.create_server(

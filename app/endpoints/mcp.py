@@ -26,7 +26,7 @@ from framework.mcp.catalog import (
     list_mcp_catalog_manifests,
 )
 from framework.mcp.client import DiscoveredMcpTool, McpClientError, McpDiscoveryResult
-from framework.mcp.credentials import McpCredentialRecord, headers_for_credential
+from framework.mcp.credentials import McpCredentialRecord, McpCredentialSummaryRecord, headers_for_credential
 from framework.mcp.models import (
     AuthType,
     CatalogStatus,
@@ -629,7 +629,9 @@ def _get_visible_mcp_catalog_manifest(catalog_id: str) -> McpCatalogManifest | N
     return manifest
 
 
-def _credential_summary_response(credential: McpCredentialRecord) -> McpCredentialSummaryResponse:
+def _credential_summary_response(
+    credential: McpCredentialRecord | McpCredentialSummaryRecord,
+) -> McpCredentialSummaryResponse:
     return McpCredentialSummaryResponse(
         credential_scope=credential.credential_scope,
         user_id=credential.user_id,
@@ -884,7 +886,22 @@ async def create_mcp_server(
 async def list_mcp_servers(current_user: AuthenticatedPrincipal = Depends(get_current_user)) -> list[McpServerResponse]:
     await _require_mcp_admin(current_user)
     servers = await McpService.list_servers()
-    return list(await asyncio.gather(*(_server_response_with_lookups(server, current_user) for server in servers)))
+    server_ids = [server.id for server in servers]
+    imported_tool_counts, credential_summaries = await asyncio.gather(
+        McpService.count_imported_tools_by_server(server_ids),
+        McpService.list_visible_credential_summaries_by_server(
+            server_ids=server_ids,
+            user_id=current_user.user_id if current_user.user_id else None,
+        ),
+    )
+    return [
+        _server_response(
+            server,
+            imported_tool_count=imported_tool_counts[server.id],
+            credentials=[_credential_summary_response(summary) for summary in credential_summaries[server.id]],
+        )
+        for server in servers
+    ]
 
 
 @router.get("/servers/{server_id}", response_model=McpServerResponse)

@@ -16,6 +16,7 @@ from framework.logging.enhanced_logger import get_logger
 from framework.mcp.client import DiscoveredMcpTool, McpDiscoveryResult, StreamableHttpMcpClient
 from framework.mcp.credentials import (
     McpCredentialRecord,
+    McpCredentialSummaryRecord,
     decrypt_mcp_server_secret,
     encrypt_mcp_credential_payload,
     encrypt_mcp_server_secret,
@@ -98,6 +99,18 @@ def _row_to_credential(row: Any) -> McpCredentialRecord:
         token_expires_at=getattr(row, "token_expires_at", None),
         created_at=getattr(row, "created_at", None),
         updated_at=getattr(row, "updated_at", None),
+    )
+
+
+def _row_to_credential_summary(row: Any) -> McpCredentialSummaryRecord:
+    return McpCredentialSummaryRecord(
+        server_id=str(row.server_id),
+        credential_scope=row.credential_scope,
+        user_id=row.user_id,
+        auth_type=row.auth_type,
+        status=row.status,
+        background_safe=row.background_safe,
+        refreshable=row.refreshable,
     )
 
 
@@ -522,27 +535,67 @@ class McpService:
         session: AsyncSession | None = None,
     ):
         server_uuid = _require_uuid(server_id, field_name="server_id")
-        deleted_filter = (
-            "" if include_deleted else "AND COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason"
-        )
 
         async def fetch(read_session: AsyncSession):
             params: dict[str, Any] = {"server_id": server_uuid}
-            if not include_deleted:
-                params["deleted_reason"] = TOOL_INACTIVE_REASON_DELETED
-
-            result = await read_session.execute(
-                sa.text(f"""
+            if include_deleted:
+                statement = sa.text("""
                     SELECT *
                     FROM tools
                     WHERE source = 'mcp_server'
                       AND configuration->'mcp'->>'server_id' = :server_id
-                      {deleted_filter}
                     ORDER BY created_at DESC
-                """),
-                params,
-            )
+                """)
+            else:
+                statement = sa.text("""
+                    SELECT *
+                    FROM tools
+                    WHERE source = 'mcp_server'
+                      AND configuration->'mcp'->>'server_id' = :server_id
+                      AND COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason
+                    ORDER BY created_at DESC
+                """)
+                params["deleted_reason"] = TOOL_INACTIVE_REASON_DELETED
+
+            result = await read_session.execute(statement, params)
             return [ToolService._row_to_tool_data(row) for row in result.fetchall()]
+
+        if session is not None:
+            return await fetch(session)
+        async with (await get_database()).async_session_factory() as raw_session:
+            return await fetch(cast(AsyncSession, raw_session))
+
+    @staticmethod
+    async def count_imported_tools_by_server(
+        server_ids: list[str],
+        *,
+        session: AsyncSession | None = None,
+    ) -> dict[str, int]:
+        server_uuids = [_require_uuid(server_id, field_name="server_ids") for server_id in server_ids]
+        counts = dict.fromkeys(server_uuids, 0)
+        if not server_uuids:
+            return counts
+
+        async def fetch(read_session: AsyncSession) -> dict[str, int]:
+            result = await read_session.execute(
+                sa.text("""
+                    SELECT configuration->'mcp'->>'server_id' AS server_id,
+                           COUNT(*) AS imported_tool_count
+                    FROM tools
+                    WHERE source = 'mcp_server'
+                      AND configuration->'mcp'->>'server_id' = ANY(CAST(:server_ids AS text[]))
+                      AND COALESCE(extra_metadata->>'inactive_reason', '') <> :deleted_reason
+                    GROUP BY configuration->'mcp'->>'server_id'
+                """),
+                {
+                    "server_ids": server_uuids,
+                    "deleted_reason": TOOL_INACTIVE_REASON_DELETED,
+                },
+            )
+            grouped = dict(counts)
+            for row in result.fetchall():
+                grouped[str(row.server_id)] = int(row.imported_tool_count)
+            return grouped
 
         if session is not None:
             return await fetch(session)
@@ -740,6 +793,45 @@ class McpService:
                 {"server_id": server_uuid, "user_id": user_id},
             )
             return [_row_to_credential(row) for row in result.fetchall()]
+
+        if session is not None:
+            return await fetch(session)
+        async with (await get_database()).async_session_factory() as raw_session:
+            return await fetch(cast(AsyncSession, raw_session))
+
+    @staticmethod
+    async def list_visible_credential_summaries_by_server(
+        *,
+        server_ids: list[str],
+        user_id: str | None,
+        session: AsyncSession | None = None,
+    ) -> dict[str, list[McpCredentialSummaryRecord]]:
+        server_uuids = [_require_uuid(server_id, field_name="server_ids") for server_id in server_ids]
+        if user_id is not None and (not isinstance(user_id, str) or user_id != user_id.strip() or not user_id):
+            raise McpServiceError("user_id must be a non-empty unpadded string")
+        grouped: dict[str, list[McpCredentialSummaryRecord]] = {server_id: [] for server_id in server_uuids}
+        if not server_uuids:
+            return grouped
+
+        async def fetch(read_session: AsyncSession) -> dict[str, list[McpCredentialSummaryRecord]]:
+            result = await read_session.execute(
+                sa.text("""
+                    SELECT server_id, credential_scope, user_id, auth_type, status, background_safe, refreshable
+                    FROM mcp_credentials
+                    WHERE server_id = ANY(CAST(:server_ids AS uuid[]))
+                      AND (
+                        credential_scope = 'tenant'
+                        OR (credential_scope = 'user' AND user_id = CAST(:user_id AS text))
+                      )
+                    ORDER BY server_id ASC, credential_scope ASC, created_at DESC
+                """),
+                {"server_ids": server_uuids, "user_id": user_id},
+            )
+            summaries = {server_id: [] for server_id in server_uuids}
+            for row in result.fetchall():
+                summary = _row_to_credential_summary(row)
+                summaries[summary.server_id].append(summary)
+            return summaries
 
         if session is not None:
             return await fetch(session)

@@ -103,6 +103,34 @@ def decrypt_mcp_credential_payload(payload: dict[str, Any] | None) -> dict[str, 
     return parsed
 
 
+def _validate_credential_metadata(
+    *,
+    server_id: str,
+    credential_scope: CredentialScope,
+    user_id: str | None,
+    auth_type: AuthType,
+    status: McpCredentialStatus,
+    background_safe: bool,
+    refreshable: bool,
+) -> str:
+    validated_server_id = validate_uuid_string(server_id, field_name="credential.server_id")
+    if not isinstance(credential_scope, str) or credential_scope not in CREDENTIAL_SCOPES:
+        raise McpCredentialError(f"Invalid MCP credential_scope: {credential_scope!r}")
+    if credential_scope == "tenant" and user_id is not None:
+        raise McpCredentialError("Tenant MCP credentials must not include user_id")
+    if credential_scope == "user" and (not isinstance(user_id, str) or user_id != user_id.strip() or not user_id):
+        raise McpCredentialError("User MCP credentials require a non-empty unpadded user_id")
+    if not isinstance(auth_type, str) or auth_type not in AUTH_TYPES:
+        raise McpCredentialError(f"Invalid MCP auth_type: {auth_type!r}")
+    if not isinstance(status, str) or status not in MCP_CREDENTIAL_STATUSES:
+        raise McpCredentialError(f"Invalid MCP credential status: {status!r}")
+    if not isinstance(background_safe, bool):
+        raise McpCredentialError("MCP background_safe must be a boolean")
+    if not isinstance(refreshable, bool):
+        raise McpCredentialError("MCP refreshable must be a boolean")
+    return validated_server_id
+
+
 @dataclass(frozen=True)
 class McpCredentialRecord:
     id: str
@@ -120,33 +148,57 @@ class McpCredentialRecord:
 
     def __post_init__(self) -> None:
         object.__setattr__(self, "id", validate_uuid_string(self.id, field_name="credential.id"))
-        object.__setattr__(self, "server_id", validate_uuid_string(self.server_id, field_name="credential.server_id"))
-        if not isinstance(self.credential_scope, str) or self.credential_scope not in CREDENTIAL_SCOPES:
-            raise McpCredentialError(f"Invalid MCP credential_scope: {self.credential_scope!r}")
-        if self.credential_scope == "tenant" and self.user_id is not None:
-            raise McpCredentialError("Tenant MCP credentials must not include user_id")
-        if self.credential_scope == "user" and (
-            not isinstance(self.user_id, str) or self.user_id != self.user_id.strip() or not self.user_id
-        ):
-            raise McpCredentialError("User MCP credentials require a non-empty unpadded user_id")
-        if not isinstance(self.auth_type, str) or self.auth_type not in AUTH_TYPES:
-            raise McpCredentialError(f"Invalid MCP auth_type: {self.auth_type!r}")
-        if not isinstance(self.status, str) or self.status not in MCP_CREDENTIAL_STATUSES:
-            raise McpCredentialError(f"Invalid MCP credential status: {self.status!r}")
+        object.__setattr__(
+            self,
+            "server_id",
+            _validate_credential_metadata(
+                server_id=self.server_id,
+                credential_scope=self.credential_scope,
+                user_id=self.user_id,
+                auth_type=self.auth_type,
+                status=self.status,
+                background_safe=self.background_safe,
+                refreshable=self.refreshable,
+            ),
+        )
         if self.auth_type == "none":
             if self.encrypted_payload is not None:
                 raise McpCredentialError("MCP auth_type none must not include payload")
         elif self.encrypted_payload is None:
             raise McpCredentialError(f"MCP auth_type {self.auth_type} requires encrypted_payload")
-        if not isinstance(self.background_safe, bool):
-            raise McpCredentialError("MCP background_safe must be a boolean")
-        if not isinstance(self.refreshable, bool):
-            raise McpCredentialError("MCP refreshable must be a boolean")
         if self.token_expires_at is not None and not isinstance(self.token_expires_at, datetime):
             raise McpCredentialError("MCP token_expires_at must be a datetime when provided")
 
     def plaintext_payload(self) -> dict[str, Any] | None:
         return decrypt_mcp_credential_payload(self.encrypted_payload)
+
+
+@dataclass(frozen=True)
+class McpCredentialSummaryRecord:
+    """Caller-visible MCP credential metadata with no secret-bearing fields."""
+
+    server_id: str
+    credential_scope: CredentialScope
+    user_id: str | None
+    auth_type: AuthType
+    status: McpCredentialStatus
+    background_safe: bool
+    refreshable: bool
+
+    def __post_init__(self) -> None:
+        object.__setattr__(
+            self,
+            "server_id",
+            _validate_credential_metadata(
+                server_id=self.server_id,
+                credential_scope=self.credential_scope,
+                user_id=self.user_id,
+                auth_type=self.auth_type,
+                status=self.status,
+                background_safe=self.background_safe,
+                refreshable=self.refreshable,
+            ),
+        )
 
 
 def choose_credential_scope(

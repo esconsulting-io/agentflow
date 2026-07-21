@@ -15,7 +15,7 @@ from app.asgi import app
 from app.endpoints import mcp as mcp_endpoint_module
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.mcp.client import DiscoveredMcpTool, McpClientError, McpDiscoveryResult
-from framework.mcp.credentials import McpCredentialRecord
+from framework.mcp.credentials import McpCredentialRecord, McpCredentialSummaryRecord
 from framework.mcp.models import McpServerRecord
 from framework.mcp.service import McpService, McpServiceError
 from framework.mcp.token_refresh import McpReauthRequiredError
@@ -151,6 +151,62 @@ async def test_create_mcp_server_succeeds_without_leaking_credentials(monkeypatc
     assert body["icon"] == "https://example.com/datadog.svg"
     assert body["credentials"] == []
     assert "payload" not in body
+
+
+async def test_list_mcp_servers_batches_lookups_for_all_servers(monkeypatch: pytest.MonkeyPatch) -> None:
+    servers = [_server(name=f"server_{index}", display_name=f"Server {index}") for index in range(5)]
+    principal = _principal()
+    imported_counts = {server.id: index for index, server in enumerate(servers)}
+    credential_summaries = {
+        server.id: [
+            McpCredentialSummaryRecord(
+                server_id=server.id,
+                credential_scope="user",
+                user_id=principal.user_id,
+                auth_type="oauth",
+                status="active",
+                background_safe=False,
+                refreshable=True,
+            )
+        ]
+        for server in servers
+    }
+    count_calls: list[list[str]] = []
+    credential_calls: list[tuple[list[str], str | None]] = []
+
+    async def _list_servers() -> list[McpServerRecord]:
+        return servers
+
+    async def _count_imported_tools(server_ids: list[str]) -> dict[str, int]:
+        count_calls.append(server_ids)
+        return imported_counts
+
+    async def _list_visible_credentials(
+        *, server_ids: list[str], user_id: str | None
+    ) -> dict[str, list[McpCredentialSummaryRecord]]:
+        credential_calls.append((server_ids, user_id))
+        return credential_summaries
+
+    async def _unexpected_scalar_lookup(*_args: Any, **_kwargs: Any) -> None:
+        raise AssertionError("the list endpoint must not issue per-server lookups")
+
+    monkeypatch.setattr(McpService, "list_servers", _list_servers)
+    monkeypatch.setattr(McpService, "count_imported_tools_by_server", _count_imported_tools)
+    monkeypatch.setattr(McpService, "list_visible_credential_summaries_by_server", _list_visible_credentials)
+    monkeypatch.setattr(McpService, "list_imported_tools", _unexpected_scalar_lookup)
+    monkeypatch.setattr(McpService, "list_credentials", _unexpected_scalar_lookup)
+
+    async with _client(principal) as client:
+        response = await client.get("/api/v1/mcp/servers")
+
+    assert response.status_code == 200, response.text
+    body = response.json()
+    assert [item["id"] for item in body] == [server.id for server in servers]
+    assert [item["imported_tool_count"] for item in body] == list(range(len(servers)))
+    assert [item["credentials"][0]["user_id"] for item in body] == [principal.user_id] * len(servers)
+    assert all("encrypted_payload" not in item["credentials"][0] for item in body)
+    assert count_calls == [[server.id for server in servers]]
+    assert credential_calls == [([server.id for server in servers], principal.user_id)]
 
 
 async def test_list_mcp_catalog_returns_only_installable_validation_statuses() -> None:
