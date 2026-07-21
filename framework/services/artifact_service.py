@@ -36,7 +36,12 @@ from framework.artifacts.specs import (
     normalize_artifact_state,
 )
 from framework.artifacts.summarizers import artifact_title
-from framework.database.base import ArtifactData, ArtifactReviewMarkerProjection, ConversationMarkerData
+from framework.database.base import (
+    ArtifactData,
+    ArtifactPersistenceProjection,
+    ConversationMarkerData,
+    InternalArtifactPersistenceProjection,
+)
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
@@ -1291,7 +1296,12 @@ class ArtifactService:
         artifact_type: str,
         *,
         allow_missing_resolved: bool = False,
-    ) -> ArtifactReviewMarkerProjection:
+    ) -> ArtifactPersistenceProjection:
+        if ArtifactService.is_internal_artifact_type(artifact_type):
+            return InternalArtifactPersistenceProjection(
+                artifact_type=artifact_type,
+            )
+
         from framework.services.artifact_review_markers import build_review_marker_projection
 
         return await build_review_marker_projection(

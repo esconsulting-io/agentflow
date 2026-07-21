@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock
 import pytest
 
 from framework.database import postgresql as postgresql_module
-from framework.database.base import ArtifactReviewMarkerProjection
+from framework.database.base import ArtifactReviewMarkerProjection, InternalArtifactPersistenceProjection
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -95,6 +95,33 @@ async def test_artifact_write_projection_rejects_a_stale_catalog_version() -> No
         review_resolves_on=frozenset({"sent"}),
         projector=None,
     )
+    db = make_postgresql_db()
+
+    with pytest.raises(RuntimeError, match="changed during artifact persistence"):
+        await db._lock_artifact_review_marker_projection(session, projection)  # type: ignore[arg-type]
+
+
+@pytest.mark.asyncio
+async def test_internal_artifact_projection_requires_catalog_absence() -> None:
+    session = _FakeSession(rows=[])
+    projection = InternalArtifactPersistenceProjection(artifact_type="approval_request")
+    db = make_postgresql_db()
+
+    projector = await db._lock_artifact_review_marker_projection(
+        session,  # type: ignore[arg-type]
+        projection,
+    )
+
+    assert projector is None
+    sql, params = session.executed[0]
+    assert "FOR SHARE" in sql
+    assert params == {"artifact_type": "approval_request"}
+
+
+@pytest.mark.asyncio
+async def test_internal_artifact_projection_rejects_catalog_presence() -> None:
+    session = _FakeSession(rows=[(datetime(2026, 1, 1, tzinfo=timezone.utc),)])
+    projection = InternalArtifactPersistenceProjection(artifact_type="approval_request")
     db = make_postgresql_db()
 
     with pytest.raises(RuntimeError, match="changed during artifact persistence"):

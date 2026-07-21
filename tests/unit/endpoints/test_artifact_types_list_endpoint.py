@@ -745,6 +745,32 @@ async def test_delete_artifact_type_raises_when_catalog_delete_misses(monkeypatc
 
 
 @pytest.mark.asyncio
+async def test_create_artifact_type_rejects_internal_name(monkeypatch: pytest.MonkeyPatch) -> None:
+    async def _require_artifact_type_write(_current_user) -> None:
+        return None
+
+    monkeypatch.setattr(artifact_types_endpoint, "_require_artifact_type_write", _require_artifact_type_write)
+    monkeypatch.setattr(
+        artifact_types_endpoint,
+        "get_database",
+        AsyncMock(side_effect=AssertionError("reserved names must be rejected before database access")),
+    )
+
+    with pytest.raises(HTTPException) as exc:
+        await artifact_types_endpoint.create_artifact_type(
+            artifact_types_endpoint.ArtifactTypeCreateRequest(
+                name="approval_request",
+                description="Approval request",
+                label="Approval request",
+            ),
+            current_user=SimpleNamespace(user_id="auth0|user"),
+        )
+
+    assert exc.value.status_code == 409
+    assert exc.value.detail == "Artifact type 'approval_request' is reserved for internal use."
+
+
+@pytest.mark.asyncio
 async def test_create_artifact_type_returns_conflict_when_name_is_reserved_by_deleted_row(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:

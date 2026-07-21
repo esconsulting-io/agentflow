@@ -848,3 +848,13 @@ class ArtifactReviewMarkerProjection:
     catalog_updated_at: datetime
     review_resolves_on: frozenset[str]
     projector: ArtifactReviewMarkerProjector | None
+
+
+@dataclass(frozen=True, slots=True)
+class InternalArtifactPersistenceProjection:
+    artifact_type: str
+    catalog_updated_at: None = None
+    projector: None = None
+
+
+ArtifactPersistenceProjection: TypeAlias = ArtifactReviewMarkerProjection | InternalArtifactPersistenceProjection

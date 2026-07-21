@@ -53,6 +53,7 @@ from framework.database.base import (
     HNSW_EF_SEARCH_MAX,
     SYSTEM_EVENT_PART_TYPE,
     ArtifactData,
+    ArtifactPersistenceProjection,
     ArtifactReviewMarkerProjection,
     ArtifactReviewMarkerProjector,
     AttachmentData,
@@ -2098,7 +2099,7 @@ class PostgreSQLDatabase(
     @staticmethod
     async def _lock_artifact_review_marker_projection(
         session: AsyncSession,
-        projection: ArtifactReviewMarkerProjection,
+        projection: ArtifactPersistenceProjection,
     ) -> ArtifactReviewMarkerProjector | None:
         result = await session.execute(
             text("SELECT updated_at FROM artifacts WHERE name = :artifact_type AND is_active = true FOR SHARE"),
@@ -2113,7 +2114,7 @@ class PostgreSQLDatabase(
         self,
         session: AsyncSession,
         artifact_id: str,
-        projection: ArtifactReviewMarkerProjection,
+        projection: ArtifactPersistenceProjection,
     ) -> tuple[ArtifactInstance | None, ArtifactReviewMarkerProjector | None]:
         projector = await self._lock_artifact_review_marker_projection(session, projection)
         result = await session.execute(
@@ -2167,7 +2168,7 @@ class PostgreSQLDatabase(
         self,
         artifact: ArtifactData,
         *,
-        review_marker_projection: ArtifactReviewMarkerProjection,
+        review_marker_projection: ArtifactPersistenceProjection,
     ) -> ArtifactData:
         """Create a new artifact record."""
         if artifact.artifact_type != review_marker_projection.artifact_type:
@@ -2456,7 +2457,7 @@ class PostgreSQLDatabase(
         artifact_id: str,
         state: dict[str, Any],
         *,
-        review_marker_projection: ArtifactReviewMarkerProjection,
+        review_marker_projection: ArtifactPersistenceProjection,
     ) -> ArtifactData | None:
         """Update an artifact's state (user interaction state like sent, cancelled, etc.)."""
         try:
@@ -2531,7 +2532,7 @@ class PostgreSQLDatabase(
         artifact_id: str,
         state: dict[str, Any],
         *,
-        review_marker_projection: ArtifactReviewMarkerProjection,
+        review_marker_projection: ArtifactPersistenceProjection,
     ) -> tuple[ArtifactData | None, dict[str, Any]]:
         async with self.async_session_factory() as session:
             db_artifact, review_marker_projector = await self._lock_artifact_for_review_projection(

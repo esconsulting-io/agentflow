@@ -45,7 +45,7 @@ from framework.database.connection import get_database
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 from framework.services.access_control_service import require_conversation_access
 from framework.services.artifact_review_markers import artifact_review_marker_projection
-from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL
+from framework.services.artifact_service import ARTIFACT_WRITE_ACCESS_LEVEL, INTERNAL_ARTIFACT_TYPES
 from framework.services.custom_artifact_service import (
     CustomArtifactDraftInvalidError,
     CustomArtifactDraftNotFoundError,
@@ -327,6 +327,11 @@ async def create_artifact_type(
     current_user: AuthenticatedPrincipal = Depends(get_current_user),
 ):
     await _require_artifact_type_write(current_user)
+    if request.name in INTERNAL_ARTIFACT_TYPES:
+        raise HTTPException(
+            status_code=409,
+            detail=f"Artifact type '{request.name}' is reserved for internal use.",
+        )
     db = await get_database()
     if await get_artifact(db, request.name, include_unavailable=True) is not None:
         raise HTTPException(status_code=409, detail=f"Artifact type '{request.name}' already exists.")

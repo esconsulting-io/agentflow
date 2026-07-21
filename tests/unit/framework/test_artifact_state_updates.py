@@ -14,10 +14,16 @@ from framework.artifacts.defaults import get_artifact_default
 from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.specs import ArtifactContentValidationError, ArtifactStateValidationError
 from framework.database import postgresql as postgresql_module
-from framework.database.base import ArtifactData, ArtifactReviewMarkerProjection, DatabaseConfig
+from framework.database.base import (
+    ArtifactData,
+    ArtifactReviewMarkerProjection,
+    DatabaseConfig,
+    InternalArtifactPersistenceProjection,
+)
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError
 from framework.models.agent_models import PlanOperation, StepStatus
+from framework.models.approval_models import ApprovalRequest
 from framework.services import artifact_service as artifact_service_module
 from framework.services.artifact_service import (
     APPROVAL_ARTIFACT_TYPE,
@@ -100,6 +106,51 @@ async def test_load_artifact_context_spec_reads_retired_custom_renderer(
         include_unavailable=True,
         include_deleted_renderer=True,
     )
+
+
+async def test_create_approval_artifact_uses_explicit_catalogless_projection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import artifact_review_markers as review_markers_module
+
+    db = SimpleNamespace()
+    db.create_artifact = AsyncMock(side_effect=lambda artifact, **_kwargs: artifact)
+    monkeypatch.setattr(artifact_service_module, "get_database", AsyncMock(return_value=db))
+    monkeypatch.setattr(artifact_service_module, "get_artifact", AsyncMock(return_value=None))
+    review_catalog_lookup = AsyncMock(return_value=None)
+    monkeypatch.setattr(review_markers_module, "get_artifact", review_catalog_lookup)
+
+    created = await ArtifactService.create_approval_artifact(
+        ApprovalRequest(
+            id="approval_1",
+            tool_id="tool_1",
+            tool_name="batch_update_records",
+            arguments={"object_type": "accounts", "updates": []},
+            conversation_id="conv_1",
+            user_id="auth0|alice",
+            call_id="call_1",
+        )
+    )
+
+    assert created is not None
+    assert created.artifact_type == APPROVAL_ARTIFACT_TYPE
+    projection = db.create_artifact.await_args.kwargs["review_marker_projection"]
+    assert projection == InternalArtifactPersistenceProjection(
+        artifact_type=APPROVAL_ARTIFACT_TYPE,
+    )
+    review_catalog_lookup.assert_not_awaited()
+
+
+async def test_non_internal_artifact_projection_still_requires_catalog_entry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from framework.services import artifact_review_markers as review_markers_module
+
+    catalog_lookup = AsyncMock(return_value=None)
+    monkeypatch.setattr(review_markers_module, "get_artifact", catalog_lookup)
+
+    with pytest.raises(RuntimeError, match="Artifact type 'missing_type' is missing from the catalog"):
+        await ArtifactService._build_review_marker_projection(object(), "missing_type")
 
 
 def _artifact(state: dict[str, Any], artifact_type: str = "draft_email") -> ArtifactData:
