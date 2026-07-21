@@ -29,26 +29,18 @@ async def test_list_agents_exposes_direct_chat_root_eligibility(monkeypatch: pyt
         ),
     }
 
-    async def fake_get_agent_by_id(agent_id: str, *, use_cache: bool = True) -> object:  # noqa: ARG001
-        return runtime_agents[agent_id]
-
     registry = SimpleNamespace(
         list_active_agents=AsyncMock(return_value=configs),
-        get_agent_by_id=fake_get_agent_by_id,
+        get_agents_by_id=AsyncMock(
+            return_value=SimpleNamespace(
+                agents_by_id=runtime_agents,
+                errors_by_id={},
+                tool_counts_by_agent_id={"main-id": 1, "default-id": 0},
+            )
+        ),
     )
 
     monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
-    monkeypatch.setattr(meta, "get_database", AsyncMock(return_value=object()))
-    monkeypatch.setattr(
-        meta,
-        "get_active_agent_tool_assignments",
-        AsyncMock(
-            return_value={
-                "main-id": SimpleNamespace(tool_count=1),
-                "default-id": SimpleNamespace(tool_count=0),
-            }
-        ),
-    )
     monkeypatch.setattr(meta, "get_agent_display_name_overrides", AsyncMock(return_value={}))
     monkeypatch.setattr(
         meta.AgentFactory,

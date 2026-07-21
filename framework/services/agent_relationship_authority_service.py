@@ -93,6 +93,32 @@ async def get_active_sub_agent_relationships(
     return {parent_id: tuple(children) for parent_id, children in relationships.items()}
 
 
+async def get_active_sub_agent_child_ids(
+    db: Any,
+    *,
+    session: Any | None = None,
+) -> set[str]:
+    """Return child IDs from every active relationship.
+
+    This intentionally does not require either endpoint agent to remain active.
+    Eval target filtering historically treated the relationship row as the
+    authority and must continue hiding an active child whose parent was later
+    deactivated.
+    """
+    async with session_scope(db, session) as scoped_session:
+        result = await scoped_session.execute(
+            text("""
+                SELECT DISTINCT rel.child_id
+                FROM agent_subagents rel
+                WHERE rel.is_active = true
+            """),
+            {},
+        )
+        rows = result.fetchall()
+
+    return {str(row[0]) for row in rows}
+
+
 async def require_active_sub_agent_relationships(
     db: Any,
     parent_id: str,

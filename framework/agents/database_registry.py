@@ -10,6 +10,8 @@ to prevent cross-tenant data leakage.
 
 import asyncio
 from collections import OrderedDict
+from collections.abc import Collection, Mapping
+from dataclasses import dataclass
 import logging
 from typing import Any
 
@@ -24,6 +26,7 @@ from framework.database.connection import get_current_tenant, get_database
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_relationship_authority_service import (
     ActiveSubAgentRelationship,
+    get_active_sub_agent_child_ids,
     get_active_sub_agent_relationships,
 )
 from framework.services.agent_tool_assignment_service import (
@@ -36,6 +39,23 @@ from framework.services.agent_tool_assignment_service import (
 logger = logging.getLogger(__name__)
 
 _DATABASE_UNAVAILABLE_ERRORS = (ConnectionError, RuntimeError, OSError, SQLAlchemyError)
+
+
+@dataclass(frozen=True)
+class AgentBatchLoadResult:
+    """Set-wise agent hydration result with isolated per-agent failures."""
+
+    agents_by_id: Mapping[str, Agent | None]
+    errors_by_id: Mapping[str, BaseException]
+    tool_counts_by_agent_id: Mapping[str, int]
+
+
+@dataclass(frozen=True)
+class _AgentAuthoritySnapshot:
+    """One request's live authority reads, shared across cached agent trees."""
+
+    tool_assignments_by_agent_id: Mapping[str, ActiveAgentToolAssignments]
+    relationships_by_parent_id: Mapping[str, tuple[ActiveSubAgentRelationship, ...]]
 
 
 def _is_exact_non_empty_string(value: Any) -> bool:
@@ -291,6 +311,150 @@ class DatabaseBackedRegistry:
         tenant_key = self._tenant_key()
         return tenant_key in self._name_to_id_cache
 
+    async def get_agents_by_id(
+        self,
+        agent_ids: Collection[str],
+        use_cache: bool = True,
+        *,
+        include_tool_assignments: bool = False,
+        exclude_active_sub_agents: bool = False,
+    ) -> AgentBatchLoadResult:
+        """Load agents while validating all warm cache entries set-wise.
+
+        The returned mappings isolate failures by agent ID so list callers can
+        preserve their best-effort response behavior. ``include_tool_assignments``
+        exposes counts from the same live snapshot used for cache validation to
+        callers that need assignment-derived response fields. ``exclude_active_sub_agents``
+        filters requested child IDs from the load without an endpoint-owned
+        relationship query.
+        """
+        requested_ids = tuple(dict.fromkeys(agent_ids))
+        valid_ids = tuple(agent_id for agent_id in requested_ids if _is_exact_non_empty_string(agent_id))
+        tenant_key = self._tenant_key()
+        tenant_cache = self._cache.setdefault(tenant_key, OrderedDict())
+
+        cached_agents: dict[str, Agent] = {}
+        cached_trees: dict[str, dict[str, Agent]] = {}
+        relationship_parent_ids = set(valid_ids) if exclude_active_sub_agents else set()
+        if use_cache and self._cache_enabled:
+            for agent_id in valid_ids:
+                cached_agent = tenant_cache.get(agent_id)
+                if cached_agent is None or _cached_agent_id(cached_agent) != agent_id:
+                    continue
+                cached_agents[agent_id] = cached_agent
+                cached_tree = _cached_agent_tree(cached_agent)
+                cached_trees[agent_id] = cached_tree
+                relationship_parent_ids.update(cached_tree)
+
+        relationships_by_parent_id: dict[str, tuple[ActiveSubAgentRelationship, ...]] = {}
+        tool_assignments_by_agent_id: dict[str, ActiveAgentToolAssignments] = {}
+        batch_authority_invalid = False
+        tool_assignments_invalid = False
+        selected_ids = valid_ids
+        if relationship_parent_ids or include_tool_assignments:
+            try:
+                db = await self._require_database(
+                    operation="get_agents_by_id",
+                    message="Agent registry could not load the requested agent list.",
+                )
+                async with session_scope(db, None) as authority_session:
+                    if relationship_parent_ids:
+                        try:
+                            relationships_by_parent_id = await get_active_sub_agent_relationships(
+                                db,
+                                relationship_parent_ids,
+                                session=authority_session,
+                            )
+                        except ValueError:
+                            batch_authority_invalid = True
+                            logger.warning(
+                                "Falling back to per-agent relationship authority validation because the batch "
+                                "snapshot contains malformed metadata"
+                            )
+
+                    if exclude_active_sub_agents:
+                        active_child_ids = await get_active_sub_agent_child_ids(
+                            db,
+                            session=authority_session,
+                        )
+                        selected_ids = tuple(agent_id for agent_id in valid_ids if agent_id not in active_child_ids)
+
+                    selected_tree_ids = {
+                        tree_id for agent_id in selected_ids for tree_id in cached_trees.get(agent_id, {})
+                    }
+                    tool_agent_ids = selected_tree_ids | (set(selected_ids) if include_tool_assignments else set())
+                    if tool_agent_ids:
+                        try:
+                            tool_assignments_by_agent_id = await get_active_agent_tool_assignments(
+                                db,
+                                tool_agent_ids,
+                                session=authority_session,
+                            )
+                        except ValueError:
+                            batch_authority_invalid = True
+                            tool_assignments_invalid = True
+                            logger.warning(
+                                "Falling back to per-agent tool authority validation because the batch snapshot "
+                                "contains malformed metadata"
+                            )
+            except AgentRegistryUnavailable:
+                raise
+            except _DATABASE_UNAVAILABLE_ERRORS as exc:
+                raise AgentRegistryUnavailable(
+                    "Agent registry could not load the requested agent list authority.",
+                    tenant_key=tenant_key,
+                    operation="get_agents_by_id",
+                ) from exc
+
+        authority_snapshot = _AgentAuthoritySnapshot(
+            tool_assignments_by_agent_id=tool_assignments_by_agent_id,
+            relationships_by_parent_id=relationships_by_parent_id,
+        )
+        loaded_agents = await asyncio.gather(
+            *(
+                self._get_agent_by_id(
+                    agent_id,
+                    use_cache=use_cache,
+                    authority_snapshot=(
+                        authority_snapshot if agent_id in cached_agents and not batch_authority_invalid else None
+                    ),
+                    expected_cached_agent=cached_agents.get(agent_id),
+                )
+                for agent_id in selected_ids
+            ),
+            return_exceptions=True,
+        )
+
+        agents_by_id: dict[str, Agent | None] = {
+            agent_id: None for agent_id in requested_ids if not _is_exact_non_empty_string(agent_id)
+        }
+        errors_by_id: dict[str, BaseException] = {}
+        for agent_id, loaded_agent in zip(selected_ids, loaded_agents, strict=True):
+            if isinstance(loaded_agent, BaseException):
+                errors_by_id[agent_id] = loaded_agent
+            else:
+                agents_by_id[agent_id] = loaded_agent
+
+        if include_tool_assignments:
+            if tool_assignments_invalid:
+                tool_counts_by_agent_id = {
+                    agent_id: len(agent._active_tool_assignment_names)
+                    for agent_id, agent in agents_by_id.items()
+                    if agent is not None
+                }
+            else:
+                tool_counts_by_agent_id = {
+                    agent_id: assignments.tool_count for agent_id, assignments in tool_assignments_by_agent_id.items()
+                }
+        else:
+            tool_counts_by_agent_id = {}
+
+        return AgentBatchLoadResult(
+            agents_by_id=agents_by_id,
+            errors_by_id=errors_by_id,
+            tool_counts_by_agent_id=tool_counts_by_agent_id,
+        )
+
     async def get_agent_by_id(self, agent_id: str, use_cache: bool = True) -> Agent | None:
         """
         Get agent by ID, loading from database if needed.
@@ -305,6 +469,16 @@ class DatabaseBackedRegistry:
         Raises:
             AgentRegistryUnavailable: If registry infrastructure cannot build the agent
         """
+        return await self._get_agent_by_id(agent_id, use_cache=use_cache)
+
+    async def _get_agent_by_id(
+        self,
+        agent_id: str,
+        *,
+        use_cache: bool,
+        authority_snapshot: _AgentAuthoritySnapshot | None = None,
+        expected_cached_agent: Agent | None = None,
+    ) -> Agent | None:
         if not _is_exact_non_empty_string(agent_id):
             logger.debug("Rejecting malformed agent id lookup")
             return None
@@ -315,19 +489,23 @@ class DatabaseBackedRegistry:
             if use_cache and self._cache_enabled and agent_id in tenant_cache:
                 cached_agent = tenant_cache[agent_id]
                 if _cached_agent_id(cached_agent) == agent_id:
-                    db = await self._require_database(
-                        operation="validate_cached_agent_tools",
-                        message="Agent registry could not validate the requested agent's tool assignments.",
-                        agent_id=agent_id,
-                    )
                     cached_tree = _cached_agent_tree(cached_agent)
-                    async with session_scope(db, None) as authority_session:
-                        live_tools = await get_active_agent_tool_assignments(
-                            db, cached_tree.keys(), session=authority_session
+                    if authority_snapshot is not None and cached_agent is expected_cached_agent:
+                        live_tools = authority_snapshot.tool_assignments_by_agent_id
+                        live_relationships = authority_snapshot.relationships_by_parent_id
+                    else:
+                        db = await self._require_database(
+                            operation="validate_cached_agent_tools",
+                            message="Agent registry could not validate the requested agent's tool assignments.",
+                            agent_id=agent_id,
                         )
-                        live_relationships = await get_active_sub_agent_relationships(
-                            db, cached_tree.keys(), session=authority_session
-                        )
+                        async with session_scope(db, None) as authority_session:
+                            live_tools = await get_active_agent_tool_assignments(
+                                db, cached_tree.keys(), session=authority_session
+                            )
+                            live_relationships = await get_active_sub_agent_relationships(
+                                db, cached_tree.keys(), session=authority_session
+                            )
 
                     cache_is_current = True
                     for child_id, child in cached_tree.items():

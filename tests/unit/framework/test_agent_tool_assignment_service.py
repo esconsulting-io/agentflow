@@ -8,6 +8,7 @@ import pytest
 
 from framework.services.agent_relationship_authority_service import (
     InactiveSubAgentRelationshipError,
+    get_active_sub_agent_child_ids,
     get_active_sub_agent_relationships,
     require_active_sub_agent_relationships,
 )
@@ -138,6 +139,21 @@ async def test_reader_empty_filter_avoids_database_query() -> None:
 
     assert await get_active_agent_tool_assignments(db, []) == {}
     assert db.session.calls == []
+
+
+@pytest.mark.asyncio
+async def test_child_id_reader_preserves_relationship_only_filter_contract() -> None:
+    db = _Database([("child-a",), ("child-b",)])
+
+    child_ids = await get_active_sub_agent_child_ids(db)
+
+    assert child_ids == {"child-a", "child-b"}
+    assert len(db.session.calls) == 1
+    sql, params = db.session.calls[0]
+    assert "SELECT DISTINCT rel.child_id" in sql
+    assert "rel.is_active = true" in sql
+    assert "JOIN agents" not in sql
+    assert params == {}
 
 
 @pytest.mark.asyncio

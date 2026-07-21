@@ -3,9 +3,8 @@ from __future__ import annotations
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI
 from fastapi.testclient import TestClient
-import pytest
 
 from app.endpoints import execution, internal_evals
 from app.endpoints.principal_guards import MACHINE_EVAL_AGENTS_SCOPE, MACHINE_EVAL_CHAT_SCOPE
@@ -176,17 +175,33 @@ class _FakeAgent:
 
 
 class _FakeRegistry:
+    def __init__(self, *, child_ids: set[str] | None = None) -> None:
+        self.child_ids = child_ids or set()
+        self.exclude_active_sub_agents: bool | None = None
+
     async def list_active_agents(self, include_system_agents: bool = False):
         assert include_system_agents is True
         return [SimpleNamespace(id="agent-1"), SimpleNamespace(id="agent-2")]
 
-    async def get_agent_by_id(self, agent_id: str, use_cache: bool = True):
+    async def get_agents_by_id(
+        self,
+        agent_ids,
+        use_cache: bool = True,
+        *,
+        exclude_active_sub_agents: bool = False,
+    ):
         assert use_cache is True
-        if agent_id == "agent-1":
-            return _FakeAgent("MainAgent", "Main")
-        if agent_id == "agent-2":
-            return _FakeAgent("ResearchAgent", "Research")
-        return None
+        self.exclude_active_sub_agents = exclude_active_sub_agents
+        agents = {
+            "agent-1": _FakeAgent("MainAgent", "Main"),
+            "agent-2": _FakeAgent("ResearchAgent", "Research"),
+        }
+        if exclude_active_sub_agents:
+            agents = {agent_id: agent for agent_id, agent in agents.items() if agent_id not in self.child_ids}
+        return SimpleNamespace(
+            agents_by_id={agent_id: agents[agent_id] for agent_id in agent_ids if agent_id in agents},
+            errors_by_id={},
+        )
 
 
 def test_internal_eval_agents_allows_machine_principal(monkeypatch):
@@ -194,8 +209,8 @@ def test_internal_eval_agents_allows_machine_principal(monkeypatch):
     app.dependency_overrides[execution.get_current_principal] = _machine_principal
     client = TestClient(app)
 
-    monkeypatch.setattr(internal_evals, "get_agent_registry", lambda: _FakeRegistry())
-    monkeypatch.setattr(internal_evals, "_load_sub_agent_child_ids", AsyncMock(return_value=set()))
+    registry = _FakeRegistry()
+    monkeypatch.setattr(internal_evals, "get_agent_registry", lambda: registry)
 
     monkeypatch.setattr(
         internal_evals,
@@ -212,6 +227,7 @@ def test_internal_eval_agents_allows_machine_principal(monkeypatch):
             {"id": "agent-2", "name": "ResearchAgent", "display_name": "Research Agent"},
         ]
     }
+    assert registry.exclude_active_sub_agents is True
 
 
 def test_internal_eval_agents_excludes_subagents_by_default(monkeypatch):
@@ -219,8 +235,8 @@ def test_internal_eval_agents_excludes_subagents_by_default(monkeypatch):
     app.dependency_overrides[execution.get_current_principal] = _machine_principal
     client = TestClient(app)
 
-    monkeypatch.setattr(internal_evals, "get_agent_registry", lambda: _FakeRegistry())
-    monkeypatch.setattr(internal_evals, "_load_sub_agent_child_ids", AsyncMock(return_value={"agent-2"}))
+    registry = _FakeRegistry(child_ids={"agent-2"})
+    monkeypatch.setattr(internal_evals, "get_agent_registry", lambda: registry)
     monkeypatch.setattr(
         internal_evals,
         "get_agent_display_name_overrides",
@@ -231,6 +247,7 @@ def test_internal_eval_agents_excludes_subagents_by_default(monkeypatch):
 
     assert response.status_code == 200
     assert response.json() == {"agents": [{"id": "agent-1", "name": "MainAgent", "display_name": "Main Agent"}]}
+    assert registry.exclude_active_sub_agents is True
 
 
 def test_internal_eval_agents_include_subagents_when_requested(monkeypatch):
@@ -238,9 +255,8 @@ def test_internal_eval_agents_include_subagents_when_requested(monkeypatch):
     app.dependency_overrides[execution.get_current_principal] = _machine_principal
     client = TestClient(app)
 
-    load_children_mock = AsyncMock(return_value={"agent-2"})
-    monkeypatch.setattr(internal_evals, "get_agent_registry", lambda: _FakeRegistry())
-    monkeypatch.setattr(internal_evals, "_load_sub_agent_child_ids", load_children_mock)
+    registry = _FakeRegistry(child_ids={"agent-2"})
+    monkeypatch.setattr(internal_evals, "get_agent_registry", lambda: registry)
     monkeypatch.setattr(
         internal_evals,
         "get_agent_display_name_overrides",
@@ -258,29 +274,7 @@ def test_internal_eval_agents_include_subagents_when_requested(monkeypatch):
             {"id": "agent-2", "name": "ResearchAgent", "display_name": "Research Agent"},
         ]
     }
-    load_children_mock.assert_not_awaited()
-
-
-@pytest.mark.asyncio
-async def test_load_sub_agent_child_ids_fails_closed_on_query_error(monkeypatch):
-    class _BrokenSession:
-        async def __aenter__(self):
-            raise RuntimeError("database unavailable")
-
-        async def __aexit__(self, exc_type, exc, tb):
-            return False
-
-    class _BrokenDB:
-        def async_session_factory(self):
-            return _BrokenSession()
-
-    monkeypatch.setattr(internal_evals, "get_database", AsyncMock(return_value=_BrokenDB()))
-
-    with pytest.raises(HTTPException) as exc_info:
-        await internal_evals._load_sub_agent_child_ids()
-
-    assert exc_info.value.status_code == 503
-    assert str(exc_info.value.detail).startswith("Unable to apply eval sub-agent filter. error_id=")
+    assert registry.exclude_active_sub_agents is False
 
 
 def test_internal_eval_agents_rejects_user_principal(monkeypatch):

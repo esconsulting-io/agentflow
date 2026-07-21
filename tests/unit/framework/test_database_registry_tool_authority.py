@@ -11,6 +11,7 @@ from framework.agents.database_registry import (
     DatabaseBackedRegistry,
     _cached_agent_integration_availability_is_current,
 )
+from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.agents.sub_agent import SubAgent
 from framework.services.agent_relationship_authority_service import ActiveSubAgentRelationship
 from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
@@ -99,6 +100,241 @@ def _relationships(
 def _warm(registry: DatabaseBackedRegistry, root: Agent) -> None:
     registry._cache["_default"] = OrderedDict({"root": root})
     registry._name_to_id_cache["_default"] = {"MainAgent": "root"}
+
+
+@pytest.mark.asyncio
+async def test_batch_cache_hits_share_set_wide_authority_reads_for_n_agents() -> None:
+    registry = DatabaseBackedRegistry()
+    agent_ids = [f"agent-{index}" for index in range(4)]
+    cached_agents = {
+        agent_id: _agent(f"Agent{index}", agent_id, {f"tool-{index}"}) for index, agent_id in enumerate(agent_ids)
+    }
+    child = _sub_agent("ChildAgent", "child-agent", {"child-tool"})
+    cached_agents[agent_ids[0]].register_sub_agent(child)
+    cached_agents[agent_ids[0]]._active_sub_agent_fingerprints = {"child-agent": "child-agent:v1"}
+    cached_agents[agent_ids[0]]._active_available_sub_agent_ids = frozenset({"child-agent"})
+    authority_agents = {**cached_agents, "child-agent": child}
+    registry._cache["_default"] = OrderedDict(cached_agents)
+    registry._name_to_id_cache["_default"] = {agent.name: agent_id for agent_id, agent in cached_agents.items()}
+    tool_reads: list[set[str]] = []
+    relationship_reads: list[set[str]] = []
+
+    async def load_tools(_db, requested_ids, *, session=None):  # noqa: ARG001
+        requested = set(requested_ids)
+        tool_reads.append(requested)
+        return {
+            agent_id: _snapshot(
+                agent_id,
+                authority_agents[agent_id].name,
+                *sorted(authority_agents[agent_id]._active_tool_assignment_names),
+            )
+            for agent_id in authority_agents
+            if agent_id in requested
+        }
+
+    async def load_relationships(_db, requested_ids, *, session=None):  # noqa: ARG001
+        requested = set(requested_ids)
+        relationship_reads.append(requested)
+        relationships = dict.fromkeys(requested, ())
+        if agent_ids[0] in requested:
+            relationships[agent_ids[0]] = (
+                ActiveSubAgentRelationship(
+                    child_id="child-agent",
+                    child_name="ChildAgent",
+                    fingerprint="child-agent:v1",
+                ),
+            )
+        return relationships
+
+    with (
+        patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
+        patch("framework.agents.database_registry.get_active_agent_tool_assignments", load_tools),
+        patch("framework.agents.database_registry.get_active_sub_agent_relationships", load_relationships),
+        patch(
+            "framework.agents.database_registry.AgentFactory.create_from_db",
+            AsyncMock(side_effect=AssertionError("current cache entries must not rebuild")),
+        ),
+    ):
+        result = await registry.get_agents_by_id(agent_ids, include_tool_assignments=True)
+
+    assert result.agents_by_id == cached_agents
+    expected_tree_ids = {*agent_ids, "child-agent"}
+    assert result.tool_counts_by_agent_id == {
+        agent_id: len(authority_agents[agent_id]._active_tool_assignment_names) for agent_id in expected_tree_ids
+    }
+    assert tool_reads == [expected_tree_ids]
+    assert relationship_reads == [expected_tree_ids]
+
+
+@pytest.mark.asyncio
+async def test_batch_cache_validation_rebuilds_only_the_stale_agent() -> None:
+    registry = DatabaseBackedRegistry()
+    current = _agent("CurrentAgent", "current", {"current-tool"})
+    stale = _agent("StaleAgent", "stale", {"revoked-tool"})
+    rebuilt = _agent("StaleAgent", "stale", set())
+    registry._cache["_default"] = OrderedDict({"current": current, "stale": stale})
+    registry._name_to_id_cache["_default"] = {"CurrentAgent": "current", "StaleAgent": "stale"}
+    live = {
+        "current": _snapshot("current", "CurrentAgent", "current-tool"),
+        "stale": _snapshot("stale", "StaleAgent"),
+    }
+
+    with (
+        patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
+        patch(
+            "framework.agents.database_registry.get_active_agent_tool_assignments",
+            AsyncMock(return_value=live),
+        ) as load_tools,
+        patch(
+            "framework.agents.database_registry.get_active_sub_agent_relationships",
+            AsyncMock(return_value=_relationships(current=(), stale=())),
+        ) as load_relationships,
+        patch(
+            "framework.agents.database_registry.AgentFactory.create_from_db",
+            AsyncMock(return_value=rebuilt),
+        ) as rebuild_agent,
+    ):
+        result = await registry.get_agents_by_id(["current", "stale"], include_tool_assignments=True)
+
+    assert result.agents_by_id == {"current": current, "stale": rebuilt}
+    load_tools.assert_awaited_once()
+    load_relationships.assert_awaited_once()
+    rebuild_agent.assert_awaited_once_with("stale", llm_service=None)
+
+
+@pytest.mark.asyncio
+async def test_batch_load_can_filter_active_relationship_children_before_construction() -> None:
+    registry = DatabaseBackedRegistry()
+    parent = _agent("ParentAgent", "parent", set())
+    relationships = _relationships(parent=("child",), child=())
+
+    with (
+        patch.object(registry, "_ensure_tenant_initialized", AsyncMock()),
+        patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
+        patch(
+            "framework.agents.database_registry.get_active_sub_agent_relationships",
+            AsyncMock(return_value=relationships),
+        ) as load_relationships,
+        patch(
+            "framework.agents.database_registry.get_active_sub_agent_child_ids",
+            AsyncMock(return_value={"child"}),
+        ) as load_child_ids,
+        patch(
+            "framework.agents.database_registry.get_active_agent_tool_assignments",
+            AsyncMock(side_effect=AssertionError("cold filtered loads do not need an authority tool read")),
+        ),
+        patch(
+            "framework.agents.database_registry.AgentFactory.create_from_db",
+            AsyncMock(return_value=parent),
+        ) as build_agent,
+    ):
+        result = await registry.get_agents_by_id(
+            ["parent", "child"],
+            exclude_active_sub_agents=True,
+        )
+
+    assert result.agents_by_id == {"parent": parent}
+    load_relationships.assert_awaited_once()
+    load_child_ids.assert_awaited_once()
+    build_agent.assert_awaited_once_with("parent", llm_service=None)
+
+
+@pytest.mark.asyncio
+async def test_batch_authority_read_failure_is_registry_unavailable() -> None:
+    registry = DatabaseBackedRegistry()
+
+    with (
+        patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
+        patch(
+            "framework.agents.database_registry.get_active_sub_agent_relationships",
+            AsyncMock(side_effect=RuntimeError("database unavailable")),
+        ),
+        pytest.raises(AgentRegistryUnavailable) as exc_info,
+    ):
+        await registry.get_agents_by_id(["parent"], exclude_active_sub_agents=True)
+
+    assert exc_info.value.to_details() == {"tenant": "_default", "operation": "get_agents_by_id"}
+
+
+@pytest.mark.asyncio
+async def test_malformed_batch_relationship_falls_back_per_agent_and_preserves_child_filter() -> None:
+    registry = DatabaseBackedRegistry()
+    parent = _agent("ParentAgent", "parent", set())
+    registry._cache["_default"] = OrderedDict({"parent": parent})
+    registry._name_to_id_cache["_default"] = {"ParentAgent": "parent"}
+    load_relationships = AsyncMock(
+        side_effect=[
+            ValueError("malformed child metadata"),
+            _relationships(parent=()),
+        ]
+    )
+
+    with (
+        patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
+        patch(
+            "framework.agents.database_registry.get_active_sub_agent_relationships",
+            load_relationships,
+        ),
+        patch(
+            "framework.agents.database_registry.get_active_sub_agent_child_ids",
+            AsyncMock(return_value={"child"}),
+        ) as load_child_ids,
+        patch(
+            "framework.agents.database_registry.get_active_agent_tool_assignments",
+            AsyncMock(return_value={"parent": _snapshot("parent", "ParentAgent")}),
+        ) as load_tools,
+        patch(
+            "framework.agents.database_registry.AgentFactory.create_from_db",
+            AsyncMock(side_effect=AssertionError("the current parent must remain cached")),
+        ),
+    ):
+        result = await registry.get_agents_by_id(
+            ["parent", "child"],
+            exclude_active_sub_agents=True,
+        )
+
+    assert result.agents_by_id == {"parent": parent}
+    assert load_relationships.await_count == 2
+    load_child_ids.assert_awaited_once()
+    assert load_tools.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_malformed_batch_tool_metadata_isolates_per_agent_failure() -> None:
+    registry = DatabaseBackedRegistry()
+    good = _agent("GoodAgent", "good", {"good-tool"})
+    bad = _agent("BadAgent", "bad", {"bad-tool"})
+    registry._cache["_default"] = OrderedDict({"good": good, "bad": bad})
+    registry._name_to_id_cache["_default"] = {"GoodAgent": "good", "BadAgent": "bad"}
+    tool_reads: list[set[str]] = []
+
+    async def load_tools(_db, requested_ids, *, session=None):  # noqa: ARG001
+        requested = set(requested_ids)
+        tool_reads.append(requested)
+        if len(requested) > 1 or requested == {"bad"}:
+            raise ValueError("malformed tool metadata")
+        return {"good": _snapshot("good", "GoodAgent", "good-tool")}
+
+    async def load_relationships(_db, requested_ids, *, session=None):  # noqa: ARG001
+        return dict.fromkeys(requested_ids, ())
+
+    with (
+        patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
+        patch("framework.agents.database_registry.get_active_agent_tool_assignments", load_tools),
+        patch("framework.agents.database_registry.get_active_sub_agent_relationships", load_relationships),
+        patch(
+            "framework.agents.database_registry.AgentFactory.create_from_db",
+            AsyncMock(side_effect=AssertionError("authority failures must not rebuild an unvalidated runtime")),
+        ),
+    ):
+        result = await registry.get_agents_by_id(["good", "bad"], include_tool_assignments=True)
+
+    assert result.agents_by_id == {"good": good}
+    assert set(result.errors_by_id) == {"bad"}
+    assert isinstance(result.errors_by_id["bad"], AgentRegistryUnavailable)
+    assert result.tool_counts_by_agent_id == {"good": 1}
+    assert tool_reads[0] == {"good", "bad"}
+    assert set(map(frozenset, tool_reads[1:])) == {frozenset({"good"}), frozenset({"bad"})}
 
 
 @pytest.mark.asyncio

@@ -21,7 +21,6 @@ from config.settings import MAIN_AGENT_NAME
 from framework.agents.sub_agent import SubAgent
 from framework.database.connection import set_current_tenant
 from framework.llm.model_registry import ModelSpec, clear_spec_overrides, set_catalog_model_specs
-from framework.services.agent_tool_assignment_service import ActiveAgentToolAssignments
 from framework.services.tenant_llm_service import ResolvedTenantModel, TenantModelPolicy
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
@@ -75,6 +74,21 @@ class _AgentLike:
         }
 
 
+def _batch_result(
+    agents_by_id: dict[str, object | None],
+    *,
+    assignment_ids: set[str] | None = None,
+) -> SimpleNamespace:
+    return SimpleNamespace(
+        agents_by_id=agents_by_id,
+        errors_by_id={},
+        tool_counts_by_agent_id=dict.fromkeys(
+            set(agents_by_id) if assignment_ids is None else assignment_ids,
+            0,
+        ),
+    )
+
+
 class _VisibleSubAgent(SubAgent):
     _parent_agent_names = [MAIN_AGENT_NAME]
 
@@ -107,19 +121,6 @@ def client_with_stub_registry(monkeypatch):
     set_current_tenant("syncly")
     monkeypatch.setattr("app.endpoints.meta.get_tenant_llm_service", lambda: _StubTenantLLMService())
     monkeypatch.setattr("app.endpoints.meta.get_agent_display_name_overrides", AsyncMock(return_value={}))
-    monkeypatch.setattr("app.endpoints.meta.get_database", AsyncMock(return_value=SimpleNamespace()))
-
-    async def fake_get_active_agent_tool_assignments(_db, agent_ids=None):
-        return {
-            agent_id: ActiveAgentToolAssignments(
-                agent_id=agent_id,
-                agent_name=agent_id,
-                tool_fingerprints=(),
-            )
-            for agent_id in agent_ids or []
-        }
-
-    monkeypatch.setattr("app.endpoints.meta.get_active_agent_tool_assignments", fake_get_active_agent_tool_assignments)
     app.dependency_overrides[get_current_user] = lambda: authenticated_principal_fixture(
         user_id=canonical_test_user_id("auth0|test"),
         email="test@example.com",
@@ -160,12 +161,13 @@ async def test_agents_list_excludes_parentless_internal_sub_agents(client_with_s
         def get_cache_stats(self) -> dict:
             return {"hits": 0, "misses": 0}
 
-        async def get_agent_by_id(self, agent_id: str, *args, **kwargs):  # noqa: ARG002
-            return {
+        async def get_agents_by_id(self, agent_ids, *args, **kwargs):  # noqa: ARG002
+            agents = {
                 "agent-main": _AgentLike(MAIN_AGENT_NAME, label="AI Agent"),
                 "agent-slack": visible_sub_agent,
                 "agent-council": hidden_sub_agent,
-            }.get(agent_id)
+            }
+            return _batch_result({agent_id: agents.get(agent_id) for agent_id in agent_ids})
 
     set_agent_registry(RegistryWithHiddenSubAgent())
 
@@ -185,14 +187,13 @@ async def test_agents_list_skips_agent_deactivated_during_assignment_snapshot(cl
         async def list_active_agents(self) -> list:
             return [SimpleNamespace(id="agent-slack", name="SlackAgent", prompt_chips=None)]
 
-        async def get_agent_by_id(self, agent_id: str, *args, **kwargs):  # noqa: ARG002
-            return visible_agent
+        async def get_agents_by_id(self, agent_ids, *args, **kwargs):  # noqa: ARG002
+            return _batch_result(
+                dict.fromkeys(agent_ids, visible_agent),
+                assignment_ids=set(),
+            )
 
     set_agent_registry(RegistryWithConcurrentDeactivation())
-    monkeypatch.setattr(
-        "app.endpoints.meta.get_active_agent_tool_assignments",
-        AsyncMock(return_value={}),
-    )
 
     async with client_with_stub_registry as client:
         response = await client.get("/api/v1/agents")

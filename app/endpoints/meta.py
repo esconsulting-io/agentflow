@@ -9,8 +9,6 @@ follow the versioning scheme.
 
 from __future__ import annotations
 
-import asyncio
-
 from fastapi import APIRouter, Depends
 
 from app.endpoints.shared import get_agent_registry
@@ -18,7 +16,6 @@ from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
 from framework.agents.sub_agent import SubAgent
-from framework.database.connection import get_database
 from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 from framework.goals.feature_policy import is_goal_feature_enabled
 from framework.llm.model_registry import (
@@ -31,7 +28,6 @@ from framework.llm.model_registry import (
 )
 from framework.logging.enhanced_logger import get_logger
 from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, effective_prompt_chips, prompt_chip_source
-from framework.services.agent_tool_assignment_service import get_active_agent_tool_assignments
 from framework.services.tenant_config_service import get_agent_display_name_overrides
 from framework.services.tenant_llm_service import get_tenant_llm_service
 
@@ -88,31 +84,27 @@ async def list_agents() -> list[dict]:
         logger.info("Returning 0 agents via /agents endpoint")
         return []
 
-    loaded_agents = await asyncio.gather(
-        *(registry.get_agent_by_id(cfg.id, use_cache=True) for cfg in agent_configs),
-        return_exceptions=True,
-    )
-    db = await get_database()
-    assignments_by_agent_id = await get_active_agent_tool_assignments(
-        db,
+    batch = await registry.get_agents_by_id(
         [cfg.id for cfg in agent_configs if cfg.id],
+        use_cache=True,
+        include_tool_assignments=True,
     )
     # A single broken agent shouldn't 500 the whole listing — skip & log,
-    # so the admin UI still renders the agents that did load. We use
-    # BaseException (not Exception) to cover asyncio.CancelledError and
-    # friends that ``return_exceptions=True`` can surface in the list.
+    # so the admin UI still renders the agents that did load.
     overrides = await get_agent_display_name_overrides()
-    for cfg, agent in zip(agent_configs, loaded_agents, strict=False):
-        if isinstance(agent, BaseException):
-            logger.warning(f"Skipping agent '{cfg.id}' in /agents listing: {agent}")
+    for cfg in agent_configs:
+        error = batch.errors_by_id.get(cfg.id)
+        if error is not None:
+            logger.warning(f"Skipping agent '{cfg.id}' in /agents listing: {error}")
             continue
+        agent = batch.agents_by_id.get(cfg.id)
         if agent is None:
             logger.warning(f"Skipping agent '{cfg.id}' in /agents listing: registry returned None")
             continue
         if _is_hidden_sub_agent(agent):
             continue
-        tool_assignments = assignments_by_agent_id.get(cfg.id)
-        if tool_assignments is None:
+        tool_count = batch.tool_counts_by_agent_id.get(cfg.id)
+        if tool_count is None:
             logger.warning(f"Skipping agent '{cfg.id}' in /agents listing: active tool assignment snapshot missing")
             continue
         try:
@@ -126,7 +118,7 @@ async def list_agents() -> list[dict]:
             tenant_override=overrides.get(agent.name),
         )
         agent_dict["id"] = cfg.id
-        agent_dict["tool_count"] = tool_assignments.tool_count
+        agent_dict["tool_count"] = tool_count
         agent_dict["can_be_chat_root"] = not AgentFactory.inherits_parent_tools(agent.name)
         agent_dict["status"] = "active"
         agent_dict["prompt_chips"] = [chip.model_dump() for chip in effective_prompt_chips(cfg.prompt_chips)]
