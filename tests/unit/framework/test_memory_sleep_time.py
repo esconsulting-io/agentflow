@@ -9,7 +9,7 @@ from framework.context.tool_context import build_internal_proxy_principal
 from framework.database.base import MemoryData
 from framework.identity.principal import PrincipalRef
 from framework.memory import sleep_time
-from framework.memory.memory_service import MemoryOperation
+from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation
 from framework.memory.sleep_time import (
     _MAX_TRACKED_CONVERSATIONS,
     _MEMORY_OPERATION_SCHEMA,
@@ -157,6 +157,24 @@ def test_operation_schema_requires_operations_array():
     item = schema["properties"]["operations"]["items"]
     assert item["properties"]["action"]["enum"] == ["add", "update", "delete"]
     assert item["additionalProperties"] is False
+    assert schema["properties"]["operations"]["maxItems"] == MAX_MEMORY_OPERATIONS
+
+
+def test_parse_memory_operations_rejects_output_above_safe_cap():
+    operation = {
+        "action": "add",
+        "id": None,
+        "scope": "user",
+        "agent_id": None,
+        "kind": "core",
+        "content": "durable fact",
+    }
+
+    with pytest.raises(ValueError, match="operations cannot exceed 20 items"):
+        _parse_memory_operations(
+            {"operations": [operation] * (MAX_MEMORY_OPERATIONS + 1)},
+            active_agent_id=None,
+        )
 
 
 def test_format_current_memories_includes_row_identity():
@@ -332,6 +350,8 @@ async def test_create_user_only_path_applies_row_operations(monkeypatch):
     assert [(op.action, op.scope, op.kind, op.content) for op in operations] == [
         ("add", "user", "core", "prefers concise replies")
     ]
+    prompt = llm_mock.await_args.kwargs["messages"][0]["content"]
+    assert "Return at most 20 operations." in prompt
 
 
 def _single_add_llm() -> AsyncMock:
@@ -397,6 +417,40 @@ async def test_deterministic_apply_failure_consumes_checkpoint(monkeypatch):
     await _drive_user_consolidation(monkeypatch, apply_mock)
 
     apply_mock.assert_awaited_once()
+    assert _last_creation_count.get("conv-user") == 6
+
+
+@pytest.mark.asyncio
+async def test_operation_cap_failure_consumes_checkpoint_without_applying(monkeypatch):
+    captured: list = []
+    _patch_sleep_time_runtime(monkeypatch, captured_coros=captured)
+    fake_db = SimpleNamespace(get_conversation_parts=AsyncMock(return_value=_conversation_parts(6)))
+
+    async def _fake_get_db():
+        return fake_db
+
+    operation = {
+        "action": "add",
+        "id": None,
+        "scope": "user",
+        "agent_id": None,
+        "kind": "core",
+        "content": "durable fact",
+    }
+    apply_mock = AsyncMock()
+    llm_mock = AsyncMock(return_value=_llm_response({"operations": [operation] * (MAX_MEMORY_OPERATIONS + 1)}))
+    with (
+        patch("framework.database.connection.get_database", new=_fake_get_db),
+        patch("framework.memory.memory_service.list_core_memories", new=AsyncMock(return_value=[])),
+        patch.object(sleep_time, "_select_archival_candidates", new=AsyncMock(return_value=([], []))),
+        patch("framework.memory.memory_service.apply_memory_operations", new=apply_mock),
+        patch("framework.services.service_registry.ServiceRegistry.get") as svc_get,
+    ):
+        svc_get.return_value = SimpleNamespace(create_chat_completion=llm_mock)
+        schedule_memory_creation("conv-user", "u1", "tenant-1", agent_id=None)
+        await captured[0]
+
+    apply_mock.assert_not_awaited()
     assert _last_creation_count.get("conv-user") == 6
 
 

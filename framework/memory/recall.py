@@ -202,6 +202,47 @@ LIMIT 1
 """
 
 
+# Set-based variant of the write-time dedup probe used by sleep-time batches.
+# Each input operation gets its nearest row independently; the service then
+# reserves qualifying targets in input order so conflicts remain deterministic.
+ARCHIVAL_SCOPE_BATCH_NEAREST_SQL = """
+/* memory_batch_dedup */
+WITH probes AS (
+    SELECT
+        operation_index,
+        scope,
+        agent_id,
+        CAST(query_embedding AS vector) AS query_embedding
+    FROM jsonb_to_recordset(CAST(:probes AS jsonb)) AS probe(
+        operation_index integer,
+        scope text,
+        agent_id text,
+        query_embedding text
+    )
+)
+SELECT
+    probes.operation_index,
+    nearest.memory_id,
+    nearest.similarity
+FROM probes
+CROSS JOIN LATERAL (
+    SELECT
+        memories.id::text AS memory_id,
+        (1 - (memories.content_embedding <=> probes.query_embedding)) AS similarity
+    FROM memories
+    WHERE memories.owner_user_id = :user_id
+      AND memories.kind = 'archival'
+      AND memories.deleted_at IS NULL
+      AND memories.content_embedding IS NOT NULL
+      AND memories.scope = probes.scope
+      AND memories.agent_id IS NOT DISTINCT FROM probes.agent_id
+    ORDER BY memories.content_embedding <=> probes.query_embedding, memories.id
+    LIMIT 1
+) AS nearest
+ORDER BY probes.operation_index
+"""
+
+
 def fuse_archival_matches(
     semantic_matches: list[ArchivalMemoryMatch],
     keyword_matches: list[ArchivalMemoryMatch],

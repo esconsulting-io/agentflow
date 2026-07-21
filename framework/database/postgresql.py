@@ -66,6 +66,7 @@ from framework.database.base import (
     DatabaseConfig,
     ExecutionMetricData,
     MemoryData,
+    MemoryDedupProbeData,
     MemoryMutationData,
     PromptBlockData,
     PromptBlockReferenced,
@@ -100,6 +101,7 @@ from framework.exceptions import ArtifactActionEventLimitError
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.recall import (
     ARCHIVAL_RECALL_SQL,
+    ARCHIVAL_SCOPE_BATCH_NEAREST_SQL,
     ARCHIVAL_SCOPE_CANDIDATES_SQL,
     ARCHIVAL_SCOPE_NEAREST_SQL,
     ARCHIVAL_VECTOR_SQL,
@@ -4006,25 +4008,69 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to get memory {memory_id} for {owner_user_id}: {e}")
             raise
 
+    async def get_memories(self, owner_user_id: str, memory_ids: Sequence[str]) -> list[MemoryData]:
+        """Bulk-load active, user-owned memory rows by id."""
+        if not memory_ids:
+            return []
+        try:
+            async with self.async_session_factory() as session:
+                stmt = (
+                    select(Memory)
+                    .prefix_with("/* memory_target_preload */")
+                    .where(
+                        Memory.owner_user_id == owner_user_id,
+                        Memory.id.in_([uuid.UUID(memory_id) for memory_id in memory_ids]),
+                        Memory.deleted_at.is_(None),
+                    )
+                    .order_by(Memory.id)
+                )
+                result = await session.execute(stmt)
+                return [self._memory_to_data(row) for row in result.scalars().all()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to bulk-load memories for {owner_user_id}: {e}")
+            raise
+
     @staticmethod
-    async def _write_memory_embedding(
-        session: AsyncSession, memory_id: uuid.UUID, embedding: list[float] | None
+    async def _write_memory_embeddings(
+        session: AsyncSession,
+        owner_user_id: str,
+        writes: Sequence[tuple[uuid.UUID, list[float] | None]],
     ) -> None:
-        """Set or clear a memory row's ``content_embedding`` in the same session.
+        """Set or clear memory embeddings in one statement in the same session.
 
         Vectors are written as pgvector text literals cast with
         ``CAST(... AS vector)`` — the codebase has no SQLAlchemy vector type, so
         all vector I/O goes through raw casts (mirrors ``pgvector_db``).
         """
-        if embedding is None:
-            await session.execute(
-                text("UPDATE memories SET content_embedding = NULL WHERE id = :id"),
-                {"id": memory_id},
-            )
+        if not writes:
             return
+        payload = [
+            {
+                "memory_id": str(memory_id),
+                "embedding": vector_literal(embedding) if embedding is not None else None,
+            }
+            for memory_id, embedding in writes
+        ]
         await session.execute(
-            text("UPDATE memories SET content_embedding = CAST(:embedding AS vector) WHERE id = :id"),
-            {"embedding": vector_literal(embedding), "id": memory_id},
+            text("""
+                /* memory_embedding_batch */
+                WITH payload AS (
+                    SELECT memory_id, embedding
+                    FROM jsonb_to_recordset(CAST(:payload AS jsonb)) AS item(
+                        memory_id text,
+                        embedding text
+                    )
+                )
+                UPDATE memories AS memory
+                SET content_embedding = CASE
+                    WHEN payload.embedding IS NULL THEN NULL
+                    ELSE CAST(payload.embedding AS vector)
+                END
+                FROM payload
+                WHERE memory.id = CAST(payload.memory_id AS uuid)
+                  AND memory.owner_user_id = :owner_user_id
+                """),
+            {"owner_user_id": owner_user_id, "payload": json.dumps(payload)},
         )
 
     async def create_memory(
@@ -4053,7 +4099,7 @@ class PostgreSQLDatabase(
                 session.add(row)
                 if content_embedding is not None:
                     await session.flush()
-                    await self._write_memory_embedding(session, row.id, content_embedding)
+                    await self._write_memory_embeddings(session, owner_user_id, [(row.id, content_embedding)])
                 await session.commit()
                 return self._memory_to_data(row)
         except SQLAlchemyError as e:
@@ -4093,7 +4139,7 @@ class PostgreSQLDatabase(
                     row.kind = kind
                 row.updated_at = utc_now_naive()
                 await session.flush()
-                await self._write_memory_embedding(session, row.id, content_embedding)
+                await self._write_memory_embeddings(session, owner_user_id, [(row.id, content_embedding)])
                 await session.commit()
                 return self._memory_to_data(row)
         except SQLAlchemyError as e:
@@ -4213,6 +4259,7 @@ class PostgreSQLDatabase(
                 if target_ids:
                     stmt = (
                         select(Memory)
+                        .prefix_with("/* memory_target_lock */")
                         .where(
                             Memory.owner_user_id == owner_user_id,
                             Memory.id.in_(target_ids),
@@ -4307,8 +4354,11 @@ class PostgreSQLDatabase(
                         raise ValueError(f"unknown memory operation action {operation.action!r}")
 
                 await session.flush()
-                for row, embedding in embedding_writes:
-                    await self._write_memory_embedding(session, row.id, embedding)
+                await self._write_memory_embeddings(
+                    session,
+                    owner_user_id,
+                    [(row.id, embedding) for row, embedding in embedding_writes],
+                )
                 return [self._memory_to_data(row) for row in result_rows]
         except ValueError:
             raise
@@ -4552,4 +4602,39 @@ class PostgreSQLDatabase(
                 return row["memory_id"], float(row["similarity"])
         except SQLAlchemyError as e:
             logger.error(f"Failed to find nearest archival memory for {user_id}: {e}")
+            raise
+
+    async def find_nearest_archival_batch(
+        self,
+        user_id: str,
+        probes: Sequence[MemoryDedupProbeData],
+    ) -> dict[int, tuple[str, float]]:
+        """Return one nearest archival row per input probe in a set-based query."""
+        if not probes:
+            return {}
+        payload = [
+            {
+                "operation_index": probe.operation_index,
+                "scope": probe.scope,
+                "agent_id": probe.agent_id,
+                "query_embedding": vector_literal(probe.query_embedding),
+            }
+            for probe in probes
+        ]
+        try:
+            async with self.async_session_factory() as session:
+                # One session-local ANN setting plus one set-based lateral probe,
+                # regardless of the number of archival adds in the batch.
+                effective_ef = min(HNSW_EF_SEARCH, HNSW_EF_SEARCH_MAX)
+                await session.execute(text(f"SET LOCAL hnsw.ef_search = {effective_ef}"))
+                result = await session.execute(
+                    text(ARCHIVAL_SCOPE_BATCH_NEAREST_SQL),
+                    {"user_id": user_id, "probes": json.dumps(payload)},
+                )
+                return {
+                    row["operation_index"]: (row["memory_id"], float(row["similarity"]))
+                    for row in result.mappings().all()
+                }
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to batch-find nearest archival memories for {user_id}: {e}")
             raise

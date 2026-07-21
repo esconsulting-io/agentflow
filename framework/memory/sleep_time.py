@@ -21,7 +21,7 @@ from framework.database.base import (
 )
 from framework.llm.response_formats import strict_json_schema
 from framework.logging.enhanced_logger import get_logger
-from framework.memory.memory_service import MemoryOperation, Scope
+from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperation, Scope
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import LLMUsageContext, main_agent_usage_attribution
 from framework.utils.async_tasks import fire_and_forget
@@ -113,7 +113,7 @@ Recent conversation:
 {conversation}
 </conversation>
 
-Return JSON with one field: `operations`.
+Return JSON with one field: `operations`. Return at most {max_operations} operations.
 
 Each operation has six fields:
 - action: "add", "update", or "delete"
@@ -175,7 +175,7 @@ _MEMORY_OPERATION_SCHEMA = strict_json_schema(
         "operations": {
             "type": "array",
             "items": _MEMORY_OPERATION_ITEM_SCHEMA,
-            "maxItems": 20,
+            "maxItems": MAX_MEMORY_OPERATIONS,
         },
     },
     required=["operations"],
@@ -207,7 +207,7 @@ Recent conversation:
 {conversation}
 </conversation>
 
-Return JSON with one field: `operations`.
+Return JSON with one field: `operations`. Return at most {max_operations} operations.
 
 Each operation has six fields:
 - action: "add", "update", or "delete"
@@ -650,6 +650,8 @@ def _parse_memory_operations(payload: dict[str, Any], *, active_agent_id: str | 
     raw_operations = payload.get("operations")
     if not isinstance(raw_operations, list):
         raise ValueError("operations must be a list")
+    if len(raw_operations) > MAX_MEMORY_OPERATIONS:
+        raise ValueError(f"operations cannot exceed {MAX_MEMORY_OPERATIONS} items")
 
     operations: list[MemoryOperation] = []
     for index, raw_operation in enumerate(raw_operations):
@@ -744,6 +746,7 @@ async def _create_user_only(
     prompt = _CREATION_PROMPT.format(
         current_memories=_format_current_memories([*core_memories, *archival_candidates]),
         conversation=conversation_text,
+        max_operations=MAX_MEMORY_OPERATIONS,
     )
     await _run_sleep_time_creation(
         conversation_id=conversation_id,
@@ -781,6 +784,7 @@ async def _create_with_agent_scope(
         agent_id=agent_id,
         current_memories=_format_current_memories([*user_core, *user_archival, *agent_core, *agent_archival]),
         conversation=conversation_text,
+        max_operations=MAX_MEMORY_OPERATIONS,
     )
     await _run_sleep_time_creation(
         conversation_id=conversation_id,

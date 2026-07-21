@@ -158,10 +158,10 @@ async def test_dedup_redirect_to_deleted_row_falls_back_to_insert(monkeypatch):
 
     db = await get_database()
 
-    async def _probe_returns_deleted(*_args, **_kwargs):
-        return stale.id, 0.99
+    async def _probe_returns_deleted(_user_id, probes):
+        return {probes[0].operation_index: (stale.id, 0.99)}
 
-    monkeypatch.setattr(db, "find_nearest_archival", _probe_returns_deleted)
+    monkeypatch.setattr(db, "find_nearest_archival_batch", _probe_returns_deleted)
 
     results = await apply_memory_operations(
         user_id,

@@ -757,6 +757,15 @@ class MemoryMutationData(BaseModel):
     dedup_redirect: bool = False
 
 
+class MemoryDedupProbeData(BaseModel):
+    """One archival-add vector probe in a sleep-time memory batch."""
+
+    operation_index: int
+    scope: Literal["user", "agent"]
+    agent_id: str | None = None
+    query_embedding: list[float]
+
+
 class WikiPageData(BaseModel):
     """Full user-owned wiki page content."""
 

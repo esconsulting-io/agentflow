@@ -4,7 +4,7 @@ from dataclasses import dataclass
 from typing import Literal
 from uuid import UUID
 
-from framework.database.base import MemoryData, MemoryMutationData
+from framework.database.base import MemoryData, MemoryDedupProbeData, MemoryMutationData
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import embed_memory_contents, embed_memory_query
@@ -22,6 +22,7 @@ MEMORY_CONTENT_LIMITS: dict[MemoryKind, int] = {"core": 4000, "archival": 4000}
 MAX_MEMORY_CONTENT_CHARS = max(MEMORY_CONTENT_LIMITS.values())
 MAX_MEMORY_QUERY_CHARS = 500
 CORE_MEMORY_PROMPT_MAX_CHARS = 12000
+MAX_MEMORY_OPERATIONS = 20
 
 # Write-time archival dedup floor. An archival ``add`` whose embedding is at
 # least this cosine-similar to an existing archival row in the SAME
@@ -386,35 +387,34 @@ def format_memory_contents(memories: list[MemoryData], *, max_chars: int | None 
 
 
 async def apply_memory_operations(user_id: str, operations: list[MemoryOperation]) -> list[MemoryData]:
-    """Apply sleep-time operations against individual memory rows."""
-    existing_by_id: dict[str, MemoryData | None] = {}
+    """Validate and atomically apply one bounded sleep-time memory batch."""
+    if len(operations) > MAX_MEMORY_OPERATIONS:
+        raise ValueError(f"memory operations cannot exceed {MAX_MEMORY_OPERATIONS} items")
+    if not operations:
+        return []
+
     touched_ids: set[str] = set()
     canonical_ids: list[str | None] = []
+    for operation in operations:
+        checked_operation_id: str | None = None
+        if operation.action in {"update", "delete"}:
+            assert operation.id is not None
+            checked_memory_id = operation.id
+            checked_operation_id = checked_memory_id
+            if checked_memory_id in touched_ids:
+                raise ValueError(f"duplicate memory operation for id {checked_memory_id}")
+            touched_ids.add(checked_memory_id)
+        canonical_ids.append(checked_operation_id)
 
-    async def _existing(memory_id: str) -> MemoryData | None:
-        if memory_id not in existing_by_id:
-            db = await get_database()
-            existing_by_id[memory_id] = await db.get_memory(user_id, memory_id)
-        return existing_by_id[memory_id]
+    db = await get_database()
+    existing_rows = await db.get_memories(user_id, sorted(touched_ids)) if touched_ids else []
+    existing_by_id = {memory.id: memory for memory in existing_rows}
 
-    async def _validate_existing_scope(operation: MemoryOperation, memory_id: str) -> MemoryData:
-        _validate_scope(operation.scope, operation.agent_id)
-        existing = await _existing(memory_id)
-        if existing is None:
-            raise ValueError(f"memory operation target not found: {memory_id}")
-        if existing.scope != operation.scope or existing.agent_id != operation.agent_id:
-            raise ValueError(f"memory operation scope does not match existing row {memory_id}")
-        return existing
-
-    # Validate every operation and, in the same pass, collect the final-state
-    # content of each archival add/update for batched embedding below. ``add``
-    # ops are fully validated at ``MemoryOperation`` construction; only
-    # update/delete need their target row resolved and scope-checked here. Core
-    # rows and deletes carry no vector; an archival→core update clears it.
+    # Validate every target against the single bulk-loaded snapshot and collect
+    # final archival content for the one embedding-provider batch below.
     archival_indices: list[int] = []
     archival_contents: list[str] = []
     for index, operation in enumerate(operations):
-        checked_operation_id: str | None = None
         final_content: str | None = None
         final_kind: MemoryKind | None = None
         if operation.action == "add":
@@ -422,12 +422,12 @@ async def apply_memory_operations(user_id: str, operations: list[MemoryOperation
         elif operation.action == "update":
             assert operation.id is not None
             checked_memory_id = operation.id
-            checked_operation_id = checked_memory_id
-            if checked_memory_id in touched_ids:
-                raise ValueError(f"duplicate memory operation for id {checked_memory_id}")
-            touched_ids.add(checked_memory_id)
             checked_kind = operation.kind
-            existing = await _validate_existing_scope(operation, checked_memory_id)
+            existing = existing_by_id.get(checked_memory_id)
+            if existing is None:
+                raise ValueError(f"memory operation target not found: {checked_memory_id}")
+            if existing.scope != operation.scope or existing.agent_id != operation.agent_id:
+                raise ValueError(f"memory operation scope does not match existing row {checked_memory_id}")
             if operation.content is not None and checked_kind is not None:
                 _validate_content(operation.content, checked_kind)
             elif operation.content is not None:
@@ -439,12 +439,11 @@ async def apply_memory_operations(user_id: str, operations: list[MemoryOperation
         elif operation.action == "delete":
             assert operation.id is not None
             checked_memory_id = operation.id
-            checked_operation_id = checked_memory_id
-            if checked_memory_id in touched_ids:
-                raise ValueError(f"duplicate memory operation for id {checked_memory_id}")
-            touched_ids.add(checked_memory_id)
-            await _validate_existing_scope(operation, checked_memory_id)
-        canonical_ids.append(checked_operation_id)
+            existing = existing_by_id.get(checked_memory_id)
+            if existing is None:
+                raise ValueError(f"memory operation target not found: {checked_memory_id}")
+            if existing.scope != operation.scope or existing.agent_id != operation.agent_id:
+                raise ValueError(f"memory operation scope does not match existing row {checked_memory_id}")
         if final_kind == "archival":
             assert final_content is not None
             archival_indices.append(index)
@@ -463,22 +462,41 @@ async def apply_memory_operations(user_id: str, operations: list[MemoryOperation
     # cover two near-identical NOVEL adds in one batch that match no existing row:
     # each probes clean, both insert, and the next consolidation pass re-merges
     # them.
+    dedup_probes = [
+        MemoryDedupProbeData(
+            operation_index=index,
+            scope=operations[index].scope,
+            agent_id=operations[index].agent_id,
+            query_embedding=embeddings_by_index[index],
+        )
+        for index in archival_indices
+        if operations[index].action == "add"
+    ]
+    nearest_by_index = await db.find_nearest_archival_batch(user_id, dedup_probes) if dedup_probes else {}
+
     dedup_targets: dict[int, str] = {}
     reserved_ids = set(touched_ids)
-    for index in archival_indices:
+    for index in (probe.operation_index for probe in dedup_probes):
         operation = operations[index]
-        if operation.action != "add":
+        nearest = nearest_by_index.get(index)
+        if nearest is None:
             continue
-        target_id = await _dedup_archival_add_target(
-            user_id,
-            scope=operation.scope,
-            agent_id=operation.agent_id,
-            content_embedding=embeddings_by_index[index],
-            excluded_ids=frozenset(reserved_ids),
+        target_id, similarity = nearest
+        if similarity < ARCHIVAL_DEDUP_COSINE_THRESHOLD or target_id in reserved_ids:
+            continue
+        dedup_targets[index] = target_id
+        reserved_ids.add(target_id)
+        logger.info(
+            "archival add deduplicated onto existing row",
+            event="memory_archival_dedup_redirect",
+            data={
+                "user_id": user_id,
+                "scope": operation.scope,
+                "agent_id": operation.agent_id,
+                "target_id": target_id,
+                "similarity": round(similarity, 4),
+            },
         )
-        if target_id is not None:
-            dedup_targets[index] = target_id
-            reserved_ids.add(target_id)
 
     mutations: list[MemoryMutationData] = []
     for index, (operation, canonical_id) in enumerate(zip(operations, canonical_ids, strict=True)):
@@ -495,10 +513,6 @@ async def apply_memory_operations(user_id: str, operations: list[MemoryOperation
                 dedup_redirect=redirect_id is not None,
             )
         )
-    if not mutations:
-        return []
-
-    db = await get_database()
     results = await db.apply_memory_operations(user_id, mutations)
     _invalidate_memory_prompt_cache(user_id)
     return results
