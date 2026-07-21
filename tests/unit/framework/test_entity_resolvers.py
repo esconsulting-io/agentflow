@@ -120,6 +120,27 @@ async def test_dynamic_mentions_with_identical_metadata_are_deduped():
 
 
 @pytest.mark.asyncio
+async def test_slack_entity_resolution_preserves_global_25_ref_cap():
+    received: list[list[dict]] = []
+
+    @entity_resolvers.entity_resolver("slack")
+    async def resolve_slack(refs: list[dict]):
+        received.append(refs)
+        return refs
+
+    refs = [
+        {"ref_system": "slack", "ref_type": "channel", "ref_id": f"C{index:03d}"}
+        for index in range(entity_resolvers.MAX_CONTEXT_REFS + 5)
+    ]
+
+    resolved = await entity_resolvers.resolve_entities(refs, db=_AvailabilityDb())
+
+    expected_ids = [f"C{index:03d}" for index in range(entity_resolvers.MAX_CONTEXT_REFS)]
+    assert [ref["ref_id"] for ref in received[0]] == expected_ids
+    assert [ref["ref_id"] for ref in resolved] == expected_ids
+
+
+@pytest.mark.asyncio
 async def test_disabled_builtin_mentions_are_not_resolved():
     called = False
 

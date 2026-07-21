@@ -845,15 +845,73 @@ class SlackIntegrationService:
             raise SlackInstallationDisabledError(f"Slack workspace {slack_team_id!r} is disabled.")
         return installation
 
-    async def get_installation_tokens(self, *, tenant_id: str, slack_team_id: str) -> SlackInstallationTokens:
-        installation = await self.require_enabled_installation(tenant_id=tenant_id, slack_team_id=slack_team_id)
-        bot_token = self._decrypt_token(installation.encrypted_bot_token, field_name="bot token")
+    def _decrypt_installation_tokens(
+        self,
+        *,
+        slack_team_id: str,
+        encrypted_bot_token: str | None,
+        encrypted_user_token: str | None,
+    ) -> SlackInstallationTokens:
+        bot_token = self._decrypt_token(encrypted_bot_token, field_name="bot token")
         if bot_token is None:
             raise RuntimeError(f"Slack workspace {slack_team_id!r} is missing its bot token.")
         return SlackInstallationTokens(
             bot_token=bot_token,
-            user_token=self._decrypt_token(installation.encrypted_user_token, field_name="user token"),
+            user_token=self._decrypt_token(encrypted_user_token, field_name="user token"),
         )
+
+    async def get_installation_tokens(self, *, tenant_id: str, slack_team_id: str) -> SlackInstallationTokens:
+        installation = await self.require_enabled_installation(tenant_id=tenant_id, slack_team_id=slack_team_id)
+        return self._decrypt_installation_tokens(
+            slack_team_id=slack_team_id,
+            encrypted_bot_token=installation.encrypted_bot_token,
+            encrypted_user_token=installation.encrypted_user_token,
+        )
+
+    async def get_enabled_installation_tokens_by_team(
+        self,
+        *,
+        tenant_id: str,
+        slack_team_ids: Iterable[str],
+    ) -> dict[str, SlackInstallationTokens]:
+        team_ids = sorted(
+            {_normalize_non_empty(team_id, field_name="slack_team_id", max_length=64) for team_id in slack_team_ids}
+        )
+        if not team_ids:
+            return {}
+
+        async with self._database_for_tenant(tenant_id) as db:
+            try:
+                async with db.async_session_factory() as session:
+                    result = await session.execute(
+                        sa.select(
+                            SlackInstallation.slack_team_id,
+                            SlackInstallation.is_enabled,
+                            SlackInstallation.encrypted_bot_token,
+                            SlackInstallation.encrypted_user_token,
+                        ).where(SlackInstallation.slack_team_id.in_(team_ids))
+                    )
+                    installations_by_team = {row.slack_team_id: row for row in result.all()}
+            except ProgrammingError as exc:
+                if sqlstate(exc) != PG_UNDEFINED_TABLE:
+                    raise
+                installations_by_team = {}
+
+        for team_id in team_ids:
+            installation = installations_by_team.get(team_id)
+            if installation is None:
+                raise SlackInstallationNotFoundError(f"Slack workspace {team_id!r} is not installed.")
+            if not bool(installation.is_enabled):
+                raise SlackInstallationDisabledError(f"Slack workspace {team_id!r} is disabled.")
+
+        return {
+            team_id: self._decrypt_installation_tokens(
+                slack_team_id=team_id,
+                encrypted_bot_token=installations_by_team[team_id].encrypted_bot_token,
+                encrypted_user_token=installations_by_team[team_id].encrypted_user_token,
+            )
+            for team_id in team_ids
+        }
 
     async def set_installation_enabled(
         self,

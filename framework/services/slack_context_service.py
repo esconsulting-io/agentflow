@@ -385,17 +385,17 @@ async def _get_direct_slack_entity_contexts(context_ids: list[dict[str, Any]]) -
     if not team_ids:
         return None
 
-    token_by_team: dict[str, str] = {}
     service = get_slack_integration_service()
     try:
-        for team_id in team_ids:
-            token_by_team[team_id] = (
-                await service.get_installation_tokens(tenant_id=tenant_id, slack_team_id=team_id)
-            ).bot_token
+        installation_tokens_by_team = await service.get_enabled_installation_tokens_by_team(
+            tenant_id=tenant_id,
+            slack_team_ids=team_ids,
+        )
     except (SlackIntegrationError, SlackInstallationNotFoundError, RuntimeError, ValueError) as exc:
-        logger.warning(f"Direct Slack context unavailable for tenant {tenant_id}: {exc}")
+        logger.warning(f"Direct Slack context unavailable for tenant {tenant_id}: {redact_text(str(exc))}")
         return None
 
+    token_by_team = {team_id: tokens.bot_token for team_id, tokens in installation_tokens_by_team.items()}
     entities: list[dict[str, Any]] = []
     seen_channel_ids: set[tuple[str, str]] = set()
     seen_user_ids: set[tuple[str, str]] = set()

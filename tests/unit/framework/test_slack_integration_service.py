@@ -14,6 +14,7 @@ from framework.services.conversation_service import ConversationService
 from framework.services.slack_integration_service import (
     SlackAppSettings,
     SlackInstallationDisabledError,
+    SlackInstallationNotFoundError,
     SlackInstallationTokens,
     SlackIntegrationService,
     SlackOAuthRedirectUriError,
@@ -281,6 +282,9 @@ class _ScalarResult:
     def scalar_one_or_none(self):
         return self._row
 
+    def all(self):
+        return list(self._row)
+
 
 class _LookupSession:
     def __init__(self, row):
@@ -409,6 +413,140 @@ async def test_get_installation_lookup_returns_workspace_row() -> None:
     found = await service.get_installation(tenant_id="tenant-a", slack_team_id="T123")
 
     assert found is row
+    assert len(session.statements) == 1
+
+
+@pytest.mark.asyncio
+async def test_enabled_installation_tokens_batch_unique_teams_in_one_query() -> None:
+    rows = [
+        SimpleNamespace(
+            slack_team_id="T456",
+            is_enabled=True,
+            encrypted_bot_token="cipher-bot-b",
+            encrypted_user_token=None,
+        ),
+        SimpleNamespace(
+            slack_team_id="T123",
+            is_enabled=True,
+            encrypted_bot_token="cipher-bot-a",
+            encrypted_user_token="cipher-user-a",
+        ),
+    ]
+    session = _LookupSession(rows)
+    service = SlackIntegrationService()
+    service._encryption = SimpleNamespace(
+        decrypt=lambda value: {
+            "cipher-bot-a": "xoxb-team-a",
+            "cipher-user-a": "xoxp-team-a",
+            "cipher-bot-b": "xoxb-team-b",
+        }[value]
+    )
+
+    @contextlib.asynccontextmanager
+    async def fake_database_for_tenant(tenant_id: str):
+        assert tenant_id == "tenant-a"
+        yield _LookupDatabase(session)
+
+    service._database_for_tenant = fake_database_for_tenant  # type: ignore[method-assign]
+
+    tokens_by_team = await service.get_enabled_installation_tokens_by_team(
+        tenant_id="tenant-a",
+        slack_team_ids=["T456", "T123", "T456", "T123"],
+    )
+
+    assert tokens_by_team == {
+        "T123": SlackInstallationTokens(bot_token="xoxb-team-a", user_token="xoxp-team-a"),
+        "T456": SlackInstallationTokens(bot_token="xoxb-team-b"),
+    }
+    assert len(session.statements) == 1
+    compiled = str(session.statements[0].compile(dialect=postgresql.dialect(), compile_kwargs={"literal_binds": True}))
+    assert "slack_installations.slack_team_id IN ('T123', 'T456')" in compiled
+    assert "slack_installations.is_enabled" in compiled
+    assert "slack_installations.slack_team_name" not in compiled
+
+
+@pytest.mark.asyncio
+async def test_enabled_installation_tokens_batch_preserves_missing_and_disabled_errors() -> None:
+    session = _LookupSession(
+        [
+            SimpleNamespace(
+                slack_team_id="T123",
+                is_enabled=True,
+                encrypted_bot_token="cipher-bot-a",
+                encrypted_user_token=None,
+            ),
+            SimpleNamespace(
+                slack_team_id="T456",
+                is_enabled=False,
+                encrypted_bot_token="cipher-bot-b",
+                encrypted_user_token=None,
+            ),
+        ]
+    )
+    service = SlackIntegrationService()
+
+    @contextlib.asynccontextmanager
+    async def fake_database_for_tenant(tenant_id: str):
+        assert tenant_id == "tenant-a"
+        yield _LookupDatabase(session)
+
+    service._database_for_tenant = fake_database_for_tenant  # type: ignore[method-assign]
+
+    with pytest.raises(SlackInstallationDisabledError, match="'T456'.*disabled"):
+        await service.get_enabled_installation_tokens_by_team(
+            tenant_id="tenant-a",
+            slack_team_ids=["T123", "T456"],
+        )
+
+    with pytest.raises(SlackInstallationNotFoundError, match="'T789'.*not installed"):
+        await service.get_enabled_installation_tokens_by_team(
+            tenant_id="tenant-a",
+            slack_team_ids=["T123", "T789"],
+        )
+
+    assert len(session.statements) == 2
+
+
+@pytest.mark.asyncio
+async def test_enabled_installation_tokens_batch_fails_atomically_on_decryption_error() -> None:
+    session = _LookupSession(
+        [
+            SimpleNamespace(
+                slack_team_id="T123",
+                is_enabled=True,
+                encrypted_bot_token="cipher-bot-a",
+                encrypted_user_token=None,
+            ),
+            SimpleNamespace(
+                slack_team_id="T456",
+                is_enabled=True,
+                encrypted_bot_token="invalid-ciphertext",
+                encrypted_user_token=None,
+            ),
+        ]
+    )
+    service = SlackIntegrationService()
+
+    def decrypt(value: str) -> str:
+        if value == "invalid-ciphertext":
+            raise ValueError("invalid ciphertext")
+        return "xoxb-team-a"
+
+    service._encryption = SimpleNamespace(decrypt=decrypt)
+
+    @contextlib.asynccontextmanager
+    async def fake_database_for_tenant(tenant_id: str):
+        assert tenant_id == "tenant-a"
+        yield _LookupDatabase(session)
+
+    service._database_for_tenant = fake_database_for_tenant  # type: ignore[method-assign]
+
+    with pytest.raises(RuntimeError, match="Slack bot token could not be decrypted"):
+        await service.get_enabled_installation_tokens_by_team(
+            tenant_id="tenant-a",
+            slack_team_ids=["T123", "T456"],
+        )
+
     assert len(session.statements) == 1
 
 

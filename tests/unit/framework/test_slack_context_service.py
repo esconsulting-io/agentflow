@@ -4,6 +4,10 @@ import httpx
 import pytest
 
 from framework.services import slack_context_service
+from framework.services.slack_integration_service import (
+    SlackInstallationDisabledError,
+    SlackInstallationNotFoundError,
+)
 
 
 def test_workspace_metadata_fields_rejects_non_dict_values():
@@ -146,10 +150,10 @@ async def test_slack_context_uses_direct_api_for_standalone_refs(monkeypatch):
             raise AssertionError(f"Unexpected Slack API method {method}")
 
     class FakeService:
-        async def get_installation_tokens(self, tenant_id, slack_team_id):
+        async def get_enabled_installation_tokens_by_team(self, tenant_id, slack_team_ids):
             assert tenant_id == "tenant-a"
-            assert slack_team_id == "T123"
-            return SimpleNamespace(bot_token="xoxb-token")
+            assert slack_team_ids == ["T123"]
+            return {"T123": SimpleNamespace(bot_token="xoxb-token")}
 
     async def fail_execute_graphql(*_args, **_kwargs):
         raise AssertionError("direct Slack refs should not call GraphQL")
@@ -202,6 +206,138 @@ async def test_slack_context_uses_direct_api_for_standalone_refs(monkeypatch):
     assert "Launch brief" in result[2]["content"]
     assert "files.slack.com" not in result[2]["content"]
     assert [call[0] for call in calls] == ["conversations.history", "users.info", "users.info", "files.info"]
+
+
+@pytest.mark.asyncio
+async def test_direct_slack_context_routes_multiple_team_tokens_from_one_bulk_lookup(monkeypatch):
+    slack_calls = []
+    bulk_calls = []
+
+    class FakeResponse:
+        def __init__(self, file_id):
+            self._file_id = file_id
+
+        def raise_for_status(self):
+            return None
+
+        def json(self):
+            return {"ok": True, "file": {"id": self._file_id, "title": f"File {self._file_id}"}}
+
+    class FakeAsyncClient:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, _exc_type, _exc, _traceback):
+            return False
+
+        async def get(self, url, headers=None, params=None):
+            assert url.endswith("/files.info")
+            slack_calls.append((headers, params))
+            return FakeResponse(params["file"])
+
+    class FakeService:
+        async def get_enabled_installation_tokens_by_team(self, tenant_id, slack_team_ids):
+            bulk_calls.append((tenant_id, slack_team_ids))
+            return {
+                "T123": SimpleNamespace(bot_token="xoxb-team-a"),
+                "T456": SimpleNamespace(bot_token="xoxb-team-b"),
+            }
+
+    monkeypatch.setattr(slack_context_service, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(slack_context_service, "get_slack_integration_service", lambda: FakeService())
+    monkeypatch.setattr(slack_context_service.httpx, "AsyncClient", FakeAsyncClient)
+
+    result = await slack_context_service.get_slack_entity_contexts(
+        [
+            {
+                "ref_system": "slack",
+                "ref_type": "file",
+                "ref_id": "F456",
+                "label": "Team B file",
+                "metadata": {"team_id": "T456"},
+            },
+            {
+                "ref_system": "slack",
+                "ref_type": "file",
+                "ref_id": "F123",
+                "label": "Team A file",
+                "metadata": {"team_id": "T123"},
+            },
+            {
+                "ref_system": "slack",
+                "ref_type": "file",
+                "ref_id": "F123",
+                "label": "Duplicate team A file",
+                "metadata": {"team_id": "T123"},
+            },
+        ]
+    )
+
+    assert bulk_calls == [("tenant-a", ["T123", "T456"])]
+    assert slack_calls == [
+        ({"Authorization": "Bearer xoxb-team-b"}, {"file": "F456"}),
+        ({"Authorization": "Bearer xoxb-team-a"}, {"file": "F123"}),
+    ]
+    assert [entity["id"] for entity in result] == ["F456", "F123"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "bulk_error",
+    [
+        SlackInstallationNotFoundError("Slack workspace is not installed."),
+        SlackInstallationDisabledError("Slack workspace is disabled."),
+        RuntimeError("Slack bot token could not be decrypted: access_token=xoxb-secret"),
+    ],
+    ids=["missing", "disabled", "decryption"],
+)
+async def test_direct_slack_context_bulk_failure_falls_back_atomically_and_redacts(
+    monkeypatch,
+    caplog,
+    bulk_error,
+):
+    calls = []
+
+    class FakeService:
+        async def get_enabled_installation_tokens_by_team(self, tenant_id, slack_team_ids):
+            calls.append((tenant_id, slack_team_ids))
+            raise bulk_error
+
+    class FailAsyncClient:
+        def __init__(self, *args, **kwargs):
+            raise AssertionError("partial direct Slack hydration must not start")
+
+    monkeypatch.setattr(slack_context_service, "get_current_tenant", lambda: "tenant-a")
+    monkeypatch.setattr(slack_context_service, "get_slack_integration_service", lambda: FakeService())
+    monkeypatch.setattr(slack_context_service.httpx, "AsyncClient", FailAsyncClient)
+
+    result = await slack_context_service.get_slack_entity_contexts(
+        [
+            {
+                "ref_system": "slack",
+                "ref_type": "file",
+                "ref_id": "F123",
+                "label": "Team A file",
+                "metadata": {"team_id": "T123"},
+            },
+            {
+                "ref_system": "slack",
+                "ref_type": "file",
+                "ref_id": "F456",
+                "label": "Team B file",
+                "metadata": {"team_id": "T456"},
+            },
+        ]
+    )
+
+    assert calls == [("tenant-a", ["T123", "T456"])]
+    assert [entity["id"] for entity in result] == ["F123", "F456"]
+    assert "xoxb-secret" not in caplog.text
+    if type(bulk_error) is RuntimeError:
+        assert "access_token=[REDACTED]" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -341,10 +477,10 @@ async def test_direct_slack_context_skips_failed_user_ref(monkeypatch):
             raise AssertionError(f"Unexpected Slack API method {method}")
 
     class FakeService:
-        async def get_installation_tokens(self, tenant_id, slack_team_id):
+        async def get_enabled_installation_tokens_by_team(self, tenant_id, slack_team_ids):
             assert tenant_id == "tenant-a"
-            assert slack_team_id == "T123"
-            return SimpleNamespace(bot_token="xoxb-token")
+            assert slack_team_ids == ["T123"]
+            return {"T123": SimpleNamespace(bot_token="xoxb-token")}
 
     monkeypatch.setattr(slack_context_service, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(slack_context_service, "get_slack_integration_service", lambda: FakeService())
@@ -405,10 +541,10 @@ async def test_direct_slack_context_skips_entries_without_team_id(monkeypatch):
             raise AssertionError(f"Unexpected Slack API method {method}")
 
     class FakeService:
-        async def get_installation_tokens(self, tenant_id, slack_team_id):
+        async def get_enabled_installation_tokens_by_team(self, tenant_id, slack_team_ids):
             assert tenant_id == "tenant-a"
-            assert slack_team_id == "T123"
-            return SimpleNamespace(bot_token="xoxb-token")
+            assert slack_team_ids == ["T123"]
+            return {"T123": SimpleNamespace(bot_token="xoxb-token")}
 
     monkeypatch.setattr(slack_context_service, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(slack_context_service, "get_slack_integration_service", lambda: FakeService())
@@ -473,10 +609,10 @@ async def test_direct_slack_channel_context_survives_profile_http_error(monkeypa
             raise AssertionError(f"Unexpected Slack API method {method}")
 
     class FakeService:
-        async def get_installation_tokens(self, tenant_id, slack_team_id):
+        async def get_enabled_installation_tokens_by_team(self, tenant_id, slack_team_ids):
             assert tenant_id == "tenant-a"
-            assert slack_team_id == "T123"
-            return SimpleNamespace(bot_token="xoxb-token")
+            assert slack_team_ids == ["T123"]
+            return {"T123": SimpleNamespace(bot_token="xoxb-token")}
 
     monkeypatch.setattr(slack_context_service, "get_current_tenant", lambda: "tenant-a")
     monkeypatch.setattr(slack_context_service, "get_slack_integration_service", lambda: FakeService())
