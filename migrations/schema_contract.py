@@ -39,6 +39,7 @@ class ExternallyOwnedObject:
     owner: SchemaObjectOwner
     reason: str
     expected_type: str | None = None
+    expected_generated_expression: str | None = None
 
     @property
     def key(self) -> tuple[SchemaObjectKind, str, str]:
@@ -59,8 +60,17 @@ def _migration_column(
     reason: str,
     *,
     expected_type: str | None = None,
+    expected_generated_expression: str | None = None,
 ) -> ExternallyOwnedObject:
-    return ExternallyOwnedObject("column", table_name, name, "migration", reason, expected_type)
+    return ExternallyOwnedObject(
+        "column",
+        table_name,
+        name,
+        "migration",
+        reason,
+        expected_type,
+        expected_generated_expression,
+    )
 
 
 # These tables deliberately began as raw-SQL or migration-local persistence
@@ -84,14 +94,32 @@ EXTERNALLY_OWNED_OBJECTS: tuple[ExternallyOwnedObject, ...] = (
     _migration_column(
         "kb_documents",
         "embedding",
-        "pgvector dimension is migration-owned and not represented by the dimensionless ORM type",
+        "pgvector dimension is mirrored by metadata and catalog-checked against migration history",
         expected_type="vector(1536)",
     ),
     _migration_column(
         "memories",
         "content_embedding",
-        "hybrid-recall vector DDL and dimension are migration-owned",
+        "hybrid-recall vector dimension is mirrored by metadata and catalog-checked against migration history",
         expected_type="vector(1536)",
+    ),
+    _migration_column(
+        "conversation_parts",
+        "content_tsvector",
+        "generated expression is catalog-compared because Alembic cannot pass Computed defaults to a custom comparator",
+        expected_generated_expression="to_tsvector('english'::regconfig, COALESCE(content, ''::text))",
+    ),
+    _migration_column(
+        "kb_documents",
+        "content_tsvector",
+        "generated expression is catalog-compared because Alembic cannot pass Computed defaults to a custom comparator",
+        expected_generated_expression="to_tsvector('english'::regconfig, content)",
+    ),
+    _migration_column(
+        "memories",
+        "content_tsvector",
+        "generated expression is catalog-compared because Alembic cannot pass Computed defaults to a custom comparator",
+        expected_generated_expression="to_tsvector('english'::regconfig, content)",
     ),
     _migration_index("agents", "uq_agents_name_ci", "case-insensitive expression index"),
     _migration_index("conversations", "idx_conversations_active_updated_at", "partial descending hot-path index"),
@@ -174,11 +202,16 @@ def include_object(
     reflected: bool,
     compare_to: SchemaItem | None,
 ) -> bool:
-    """Exclude only registered reflected-only objects from generated DDL."""
+    """Exclude registered reflected-only objects and catalog-compared generated columns."""
     del name
+    location = _object_location(object_, type_)
+    if (reflected or compare_to is not None) and location is not None and type_ == "column":
+        table_name, object_name = location
+        entry = _OWNERSHIP_BY_KEY.get((type_, table_name, object_name))
+        if entry is not None and entry.expected_generated_expression is not None:
+            return False
     if not reflected or compare_to is not None:
         return True
-    location = _object_location(object_, type_)
     if location is None or type_ not in {"table", "column", "index"}:
         return True
     table_name, object_name = location
@@ -216,6 +249,11 @@ def _normalize_server_default(value: str | None) -> str | None:
     if numeric_or_boolean_literal is not None:
         normalized = numeric_or_boolean_literal.group(1).lower()
     return normalized
+
+
+def _normalize_generated_expression(value: str) -> str:
+    normalized = re.sub(r"::(?:regconfig|text)\b", "", value, flags=re.IGNORECASE)
+    return re.sub(r"\s+", "", normalized).lower()
 
 
 def compare_server_default(
@@ -265,6 +303,25 @@ def validate_contract(metadata: MetaData) -> list[str]:
             issues.append(f"ownership entry has no modeled or externally owned table: {entry.table_name}.{entry.name}")
         if entry.expected_type is not None and entry.kind != "column":
             issues.append(f"expected_type is only valid for columns: {entry.table_name}.{entry.name}")
+        if entry.expected_generated_expression is not None:
+            if entry.kind != "column":
+                issues.append(
+                    f"expected_generated_expression is only valid for columns: {entry.table_name}.{entry.name}"
+                )
+            elif entry.table_name in metadata.tables:
+                column = metadata.tables[entry.table_name].columns.get(entry.name)
+                if column is None or column.computed is None:
+                    issues.append(
+                        f"generated-expression ownership entry has no computed metadata column: "
+                        f"{entry.table_name}.{entry.name}"
+                    )
+                elif _normalize_generated_expression(str(column.computed.sqltext)) != _normalize_generated_expression(
+                    entry.expected_generated_expression
+                ):
+                    issues.append(
+                        f"unexpected metadata generated expression for {entry.table_name}.{entry.name}: "
+                        f"expected {entry.expected_generated_expression}, found {column.computed.sqltext}"
+                    )
     return sorted(issues)
 
 
@@ -286,23 +343,33 @@ def catalog_contract_issues(connection: Connection, *, schema: str = "public") -
         sa.text(
             """
             SELECT 'table' AS kind, table_class.relname AS table_name,
-                   table_class.relname AS object_name, NULL::text AS formatted_type
+                   table_class.relname AS object_name, NULL::text AS formatted_type,
+                   NULL::text AS generated_expression
               FROM pg_catalog.pg_class AS table_class
               JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = table_class.relnamespace
              WHERE namespace.nspname = :schema AND table_class.relkind IN ('r', 'p')
             UNION ALL
             SELECT 'column' AS kind, table_class.relname AS table_name,
                    attribute.attname AS object_name,
-                   pg_catalog.format_type(attribute.atttypid, attribute.atttypmod) AS formatted_type
+                   pg_catalog.format_type(attribute.atttypid, attribute.atttypmod) AS formatted_type,
+                   CASE
+                       WHEN attribute.attgenerated <> ''
+                       THEN pg_catalog.pg_get_expr(attribute_default.adbin, attribute_default.adrelid)
+                       ELSE NULL
+                   END AS generated_expression
               FROM pg_catalog.pg_attribute AS attribute
               JOIN pg_catalog.pg_class AS table_class ON table_class.oid = attribute.attrelid
               JOIN pg_catalog.pg_namespace AS namespace ON namespace.oid = table_class.relnamespace
+              LEFT JOIN pg_catalog.pg_attrdef AS attribute_default
+                ON attribute_default.adrelid = attribute.attrelid
+               AND attribute_default.adnum = attribute.attnum
              WHERE namespace.nspname = :schema
                AND table_class.relkind IN ('r', 'p')
                AND attribute.attnum > 0 AND NOT attribute.attisdropped
             UNION ALL
             SELECT 'index' AS kind, table_class.relname AS table_name,
-                   index_class.relname AS object_name, NULL::text AS formatted_type
+                   index_class.relname AS object_name, NULL::text AS formatted_type,
+                   NULL::text AS generated_expression
               FROM pg_catalog.pg_index AS index_entry
               JOIN pg_catalog.pg_class AS index_class ON index_class.oid = index_entry.indexrelid
               JOIN pg_catalog.pg_class AS table_class ON table_class.oid = index_entry.indrelid
@@ -312,17 +379,30 @@ def catalog_contract_issues(connection: Connection, *, schema: str = "public") -
         ),
         {"schema": schema},
     )
-    catalog = {(row.kind, row.table_name, row.object_name): row.formatted_type for row in rows}
+    catalog = {
+        (row.kind, row.table_name, row.object_name): (row.formatted_type, row.generated_expression) for row in rows
+    }
 
     issues: list[str] = []
     for entry in EXTERNALLY_OWNED_OBJECTS:
-        actual_type = catalog.get(entry.key)
         if entry.key not in catalog:
             issues.append(f"missing {entry.owner}-owned {entry.kind}: {entry.table_name}.{entry.name}")
-        elif entry.expected_type is not None and actual_type != entry.expected_type:
+            continue
+        actual = catalog[entry.key]
+        actual_type, actual_generated_expression = actual
+        if entry.expected_type is not None and actual_type != entry.expected_type:
             issues.append(
                 f"unexpected type for {entry.owner}-owned column {entry.table_name}.{entry.name}: "
                 f"expected {entry.expected_type}, found {actual_type}"
+            )
+        if entry.expected_generated_expression is not None and (
+            actual_generated_expression is None
+            or _normalize_generated_expression(actual_generated_expression)
+            != _normalize_generated_expression(entry.expected_generated_expression)
+        ):
+            issues.append(
+                f"unexpected generated expression for {entry.owner}-owned column {entry.table_name}.{entry.name}: "
+                f"expected {entry.expected_generated_expression}, found {actual_generated_expression}"
             )
     return sorted(issues)
 
