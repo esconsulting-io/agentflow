@@ -2282,6 +2282,25 @@ class PostgreSQLDatabase(
             logger.error(f"Failed to get artifacts for conversation {conversation_id}: {e}")
             raise
 
+    async def get_artifacts_by_ids(
+        self,
+        conversation_id: str,
+        artifact_ids: Sequence[str],
+    ) -> list[ArtifactData]:
+        """Get referenced artifacts scoped to a conversation."""
+        try:
+            async with self.async_session_factory() as session:
+                stmt = select(ArtifactInstance).where(
+                    ArtifactInstance.conversation_id == conversation_id,
+                    ArtifactInstance.id.in_(artifact_ids),
+                )
+                result = await session.execute(stmt)
+                return [self._artifact_to_data(artifact) for artifact in result.scalars().all()]
+
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get artifacts by ID for conversation {conversation_id}: {e}")
+            raise
+
     async def get_artifacts_by_type(
         self,
         artifact_type: str,
@@ -2304,42 +2323,6 @@ class PostgreSQLDatabase(
 
         except SQLAlchemyError as e:
             logger.error(f"Failed to get artifacts for type {artifact_type} conversation {conversation_id}: {e}")
-            raise
-
-    async def get_artifacts_by_creator_part_ids(
-        self,
-        conversation_id: str,
-        part_ids: Sequence[str],
-        *,
-        exclude_artifact_types: Sequence[str] = (),
-    ) -> list[ArtifactData]:
-        """Artifacts a conversation whose creating or updating part is in ``part_ids``.
-
-        Filters in SQL so a long-lived conversation's full artifact history is
-        never materialized — only the run's artifacts are read.
-        Ordered by ``(created_at, id)`` ascending.
-        """
-        if not part_ids:
-            return []
-        try:
-            async with self.async_session_factory() as session:
-                ids = tuple(part_ids)
-                filters: list[Any] = [
-                    ArtifactInstance.conversation_id == conversation_id,
-                    or_(
-                        ArtifactInstance.created_by_part_id.in_(ids),
-                        ArtifactInstance.updated_by_part_id.in_(ids),
-                    ),
-                ]
-                if exclude_artifact_types:
-                    filters.append(~ArtifactInstance.artifact_type.in_(tuple(exclude_artifact_types)))
-                stmt = (
-                    select(ArtifactInstance).where(*filters).order_by(ArtifactInstance.created_at, ArtifactInstance.id)
-                )
-                result = await session.execute(stmt)
-                return [self._artifact_to_data(a) for a in result.scalars().all()]
-        except SQLAlchemyError as e:
-            logger.error(f"Failed to get artifacts by creator part ids for conversation {conversation_id}: {e}")
             raise
 
     def _artifact_list_filters(

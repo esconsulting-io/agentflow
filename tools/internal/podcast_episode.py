@@ -1,4 +1,4 @@
-"""Tool for producing inline podcast episode artifacts with xAI TTS."""
+"""Tool for producing durable podcast episode artifacts with xAI TTS."""
 
 from __future__ import annotations
 
@@ -39,7 +39,6 @@ from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
 from framework.services.tenant_llm_service import TenantModelPolicyError, resolve_tenant_api_key, resolve_tenant_model
-from framework.tools.artifact_output import ARTIFACT_OUTPUT_KIND
 from framework.utils.serialization import safe_json_loads
 
 logger = get_logger()
@@ -566,7 +565,7 @@ def _stitch_mp3_segments(chunks: list[bytes]) -> tuple[bytes, float]:
     name=_TOOL_NAME,
     label="Create Podcast Episode",
     description=(
-        "Create a durable inline podcast episode artifact with generated MP3 audio and a transcript. "
+        "Create a durable podcast episode artifact with generated MP3 audio and a transcript, then return its ID. "
         "Use for short briefing, explainer, recap, or narrative audio up to 10 minutes."
     ),
     tags=["artifact", "audio", "podcast", "tts"],
@@ -680,7 +679,6 @@ async def create_podcast_episode(
             index=0,
             progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
             owner_label=_TOOL_NAME,
-            presentation_kind=ARTIFACT_OUTPUT_KIND,
         )
         content = await _generate_script(
             brief=brief,
@@ -694,7 +692,9 @@ async def create_podcast_episode(
             voice_b_id=host_b_voice,
             reasoning_effort=None,
         )
-        await ArtifactService.update_artifact_content(artifact_id, content, message_id)
+        scripted_artifact = await ArtifactService.update_artifact_content(artifact_id, content, message_id)
+        if scripted_artifact is None:
+            raise RuntimeError(f"Artifact {artifact_id} disappeared before its script was saved")
         content_before_audio = dict(content)
 
         yield await advance_artifact_progress(
@@ -703,8 +703,6 @@ async def create_podcast_episode(
             1,
             progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
             owner_label=_TOOL_NAME,
-            presentation_kind=ARTIFACT_OUTPUT_KIND,
-            segment_count=len(content["script"]),
         )
         api_key = await _resolve_xai_api_key(tenant)
         chunks = await _synthesize_segments(content, api_key=api_key, language=language_code)
@@ -715,7 +713,6 @@ async def create_podcast_episode(
             2,
             progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
             owner_label=_TOOL_NAME,
-            presentation_kind=ARTIFACT_OUTPUT_KIND,
         )
         audio_bytes, duration_seconds = await asyncio.to_thread(_stitch_mp3_segments, chunks)
 
@@ -725,7 +722,6 @@ async def create_podcast_episode(
             3,
             progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
             owner_label=_TOOL_NAME,
-            presentation_kind=ARTIFACT_OUTPUT_KIND,
         )
         filename = f"{_slugify(content['title'])}.mp3"
         result = await ingest_bytes(
@@ -748,25 +744,27 @@ async def create_podcast_episode(
             "size_bytes": result["size"],
         }
         content = {**content, **audio_content_delta}
-        await ArtifactService.merge_artifact_content(
+        merged_artifact = await ArtifactService.merge_artifact_content(
             artifact_id,
             audio_content_delta,
             message_id,
             base_content=content_before_audio,
         )
+        if merged_artifact is None:
+            raise RuntimeError(f"Artifact {artifact_id} disappeared before audio was saved")
         yield await advance_artifact_progress(
             artifact_id,
             _ARTIFACT_TYPE,
             4,
             progress_updates=_PODCAST_EPISODE_PROGRESS_UPDATES,
             owner_label=_TOOL_NAME,
-            presentation_kind=ARTIFACT_OUTPUT_KIND,
-            duration_seconds=duration_seconds,
         )
-        await ArtifactService.update_artifact_state(
+        completed_artifact = await ArtifactService.update_artifact_state(
             artifact_id,
             {"stream_status": "complete", "status_label": None, "progress_phase": None},
         )
+        if completed_artifact is None:
+            raise RuntimeError(f"Artifact {artifact_id} disappeared while marking it complete")
     except (asyncio.CancelledError, GeneratorExit):
         await mark_artifact_cancelled(artifact_id)
         raise
@@ -777,17 +775,22 @@ async def create_podcast_episode(
             event="podcast_episode.creation_failed",
             data={"artifact_id": artifact_id, "error": safe_error},
         )
-        await ArtifactService.update_artifact_state(
-            artifact_id,
-            {"stream_status": "error", "status_label": safe_error[:160]},
-        )
+        try:
+            await ArtifactService.update_artifact_state(
+                artifact_id,
+                {"stream_status": "error", "status_label": "Podcast generation failed"},
+            )
+        except Exception as cleanup_error:  # noqa: BLE001 - preserve the creation failure
+            logger.warning(
+                "Failed to mark incomplete podcast artifact as errored",
+                event="podcast_episode.cleanup_failed",
+                data={"artifact_id": artifact_id, "error": redact_text(str(cleanup_error))},
+            )
         raise
 
     yield {
-        "kind": ARTIFACT_OUTPUT_KIND,
         "type": "podcast_episode_result",
-        "artifact_id": artifact_id,
-        "artifact_type": _ARTIFACT_TYPE,
+        "artifact_ids": [artifact_id],
         "title": content["title"],
         "audio_file_id": content["audio_file_id"],
         "duration_seconds": content["duration_seconds"],

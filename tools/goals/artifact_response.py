@@ -160,7 +160,7 @@ async def wait_for_artifact_response(
         "status": "waiting",
         "goal_id": result.goal.id,
         "goal_version": result.goal.version,
-        "artifact_id": artifact.id,
+        "artifact_ids": [artifact.id],
         "artifact_type": artifact.artifact_type,
         "summary": summary,
     }

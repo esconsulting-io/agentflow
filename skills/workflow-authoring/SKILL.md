@@ -54,12 +54,13 @@ contract supplies the workflow type and every node and edge field; otherwise use
 2. Load the reference for the selected trigger and follow its exact catalog, configuration, and verification rules.
 3. For an agentic playbook, load `references/agent-playbooks.md` and select only the capabilities the instructions
    require.
-4. Call `create_automation`; it always creates a draft. Use `instructions` for an agentic playbook or exact `nodes`
-   and `edges` for a deterministic graph, never both.
+4. Call `create_automation`; it always creates a draft. Keep the returned `artifact_ids` entry for presentation. Use
+   `instructions` for an agentic playbook or exact `nodes` and `edges` for a deterministic graph, never both.
 5. Call `get_automation` with the returned `journeyUuid`. Verify the name, object type, workflow type, draft status,
    Agent Request or graph, and the single `agent-automation-trigger` against the requested contract.
-6. If readback differs, keep the automation unlaunched and report the mismatch. Otherwise summarize when it runs,
-   what it listens to, what it can do, where output goes, and that it remains a draft.
+6. If readback differs, keep the automation unlaunched and report the mismatch. Otherwise include
+   `<artifact ref="RETURNED_ID" />` so the user can review the draft, then summarize when it runs, what it listens to,
+   what it can do, where output goes, and that it remains a draft.
 7. Launch only after the user confirms the persisted specification.
 
 ## Existing Automations

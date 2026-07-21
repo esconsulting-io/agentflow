@@ -17,7 +17,6 @@ from framework.artifacts.progress import artifact_result_delta_payload
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
 from framework.services.artifact_service import ArtifactService
-from framework.tools.artifact_output import ARTIFACT_OUTPUT_KIND
 from tools.internal.plan_contract import (
     MAX_PLAN_STEP_CONTENT_CHARS,
     MAX_PLAN_STEPS,
@@ -107,8 +106,8 @@ async def planning(
     Generate a structured, user-visible plan for a task that requires multiple steps.
 
     You author the plan directly: pass a short title and the ordered step bodies. The
-    plan persists as a living artifact the user sees in the sidebar and that you advance
-    with `update_plan` (which keys on the `artifact_id` returned here).
+    plan persists as a living artifact that you can present and advance with `update_plan`
+    (which keys on the sole ID returned in `artifact_ids`).
 
     Args:
         title: Short label for the plan — a task name, not a sentence. Good:
@@ -119,7 +118,7 @@ async def planning(
             typical task.
 
     Returns:
-        An ArtifactOutput with the plan handle, version, title, and steps.
+        The plan summary plus ``artifact_ids`` containing the plan reference.
     """
     title = _validate_title(title)
     step_bodies = _validate_steps(steps)
@@ -140,22 +139,18 @@ async def planning(
         validate_content=False,
     )
 
-    if live_payload := artifact_result_delta_payload(
+    yield artifact_result_delta_payload(
         artifact=artifact,
         artifact_id=artifact.id,
         artifact_type=PLAN_ARTIFACT_TYPE,
         conversation_id=conversation_id,
         content=content,
-        presentation_kind=ARTIFACT_OUTPUT_KIND,
-    ):
-        yield live_payload
+    )
 
     logger.debug(f"Created plan artifact {artifact.id} with {len(step_bodies)} steps")
 
     yield {
-        "kind": ARTIFACT_OUTPUT_KIND,
-        "artifact_id": artifact.id,
-        "artifact_type": PLAN_ARTIFACT_TYPE,
+        "artifact_ids": [artifact.id],
         "version": PLAN_VERSION,
         "title": title,
         "steps": content["steps"],

@@ -215,10 +215,18 @@ declare the artifact via `@artifact` in `artifacts/<type>/ARTIFACT.py`, and add 
 `register_cached_tool(tool_name="...", summarizer=summarize)` call so the artifact summarizer doubles as the
 tool-result cache summarizer.
 
-Tools that need live inline progress can yield structured payloads from `framework.tools.progress`:
+Tools that need live progress or artifact cache updates can yield structured payloads from `framework.tools.progress`:
 `ToolProgress`, `ToolResultDelta`, `ArtifactProgress`, or `ArtifactResultDelta`. Async-generator tools can return an
 `AwaitableToolStream` from `framework.tools.streaming` so the runtime streams live chunks while direct callers can
 `await` the wrapper and receive the final non-live result.
+
+Tools never choose artifact presentation. A tool that creates or updates durable artifacts returns their exact IDs in
+an ordinary `artifact_ids: list[str]` result field; it may return any number of IDs alongside other compact result
+data. `ArtifactProgress` and `ArtifactResultDelta` keep persisted artifact state and frontend caches current but do not
+mount a renderer, open a panel, or make the IDs cross an agent boundary. Any agent may inspect/process those artifacts
+and chooses which ones to include in its response with `<artifact ref="art_xxx" />`. That response marker selects the
+registered inline or panel renderer. In delegated execution it also carries the exact ID to the parent; omitted IDs
+remain local to the child. The same rule applies to root agents, sub-agents, and independently visible agent threads.
 
 `tools/attachments/save_as_file.py` provides the MainAgent `save_as_file` tool. It converts self-generated artifact
 refs (`art_*` for reports, magazines, and warehouse query results) or cached query refs (`cr_*`) into attachment
@@ -322,7 +330,8 @@ tenant `artifacts` table:
   conversation marker until one of the named actions is recorded.
 - `stream_progress`, `stream_result`, `progress_updates=(ProgressPhrase(...),)`,
   `progress_update_interval_bytes`, `auto_open`, and `display_mode` configure live
-  `ArtifactProgress` deltas and the inline / panel / canvas frontend hint.
+  `ArtifactProgress` deltas and how a registered artifact marker renders. They do not make a producing tool present
+  the artifact; the agent response must contain `<artifact ref="art_xxx" />`.
   The same `progress_updates=(ProgressPhrase(...),)` field also exists on `@tool`
   and `@sub_agent` (time-based cadence via `progress_update_interval_seconds`);
   see `.cursor/rules/08-status-progress.mdc`.

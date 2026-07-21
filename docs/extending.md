@@ -103,11 +103,13 @@ def summarize(content):
 
 Three facets, one declaration:
 - **Decorator kwargs** — type metadata (label, icon, actions, status labels, display mode)
-- **Streaming hints** — `stream_progress` emits declared `ProgressPhrase` statuses while generation runs, `stream_result` controls partial result persistence, and `auto_open` controls when the frontend may open the artifact surface.
+- **Streaming hints** — `stream_progress` emits declared `ProgressPhrase` statuses while generation runs, and `stream_result` controls partial result persistence.
 - **Teaching prompt** — use a sibling `PROMPT.md` for longer instructions, or the summarizer docstring for short guidance. The `available_artifacts` catalog block renders these for the selected artifact types.
 - **Function body** — the summarizer. Called by the streaming middleware and context writer to produce compact dict previews.
 
 The framework wires the rest: the streaming middleware auto-parses the new XML tag, the `/api/v1/artifacts/types` endpoint reflects the new type, the agent's system prompt gets the artifact catalog, and `inspect_agent MainAgent` lists the artifact.
+
+Presentation is agent-owned. `display_mode` selects inline versus panel rendering only after an agent emits an artifact reference, while `auto_open` controls when that presented surface may open. Neither setting presents tool output. A tool that creates or updates durable artifacts returns ordinary JSON with every exact ID it wants the receiving agent to consider, for example `{"artifact_ids": ["art_xxx"]}`; the agent may inspect those artifacts and chooses which references to include in its response.
 
 What stays manual (by design — domain business logic):
 - HTTP handlers for user-initiated actions (e.g. `POST /api/v1/artifacts/{id}/action`) live in `app/endpoints/artifacts.py`.

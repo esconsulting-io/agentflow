@@ -474,6 +474,31 @@ class TestMiddlewareBasics:
         assert middleware.in_tag is False
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("fence", ["```", "~~~"])
+    async def test_literal_artifact_tag_inside_fence_passthrough_at_every_chunk_boundary(
+        self,
+        monkeypatch,
+        fence,
+    ):
+        async def fail_create_artifact(**_kwargs):
+            raise AssertionError("create_artifact should not be called for fenced code literals")
+
+        monkeypatch.setattr(
+            "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
+            fail_create_artifact,
+        )
+
+        content = f"{fence}xml\n<company_news>\n{fence}\nDone."
+        for split_at in range(1, len(content)):
+            middleware = ArtifactMiddleware(conversation_id="conv_test", message_id="msg_test")
+            result = await middleware.process_chunk(content[:split_at])
+            result += await middleware.process_chunk(content[split_at:])
+            result += await middleware.flush()
+
+            assert result == content, split_at
+            assert middleware.in_tag is False
+
+    @pytest.mark.asyncio
     async def test_flush_empty_buffer(self, middleware):
         """Test flushing when buffer is empty."""
         result = await middleware.flush()
@@ -598,8 +623,6 @@ class TestUIComponentBuffering:
                 "artifact_type": "magazine",
                 "phase": "cover",
                 "status": "Choosing the cover energy...",
-                "status_label": "Choosing the cover energy...",
-                "conversation_id": "conv_test_123",
             }
         ]
 

@@ -32,7 +32,6 @@ from framework.services.automation_api_client import (
     update_automation_via_api,
 )
 from framework.services.automation_artifacts import (
-    AUTOMATION_ARTIFACT_TYPE,
     automation_artifact_id_for_call,
     claim_automation_artifact_creation,
     get_automation_artifact,
@@ -42,7 +41,6 @@ from framework.services.automation_artifacts import (
 )
 from framework.services.goal_service import GoalService
 from framework.services.workflow_event_catalog_api_client import fetch_workflow_event_catalog_via_api
-from framework.tools.artifact_output import ARTIFACT_OUTPUT_KIND
 from tools.automation.event_guidance import EVENT_TRIGGER_GUIDANCE
 from tools.goals._tool_helpers import _runtime_id, _tool_error
 
@@ -249,9 +247,7 @@ def _existing_create_result(artifact: Any, tool_name: str) -> dict[str, Any] | N
     journey_uuid = artifact.content.get("journeyUuid")
     if isinstance(journey_uuid, str) and journey_uuid and journey_uuid.strip() == journey_uuid:
         return {
-            "kind": ARTIFACT_OUTPUT_KIND,
-            "artifact_id": artifact.id,
-            "artifact_type": AUTOMATION_ARTIFACT_TYPE,
+            "artifact_ids": [artifact.id],
             "message": "Automation already created for this tool call",
             "automation": artifact.content,
         }
@@ -261,9 +257,7 @@ def _existing_create_result(artifact: Any, tool_name: str) -> dict[str, Any] | N
     if _syncing_claim_is_stale(state):
         return None
     return {
-        "kind": ARTIFACT_OUTPUT_KIND,
-        "artifact_id": artifact.id,
-        "artifact_type": AUTOMATION_ARTIFACT_TYPE,
+        "artifact_ids": [artifact.id],
         "message": "Automation creation already in progress for this tool call",
         "automation": artifact.content,
     }
@@ -429,13 +423,14 @@ async def _update_attached_artifact(
         artifact_id, "artifact_id", tool_name
     ) or _artifact_id_from_automation(automation)
     if resolved_artifact_id:
-        await update_automation_artifact(
+        updated = await update_automation_artifact(
             artifact_id=resolved_artifact_id,
             call_id=call_id,
             automation=automation,
             operation=operation,
         )
-    return resolved_artifact_id
+        return updated.id if updated is not None else None
+    return None
 
 
 async def _persist_claimed_artifact_or_delete_automation(
@@ -554,7 +549,7 @@ async def create_automation(
         verbose: Optional boolean controlling verbose execution details for the automation agent.
 
     Returns:
-        An ArtifactOutput with the automation artifact id and backend snapshot.
+        The backend snapshot plus ``artifact_ids`` containing the created artifact reference.
     """
     tool_name = "create_automation"
     conversation_id = _runtime_id(runtime.conversation.conversation_id, "conversation_id", tool_name)
@@ -660,9 +655,7 @@ async def create_automation(
         tool_name=tool_name,
     )
     return {
-        "kind": ARTIFACT_OUTPUT_KIND,
-        "artifact_id": artifact.id,
-        "artifact_type": AUTOMATION_ARTIFACT_TYPE,
+        "artifact_ids": [artifact.id],
         "message": result.get("message"),
         "automation": automation,
     }
@@ -748,7 +741,11 @@ async def update_automation(
         automation=automation,
         tool_name=tool_name,
     )
-    return {"message": result.get("message"), "artifact_id": resolved_artifact_id, "automation": automation}
+    return {
+        "message": result.get("message"),
+        "artifact_ids": [resolved_artifact_id] if resolved_artifact_id else [],
+        "automation": automation,
+    }
 
 
 def _is_generic_automation_journey(journey: dict[str, Any]) -> bool:
@@ -950,7 +947,11 @@ async def _automation_lifecycle_tool(
         automation=automation,
         tool_name=tool_name,
     )
-    return {"message": result.get("message"), "artifact_id": resolved_artifact_id, "automation": automation}
+    return {
+        "message": result.get("message"),
+        "artifact_ids": [resolved_artifact_id] if resolved_artifact_id else [],
+        "automation": automation,
+    }
 
 
 @tool(
@@ -1116,4 +1117,8 @@ async def run_automation_now(
         automation=automation,
         tool_name=tool_name,
     )
-    return {"message": result.get("message"), "artifact_id": resolved_artifact_id, "automation": automation}
+    return {
+        "message": result.get("message"),
+        "artifact_ids": [resolved_artifact_id] if resolved_artifact_id else [],
+        "automation": automation,
+    }

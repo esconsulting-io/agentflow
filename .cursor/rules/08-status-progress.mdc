@@ -26,9 +26,10 @@ progress_updates=(
 
 The framework advances through the phrases on a configurable cadence while the wrapped
 work runs. Each tick emits a live-stream `ToolProgress` (for tools / sub-agents) or
-`ArtifactProgress` (for artifacts) delta carrying the next phrase. Frontends render the
-`status` field as the inline `loadingMessage` on `StructuredLoadingVariant`; artifact
-panels also read `status_label` from the artifact's runtime state.
+`ArtifactProgress` (for artifacts) delta carrying the next phrase. Frontends render
+`ToolProgress.status` in the tool's lightweight progress area. `ArtifactProgress` updates
+the artifact's runtime state; a registered artifact renderer can read `status_label` only
+after an agent has presented that artifact with an artifact marker.
 
 ## Three surfaces
 

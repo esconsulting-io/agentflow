@@ -5,7 +5,7 @@ from __future__ import annotations
 from collections.abc import AsyncIterator, Callable
 from typing import Any
 
-from framework.tools.progress import get_live_stream_content_type
+from framework.tools.progress import validate_live_stream_content_type
 
 
 class AwaitableToolStream:
@@ -28,7 +28,7 @@ class AwaitableToolStream:
     async def collect(self) -> Any:
         result: Any = None
         async for chunk in self._factory():
-            if get_live_stream_content_type(chunk):
+            if validate_live_stream_content_type(chunk):
                 continue
             result = chunk
         return result

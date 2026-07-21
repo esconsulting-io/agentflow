@@ -106,6 +106,7 @@ from framework.tools.clean_validation import (
     parse_tool_input_to_args,
     validate_pydantic_arguments_preserving_explicit_nulls,
 )
+from framework.tools.result_serialization import sub_agent_result_for_parent, tool_result_artifact_ids
 from framework.tools.runtime_context import ToolRuntimeSnapshot, build_tool_runtime_context
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.kwargs_utils import build_call_id
@@ -2211,7 +2212,9 @@ async def _trigger_sub_agent_scheduled_sleep_follow_up(
             tool_call_id=sub_agent_call_id,
         )
 
-        output_data = background_result_output_data(sub_agent_result)
+        parent_result = sub_agent_result_for_parent(sub_agent_result)
+        tool_result_artifact_ids(parent_result)
+        output_data = background_result_output_data(parent_result)
         if sub_agent_status != "completed":
             terminal_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
             await ExecutionService.complete_execution_part(
@@ -2925,6 +2928,9 @@ async def _execute_background_job(
             cancellation_token=cancellation_token,
             timeout_seconds=timeout_seconds,
         )
+        if role == "sub-agent":
+            background_result = sub_agent_result_for_parent(background_result)
+        tool_result_artifact_ids(background_result)
         success = background_status == "completed"
         background_terminal_status = background_status
         result_status = "cancelled" if background_status == "cancelled" else None

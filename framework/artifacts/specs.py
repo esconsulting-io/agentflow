@@ -64,9 +64,9 @@ if TYPE_CHECKING:
 # Artifact names double as XML tag names the LLM emits (``<my_type>...``)
 # and as keys for the Python summarizer registry — underscores keep both
 # uses clean; hyphens would force tag quoting + block Python identifier pairing.
-_ARTIFACT_NAME_PATTERN = re.compile(r"^[a-z_][a-z0-9_]*$")
+ARTIFACT_TYPE_PATTERN = re.compile(r"^[a-z_][a-z0-9_]*$")
 _ACTION_NAME_PATTERN = re.compile(r"^[a-z0-9_]+$")
-_MAX_NAME_LENGTH = 64
+ARTIFACT_TYPE_MAX_LENGTH = 64
 _AUTO_OPEN_VALUES = {"never", "on_start", "on_progress", "on_output", "on_complete"}
 _DISPLAY_MODE_VALUES = {"panel", "inline"}
 
@@ -319,8 +319,9 @@ def artifact(
     ``stream_progress`` and ``progress_updates`` declare artifact-generation
     progress emitted as ``ArtifactProgress`` live deltas. ``stream_result``
     declares whether partial artifact content should continue to be persisted
-    during XML streaming. ``auto_open`` is the frontend hint for when the
-    artifact panel may open automatically.
+    during XML streaming. After an agent presents an artifact marker,
+    ``auto_open`` tells the frontend when its registered renderer may open;
+    it does not present tool output by itself.
     """
     type_name = artifact_type or type
     if artifact_type and type and artifact_type != type:
@@ -328,13 +329,13 @@ def artifact(
             f"@artifact received conflicting artifact_type={artifact_type!r} and type={type!r}; "
             "provide only artifact_type."
         )
-    if not type_name or not _ARTIFACT_NAME_PATTERN.match(type_name):
+    if not type_name or not ARTIFACT_TYPE_PATTERN.fullmatch(type_name):
         raise ValueError(
             f"@artifact(artifact_type={type_name!r}) must be lowercase alphanumeric with underscores "
-            f"(pattern: {_ARTIFACT_NAME_PATTERN.pattern}); the type doubles as the LLM-emitted XML tag name."
+            f"(pattern: {ARTIFACT_TYPE_PATTERN.pattern}); the type doubles as the LLM-emitted XML tag name."
         )
-    if len(type_name) > _MAX_NAME_LENGTH:
-        raise ValueError(f"@artifact(artifact_type={type_name!r}) exceeds {_MAX_NAME_LENGTH} chars.")
+    if len(type_name) > ARTIFACT_TYPE_MAX_LENGTH:
+        raise ValueError(f"@artifact(artifact_type={type_name!r}) exceeds {ARTIFACT_TYPE_MAX_LENGTH} chars.")
     if not label:
         raise ValueError(f"@artifact(artifact_type={type_name!r}) requires a non-empty label.")
     if not description or not description.strip():

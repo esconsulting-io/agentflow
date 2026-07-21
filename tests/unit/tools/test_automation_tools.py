@@ -796,6 +796,7 @@ async def test_update_attached_artifact_falls_back_to_backend_metadata_artifact_
 
     async def update_artifact(**kwargs):
         update_calls.append(kwargs)
+        return SimpleNamespace(id="art_auto_123")
 
     monkeypatch.setattr(automation_tools, "update_automation_artifact", update_artifact)
 
@@ -822,6 +823,21 @@ async def test_update_attached_artifact_falls_back_to_backend_metadata_artifact_
             "operation": "pause",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_update_attached_artifact_omits_missing_artifact_id(monkeypatch):
+    monkeypatch.setattr(automation_tools, "update_automation_artifact", AsyncMock(return_value=None))
+
+    resolved_artifact_id = await _update_attached_artifact(
+        artifact_id="art_missing",
+        call_id="call_123",
+        operation="pause",
+        automation={"journeyUuid": "journey_auto_123"},
+        tool_name="pause_automation",
+    )
+
+    assert resolved_artifact_id is None
 
 
 @pytest.mark.asyncio
@@ -966,10 +982,8 @@ async def test_create_automation_recurring_flow_reaches_backend_without_retry(mo
         }
     ]
     assert result == {
-        "kind": "artifact_output",
         "message": "Automation created",
-        "artifact_id": automation_tools.automation_artifact_id_for_call("conv_123", "call_create_1"),
-        "artifact_type": "automation",
+        "artifact_ids": [automation_tools.automation_artifact_id_for_call("conv_123", "call_create_1")],
         "automation": {
             "journeyUuid": "journey_auto_123",
             "name": "Weekly renewal risk review",
@@ -1011,10 +1025,8 @@ async def test_create_automation_reuses_existing_artifact_for_same_tool_call(mon
     )
 
     assert result == {
-        "kind": "artifact_output",
         "message": "Automation already created for this tool call",
-        "artifact_id": "art_existing",
-        "artifact_type": "automation",
+        "artifact_ids": ["art_existing"],
         "automation": {"journeyUuid": "journey-123", "name": "Hourly check-in"},
     }
 
@@ -1048,9 +1060,63 @@ async def test_create_automation_returns_in_progress_for_existing_creation_claim
     )
 
     assert result == {
-        "kind": "artifact_output",
         "message": "Automation creation already in progress for this tool call",
-        "artifact_id": "art_claim",
-        "artifact_type": "automation",
+        "artifact_ids": ["art_claim"],
         "automation": {"name": "Hourly check-in", "status": "CREATING"},
+    }
+
+
+@pytest.mark.asyncio
+async def test_update_automation_returns_artifact_ids(monkeypatch: pytest.MonkeyPatch):
+    automation = {"journeyUuid": "journey_auto_123", "name": "Updated automation"}
+    monkeypatch.setattr(
+        automation_tools,
+        "update_automation_via_api",
+        AsyncMock(return_value={"message": "Automation updated", "automation": automation}),
+    )
+    monkeypatch.setattr(
+        automation_tools,
+        "update_automation_artifact",
+        AsyncMock(return_value=SimpleNamespace(id="art_auto_123")),
+    )
+
+    result = await update_automation(
+        journey_uuid="journey_auto_123",
+        artifact_id="art_auto_123",
+        name="Updated automation",
+        runtime=_runtime(),
+    )
+
+    assert result == {
+        "message": "Automation updated",
+        "artifact_ids": ["art_auto_123"],
+        "automation": automation,
+    }
+
+
+@pytest.mark.asyncio
+async def test_run_automation_now_returns_artifact_ids(monkeypatch: pytest.MonkeyPatch):
+    automation = {"journeyUuid": "journey_auto_123", "name": "Immediate automation"}
+    monkeypatch.setattr(
+        automation_tools,
+        "run_automation_now_via_api",
+        AsyncMock(return_value={"message": "Automation queued", "automation": automation}),
+    )
+    monkeypatch.setattr(
+        automation_tools,
+        "update_automation_artifact",
+        AsyncMock(return_value=SimpleNamespace(id="art_auto_123")),
+    )
+
+    result = await automation_tools.run_automation_now(
+        journey_uuid="journey_auto_123",
+        artifact_id="art_auto_123",
+        trigger_key="schedule-trigger",
+        runtime=_runtime(),
+    )
+
+    assert result == {
+        "message": "Automation queued",
+        "artifact_ids": ["art_auto_123"],
+        "automation": automation,
     }

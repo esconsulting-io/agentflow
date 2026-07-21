@@ -4,7 +4,7 @@ Model Council — a bounded multi-LLM debate tool.
 Convenes N council members (each a fresh ``ModelCouncilAgent`` sub-agent instance with its
 own persona + model) to deliberate on a user question, then synthesizes their
 transcript into a single well-reasoned answer. Produces a ``model_council``
-artifact that streams into the right-side canvas panel.
+artifact that the receiving agent may include in its response.
 
 Shape of a single invocation:
   1. Create artifact (state=in_progress) with initial content skeleton
@@ -15,11 +15,11 @@ Shape of a single invocation:
        - directed: a hidden Director returns {"next_speaker", "convene_panel"} until
          the panel is convened or max_turns is reached.
   4. Stream synthesis from an Opus-class LLM into artifact.content.synthesis
-  5. Mark artifact complete; return an explicit ArtifactOutput to the main agent
+  5. Mark artifact complete; return its ID to the receiving agent
 
-The tool updates the rich artifact for the canvas panel and yields compact
-``artifact_progress`` / ``artifact_result_delta`` deltas so the panel can
-render live without polling the artifact endpoint for every transition.
+The tool updates the durable artifact and yields compact
+``artifact_progress`` / ``artifact_result_delta`` deltas so clients can keep
+cached state current without choosing whether the artifact is presented.
 """
 
 from __future__ import annotations
@@ -45,7 +45,6 @@ from framework.models.executable import EventType
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
-from framework.tools.artifact_output import ARTIFACT_OUTPUT_KIND
 from framework.tools.progress import ArtifactProgress
 from framework.utils.event_collection import get_end_event_result, visible_text_delta
 from tools.internal._model_council_personas import (
@@ -90,6 +89,7 @@ from tools.internal._model_council_prompts import (
     render_persona_header,
 )
 from tools.internal._model_panel_artifacts import (
+    complete_model_panel_artifact,
     mark_model_panel_state,
     model_panel_progress,
     model_panel_result_delta,
@@ -177,9 +177,7 @@ JudgmentTypeSelection = Annotated[
     ),
 ]
 
-# Update the artifact (and therefore trigger a frontend refetch) at most
-# every N characters of streamed synthesis. Prevents DB thrashing on fast
-# streams; the user still sees near-real-time updates.
+# Persist streamed synthesis at most every N characters to avoid DB thrashing.
 _SYNTHESIS_UPDATE_STRIDE = 80
 
 
@@ -263,21 +261,8 @@ def _is_rapporteur_judgment(judgment_type: list[str]) -> bool:
     return "rapporteur" in judgment_type
 
 
-def _planned_turns(orchestration_mode: str, cast_size: int, rounds: int, max_turns: int) -> int:
-    """Total scheduled speaker turns for a panel run.
-
-    round_robin hears every member once per round (size × rounds); directed is
-    bounded by max_turns; independent is a single pass (one turn per member).
-    """
-    if orchestration_mode == "round_robin":
-        return cast_size * rounds
-    if orchestration_mode == "directed":
-        return max_turns
-    return cast_size  # independent
-
-
 def _round_status(round_num: int, total_rounds: int) -> str:
-    """Pick the artifact panel-header status for ``round_num`` of ``total_rounds``."""
+    """Pick the artifact status for ``round_num`` of ``total_rounds``."""
     if round_num == total_rounds:
         return ROUND_FINAL_STATUS
     if round_num == 1:
@@ -315,12 +300,13 @@ def _rounds_run(turns: list[dict[str, Any]]) -> int:
     return max((round_num for round_num in round_numbers if isinstance(round_num, int)), default=0)
 
 
-def _model_council_progress(artifact_id: str, phase: str, **extra: Any) -> ArtifactProgress:
-    # ``status_label`` drives the artifact panel header; ``status`` is the
-    # canonical field the inline chat loading message reads. Carry the same
-    # copy in both so an ``ArtifactProgress`` delta never clears the user-visible
-    # loading line just because ``status`` was missing.
-    return model_panel_progress(_ARTIFACT_TYPE, artifact_id, phase, **extra)
+def _model_council_progress(
+    artifact_id: str,
+    phase: str,
+    *,
+    status_label: str,
+) -> ArtifactProgress:
+    return model_panel_progress(_ARTIFACT_TYPE, artifact_id, phase, status_label=status_label)
 
 
 def _model_council_result_delta(
@@ -328,8 +314,8 @@ def _model_council_result_delta(
     content: dict[str, Any],
     *,
     state: dict[str, Any],
+    conversation_id: str,
     artifact: Any | None = None,
-    **extra: Any,
 ) -> dict[str, Any]:
     return model_panel_result_delta(
         _ARTIFACT_TYPE,
@@ -337,7 +323,7 @@ def _model_council_result_delta(
         content,
         artifact=artifact,
         state=state,
-        **extra,
+        conversation_id=conversation_id,
     )
 
 
@@ -386,24 +372,11 @@ async def _create_initial_artifact(
 
 
 async def _update_artifact(artifact_id: str, content: dict[str, Any], message_id: str) -> Any:
-    return await update_model_panel_artifact(
-        artifact_id,
-        content,
-        message_id,
-        event_prefix="model_council",
-        artifact_label="model_council",
-    )
+    return await update_model_panel_artifact(artifact_id, content, message_id)
 
 
 async def _mark_complete(artifact_id: str, content: dict[str, Any], message_id: str) -> Any:
-    return await mark_model_panel_state(
-        artifact_id,
-        content,
-        message_id,
-        stream_status="complete",
-        event_prefix="model_council",
-        artifact_label="model_council",
-    )
+    return await complete_model_panel_artifact(artifact_id, content, message_id)
 
 
 async def _mark_error(artifact_id: str, message_id: str, error: str, content: dict[str, Any]) -> Any:
@@ -414,8 +387,6 @@ async def _mark_error(artifact_id: str, message_id: str, error: str, content: di
         content,
         message_id,
         stream_status="error",
-        event_prefix="model_council",
-        artifact_label="model_council",
     )
 
 
@@ -427,8 +398,6 @@ async def _mark_cancelled(artifact_id: str, message_id: str, content: dict[str, 
         content,
         message_id,
         stream_status="cancelled",
-        event_prefix="model_council",
-        artifact_label="model_council",
     )
 
 
@@ -925,7 +894,6 @@ async def _run_visible_member_turn(
     round_num: int,
     total_rounds: int,
     is_final_round: bool,
-    total_turns: int,
     turn_phase: str,
     turn_done_phase: str,
     artifact_id: str,
@@ -966,12 +934,6 @@ async def _run_visible_member_turn(
     yield progress(
         artifact_id,
         turn_phase,
-        round=round_num,
-        rounds=total_rounds,
-        speaker=member["name"],
-        model=member["model"],
-        completed_turns=_completed_turn_count(content["turns"]),
-        total_turns=total_turns,
         status_label=content["status_label"],
     )
 
@@ -1004,11 +966,6 @@ async def _run_visible_member_turn(
     yield progress(
         artifact_id,
         turn_done_phase,
-        round=round_num,
-        rounds=total_rounds,
-        speaker=member["name"],
-        completed_turns=_completed_turn_count(content["turns"]),
-        total_turns=total_turns,
         status_label=content["status_label"],
     )
 
@@ -1026,7 +983,6 @@ async def _emit_phase(
     update_artifact: Any,
     result_delta: Any,
     progress: Any,
-    **progress_extra: Any,
 ) -> AsyncGenerator[dict[str, Any] | ArtifactProgress, None]:
     """Set the artifact phase/status, persist it, then yield the result-delta and
     progress pair — the repeated transition emit shared across every panel phase."""
@@ -1044,7 +1000,6 @@ async def _emit_phase(
         artifact_id,
         progress_phase,
         status_label=status_label,
-        **progress_extra,
     )
 
 
@@ -1076,7 +1031,7 @@ async def run_panel_deliberation(
     """Shared casting + scheduling driver for the council and election panels.
 
     Owns the phases both tools share verbatim: cast the panel, emit
-    ``cast_assembled``, compute ``planned_turns``, and run the round_robin /
+    ``cast_assembled`` and run the round_robin /
     directed / independent speaker loops — yielding result-delta + progress
     deltas through the injected ``*_fn`` callbacks so each tool decorates the
     same shape with its own artifact type. The tool-specific tail (council:
@@ -1114,13 +1069,10 @@ async def run_panel_deliberation(
         update_artifact=update_artifact,
         result_delta=result_delta,
         progress=progress,
-        cast=[member["name"] for member in cast],
     ):
         yield update
 
     # --- 2. Speaker scheduling ----------------------------------------------
-    planned_turns = _planned_turns(orchestration_mode, len(cast), rounds, max_turns)
-
     if orchestration_mode == "round_robin":
         for r in range(1, rounds + 1):
             async for update in _emit_phase(
@@ -1135,10 +1087,6 @@ async def run_panel_deliberation(
                 update_artifact=update_artifact,
                 result_delta=result_delta,
                 progress=progress,
-                round=r,
-                rounds=rounds,
-                completed_turns=_completed_turn_count(content["turns"]),
-                total_turns=planned_turns,
             ):
                 yield update
 
@@ -1151,7 +1099,6 @@ async def run_panel_deliberation(
                     round_num=r,
                     total_rounds=rounds,
                     is_final_round=r == rounds,
-                    total_turns=planned_turns,
                     turn_phase=f"round_{r}_turn",
                     turn_done_phase=f"round_{r}_turn_done",
                     artifact_id=artifact_id,
@@ -1195,10 +1142,6 @@ async def run_panel_deliberation(
                 update_artifact=update_artifact,
                 result_delta=result_delta,
                 progress=progress,
-                round=round_num,
-                rounds=directed_rounds,
-                completed_turns=_completed_turn_count(content["turns"]),
-                total_turns=max_turns,
             ):
                 yield update
 
@@ -1210,7 +1153,6 @@ async def run_panel_deliberation(
                 round_num=round_num,
                 total_rounds=directed_rounds,
                 is_final_round=False,
-                total_turns=max_turns,
                 turn_phase=f"directed_turn_{turn_number}",
                 turn_done_phase=f"directed_turn_{turn_number}_done",
                 artifact_id=artifact_id,
@@ -1226,8 +1168,7 @@ async def run_panel_deliberation(
     elif allow_independent and orchestration_mode == "independent":
         content["phase"] = "independent_analysis"
         content["status_label"] = INDEPENDENT_ANALYSIS_STATUS
-        # Pre-seed one placeholder turn per member (cast order) so the panel
-        # renders all the slots up front; each fills in as its member lands.
+        # Pre-seed in cast order so parallel member results land deterministically.
         for member in cast:
             content["turns"].append(
                 {
@@ -1252,8 +1193,6 @@ async def run_panel_deliberation(
         yield progress(
             artifact_id,
             "independent_analysis_start",
-            completed_turns=0,
-            total_turns=planned_turns,
             status_label=content["status_label"],
         )
 
@@ -1289,9 +1228,6 @@ async def run_panel_deliberation(
                 yield progress(
                     artifact_id,
                     "independent_turn_done",
-                    speaker=speaker,
-                    completed_turns=_completed_turn_count(content["turns"]),
-                    total_turns=planned_turns,
                     status_label=content["status_label"],
                 )
         finally:
@@ -1318,8 +1254,8 @@ async def _stream_synthesis(
 ) -> AsyncGenerator[dict[str, Any], None]:
     """Stream the synthesis LLM call into ``artifact.content.synthesis``.
 
-    Yields ``{"artifact_id": ...}`` deltas at each content update so the
-    frontend re-fetches and shows the synthesis growing in real time.
+    Yields ``{"artifact_id": ...}`` deltas so the caller can snapshot each
+    persisted content update into the live artifact cache.
 
     Cascades through ``SYNTHESIZER_MODELS`` on failure. If every synthesis
     model errors before producing a single token, raises ``ToolError`` so the
@@ -1626,7 +1562,6 @@ async def _stream_rapporteur_synthesis(
     tags=["reasoning", "multi-llm", "debate", "deliberation"],
     group="Reasoning",
     icon="chats",
-    show_in_panel=True,
     timeout=900,
 )
 async def model_council(
@@ -1673,8 +1608,7 @@ async def model_council(
             by round_robin and independent.
 
     Returns:
-        An ArtifactOutput with the Chair's synthesis. The full transcript lives
-        in the artifact and renders in the right-side canvas panel.
+        The Chair's synthesis plus ``artifact_ids`` containing the full persisted transcript.
     """
     question = _require_question(question)
     council_size = _require_int_bound(
@@ -1705,7 +1639,7 @@ async def model_council(
 
     llm_service = ServiceRegistry.get("llm_service")
 
-    # --- 0. Create the artifact up front so the sidebar opens early ----------
+    # --- 0. Create the artifact before streaming durable updates -------------
     # Keep a local mirror of content to avoid round-tripping through the DB for
     # every update; we write to ArtifactService and reflect the same data
     # in-memory here so subsequent updates can build on it.
@@ -1761,8 +1695,6 @@ async def model_council(
             yield update
 
         cast = content["cast"]
-        planned_turns = _planned_turns(orchestration_mode, len(cast), rounds, max_turns)
-
         # --- 3a. All-failed short-circuit -----------------------------------
         # If every member failed (no active turns), do NOT invoke any synthesizer.
         # Synthesizing over an empty room would fabricate a recommendation no
@@ -1785,14 +1717,11 @@ async def model_council(
             yield _model_council_progress(
                 artifact_id,
                 "complete",
-                answer_chars=len(synthesis_text),
                 status_label=content["status_label"],
             )
             yield {
-                "kind": ARTIFACT_OUTPUT_KIND,
                 "type": "model_council_result",
-                "artifact_id": artifact_id,
-                "artifact_type": _ARTIFACT_TYPE,
+                "artifact_ids": [artifact_id],
                 "answer": synthesis_text,
                 "degraded": True,
                 "cast": [member["name"] for member in cast],
@@ -1826,8 +1755,6 @@ async def model_council(
         yield _model_council_progress(
             artifact_id,
             "synthesizing",
-            completed_turns=_completed_turn_count(content["turns"]),
-            total_turns=planned_turns,
             status_label=content["status_label"],
         )
 
@@ -1851,14 +1778,10 @@ async def model_council(
                     artifact=update.get("artifact"),
                     state={"stream_status": "executing"},
                     conversation_id=conversation_id,
-                    synthesis_chars=update.get("synthesis_chars", len(synthesis_text)),
                 )
                 yield _model_council_progress(
                     artifact_id,
                     "synthesizing",
-                    synthesis_chars=update.get("synthesis_chars", len(synthesis_text)),
-                    completed_turns=_completed_turn_count(content["turns"]),
-                    total_turns=planned_turns,
                     status_label=content["status_label"],
                 )
         else:
@@ -1881,14 +1804,10 @@ async def model_council(
                     artifact=update.get("artifact"),
                     state={"stream_status": "executing"},
                     conversation_id=conversation_id,
-                    synthesis_chars=update.get("synthesis_chars", len(synthesis_text)),
                 )
                 yield _model_council_progress(
                     artifact_id,
                     "synthesizing",
-                    synthesis_chars=update.get("synthesis_chars", len(synthesis_text)),
-                    completed_turns=_completed_turn_count(content["turns"]),
-                    total_turns=planned_turns,
                     status_label=content["status_label"],
                 )
 
@@ -1912,14 +1831,12 @@ async def model_council(
         yield _model_council_progress(
             artifact_id,
             "complete",
-            answer_chars=len(synthesis_text),
             status_label=content["status_label"],
         )
 
     except (asyncio.CancelledError, OperationCancelled):
-        # Real cancellation (not aclose): safe to emit one terminal progress so
-        # the inline chip lands on a "stood down" line instead of freezing on
-        # the last live phase, then re-raise to propagate the cancellation.
+        # Real cancellation (not aclose): persist and emit the terminal state,
+        # then re-raise to propagate cancellation.
         await _mark_cancelled(artifact_id, message_id, content)
         yield _model_council_progress(
             artifact_id,
@@ -1928,9 +1845,7 @@ async def model_council(
         )
         raise
     except GeneratorExit:
-        # ``aclose()`` is in progress — an async generator may not yield here
-        # (it raises RuntimeError). Mark cancelled in content/panel only and
-        # re-raise without emitting an inline progress event.
+        # ``aclose()`` is in progress, so persist cancellation without yielding.
         await _mark_cancelled(artifact_id, message_id, content)
         raise
     except Exception as e:  # noqa: BLE001 — top-level tool handler, surface cleanly
@@ -1948,40 +1863,31 @@ async def model_council(
             artifact=artifact,
             state={"stream_status": "error"},
             conversation_id=conversation_id,
-            error=safe_error,
         )
-        # Land the inline chip on an in-voice terminal line. The raw/truncated
-        # error stays confined to the result delta and the panel header
-        # (``_mark_error`` set ``content["status_label"]``); the chip never
-        # surfaces it.
         yield _model_council_progress(
             artifact_id,
             "error",
             status_label=COUNCIL_ERROR_STATUS,
         )
-        # The error path is still an ArtifactOutput so its partial transcript
-        # remains presentable after a page reload.
+        # Preserve the partial transcript ID so the receiving agent can decide
+        # whether it belongs in the response.
         yield {
-            "kind": ARTIFACT_OUTPUT_KIND,
-            "type": "model_council_error",
-            "artifact_id": artifact_id,
-            "artifact_type": _ARTIFACT_TYPE,
+            "type": "model_council_partial",
+            "status": "partial",
+            "degraded": True,
+            "artifact_ids": [artifact_id],
             "error": safe_error,
             "answer": (
                 "The Model Council could not complete its deliberation. "
-                f"Partial transcript available in the panel. Error: {safe_error}"
+                f"Partial transcript is available in the artifact. Error: {safe_error}"
             ),
         }
         return
 
-    # --- 5. Tool result for the parent agent --------------------------------
-    # ArtifactOutput is the durable presentation contract. The frontend can
-    # render the panel card from the persisted result before fetching content.
+    # --- 5. Tool result for the receiving agent ------------------------------
     yield {
-        "kind": ARTIFACT_OUTPUT_KIND,
         "type": "model_council_result",
-        "artifact_id": artifact_id,
-        "artifact_type": _ARTIFACT_TYPE,
+        "artifact_ids": [artifact_id],
         "answer": synthesis_text,
         "degraded": False,
         "cast": [member["name"] for member in cast],

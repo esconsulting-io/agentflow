@@ -53,6 +53,11 @@ logger = get_logger()
 APPROVAL_ARTIFACT_TYPE = "approval_request"
 INTERNAL_ARTIFACT_TYPES = frozenset({APPROVAL_ARTIFACT_TYPE})
 
+
+class ArtifactPresentationContractError(Exception):
+    """Raised when a presented marker cannot resolve to a user artifact."""
+
+
 # Prefix the streaming pipeline stamps onto an artifact's ``created_by_part_id`` /
 # ``updated_by_part_id`` so the producing agent turn (its ``call_id``) is
 # recoverable. Run-scoping reverses it to tie artifacts back to a run's calls.
@@ -456,8 +461,7 @@ def artifact_creator_part_id(call_id: str) -> str:
     """The ``created_by_part_id`` / ``updated_by_part_id`` stamped for an agent ``call_id``.
 
     The streaming pipeline records the producing agent turn on each artifact
-    under this derived id; ``produced_artifacts_for_run`` matches against the
-    same ids to tie artifacts back to a run's calls.
+    under this derived id so rejected or superseded turns can find their rows.
     """
     return f"{_ARTIFACT_CREATOR_PART_PREFIX}{call_id}"
 
@@ -629,32 +633,28 @@ class ArtifactService:
         return await db.get_artifacts_by_conversation(conversation_id)
 
     @staticmethod
-    async def produced_artifacts_for_run(
+    async def presented_artifact_descriptors(
         conversation_id: str,
-        run_call_ids: Sequence[str],
+        artifact_ids: Sequence[str],
     ) -> list[dict[str, Any]]:
-        """Compact descriptors of the non-internal artifacts produced by a run.
-
-        An artifact belongs to the run when its ``created_by_part_id`` or
-        ``updated_by_part_id`` was stamped by one of the run's agent calls (see
-        ``artifact_creator_part_id``), so draft→judge→revise within one run
-        surfaces each step's distinct artifact. Internal types (for example
-        ``approval_request``) are excluded.
-
-        Each entry is ``{artifact_id, artifact_type, title?}`` — the shape the
-        downstream journey agent node forwards by reference.
-        """
-        creator_part_ids = sorted({artifact_creator_part_id(call_id) for call_id in run_call_ids if call_id})
-        if not creator_part_ids:
+        """Describe exact artifacts selected in an agent response."""
+        if not artifact_ids:
             return []
         db = await get_database()
-        artifacts = await db.get_artifacts_by_creator_part_ids(
-            conversation_id,
-            creator_part_ids,
-            exclude_artifact_types=tuple(INTERNAL_ARTIFACT_TYPES),
-        )
+        artifacts_by_id = {
+            artifact.id: artifact for artifact in await db.get_artifacts_by_ids(conversation_id, artifact_ids)
+        }
         descriptors: list[dict[str, Any]] = []
-        for artifact in artifacts:
+        for artifact_id in artifact_ids:
+            artifact = artifacts_by_id.get(artifact_id)
+            if artifact is None:
+                # Persisted markers can outlive a user-deleted artifact. Its
+                # renderer surfaces the unavailable state without a descriptor.
+                continue
+            if artifact.artifact_type in INTERNAL_ARTIFACT_TYPES:
+                raise ArtifactPresentationContractError(
+                    f"Internal artifact {artifact_id!r} cannot be presented to the user."
+                )
             descriptor: dict[str, Any] = {
                 "artifact_id": artifact.id,
                 "artifact_type": artifact.artifact_type,

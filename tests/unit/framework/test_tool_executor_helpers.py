@@ -35,7 +35,6 @@ from framework.agents.tool_executor import (
     _remember_failed_tool_call,
     _response_part_type_for_dispatch_role,
     _runner_agent_context,
-    _should_forward_runner_event,
     _should_persist_interaction_event,
     _tool_result_retrieval_source_or_none,
     _ToolCallBatch,
@@ -66,62 +65,10 @@ from framework.services.execution_contract import (
 )
 from framework.tools import result_serialization
 from framework.tools.progress import TOOL_PROGRESS_CONTENT_TYPE
+from framework.tools.result_serialization import sub_agent_result_for_parent, tool_result_to_json_string
 from framework.tools.runtime_context import build_tool_runtime_context
 
 pytestmark = [pytest.mark.unit]
-
-
-@pytest.mark.parametrize(
-    ("result", "is_sub_agent", "expected"),
-    [
-        (
-            {
-                "kind": "artifact_output",
-                "artifact_id": "art_nested",
-                "artifact_type": "html_canvas",
-            },
-            False,
-            True,
-        ),
-        (
-            {
-                "artifact_id": "art_nested",
-                "artifact_type": "draft_plan",
-            },
-            False,
-            False,
-        ),
-        (
-            {
-                "artifact_id": "art_nested",
-                "artifact_type": "draft_plan",
-            },
-            True,
-            False,
-        ),
-    ],
-)
-def test_non_verbose_runner_forwards_only_artifact_output_terminals(
-    result: dict[str, str], is_sub_agent: bool, expected: bool
-) -> None:
-    event = Event(
-        type=EventType.END,
-        call_id="nested_tool_call",
-        parent_call_id="sub_agent_call",
-        root_call_id="root_call",
-        content={"result": result},
-        metadata=EventMetadata(),
-    )
-
-    assert (
-        _should_forward_runner_event(
-            event,
-            context_verbose=False,
-            is_sub_agent=is_sub_agent,
-            is_user_interaction_event=False,
-        )
-        is expected
-    )
 
 
 def test_runner_agent_context_restores_parent_tool_catalog() -> None:
@@ -324,7 +271,7 @@ def test_cancelled_tool_result_uses_canonical_cancelled_shape():
 
 
 @pytest.mark.asyncio
-async def test_consume_runner_events_closes_runner_after_terminal_end():
+async def test_consume_runner_events_keeps_artifact_ids_private_and_closes_runner():
     class TerminalThenBlockedRunner:
         def __init__(self) -> None:
             self.closed = False
@@ -336,7 +283,10 @@ async def test_consume_runner_events_closes_runner_after_terminal_end():
         async def __anext__(self):
             self.next_calls += 1
             if self.next_calls == 1:
-                return Event.end(call_id="tool_call_1", result={"ok": True})
+                return Event.end(
+                    call_id="tool_call_1",
+                    result={"artifact_ids": ["art_nested", "art_second"]},
+                )
             await asyncio.sleep(3600)
             raise StopAsyncIteration
 
@@ -344,12 +294,13 @@ async def test_consume_runner_events_closes_runner_after_terminal_end():
             self.closed = True
 
     runner = TerminalThenBlockedRunner()
-    context = ExecutionContext(call_id="agent_root", root_call_id="agent_root", verbose=True)
+    context = ExecutionContext(call_id="agent_root", root_call_id="agent_root", verbose=False)
+    event_queue = asyncio.Queue()
 
     result = await _consume_runner_events(
         runner=runner,
         context=context,
-        event_queue=asyncio.Queue(),
+        event_queue=event_queue,
         tool_obj=object(),
         tool_name="test_tool",
         tool_call_id="tool_call_1",
@@ -360,9 +311,77 @@ async def test_consume_runner_events_closes_runner_after_terminal_end():
         persist_foreground_interaction=lambda _event, _context: None,
     )
 
-    assert result.final_result == {"ok": True}
+    assert result.final_result == {"artifact_ids": ["art_nested", "art_second"]}
+    assert event_queue.empty()
     assert runner.next_calls == 1
     assert runner.closed is True
+
+
+@pytest.mark.asyncio
+async def test_consume_runner_events_rejects_malformed_artifact_ids_before_forwarding():
+    class MalformedResultRunner:
+        closed = False
+
+        def __aiter__(self):
+            return self
+
+        async def __anext__(self):
+            return Event.end(call_id="tool_call_1", result={"artifact_ids": ["invalid"]})
+
+        async def aclose(self) -> None:
+            self.closed = True
+
+    runner = MalformedResultRunner()
+    event_queue = asyncio.Queue()
+
+    with pytest.raises(result_serialization.ToolResultContractError):
+        await _consume_runner_events(
+            runner=runner,
+            context=ExecutionContext(call_id="agent_root", root_call_id="agent_root", verbose=True),
+            event_queue=event_queue,
+            tool_obj=object(),
+            tool_name="test_tool",
+            tool_call_id="tool_call_1",
+            is_sub_agent=False,
+            display_metadata=None,
+            emit_synthetic_progress=False,
+            event_timeout=None,
+            persist_foreground_interaction=lambda _event, _context: None,
+        )
+
+    assert event_queue.empty()
+    assert runner.closed is True
+
+
+def test_sub_agent_history_preserves_selected_artifacts_after_long_text():
+    artifact_ids = [f"art_{index:03d}" for index in range(75)]
+    markers = "".join(
+        f'<artifact-marker type="report" id="{artifact_id}" stream_status="complete" has_renderable_payload="true" />'
+        for artifact_id in artifact_ids
+    )
+
+    history_result = sub_agent_result_for_parent(f"{'x' * 20_000}{markers}")
+    serialized = json.loads(tool_result_to_json_string(history_result, tool_name="researcher"))
+
+    assert serialized["artifact_ids"] == artifact_ids
+    assert "artifact-marker" not in serialized["preview"]["result"]
+
+
+def test_sub_agent_history_rebuild_preserves_selected_artifacts_after_long_text():
+    part = SimpleNamespace(
+        part_type="sub_agent_response",
+        output_data={"result": "x" * 20_000, "artifact_ids": ["art_replayed"]},
+        status="completed",
+        tool_name="researcher",
+        call_id="call_researcher",
+        error_info=None,
+        content=None,
+    )
+
+    serialized = json.loads(format_tool_response_content(part))
+
+    assert serialized["artifact_ids"] == ["art_replayed"]
+    assert "artifact-marker" not in serialized["preview"]["result"]
 
 
 # ---------------------------------------------------------------------------
@@ -2034,6 +2053,65 @@ async def test_terminal_result_with_error_message_payload_remains_success(monkey
     assert batch.tool_results["call_1"]["result"] == payload
     assert batch.tool_results["call_1"]["success"] is True
     assert cache_calls == []
+
+
+@pytest.mark.asyncio
+async def test_malformed_artifact_ids_fail_the_tool_terminal(monkeypatch):
+    ctx, batch, cache_calls = await _execute_terminal_result_tool(
+        monkeypatch=monkeypatch,
+        tool_name="malformed_artifact_result",
+        result={"artifact_ids": ["invalid"]},
+    )
+
+    history_result = json.loads(
+        next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)["content"]
+    )
+    assert history_result["error_type"] == "ToolResultContractError"
+    assert batch.tool_results["call_1"]["success"] is False
+    assert cache_calls == []
+
+
+@pytest.mark.asyncio
+async def test_cached_summary_preserves_reserved_artifact_ids(monkeypatch):
+    enqueue_outbox_mock = AsyncMock(return_value="outbox_1")
+    tool = _TerminalResultTool(
+        name="cached_artifact_result",
+        result={"artifact_ids": ["art_selected"], "large": "payload"},
+    )
+    tool.cache = "always"
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.cache_large_result",
+        AsyncMock(return_value={"summary": "cached", "cache_id": "cache_1"}),
+    )
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.start_execution_part",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr("framework.agents.tool_executor.enqueue_outbox", enqueue_outbox_mock)
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(tool),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="TestAgent",
+    )
+    ctx = _make_context(
+        call_id="agent_call",
+        root_call_id="agent_call",
+        conversation_id="conv_cached_artifact_result",
+        verbose=True,
+    )
+
+    async for _ in executor.execute(tool_calls=[_tool_call(tool.name)], context=ctx):
+        pass
+
+    history_result = json.loads(
+        next(message for message in ctx.conversation_history if message.get("role") == MessageRole.TOOL)["content"]
+    )
+    assert history_result == {
+        "summary": "cached",
+        "cache_id": "cache_1",
+        "artifact_ids": ["art_selected"],
+    }
+    assert enqueue_outbox_mock.await_args.args[1]["extra_metadata"]["cached_tool_result"] == history_result
 
 
 @pytest.mark.asyncio

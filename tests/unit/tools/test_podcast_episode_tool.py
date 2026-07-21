@@ -71,7 +71,11 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
             "create_artifact",
             new=AsyncMock(return_value=created_artifact),
         ) as create_artifact,
-        patch.object(podcast_module.ArtifactService, "update_artifact_state", new=AsyncMock()) as update_state,
+        patch.object(
+            podcast_module.ArtifactService,
+            "update_artifact_state",
+            new=AsyncMock(return_value=SimpleNamespace(id="art_podcast_1")),
+        ) as update_state,
         patch.object(podcast_module.ArtifactService, "update_artifact_content", new=AsyncMock()) as update_content,
         patch.object(podcast_module.ArtifactService, "merge_artifact_content", new=AsyncMock()) as merge_content,
         patch.object(podcast_module, "_generate_script", new=generate_script),
@@ -100,7 +104,6 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
         )
 
     progress_events = [item for item in streamed if item.get("type") == "artifact_progress"]
-    assert all(event["presentation_kind"] == "artifact_output" for event in progress_events)
     assert [event["phase"] for event in progress_events] == [
         "script",
         "voiceover",
@@ -108,7 +111,7 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
         "saving",
         "ready",
     ]
-    assert [event["status_label"] for event in progress_events] == [
+    assert [event["status"] for event in progress_events] == [
         "Writing the episode script...",
         "Recording the voiceover...",
         "Stitching the audio...",
@@ -116,10 +119,8 @@ async def test_create_podcast_episode_streams_progress_and_saves_audio(monkeypat
         "Podcast episode ready.",
     ]
     assert streamed[-1] == {
-        "kind": "artifact_output",
         "type": "podcast_episode_result",
-        "artifact_id": "art_podcast_1",
-        "artifact_type": "podcast_episode",
+        "artifact_ids": ["art_podcast_1"],
         "title": "Renewal Briefing",
         "audio_file_id": "file-podcast",
         "duration_seconds": 143.2,
@@ -394,7 +395,7 @@ async def test_create_podcast_episode_rejects_unsupported_voice(monkeypatch):
         )
 
 
-async def test_create_podcast_episode_marks_artifact_error_when_tts_key_missing(monkeypatch):
+async def test_create_podcast_episode_marks_partial_artifact_error_when_tts_key_missing(monkeypatch):
     monkeypatch.setattr(podcast_module, "get_tenant_id", lambda: "tenant-a")
     monkeypatch.setattr(podcast_module, "_resolve_ffmpeg_command", lambda: "/usr/bin/ffmpeg")
 
@@ -404,8 +405,16 @@ async def test_create_podcast_episode_marks_artifact_error_when_tts_key_missing(
             "create_artifact",
             new=AsyncMock(return_value=SimpleNamespace(id="art_podcast_1")),
         ),
-        patch.object(podcast_module.ArtifactService, "update_artifact_state", new=AsyncMock()) as update_state,
-        patch.object(podcast_module.ArtifactService, "update_artifact_content", new=AsyncMock()),
+        patch.object(
+            podcast_module.ArtifactService,
+            "update_artifact_state",
+            new=AsyncMock(return_value=SimpleNamespace(id="art_podcast_1")),
+        ) as update_state,
+        patch.object(
+            podcast_module.ArtifactService,
+            "update_artifact_content",
+            new=AsyncMock(return_value=SimpleNamespace(id="art_podcast_1")),
+        ),
         patch.object(podcast_module, "_generate_script", new=AsyncMock(return_value=_script_content())),
         patch.object(
             podcast_module,
@@ -421,7 +430,10 @@ async def test_create_podcast_episode_marks_artifact_error_when_tts_key_missing(
             )
         )
 
-    assert update_state.await_args_list[-1].args[1]["stream_status"] == "error"
+    assert update_state.await_args_list[-1].args == (
+        "art_podcast_1",
+        {"stream_status": "error", "status_label": "Podcast generation failed"},
+    )
 
 
 async def test_create_podcast_episode_rejects_missing_ffmpeg_before_artifact(monkeypatch):

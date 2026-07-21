@@ -17,11 +17,11 @@ from framework.exceptions import ToolError
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
-from framework.tools.artifact_output import ARTIFACT_OUTPUT_KIND
 from framework.tools.progress import ArtifactProgress
 from tools.internal._model_council_personas import DELIBERATION_STYLES
 from tools.internal._model_election_prompts import build_vote_prompt, build_vote_response_format, render_ballot_question
 from tools.internal._model_panel_artifacts import (
+    complete_model_panel_artifact,
     mark_model_panel_state,
     model_panel_progress,
     model_panel_result_delta,
@@ -32,7 +32,6 @@ from tools.internal.model_council import (
     _build_member_fallback_chain,
     _completed_turn_count,
     _finalized_transcript,
-    _planned_turns,
     _rounds_run,
     run_panel_deliberation,
 )
@@ -188,8 +187,13 @@ def _require_options(ballot_type: str, options: tuple[str, ...] | list[str] | No
     return clean
 
 
-def _model_election_progress(artifact_id: str, phase: str, **extra: Any) -> ArtifactProgress:
-    return model_panel_progress(_ARTIFACT_TYPE, artifact_id, phase, **extra)
+def _model_election_progress(
+    artifact_id: str,
+    phase: str,
+    *,
+    status_label: str,
+) -> ArtifactProgress:
+    return model_panel_progress(_ARTIFACT_TYPE, artifact_id, phase, status_label=status_label)
 
 
 def _model_election_result_delta(
@@ -197,8 +201,8 @@ def _model_election_result_delta(
     content: dict[str, Any],
     *,
     state: dict[str, Any],
+    conversation_id: str,
     artifact: Any | None = None,
-    **extra: Any,
 ) -> dict[str, Any]:
     return model_panel_result_delta(
         _ARTIFACT_TYPE,
@@ -206,7 +210,7 @@ def _model_election_result_delta(
         content,
         artifact=artifact,
         state=state,
-        **extra,
+        conversation_id=conversation_id,
     )
 
 
@@ -245,24 +249,11 @@ async def _create_initial_artifact(
 
 
 async def _update_artifact(artifact_id: str, content: dict[str, Any], message_id: str) -> Any:
-    return await update_model_panel_artifact(
-        artifact_id,
-        content,
-        message_id,
-        event_prefix=_EVENT_PREFIX,
-        artifact_label=_ARTIFACT_TYPE,
-    )
+    return await update_model_panel_artifact(artifact_id, content, message_id)
 
 
 async def _mark_complete(artifact_id: str, content: dict[str, Any], message_id: str) -> Any:
-    return await mark_model_panel_state(
-        artifact_id,
-        content,
-        message_id,
-        stream_status="complete",
-        event_prefix=_EVENT_PREFIX,
-        artifact_label=_ARTIFACT_TYPE,
-    )
+    return await complete_model_panel_artifact(artifact_id, content, message_id)
 
 
 async def _mark_error(artifact_id: str, message_id: str, error: str, content: dict[str, Any]) -> Any:
@@ -273,8 +264,6 @@ async def _mark_error(artifact_id: str, message_id: str, error: str, content: di
         content,
         message_id,
         stream_status="error",
-        event_prefix=_EVENT_PREFIX,
-        artifact_label=_ARTIFACT_TYPE,
     )
 
 
@@ -286,8 +275,6 @@ async def _mark_cancelled(artifact_id: str, message_id: str, content: dict[str, 
         content,
         message_id,
         stream_status="cancelled",
-        event_prefix=_EVENT_PREFIX,
-        artifact_label=_ARTIFACT_TYPE,
     )
 
 
@@ -453,7 +440,6 @@ def _format_answer(tally: dict[str, Any]) -> str:
     tags=["reasoning", "multi-llm", "vote", "deliberation"],
     group="Reasoning",
     icon="check_circle",
-    show_in_panel=True,
     timeout=900,
 )
 async def model_election(
@@ -483,7 +469,7 @@ async def model_election(
         max_turns: Maximum directed speaker turns.
 
     Returns:
-        An ArtifactOutput with the answer, tally, and votes.
+        The answer, tally, votes, and ``artifact_ids`` containing the persisted deliberation.
     """
     question = _require_question(question)
     if ballot_type not in ("true_false", "single_choice", "multi_choice"):
@@ -580,8 +566,6 @@ async def model_election(
             yield update
 
         cast = content["cast"]
-        planned_turns = _planned_turns(orchestration_mode, len(cast), rounds, max_turns)
-
         content["phase"] = "voting"
         content["status_label"] = BALLOT_VOTING_STATUS
         artifact = await _update_artifact(artifact_id, content, message_id)
@@ -595,8 +579,6 @@ async def model_election(
         yield _model_election_progress(
             artifact_id,
             "voting",
-            completed_turns=_completed_turn_count(content["turns"]),
-            total_turns=planned_turns,
             status_label=content["status_label"],
         )
 
@@ -640,9 +622,6 @@ async def model_election(
                 yield _model_election_progress(
                     artifact_id,
                     "vote_cast",
-                    speaker=member["name"],
-                    votes_cast=len(completed_votes),
-                    total_votes=len(cast),
                     status_label=content["status_label"],
                 )
         except Exception:
@@ -677,8 +656,6 @@ async def model_election(
         yield _model_election_progress(
             artifact_id,
             "complete",
-            votes_cast=tally["cast_ballots"],
-            total_votes=tally["total_ballots"],
             status_label=content["status_label"],
         )
     except (asyncio.CancelledError, OperationCancelled, GeneratorExit):
@@ -694,13 +671,12 @@ async def model_election(
             artifact=artifact,
             state={"stream_status": "error"},
             conversation_id=conversation_id,
-            error=safe_error,
         )
         yield {
-            "kind": ARTIFACT_OUTPUT_KIND,
-            "type": "model_election_error",
-            "artifact_id": artifact_id,
-            "artifact_type": _ARTIFACT_TYPE,
+            "type": "model_election_partial",
+            "status": "partial",
+            "degraded": True,
+            "artifact_ids": [artifact_id],
             "error": safe_error,
             "answer": (
                 f"The Model Election could not complete. Partial deliberation is available. Error: {safe_error}"
@@ -709,10 +685,8 @@ async def model_election(
         return
 
     yield {
-        "kind": ARTIFACT_OUTPUT_KIND,
         "type": "model_election_result",
-        "artifact_id": artifact_id,
-        "artifact_type": _ARTIFACT_TYPE,
+        "artifact_ids": [artifact_id],
         "answer": answer,
         "ballot_type": ballot_type,
         "options": options_list,

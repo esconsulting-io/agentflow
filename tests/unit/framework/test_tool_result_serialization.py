@@ -5,6 +5,7 @@ import pytest
 from framework.models.core_models import ErrorInfo, ToolResponse
 from framework.tools import result_serialization
 from framework.tools.result_serialization import (
+    ToolResultContractError,
     completed_without_output_tool_result,
     tool_result_to_json_string,
     validate_retrieval_source,
@@ -16,6 +17,42 @@ def test_validate_retrieval_source_rejects_unknown_source():
     assert validate_retrieval_source("sub_agent_response") == "sub_agent_response"
     with pytest.raises(ValueError, match="Unsupported retrieval source"):
         validate_retrieval_source("tool_request")
+
+
+def test_tool_history_serialization_preserves_every_artifact_id():
+    artifact_ids = [f"art_{index:03d}" for index in range(75)]
+
+    decoded = json.loads(
+        tool_result_to_json_string(
+            {"artifact_ids": artifact_ids, "result": "x" * 20_000},
+            tool_name="artifact_fixture",
+        )
+    )
+
+    assert decoded["artifact_ids"] == artifact_ids
+    assert "artifact_ids" not in decoded["preview"]
+
+
+def test_tool_history_serialization_preserves_artifact_ids_beyond_the_preview_budget():
+    artifact_ids = [f"art_{index:04d}_{'x' * 120}" for index in range(500)]
+
+    decoded = json.loads(tool_result_to_json_string({"artifact_ids": artifact_ids, "result": "done"}))
+
+    assert decoded["artifact_ids"] == artifact_ids
+    assert "artifact_ids" not in decoded["preview"]
+
+
+@pytest.mark.parametrize("artifact_ids", ["art_one", ["not_an_artifact"], [1], None])
+def test_tool_history_serialization_rejects_invalid_artifact_ids(artifact_ids):
+    with pytest.raises(ToolResultContractError, match="artifact_ids must be a list"):
+        tool_result_to_json_string(
+            {"artifact_ids": artifact_ids, "result": "done"},
+            tool_name="invalid_artifact_fixture",
+        )
+
+
+def test_tool_history_serialization_accepts_an_empty_artifact_id_list():
+    assert json.loads(tool_result_to_json_string({"artifact_ids": []})) == {"artifact_ids": []}
 
 
 def test_tool_history_serialization_truncates_oversized_success_result(monkeypatch):

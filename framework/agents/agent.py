@@ -60,6 +60,7 @@ from framework.agents.trace_phases import (
     trace_phase_events_from_exception,
 )
 from framework.artifacts import NON_LLM_AUTHORED_ARTIFACT_TYPES, Artifact, list_artifacts
+from framework.artifacts.markers import ARTIFACT_MARKER_TAG_PATTERN
 from framework.cancellation import OperationCancelled
 from framework.context.tool_context import (
     get_agent_id,
@@ -115,7 +116,6 @@ from framework.services.outbox_service import enqueue_outbox, enqueue_outbox_and
 from framework.services.tenant_llm_service import ResolvedTenantModel, resolve_tenant_model
 from framework.skills import Skill, list_skills
 from framework.streaming.artifact_middleware import (
-    ARTIFACT_MARKER_TAG_PATTERN,
     ArtifactMiddleware,
     supersede_streamed_artifacts,
 )

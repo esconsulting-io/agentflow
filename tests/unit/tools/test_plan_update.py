@@ -78,7 +78,7 @@ async def test_complete_step():
         )
 
     assert len(results) == 1
-    assert results[0]["artifact_type"] == "draft_plan"
+    assert results[0]["artifact_ids"] == [_ART_ID]
     assert results[0]["version"] == 4
     step_2 = next(s for s in results[0]["steps"] if s["id"] == "step_2")
     assert step_2["status"] == "completed"
@@ -107,11 +107,12 @@ async def test_update_plan_emits_live_artifact_delta_before_terminal_result():
     assert live_delta["type"] == "artifact_result_delta"
     assert live_delta["artifact_id"] == _ART_ID
     assert live_delta["artifact_type"] == "draft_plan"
-    assert "presentation_kind" not in live_delta
     assert live_delta["conversation_id"] == _CONV_ID
     assert live_delta["content"]["version"] == 2
     assert live_delta["content"]["steps"][0]["status"] == "completed"
-    assert terminal_result["artifact_id"] == _ART_ID
+    assert terminal_result["artifact_ids"] == [_ART_ID]
+    assert "artifact_id" not in terminal_result
+    assert "artifact_type" not in terminal_result
     assert terminal_result["version"] == 2
     assert terminal_result["steps"][0]["status"] == "completed"
 

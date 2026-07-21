@@ -9,7 +9,7 @@ from framework.artifacts import artifact
     icon="check_circle",
     default_status="Complete",
     in_progress_status="Voting",
-    auto_open="on_output",
+    auto_open="on_complete",
     supports_streaming=False,
     description="A deliberated multi-LLM vote with a final tally, produced by the Model Election tool. Written imperatively by the tool; the model never authors its XML.",
 )

@@ -1,11 +1,14 @@
 """Tests for artifact type specs: summarizers."""
 
+from unittest.mock import AsyncMock
+
 import pytest
 
 from framework.artifacts.defaults import ProgressPhrase, get_artifact_default, load_artifact_defaults
 from framework.artifacts.progress import (
     MIN_TRUNCATED_ARTIFACT_TEXT_LIMIT,
     ArtifactProgressContractError,
+    advance_artifact_progress,
     artifact_progress_payload,
     artifact_progress_payload_from_updates,
     artifact_progress_state,
@@ -73,7 +76,7 @@ def test_model_council_is_tool_driven_not_xml_streamed():
 
     assert default is not None
     assert default.supports_streaming is False
-    assert default.auto_open == "on_output"
+    assert default.auto_open == "on_complete"
 
 
 def test_model_election_is_tool_driven_not_xml_streamed():
@@ -81,15 +84,15 @@ def test_model_election_is_tool_driven_not_xml_streamed():
 
     assert default is not None
     assert default.supports_streaming is False
-    assert default.auto_open == "on_output"
+    assert default.auto_open == "on_complete"
 
 
-def test_draft_plan_is_tool_streamed_not_global_xml_streamed():
+def test_draft_plan_is_tool_driven_not_global_xml_streamed():
     default = get_artifact_default("draft_plan")
 
     assert default is not None
     assert default.supports_streaming is False
-    assert default.auto_open == "on_output"
+    assert default.auto_open == "on_complete"
 
 
 def test_model_council_summary_reports_real_round_count_only():
@@ -185,6 +188,7 @@ def test_artifact_result_delta_payload_logs_preview_validation_errors(monkeypatc
     payload = artifact_result_delta_payload(
         artifact_id="art_live_1",
         artifact_type="report",
+        conversation_id="conv_live",
         content={"title": "Partial"},
     )
 
@@ -192,6 +196,7 @@ def test_artifact_result_delta_payload_logs_preview_validation_errors(monkeypatc
         "type": "artifact_result_delta",
         "artifact_id": "art_live_1",
         "artifact_type": "report",
+        "conversation_id": "conv_live",
         "content": {"title": "Partial"},
     }
     assert warnings == [
@@ -748,7 +753,7 @@ EXPECTED_ARTIFACTS = {
         "actions": {},
         "default_agents": ["MainAgent"],
         "supports_streaming": False,
-        "auto_open": "on_output",
+        "auto_open": "on_complete",
     },
     "report": {
         "label": "Report",
@@ -932,37 +937,30 @@ class TestArtifactDefaults:
             "progress_phase": "composition",
             "status_label": "Designing the canvas...",
         }
-        assert artifact_progress_payload("artifact_1", "motion_html_canvas", index=2) == {
+        assert artifact_progress_payload("art_1", "motion_html_canvas", index=2) == {
             "type": "artifact_progress",
-            "artifact_id": "artifact_1",
+            "artifact_id": "art_1",
             "artifact_type": "motion_html_canvas",
             "phase": "motion",
             "status": "Tuning the motion...",
-            "status_label": "Tuning the motion...",
         }
         assert require_artifact_progress_state("html_canvas", index=1) == {
             "progress_phase": "composition",
             "status_label": "Designing the canvas...",
         }
-        assert require_artifact_progress_payload("artifact_1", "motion_html_canvas", index=2) == {
+        assert require_artifact_progress_payload("art_1", "motion_html_canvas", index=2) == {
             "type": "artifact_progress",
-            "artifact_id": "artifact_1",
+            "artifact_id": "art_1",
             "artifact_type": "motion_html_canvas",
             "phase": "motion",
             "status": "Tuning the motion...",
-            "status_label": "Tuning the motion...",
         }
-        base_payload = artifact_progress_payload("artifact_1", "motion_html_canvas", index=2)
-        enriched_payload = require_artifact_progress_payload("artifact_1", "motion_html_canvas", index=2, frame_count=3)
-        assert base_payload is not None
-        assert "frame_count" not in base_payload
-        assert enriched_payload["frame_count"] == 3
 
     def test_artifact_progress_contract_is_required_for_producing_tools(self):
         with pytest.raises(ArtifactProgressContractError, match="must declare stream_progress and progress_updates"):
             require_artifact_progress_state("draft_email", index=0)
         with pytest.raises(ArtifactProgressContractError, match="must declare stream_progress and progress_updates"):
-            require_artifact_progress_payload("artifact_1", "draft_email", index=0)
+            require_artifact_progress_payload("art_1", "draft_email", index=0)
         with pytest.raises(ArtifactProgressContractError, match="progress index -1 is negative"):
             require_artifact_progress_state("html_canvas", index=-1)
         with pytest.raises(ArtifactProgressContractError, match="progress index 99 is outside"):
@@ -979,18 +977,17 @@ class TestArtifactDefaults:
             "status_label": "Designing the canvas...",
         }
         assert artifact_progress_payload_from_updates(
-            "artifact_1",
+            "art_1",
             "html_canvas",
             progress_updates,
             index=0,
             owner_label="create_html_canvas",
         ) == {
             "type": "artifact_progress",
-            "artifact_id": "artifact_1",
+            "artifact_id": "art_1",
             "artifact_type": "html_canvas",
             "phase": "brief",
             "status": "Starting the canvas...",
-            "status_label": "Starting the canvas...",
         }
         with pytest.raises(ArtifactProgressContractError, match="progress index -1 is negative"):
             artifact_progress_state_from_updates(progress_updates, index=-1, owner_label="create_html_canvas")
@@ -998,6 +995,21 @@ class TestArtifactDefaults:
             artifact_progress_state_from_updates(progress_updates, index=9, owner_label="create_html_canvas")
         with pytest.raises(ArtifactProgressContractError, match="create_html_canvas must declare progress_updates"):
             artifact_progress_state_from_updates((), index=0, owner_label="create_html_canvas")
+
+    async def test_advance_artifact_progress_requires_persisted_state(self, monkeypatch):
+        monkeypatch.setattr(
+            "framework.services.artifact_service.ArtifactService.update_artifact_state",
+            AsyncMock(return_value=None),
+        )
+
+        with pytest.raises(RuntimeError, match="disappeared while advancing progress"):
+            await advance_artifact_progress(
+                "art_1",
+                "html_canvas",
+                0,
+                progress_updates=(ProgressPhrase(phase="brief", status="Starting"),),
+                owner_label="create_html_canvas",
+            )
 
     def test_truncate_artifact_text_rejects_non_string_values(self):
         assert truncate_artifact_text(None, 20) == ""

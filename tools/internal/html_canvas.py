@@ -33,7 +33,6 @@ from framework.models.core_models import LLMParams
 from framework.security.redaction import redact_text
 from framework.services.artifact_service import ArtifactService
 from framework.services.service_registry import ServiceRegistry
-from framework.tools.artifact_output import ARTIFACT_OUTPUT_KIND
 from framework.utils.serialization import safe_json_loads
 
 logger = get_logger()
@@ -244,7 +243,7 @@ async def _materialize_html(
     html: str | None,
     duration_seconds: int | None,
     aspect_ratio: str | None,
-) -> tuple[dict[str, Any], int | None]:
+) -> dict[str, Any]:
     require_motion = artifact_type == _MOTION_HTML_CANVAS_TYPE
     cleaned_source = truncate_artifact_text(source_context, _SOURCE_CONTEXT_LIMIT)
     target_aspect_ratio = (
@@ -304,9 +303,9 @@ async def _materialize_html(
             "frame_count": validation.frame_count,
             "source_summary": source_summary,
         }
-        return content, validation.frame_count
+        return content
 
-    return {"title": final_title, "html": candidate_html, "source_summary": source_summary}, None
+    return {"title": final_title, "html": candidate_html, "source_summary": source_summary}
 
 
 async def _create_canvas_artifact(
@@ -372,7 +371,6 @@ async def _create_canvas_artifact(
             index=0,
             progress_updates=progress_updates,
             owner_label=tool_name,
-            presentation_kind=ARTIFACT_OUTPUT_KIND,
         )
         yield await advance_artifact_progress(
             artifact_id,
@@ -380,7 +378,6 @@ async def _create_canvas_artifact(
             1,
             progress_updates=progress_updates,
             owner_label=tool_name,
-            presentation_kind=ARTIFACT_OUTPUT_KIND,
         )
         yield await advance_artifact_progress(
             artifact_id,
@@ -388,9 +385,8 @@ async def _create_canvas_artifact(
             2,
             progress_updates=progress_updates,
             owner_label=tool_name,
-            presentation_kind=ARTIFACT_OUTPUT_KIND,
         )
-        content, frame_count = await _materialize_html(
+        content = await _materialize_html(
             artifact_type=artifact_type,
             tool_name=tool_name,
             brief=brief,
@@ -407,27 +403,28 @@ async def _create_canvas_artifact(
             3,
             progress_updates=progress_updates,
             owner_label=tool_name,
-            presentation_kind=ARTIFACT_OUTPUT_KIND,
         )
-        await ArtifactService.merge_artifact_content(
+        merged_artifact = await ArtifactService.merge_artifact_content(
             artifact_id,
             content,
             message_id,
             base_content=initial_content,
         )
+        if merged_artifact is None:
+            raise RuntimeError(f"Artifact {artifact_id} disappeared before content was saved")
         yield await advance_artifact_progress(
             artifact_id,
             artifact_type,
             4,
             progress_updates=progress_updates,
             owner_label=tool_name,
-            presentation_kind=ARTIFACT_OUTPUT_KIND,
-            **({"frame_count": frame_count} if frame_count is not None else {}),
         )
-        await ArtifactService.update_artifact_state(
+        completed_artifact = await ArtifactService.update_artifact_state(
             artifact_id,
             {"stream_status": "complete", "status_label": None, "progress_phase": None},
         )
+        if completed_artifact is None:
+            raise RuntimeError(f"Artifact {artifact_id} disappeared while marking it complete")
     except (asyncio.CancelledError, GeneratorExit):
         await mark_artifact_cancelled(artifact_id)
         raise
@@ -438,17 +435,22 @@ async def _create_canvas_artifact(
             event="html_canvas.creation_failed",
             data={"artifact_id": artifact_id, "artifact_type": artifact_type, "error": safe_error},
         )
-        await ArtifactService.update_artifact_state(
-            artifact_id,
-            {"stream_status": "error", "status_label": safe_error[:160]},
-        )
+        try:
+            await ArtifactService.update_artifact_state(
+                artifact_id,
+                {"stream_status": "error", "status_label": "Canvas generation failed"},
+            )
+        except Exception as cleanup_error:  # noqa: BLE001 - preserve the creation failure
+            logger.warning(
+                "Failed to mark incomplete HTML canvas artifact as errored",
+                event="html_canvas.cleanup_failed",
+                data={"artifact_id": artifact_id, "error": redact_text(str(cleanup_error))},
+            )
         raise
 
     result = {
-        "kind": ARTIFACT_OUTPUT_KIND,
         "type": f"{artifact_type}_result",
-        "artifact_id": artifact_id,
-        "artifact_type": artifact_type,
+        "artifact_ids": [artifact_id],
         "title": content.get("title"),
     }
     if is_motion:
@@ -466,7 +468,7 @@ async def _create_canvas_artifact(
     name="create_html_canvas",
     label="Create HTML Canvas",
     description=(
-        "Create a durable sandboxed HTML artifact rendered inline in chat. "
+        "Create a durable sandboxed HTML artifact and return its ID. "
         "Use for polished raw HTML visuals that do not need timed playback."
     ),
     tags=["artifact", "html", "canvas", "design"],
@@ -517,7 +519,7 @@ async def create_html_canvas(
     name="create_motion_html_canvas",
     label="Create Motion Canvas",
     description=(
-        "Create a durable timed HTML frame-deck artifact rendered inline in chat. "
+        "Create a durable timed HTML frame-deck artifact and return its ID. "
         "Use for short HTML video previews, animated explainers, and frame-based narratives."
     ),
     tags=["artifact", "html", "motion", "canvas", "design"],

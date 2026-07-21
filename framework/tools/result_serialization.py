@@ -12,6 +12,7 @@ import json
 import os
 from typing import Any
 
+from framework.artifacts.markers import ARTIFACT_ID_PATTERN
 from framework.logging.enhanced_logger import get_logger
 from framework.models.core_models import ToolResponse
 from framework.utils.sse import safe_json_serialize
@@ -33,6 +34,22 @@ _RETRIEVAL_SOURCE_WITHOUT_HINT_ERROR = (
     "retrieval_source requires include_retrieval_hint=True; "
     "only pass retrieval_source when a retrieval hint should be emitted."
 )
+
+
+class ToolResultContractError(ValueError):
+    """Raised when a reserved tool-result field violates its exact contract."""
+
+
+def tool_result_artifact_ids(result: Any) -> list[str] | None:
+    """Return the exact reserved artifact IDs, rejecting malformed values."""
+    if not isinstance(result, dict) or "artifact_ids" not in result:
+        return None
+    artifact_ids = result["artifact_ids"]
+    if not isinstance(artifact_ids, list) or not all(
+        isinstance(artifact_id, str) and ARTIFACT_ID_PATTERN.fullmatch(artifact_id) for artifact_id in artifact_ids
+    ):
+        raise ToolResultContractError("artifact_ids must be a list of canonical art_ IDs")
+    return artifact_ids
 
 
 def validate_retrieval_source(retrieval_source: str) -> str:
@@ -176,17 +193,25 @@ def _bound_payload_for_history(
     include_retrieval_hint: bool,
     retrieval_source: str | None,
 ) -> Any:
+    artifact_ids = tool_result_artifact_ids(payload)
+    artifact_ids_chars = len(json.dumps(artifact_ids)) if artifact_ids is not None else 0
+    payload_to_bound = (
+        {key: value for key, value in payload.items() if key != "artifact_ids"} if artifact_ids is not None else payload
+    )
+
     if payload is None or isinstance(payload, (bool, int, float)):
         return payload
     if isinstance(payload, str):
-        budget = _HistoryBudget(HISTORY_RESULT_BUDGET_CHARS)
+        budget = _HistoryBudget(max(0, HISTORY_RESULT_BUDGET_CHARS - artifact_ids_chars))
         bounded = _truncate_for_history(payload, budget)
         if not budget.truncated:
             return bounded
     else:
-        budget = _HistoryBudget(HISTORY_RESULT_BUDGET_CHARS)
-        bounded = _bound_value_for_history(payload, budget)
+        budget = _HistoryBudget(max(0, HISTORY_RESULT_BUDGET_CHARS - artifact_ids_chars))
+        bounded = _bound_value_for_history(payload_to_bound, budget)
         if not budget.truncated:
+            if artifact_ids is not None:
+                bounded["artifact_ids"] = artifact_ids
             return bounded
 
     logger.info(
@@ -216,7 +241,24 @@ def _bound_payload_for_history(
     )
     if retrieval_hint is not None:
         result["retrieval"] = retrieval_hint
+    if artifact_ids is not None:
+        result["artifact_ids"] = artifact_ids
     return result
+
+
+def sub_agent_result_for_parent(result: Any) -> Any:
+    """Move server-validated child artifact selections onto the parent result."""
+    if not isinstance(result, str):
+        return result
+    from framework.artifacts.markers import split_artifact_markers
+
+    prose, selected_artifact_ids = split_artifact_markers(result)
+    if not selected_artifact_ids:
+        return result
+    parent_result: dict[str, Any] = {"artifact_ids": selected_artifact_ids}
+    if prose.strip():
+        parent_result["result"] = prose
+    return parent_result
 
 
 def tool_result_to_json_string(
@@ -284,6 +326,8 @@ def tool_result_to_json_string(
         )
         return json.dumps(payload, ensure_ascii=False)
 
+    except ToolResultContractError:
+        raise
     except Exception as e:
         logger.error(
             f"Tool result serialization failed for tool '{tool_name or 'unknown'}': {e}",

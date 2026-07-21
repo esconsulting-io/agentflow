@@ -165,15 +165,10 @@ async def test_happy_path_council_size_2_rounds_1():
 
     from tools.internal.model_council import model_council
 
-    assert model_council.get().show_in_panel is True
+    assert model_council.get().show_in_panel is False
     final = results[-1]
-    assert final["kind"] == "artifact_output"
     assert final["type"] == "model_council_result"
-    assert final["artifact_id"] == _ART_ID
-    # ``artifact_type`` must round-trip on the final result so ToolDisplay can
-    # resolve the re-open chip on a fresh page load (when the artifact store
-    # hasn't been populated by a live fetch yet).
-    assert final["artifact_type"] == "model_council"
+    assert final["artifact_ids"] == [_ART_ID]
     assert final["answer"].strip() == "The Council recommends X."
     assert final["cast"] == ["Socrates", "Hypatia"]
     assert final["judgment_type"] == ["consolidated_recommendation"]
@@ -184,14 +179,8 @@ async def test_happy_path_council_size_2_rounds_1():
 
     phases_seen = [r.get("phase") for r in results if "phase" in r]
     assert all(r["type"] == "artifact_progress" for r in results[:-1] if "phase" in r)
-    assert all(
-        result["presentation_kind"] == "artifact_output"
-        for result in results
-        if result.get("type") == "artifact_progress"
-    )
     result_deltas = [r for r in results if r.get("type") == "artifact_result_delta"]
     assert result_deltas
-    assert all(delta["presentation_kind"] == "artifact_output" for delta in result_deltas)
     assert result_deltas[-1]["state"]["stream_status"] == "complete"
     assert result_deltas[-1]["content"]["synthesis"] == "The Council recommends X."
     # Each phase transition must have been yielded at least once.
@@ -446,7 +435,7 @@ async def test_error_delta_uses_persisted_error_content():
     with (
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
         patch.object(ArtifactService, "update_artifact_content", new=AsyncMock(side_effect=_capture_update)),
-        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=None),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
         patch("tools.internal.model_council.ServiceRegistry.get", return_value=SimpleNamespace()),
         patch("tools.internal.model_council._cast_council", new=AsyncMock(side_effect=RuntimeError("casting down"))),
         patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
@@ -499,7 +488,7 @@ async def test_error_path_emits_in_voice_terminal_progress():
     with (
         patch.object(ArtifactService, "create_artifact", new_callable=AsyncMock, return_value=_make_artifact()),
         patch.object(ArtifactService, "update_artifact_content", new_callable=AsyncMock, return_value=_make_artifact()),
-        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=None),
+        patch.object(ArtifactService, "update_artifact_state", new_callable=AsyncMock, return_value=_make_artifact()),
         patch("tools.internal.model_council.ServiceRegistry.get", return_value=SimpleNamespace()),
         patch("tools.internal.model_council._cast_council", new=AsyncMock(side_effect=RuntimeError("casting down"))),
         patch("agents.model_council_agent.ModelCouncilAgent._ensure_initialized", new=lambda _self: None),
@@ -749,8 +738,8 @@ async def test_independent_orchestration_runs_each_member_alone_in_parallel():
         )
 
     final = results[-1]
-    assert final["kind"] == "artifact_output"
     assert final["type"] == "model_council_result"
+    assert final["artifact_ids"] == [_ART_ID]
     assert final["orchestration_mode"] == "independent"
     assert final["answer"] == "Reconciled answer."
     assert final["turns_run"] == 3
@@ -1391,8 +1380,10 @@ async def test_casting_exhausted_raises_when_every_model_fails():
 
     # The exception is caught by the outer handler and surfaced as an error result.
     final = results[-1]
-    assert final["kind"] == "artifact_output"
-    assert final["type"] == "model_council_error"
+    assert final["type"] == "model_council_partial"
+    assert final["status"] == "partial"
+    assert final["degraded"] is True
+    assert final["artifact_ids"] == [_ART_ID]
     assert "casting" in final["error"].lower()
 
 
@@ -1422,7 +1413,7 @@ async def test_casting_exhausted_raises_when_every_model_returns_empty_cast():
         results = await _run_tool(question="x", council_size=3, rounds=1)
 
     final = results[-1]
-    assert final["type"] == "model_council_error"
+    assert final["type"] == "model_council_partial"
     assert "casting" in final["error"].lower()
 
 
@@ -1941,6 +1932,7 @@ async def test_all_members_failed_returns_degraded_without_synthesis():
 
     final = results[-1]
     assert final["type"] == "model_council_result"
+    assert final["artifact_ids"] == [_ART_ID]
     assert final["degraded"] is True
     assert final["turns_failed"] == 2
     assert final["turns_run"] == 0
@@ -2059,7 +2051,7 @@ async def test_synthesis_exhausted_raises_when_every_model_fails():
         results = await _run_tool(question="x", council_size=2, rounds=1)
 
     final = results[-1]
-    assert final["type"] == "model_council_error"
+    assert final["type"] == "model_council_partial"
     assert "synthesis" in final["error"].lower()
 
 

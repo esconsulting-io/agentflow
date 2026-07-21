@@ -109,7 +109,8 @@
         "type": "artifact_result_delta",
         "artifact_id": "art_report_live",
         "artifact_type": "report",
-        "delta": {
+        "conversation_id": "conv_live",
+        "content": {
           "title": "Live Report",
           "content_preview": "The first section is ready."
         }

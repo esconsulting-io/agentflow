@@ -44,6 +44,7 @@ from framework.agents import shared_registry as agent_registry_provider
 from framework.agents.agent import Agent
 from framework.agents.database_registry import DatabaseBackedRegistry
 from framework.agents.sub_agent import SubAgent
+from framework.artifacts.markers import artifact_marker_ids
 from framework.database.base import (
     AGENT_TEXT_PART_TYPE,
     CONVERSATION_GRANT_ACCESS_ORDER,
@@ -2447,7 +2448,11 @@ async def _agent_text_response_payload(conversation_id: str, root_call_id: str |
         part_type=AGENT_TEXT_PART_TYPE,
         root_call_id=root_call_id,
     )
-    assistant_parts = [part for part in sorted(parts, key=lambda p: p.seq) if part.part_type == AGENT_TEXT_PART_TYPE]
+    assistant_parts = [
+        part
+        for part in sorted(parts, key=lambda p: p.seq)
+        if part.part_type == AGENT_TEXT_PART_TYPE and part.call_id == root_call_id
+    ]
     assistant_message = "\n\n".join((part.content or "").strip() for part in assistant_parts if part.content).strip()
     if not assistant_message:
         return {}
@@ -2457,36 +2462,14 @@ async def _agent_text_response_payload(conversation_id: str, root_call_id: str |
     }
 
 
-async def _produced_artifacts_payload(conversation_id: str, root_call_id: str | None) -> dict[str, Any]:
-    """Top-level ``artifacts`` for the chat response: artifacts this run produced.
-
-    Run-scoped, not conversation-scoped: an artifact counts when one of the
-    run's agent calls created or updated it, so a downstream node selecting "the
-    draft from step 1" gets that step's artifact rather than every artifact ever
-    in the conversation. The run's calls are its ``root_call_id`` plus the
-    distinct ``call_id`` of every part recorded under it (sub-agent turns
-    included). Omitted entirely when the run produced no non-internal artifact.
-    """
-    if not root_call_id:
+async def _presented_artifacts_payload(conversation_id: str, assistant_message: str | None) -> dict[str, Any]:
+    """Top-level artifacts explicitly presented by the root agent."""
+    if not assistant_message:
         return {}
-    # The produced-artifacts payload is supplementary enrichment on top of the
-    # assistant turn: a failure computing it logs and omits the artifacts key
-    # rather than failing the user's chat response. The guard stays narrow
-    # around the artifact fetch only — the assistant-text path is unaffected.
-    try:
-        parts = await ConversationService.get_conversation_parts(conversation_id, root_call_id=root_call_id)
-        run_call_ids = {root_call_id, *(part.call_id for part in parts if part.call_id)}
-        artifacts = await ArtifactService.produced_artifacts_for_run(conversation_id, sorted(run_call_ids))
-    except Exception as exc:  # noqa: BLE001 — supplementary artifact enrichment must not fail the chat turn
-        logger.warning(
-            "Produced-artifacts enrichment failed; omitting artifacts from chat response (non-fatal)",
-            data={
-                "conversation_id": conversation_id,
-                "root_call_id": root_call_id,
-                "error": repr(exc),
-            },
-        )
-        return {}
+    artifacts = await ArtifactService.presented_artifact_descriptors(
+        conversation_id,
+        artifact_marker_ids(assistant_message),
+    )
     if not artifacts:
         return {}
     return {"artifacts": artifacts}
@@ -2683,9 +2666,10 @@ async def _existing_chat_response_payload(conversation_id: str, message_id: str)
         run_status, in_progress = _no_run_row_replay_status(existing_part)
         root_call_id = None
         error_info = None
-    assistant_payload, artifacts_payload = await asyncio.gather(
-        _agent_text_response_payload(conversation_id, root_call_id),
-        _produced_artifacts_payload(conversation_id, root_call_id),
+    assistant_payload = await _agent_text_response_payload(conversation_id, root_call_id)
+    artifacts_payload = await _presented_artifacts_payload(
+        conversation_id,
+        assistant_payload.get("assistant_message"),
     )
     response = {
         "success": True,

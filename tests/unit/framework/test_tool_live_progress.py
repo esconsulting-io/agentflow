@@ -316,7 +316,8 @@ async def test_artifact_live_deltas_from_tool_persist(
         yield ArtifactResultDelta(
             artifact_id="art_1",
             artifact_type="account_summary",
-            summary="Partial summary",
+            conversation_id="conv_1",
+            content={"summary": "Partial summary"},
         )
         yield {"status": "completed", "artifact_id": "art_1"}
 
@@ -358,13 +359,14 @@ async def test_artifact_live_deltas_from_tool_persist(
             "type": "artifact_result_delta",
             "artifact_id": "art_1",
             "artifact_type": "account_summary",
-            "summary": "Partial summary",
+            "conversation_id": "conv_1",
+            "content": {"summary": "Partial summary"},
         },
     )
     progress_event = next(event for event in events if event.metadata.content_type == ARTIFACT_PROGRESS_CONTENT_TYPE)
     delta_event = next(event for event in events if event.metadata.content_type == ARTIFACT_RESULT_DELTA_CONTENT_TYPE)
     assert progress_event.content["phase"] == "synthesizing"
-    assert delta_event.content["summary"] == "Partial summary"
+    assert delta_event.content["content"] == {"summary": "Partial summary"}
 
 
 async def test_awaitable_tool_stream_is_streamed_and_awaitable(

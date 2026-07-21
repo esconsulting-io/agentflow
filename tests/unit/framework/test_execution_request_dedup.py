@@ -258,8 +258,9 @@ async def test_agent_text_response_payload_filters_query_to_root_agent_text(monk
         captured["conversation_id"] = conversation_id
         captured.update(kwargs)
         return [
-            SimpleNamespace(id="seg_2", seq=2, part_type=AGENT_TEXT_PART_TYPE, content="second"),
-            SimpleNamespace(id="seg_1", seq=1, part_type=AGENT_TEXT_PART_TYPE, content="first"),
+            SimpleNamespace(id="seg_2", seq=2, part_type=AGENT_TEXT_PART_TYPE, call_id="root_1", content="second"),
+            SimpleNamespace(id="seg_child", seq=3, part_type=AGENT_TEXT_PART_TYPE, call_id="child_1", content="child"),
+            SimpleNamespace(id="seg_1", seq=1, part_type=AGENT_TEXT_PART_TYPE, call_id="root_1", content="first"),
         ]
 
     monkeypatch.setattr(exec_mod.ConversationService, "get_conversation_parts", _fake_get_conversation_parts)
@@ -1608,7 +1609,7 @@ async def test_chat_response_payload_surfaces_max_turns_truncation_flags(monkeyp
     monkeypatch.setattr(
         exec_mod, "_agent_text_response_payload", AsyncMock(return_value={"assistant_message": "partial"})
     )
-    monkeypatch.setattr(exec_mod, "_produced_artifacts_payload", AsyncMock(return_value={}))
+    monkeypatch.setattr(exec_mod, "_presented_artifacts_payload", AsyncMock(return_value={}))
 
     payload = await exec_mod._chat_response_payload(
         events=[],

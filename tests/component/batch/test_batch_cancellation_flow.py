@@ -86,6 +86,43 @@ class _SaveResultsDatabase:
         return self._session
 
 
+async def _run_mock_background_job(
+    monkeypatch: pytest.MonkeyPatch,
+    *,
+    role: str,
+    result: object,
+) -> tuple[AsyncMock, dict]:
+    save_results = AsyncMock()
+    finalized: list[dict] = []
+
+    async def _finalize_background_job(**kwargs):
+        finalized.append(kwargs)
+
+    monkeypatch.setattr(processor, "mark_processing", AsyncMock(return_value=True))
+    monkeypatch.setattr(processor.ExecutionService, "update_execution_part_status", AsyncMock())
+    monkeypatch.setattr(
+        processor,
+        "_await_background_runner_result",
+        AsyncMock(return_value=(result, "completed")),
+    )
+    monkeypatch.setattr(processor, "save_results", save_results)
+    monkeypatch.setattr(processor, "_finalize_background_job", _finalize_background_job)
+    monkeypatch.setattr(processor, "deregister_call", AsyncMock())
+
+    await _execute_background_job(
+        job_id="job_artifact_result",
+        runner=object(),
+        conversation_id="conv_1",
+        root_call_id="root_1",
+        role=role,
+        tool_call_id="call_artifact_result",
+        tool_name="artifact_producer",
+        cancellation_token=asyncio.Event(),
+        timeout_seconds=30,
+    )
+    return save_results, finalized[0]
+
+
 @pytest.mark.asyncio
 async def test_process_tool_job_skips_when_job_not_queued():
     tool = _NeverRunTool()
@@ -157,6 +194,51 @@ async def test_execute_background_job_preserves_failed_runner_payload_through_re
     assert finalized[0]["background_result"] is failed_payload
     assert finalized[0]["terminal_status"] == "failed"
     assert finalized[0]["success"] is False
+
+
+@pytest.mark.asyncio
+async def test_execute_background_sub_agent_passes_selected_artifact_ids_to_parent(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marker = (
+        '<artifact-marker type="html_canvas" id="art_canvas_1" '
+        'stream_status="complete" has_renderable_payload="true" />'
+    )
+    save_results, finalized = await _run_mock_background_job(
+        monkeypatch,
+        role="sub-agent",
+        result=f"Canvas ready. {marker}",
+    )
+
+    parent_result = {
+        "artifact_ids": ["art_canvas_1"],
+        "result": "Canvas ready. ",
+    }
+    save_results.assert_awaited_once_with(
+        "job_artifact_result",
+        [{"index": 0, "success": True, "result": parent_result, "error": None}],
+    )
+    assert finalized["background_result"] == parent_result
+    assert finalized["success"] is True
+
+
+@pytest.mark.asyncio
+async def test_execute_background_job_rejects_malformed_artifact_ids_before_persistence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    save_results, finalized = await _run_mock_background_job(
+        monkeypatch,
+        role="tool",
+        result={"artifact_ids": ["not_an_artifact"]},
+    )
+
+    saved_result = save_results.await_args.args[1][0]
+    assert saved_result["success"] is False
+    assert saved_result["result"] is None
+    assert "artifact_ids must be a list of canonical art_ IDs" in saved_result["error"]
+    assert finalized["background_result"]["error_type"] == "ToolResultContractError"
+    assert finalized["terminal_status"] == "failed"
+    assert finalized["success"] is False
 
 
 @pytest.mark.asyncio

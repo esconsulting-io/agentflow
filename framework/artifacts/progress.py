@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from typing import Any, Literal
+from typing import Any
 
 from framework.artifacts.defaults import ArtifactDefault, ProgressPhrase, get_artifact_default
 from framework.exceptions import ToolError
@@ -76,7 +76,7 @@ def artifact_progress_state(
     index: int = 0,
     artifact_default: ArtifactDefault | None = None,
 ) -> dict[str, str]:
-    """Return the artifact state fields consumed by inline loading UIs."""
+    """Return artifact state fields consumed by registered artifact renderers."""
     update = artifact_progress_update(artifact_type, index=index, artifact_default=artifact_default)
     if update is None:
         return {}
@@ -92,7 +92,6 @@ def artifact_progress_payload(
     *,
     index: int = 0,
     artifact_default: ArtifactDefault | None = None,
-    **extra: Any,
 ) -> dict[str, Any] | None:
     """Build an ``ArtifactProgress`` live-delta payload from artifact defaults."""
     resolved = _resolve_artifact_default(artifact_type, artifact_default)
@@ -104,9 +103,7 @@ def artifact_progress_payload(
         artifact_type=artifact_type or resolved.name,
         phase=state["progress_phase"],
         status=state["status_label"],
-        status_label=state["status_label"],
-        **extra,
-    ).model_dump()
+    ).model_dump(exclude_none=True)
 
 
 def _progress_update_from_sequence(
@@ -161,7 +158,6 @@ def artifact_progress_payload_from_updates(
     *,
     index: int = 0,
     owner_label: str = "Artifact producer",
-    **extra: Any,
 ) -> dict[str, Any]:
     """Build an ``ArtifactProgress`` payload from an explicit tool-owned progress sequence."""
     state = artifact_progress_state_from_updates(progress_updates, index=index, owner_label=owner_label)
@@ -170,9 +166,7 @@ def artifact_progress_payload_from_updates(
         artifact_type=artifact_type,
         phase=state["progress_phase"],
         status=state["status_label"],
-        status_label=state["status_label"],
-        **extra,
-    ).model_dump()
+    ).model_dump(exclude_none=True)
 
 
 def require_artifact_progress_state(
@@ -199,7 +193,6 @@ def require_artifact_progress_payload(
     index: int,
     progress_updates: Sequence[ProgressPhrase] | None = None,
     owner_label: str = "Artifact producer",
-    **extra: Any,
 ) -> dict[str, Any]:
     """Build an artifact progress payload, requiring registered artifact progress metadata."""
     if progress_updates is not None:
@@ -209,7 +202,6 @@ def require_artifact_progress_payload(
             progress_updates,
             index=index,
             owner_label=owner_label,
-            **extra,
         )
     resolved = _resolve_artifact_default(artifact_type)
     if not artifact_uses_progress_stream(artifact_default=resolved):
@@ -221,7 +213,6 @@ def require_artifact_progress_payload(
         resolved.progress_updates,
         index=index,
         owner_label=owner_label,
-        **extra,
     )
 
 
@@ -231,7 +222,6 @@ async def advance_artifact_progress(
     index: int,
     progress_updates: Sequence[ProgressPhrase] | None = None,
     owner_label: str = "Artifact producer",
-    **extra: Any,
 ) -> dict[str, Any]:
     """Persist and emit the next artifact progress state."""
     from framework.services.artifact_service import ArtifactService
@@ -245,14 +235,15 @@ async def advance_artifact_progress(
             owner_label=owner_label,
         ),
     }
-    await ArtifactService.update_artifact_state(artifact_id, state_update)
+    artifact = await ArtifactService.update_artifact_state(artifact_id, state_update)
+    if artifact is None:
+        raise RuntimeError(f"Artifact {artifact_id} disappeared while advancing progress")
     return require_artifact_progress_payload(
         artifact_id,
         artifact_type,
         index=index,
         progress_updates=progress_updates,
         owner_label=owner_label,
-        **extra,
     )
 
 
@@ -308,21 +299,14 @@ def _artifact_state(artifact: Any | None) -> dict[str, Any]:
 
 def artifact_result_delta_payload(
     *,
+    artifact_id: str,
+    artifact_type: str,
+    conversation_id: str,
     content: dict[str, Any],
     state: dict[str, Any] | None = None,
     artifact: Any | None = None,
-    artifact_id: str | None = None,
-    artifact_type: str | None = None,
-    conversation_id: str | None = None,
-    presentation_kind: Literal["artifact_output"] | None = None,
-    **extra: Any,
-) -> dict[str, Any] | None:
-    """Build an ``ArtifactResultDelta`` snapshot for live artifact rendering."""
-    resolved_id = artifact_id or _artifact_string_attr(artifact, "id")
-    resolved_type = artifact_type or _artifact_string_attr(artifact, "artifact_type")
-    if not resolved_id or not resolved_type:
-        return None
-
+) -> dict[str, Any]:
+    """Build an ``ArtifactResultDelta`` snapshot for live cache synchronization."""
     merged_state = {
         **_artifact_state(artifact),
         **(state or {}),
@@ -331,36 +315,28 @@ def artifact_result_delta_payload(
     try:
         from framework.artifacts.preview import compute_artifact_preview
 
-        preview = compute_artifact_preview(resolved_type, content)
+        preview = compute_artifact_preview(artifact_type, content)
     except (ImportError, TypeError, ValueError) as e:
         logger.warning(
             "Failed to compute artifact live preview",
             event="artifact.result_delta_preview_failed",
             data={
-                "artifact_id": resolved_id,
-                "artifact_type": resolved_type,
+                "artifact_id": artifact_id,
+                "artifact_type": artifact_type,
                 "error": str(e)[:240],
             },
         )
         preview = None
 
-    payload_extra = dict(extra)
-    resolved_conversation_id = conversation_id or _artifact_string_attr(artifact, "conversation_id")
-    if resolved_conversation_id:
-        payload_extra["conversation_id"] = resolved_conversation_id
-    if merged_state:
-        payload_extra["state"] = merged_state
-    if preview is not None:
-        payload_extra["preview"] = preview
-
     return ArtifactResultDelta(
-        artifact_id=resolved_id,
-        artifact_type=resolved_type,
-        presentation_kind=presentation_kind,
+        artifact_id=artifact_id,
+        artifact_type=artifact_type,
+        conversation_id=conversation_id,
         content=content,
+        state=merged_state or None,
+        preview=preview,
         created_by_part_id=_artifact_string_attr(artifact, "created_by_part_id"),
         updated_by_part_id=_artifact_string_attr(artifact, "updated_by_part_id"),
         created_at=iso_or_none(getattr(artifact, "created_at", None)),
         updated_at=iso_or_none(getattr(artifact, "updated_at", None)),
-        **payload_extra,
     ).model_dump(exclude_none=True)

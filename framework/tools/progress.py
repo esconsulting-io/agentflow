@@ -6,6 +6,8 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field
 
+from framework.artifacts.markers import ARTIFACT_ID_PATTERN
+from framework.artifacts.specs import ARTIFACT_TYPE_MAX_LENGTH, ARTIFACT_TYPE_PATTERN
 from framework.logging.enhanced_logger import get_logger
 
 if TYPE_CHECKING:
@@ -52,28 +54,38 @@ class ToolResultDelta(BaseModel):
     type: Literal["tool_result_delta"] = TOOL_RESULT_DELTA_CONTENT_TYPE
 
 
-class ArtifactProgress(BaseModel):
-    """Structured progress payload for durable artifact generation."""
+class _ArtifactLivePayload(BaseModel):
+    model_config = ConfigDict(extra="forbid")
 
-    model_config = ConfigDict(extra="allow")
+
+class ArtifactProgress(_ArtifactLivePayload):
+    """Structured progress payload for updating durable artifact state.
+
+    This does not present the artifact. A tool's ordinary terminal result
+    returns ``artifact_ids`` for the agent to consider presenting.
+    """
 
     type: Literal["artifact_progress"] = ARTIFACT_PROGRESS_CONTENT_TYPE
-    artifact_id: str
-    artifact_type: str
+    artifact_id: str = Field(pattern=ARTIFACT_ID_PATTERN.pattern)
+    artifact_type: str = Field(pattern=ARTIFACT_TYPE_PATTERN.pattern, max_length=ARTIFACT_TYPE_MAX_LENGTH)
     phase: str
     status: str | None = None
-    presentation_kind: Literal["artifact_output"] | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
-class ArtifactResultDelta(BaseModel):
-    """Structured partial result emitted for a durable artifact."""
-
-    model_config = ConfigDict(extra="allow")
+class ArtifactResultDelta(_ArtifactLivePayload):
+    """Structured partial result used to keep a durable artifact cache current."""
 
     type: Literal["artifact_result_delta"] = ARTIFACT_RESULT_DELTA_CONTENT_TYPE
-    artifact_id: str
-    artifact_type: str
-    presentation_kind: Literal["artifact_output"] | None = Field(default=None, exclude_if=lambda value: value is None)
+    artifact_id: str = Field(pattern=ARTIFACT_ID_PATTERN.pattern)
+    artifact_type: str = Field(pattern=ARTIFACT_TYPE_PATTERN.pattern, max_length=ARTIFACT_TYPE_MAX_LENGTH)
+    conversation_id: str = Field(min_length=1)
+    content: dict[str, Any]
+    state: dict[str, Any] | None = None
+    preview: dict[str, Any] | None = None
+    created_by_part_id: str | None = None
+    updated_by_part_id: str | None = None
+    created_at: str | None = None
+    updated_at: str | None = None
 
 
 def _payload_type(payload: Any) -> str | None:
@@ -85,6 +97,16 @@ def get_live_stream_content_type(payload: Any) -> str | None:
     """Return the exact live stream content type for a supported payload."""
     payload_type = _payload_type(payload)
     return payload_type if payload_type in LIVE_STREAM_CONTENT_TYPES else None
+
+
+def validate_live_stream_content_type(payload: Any) -> str | None:
+    """Validate a newly emitted live payload and return its content type."""
+    payload_type = get_live_stream_content_type(payload)
+    if payload_type == ARTIFACT_PROGRESS_CONTENT_TYPE:
+        ArtifactProgress.model_validate(payload)
+    elif payload_type == ARTIFACT_RESULT_DELTA_CONTENT_TYPE:
+        ArtifactResultDelta.model_validate(payload)
+    return payload_type
 
 
 def is_live_stream_content_type(content_type: Any) -> bool:

@@ -92,7 +92,6 @@ from framework.services.graphql_client import get_internal_api_token
 from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
 from framework.services.outbox_latency import record_outbox_enqueue_duration_metric
 from framework.services.outbox_service import enqueue_outbox
-from framework.tools.artifact_output import is_artifact_output
 from framework.tools.auth import require_tool_runtime_policy
 from framework.tools.clean_validation import (
     parse_tool_input_to_args,
@@ -101,6 +100,8 @@ from framework.tools.clean_validation import (
 from framework.tools.progress import LIVE_STREAM_CONTENT_TYPES, TOOL_PROGRESS_CONTENT_TYPE, ToolProgress
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
+    sub_agent_result_for_parent,
+    tool_result_artifact_ids,
     tool_result_to_json_string,
     validate_retrieval_source,
 )
@@ -155,14 +156,6 @@ def _is_nested_reasoning_event(event: Event) -> bool:
     return is_reasoning_content_type(metadata.content_type)
 
 
-def _is_artifact_output_terminal(event: Event) -> bool:
-    return (
-        event.type == EventType.END
-        and isinstance(event.content, dict)
-        and is_artifact_output(event.content.get("result"))
-    )
-
-
 def _should_forward_runner_event(
     event: Event,
     *,
@@ -170,12 +163,7 @@ def _should_forward_runner_event(
     is_sub_agent: bool,
     is_user_interaction_event: bool,
 ) -> bool:
-    if (
-        context_verbose
-        or is_user_interaction_event
-        or _is_live_stream_event(event)
-        or _is_artifact_output_terminal(event)
-    ):
+    if context_verbose or is_user_interaction_event or _is_live_stream_event(event):
         return True
     return is_sub_agent and _is_nested_reasoning_event(event)
 
@@ -579,6 +567,12 @@ async def _consume_runner_events(
             # create their own ExecutionContext with seq starting at 0, which would cause
             # their events to appear before the parent's text deltas.
             event_with_seq = dataclasses.replace(event, seq=context.next_seq())
+            if (
+                event_with_seq.type == EventType.END
+                and event_with_seq.call_id == tool_call_id
+                and isinstance(event_with_seq.content, dict)
+            ):
+                tool_result_artifact_ids(event_with_seq.content.get("result"))
             is_user_interaction_event = event_with_seq.type in USER_INTERACTION_EVENT_TYPES
             if event_with_seq.type in USER_INTERACTION_WAIT_START_EVENTS:
                 interaction_key = _interaction_wait_key(event_with_seq)
@@ -1420,8 +1414,11 @@ class ToolExecutor:
                 # apply. The response write is already durably queued; if the next
                 # model round-trip wins the race, get_cached_result returns the
                 # documented retryable ToolResultNotReady payload.
+                history_result = cached if cached is not None else llm_result
+                if retrieval_source == _response_part_type_for_dispatch(True):
+                    history_result = sub_agent_result_for_parent(history_result)
                 content_for_history = tool_result_to_json_string(
-                    cached if cached is not None else llm_result,
+                    history_result,
                     tool_name=tool_name,
                     tool_call_id=tool_call_id,
                     error_result=not result.get("success", True),
@@ -2696,6 +2693,9 @@ class ToolExecutor:
                     conversation_id=context.conversation_id,
                     mode=cache_mode,
                 )
+                artifact_ids = tool_result_artifact_ids(llm_result)
+                if cached_summary is not None and artifact_ids is not None:
+                    cached_summary = {**cached_summary, "artifact_ids": artifact_ids}
                 result_cache_duration_ms = int((time.perf_counter() - cache_start) * 1000)
 
             batch.tool_results[tool_call_id] = {
@@ -2793,13 +2793,14 @@ class ToolExecutor:
 
             tool_result_data = batch.tool_results.get(tool_call_id, {}) if tool_call_id else {}
             result = tool_result_data.get("result", terminal_result)
+            persisted_result = sub_agent_result_for_parent(result) if is_sub_agent else result
             output_data: dict[str, Any] | None
-            if isinstance(result, dict):
-                output_data = result
-            elif isinstance(result, str):
-                output_data = {"result": result, "type": "string"}
-            elif result is not None:
-                output_data = {"result": str(result), "type": "other"}
+            if isinstance(persisted_result, dict):
+                output_data = persisted_result
+            elif isinstance(persisted_result, str):
+                output_data = {"result": persisted_result, "type": "string"}
+            elif persisted_result is not None:
+                output_data = {"result": str(persisted_result), "type": "other"}
             else:
                 output_data = None
             was_request_cancelled = bool(context.cancellation_token and context.cancellation_token.is_set())

@@ -484,7 +484,7 @@ def progress_delta_event(payload: Any, context: ExecutionContext) -> Event:
     live_metadata = (context.metadata or EventMetadata()).with_live_output(payload.type)
     return Event.delta(
         call_id=context.call_id,
-        content=payload.model_dump(),
+        content=payload.model_dump(exclude_none=True),
         parent_call_id=context.parent_call_id,
         root_call_id=context.root_call_id,
         metadata=live_metadata,

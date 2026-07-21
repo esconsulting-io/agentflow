@@ -41,6 +41,7 @@ from framework.services.execution_contract import (
 )
 from framework.tools.result_serialization import (
     completed_without_output_tool_result,
+    sub_agent_result_for_parent,
     tool_result_to_json_string,
     validate_retrieval_source,
 )
@@ -90,6 +91,8 @@ def _tool_result_to_json_string_with_retrieval_source(
     error_result: bool = False,
 ) -> str:
     retrieval_source = _retrieval_source_for_response_or_pending_request_part_or_none(source_part)
+    if retrieval_source == "sub_agent_response":
+        result = sub_agent_result_for_parent(result)
     return tool_result_to_json_string(
         result,
         tool_name=tool_name,

@@ -22,6 +22,8 @@ import time
 from typing import Any, Literal, Optional, Protocol, TypeGuard, cast, get_type_hints, runtime_checkable
 import uuid
 
+from pydantic import BaseModel
+
 from framework.artifacts.defaults import normalize_progress_phrases
 from framework.base_client import get_client, set_client_dependencies
 from framework.cancellation import OperationCancelled, await_with_cancellation
@@ -79,8 +81,8 @@ from framework.tools.parameter_type_hints import build_parameter_type_hints
 from framework.tools.progress import (
     DeclarativeProgressEmitter,
     ToolProgress,
-    get_live_stream_content_type,
     persist_live_stream_delta,
+    validate_live_stream_content_type,
 )
 from framework.tools.result_serialization import tool_result_to_jsonable
 from framework.tools.runtime_context import (
@@ -239,6 +241,12 @@ def _bounded_tool_result_to_jsonable(value: Any) -> Any:
         "omitted_chars": len(encoded) - MAX_TOOL_EVENT_CONTENT_CHARS,
     }
     return _ClientBoundedToolResult(preview_payload, jsonable)
+
+
+def _bounded_live_payload_to_jsonable(value: Any, content_type: str | None) -> Any:
+    if content_type and isinstance(value, BaseModel):
+        value = value.model_dump(mode="json", exclude_none=True)
+    return _bounded_tool_result_to_jsonable(value)
 
 
 def _reserved_param_error(tool_name: str, param_name: str) -> ValueError:
@@ -1856,7 +1864,7 @@ class Tool(Executable):
                             chunk.parent_call_id if chunk.parent_call_id is not None else context.parent_call_id
                         )
                         normalized_metadata = chunk.metadata or context.metadata
-                        live_content_type = get_live_stream_content_type(chunk.content)
+                        live_content_type = validate_live_stream_content_type(chunk.content)
                         if chunk_type == EventType.DELTA and live_content_type:
                             saw_live_output = True
                             normalized_metadata = (normalized_metadata or EventMetadata()).with_live_output(
@@ -1873,7 +1881,7 @@ class Tool(Executable):
                         normalized_seq = chunk.seq if chunk.seq is not None else context.next_seq()
                         normalized_event = replace(
                             chunk,
-                            content=_bounded_tool_result_to_jsonable(chunk.content),
+                            content=_bounded_live_payload_to_jsonable(chunk.content, live_content_type),
                             parent_call_id=normalized_parent_call_id,
                             root_call_id=context.root_call_id,
                             metadata=normalized_metadata,
@@ -1885,12 +1893,10 @@ class Tool(Executable):
                             emitted_result_delta = True
                     else:
                         # Otherwise, wrap raw content in Event.delta
-                        normalized_chunk = _bounded_tool_result_to_jsonable(chunk)
+                        live_content_type = validate_live_stream_content_type(chunk)
+                        normalized_chunk = _bounded_live_payload_to_jsonable(chunk, live_content_type)
                         if normalized_chunk is None:
                             continue
-                        live_content_type = get_live_stream_content_type(chunk) or get_live_stream_content_type(
-                            normalized_chunk
-                        )
                         if live_content_type:
                             saw_live_output = True
                         event_metadata = (
@@ -1970,7 +1976,7 @@ class Tool(Executable):
         output_data = tool_result_to_jsonable(event.content)
         if not isinstance(output_data, dict):
             return
-        live_content_type = get_live_stream_content_type(output_data)
+        live_content_type = validate_live_stream_content_type(output_data)
         if not live_content_type:
             return
 

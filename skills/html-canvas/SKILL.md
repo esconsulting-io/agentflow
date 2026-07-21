@@ -37,7 +37,8 @@ Do not use it for long documents, downloadable reports, editable drafts, or time
    presentation-like, editorial, template-based, or when the visual style is underspecified.
 4. Load `design-principles.md` when visual quality matters or the request is broad.
 5. Use the available creation path: call `create_html_canvas` with a specific brief, compact source context, and optional style hint, or load the `html_canvas` artifact spec and emit its exact tag.
-6. After the artifact is created, summarize what it shows in one short sentence.
+6. When the creator tool returns `artifact_ids`, include `<artifact ref="RETURNED_ID" />` for the canvas you want to show.
+7. Summarize what it shows in one short sentence.
 
 When `create_html_canvas` is present, an example tool intent is:
 

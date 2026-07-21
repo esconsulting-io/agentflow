@@ -9,7 +9,7 @@ from framework.artifacts import artifact
     icon="chats",
     default_status="Complete",
     in_progress_status="Deliberating",
-    auto_open="on_output",
+    auto_open="on_complete",
     supports_streaming=False,
     description="A multi-LLM deliberation produced by the Model Council tool. Written imperatively by the tool; the model never authors its XML.",
 )

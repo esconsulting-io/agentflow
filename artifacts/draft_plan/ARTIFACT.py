@@ -20,7 +20,7 @@ def _describe_plan_edit(previous: dict[str, Any], updated: dict[str, Any]) -> st
     content_schema=DraftPlanContent,
     content_edit_action=ContentEditAction(summarizer=_describe_plan_edit),
     description="A multi-step plan for user review, produced by the planning capability tool; the model never authors its XML.",
-    auto_open="on_output",
+    auto_open="on_complete",
     supports_streaming=False,
     progress_update_interval_bytes=24,
 )

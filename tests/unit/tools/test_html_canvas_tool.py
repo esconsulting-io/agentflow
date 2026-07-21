@@ -53,8 +53,8 @@ async def test_canvas_artifact_tool_streams_artifact_progress(
 
     update_state = AsyncMock(return_value=created_artifact)
 
-    async def materialize(**_: object) -> tuple[dict[str, object], int | None]:
-        return content, frame_count
+    async def materialize(**_: object) -> dict[str, object]:
+        return content
 
     with (
         patch.object(
@@ -93,18 +93,14 @@ async def test_canvas_artifact_tool_streams_artifact_progress(
     assert progress_events
     assert progress_events[0]["artifact_id"] == created_artifact.id
     assert progress_events[0]["artifact_type"] == artifact_type
-    assert all(event["presentation_kind"] == "artifact_output" for event in progress_events)
     assert [event["phase"] for event in progress_events[:3]] == expected_progress_phases
-    assert [event["status_label"] for event in progress_events[:3]] == expected_status_labels
-    if artifact_type == "html_canvas":
-        assert "frame_count" not in progress_events[-1]
-    else:
-        assert progress_events[-1]["frame_count"] == frame_count
+    assert [event["status"] for event in progress_events[:3]] == expected_status_labels
+    assert "frame_count" not in progress_events[-1]
     assert not any(item.get("type") == "tool_progress" for item in streamed)
-    assert streamed[-1]["kind"] == "artifact_output"
     assert streamed[-1]["type"] == f"{artifact_type}_result"
-    assert streamed[-1]["artifact_id"] == created_artifact.id
-    assert streamed[-1]["artifact_type"] == artifact_type
+    assert streamed[-1]["artifact_ids"] == [created_artifact.id]
+    assert "artifact_id" not in streamed[-1]
+    assert "artifact_type" not in streamed[-1]
 
     create_state = create_artifact.await_args.kwargs["state"]
     assert create_state["stream_status"] == "in_progress"
@@ -326,6 +322,46 @@ async def test_canvas_generator_close_marks_artifact_cancelled() -> None:
         await generator.aclose()
 
     assert update_state.await_args_list[-1].args[1]["stream_status"] == "cancelled"
+
+
+async def test_canvas_generation_failure_marks_artifact_errored() -> None:
+    created_artifact = SimpleNamespace(id="art_html_canvas_1")
+    update_state = AsyncMock(return_value=created_artifact)
+
+    async def fail_materialization(**_: object) -> dict[str, object]:
+        raise RuntimeError("generation failed")
+
+    with (
+        patch.object(
+            html_canvas_module.ArtifactService,
+            "create_artifact",
+            new=AsyncMock(return_value=created_artifact),
+        ),
+        patch.object(html_canvas_module.ArtifactService, "update_artifact_state", new=update_state),
+        patch.object(html_canvas_module, "_materialize_html", new=fail_materialization),
+        pytest.raises(RuntimeError, match="generation failed"),
+    ):
+        _ = [
+            item
+            async for item in html_canvas_module._create_canvas_artifact(
+                artifact_type="html_canvas",
+                tool_name="create_html_canvas",
+                brief="Build a compact account visual",
+                source_context=None,
+                style_hint=None,
+                title=None,
+                html=None,
+                duration_seconds=None,
+                aspect_ratio=None,
+                progress_updates=html_canvas_module._HTML_CANVAS_PROGRESS_UPDATES,
+                runtime=_runtime(),
+            )
+        ]
+
+    assert update_state.await_args_list[-1].args[1] == {
+        "stream_status": "error",
+        "status_label": "Canvas generation failed",
+    }
 
 
 def test_motion_canvas_schema_bounds_duration() -> None:

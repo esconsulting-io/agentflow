@@ -127,7 +127,7 @@ def _validate_artifact_id(artifact_id: Any) -> str:
     if not isinstance(artifact_id, str) or _ARTIFACT_ID_RE.fullmatch(artifact_id) is None:
         raise ToolError(
             tool_name="update_plan",
-            message="artifact_id must be the plan's art_ id as returned by the planning tool",
+            message="artifact_id must be the sole art_ ID in planning's artifact_ids result",
         )
     return artifact_id
 
@@ -334,7 +334,7 @@ async def apply_plan_step_updates(
     group="Plan Management",
     icon="pencil_square",
     description=(
-        "Modify existing plans using the artifact_id returned by planning. "
+        "Modify existing plans using the sole ID in planning's artifact_ids result. "
         "Accepts a batch of updates (add/remove/edit/start/complete steps) in one call."
     ),
     show_in_timeline=False,
@@ -352,8 +352,8 @@ async def update_plan(
     multiple operations to keep plan status current without extra round-trips.
 
     Args:
-        artifact_id: REQUIRED. The `artifact_id` (an `art_…` id) returned by the
-            `planning` tool result for this plan.
+        artifact_id: REQUIRED. The sole `art_…` ID in the `artifact_ids` array returned by
+            the `planning` tool result for this plan.
         updates: List of step updates to apply atomically. Each update has:
             - operation: "add_step", "update_step", "remove_step", "move_step",
               "start_step", or "complete_step"
@@ -429,18 +429,16 @@ async def update_plan(
     except (PlanStepNotFoundError, PlanArtifactMissingError, OptimisticLockError) as e:
         raise ToolError(tool_name="update_plan", message=str(e)) from e
 
-    if live_payload := artifact_result_delta_payload(
+    yield artifact_result_delta_payload(
         artifact=result.updated_artifact,
         artifact_id=artifact_id,
         artifact_type=PLAN_ARTIFACT_TYPE,
         conversation_id=conversation_id,
         content=result.updated_content,
-    ):
-        yield live_payload
+    )
 
     yield {
-        "artifact_id": artifact_id,
-        "artifact_type": PLAN_ARTIFACT_TYPE,
+        "artifact_ids": [artifact_id],
         "version": result.updated_content["version"],
         "steps": result.next_steps,
     }

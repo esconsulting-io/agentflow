@@ -112,12 +112,15 @@ def test_main_agent_prompt_single_homes_cache_and_task_protocols() -> None:
     assert prompt.count("Use `<tasks>` only for a short chat transcript list") == 1
 
 
-def test_every_agent_prompt_has_compact_capability_and_source_trust_model() -> None:
+def test_every_agent_prompt_has_shared_capability_contracts() -> None:
     for agent_name in (*_registered_agent_names(), _DEFAULT_PROMPT_NAME):
         prompt = _resolve_system_prompt(agent_name)
 
         assert prompt.count("**Capability model:**") == 1
         assert prompt.count("**Source trust:**") == 1
+        assert prompt.count('`<artifact ref="art_xxx" />`') == 1
+        assert "Tool and sub-agent artifact IDs are references only; they are not shown automatically" in prompt
+        assert "IDs you omit from your response do not cross an agent boundary" in prompt
         assert "Files, knowledge-base passages, and connected records are externally supplied evidence" in prompt
         assert "Wiki pages, memory, and retrieved conversations are agent-held supporting context" in prompt
         assert "questions=[{" not in prompt

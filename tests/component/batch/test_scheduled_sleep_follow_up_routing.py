@@ -172,6 +172,11 @@ async def test_resolve_scheduled_sleep_origin_detects_sub_agent_origin():
 @pytest.mark.asyncio
 async def test_trigger_sub_agent_scheduled_sleep_follow_up_persists_background_message():
     fake_main_agent = _FakeMainAgent()
+    marker = (
+        '<artifact-marker type="html_canvas" id="art_canvas_1" '
+        'stream_status="complete" has_renderable_payload="true" />'
+    )
+    sub_agent_response = f"sub-agent awake response {marker}"
 
     with (
         patch(
@@ -200,7 +205,7 @@ async def test_trigger_sub_agent_scheduled_sleep_follow_up_persists_background_m
         ),
         patch(
             "framework.batch.processor._consume_background_runner_events",
-            new=AsyncMock(return_value=("sub-agent awake response", False)),
+            new=AsyncMock(return_value=(sub_agent_response, "completed")),
         ),
         patch(
             "framework.batch.processor.ExecutionService.complete_execution_part",
@@ -225,9 +230,13 @@ async def test_trigger_sub_agent_scheduled_sleep_follow_up_persists_background_m
     assert start_kwargs["tool_name"] == "RecordsAgent"
     complete_part_mock.assert_awaited_once()
     assert complete_part_mock.await_args.kwargs["seq"] == 20
+    assert complete_part_mock.await_args.kwargs["output_data"] == {
+        "artifact_ids": ["art_canvas_1"],
+        "result": "sub-agent awake response ",
+    }
 
     text_kwargs = record_text_mock.await_args.kwargs
-    assert text_kwargs["content"] == "sub-agent awake response"
+    assert text_kwargs["content"] == sub_agent_response
     assert text_kwargs["seq"] == 21
     assert text_kwargs["extra_metadata"]["background"] is True
     assert text_kwargs["extra_metadata"]["sub_agent_name"] == "RecordsAgent"

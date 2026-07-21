@@ -38,7 +38,8 @@ Do not use it when a static visual is enough. Start with `html_canvas` for raw H
    editorial, branded, or open-ended visual treatment.
 5. Load `animation-patterns.md` when the user explicitly wants animation polish or the piece is longer than a few frames.
 6. Use the available creation path: call `create_motion_html_canvas` with the brief, target duration, aspect ratio, source context, and style hint, or load the `motion_html_canvas` artifact spec and emit its exact tag.
-7. After the artifact is created, tell the user what the sequence covers and how long it is.
+7. When the creator tool returns `artifact_ids`, include `<artifact ref="RETURNED_ID" />` for the sequence you want to show.
+8. Tell the user what the sequence covers and how long it is.
 
 When `create_motion_html_canvas` is present, an example tool intent is:
 

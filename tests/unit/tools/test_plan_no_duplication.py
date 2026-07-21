@@ -140,9 +140,10 @@ async def test_create_then_update_mutates_a_single_plan(monkeypatch: pytest.Monk
         )
     ]
     tool_result = plan_results[-1]
-    artifact_id = tool_result["artifact_id"]
+    [artifact_id] = tool_result["artifact_ids"]
 
-    assert "plan_uuid" not in tool_result, "artifact_id is the only plan identifier"
+    assert "artifact_id" not in tool_result, "artifact_ids is the only plan reference contract"
+    assert "plan_uuid" not in tool_result, "artifact_ids is the only plan reference contract"
     assert len(store.create_calls) == 1, "asking for a plan must create exactly one artifact"
     assert len(store.artifacts) == 1
     created = store.artifacts[artifact_id]
@@ -167,8 +168,9 @@ async def test_create_then_update_mutates_a_single_plan(monkeypatch: pytest.Monk
 
     assert len(store.create_calls) == 1, "updating a plan must NOT create a second artifact"
     assert len(store.artifacts) == 1, "still exactly one plan after the update"
+    assert "artifact_id" not in updated, "update result carries only artifact_ids"
     assert "plan_uuid" not in updated, "update result carries no plan_uuid"
-    assert updated["artifact_id"] == artifact_id, "update targets the same artifact id"
+    assert updated["artifact_ids"] == [artifact_id], "update targets the same artifact id"
     assert updated["version"] == 2, "the single plan's version is bumped in place"
     step_status = {s["id"]: s["status"] for s in updated["steps"]}
     assert step_status == {"step_1": "completed", "step_2": "pending"}

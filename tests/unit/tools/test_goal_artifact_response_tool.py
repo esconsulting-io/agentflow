@@ -80,7 +80,7 @@ async def test_wait_for_artifact_response_records_goal_review_checkpoint(
         "status": "waiting",
         "goal_id": "goal_1",
         "goal_version": 5,
-        "artifact_id": "art_1",
+        "artifact_ids": ["art_1"],
         "artifact_type": "draft_email",
         "summary": "Review the email draft and send it or reply with edits.",
     }
@@ -116,7 +116,7 @@ async def test_wait_for_artifact_response_can_resolve_latest_artifact_by_type(
     _, checkpoint = record_checkpoint.await_args.args
     assert checkpoint.source_event_id == "artifact:art_2"
     assert checkpoint.metadata["waiting_on_artifact"]["artifact_id"] == "art_2"
-    assert response["artifact_id"] == "art_2"
+    assert response["artifact_ids"] == ["art_2"]
 
 
 async def test_wait_for_artifact_response_requires_artifact_target(

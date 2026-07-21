@@ -19,6 +19,7 @@ from framework.cancellation import OperationCancelled
 from framework.execution.runtime_context import RuntimeContext
 from framework.llm.litellm_service import LiteLLMService, StreamIdleTimeout
 from framework.models.executable import Event, EventMetadata, EventType, ExecutionContext
+from framework.services.artifact_service import ArtifactPresentationContractError
 from framework.services.outbox_handlers import HANDLER_RECORD_AGENT_TEXT_SEGMENT
 from framework.streaming.artifact_middleware import ArtifactMiddleware
 from framework.utils.event_collection import collect_events_to_json
@@ -1010,6 +1011,38 @@ async def test_nested_chat_final_payload_preserves_artifact_marker_for_parent(mo
     assert visible_text == f"Before {marker} after"
     assert final_payload.final_response == f"Before {marker} after"
     assert marker in visible_text
+
+
+@pytest.mark.asyncio
+async def test_chat_propagates_artifact_presentation_contract_errors(monkeypatch):
+    class _RejectingArtifactMiddleware:
+        def __init__(self, *_args, **_kwargs):
+            pass
+
+        async def process_chunk(self, _content: str) -> str:
+            raise ArtifactPresentationContractError("artifact is not reusable in this conversation")
+
+    agent = Agent(
+        name="ArtifactAgent",
+        llm_service=MockLLMService(responses=['<artifact ref="art_foreign" />']),
+    )
+    context = ExecutionContext(
+        call_id="call_artifact_contract",
+        root_call_id="call_artifact_contract",
+        conversation_id="conv_artifact_contract",
+    )
+    monkeypatch.setattr("framework.agents.agent.ArtifactMiddleware", _RejectingArtifactMiddleware)
+
+    emitted_text: list[str] = []
+    with pytest.raises(ArtifactPresentationContractError, match="not reusable"):
+        async for event, _payload in agent.chat(
+            messages=[{"role": "user", "content": "show the artifact"}],
+            context=context,
+        ):
+            if event is not None and event.type == EventType.DELTA and isinstance(event.content, str):
+                emitted_text.append(event.content)
+
+    assert '<artifact ref="art_foreign" />' not in "".join(emitted_text)
 
 
 @pytest.mark.asyncio

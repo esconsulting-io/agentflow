@@ -1070,27 +1070,6 @@ def test_sub_agent_emits_reasoning_only_final_turn():
 # ---------------------------------------------------------------------------
 
 
-def test_root_rebuild_preserves_artifact_output_contract():
-    raw_output = {
-        "kind": "artifact_output",
-        "answer": "ship it",
-        "artifact_id": "artifact_abc123",
-        "artifact_type": "model_council",
-    }
-    parts = [
-        _root_user_part(1, "convene the council"),
-        _root_agent_text_part(2, ""),
-        _root_tool_request_part(3, call_id="tc_1", tool_name="model_council", args={"goal": "x"}),
-        _root_tool_response_part(4, call_id="tc_1", tool_name="model_council", output=raw_output),
-        _root_agent_text_part(5, "here is the verdict", final=True),
-    ]
-    history = _rebuild_root(parts)
-
-    tool_msg = next(m for m in history if m["role"] == "tool")
-    parsed = json.loads(tool_msg["content"])
-    assert parsed == raw_output
-
-
 def test_root_rebuild_round_trips_reasoning_items_on_tool_less_final_turn():
     """A tool-LESS final OpenAI turn that emitted encrypted reasoning items
     persists them on its ``agent_text`` row (no tool_request row exists to
@@ -1175,26 +1154,6 @@ def test_sub_agent_rebuild_bounds_oversized_tool_result_like_live_path():
     # Bounded well under a raw json.dumps of the 3x-oversized payload.
     assert len(tool_msg["content"]) < len(huge)
     assert "truncated" in tool_msg["content"]
-
-
-def test_sub_agent_rebuild_preserves_artifact_output_handle():
-    raw_output = {
-        "kind": "artifact_output",
-        "answer": "a",
-        "artifact_id": "art_1",
-        "artifact_type": "model_council",
-    }
-    parts = [
-        _user_part(1, "convene it"),
-        _agent_text_part(2, ""),
-        _tool_request_part(3, call_id="tc_1", tool_name="model_council", args={}),
-        _tool_response_part(4, call_id="tc_1", tool_name="model_council", output=raw_output),
-        _agent_text_part(5, "done", final=True),
-    ]
-    history = build_sub_agent_scoped_history(parts)
-    tool_msg = next(m for m in history if m["role"] == "tool")
-    parsed = json.loads(tool_msg["content"])
-    assert parsed == raw_output
 
 
 def test_root_rebuild_admits_tool_response_by_same_anchor_as_request():
