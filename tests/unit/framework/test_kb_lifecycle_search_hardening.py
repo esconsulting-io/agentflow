@@ -70,12 +70,15 @@ async def test_kb_search_applies_top_level_timeout(monkeypatch):
 
 @pytest.mark.asyncio
 async def test_multi_kb_timeout_includes_initialization(monkeypatch):
+    initialization_modes: list[bool] = []
+
     class SlowInitKB:
         id = "kb-id"
         name = "slow-kb"
         _initialized = False
 
-        async def initialize(self):
+        async def initialize(self, *, load_source: bool = True):
+            initialization_modes.append(load_source)
             await asyncio.sleep(0.05)
 
         async def search(self, **_kwargs):
@@ -87,6 +90,7 @@ async def test_multi_kb_timeout_includes_initialization(monkeypatch):
 
     assert result["total_results"] == 0
     assert result["search_metadata"]["errors"][0]["error"] == "timeout"
+    assert initialization_modes == [False]
 
 
 @pytest.mark.asyncio

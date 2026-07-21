@@ -200,7 +200,7 @@ async def search_multiple_kbs(
 
                 async def _initialize_and_search() -> list[Document]:
                     if not kb._initialized:
-                        await kb.initialize()
+                        await kb.initialize(load_source=False)
                     return await kb.search(query=query, params=search_params)
 
                 # ``asyncio.wait_for`` is the timeout boundary — ``kb.search``

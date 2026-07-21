@@ -35,13 +35,13 @@ _name_to_id: dict[str, dict[str, str]] = {}
 _INITIALIZE_TIMEOUT_SEC = 30.0
 
 
-async def _initialize_for_registry(knowledge_base: KnowledgeBase) -> None:
+async def _initialize_for_registry(knowledge_base: KnowledgeBase, *, load_source: bool) -> None:
     """Initialize a KB before publishing it through the registry."""
     if not hasattr(knowledge_base, "initialize"):
         return
     try:
         async with asyncio.timeout(_INITIALIZE_TIMEOUT_SEC):
-            await knowledge_base.initialize()
+            await knowledge_base.initialize(load_source=load_source)
     except TimeoutError:
         logger.error(
             f"KB initialize() timed out after {_INITIALIZE_TIMEOUT_SEC}s "
@@ -95,8 +95,14 @@ async def register(knowledge_base: KnowledgeBase, auto_initialize: bool = True) 
     ``initialize()`` successfully.
     """
     if auto_initialize:
-        await _initialize_for_registry(knowledge_base)
+        await _initialize_for_registry(knowledge_base, load_source=True)
 
+    _store(knowledge_base)
+
+
+async def register_runtime(knowledge_base: KnowledgeBase) -> None:
+    """Register a KB with only its connection and search runtime initialized."""
+    await _initialize_for_registry(knowledge_base, load_source=False)
     _store(knowledge_base)
 
 
@@ -107,7 +113,19 @@ async def replace(stale: KnowledgeBase, fresh: KnowledgeBase, auto_initialize: b
     transient refresh problem cannot evict a still-serving KB from the hot path.
     """
     if auto_initialize:
-        await _initialize_for_registry(fresh)
+        await _initialize_for_registry(fresh, load_source=True)
+
+    _publish_replacement(stale, fresh)
+
+
+async def replace_runtime(stale: KnowledgeBase, fresh: KnowledgeBase) -> None:
+    """Publish a refreshed KB after connection-only runtime initialization."""
+    await _initialize_for_registry(fresh, load_source=False)
+    _publish_replacement(stale, fresh)
+
+
+def _publish_replacement(stale: KnowledgeBase, fresh: KnowledgeBase) -> None:
+    """Replace a registered instance after its caller-owned initialization."""
 
     tenant = _tenant_key()
     tenant_kbs = _knowledge_bases.setdefault(tenant, {})

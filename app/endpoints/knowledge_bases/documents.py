@@ -56,7 +56,7 @@ async def list_kb_documents(
         }
 
     if not kb._initialized:
-        await kb.initialize()
+        await kb.initialize(load_source=False)
 
     documents = await kb.vector_db.list_documents()
 

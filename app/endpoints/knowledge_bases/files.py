@@ -50,9 +50,8 @@ async def _get_s3_file_size(
 async def list_kb_files(id: str = Path(...), current_user: AuthenticatedPrincipal = Depends(get_current_user)):
     kb = await get_authorized_kb_from_database(id, current_user)
 
-    # Ensure KB is initialized
     if not kb._initialized:
-        await kb.initialize()
+        await kb.initialize(load_source=False)
 
     files_data: list[dict] = []
 

@@ -12,6 +12,7 @@ from framework.knowledge.access_policy import can_read_knowledge_base as _can_re
 from framework.knowledge.kb_lookup import (
     load_knowledge_base,
     load_knowledge_base_by_name,
+    load_knowledge_base_for_runtime,
     load_knowledge_base_without_initialization,
 )
 from framework.knowledge.knowledge_base import KnowledgeBase
@@ -57,6 +58,7 @@ async def get_authorized_kb_from_database(
     kb = await get_kb_from_database(
         kb_id,
         include_unavailable=write or is_admin,
+        load_source=write,
     )
     if require_available and not kb.available:
         raise HTTPException(status_code=404, detail=f"Knowledge base '{kb_id}' not found")
@@ -139,9 +141,11 @@ async def get_kb_from_database(
     kb_id: str,
     *,
     include_unavailable: bool = False,
+    load_source: bool = True,
 ) -> KnowledgeBase:
     """Load a knowledge base by id or name. Raises 404 if missing."""
-    kb = await load_knowledge_base(
+    loader = load_knowledge_base if load_source else load_knowledge_base_for_runtime
+    kb = await loader(
         kb_id,
         include_unavailable=include_unavailable,
     )

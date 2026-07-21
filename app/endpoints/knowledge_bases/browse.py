@@ -22,7 +22,7 @@ async def browse_kb_content(
     kb = await get_authorized_kb_from_database(id, current_user)
 
     if not kb._initialized:
-        await kb.initialize()
+        await kb.initialize(load_source=False)
 
     try:
         documents: list[Any] = []
