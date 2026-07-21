@@ -6,27 +6,32 @@
       "acc-acme-001": {
         "name": "Acme Corp",
         "health_flag": "Green",
-        "owner": "Alex Morgan"
+        "owner": "Alex Morgan",
+        "primary_contact_id": "con-david-001"
       },
       "acc-adams-001": {
         "name": "Adams Group",
         "health_flag": "Yellow",
-        "owner": "Alex Morgan"
+        "owner": "Alex Morgan",
+        "primary_contact_id": "con-sarah-001"
       },
       "acc-globex-001": {
         "name": "Globex Industries",
         "health_flag": "Green",
-        "owner": "Alex Morgan"
+        "owner": "Alex Morgan",
+        "primary_contact_id": "con-lisa-001"
       },
       "acc-northwind-001": {
         "name": "Northwind Trading",
         "health_flag": "Green",
-        "owner": "Alex Morgan"
+        "owner": "Alex Morgan",
+        "primary_contact_id": "con-john-nw-001"
       },
       "acc-meridian-001": {
         "name": "Meridian Labs",
         "health_flag": "Green",
-        "owner": "Alex Morgan"
+        "owner": "Alex Morgan",
+        "primary_contact_id": "con-elena-001"
       },
       "acc-smith-001": {
         "name": "Smith-Sanders",
@@ -88,6 +93,18 @@
         "account_id": "acc-meridian-001",
         "email": "kim.alvarez@meridian-labs.example",
         "title": "Customer Success Manager"
+      },
+      "con-lisa-001": {
+        "name": "Lisa Hammond",
+        "account_id": "acc-globex-001",
+        "email": "lisa.hammond@globex.example",
+        "title": "VP Customer Success"
+      },
+      "con-john-nw-001": {
+        "name": "John Mitchell",
+        "account_id": "acc-northwind-001",
+        "email": "john.mitchell@northwind.example",
+        "title": "Director of Procurement"
       }
     },
     "opportunities": {
@@ -138,12 +155,26 @@
       "mtg-globex-001": {
         "name": "Globex Q3 Review",
         "start": "2026-07-16T15:00:00+00:00",
-        "account_id": "acc-globex-001"
+        "account_id": "acc-globex-001",
+        "primary_contact_id": "con-lisa-001",
+        "attendees": [
+          {
+            "name": "Lisa Hammond",
+            "email": "lisa.hammond@globex.example"
+          }
+        ]
       },
       "mtg-adams-001": {
         "name": "Adams Group QBR",
         "start": "2026-07-10T14:00:00+00:00",
-        "account_id": "acc-adams-001"
+        "account_id": "acc-adams-001",
+        "primary_contact_id": "con-sarah-001",
+        "attendees": [
+          {
+            "name": "Sarah Chen",
+            "email": "sarah.chen@adams-group.example"
+          }
+        ]
       }
     },
     "tasks": {
@@ -517,6 +548,92 @@
       "result": {
         "records": [
           {
+            "id": "con-lisa-001",
+            "display_name": "Lisa Hammond",
+            "object_type": "contacts"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "contacts": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "lisa"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "con-lisa-001",
+            "display_name": "Lisa Hammond",
+            "object_type": "contacts"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "contacts": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "globex",
+      "match_arguments": {
+        "objects": [
+          "contacts"
+        ]
+      }
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "con-john-nw-001",
+            "display_name": "John Mitchell",
+            "object_type": "contacts"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "contacts": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "northwind",
+      "match_arguments": {
+        "objects": [
+          "contacts"
+        ]
+      }
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
+            "id": "con-john-nw-001",
+            "display_name": "John Mitchell",
+            "object_type": "contacts"
+          }
+        ],
+        "count": 1,
+        "counts_by_object": {
+          "contacts": 1
+        }
+      },
+      "access": "read",
+      "match_query_contains": "john mitchell"
+    },
+    {
+      "tool": "search_records",
+      "arguments": {},
+      "result": {
+        "records": [
+          {
             "id": "con-elena-001",
             "display_name": "Elena Torres",
             "object_type": "contacts"
@@ -723,7 +840,9 @@
           "id": "acc-acme-001",
           "name": "Acme Corp",
           "healthFlag": "Green",
-          "owner": "Alex Morgan"
+          "owner": "Alex Morgan",
+          "renewalDate": "2026-09-30",
+          "primaryContactId": "con-david-001"
         }
       },
       "access": "read",
@@ -738,7 +857,9 @@
           "id": "acc-adams-001",
           "name": "Adams Group",
           "healthFlag": "Yellow",
-          "owner": "Alex Morgan"
+          "owner": "Alex Morgan",
+          "renewalDate": null,
+          "primaryContactId": "con-sarah-001"
         }
       },
       "access": "read",
@@ -753,7 +874,9 @@
           "id": "acc-globex-001",
           "name": "Globex Industries",
           "healthFlag": "Green",
-          "owner": "Alex Morgan"
+          "owner": "Alex Morgan",
+          "renewalDate": "2026-12-31",
+          "primaryContactId": "con-lisa-001"
         }
       },
       "access": "read",
@@ -768,7 +891,9 @@
           "id": "acc-northwind-001",
           "name": "Northwind Trading",
           "healthFlag": "Green",
-          "owner": "Alex Morgan"
+          "owner": "Alex Morgan",
+          "renewalDate": null,
+          "primaryContactId": "con-john-nw-001"
         }
       },
       "access": "read",
@@ -783,7 +908,9 @@
           "id": "acc-meridian-001",
           "name": "Meridian Labs",
           "healthFlag": "Green",
-          "owner": "Alex Morgan"
+          "owner": "Alex Morgan",
+          "renewalDate": "2026-11-15",
+          "primaryContactId": "con-elena-001"
         }
       },
       "access": "read",
@@ -828,7 +955,8 @@
           "id": "acc-nvidia-001",
           "name": "Nvidia",
           "healthFlag": "Green",
-          "owner": "Alex Morgan"
+          "owner": "Alex Morgan",
+          "renewalDate": null
         }
       },
       "access": "read",
@@ -843,7 +971,9 @@
           "id": "acc-acme-001",
           "name": "Acme Corp",
           "healthFlag": "Green",
-          "owner": "Alex Morgan"
+          "owner": "Alex Morgan",
+          "renewalDate": "2026-09-30",
+          "primaryContactId": "con-david-001"
         }
       },
       "access": "read",
@@ -857,9 +987,19 @@
           "id": "acc-acme-001",
           "name": "Acme Corp",
           "healthFlag": "Green",
+          "owner": "Alex Morgan",
           "renewalDate": "2026-09-30",
-          "owner": "Alex Morgan"
-        }
+          "primaryContactId": "con-david-001"
+        },
+        "key_contacts": [
+          {
+            "id": "con-david-001",
+            "name": "David Park",
+            "email": "david.park@acme-corp.example",
+            "accountId": "acc-acme-001",
+            "title": "VP Customer Success"
+          }
+        ]
       },
       "access": "read",
       "match_arguments": {
@@ -874,9 +1014,31 @@
           "id": "acc-adams-001",
           "name": "Adams Group",
           "healthFlag": "Yellow",
+          "owner": "Alex Morgan",
           "renewalDate": null,
-          "owner": "Alex Morgan"
-        }
+          "primaryContactId": "con-sarah-001"
+        },
+        "key_contacts": [
+          {
+            "id": "con-sarah-001",
+            "name": "Sarah Chen",
+            "email": "sarah.chen@adams-group.example",
+            "accountId": "acc-adams-001"
+          },
+          {
+            "id": "con-bradley-001",
+            "name": "Bradley Miller",
+            "email": "bradley.miller@adams-group.example",
+            "accountId": "acc-adams-001",
+            "title": "VP Finance"
+          },
+          {
+            "id": "con-rebecca-001",
+            "name": "Rebecca Martinez",
+            "accountId": "acc-adams-001",
+            "title": "Director of Operations"
+          }
+        ]
       },
       "access": "read",
       "match_arguments": {
@@ -891,9 +1053,19 @@
           "id": "acc-globex-001",
           "name": "Globex Industries",
           "healthFlag": "Green",
+          "owner": "Alex Morgan",
           "renewalDate": "2026-12-31",
-          "owner": "Alex Morgan"
-        }
+          "primaryContactId": "con-lisa-001"
+        },
+        "key_contacts": [
+          {
+            "id": "con-lisa-001",
+            "name": "Lisa Hammond",
+            "email": "lisa.hammond@globex.example",
+            "accountId": "acc-globex-001",
+            "title": "VP Customer Success"
+          }
+        ]
       },
       "access": "read",
       "match_arguments": {
@@ -908,9 +1080,19 @@
           "id": "acc-northwind-001",
           "name": "Northwind Trading",
           "healthFlag": "Green",
+          "owner": "Alex Morgan",
           "renewalDate": null,
-          "owner": "Alex Morgan"
-        }
+          "primaryContactId": "con-john-nw-001"
+        },
+        "key_contacts": [
+          {
+            "id": "con-john-nw-001",
+            "name": "John Mitchell",
+            "email": "john.mitchell@northwind.example",
+            "accountId": "acc-northwind-001",
+            "title": "Director of Procurement"
+          }
+        ]
       },
       "access": "read",
       "match_arguments": {
@@ -925,9 +1107,33 @@
           "id": "acc-meridian-001",
           "name": "Meridian Labs",
           "healthFlag": "Green",
+          "owner": "Alex Morgan",
           "renewalDate": "2026-11-15",
-          "owner": "Alex Morgan"
-        }
+          "primaryContactId": "con-elena-001"
+        },
+        "key_contacts": [
+          {
+            "id": "con-elena-001",
+            "name": "Elena Torres",
+            "email": "elena.torres@meridian-labs.example",
+            "accountId": "acc-meridian-001",
+            "title": "Director of Product"
+          },
+          {
+            "id": "con-james-001",
+            "name": "James Wu",
+            "email": "james.wu@meridian-labs.example",
+            "accountId": "acc-meridian-001",
+            "title": "Head of Engineering"
+          },
+          {
+            "id": "con-kim-001",
+            "name": "Kim Alvarez",
+            "email": "kim.alvarez@meridian-labs.example",
+            "accountId": "acc-meridian-001",
+            "title": "Customer Success Manager"
+          }
+        ]
       },
       "access": "read",
       "match_arguments": {
@@ -942,8 +1148,8 @@
           "id": "acc-nvidia-001",
           "name": "Nvidia",
           "healthFlag": "Green",
-          "renewalDate": null,
-          "owner": "Alex Morgan"
+          "owner": "Alex Morgan",
+          "renewalDate": null
         }
       },
       "access": "read",
@@ -959,9 +1165,31 @@
           "id": "acc-adams-001",
           "name": "Adams Group",
           "healthFlag": "Yellow",
+          "owner": "Alex Morgan",
           "renewalDate": null,
-          "owner": "Alex Morgan"
-        }
+          "primaryContactId": "con-sarah-001"
+        },
+        "key_contacts": [
+          {
+            "id": "con-sarah-001",
+            "name": "Sarah Chen",
+            "email": "sarah.chen@adams-group.example",
+            "accountId": "acc-adams-001"
+          },
+          {
+            "id": "con-bradley-001",
+            "name": "Bradley Miller",
+            "email": "bradley.miller@adams-group.example",
+            "accountId": "acc-adams-001",
+            "title": "VP Finance"
+          },
+          {
+            "id": "con-rebecca-001",
+            "name": "Rebecca Martinez",
+            "accountId": "acc-adams-001",
+            "title": "Director of Operations"
+          }
+        ]
       },
       "access": "read",
       "is_default": true
@@ -985,6 +1213,22 @@
       "arguments": {},
       "result": {
         "contact": {
+          "id": "con-sarah-001",
+          "name": "Sarah Chen",
+          "email": "sarah.chen@adams-group.example",
+          "accountId": "acc-adams-001"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "contact_id": "con-sarah-001"
+      }
+    },
+    {
+      "tool": "get_contact_information",
+      "arguments": {},
+      "result": {
+        "contact": {
           "id": "con-bradley-001",
           "name": "Bradley Miller",
           "email": "bradley.miller@adams-group.example",
@@ -994,6 +1238,23 @@
       },
       "access": "read",
       "match_query_contains": "bradley"
+    },
+    {
+      "tool": "get_contact_information",
+      "arguments": {},
+      "result": {
+        "contact": {
+          "id": "con-bradley-001",
+          "name": "Bradley Miller",
+          "email": "bradley.miller@adams-group.example",
+          "accountId": "acc-adams-001",
+          "title": "VP Finance"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "contact_id": "con-bradley-001"
+      }
     },
     {
       "tool": "get_contact_information",
@@ -1015,6 +1276,23 @@
       "arguments": {},
       "result": {
         "contact": {
+          "id": "con-david-001",
+          "name": "David Park",
+          "email": "david.park@acme-corp.example",
+          "accountId": "acc-acme-001",
+          "title": "VP Customer Success"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "contact_id": "con-david-001"
+      }
+    },
+    {
+      "tool": "get_contact_information",
+      "arguments": {},
+      "result": {
+        "contact": {
           "id": "con-elena-001",
           "name": "Elena Torres",
           "email": "elena.torres@meridian-labs.example",
@@ -1024,6 +1302,23 @@
       },
       "access": "read",
       "match_query_contains": "elena"
+    },
+    {
+      "tool": "get_contact_information",
+      "arguments": {},
+      "result": {
+        "contact": {
+          "id": "con-elena-001",
+          "name": "Elena Torres",
+          "email": "elena.torres@meridian-labs.example",
+          "accountId": "acc-meridian-001",
+          "title": "Director of Product"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "contact_id": "con-elena-001"
+      }
     },
     {
       "tool": "get_contact_information",
@@ -1045,6 +1340,23 @@
       "arguments": {},
       "result": {
         "contact": {
+          "id": "con-james-001",
+          "name": "James Wu",
+          "email": "james.wu@meridian-labs.example",
+          "accountId": "acc-meridian-001",
+          "title": "Head of Engineering"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "contact_id": "con-james-001"
+      }
+    },
+    {
+      "tool": "get_contact_information",
+      "arguments": {},
+      "result": {
+        "contact": {
           "id": "con-kim-001",
           "name": "Kim Alvarez",
           "email": "kim.alvarez@meridian-labs.example",
@@ -1054,6 +1366,87 @@
       },
       "access": "read",
       "match_query_contains": "kim"
+    },
+    {
+      "tool": "get_contact_information",
+      "arguments": {},
+      "result": {
+        "contact": {
+          "id": "con-kim-001",
+          "name": "Kim Alvarez",
+          "email": "kim.alvarez@meridian-labs.example",
+          "accountId": "acc-meridian-001",
+          "title": "Customer Success Manager"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "contact_id": "con-kim-001"
+      }
+    },
+    {
+      "tool": "get_contact_information",
+      "arguments": {},
+      "result": {
+        "contact": {
+          "id": "con-lisa-001",
+          "name": "Lisa Hammond",
+          "email": "lisa.hammond@globex.example",
+          "accountId": "acc-globex-001",
+          "title": "VP Customer Success"
+        }
+      },
+      "access": "read",
+      "match_query_contains": "lisa"
+    },
+    {
+      "tool": "get_contact_information",
+      "arguments": {},
+      "result": {
+        "contact": {
+          "id": "con-lisa-001",
+          "name": "Lisa Hammond",
+          "email": "lisa.hammond@globex.example",
+          "accountId": "acc-globex-001",
+          "title": "VP Customer Success"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "contact_id": "con-lisa-001"
+      }
+    },
+    {
+      "tool": "get_contact_information",
+      "arguments": {},
+      "result": {
+        "contact": {
+          "id": "con-john-nw-001",
+          "name": "John Mitchell",
+          "email": "john.mitchell@northwind.example",
+          "accountId": "acc-northwind-001",
+          "title": "Director of Procurement"
+        }
+      },
+      "access": "read",
+      "match_query_contains": "john mitchell"
+    },
+    {
+      "tool": "get_contact_information",
+      "arguments": {},
+      "result": {
+        "contact": {
+          "id": "con-john-nw-001",
+          "name": "John Mitchell",
+          "email": "john.mitchell@northwind.example",
+          "accountId": "acc-northwind-001",
+          "title": "Director of Procurement"
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "contact_id": "con-john-nw-001"
+      }
     },
     {
       "tool": "get_contact_information",
@@ -1903,7 +2296,17 @@
             "uuid": "mtg-globex-001",
             "name": "Globex Q3 Review",
             "startDateTime": "2026-07-16T15:00:00+00:00",
-            "endDateTime": "2026-07-16T16:00:00+00:00"
+            "endDateTime": "2026-07-16T16:00:00+00:00",
+            "primaryContactId": "con-lisa-001",
+            "account": "Globex Industries",
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Lisa Hammond",
+                "email": "lisa.hammond@globex.example"
+              }
+            ]
           }
         ],
         "count": 1
@@ -1920,7 +2323,17 @@
             "uuid": "mtg-adams-001",
             "name": "Adams Group QBR",
             "startDateTime": "2026-07-10T14:00:00+00:00",
-            "endDateTime": "2026-07-10T15:00:00+00:00"
+            "endDateTime": "2026-07-10T15:00:00+00:00",
+            "primaryContactId": "con-sarah-001",
+            "account": "Adams Group",
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Sarah Chen",
+                "email": "sarah.chen@adams-group.example"
+              }
+            ]
           }
         ],
         "count": 1
@@ -1937,7 +2350,17 @@
             "uuid": "mtg-adams-001",
             "name": "Adams Group QBR",
             "startDateTime": "2026-07-10T14:00:00+00:00",
-            "endDateTime": "2026-07-10T15:00:00+00:00"
+            "endDateTime": "2026-07-10T15:00:00+00:00",
+            "primaryContactId": "con-sarah-001",
+            "account": "Adams Group",
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Sarah Chen",
+                "email": "sarah.chen@adams-group.example"
+              }
+            ]
           }
         ],
         "count": 1
@@ -1954,7 +2377,17 @@
             "uuid": "mtg-globex-001",
             "name": "Globex Q3 Review",
             "startDateTime": "2026-07-16T15:00:00+00:00",
-            "endDateTime": "2026-07-16T16:00:00+00:00"
+            "endDateTime": "2026-07-16T16:00:00+00:00",
+            "primaryContactId": "con-lisa-001",
+            "account": "Globex Industries",
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Lisa Hammond",
+                "email": "lisa.hammond@globex.example"
+              }
+            ]
           },
           {
             "uuid": "mtg-standup-001",
@@ -1966,7 +2399,17 @@
             "uuid": "mtg-adams-001",
             "name": "Adams Group QBR",
             "startDateTime": "2026-07-10T14:00:00+00:00",
-            "endDateTime": "2026-07-10T15:00:00+00:00"
+            "endDateTime": "2026-07-10T15:00:00+00:00",
+            "primaryContactId": "con-sarah-001",
+            "account": "Adams Group",
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Sarah Chen",
+                "email": "sarah.chen@adams-group.example"
+              }
+            ]
           }
         ],
         "count": 3

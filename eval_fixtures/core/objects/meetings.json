@@ -15,6 +15,13 @@
       "start": "2026-07-16T15:00:00+00:00",
       "end": "2026-07-16T16:00:00+00:00",
       "account_id": "acc-globex-001",
+      "primary_contact_id": "con-lisa-001",
+      "attendees": [
+        {
+          "name": "Lisa Hammond",
+          "email": "lisa.hammond@globex.example"
+        }
+      ],
       "is_customer_meeting": true,
       "search_queries": ["globex"],
       "transcript": "Alex: Let's review Q3 goals.\nCustomer: We need clearer renewal terms and a training plan.",
@@ -31,6 +38,13 @@
       "start": "2026-07-10T14:00:00+00:00",
       "end": "2026-07-10T15:00:00+00:00",
       "account_id": "acc-adams-001",
+      "primary_contact_id": "con-sarah-001",
+      "attendees": [
+        {
+          "name": "Sarah Chen",
+          "email": "sarah.chen@adams-group.example"
+        }
+      ],
       "is_customer_meeting": true,
       "search_queries": ["adams", "adams group qbr"]
     }

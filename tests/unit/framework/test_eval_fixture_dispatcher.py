@@ -588,6 +588,16 @@ async def test_core_fixture_returns_meeting_specific_search_results():
         arguments={"name": "Globex Q3 Review"},
     )
     assert globex["meetings"][0]["uuid"] == "mtg-globex-001"
+    assert globex["meetings"][0]["attendees"][0]["email"] == "lisa.hammond@globex.example"
+    assert globex["meetings"][0]["primaryContactId"] == "con-lisa-001"
+
+    adams = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-meeting-adams",
+        tool_name="search_meetings",
+        arguments={"name": "Adams Group QBR"},
+    )
+    assert adams["meetings"][0]["attendees"][0]["name"] == "Sarah Chen"
 
 
 @pytest.mark.asyncio
@@ -759,6 +769,25 @@ async def test_core_fixture_returns_account_specific_contacts():
         "con-james-001",
         "con-kim-001",
     }
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_contact_lookup_does_not_match_account_ids():
+    globex = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-globex-account-as-contact",
+        tool_name="get_contact_information",
+        arguments={"contact_id": "acc-globex-001"},
+    )
+    assert globex["contact"]["id"] == "con-john-001"
+
+    northwind = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-northwind-account-as-contact",
+        tool_name="get_contact_information",
+        arguments={"contact_id": "acc-northwind-001"},
+    )
+    assert northwind["contact"]["id"] == "con-john-001"
 
 
 @pytest.mark.asyncio

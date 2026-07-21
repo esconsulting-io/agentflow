@@ -3,22 +3,24 @@
   "empty_search_query": "xyznonexistent",
   "accounts": {
     "acc-acme-001": {
-      "eval_description": "Acme Corp; green health; renewal 2026-09-30; main contact is David Park",
+      "eval_description": "Acme Corp; green health; renewal 2026-09-30; primary contact is David Park",
       "name": "Acme Corp",
       "health_flag": "Green",
       "owner": "Alex Morgan",
       "renewal_date": "2026-09-30",
+      "primary_contact_id": "con-david-001",
       "search_queries": ["acme"],
       "include_in_list_records": true,
       "include_in_default_account_search": true,
       "is_default_get_record": true
     },
     "acc-adams-001": {
-      "eval_description": "Adams Group; yellow health; no renewal date; moderate churn risk",
+      "eval_description": "Adams Group; yellow health; no renewal date; moderate churn risk; primary contact is Sarah Chen",
       "name": "Adams Group",
       "health_flag": "Yellow",
       "owner": "Alex Morgan",
       "renewal_date": null,
+      "primary_contact_id": "con-sarah-001",
       "search_queries": ["adams"],
       "include_in_list_records": true,
       "include_in_default_account_search": true,
@@ -27,30 +29,33 @@
       "churn_drivers": ["missing renewal date", "low recent engagement"]
     },
     "acc-globex-001": {
-      "eval_description": "Globex Industries; green health; renewal 2026-12-31",
+      "eval_description": "Globex Industries; green health; renewal 2026-12-31; primary contact is Lisa Hammond",
       "name": "Globex Industries",
       "health_flag": "Green",
       "owner": "Alex Morgan",
       "renewal_date": "2026-12-31",
+      "primary_contact_id": "con-lisa-001",
       "search_queries": ["globex"],
       "include_in_list_records": true,
       "include_in_default_account_search": true
     },
     "acc-northwind-001": {
-      "eval_description": "Northwind Trading; green health; used for research-then-CRM-update scenario",
+      "eval_description": "Northwind Trading; green health; used for research-then-CRM-update scenario; primary contact is John Mitchell",
       "name": "Northwind Trading",
       "health_flag": "Green",
       "owner": "Alex Morgan",
       "renewal_date": null,
+      "primary_contact_id": "con-john-nw-001",
       "search_queries": ["northwind"],
       "include_in_list_records": true
     },
     "acc-meridian-001": {
-      "eval_description": "Meridian Labs; green health; 3 contacts for re-engagement scenario",
+      "eval_description": "Meridian Labs; green health; 3 contacts for re-engagement scenario; primary contact is Elena Torres",
       "name": "Meridian Labs",
       "health_flag": "Green",
       "owner": "Alex Morgan",
       "renewal_date": "2026-11-15",
+      "primary_contact_id": "con-elena-001",
       "search_queries": ["meridian"],
       "include_in_list_records": true
     },
@@ -144,6 +149,22 @@
       "title": "Customer Success Manager",
       "search_queries": ["kim"],
       "meridian_contact_group": true
+    },
+    "con-lisa-001": {
+      "eval_description": "Lisa Hammond at Globex Industries; primary Globex contact",
+      "name": "Lisa Hammond",
+      "account_id": "acc-globex-001",
+      "email": "lisa.hammond@globex.example",
+      "title": "VP Customer Success",
+      "search_queries": ["lisa", "globex"]
+    },
+    "con-john-nw-001": {
+      "eval_description": "John Mitchell at Northwind Trading; primary Northwind contact",
+      "name": "John Mitchell",
+      "account_id": "acc-northwind-001",
+      "email": "john.mitchell@northwind.example",
+      "title": "Director of Procurement",
+      "search_queries": ["northwind", "john mitchell"]
     }
   },
   "opportunities": {

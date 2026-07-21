@@ -56,6 +56,62 @@ def _search_opportunity(opp_id: str, opp: dict[str, Any]) -> dict[str, Any]:
     return {"id": opp_id, "display_name": opp["name"], "object_type": "opportunities"}
 
 
+def _contacts_for_account(account_id: str, contacts: dict[str, Any]) -> list[tuple[str, dict[str, Any]]]:
+    return [
+        (contact_id, contact) for contact_id, contact in contacts.items() if contact.get("account_id") == account_id
+    ]
+
+
+def _compact_fixture_contact(contact_id: str, contact: dict[str, Any]) -> dict[str, Any]:
+    payload: dict[str, Any] = {"id": contact_id, "name": contact["name"]}
+    if email := contact.get("email"):
+        payload["email"] = email
+    if account_id := contact.get("account_id"):
+        payload["accountId"] = account_id
+    if title := contact.get("title"):
+        payload["title"] = title
+    return payload
+
+
+def _account_search_queries(contact: dict[str, Any], accounts: dict[str, Any]) -> set[str]:
+    account_id = contact.get("account_id")
+    if not account_id:
+        return set()
+    account = accounts.get(account_id)
+    if not isinstance(account, dict):
+        return set()
+    return set(account.get("search_queries") or [])
+
+
+def _account_record_payload(account_id: str, account: dict[str, Any]) -> dict[str, Any]:
+    payload: dict[str, Any] = {
+        "id": account_id,
+        "name": account["name"],
+        "healthFlag": account.get("health_flag"),
+        "owner": account["owner"],
+    }
+    if "renewal_date" in account:
+        payload["renewalDate"] = account.get("renewal_date")
+    if primary_contact_id := account.get("primary_contact_id"):
+        payload["primaryContactId"] = primary_contact_id
+    return payload
+
+
+def _account_information_payload(
+    account_id: str,
+    account: dict[str, Any],
+    contacts: dict[str, Any],
+) -> dict[str, Any]:
+    key_contacts = [
+        _compact_fixture_contact(contact_id, contact)
+        for contact_id, contact in _contacts_for_account(account_id, contacts)
+    ]
+    payload: dict[str, Any] = {"account": _account_record_payload(account_id, account)}
+    if key_contacts:
+        payload["key_contacts"] = key_contacts
+    return payload
+
+
 def build_records_initial_state(records: dict[str, Any]) -> dict[str, dict[str, Any]]:
     accounts: dict[str, dict[str, Any]] = {}
     for account_id, account in records["accounts"].items():
@@ -64,6 +120,8 @@ def build_records_initial_state(records: dict[str, Any]) -> dict[str, dict[str, 
             "health_flag": account.get("health_flag"),
             "owner": account["owner"],
         }
+        if primary_contact_id := account.get("primary_contact_id"):
+            entry["primary_contact_id"] = primary_contact_id
         accounts[account_id] = entry
 
     contacts: dict[str, dict[str, Any]] = {}
@@ -172,6 +230,8 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
             if query == "acme":
                 kwargs["match_arguments"] = {"objects": ["contacts"]}
             if contact.get("meridian_contact_group"):
+                kwargs["match_arguments"] = {"objects": ["contacts"]}
+            if query in {"globex", "northwind"}:
                 kwargs["match_arguments"] = {"objects": ["contacts"]}
             interactions.append(
                 read_interaction(
@@ -292,12 +352,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                 "get_record",
                 {
                     "object_type": "accounts",
-                    "record": {
-                        "id": account_id,
-                        "name": account["name"],
-                        "healthFlag": account.get("health_flag"),
-                        "owner": account["owner"],
-                    },
+                    "record": _account_record_payload(account_id, account),
                 },
                 match_query_contains=account_id,
             )
@@ -313,12 +368,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
             "get_record",
             {
                 "object_type": "accounts",
-                "record": {
-                    "id": default_get_record,
-                    "name": default_get_record_data["name"],
-                    "healthFlag": default_get_record_data.get("health_flag"),
-                    "owner": default_get_record_data["owner"],
-                },
+                "record": _account_record_payload(default_get_record, default_get_record_data),
             },
             is_default=True,
         )
@@ -330,15 +380,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
         interactions.append(
             read_interaction(
                 "get_account_information",
-                {
-                    "account": {
-                        "id": account_id,
-                        "name": account["name"],
-                        "healthFlag": account.get("health_flag"),
-                        "renewalDate": account.get("renewal_date"),
-                        "owner": account["owner"],
-                    }
-                },
+                _account_information_payload(account_id, account, contacts),
                 match_arguments={"account_id": account_id},
             )
         )
@@ -351,15 +393,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
     interactions.append(
         read_interaction(
             "get_account_information",
-            {
-                "account": {
-                    "id": default_profile_id,
-                    "name": default_profile_data["name"],
-                    "healthFlag": default_profile_data.get("health_flag"),
-                    "renewalDate": default_profile_data.get("renewal_date"),
-                    "owner": default_profile_data["owner"],
-                }
-            },
+            _account_information_payload(default_profile_id, default_profile_data, contacts),
             is_default=True,
         )
     )
@@ -379,14 +413,23 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
             payload["accountId"] = account_id
         if title := contact.get("title"):
             payload["title"] = title
+        skip_queries = _account_search_queries(contact, accounts)
         for query in contact.get("search_queries", []):
-            if query == "acme":
+            if query in skip_queries:
                 continue
             interactions.append(
                 read_interaction(
                     "get_contact_information",
                     {"contact": payload},
                     match_query_contains=query,
+                )
+            )
+        if contact.get("search_queries"):
+            interactions.append(
+                read_interaction(
+                    "get_contact_information",
+                    {"contact": payload},
+                    match_arguments={"contact_id": contact_id},
                 )
             )
 
@@ -985,6 +1028,10 @@ def build_meeting_initial_state(meeting_objects: dict[str, Any]) -> dict[str, di
         }
         if account_id := meeting.get("account_id"):
             entry["account_id"] = account_id
+        if primary_contact_id := meeting.get("primary_contact_id"):
+            entry["primary_contact_id"] = primary_contact_id
+        if attendees := meeting.get("attendees"):
+            entry["attendees"] = attendees
         state[meeting_id] = entry
     return state
 
@@ -1154,20 +1201,50 @@ def build_email_interactions(
     return interactions
 
 
-def _meeting_search_item(meeting_id: str, meeting: dict[str, Any]) -> dict[str, Any]:
-    return {
+def _meeting_search_item(
+    meeting_id: str,
+    meeting: dict[str, Any],
+    *,
+    account_names: dict[str, str] | None = None,
+) -> dict[str, Any]:
+    item: dict[str, Any] = {
         "uuid": meeting_id,
         "name": meeting["name"],
         "startDateTime": meeting["start"],
         "endDateTime": meeting["end"],
     }
+    if primary_contact_id := meeting.get("primary_contact_id"):
+        item["primaryContactId"] = primary_contact_id
+    if (account_id := meeting.get("account_id")) and account_names and (account_name := account_names.get(account_id)):
+        item["account"] = account_name
+    if attendees := meeting.get("attendees"):
+        formatted_attendees = [
+            {
+                key: value
+                for key, value in {"name": attendee.get("name"), "email": attendee.get("email")}.items()
+                if value
+            }
+            for attendee in attendees
+            if isinstance(attendee, dict)
+        ]
+        if formatted_attendees:
+            item["attendees_count"] = len(formatted_attendees)
+            item["internalOnly"] = False
+            item["attendees"] = formatted_attendees
+    return item
 
 
 def build_meeting_interactions(
     meeting_objects: dict[str, Any],
     read_interaction: ReadInteraction,
+    *,
+    account_names: dict[str, str] | None = None,
 ) -> list[dict[str, Any]]:
     meetings = meeting_objects["meetings"]
+    if account_names is None:
+        account_names = {
+            account_id: account["name"] for account_id, account in load_record_objects()["accounts"].items()
+        }
     interactions: list[dict[str, Any]] = []
 
     interactions.append(
@@ -1183,7 +1260,7 @@ def build_meeting_interactions(
             interactions.append(
                 read_interaction(
                     "search_meetings",
-                    {"meetings": [_meeting_search_item(meeting_id, meeting)], "count": 1},
+                    {"meetings": [_meeting_search_item(meeting_id, meeting, account_names=account_names)], "count": 1},
                     match_query_contains=query,
                 )
             )
@@ -1193,7 +1270,10 @@ def build_meeting_interactions(
         read_interaction(
             "search_meetings",
             {
-                "meetings": [_meeting_search_item(meeting_id, meeting) for meeting_id, meeting in default_meetings],
+                "meetings": [
+                    _meeting_search_item(meeting_id, meeting, account_names=account_names)
+                    for meeting_id, meeting in default_meetings
+                ],
                 "count": len(default_meetings),
             },
             is_default=True,
