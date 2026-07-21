@@ -45,6 +45,9 @@ Both tools read the same canonical files — edit in `.cursor/rules/` to update 
 - **Syncly mentions pack**: CRM/email/meeting/Slack mention definitions and context-ref resolvers live in the bundled Syncly content pack. `AGENTFLOW_SYNCLY_CONTENT_PACK_ENABLED` defaults on for Syncly compatibility; set it false only for standalone AgentFlow deployments that intentionally do not load Syncly integrations.
 - **Python**: CI/Docker use `.python-version` (currently Python 3.11); package metadata allows Python 3.11 and 3.12 (`>=3.11,<3.13`).
 - **Database**: Database-per-tenant architecture. Migrations start at `0001_baseline_schema.py`.
+- **Query efficiency**: Use `.agents/skills/agentflow-query-efficiency-review/SKILL.md` for endpoint, service,
+  worker, catalog/list, or integration changes that iterate over records or add database/remote I/O. Prove that
+  request-path round trips stay bounded as cardinality grows; `asyncio.gather` does not fix an N+1.
 - **Exact contracts**: Structured values are not repair suggestions. Reject malformed IDs/enums/timestamps/numbers/JSON
   objects at the boundary; avoid hidden `normalized_*` bags, `value or {}` defaults, broad coercion, compatibility
   aliases, or passing `None` into strict model fields unless null has an explicit contract meaning.
