@@ -116,6 +116,7 @@ class TenantToolState:
         # immediately repeat the same full sync when lazy state loading begins.
         self._system_tool_sync_complete: bool = False
         self._load_lock = asyncio.Lock()
+        self._system_tool_sync_lock = asyncio.Lock()
 
     async def _load_tool_assignments_from_db(self, db: Any) -> int:
         """Load tool-agent assignments from the tenant DB into memory.
@@ -150,7 +151,7 @@ class TenantToolState:
                 return
 
             if not self._system_tool_sync_complete:
-                await self.sync_system_tools_to_db(db, raise_on_error=True)
+                await self.ensure_system_tools_synced(db, raise_on_error=True)
             try:
                 assignment_count = self.active_tool_assignment_count()
                 logger.debug(f"Loaded {assignment_count} tool-agent assignments for tenant")
@@ -194,6 +195,16 @@ class TenantToolState:
     async def sync_system_tools_to_db(self, db: Any, *, raise_on_error: bool = True) -> int:
         """Sync system tool definitions and bundled assignment defaults."""
         return await self._sync_system_tools_to_db(db, raise_on_error=raise_on_error)
+
+    async def ensure_system_tools_synced(self, db: Any, *, raise_on_error: bool = True) -> int:
+        """Converge system tools once until this tenant state is invalidated."""
+        if self._system_tool_sync_complete:
+            return 0
+
+        async with self._system_tool_sync_lock:
+            if self._system_tool_sync_complete:
+                return 0
+            return await self.sync_system_tools_to_db(db, raise_on_error=raise_on_error)
 
     async def _sync_system_tools_to_db(self, db: Any, *, raise_on_error: bool = True) -> int:
         """
@@ -709,6 +720,17 @@ class GlobalToolRegistry:
             state = self._tenant_states[tenant_key]
 
         return await state.sync_system_tools_to_db(db, raise_on_error=raise_on_error)
+
+    async def ensure_system_tools_synced_to_db(self, db: Any, *, raise_on_error: bool = True) -> int:
+        """Converge system tools once for the current tenant state."""
+        tenant_key = get_current_tenant() or "_default"
+
+        with self._tenant_lock:
+            if tenant_key not in self._tenant_states:
+                self._tenant_states[tenant_key] = TenantToolState()
+            state = self._tenant_states[tenant_key]
+
+        return await state.ensure_system_tools_synced(db, raise_on_error=raise_on_error)
 
     async def get_effective_tools_for_agent(self, agent_name: str) -> list[Tool]:
         """

@@ -883,6 +883,30 @@ async def test_get_agent_tool_assignments_skips_deleted_persisted_tools(
 
 
 @pytest.mark.asyncio
+async def test_ensure_tool_catalog_for_settings_uses_cached_tenant_convergence(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    database = object()
+    calls: list[tuple[object, bool]] = []
+
+    async def fake_get_database():
+        return database
+
+    class FakeToolRegistry:
+        @staticmethod
+        async def ensure_system_tools_synced_to_db(db, *, raise_on_error: bool = True):
+            calls.append((db, raise_on_error))
+            return 0
+
+    monkeypatch.setattr(management, "get_database", fake_get_database)
+    monkeypatch.setattr(management, "tool_registry", FakeToolRegistry())
+
+    await management._ensure_tool_catalog_for_settings()
+
+    assert calls == [(database, False)]
+
+
+@pytest.mark.asyncio
 async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignments(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
@@ -971,7 +995,7 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
     async def fake_require_admin(_current_user):
         return None
 
-    async def fake_sync_catalog():
+    async def fake_ensure_catalog():
         return None
 
     async def fake_list_tools(**kwargs):
@@ -1015,7 +1039,7 @@ async def test_list_global_tools_uses_catalog_rows_independent_of_agent_assignme
         }[persisted.name]
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_admin)
-    monkeypatch.setattr(management, "_sync_tool_catalog_for_settings", fake_sync_catalog)
+    monkeypatch.setattr(management, "_ensure_tool_catalog_for_settings", fake_ensure_catalog)
     monkeypatch.setattr(ToolService, "list_tools", fake_list_tools)
     monkeypatch.setattr(management, "_runtime_tool_from_catalog_row", fake_runtime_tool)
     monkeypatch.setattr(management, "_active_agents_by_tool_id", fake_active_agents_by_tool_id)
@@ -1104,7 +1128,7 @@ async def test_update_global_tool_enabled_updates_catalog_and_invalidates_agent_
     async def fake_require_admin(_current_user):
         return None
 
-    async def fake_sync_catalog():
+    async def fake_ensure_catalog():
         return None
 
     async def fake_resolve_global_tool(_tool_identifier: str):
@@ -1135,7 +1159,7 @@ async def test_update_global_tool_enabled_updates_catalog_and_invalidates_agent_
         return {"system-tool-id": [management.ToolAgentInfo(id="agent-1", name="MainAgent")]}
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_admin)
-    monkeypatch.setattr(management, "_sync_tool_catalog_for_settings", fake_sync_catalog)
+    monkeypatch.setattr(management, "_ensure_tool_catalog_for_settings", fake_ensure_catalog)
     monkeypatch.setattr(management, "_resolve_global_tool_for_enablement", fake_resolve_global_tool)
     monkeypatch.setattr(ToolService, "set_tool_active", fake_set_tool_active)
     monkeypatch.setattr(management, "_runtime_tool_from_catalog_row", lambda _persisted: runtime_tool)
@@ -1186,7 +1210,7 @@ async def test_update_global_tool_enabled_ignores_post_commit_cache_invalidation
     async def fake_require_admin(_current_user):
         return None
 
-    async def fake_sync_catalog():
+    async def fake_ensure_catalog():
         return None
 
     async def fake_resolve_global_tool(_tool_identifier: str):
@@ -1208,7 +1232,7 @@ async def test_update_global_tool_enabled_ignores_post_commit_cache_invalidation
         return {}
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_admin)
-    monkeypatch.setattr(management, "_sync_tool_catalog_for_settings", fake_sync_catalog)
+    monkeypatch.setattr(management, "_ensure_tool_catalog_for_settings", fake_ensure_catalog)
     monkeypatch.setattr(management, "_resolve_global_tool_for_enablement", fake_resolve_global_tool)
     monkeypatch.setattr(ToolService, "set_tool_active", fake_set_tool_active)
     monkeypatch.setattr(management, "_runtime_tool_from_catalog_row", lambda _persisted: runtime_tool)
@@ -1231,10 +1255,10 @@ async def test_update_global_tool_enabled_ignores_post_commit_cache_invalidation
 async def test_update_global_tool_enabled_rejects_admin_machine_without_tool_write_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fail_sync_catalog():
+    async def fail_ensure_catalog():
         raise AssertionError("machine tokens without tools:write must fail before catalog mutation work")
 
-    monkeypatch.setattr(management, "_sync_tool_catalog_for_settings", fail_sync_catalog)
+    monkeypatch.setattr(management, "_ensure_tool_catalog_for_settings", fail_ensure_catalog)
 
     with pytest.raises(HTTPException) as exc_info:
         await management.update_global_tool_enabled(
@@ -1277,7 +1301,7 @@ async def test_update_global_tool_approval_updates_catalog_and_invalidates_agent
     async def fake_require_admin(_current_user):
         return None
 
-    async def fake_sync_catalog():
+    async def fake_ensure_catalog():
         return None
 
     async def fake_resolve_global_tool(_tool_identifier: str):
@@ -1311,7 +1335,7 @@ async def test_update_global_tool_approval_updates_catalog_and_invalidates_agent
         return {"system-tool-id": [management.ToolAgentInfo(id="agent-1", name="MainAgent")]}
 
     monkeypatch.setattr(management, "_require_agent_control_plane_admin", fake_require_admin)
-    monkeypatch.setattr(management, "_sync_tool_catalog_for_settings", fake_sync_catalog)
+    monkeypatch.setattr(management, "_ensure_tool_catalog_for_settings", fake_ensure_catalog)
     monkeypatch.setattr(management, "_resolve_global_tool_for_enablement", fake_resolve_global_tool)
     monkeypatch.setattr(ToolService, "set_tool_approval_config", fake_set_tool_approval_config)
     monkeypatch.setattr(management, "_runtime_tool_from_catalog_row", lambda _persisted: runtime_tool)
@@ -1342,10 +1366,10 @@ async def test_update_global_tool_approval_updates_catalog_and_invalidates_agent
 async def test_update_global_tool_approval_rejects_admin_machine_without_approval_scope(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    async def fail_sync_catalog():
+    async def fail_ensure_catalog():
         raise AssertionError("machine tokens without tools:approve-config must fail before catalog mutation work")
 
-    monkeypatch.setattr(management, "_sync_tool_catalog_for_settings", fail_sync_catalog)
+    monkeypatch.setattr(management, "_ensure_tool_catalog_for_settings", fail_ensure_catalog)
 
     with pytest.raises(HTTPException) as exc_info:
         await management.update_global_tool_approval(

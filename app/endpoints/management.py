@@ -1004,9 +1004,10 @@ def _belongs_in_global_tool_catalog(persisted_tool) -> bool:
     return (persisted_tool.metadata or {}).get(TOOL_INACTIVE_REASON_KEY) == TOOL_INACTIVE_REASON_GLOBAL_DISABLED
 
 
-async def _sync_tool_catalog_for_settings() -> None:
+async def _ensure_tool_catalog_for_settings() -> None:
+    """Converge the tenant catalog once, then reuse the loaded tenant state."""
     db = await get_database()
-    await tool_registry.sync_system_tools_to_db(db, raise_on_error=False)
+    await tool_registry.ensure_system_tools_synced_to_db(db, raise_on_error=False)
 
 
 async def _active_agents_by_tool_id(tool_id: str | None = None) -> dict[str, list[ToolAgentInfo]]:
@@ -1246,7 +1247,7 @@ async def list_global_tools(
     tools without waiting for a separate bootstrap pass.
     """
     await _require_agent_control_plane_admin(current_user)
-    await _sync_tool_catalog_for_settings()
+    await _ensure_tool_catalog_for_settings()
 
     persisted_tools = await ToolService.list_tools(include_system=True, include_inactive=include_disabled)
     catalog_tools: list[tuple[Any, ToolData]] = []
@@ -1295,7 +1296,7 @@ async def update_global_tool_enabled(
     """Enable or disable a tool for the whole tenant environment."""
     await _require_agent_control_plane_admin(current_user)
     require_tool_scope_for_machine(current_user, "tools:write")
-    await _sync_tool_catalog_for_settings()
+    await _ensure_tool_catalog_for_settings()
 
     persisted, _runtime_tool = await _resolve_global_tool_for_enablement(tool_identifier)
 
@@ -1334,7 +1335,7 @@ async def update_global_tool_approval(
     """Update tenant-global approval defaults for a catalog tool."""
     await _require_agent_control_plane_admin(current_user)
     require_tool_scope_for_machine(current_user, "tools:approve-config")
-    await _sync_tool_catalog_for_settings()
+    await _ensure_tool_catalog_for_settings()
 
     persisted, _runtime_tool = await _resolve_global_tool_for_enablement(tool_identifier)
 

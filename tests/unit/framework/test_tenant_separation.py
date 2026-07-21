@@ -7,6 +7,7 @@ registries are properly scoped per-tenant and never leak across tenants.
 No database required — all dependencies are mocked.
 """
 
+import asyncio
 import json
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock, patch
@@ -376,6 +377,7 @@ class TestTenantToolState:
         monkeypatch.setattr(ToolService, "list_tools", fake_list_tools)
 
         await tool_state.ensure_loaded()
+        await tool_state.ensure_loaded()
 
         assert sync_calls == 1
         assert tool_state._loaded is True
@@ -410,6 +412,32 @@ class TestTenantToolState:
 
         assert tool_state._loaded is True
         assert tool_state._tenant_active_assignments == {"synced_tool": {"MainAgent"}}
+
+    @pytest.mark.asyncio
+    async def test_ensure_system_tools_synced_coalesces_concurrent_calls(self, tool_state, monkeypatch):
+        """Concurrent cold catalog reads share one tenant convergence pass."""
+        sync_started = asyncio.Event()
+        release_sync = asyncio.Event()
+        sync_calls = 0
+
+        async def fake_sync(_db, *, raise_on_error=True):
+            nonlocal sync_calls
+            assert raise_on_error is False
+            sync_calls += 1
+            sync_started.set()
+            await release_sync.wait()
+            tool_state._system_tool_sync_complete = True
+            return 1
+
+        monkeypatch.setattr(tool_state, "sync_system_tools_to_db", fake_sync)
+
+        first = asyncio.create_task(tool_state.ensure_system_tools_synced(object(), raise_on_error=False))
+        await sync_started.wait()
+        second = asyncio.create_task(tool_state.ensure_system_tools_synced(object(), raise_on_error=False))
+        release_sync.set()
+
+        assert await asyncio.gather(first, second) == [1, 0]
+        assert sync_calls == 1
 
     @pytest.mark.asyncio
     async def test_decorator_sync_prunes_removed_system_tools_when_code_snapshot_is_empty(
