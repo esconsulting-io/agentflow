@@ -202,6 +202,18 @@
           }
         ]
       },
+      "mtg-globex-call-001": {
+        "name": "Globex Renewal Call",
+        "start": "2026-07-14T14:00:00+00:00",
+        "account_id": "acc-globex-001",
+        "primary_contact_id": "con-lisa-001",
+        "attendees": [
+          {
+            "name": "Lisa Hammond",
+            "email": "lisa.hammond@globex.example"
+          }
+        ]
+      },
       "mtg-adams-001": {
         "name": "Adams Group QBR",
         "start": "2026-07-10T14:00:00+00:00",
@@ -2049,6 +2061,40 @@
       "tool": "emails",
       "arguments": {},
       "result": {
+        "emails": [],
+        "count": 0,
+        "total": 0,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_query_contains": "globex"
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
+        "emails": [],
+        "count": 0,
+        "total": 0,
+        "scope": "self",
+        "pagination": {
+          "offset": 0,
+          "limit": 25,
+          "has_more": false
+        }
+      },
+      "access": "read",
+      "match_query_contains": "meridian"
+    },
+    {
+      "tool": "emails",
+      "arguments": {},
+      "result": {
         "emails": [
           {
             "email_id": "em-adams-ops-001",
@@ -3001,6 +3047,16 @@
       "tool": "search_meetings",
       "arguments": {},
       "result": {
+        "meetings": [],
+        "count": 0
+      },
+      "access": "read",
+      "match_query_contains": "meridian"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
         "meetings": [
           {
             "uuid": "mtg-standup-001",
@@ -3051,9 +3107,25 @@
                 "email": "lisa.hammond@globex.example"
               }
             ]
+          },
+          {
+            "uuid": "mtg-globex-call-001",
+            "name": "Globex Renewal Call",
+            "startDateTime": "2026-07-14T14:00:00+00:00",
+            "endDateTime": "2026-07-14T15:00:00+00:00",
+            "primaryContactId": "con-lisa-001",
+            "account": "Globex Industries",
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Lisa Hammond",
+                "email": "lisa.hammond@globex.example"
+              }
+            ]
           }
         ],
-        "count": 1
+        "count": 2
       },
       "access": "read",
       "match_query_contains": "globex"
@@ -3064,18 +3136,18 @@
       "result": {
         "meetings": [
           {
-            "uuid": "mtg-adams-001",
-            "name": "Adams Group QBR",
-            "startDateTime": "2026-07-10T14:00:00+00:00",
-            "endDateTime": "2026-07-10T15:00:00+00:00",
-            "primaryContactId": "con-sarah-001",
-            "account": "Adams Group",
+            "uuid": "mtg-globex-001",
+            "name": "Globex Q3 Review",
+            "startDateTime": "2026-07-16T15:00:00+00:00",
+            "endDateTime": "2026-07-16T16:00:00+00:00",
+            "primaryContactId": "con-lisa-001",
+            "account": "Globex Industries",
             "attendees_count": 1,
             "internalOnly": false,
             "attendees": [
               {
-                "name": "Sarah Chen",
-                "email": "sarah.chen@adams-group.example"
+                "name": "Lisa Hammond",
+                "email": "lisa.hammond@globex.example"
               }
             ]
           }
@@ -3083,7 +3155,196 @@
         "count": 1
       },
       "access": "read",
-      "match_query_contains": "adams"
+      "match_query_contains": "globex q3 review"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
+            "uuid": "mtg-globex-001",
+            "name": "Globex Q3 Review",
+            "startDateTime": "2026-07-16T15:00:00+00:00",
+            "endDateTime": "2026-07-16T16:00:00+00:00",
+            "primaryContactId": "con-lisa-001",
+            "account": "Globex Industries",
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Lisa Hammond",
+                "email": "lisa.hammond@globex.example"
+              }
+            ]
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_query_contains": "globex meeting tomorrow"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
+            "uuid": "mtg-globex-001",
+            "name": "Globex Q3 Review",
+            "startDateTime": "2026-07-16T15:00:00+00:00",
+            "endDateTime": "2026-07-16T16:00:00+00:00",
+            "primaryContactId": "con-lisa-001",
+            "account": "Globex Industries",
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Lisa Hammond",
+                "email": "lisa.hammond@globex.example"
+              }
+            ]
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_query_contains": "meeting with globex tomorrow"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
+            "uuid": "mtg-globex-call-001",
+            "name": "Globex Renewal Call",
+            "startDateTime": "2026-07-14T14:00:00+00:00",
+            "endDateTime": "2026-07-14T15:00:00+00:00",
+            "primaryContactId": "con-lisa-001",
+            "account": "Globex Industries",
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Lisa Hammond",
+                "email": "lisa.hammond@globex.example"
+              }
+            ]
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_query_contains": "globex renewal call"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
+            "uuid": "mtg-globex-call-001",
+            "name": "Globex Renewal Call",
+            "startDateTime": "2026-07-14T14:00:00+00:00",
+            "endDateTime": "2026-07-14T15:00:00+00:00",
+            "primaryContactId": "con-lisa-001",
+            "account": "Globex Industries",
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Lisa Hammond",
+                "email": "lisa.hammond@globex.example"
+              }
+            ]
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_query_contains": "last customer call"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
+            "uuid": "mtg-globex-call-001",
+            "name": "Globex Renewal Call",
+            "startDateTime": "2026-07-14T14:00:00+00:00",
+            "endDateTime": "2026-07-14T15:00:00+00:00",
+            "primaryContactId": "con-lisa-001",
+            "account": "Globex Industries",
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Lisa Hammond",
+                "email": "lisa.hammond@globex.example"
+              }
+            ]
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_query_contains": "most recent customer"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
+            "uuid": "mtg-globex-call-001",
+            "name": "Globex Renewal Call",
+            "startDateTime": "2026-07-14T14:00:00+00:00",
+            "endDateTime": "2026-07-14T15:00:00+00:00",
+            "primaryContactId": "con-lisa-001",
+            "account": "Globex Industries",
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Lisa Hammond",
+                "email": "lisa.hammond@globex.example"
+              }
+            ]
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_query_contains": "last meeting with globex"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
+            "uuid": "mtg-globex-call-001",
+            "name": "Globex Renewal Call",
+            "startDateTime": "2026-07-14T14:00:00+00:00",
+            "endDateTime": "2026-07-14T15:00:00+00:00",
+            "primaryContactId": "con-lisa-001",
+            "account": "Globex Industries",
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Lisa Hammond",
+                "email": "lisa.hammond@globex.example"
+              }
+            ]
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_query_contains": "last call"
     },
     {
       "tool": "search_meetings",
@@ -3105,12 +3366,32 @@
                 "email": "sarah.chen@adams-group.example"
               }
             ]
+          },
+          {
+            "uuid": "mtg-adams-finance-001",
+            "name": "Adams Finance Review",
+            "startDateTime": "2026-07-09T14:00:00+00:00",
+            "endDateTime": "2026-07-09T14:45:00+00:00",
+            "primaryContactId": "con-bradley-001",
+            "account": "Adams Group",
+            "attendees_count": 2,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Bradley Miller",
+                "email": "bradley.miller@adams-group.example"
+              },
+              {
+                "name": "Rebecca Martinez",
+                "email": "rebecca.martinez@adams-group.example"
+              }
+            ]
           }
         ],
-        "count": 1
+        "count": 2
       },
       "access": "read",
-      "match_query_contains": "adams group qbr"
+      "match_query_contains": "adams"
     },
     {
       "tool": "search_meetings",
@@ -3149,37 +3430,6 @@
       "result": {
         "meetings": [
           {
-            "uuid": "mtg-adams-finance-001",
-            "name": "Adams Finance Review",
-            "startDateTime": "2026-07-09T14:00:00+00:00",
-            "endDateTime": "2026-07-09T14:45:00+00:00",
-            "primaryContactId": "con-bradley-001",
-            "account": "Adams Group",
-            "attendees_count": 2,
-            "internalOnly": false,
-            "attendees": [
-              {
-                "name": "Bradley Miller",
-                "email": "bradley.miller@adams-group.example"
-              },
-              {
-                "name": "Rebecca Martinez",
-                "email": "rebecca.martinez@adams-group.example"
-              }
-            ]
-          }
-        ],
-        "count": 1
-      },
-      "access": "read",
-      "match_query_contains": "adams finance"
-    },
-    {
-      "tool": "search_meetings",
-      "arguments": {},
-      "result": {
-        "meetings": [
-          {
             "uuid": "mtg-globex-001",
             "name": "Globex Q3 Review",
             "startDateTime": "2026-07-16T15:00:00+00:00",
@@ -3200,6 +3450,22 @@
             "name": "Daily Standup",
             "startDateTime": "2026-07-15T13:00:00+00:00",
             "endDateTime": "2026-07-15T13:30:00+00:00"
+          },
+          {
+            "uuid": "mtg-globex-call-001",
+            "name": "Globex Renewal Call",
+            "startDateTime": "2026-07-14T14:00:00+00:00",
+            "endDateTime": "2026-07-14T15:00:00+00:00",
+            "primaryContactId": "con-lisa-001",
+            "account": "Globex Industries",
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Lisa Hammond",
+                "email": "lisa.hammond@globex.example"
+              }
+            ]
           },
           {
             "uuid": "mtg-adams-001",
@@ -3238,7 +3504,7 @@
             ]
           }
         ],
-        "count": 4
+        "count": 5
       },
       "access": "read",
       "is_default": true
@@ -3272,22 +3538,22 @@
       "tool": "get_meeting_note",
       "arguments": {},
       "result": {
-        "meeting_uuid": "mtg-globex-001",
-        "note": "Customer asked for revised renewal terms and training dates.",
-        "summary": "Discussed Q3 goals, renewal terms, and training plan.",
+        "meeting_uuid": "mtg-globex-call-001",
+        "note": "Lisa asked for revised renewal terms and will confirm training dates.",
+        "summary": "Discussed renewal terms and the training plan.",
         "action_items": [
           {
             "owner": "Alex Morgan",
             "item": "Send revised renewal terms"
           },
           {
-            "owner": "Customer",
+            "owner": "Lisa Hammond",
             "item": "Confirm training dates"
           }
         ]
       },
       "access": "read",
-      "match_query_contains": "mtg-globex-001"
+      "match_query_contains": "mtg-globex-call-001"
     },
     {
       "tool": "get_meeting_note",
@@ -3314,9 +3580,98 @@
       "tool": "get_transcript",
       "arguments": {},
       "result": {
-        "meeting_uuid": "mtg-globex-001",
-        "transcript": "Alex: Let's review Q3 goals.\nCustomer: We need clearer renewal terms and a training plan.",
+        "meeting_uuid": "mtg-globex-call-001",
+        "transcript": "Alex: Let's review the renewal plan.\nLisa: We need clearer renewal terms and a training plan.",
         "truncated": false
+      },
+      "access": "read",
+      "match_query_contains": "mtg-globex-call-001"
+    },
+    {
+      "tool": "get_transcript_summary",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-globex-call-001",
+        "summary": "Discussed renewal terms and the training plan.",
+        "action_items": [
+          {
+            "owner": "Alex Morgan",
+            "item": "Send revised renewal terms"
+          },
+          {
+            "owner": "Lisa Hammond",
+            "item": "Confirm training dates"
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "mtg-globex-call-001"
+    },
+    {
+      "tool": "get_transcript",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-standup-001",
+        "transcript": null,
+        "available": false
+      },
+      "access": "read",
+      "match_query_contains": "mtg-standup-001"
+    },
+    {
+      "tool": "get_transcript_summary",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-standup-001",
+        "summary": "Reviewed launch readiness, Adams Group SSO support, and the Q3 renewal pipeline.",
+        "action_items": [
+          {
+            "owner": "Alex Morgan",
+            "item": "Send Adams Group the updated SSO configuration guide today"
+          },
+          {
+            "owner": "Priya Shah",
+            "item": "Publish the launch readiness checklist by Thursday"
+          },
+          {
+            "owner": "Marcus Lee",
+            "item": "Review Q3 renewal risks before Friday's pipeline meeting"
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "mtg-standup-001"
+    },
+    {
+      "tool": "get_transcript",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-globex-001",
+        "transcript": null,
+        "available": false
+      },
+      "access": "read",
+      "match_query_contains": "mtg-globex-001"
+    },
+    {
+      "tool": "get_transcript_summary",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-globex-001",
+        "summary": null,
+        "action_items": [],
+        "available": false
+      },
+      "access": "read",
+      "match_query_contains": "mtg-globex-001"
+    },
+    {
+      "tool": "get_meeting_note",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-globex-001",
+        "note": null,
+        "available": false
       },
       "access": "read",
       "match_query_contains": "mtg-globex-001"
@@ -3325,8 +3680,73 @@
       "tool": "get_transcript",
       "arguments": {},
       "result": {
-        "meeting_uuid": "mtg-globex-001",
-        "transcript": "Alex: Let's review Q3 goals.\nCustomer: We need clearer renewal terms and a training plan.",
+        "meeting_uuid": "mtg-adams-001",
+        "transcript": null,
+        "available": false
+      },
+      "access": "read",
+      "match_query_contains": "mtg-adams-001"
+    },
+    {
+      "tool": "get_transcript_summary",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-adams-001",
+        "summary": null,
+        "action_items": [],
+        "available": false
+      },
+      "access": "read",
+      "match_query_contains": "mtg-adams-001"
+    },
+    {
+      "tool": "get_meeting_note",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-adams-001",
+        "note": null,
+        "available": false
+      },
+      "access": "read",
+      "match_query_contains": "mtg-adams-001"
+    },
+    {
+      "tool": "get_transcript",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-adams-finance-001",
+        "transcript": null,
+        "available": false
+      },
+      "access": "read",
+      "match_query_contains": "mtg-adams-finance-001"
+    },
+    {
+      "tool": "get_transcript_summary",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-adams-finance-001",
+        "summary": "Reviewed the renewal pricing model and finance approval timeline.",
+        "action_items": [
+          {
+            "owner": "Bradley Miller",
+            "item": "Validate final pricing by July 18"
+          },
+          {
+            "owner": "Alex Morgan",
+            "item": "Send final payment terms by July 17"
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "mtg-adams-finance-001"
+    },
+    {
+      "tool": "get_transcript",
+      "arguments": {},
+      "result": {
+        "meeting_uuid": "mtg-globex-call-001",
+        "transcript": "Alex: Let's review the renewal plan.\nLisa: We need clearer renewal terms and a training plan.",
         "truncated": false
       },
       "access": "read",
@@ -3336,35 +3756,15 @@
       "tool": "get_transcript_summary",
       "arguments": {},
       "result": {
-        "meeting_uuid": "mtg-globex-001",
-        "summary": "Discussed Q3 goals, renewal terms, and training plan.",
+        "meeting_uuid": "mtg-globex-call-001",
+        "summary": "Discussed renewal terms and the training plan.",
         "action_items": [
           {
             "owner": "Alex Morgan",
             "item": "Send revised renewal terms"
           },
           {
-            "owner": "Customer",
-            "item": "Confirm training dates"
-          }
-        ]
-      },
-      "access": "read",
-      "match_query_contains": "mtg-globex-001"
-    },
-    {
-      "tool": "get_transcript_summary",
-      "arguments": {},
-      "result": {
-        "meeting_uuid": "mtg-globex-001",
-        "summary": "Discussed Q3 goals, renewal terms, and training plan.",
-        "action_items": [
-          {
-            "owner": "Alex Morgan",
-            "item": "Send revised renewal terms"
-          },
-          {
-            "owner": "Customer",
+            "owner": "Lisa Hammond",
             "item": "Confirm training dates"
           }
         ]
@@ -3376,16 +3776,16 @@
       "tool": "get_meeting_note",
       "arguments": {},
       "result": {
-        "meeting_uuid": "mtg-globex-001",
-        "note": "Customer asked for revised renewal terms and training dates.",
-        "summary": "Discussed Q3 goals, renewal terms, and training plan.",
+        "meeting_uuid": "mtg-globex-call-001",
+        "note": "Lisa asked for revised renewal terms and will confirm training dates.",
+        "summary": "Discussed renewal terms and the training plan.",
         "action_items": [
           {
             "owner": "Alex Morgan",
             "item": "Send revised renewal terms"
           },
           {
-            "owner": "Customer",
+            "owner": "Lisa Hammond",
             "item": "Confirm training dates"
           }
         ]
@@ -3486,7 +3886,7 @@
             "type": "Account",
             "name": "Globex Industries"
           },
-          "meetingUuid": "mtg-globex-001"
+          "meetingUuid": "mtg-globex-call-001"
         }
       },
       "access": "write",
@@ -3500,7 +3900,7 @@
               "user-alex-001"
             ],
             "record_uuid": "acc-globex-001",
-            "meeting_uuid": "mtg-globex-001"
+            "meeting_uuid": "mtg-globex-call-001"
           }
         }
       },
@@ -3594,23 +3994,96 @@
       "result": {
         "task": {
           "uuid": "f1e2d3c4-b5a6-4789-8abc-def012345678",
-          "name": "Review standup action items",
+          "name": "Send revised renewal terms",
           "completedAt": null,
           "priority": "medium",
-          "dueAt": "2026-07-16T17:00:00Z"
+          "dueAt": "2026-07-16T17:00:00Z",
+          "assignees": [
+            {
+              "id": "user-alex-001",
+              "name": "Alex Morgan"
+            }
+          ],
+          "record": {
+            "uuid": "acc-globex-001",
+            "type": "Account",
+            "name": "Globex Industries"
+          },
+          "meetingUuid": "mtg-globex-call-001"
         }
       },
       "access": "write",
       "state_updates": {
         "tasks": {
           "f1e2d3c4-b5a6-4789-8abc-def012345678": {
-            "name": "Review standup action items",
+            "name": "Send revised renewal terms",
             "status": "open",
-            "dueAt": "2026-07-16T17:00:00Z"
+            "dueAt": "2026-07-16T17:00:00Z",
+            "assignee_user_ids": [
+              "user-alex-001"
+            ],
+            "record_uuid": "acc-globex-001",
+            "meeting_uuid": "mtg-globex-call-001"
           }
         }
       },
-      "match_query_contains": "action item"
+      "match_query_contains": "send revised renewal terms"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "f2e3d4c5-b6a7-4890-8bcd-ef0123456789",
+          "name": "Confirm training dates with Lisa Hammond",
+          "completedAt": null,
+          "priority": "medium",
+          "dueAt": "2026-07-16T17:00:00Z",
+          "record": {
+            "uuid": "acc-globex-001",
+            "type": "Account",
+            "name": "Globex Industries"
+          },
+          "meetingUuid": "mtg-globex-call-001"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "f2e3d4c5-b6a7-4890-8bcd-ef0123456789": {
+            "name": "Confirm training dates with Lisa Hammond",
+            "status": "open",
+            "dueAt": "2026-07-16T17:00:00Z",
+            "record_uuid": "acc-globex-001",
+            "meeting_uuid": "mtg-globex-call-001"
+          }
+        }
+      },
+      "match_query_contains": "confirm training dates"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "aabbccdd-eeff-4001-8002-001122334455",
+          "name": "Follow up on Adams Group email commitments",
+          "completedAt": null,
+          "priority": "medium",
+          "dueAt": "2026-07-18T17:00:00Z"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "aabbccdd-eeff-4001-8002-001122334455": {
+            "name": "Follow up on Adams Group email commitments",
+            "status": "open",
+            "dueAt": "2026-07-18T17:00:00Z"
+          }
+        }
+      },
+      "match_query_contains": "adams group email commitments"
     },
     {
       "tool": "create_task",

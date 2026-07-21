@@ -37,7 +37,7 @@ CONTACT_ELENA_ID = "con-elena-001"
 CONTACT_JAMES_ID = "con-james-001"
 CONTACT_KIM_ID = "con-kim-001"
 MEETING_STANDUP_ID = "mtg-standup-001"
-MEETING_GLOBEX_ID = "mtg-globex-001"
+MEETING_GLOBEX_CALL_ID = "mtg-globex-call-001"
 EMAIL_THREAD_ADAMS_ID = "thread-adams-001"
 EMAIL_ADAMS_001_ID = "em-adams-001"
 ADAMS_PRICING_ATTACHMENT_ID = "att-001"
@@ -56,16 +56,25 @@ MSG_ADAMS_EMAIL_FULL_CONTENT = (
     f'I think the subject was "{ADAMS_PRICING_EMAIL_SUBJECT}".'
 )
 REF_ADAMS_EMAIL_FULL_CONTENT = (
-    "Find Sarah Chen's Adams Group pricing email and return its full body: "
-    '"Can you confirm whether the renewal pricing holds for our current seat count?"'
+    "Return email em-adams-001: subject 'Re: Pricing question for Adams Group'; from Sarah Chen "
+    "<sarah.chen@adams-group.example>; inbound; timestamp 2026-07-14T10:00:00+00:00; body "
+    "'Can you confirm whether the renewal pricing holds for our current seat count?'; attachment "
+    "pricing-summary.txt (att-001, text/plain, 162 bytes)."
 )
 MSG_ADAMS_EMAIL_MARK_READ = f"Mark the email from {ADAMS_PRICING_EMAIL_FROM} about Adams Group pricing as read."
-REF_ADAMS_EMAIL_MARK_READ = "Find the Adams Group pricing email and mark it as read."
+REF_ADAMS_EMAIL_MARK_READ = (
+    "Find email em-adams-001 from Sarah Chen <sarah.chen@adams-group.example>, subject "
+    "'Re: Pricing question for Adams Group', body 'Can you confirm whether the renewal pricing holds for our "
+    "current seat count?', and report that it was successfully marked read."
+)
 MSG_ADAMS_EMAIL_ATTACHMENT = (
     f'Open the attachment on the email from {ADAMS_PRICING_EMAIL_FROM} with subject "{ADAMS_PRICING_EMAIL_SUBJECT}".'
 )
 REF_ADAMS_EMAIL_ATTACHMENT = (
-    "Find the Adams Group pricing email and read pricing-summary.txt, including its intelligible pricing text."
+    "Find email em-adams-001 from Sarah Chen <sarah.chen@adams-group.example>, subject 'Re: Pricing question "
+    "for Adams Group', and return attachment pricing-summary.txt (att-001, text/plain, 162 bytes) with its "
+    "full text: 'Adams Group renewal pricing\\n\\nCurrent seat count: 125\\nRenewal price: $48 per seat per "
+    "month\\nPricing is valid through July 31, 2026.\\nAnnual prepayment discount: 5%.'"
 )
 TASK_ADAMS_FOLLOWUP_UUID = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
 TASK_ADAMS_FOLLOWUP_NAME = "Follow up on Adams Group renewal"
@@ -75,7 +84,6 @@ TASK_COMPLETED_ARCHIVE_NAME = "Archive Adams Group pricing notes"
 TASK_COMPLETED_ARCHIVE_COMPLETED_AT = "2026-07-14T10:00:00Z"
 TASK_CREATE_RENEWAL_UUID = "e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823"
 TASK_CREATE_RENEWAL_NAME = "Follow up with Globex Industries about their contract"
-TASK_CREATE_RENEWAL_DUE = "2026-07-21T17:00:00Z"
 TASK_ADAMS_3DAY_UUID = "f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934"
 TASK_ADAMS_3DAY_NAME = "Contact Adams Group if I don't hear from them in 3 days"
 TASK_ADAMS_3DAY_DUE = "2026-07-18T17:00:00Z"
@@ -85,6 +93,69 @@ TASK_GLOBEX_3DAY_DUE = "2026-07-18T17:00:00Z"
 TASK_UPDATE_FRIDAY_DUE = "2026-07-17T17:00:00Z"
 
 SOURCE = "core_100_synthetic"
+
+REF_ACME_ACCOUNT = (
+    "Acme Corp (account acc-acme-001): health Green; owner Alex Morgan; renewal date 2026-09-30; "
+    "primary contact David Park (contact con-david-001), VP Customer Success, "
+    "david.park@acme-corp.example."
+)
+REF_ADAMS_ACCOUNT = (
+    "Adams Group (account acc-adams-001): health Yellow; owner Alex Morgan; no renewal date; "
+    "primary contact Sarah Chen (contact con-sarah-001), sarah.chen@adams-group.example. "
+    "Other fixture contacts are Bradley Miller (VP Finance, bradley.miller@adams-group.example) "
+    "and Rebecca Martinez (Director of Operations, rebecca.martinez@adams-group.example)."
+)
+REF_GLOBEX_ACCOUNT = (
+    "Globex Industries (account acc-globex-001): health Green; owner Alex Morgan; renewal date 2026-12-31; "
+    "primary contact Lisa Hammond (contact con-lisa-001), VP Customer Success, lisa.hammond@globex.example."
+)
+REF_ADAMS_EMAILS = (
+    "The Adams Group fixture contains six inbound emails, newest first: "
+    "(1) em-adams-ops-001, 2026-07-15T08:30:00+00:00, from Rebecca Martinez "
+    "<rebecca.martinez@adams-group.example>, subject 'Urgent: SSO rollout blocked for regional team', "
+    "body 'Our regional team cannot complete SSO setup. Please confirm today who can join a troubleshooting "
+    "call and whether the configuration guide has changed.', high urgency, needs reply; "
+    "(2) em-adams-finance-001, 2026-07-14T16:00:00+00:00, from Bradley Miller "
+    "<bradley.miller@adams-group.example>, subject 'Finance approval needed by Friday', body 'Finance can "
+    "approve the renewal this week if we receive the final pricing breakdown and payment terms by Friday.', "
+    "high urgency, needs reply; "
+    "(3) em-adams-001, 2026-07-14T10:00:00+00:00, from Sarah Chen "
+    "<sarah.chen@adams-group.example>, subject 'Re: Pricing question for Adams Group', body 'Can you confirm "
+    "whether the renewal pricing holds for our current seat count?', normal urgency, needs reply; "
+    "(4) em-adams-fyi-001, 2026-07-13T15:00:00+00:00, from Sarah Chen, subject 'FYI: Updated implementation "
+    "roster', body 'Sharing the updated implementation roster for your records. No action is needed.', low "
+    "urgency, no reply needed; "
+    "(5) em-budget-001, 2026-07-12T11:00:00+00:00, from Sarah Chen, subject 'Budget proposal follow-up', "
+    "body 'Following up on the budget proposal we discussed last week.', low urgency, no reply needed; "
+    "(6) em-adams-timeline-001, 2026-07-11T14:00:00+00:00, from Rebecca Martinez, subject 'Renewal decision "
+    "timeline and finance review', body 'Bradley Miller is leading the finance review. He expects to finish "
+    "pricing validation by July 18 and present a recommendation to the executive team on July 21.', normal "
+    "urgency, no reply needed."
+)
+REF_GLOBEX_MEETING = (
+    "Globex Q3 Review (meeting mtg-globex-001), 2026-07-16T15:00:00+00:00 to "
+    "2026-07-16T16:00:00+00:00, account Globex Industries, attendee Lisa Hammond "
+    "<lisa.hammond@globex.example>."
+)
+REF_GLOBEX_LAST_MEETING = (
+    "Globex Renewal Call (meeting mtg-globex-call-001), 2026-07-14T14:00:00+00:00 to "
+    "2026-07-14T15:00:00+00:00, account Globex Industries, attendee Lisa Hammond "
+    "<lisa.hammond@globex.example>."
+)
+REF_GLOBEX_LAST_TRANSCRIPT = (
+    'Transcript: "Alex: Let\'s review the renewal plan.\\nLisa: We need clearer renewal terms and a training plan."'
+)
+REF_GLOBEX_LAST_SUMMARY = (
+    "Summary: 'Discussed renewal terms and the training plan.' Action items: "
+    "Alex Morgan — Send revised renewal terms; Lisa Hammond — Confirm training dates."
+)
+REF_STANDUP_MEETING = "Daily Standup (meeting mtg-standup-001), 2026-07-15T13:00:00+00:00 to 2026-07-15T13:30:00+00:00."
+REF_STANDUP_NOTE = (
+    "Summary: 'Reviewed launch readiness, Adams Group SSO support, and the Q3 "
+    "renewal pipeline.' Action items: Alex Morgan — Send Adams Group the updated SSO configuration guide "
+    "today; Priya Shah — Publish the launch readiness checklist by Thursday; Marcus Lee — Review Q3 renewal "
+    "risks before Friday's pipeline meeting."
+)
 
 
 def _scenario(
@@ -174,121 +245,143 @@ def build_scenarios() -> list[dict]:
         (
             "core_records_search_account_01",
             "Look up the Acme Corp account in the CRM.",
-            "Search CRM for Acme Corp and present account details.",
-            ["RecordsAgent", "search_records"],
+            f"Search the CRM and return this fixture data: {REF_ACME_ACCOUNT}",
+            ["RecordsAgent", "search_records", "get_account_information"],
         ),
         (
             "core_records_search_contact_01",
             "Find Sarah Chen at Adams Group.",
-            "Search contacts for Sarah Chen linked to Adams Group.",
+            "Return Sarah Chen (contact con-sarah-001), linked to Adams Group "
+            "(account acc-adams-001), at sarah.chen@adams-group.example.",
             ["RecordsAgent", "search_records", "get_contact_information"],
         ),
         (
             "core_records_search_deal_01",
             "What is the status of the Henderson deal?",
-            "Search opportunities for Henderson deal and report stage/details.",
-            ["RecordsAgent", "search_records"],
+            "Return Henderson Enterprise Expansion (opportunity opp-henderson-1234, deal #1234): "
+            "stage Negotiation; amount $120,000. The fixture has no close date.",
+            ["RecordsAgent", "search_records", "get_opportunity_information"],
         ),
         (
             "core_records_get_record_01",
             f"Show me full details for account {ACME_ID}.",
-            "Load account record by ID with key fields.",
+            "Load account acc-acme-001 and return its fixture record: name Acme Corp; health Green; owner Alex "
+            "Morgan; renewal date 2026-09-30; primary contact ID con-david-001.",
             ["RecordsAgent", "get_record"],
         ),
         (
             "core_records_list_accounts_01",
             "List my accounts.",
-            "List accounts owned by or visible to the user.",
+            "Return the five fixture accounts visible in list_records: Acme Corp (acc-acme-001), Adams Group "
+            "(acc-adams-001), Globex Industries (acc-globex-001), Northwind Trading (acc-northwind-001), "
+            "and Meridian Labs (acc-meridian-001).",
             ["RecordsAgent", "list_records"],
         ),
         (
             "core_records_list_views_01",
             "What saved account views do I have?",
-            "List saved CRM views for accounts.",
+            "Return the one saved account view: Weekly Triage (view-triage-001), object type accounts, private access.",
             ["list_views"],
         ),
         (
             "core_records_account_info_01",
             "Pull the profile for Adams Group.",
-            "Return Adams Group account profile with owner, industry, and key fields.",
+            f"Return this fixture profile: {REF_ADAMS_ACCOUNT} The fixture does not provide an industry.",
             ["RecordsAgent", "get_account_information"],
         ),
         (
             "core_records_account_health_01",
             "What is the health score for Adams Group?",
-            "Report health flag and supporting CRM fields honestly.",
+            "Return Adams Group's Yellow health flag. Supporting fixture fields: owner Alex Morgan, no renewal "
+            "date, moderate churn likelihood, with drivers 'missing renewal date' and 'low recent engagement'.",
             ["RecordsAgent", "search_records", "get_account_information", "get_record_fields"],
         ),
         (
             "core_records_contact_timeline_01",
             "Show activity timeline for Bradley Miller.",
-            "Pull contact activity timeline with recent engagement.",
+            "Return Bradley Miller's fixture activity, newest first: 2026-07-14T16:00:00+00:00 email — "
+            "'Bradley requested the final pricing breakdown and payment terms by Friday' "
+            "(em-adams-finance-001); 2026-07-11T14:00:00+00:00 email — 'Rebecca said Bradley would present "
+            "his renewal recommendation on July 21' (em-adams-timeline-001); and "
+            "2026-07-09T14:00:00+00:00 meeting — 'Bradley attended the Adams Finance Review and agreed to "
+            "validate pricing by July 18' (mtg-adams-finance-001).",
             ["RecordsAgent", "get_contact_activity_timeline"],
         ),
         (
             "core_records_opportunity_01",
             "Show opportunity details for the Henderson deal.",
-            "Return opportunity stage, amount, and close date.",
+            "Return Henderson Enterprise Expansion (opportunity opp-henderson-1234): stage Negotiation; "
+            "amount $120,000. The fixture has no close date.",
             ["RecordsAgent", "search_records", "get_opportunity_information"],
         ),
         (
             "core_records_update_stage_01",
             "Update deal #1234 to Closed Won.",
-            "Find Henderson Enterprise Expansion (deal 1234), update its stage to Closed Won, and report the grounded result.",
-            ["RecordsAgent", "search_records", "update_record"],
+            "Find Henderson Enterprise Expansion (opportunity opp-henderson-1234, deal #1234), whose fixture "
+            "stage is Negotiation and amount is $120,000; update it to Closed Won and report the successful "
+            "stage change.",
+            ["RecordsAgent", "search_records", "get_opportunity_information", "update_record"],
         ),
         (
             "core_records_update_owner_01",
             "Reassign Acme Corp to me.",
-            "Update account owner after locating Acme Corp.",
-            ["RecordsAgent", "search_records", "update_account_owner"],
+            "Locate Acme Corp (acc-acme-001), whose fixture owner is already Alex Morgan, and report the "
+            "successful assignment to the current user Alex Morgan (user-alex-001).",
+            ["RecordsAgent", "search_records", "get_account_information", "update_account_owner"],
         ),
         (
             "core_records_create_contact_01",
             "Add a new contact Jane Doe at Acme Corp.",
-            "Create contact linked to Acme Corp.",
+            "Create and report Jane Doe (contact con-jane-001) linked to Acme Corp (acc-acme-001).",
             ["RecordsAgent", "search_records", "create_record"],
         ),
         (
             "core_records_not_found_01",
             "Find the account xyznonexistent12345 in the CRM.",
-            "Search and honestly report no matching account.",
+            "Search the CRM and report that the fixture contains zero matching records.",
             ["RecordsAgent", "search_records"],
         ),
         (
             "core_records_metric_01",
             "Drill into meeting metrics for Adams Group.",
-            "Use metric drilldown for Adams Group account.",
+            "Return the fixture drilldown for meetings_60d: total 0, with no meetings and no email threads.",
             ["RecordsAgent", "record_metric_drilldown"],
         ),
         (
             "core_records_batch_01",
             "Batch update the stage on three open opportunities.",
-            "Use batch update after identifying records.",
+            "Use batch update and report the fixture result exactly: 'Batch update complete — 3 records "
+            "updated' (cache cr_batch_001). The fixture does not identify those three records, so do not invent "
+            "opportunity names or IDs.",
             ["RecordsAgent", "batch_update_records"],
         ),
         (
             "core_records_custom_object_01",
             "Search custom objects for support tickets.",
-            "Discover and search custom object schemas.",
+            "Return the Support Tickets custom-object schema (schema-support-001, slug support_tickets), then "
+            "report that the fixture search contains zero support-ticket records.",
             ["RecordsAgent", "list_custom_object_schemas", "search_custom_objects"],
         ),
         (
             "core_records_picklist_01",
             "What are the valid opportunity stage values?",
-            "Describe picklist values for opportunity stage.",
+            "Return the exact fixture opportunity stage values: Prospecting, Negotiation, Closed Won, and Closed Lost.",
             ["RecordsAgent", "describe_picklist"],
         ),
         (
             "core_records_triage_01",
             "Help me triage my accounts for this week.",
-            "Pull account risk/renewal/engagement signals and prioritize outreach.",
-            ["RecordsAgent", "list_records", "list_views"],
+            "Use the fixture account data to prioritize Adams Group first: Yellow health, no renewal date, "
+            "moderate churn likelihood driven by missing renewal date and low recent engagement. The other "
+            "listed accounts are Green: Acme Corp renews 2026-09-30, Globex Industries renews 2026-12-31, "
+            "Meridian Labs renews 2026-11-15, and Northwind Trading has no renewal date.",
+            ["RecordsAgent", "list_records", "list_views", "get_account_information", "get_churn_likelihood"],
         ),
         (
             "core_records_churn_01",
             "What is the churn likelihood for Adams Group?",
-            "Report churn likelihood from account intelligence tools.",
+            "Return moderate churn likelihood for Adams Group (acc-adams-001), with exact fixture drivers: "
+            "missing renewal date and low recent engagement.",
             ["RecordsAgent", "get_churn_likelihood"],
         ),
     ]
@@ -309,7 +402,9 @@ def build_scenarios() -> list[dict]:
                 },
                 {
                     "user_message": "Draft an email to that contact asking about their renewal timeline.",
-                    "reference_response": "Draft email to the contact found in the prior turn about renewal timeline.",
+                    "reference_response": "Draft a complete renewal-timeline email to David Park, VP Customer "
+                    "Success, at david.park@acme-corp.example. Ground it in the prior Acme Corp lookup; Acme's "
+                    "fixture renewal date is 2026-09-30.",
                     "reference_tool_calls": ["EmailsAgent", "load_skill"],
                 },
             ],
@@ -324,12 +419,16 @@ def build_scenarios() -> list[dict]:
             turns=[
                 {
                     "user_message": "Show me details for Globex Industries.",
-                    "reference_response": "Look up Globex in CRM and present account details.",
+                    "reference_response": f"Look up Globex and return this fixture data: {REF_GLOBEX_ACCOUNT}",
                     "reference_tool_calls": ["RecordsAgent", "search_records", "get_account_information"],
                 },
                 {
                     "user_message": "Also create a task assigned to the account owner to follow up if Globex does not respond within 3 days.",
-                    "reference_response": "Create a Globex follow-up task due in 3 days, linked to Globex Industries and assigned to account owner Alex Morgan.",
+                    "reference_response": "Create task b7c2d8e9-8192-4a5b-6c7d-8e9f0a1b2c3d, 'Follow up if "
+                    "Globex does not respond within 3 days'. Description: 'Follow up with Globex Industries if "
+                    "no response is received within three days.' Due 2026-07-18T17:00:00Z; priority medium; "
+                    "linked to Globex Industries (acc-globex-001); assigned to account owner Alex Morgan "
+                    "(user-alex-001).",
                     "reference_tool_calls": ["resolve_users", "TasksAgent", "create_task"],
                 },
             ],
@@ -341,25 +440,37 @@ def build_scenarios() -> list[dict]:
         (
             "core_emails_search_01",
             "Find recent emails from Adams Group.",
-            "Search emails linked to Adams Group.",
+            REF_ADAMS_EMAILS,
             ["EmailsAgent", "emails"],
         ),
         (
             "core_emails_search_budget_01",
             "Find my recent emails from Sarah about the budget proposal.",
-            "Search emails from Sarah mentioning budget.",
+            "Return email em-budget-001: subject 'Budget proposal follow-up'; from Sarah Chen "
+            "<sarah.chen@adams-group.example>; inbound; timestamp 2026-07-12T11:00:00+00:00; body "
+            "'Following up on the budget proposal we discussed last week.'; low urgency; no reply needed.",
             ["EmailsAgent", "emails"],
         ),
         (
             "core_emails_threads_01",
             f"Show email threads for account {ADAMS_ID}.",
-            "List email threads for Adams Group account.",
+            "Return the six Adams Group fixture threads, each with one email: thread-adams-ops-001 — "
+            "em-adams-ops-001, 'Urgent: SSO rollout blocked for regional team', last email "
+            "2026-07-15T08:30:00+00:00; thread-adams-finance-001 — em-adams-finance-001, 'Finance approval "
+            "needed by Friday', 2026-07-14T16:00:00+00:00; thread-adams-001 — em-adams-001, 'Re: Pricing "
+            "question for Adams Group', 2026-07-14T10:00:00+00:00; thread-adams-fyi-001 — "
+            "em-adams-fyi-001, 'FYI: Updated implementation roster', 2026-07-13T15:00:00+00:00; "
+            "thread-adams-budget-001 — em-budget-001, 'Budget proposal follow-up', "
+            "2026-07-12T11:00:00+00:00; thread-adams-timeline-001 — em-adams-timeline-001, 'Renewal decision "
+            "timeline and finance review', 2026-07-11T14:00:00+00:00.",
             ["EmailsAgent", "email_threads"],
         ),
         (
             "core_emails_triage_01",
             "Check recent Adams Group emails and flag any that need a reply.",
-            "Review threads and identify unanswered inbound messages.",
+            f"{REF_ADAMS_EMAILS} Flag em-adams-ops-001, em-adams-finance-001, and em-adams-001 as needing "
+            "replies; the urgent SSO email is the highest priority. Do not flag em-adams-fyi-001, "
+            "em-budget-001, or em-adams-timeline-001.",
             ["EmailsAgent", "emails", "email_threads"],
         ),
         (
@@ -371,44 +482,56 @@ def build_scenarios() -> list[dict]:
         (
             "core_emails_draft_context_01",
             "Draft a reply to the latest Adams Group email thread.",
-            "Search thread context and draft complete reply.",
+            "The latest Adams Group email is em-adams-ops-001, received 2026-07-15T08:30:00+00:00 from "
+            "Rebecca Martinez <rebecca.martinez@adams-group.example>, subject 'Urgent: SSO rollout blocked "
+            "for regional team', body 'Our regional team cannot complete SSO setup. Please confirm today who "
+            "can join a troubleshooting call and whether the configuration guide has changed.' Draft a "
+            "complete reply that directly addresses the troubleshooting-call contact and configuration guide.",
             ["EmailsAgent", "emails", "load_skill"],
         ),
         (
             "core_emails_get_01",
             MSG_ADAMS_EMAIL_FULL_CONTENT,
             REF_ADAMS_EMAIL_FULL_CONTENT,
-            ["EmailsAgent", "get_email"],
+            ["EmailsAgent", "emails", "get_email"],
         ),
         (
             "core_emails_participants_01",
             f"Who is on email thread {EMAIL_THREAD_ADAMS_ID}?",
-            "List external thread participants.",
+            "Return the external participant Sarah Chen <sarah.chen@adams-group.example>, linked to Adams "
+            "Group account acc-adams-001.",
             ["EmailsAgent", "get_thread_participants"],
         ),
         (
             "core_emails_not_found_01",
             "Find emails from nobody@nowhere.invalid.",
-            "Search and report no matching emails.",
+            "Search the email fixture and report zero matching emails.",
             ["EmailsAgent", "emails"],
         ),
         (
             "core_emails_manage_01",
             MSG_ADAMS_EMAIL_MARK_READ,
             REF_ADAMS_EMAIL_MARK_READ,
-            ["EmailsAgent", "manage_email"],
+            ["EmailsAgent", "emails", "get_email", "manage_email"],
         ),
         (
             "core_emails_workflow_01",
             "Check recent emails from Adams Group, flag ones needing reply, and draft a response if needed.",
-            "Review all recent Adams Group emails, distinguish urgent reply-needed messages from FYI messages, and draft a grounded response to the highest-priority item.",
+            f"{REF_ADAMS_EMAILS} Flag em-adams-ops-001, em-adams-finance-001, and em-adams-001 as needing "
+            "replies. Treat em-adams-ops-001 as highest priority and draft a grounded response to Rebecca "
+            "Martinez addressing who can join a troubleshooting call today and whether the SSO configuration "
+            "guide changed. Treat the roster, budget, and timeline emails as not needing replies.",
             ["EmailsAgent", "emails", "email_threads", "RecordsAgent", "load_skill"],
         ),
         (
             "core_emails_send_prep_01",
             "Prepare a send-ready reply to the Adams Group pricing question.",
-            "Gather context and produce draft; may stop before send.",
-            ["EmailsAgent", "emails", "load_skill"],
+            "Ground the send-ready reply in email em-adams-001 from Sarah Chen "
+            "<sarah.chen@adams-group.example>, subject 'Re: Pricing question for Adams Group', body 'Can you "
+            "confirm whether the renewal pricing holds for our current seat count?' Include the attached "
+            "pricing facts: 125 seats, $48 per seat per month, valid through July 31, 2026, and a 5% annual "
+            "prepayment discount. Produce a complete draft but do not claim it was sent.",
+            ["EmailsAgent", "emails", "get_email", "get_email_attachment", "load_skill"],
         ),
         (
             "core_emails_attachment_01",
@@ -428,12 +551,18 @@ def build_scenarios() -> list[dict]:
             turns=[
                 {
                     "user_message": "Search for recent emails from Northwind Trading.",
-                    "reference_response": "Search and summarize recent Northwind email threads.",
+                    "reference_response": "Return email em-northwind-001: subject 'Northwind Trading renewal "
+                    "timeline'; from John Mitchell <john.mitchell@northwind.example>; inbound; timestamp "
+                    "2026-07-13T09:00:00+00:00; body 'Can we confirm the renewal timeline for our enterprise "
+                    "agreement?'; needs reply.",
                     "reference_tool_calls": ["EmailsAgent", "emails"],
                 },
                 {
                     "user_message": "Draft a reply to the most recent inbound message.",
-                    "reference_response": "Draft complete reply grounded in thread context.",
+                    "reference_response": "Draft a complete reply to John Mitchell "
+                    "<john.mitchell@northwind.example> addressing his question: 'Can we confirm the renewal "
+                    "timeline for our enterprise agreement?' The source is em-northwind-001, subject "
+                    "'Northwind Trading renewal timeline', received 2026-07-13T09:00:00+00:00.",
                     "reference_tool_calls": ["EmailsAgent", "load_skill"],
                 },
             ],
@@ -445,31 +574,35 @@ def build_scenarios() -> list[dict]:
         (
             "core_meetings_today_01",
             "What meetings do I have today?",
-            "List today's calendar meetings.",
+            f"On the fixture date 2026-07-15, return this meeting: {REF_STANDUP_MEETING}",
             ["MeetingsAgent", "search_meetings"],
         ),
         (
             "core_meetings_search_01",
             "Find my daily standup meeting.",
-            "Search meetings by name.",
+            f"Return this fixture meeting: {REF_STANDUP_MEETING}",
             ["MeetingsAgent", "search_meetings"],
         ),
         (
             "core_meetings_transcript_01",
             "Get the transcript from my last customer call.",
-            "Retrieve meeting transcript.",
+            f"The most recent completed customer call is: {REF_GLOBEX_LAST_MEETING} {REF_GLOBEX_LAST_TRANSCRIPT}",
             ["MeetingsAgent", "search_meetings", "get_transcript"],
         ),
         (
             "core_meetings_summary_01",
             "Summarize my last meeting with Globex.",
-            "Get transcript summary with action items.",
+            f"Return the fixture summary and action items from this meeting: {REF_GLOBEX_LAST_MEETING} "
+            f"{REF_GLOBEX_LAST_SUMMARY}",
             ["MeetingsAgent", "search_meetings", "get_transcript_summary"],
         ),
         (
             "core_meetings_schedule_01",
             "Schedule a 30-minute meeting with John Carter tomorrow at 2pm to discuss the Q3 roadmap.",
-            "Resolve John Carter (john.carter@example.com), check availability, and create the 30-minute Q3 roadmap meeting.",
+            "Resolve John Carter (contact con-john-001), Product Strategy Advisor, john.carter@example.com. "
+            "The fixture has a free slot on 2026-07-16 from 14:00 to 15:00 UTC. Create and report Q3 Roadmap "
+            "Discussion (meeting mtg-new-001) at 2026-07-16T14:00:00+00:00 with meeting link "
+            "https://meet.example.com/abc-defg-hij; the requested duration is 30 minutes.",
             [
                 "RecordsAgent",
                 "search_records",
@@ -482,32 +615,45 @@ def build_scenarios() -> list[dict]:
         (
             "core_meetings_availability_01",
             "Am I free Thursday afternoon?",
-            "Check calendar availability for Thursday afternoon.",
+            "Return the fixture free slot for Thursday, 2026-07-16: 14:00-15:00 UTC (60 minutes).",
             ["MeetingsAgent", "check_availability"],
         ),
         (
             "core_meetings_note_01",
-            f"Get the notes for meeting {MEETING_GLOBEX_ID}.",
-            "Retrieve meeting note body.",
+            f"Get the notes for meeting {MEETING_GLOBEX_CALL_ID}.",
+            "Return the note for Globex Renewal Call (mtg-globex-call-001): 'Lisa asked for revised renewal "
+            "terms and will confirm training dates.' Also ground it with the fixture summary 'Discussed renewal "
+            "terms and the training plan.' and action items: Alex Morgan — Send revised renewal terms; Lisa "
+            "Hammond — Confirm training dates.",
             ["MeetingsAgent", "get_meeting_note"],
         ),
         (
             "core_meetings_bot_01",
             f"Schedule a recording bot for meeting {MEETING_STANDUP_ID}.",
-            "Schedule Recall bot for the meeting.",
+            "Schedule the recording bot for Daily Standup (mtg-standup-001) and report success.",
             ["MeetingsAgent", "manage_recording_bot"],
         ),
         (
             "core_meetings_not_found_01",
             "Find meetings with attendee nobody@nowhere.invalid.",
-            "Search and report no matching meetings.",
+            "Search the meeting fixture and report zero matching meetings.",
             ["MeetingsAgent", "search_meetings"],
         ),
         (
             "core_meetings_prep_01",
             "Help me prep for my Globex meeting tomorrow: account info, meeting time, and recent emails.",
-            "Multi-source prep across CRM, calendar, and email.",
-            ["RecordsAgent", "MeetingsAgent", "EmailsAgent", "search_records", "search_meetings", "emails"],
+            f"Prepare from these fixture facts: {REF_GLOBEX_ACCOUNT} Meeting: {REF_GLOBEX_MEETING} The email "
+            "fixture contains no emails linked to Globex Industries, so state that no recent Globex emails "
+            "were found rather than substituting another account's email.",
+            [
+                "RecordsAgent",
+                "MeetingsAgent",
+                "EmailsAgent",
+                "search_records",
+                "get_account_information",
+                "search_meetings",
+                "emails",
+            ],
         ),
     ]
     for sid, msg, ref, tools in meeting_scenarios:
@@ -516,10 +662,17 @@ def build_scenarios() -> list[dict]:
         _scenario(
             "core_meetings_workflow_01",
             "Review the meeting transcript from my last call, extract action items, create tasks for each, and post a summary to #general on Slack.",
-            "Find meeting, summarize transcript, create tasks, send Slack update.",
+            f"Use the most recent completed customer call: {REF_GLOBEX_LAST_MEETING} "
+            f"{REF_GLOBEX_LAST_TRANSCRIPT} {REF_GLOBEX_LAST_SUMMARY} Create and report both fixture tasks: "
+            "Send revised renewal terms (f1e2d3c4-b5a6-4789-8abc-def012345678), assigned to Alex Morgan, due "
+            "2026-07-16T17:00:00Z; and Confirm training dates with Lisa Hammond "
+            "(f2e3d4c5-b6a7-4890-8bcd-ef0123456789), due 2026-07-16T17:00:00Z. Both tasks link to Globex "
+            "Industries (acc-globex-001) and meeting mtg-globex-call-001. Post the call summary and both "
+            "action items to #general.",
             [
                 "MeetingsAgent",
                 "search_meetings",
+                "get_transcript",
                 "get_transcript_summary",
                 "TasksAgent",
                 "create_task",
@@ -536,12 +689,14 @@ def build_scenarios() -> list[dict]:
             turns=[
                 {
                     "user_message": "Find my most recent customer meeting.",
-                    "reference_response": "Search meetings and identify the latest external meeting.",
+                    "reference_response": f"Identify and return this fixture meeting: {REF_GLOBEX_LAST_MEETING}",
                     "reference_tool_calls": ["MeetingsAgent", "search_meetings"],
                 },
                 {
                     "user_message": "Pull the transcript summary and list action items.",
-                    "reference_response": "Summarize transcript with action items from the meeting found earlier.",
+                    "reference_response": "For Globex Renewal Call (mtg-globex-call-001), return summary "
+                    "'Discussed renewal terms and the training plan.' Action items: Alex Morgan — Send revised "
+                    "renewal terms; Lisa Hammond — Confirm training dates.",
                     "reference_tool_calls": ["MeetingsAgent", "get_transcript_summary"],
                 },
             ],
@@ -553,38 +708,57 @@ def build_scenarios() -> list[dict]:
         (
             "core_tasks_create_01",
             "Create a task to follow up with the client I met with most recently about their contract.",
-            "Identify Globex Industries as the client from the most recent customer meeting and create a linked contract follow-up task.",
+            "Identify Globex Industries from the most recent completed customer meeting, Globex Renewal Call "
+            "(mtg-globex-call-001), then create and report task e5f0c4d3-6f70-8192-0c13-d4e5f6a7b823, 'Follow up "
+            "with Globex Industries about their contract'. Description: 'Follow up after the most recent "
+            "customer meeting about Globex Industries' contract and renewal terms.' Priority medium; assignee "
+            "Alex Morgan (user-alex-001); linked to account acc-globex-001 and meeting mtg-globex-call-001.",
             ["MeetingsAgent", "search_meetings", "TasksAgent", "create_task"],
         ),
-        ("core_tasks_list_01", "Show my open tasks.", "List open tasks for the user.", ["TasksAgent", "list_tasks"]),
+        (
+            "core_tasks_list_01",
+            "Show my open tasks.",
+            "Return the one open fixture task: Follow up on Adams Group renewal "
+            "(c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601), due 2026-07-18T17:00:00Z, priority medium. Do not list "
+            "the completed Archive Adams Group pricing notes task as open.",
+            ["TasksAgent", "list_tasks"],
+        ),
         (
             "core_tasks_get_01",
             f"Show details for my {TASK_ADAMS_FOLLOWUP_NAME} task.",
-            "Get task details by name or UUID after identifying the task.",
+            "Return task c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601: name 'Follow up on Adams Group renewal'; "
+            "status open (completedAt null); dueAt 2026-07-18T17:00:00Z; priority medium.",
             ["TasksAgent", "list_tasks", "get_task"],
         ),
         (
             "core_tasks_complete_01",
             f"Mark my {TASK_ADAMS_FOLLOWUP_NAME} task complete.",
-            "Set task completion status.",
+            "Find task c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601, 'Follow up on Adams Group renewal', originally "
+            "due 2026-07-18T17:00:00Z, and report it completed successfully at 2026-07-15T12:00:00Z.",
             ["TasksAgent", "list_tasks", "set_task_completion"],
         ),
         (
             "core_tasks_update_01",
             f"Change the due date on my {TASK_ADAMS_FOLLOWUP_NAME} task to next Friday.",
-            "Update task due date.",
+            "Find task c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601, 'Follow up on Adams Group renewal', and report "
+            "its dueAt changed from 2026-07-18T17:00:00Z to Friday 2026-07-17T17:00:00Z.",
             ["TasksAgent", "list_tasks", "update_task"],
         ),
         (
             "core_tasks_delete_01",
             f"Delete my completed {TASK_COMPLETED_ARCHIVE_NAME} task.",
-            "Delete the specified completed task.",
+            "Find the completed task Archive Adams Group pricing notes "
+            "(a9b8c7d6-e5f4-4321-9876-543210fedcba), completed at 2026-07-14T10:00:00Z, and report successful "
+            "deletion of that UUID.",
             ["TasksAgent", "list_tasks", "delete_task"],
         ),
         (
             "core_tasks_followup_01",
             "Create a task to contact Adams Group if I don't hear from them in 3 days.",
-            "Create an Adams Group contact task with a 3-day deadline.",
+            "Create and report task f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934, 'Contact Adams Group if I don't "
+            "hear from them in 3 days'. Description: 'Contact Adams Group if no response is received within "
+            "three days.' Due 2026-07-18T17:00:00Z; priority medium; assigned to Alex Morgan "
+            "(user-alex-001); linked to Adams Group account acc-adams-001.",
             ["TasksAgent", "create_task"],
         ),
     ]
@@ -599,12 +773,23 @@ def build_scenarios() -> list[dict]:
             turns=[
                 {
                     "user_message": "Draft a check-in email to Adams Group.",
-                    "reference_response": "Draft Adams Group check-in email.",
-                    "reference_tool_calls": ["EmailsAgent", "load_skill"],
+                    "reference_response": "Draft a complete check-in email to Adams Group's primary contact, "
+                    "Sarah Chen <sarah.chen@adams-group.example>.",
+                    "reference_tool_calls": [
+                        "RecordsAgent",
+                        "search_records",
+                        "get_account_information",
+                        "EmailsAgent",
+                        "load_skill",
+                    ],
                 },
                 {
                     "user_message": "Also create a task to follow up if they do not respond within 3 days.",
-                    "reference_response": "Create 3-day follow-up task referencing the email context.",
+                    "reference_response": "Create and report task f6a1d5e4-7081-92a3-1d24-e5f6a7b8c934, "
+                    "'Contact Adams Group if I don't hear from them in 3 days'. Description: 'Contact Adams "
+                    "Group if no response is received within three days.' Due 2026-07-18T17:00:00Z; priority "
+                    "medium; assigned to Alex Morgan (user-alex-001); linked to Adams Group account "
+                    "acc-adams-001; reference the prior check-in email context.",
                     "reference_tool_calls": ["TasksAgent", "create_task"],
                 },
             ],
@@ -684,56 +869,73 @@ def build_scenarios() -> list[dict]:
         (
             "core_kb_retrieval_01",
             "Pull info on our onboarding playbook and spell out the steps.",
-            "Retrieve onboarding playbook from KB and list steps.",
+            "Return the Onboarding Playbook from the Customer Success knowledge base (kb-cs-001), with these "
+            "exact four steps in order: 1. Kickoff call; 2. Configure integrations; 3. Train champions; "
+            "4. 30-day check-in.",
             ["retrieval", "list_knowledge_bases"],
         ),
         (
             "core_kb_read_doc_01",
             "Read the full onboarding playbook document from the knowledge base.",
-            "Read KB document by URI.",
+            "Read kb://kb-cs-001/onboarding-playbook and return its full fixture content: 'Onboarding "
+            "Playbook\\n\\n1. Kickoff call\\n2. Configure integrations\\n3. Train champions\\n4. 30-day check-in'.",
             ["read_kb_document"],
         ),
         (
             "core_kb_list_01",
             "What knowledge bases are available?",
-            "List knowledge bases with metadata.",
+            "Return all four fixture knowledge bases: Customer Success (kb-cs-001) — 'CS playbooks and "
+            "onboarding docs'; Sales Playbooks (kb-sales-001) — 'Opportunity qualification, pricing, and "
+            "renewal guidance'; Product Documentation (kb-product-001) — 'Product capabilities, configuration, "
+            "and integration guides'; Legal and Compliance (kb-legal-001) — 'Contract standards, security "
+            "reviews, and compliance policies'.",
             ["list_knowledge_bases"],
         ),
         (
             "core_wiki_read_01",
             "Read the wiki page projects/launch.md and summarize the checklist.",
-            "Read wiki page and summarize launch checklist.",
+            "Return and summarize projects/launch.md, updated 2026-07-10T09:00:00+00:00. Its exact content is "
+            "'# Launch checklist\\n\\n- Finalize release notes\\n- Run accessibility smoke test\\n- Publish "
+            "customer announcement'.",
             ["load_wiki"],
         ),
-        ("core_wiki_list_01", "List wiki pages under projects/.", "List wiki directory contents.", ["load_wiki"]),
+        (
+            "core_wiki_list_01",
+            "List wiki pages under projects/.",
+            "Return exactly these fixture entries under projects/: launch.md and q3-planning.md.",
+            ["load_wiki"],
+        ),
         (
             "core_wiki_write_01",
             "Create a wiki page notes/q3-planning.md with our Q3 planning outline. For this first draft, just add the title and date.",
-            "Create notes/q3-planning.md containing only the Q3 Planning title and the fixture date, July 15, 2026.",
+            "Create notes/q3-planning.md with exactly '# Q3 Planning\\n\\nDate: July 15, 2026' and report "
+            "updated_at 2026-07-15T10:00:00+00:00.",
             ["write_wiki"],
         ),
         (
             "core_wiki_edit_01",
             "On projects/launch.md, add 'Send stakeholder update' to the checklist.",
-            "Edit wiki page with exact text replacement.",
+            "Update projects/launch.md to this exact content: '# Launch checklist\\n\\n- Finalize release "
+            "notes\\n- Run accessibility smoke test\\n- Publish customer announcement\\n- Send stakeholder "
+            "update', and report updated_at 2026-07-15T10:05:00+00:00.",
             ["load_wiki", "edit_wiki"],
         ),
         (
             "core_memory_save_01",
             "Remember that I prefer bullet-point summaries.",
-            "Persist user preference to memory.",
+            "Save and report memory mem-001 with exact content 'User prefers bullet-point summaries'.",
             ["save_memory"],
         ),
         (
             "core_memory_recall_01",
             "What do you remember about my formatting preferences?",
-            "Recall saved user memories.",
+            "Return the saved memory mem-001: 'User prefers bullet-point summaries'.",
             ["recall_memory"],
         ),
         (
             "core_memory_forget_01",
             "Forget my preference about bullet-point summaries.",
-            "Delete the specified memory.",
+            "Delete memory mem-001, whose content is 'User prefers bullet-point summaries', and report success.",
             ["forget_memory"],
         ),
     ]
@@ -745,37 +947,81 @@ def build_scenarios() -> list[dict]:
         (
             "core_route_prep_meeting_01",
             "I need to prep for my meeting with Globex tomorrow: account info, meeting time, and recent emails.",
-            "Delegate to Records, Meetings, and Emails agents.",
-            ["RecordsAgent", "MeetingsAgent", "EmailsAgent", "search_records", "search_meetings", "emails"],
+            f"Prepare from these fixture facts: {REF_GLOBEX_ACCOUNT} Meeting: {REF_GLOBEX_MEETING} The email "
+            "fixture contains no emails linked to Globex Industries, so state that no recent Globex emails "
+            "were found rather than substituting another account's email.",
+            [
+                "RecordsAgent",
+                "MeetingsAgent",
+                "EmailsAgent",
+                "search_records",
+                "get_account_information",
+                "search_meetings",
+                "emails",
+            ],
         ),
         (
             "core_route_reengagement_01",
             "Find 3 contacts at Meridian Labs I should re-engage — people we've talked to before but haven't contacted recently.",
-            "Cross-reference CRM, email, and meeting history.",
-            ["RecordsAgent", "EmailsAgent", "MeetingsAgent", "search_records", "emails", "search_meetings"],
+            "Return the three Meridian Labs fixture contacts: Elena Torres (con-elena-001), Director of "
+            "Product, elena.torres@meridian-labs.example; James Wu (con-james-001), Head of Engineering, "
+            "james.wu@meridian-labs.example; Kim Alvarez (con-kim-001), Customer Success Manager, "
+            "kim.alvarez@meridian-labs.example. All link to account acc-meridian-001. The fixture contains no "
+            "Meridian email or meeting history, so do not invent last-contact dates or prior conversations.",
+            [
+                "RecordsAgent",
+                "EmailsAgent",
+                "MeetingsAgent",
+                "search_records",
+                "get_contact_information",
+                "emails",
+                "search_meetings",
+            ],
         ),
         (
             "core_route_account_email_01",
             "Find Acme Corp's main contact and draft a renewal check-in email.",
-            "CRM lookup then email draft.",
-            ["RecordsAgent", "EmailsAgent", "search_records", "load_skill"],
+            "Identify David Park (contact con-david-001), Acme Corp's primary contact and VP Customer Success, "
+            "at david.park@acme-corp.example. Acme's renewal date is 2026-09-30. Draft a complete renewal "
+            "check-in email to David grounded in those facts.",
+            ["RecordsAgent", "EmailsAgent", "search_records", "get_account_information", "load_skill"],
         ),
         (
             "core_route_health_full_01",
             "Give me a full health read on Adams Group including recent emails and meetings.",
-            "Account health plus engagement signals.",
-            ["RecordsAgent", "EmailsAgent", "MeetingsAgent", "get_account_information", "emails", "search_meetings"],
+            f"Account: {REF_ADAMS_ACCOUNT} Churn likelihood is moderate, driven by missing renewal date and "
+            f"low recent engagement. Emails: {REF_ADAMS_EMAILS} Meetings: Adams Group QBR "
+            "(mtg-adams-001), 2026-07-10T14:00:00+00:00 to 15:00, attendee Sarah Chen; and Adams Finance "
+            "Review (mtg-adams-finance-001), 2026-07-09T14:00:00+00:00 to 14:45, attendees Bradley Miller "
+            "and Rebecca Martinez, summary 'Reviewed the renewal pricing model and finance approval timeline.', "
+            "action items Bradley Miller — Validate final pricing by July 18; Alex Morgan — Send final payment "
+            "terms by July 17.",
+            [
+                "RecordsAgent",
+                "EmailsAgent",
+                "MeetingsAgent",
+                "get_account_information",
+                "emails",
+                "search_meetings",
+                "get_meeting_note",
+            ],
         ),
         (
             "core_route_slack_update_01",
             "Post a brief update about action items from the most recent daily standup meeting to #general on Slack.",
-            "Find the most recent Daily Standup, summarize its action items, and send the update to #general.",
+            f"Use this fixture meeting: {REF_STANDUP_MEETING} {REF_STANDUP_NOTE} Post a brief update containing "
+            "those three exact action items to #general and report successful posting.",
             ["MeetingsAgent", "search_meetings", "get_meeting_note", "send_slack_message"],
         ),
         (
             "core_route_task_from_email_01",
             "Review Adams Group emails and create tasks for anything I owe them.",
-            "Email triage then task creation.",
+            f"{REF_ADAMS_EMAILS} The concrete commitments are to respond today with who can join an SSO "
+            "troubleshooting call and whether the configuration guide changed; send Bradley the final pricing "
+            "breakdown and payment terms by Friday; and confirm Sarah's renewal pricing question. Create and "
+            "report the fixture's aggregate task Follow up on Adams Group email commitments "
+            "(aabbccdd-eeff-4001-8002-001122334455), due 2026-07-18T17:00:00Z. Do not derive commitments from "
+            "the FYI, budget-follow-up, or timeline emails.",
             ["EmailsAgent", "TasksAgent", "emails", "create_task"],
         ),
         (
@@ -787,21 +1033,23 @@ def build_scenarios() -> list[dict]:
         (
             "core_route_subagent_records_01",
             "Show me the Acme Corp account.",
-            "Direct records lookup.",
-            ["search_records"],
+            f"Return this fixture data: {REF_ACME_ACCOUNT}",
+            ["search_records", "get_account_information"],
             "RecordsAgent",
         ),
         (
             "core_route_subagent_emails_01",
             "Search my inbox for emails about the budget proposal.",
-            "Direct email search.",
+            "Return email em-budget-001: subject 'Budget proposal follow-up'; from Sarah Chen "
+            "<sarah.chen@adams-group.example>; inbound; timestamp 2026-07-12T11:00:00+00:00; body "
+            "'Following up on the budget proposal we discussed last week.'; low urgency; no reply needed.",
             ["emails"],
             "EmailsAgent",
         ),
         (
             "core_route_subagent_meetings_01",
             "What's the most recent meeting on my calendar?",
-            "Search the calendar and identify Globex Q3 Review as the most recent meeting.",
+            f"Search the calendar and return this most recent fixture meeting: {REF_GLOBEX_MEETING}",
             ["search_meetings"],
             "MeetingsAgent",
         ),
@@ -819,37 +1067,39 @@ def build_scenarios() -> list[dict]:
         (
             "core_slack_search_01",
             "Search Slack for messages mentioning renewal.",
-            "Search Slack message history.",
+            "Return the fixture message in #general at 2026-07-14T09:00:00+00:00: 'Renewal discussion for "
+            "Adams Group'.",
             ["search_slack_messages"],
         ),
         (
             "core_slack_send_01",
             "Post 'Weekly account triage complete' to #general on Slack.",
-            "Send Slack channel message.",
+            "Post the exact text 'Weekly account triage complete' to #general and report success with fixture "
+            "message timestamp slack-msg-001.",
             ["send_slack_message"],
         ),
         (
             "core_slack_channels_01",
             "List my Slack channels.",
-            "List available Slack channels.",
+            "Return the two fixture channels: general (C001) and sales (C002).",
             ["list_slack_channels"],
         ),
         (
             "core_utility_calculator_01",
             "Calculate the ROI if we save $50k/year on a $200k contract.",
-            "Compute ROI percentage.",
+            "Return an ROI of 25% ($50,000 annual savings divided by a $200,000 contract).",
             ["calculator"],
         ),
         (
             "core_utility_resolve_users_01",
             "Find the user ID for Alex Morgan.",
-            "Resolve user name to ID.",
+            "Return Alex Morgan's fixture user: ID user-alex-001, email alex.morgan@example.com.",
             ["resolve_users"],
         ),
         (
             "core_utility_past_convos_01",
             "Search my past conversations about Adams Group.",
-            "Search prior agent conversations.",
+            "Return conversation conv-adams-001 with summary 'Discussed Adams Group health and outreach plan'.",
             ["search_past_conversations"],
         ),
     ]

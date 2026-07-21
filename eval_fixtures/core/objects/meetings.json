@@ -17,7 +17,7 @@
       "note": "Daily Standup action items:\n- Alex Morgan: Send Adams Group the updated SSO configuration guide today.\n- Priya Shah: Publish the launch readiness checklist by Thursday.\n- Marcus Lee: Review Q3 renewal risks before Friday's pipeline meeting."
     },
     "mtg-globex-001": {
-      "eval_description": "Most recent customer meeting; Globex Q3 review with transcript and action items",
+      "eval_description": "Upcoming Globex Q3 review; tomorrow's meeting for prep scenarios",
       "name": "Globex Q3 Review",
       "start": "2026-07-16T15:00:00+00:00",
       "end": "2026-07-16T16:00:00+00:00",
@@ -30,14 +30,38 @@
         }
       ],
       "is_customer_meeting": true,
-      "search_queries": ["globex"],
-      "transcript": "Alex: Let's review Q3 goals.\nCustomer: We need clearer renewal terms and a training plan.",
-      "summary": "Discussed Q3 goals, renewal terms, and training plan.",
+      "search_queries": ["globex", "globex q3 review", "globex meeting tomorrow", "meeting with globex tomorrow"]
+    },
+    "mtg-globex-call-001": {
+      "eval_description": "Most recent completed customer meeting; Globex renewal call with transcript and action items",
+      "name": "Globex Renewal Call",
+      "start": "2026-07-14T14:00:00+00:00",
+      "end": "2026-07-14T15:00:00+00:00",
+      "account_id": "acc-globex-001",
+      "primary_contact_id": "con-lisa-001",
+      "attendees": [
+        {
+          "name": "Lisa Hammond",
+          "email": "lisa.hammond@globex.example"
+        }
+      ],
+      "is_customer_meeting": true,
+      "is_default_transcript": true,
+      "search_queries": [
+        "globex",
+        "globex renewal call",
+        "last customer call",
+        "most recent customer",
+        "last meeting with globex",
+        "last call"
+      ],
+      "transcript": "Alex: Let's review the renewal plan.\nLisa: We need clearer renewal terms and a training plan.",
+      "summary": "Discussed renewal terms and the training plan.",
       "action_items": [
         {"owner": "Alex Morgan", "item": "Send revised renewal terms"},
-        {"owner": "Customer", "item": "Confirm training dates"}
+        {"owner": "Lisa Hammond", "item": "Confirm training dates"}
       ],
-      "note": "Customer asked for revised renewal terms and training dates."
+      "note": "Lisa asked for revised renewal terms and will confirm training dates."
     },
     "mtg-adams-001": {
       "eval_description": "Older Adams Group QBR (before Globex meeting); no transcript in fixture",
@@ -53,7 +77,7 @@
         }
       ],
       "is_customer_meeting": true,
-      "search_queries": ["adams", "adams group qbr"]
+      "search_queries": ["adams"]
     },
     "mtg-adams-finance-001": {
       "eval_description": "Adams finance review attended by Bradley Miller",
@@ -73,7 +97,7 @@
         }
       ],
       "is_customer_meeting": true,
-      "search_queries": ["bradley miller", "adams finance"],
+      "search_queries": ["adams", "bradley miller"],
       "summary": "Reviewed the renewal pricing model and finance approval timeline.",
       "action_items": [
         {"owner": "Bradley Miller", "item": "Validate final pricing by July 18"},
@@ -82,5 +106,6 @@
       "note": "Bradley will validate final pricing by July 18 before presenting a recommendation on July 21."
     }
   },
-  "empty_search_query": "nowhere.invalid"
+  "empty_search_query": "nowhere.invalid",
+  "empty_search_queries": ["meridian"]
 }

@@ -272,6 +272,34 @@ def _interaction_outcome_key(interaction: FixtureInteraction) -> str:
     return json.dumps(payload, sort_keys=True, default=str)
 
 
+def _is_empty_search_result(result: Any) -> bool:
+    """True when a fixture interaction intentionally returns no search hits."""
+    if not isinstance(result, dict):
+        return False
+    if result.get("count") == 0:
+        return True
+    for key in ("emails", "meetings", "records", "tasks", "results", "items"):
+        value = result.get(key)
+        if isinstance(value, list) and len(value) == 0:
+            return True
+    return False
+
+
+def _lookup_specificity(interaction: FixtureInteraction) -> tuple[int, int, int]:
+    """Rank empty-history, scoped, and longer query rules ahead of broad substring rules.
+
+    Empty-history rules must win over longer unrelated keys that also appear in the
+    same tool arguments (e.g. ``globex`` empty emails vs ``budget proposal``).
+    Among non-empty rules, longer ``match_query_contains`` still wins so temporal
+    aliases like ``last meeting with globex`` beat broad ``globex``.
+    """
+    return (
+        1 if _is_empty_search_result(interaction.result) else 0,
+        len(interaction.match_arguments or {}),
+        len(interaction.match_query_contains or ""),
+    )
+
+
 def _default_matches_arguments(interaction: FixtureInteraction, arguments: dict[str, Any]) -> bool:
     if interaction.match_arguments is None:
         return True
@@ -318,6 +346,13 @@ def _lookup_interaction(
         outcome_keys = {_interaction_outcome_key(match) for match in partial_matches}
         if len(outcome_keys) == 1:
             return partial_matches[0]
+        best_specificity = max(_lookup_specificity(match) for match in partial_matches)
+        most_specific = [match for match in partial_matches if _lookup_specificity(match) == best_specificity]
+        if len(most_specific) == 1:
+            return most_specific[0]
+        specific_outcomes = {_interaction_outcome_key(match) for match in most_specific}
+        if len(specific_outcomes) == 1:
+            return most_specific[0]
         raise FixtureDispatchError(
             f"Multiple fixture interactions matched tool {tool_name!r}.",
             tool_name=tool_name,

@@ -217,5 +217,6 @@
       "search_queries": ["acme", "david park"]
     }
   },
-  "empty_search_query": "nowhere.invalid"
+  "empty_search_query": "nowhere.invalid",
+  "empty_search_queries": ["globex", "meridian"]
 }

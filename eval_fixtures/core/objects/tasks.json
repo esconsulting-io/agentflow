@@ -26,7 +26,7 @@
       "assignee_user_ids": ["user-alex-001"],
       "record_type": "Account",
       "record_uuid": "acc-globex-001",
-      "meeting_uuid": "mtg-globex-001",
+      "meeting_uuid": "mtg-globex-call-001",
       "match_query_contains": "globex industries about their contract"
     },
     {
@@ -54,18 +54,32 @@
       "match_query_contains": "globex does not respond"
     },
     {
-      "eval_description": "Standup action items task from meeting workflow",
+      "eval_description": "Alex Morgan action item from the most recent customer-call workflow",
       "uuid": "f1e2d3c4-b5a6-4789-8abc-def012345678",
-      "name": "Review standup action items",
+      "name": "Send revised renewal terms",
       "due_at": "2026-07-16T17:00:00Z",
-      "match_query_contains": "action item"
+      "assignee_user_ids": ["user-alex-001"],
+      "record_type": "Account",
+      "record_uuid": "acc-globex-001",
+      "meeting_uuid": "mtg-globex-call-001",
+      "match_query_contains": "send revised renewal terms"
+    },
+    {
+      "eval_description": "Lisa Hammond action item from the most recent customer-call workflow",
+      "uuid": "f2e3d4c5-b6a7-4890-8bcd-ef0123456789",
+      "name": "Confirm training dates with Lisa Hammond",
+      "due_at": "2026-07-16T17:00:00Z",
+      "record_type": "Account",
+      "record_uuid": "acc-globex-001",
+      "meeting_uuid": "mtg-globex-call-001",
+      "match_query_contains": "confirm training dates"
     },
     {
       "eval_description": "Tasks owed from Adams Group email triage",
       "uuid": "aabbccdd-eeff-4001-8002-001122334455",
       "name": "Follow up on Adams Group email commitments",
       "due_at": "2026-07-18T17:00:00Z",
-      "match_query_contains": "anything i owe"
+      "match_query_contains_any": ["adams group email commitments", "anything i owe"]
     },
     {
       "eval_description": "Generic fallback create_task",

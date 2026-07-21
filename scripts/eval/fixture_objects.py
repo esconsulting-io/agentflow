@@ -734,38 +734,43 @@ def build_task_interactions(task_objects: dict[str, Any], read_interaction: Read
     interactions: list[dict[str, Any]] = []
 
     for template in task_objects["create_templates"]:
-        kwargs: dict[str, Any] = {}
-        if match_args := template.get("match_arguments"):
-            kwargs["match_arguments"] = match_args
-        if query := template.get("match_query_contains"):
-            kwargs["match_query_contains"] = query
-        if template.get("is_default"):
-            kwargs["is_default"] = True
-        interactions.append(
-            read_interaction(
-                "create_task",
-                _task_snapshot(template["uuid"], template, due_at=template.get("due_at")),
-                access="write",
-                state_updates={
-                    "tasks": {
-                        template["uuid"]: {
-                            "name": template["name"],
-                            "status": "open",
-                            **({"dueAt": template["due_at"]} if template.get("due_at") else {}),
-                            **({"priority": template["priority"]} if template.get("priority") else {}),
-                            **(
-                                {"assignee_user_ids": template["assignee_user_ids"]}
-                                if template.get("assignee_user_ids")
-                                else {}
-                            ),
-                            **({"record_uuid": template["record_uuid"]} if template.get("record_uuid") else {}),
-                            **({"meeting_uuid": template["meeting_uuid"]} if template.get("meeting_uuid") else {}),
+        queries = template.get("match_query_contains_any")
+        if queries is None:
+            query = template.get("match_query_contains")
+            queries = [query] if query else [None]
+        for query in queries:
+            kwargs: dict[str, Any] = {}
+            if match_args := template.get("match_arguments"):
+                kwargs["match_arguments"] = match_args
+            if query:
+                kwargs["match_query_contains"] = query
+            if template.get("is_default"):
+                kwargs["is_default"] = True
+            interactions.append(
+                read_interaction(
+                    "create_task",
+                    _task_snapshot(template["uuid"], template, due_at=template.get("due_at")),
+                    access="write",
+                    state_updates={
+                        "tasks": {
+                            template["uuid"]: {
+                                "name": template["name"],
+                                "status": "open",
+                                **({"dueAt": template["due_at"]} if template.get("due_at") else {}),
+                                **({"priority": template["priority"]} if template.get("priority") else {}),
+                                **(
+                                    {"assignee_user_ids": template["assignee_user_ids"]}
+                                    if template.get("assignee_user_ids")
+                                    else {}
+                                ),
+                                **({"record_uuid": template["record_uuid"]} if template.get("record_uuid") else {}),
+                                **({"meeting_uuid": template["meeting_uuid"]} if template.get("meeting_uuid") else {}),
+                            }
                         }
-                    }
-                },
-                **kwargs,
+                    },
+                    **kwargs,
+                )
             )
-        )
 
     open_task_id = "c3f8a2b1-4d5e-6f70-8a91-b2c3d4e5f601"
     completed_task_id = "a9b8c7d6-e5f4-4321-9876-543210fedcba"
@@ -1167,6 +1172,14 @@ def build_email_interactions(
             match_query_contains=email_objects["empty_search_query"],
         )
     )
+    for query in email_objects.get("empty_search_queries", []):
+        interactions.append(
+            read_interaction(
+                "emails",
+                _emails_list_result([]),
+                match_query_contains=query,
+            )
+        )
 
     emails_by_query: dict[str, list[tuple[str, dict[str, Any]]]] = {}
     for email_id, email in emails.items():
@@ -1348,16 +1361,34 @@ def build_meeting_interactions(
             match_query_contains=meeting_objects["empty_search_query"],
         )
     )
+    for query in meeting_objects.get("empty_search_queries", []):
+        interactions.append(
+            read_interaction(
+                "search_meetings",
+                {"meetings": [], "count": 0},
+                match_query_contains=query,
+            )
+        )
 
+    meetings_by_query: dict[str, list[tuple[str, dict[str, Any]]]] = {}
     for meeting_id, meeting in meetings.items():
         for query in meeting.get("search_queries", []):
-            interactions.append(
-                read_interaction(
-                    "search_meetings",
-                    {"meetings": [_meeting_search_item(meeting_id, meeting, account_names=account_names)], "count": 1},
-                    match_query_contains=query,
-                )
+            meetings_by_query.setdefault(query, []).append((meeting_id, meeting))
+    for query, matches in meetings_by_query.items():
+        matches.sort(key=lambda item: item[1]["start"], reverse=True)
+        interactions.append(
+            read_interaction(
+                "search_meetings",
+                {
+                    "meetings": [
+                        _meeting_search_item(meeting_id, meeting, account_names=account_names)
+                        for meeting_id, meeting in matches
+                    ],
+                    "count": len(matches),
+                },
+                match_query_contains=query,
             )
+        )
 
     default_meetings = sorted(meetings.items(), key=lambda item: item[1]["start"], reverse=True)
     interactions.append(
@@ -1389,24 +1420,104 @@ def build_meeting_interactions(
                 )
             )
 
-    globex = meetings.get("mtg-globex-001")
-    if globex:
+    transcript_meetings = [
+        (meeting_id, meeting) for meeting_id, meeting in meetings.items() if meeting.get("transcript")
+    ]
+    for meeting_id, meeting in transcript_meetings:
         interactions.extend(
             [
                 read_interaction(
                     "get_transcript",
                     {
-                        "meeting_uuid": "mtg-globex-001",
-                        "transcript": globex["transcript"],
+                        "meeting_uuid": meeting_id,
+                        "transcript": meeting["transcript"],
                         "truncated": False,
                     },
-                    match_query_contains="mtg-globex-001",
+                    match_query_contains=meeting_id,
                 ),
+                read_interaction(
+                    "get_transcript_summary",
+                    {
+                        "meeting_uuid": meeting_id,
+                        "summary": meeting["summary"],
+                        "action_items": meeting["action_items"],
+                    },
+                    match_query_contains=meeting_id,
+                ),
+            ]
+        )
+
+    for meeting_id, meeting in meetings.items():
+        if meeting.get("transcript"):
+            continue
+        interactions.append(
+            read_interaction(
+                "get_transcript",
+                {
+                    "meeting_uuid": meeting_id,
+                    "transcript": None,
+                    "available": False,
+                },
+                match_query_contains=meeting_id,
+            )
+        )
+        if meeting.get("summary"):
+            interactions.append(
+                read_interaction(
+                    "get_transcript_summary",
+                    {
+                        "meeting_uuid": meeting_id,
+                        "summary": meeting["summary"],
+                        "action_items": meeting.get("action_items", []),
+                    },
+                    match_query_contains=meeting_id,
+                )
+            )
+        else:
+            interactions.append(
+                read_interaction(
+                    "get_transcript_summary",
+                    {
+                        "meeting_uuid": meeting_id,
+                        "summary": None,
+                        "action_items": [],
+                        "available": False,
+                    },
+                    match_query_contains=meeting_id,
+                )
+            )
+        if not meeting.get("note"):
+            interactions.append(
+                read_interaction(
+                    "get_meeting_note",
+                    {
+                        "meeting_uuid": meeting_id,
+                        "note": None,
+                        "available": False,
+                    },
+                    match_query_contains=meeting_id,
+                )
+            )
+
+    default_transcript = next(
+        ((meeting_id, meeting) for meeting_id, meeting in transcript_meetings if meeting.get("is_default_transcript")),
+        None,
+    )
+    if default_transcript is None:
+        customer_transcripts = [
+            (meeting_id, meeting) for meeting_id, meeting in transcript_meetings if meeting.get("is_customer_meeting")
+        ]
+        candidates = customer_transcripts or transcript_meetings
+        default_transcript = max(candidates, key=lambda item: item[1]["start"], default=None)
+    if default_transcript:
+        meeting_id, meeting = default_transcript
+        interactions.extend(
+            [
                 read_interaction(
                     "get_transcript",
                     {
-                        "meeting_uuid": "mtg-globex-001",
-                        "transcript": globex["transcript"],
+                        "meeting_uuid": meeting_id,
+                        "transcript": meeting["transcript"],
                         "truncated": False,
                     },
                     is_default=True,
@@ -1414,28 +1525,19 @@ def build_meeting_interactions(
                 read_interaction(
                     "get_transcript_summary",
                     {
-                        "meeting_uuid": "mtg-globex-001",
-                        "summary": globex["summary"],
-                        "action_items": globex["action_items"],
-                    },
-                    match_query_contains="mtg-globex-001",
-                ),
-                read_interaction(
-                    "get_transcript_summary",
-                    {
-                        "meeting_uuid": "mtg-globex-001",
-                        "summary": globex["summary"],
-                        "action_items": globex["action_items"],
+                        "meeting_uuid": meeting_id,
+                        "summary": meeting["summary"],
+                        "action_items": meeting["action_items"],
                     },
                     is_default=True,
                 ),
                 read_interaction(
                     "get_meeting_note",
                     {
-                        "meeting_uuid": "mtg-globex-001",
-                        "note": globex["note"],
-                        "summary": globex["summary"],
-                        "action_items": globex["action_items"],
+                        "meeting_uuid": meeting_id,
+                        "note": meeting.get("note", ""),
+                        "summary": meeting["summary"],
+                        "action_items": meeting["action_items"],
                     },
                     is_default=True,
                 ),

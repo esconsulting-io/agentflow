@@ -361,6 +361,73 @@ async def test_lookup_fixture_rejects_ambiguous_partial_matches():
 
 
 @pytest.mark.asyncio
+async def test_lookup_fixture_prefers_more_specific_partial_match():
+    broad_rule = dispatcher.FixtureInteraction(
+        tool="search_meetings",
+        arguments={},
+        result={"meetings": [{"uuid": "upcoming"}, {"uuid": "completed"}], "count": 2},
+        access="read",
+        match_query_contains="globex",
+    )
+    specific_rule = dispatcher.FixtureInteraction(
+        tool="search_meetings",
+        arguments={},
+        result={"meetings": [{"uuid": "completed"}], "count": 1},
+        access="read",
+        match_query_contains="last meeting with globex",
+    )
+    dispatcher._world_cache["specificity-test"] = dispatcher.FixtureWorld(
+        fixture_set="specificity-test",
+        format_version=2,
+        initial_state={},
+        interactions=(broad_rule, specific_rule),
+        known_tools=frozenset({"search_meetings"}),
+    )
+
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="specificity-test",
+        conversation_id="specificity-match",
+        tool_name="search_meetings",
+        arguments={"query": "last meeting with Globex"},
+    )
+    assert result["meetings"] == [{"uuid": "completed"}]
+
+
+@pytest.mark.asyncio
+async def test_lookup_fixture_prefers_empty_history_over_longer_unrelated_key():
+    empty_rule = dispatcher.FixtureInteraction(
+        tool="emails",
+        arguments={},
+        result={"emails": [], "count": 0},
+        access="read",
+        match_query_contains="globex",
+    )
+    populated_rule = dispatcher.FixtureInteraction(
+        tool="emails",
+        arguments={},
+        result={"emails": [{"id": "em-budget-1"}], "count": 1},
+        access="read",
+        match_query_contains="budget proposal",
+    )
+    dispatcher._world_cache["empty-history-specificity-test"] = dispatcher.FixtureWorld(
+        fixture_set="empty-history-specificity-test",
+        format_version=2,
+        initial_state={},
+        interactions=(empty_rule, populated_rule),
+        known_tools=frozenset({"emails"}),
+    )
+
+    result = await dispatcher.dispatch_fixture_tool(
+        fixture_set="empty-history-specificity-test",
+        conversation_id="empty-history-specificity-match",
+        tool_name="emails",
+        arguments={"query": "recent Globex emails about the budget proposal"},
+    )
+    assert result["count"] == 0
+    assert result["emails"] == []
+
+
+@pytest.mark.asyncio
 async def test_lookup_fixture_selects_object_scoped_default():
     contacts_default = dispatcher.FixtureInteraction(
         tool="search_records",
@@ -527,10 +594,11 @@ async def test_core_fixture_empty_arguments_fall_through_to_default_not_first_ru
         tool_name="search_meetings",
         arguments={},
     )
-    assert meetings["count"] == 4
+    assert meetings["count"] == 5
     assert {meeting["uuid"] for meeting in meetings["meetings"]} == {
         "mtg-standup-001",
         "mtg-globex-001",
+        "mtg-globex-call-001",
         "mtg-adams-001",
         "mtg-adams-finance-001",
     }
@@ -603,6 +671,128 @@ async def test_core_fixture_returns_meeting_specific_search_results():
         arguments={"name": "Adams Group QBR"},
     )
     assert adams["meetings"][0]["attendees"][0]["name"] == "Sarah Chen"
+    assert [meeting["uuid"] for meeting in adams["meetings"]] == [
+        "mtg-adams-001",
+        "mtg-adams-finance-001",
+    ]
+
+    adams_finance = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-meeting-adams-finance",
+        tool_name="search_meetings",
+        arguments={"name": "Adams Finance Review"},
+    )
+    assert any(meeting["uuid"] == "mtg-adams-finance-001" for meeting in adams_finance["meetings"])
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_distinguishes_upcoming_and_completed_globex_meetings():
+    globex = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-meeting-globex-timeline",
+        tool_name="search_meetings",
+        arguments={"name": "Globex"},
+    )
+    assert [meeting["uuid"] for meeting in globex["meetings"]] == [
+        "mtg-globex-001",
+        "mtg-globex-call-001",
+    ]
+
+    exact_name = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-meeting-globex-renewal-call",
+        tool_name="search_meetings",
+        arguments={"name": "Globex Renewal Call"},
+    )
+    assert [meeting["uuid"] for meeting in exact_name["meetings"]] == ["mtg-globex-call-001"]
+
+    last_meeting = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-meeting-last-globex",
+        tool_name="search_meetings",
+        arguments={"query": "last meeting with Globex"},
+    )
+    assert [meeting["uuid"] for meeting in last_meeting["meetings"]] == ["mtg-globex-call-001"]
+
+    tomorrow = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-meeting-globex-tomorrow",
+        tool_name="search_meetings",
+        arguments={"query": "meeting with Globex tomorrow"},
+    )
+    assert [meeting["uuid"] for meeting in tomorrow["meetings"]] == ["mtg-globex-001"]
+
+    unavailable = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-meeting-globex-upcoming-transcript",
+        tool_name="get_transcript",
+        arguments={"meeting_uuid": "mtg-globex-001"},
+    )
+    assert unavailable == {
+        "meeting_uuid": "mtg-globex-001",
+        "transcript": None,
+        "available": False,
+    }
+
+    completed = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-meeting-globex-completed-transcript",
+        tool_name="get_transcript",
+        arguments={"meeting_uuid": "mtg-globex-call-001"},
+    )
+    assert "renewal plan" in completed["transcript"]
+
+    default_transcript = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-meeting-default-transcript",
+        tool_name="get_transcript",
+        arguments={},
+    )
+    assert default_transcript["meeting_uuid"] == "mtg-globex-call-001"
+
+
+@pytest.mark.asyncio
+async def test_core_fixture_returns_empty_history_for_accounts_without_activity():
+    globex_emails = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-globex-email-history",
+        tool_name="emails",
+        arguments={"query": "recent emails from Globex Industries"},
+    )
+    assert globex_emails["count"] == 0
+
+    # Longer unrelated keys must not override account empty-history rules.
+    globex_budget_emails = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-globex-budget-email-history",
+        tool_name="emails",
+        arguments={"query": "recent Globex emails about the budget proposal"},
+    )
+    assert globex_budget_emails["count"] == 0
+
+    meridian_emails = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-meridian-email-history",
+        tool_name="emails",
+        arguments={"query": "recent emails from Meridian Labs"},
+    )
+    assert meridian_emails["count"] == 0
+
+    meridian_meetings = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-meridian-meeting-history",
+        tool_name="search_meetings",
+        arguments={"query": "meetings with Meridian Labs"},
+    )
+    assert meridian_meetings["count"] == 0
+
+    meridian_customer_call = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-meridian-customer-call-history",
+        tool_name="search_meetings",
+        arguments={"query": "last customer call with Meridian Labs"},
+    )
+    assert meridian_customer_call["count"] == 0
 
 
 @pytest.mark.asyncio
@@ -738,7 +928,16 @@ async def test_core_fixture_create_task_adams_record_uuid_does_not_match_followu
             "record_type": "Account",
         },
     )
-    assert result["task"]["name"] != "Contact Adams Group if I don't hear from them in 3 days"
+    assert result["task"]["uuid"] == "aabbccdd-eeff-4001-8002-001122334455"
+    assert result["task"]["name"] == "Follow up on Adams Group email commitments"
+
+    natural_request = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-email-triage-natural-request",
+        tool_name="create_task",
+        arguments={"name": "Create follow-up tasks for anything I owe Adams Group"},
+    )
+    assert natural_request["task"]["uuid"] == "aabbccdd-eeff-4001-8002-001122334455"
 
 
 @pytest.mark.asyncio
@@ -926,7 +1125,7 @@ async def test_core_fixture_returns_rich_globex_task_templates():
         tool_name="create_task",
         arguments={"name": "Follow up with Globex Industries about their contract"},
     )
-    assert contract["task"]["meetingUuid"] == "mtg-globex-001"
+    assert contract["task"]["meetingUuid"] == "mtg-globex-call-001"
     assert contract["task"]["record"]["name"] == "Globex Industries"
 
 
