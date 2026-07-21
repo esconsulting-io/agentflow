@@ -7,6 +7,7 @@ import io
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
+from uuid import uuid4
 import zipfile
 
 from httpx import ASGITransport, AsyncClient
@@ -217,6 +218,49 @@ class FakePgVectorDB:
 
 class FakeSearchOnlyVectorDB:
     pass
+
+
+class FakeBrowseConnection:
+    def __init__(self, rows: list[dict[str, Any]]) -> None:
+        self.rows = rows
+        self.statements: list[tuple[str, tuple[Any, ...]]] = []
+
+    async def fetchval(self, statement: str, *params: Any) -> int:
+        self.statements.append((statement, params))
+        return len(self.rows)
+
+    async def fetch(self, statement: str, *params: Any) -> list[dict[str, Any]]:
+        self.statements.append((statement, params))
+        return list(self.rows)
+
+
+class FakeBrowseAcquire:
+    def __init__(self, connection: FakeBrowseConnection) -> None:
+        self.connection = connection
+
+    async def __aenter__(self) -> FakeBrowseConnection:
+        return self.connection
+
+    async def __aexit__(self, exc_type, exc, tb) -> bool:
+        return False
+
+
+class FakeBrowsePool:
+    def __init__(self, connection: FakeBrowseConnection) -> None:
+        self.connection = connection
+
+    def acquire(self) -> FakeBrowseAcquire:
+        return FakeBrowseAcquire(self.connection)
+
+
+class FakeBrowsePgVectorDB:
+    def __init__(self, *, table_name: str, kb_id: str, rows: list[dict[str, Any]]) -> None:
+        self.table_name = table_name
+        self.kb_id = kb_id
+        self.connection = FakeBrowseConnection(rows)
+        self._pool = FakeBrowsePool(self.connection)
+        self._ensure_pool = AsyncMock()
+        self._bootstrap = AsyncMock(side_effect=AssertionError("content reads must not bootstrap schema"))
 
 
 class FakeChatAgent:
@@ -1042,6 +1086,63 @@ async def test_browse_kb_content_returns_sorted_chunks_from_doc_map(kb_catalog, 
         assert payload["chunks"][0]["content"] == "Alpha chunk body"
         assert payload["chunks"][0]["char_count"] == len("Alpha chunk body")
         assert payload["chunks"][0]["word_count"] == 3
+    finally:
+        app.dependency_overrides.pop(get_current_user, None)
+
+
+@pytest.mark.parametrize("table_name", ["kb_documents", "standalone_kb_documents"])
+async def test_browse_kb_content_reads_existing_pgvector_table_without_ddl(
+    kb_catalog,
+    auth_user: AuthenticatedPrincipal,
+    table_name: str,
+):
+    kb = kb_catalog["public"]
+    chunk_id = str(uuid4())
+    vector_db = FakeBrowsePgVectorDB(
+        table_name=table_name,
+        kb_id=kb.id,
+        rows=[
+            {
+                "id": chunk_id,
+                "content": f"Chunk from {table_name}",
+                "chunk_metadata": {
+                    "source_file": f"{table_name}/guide.txt",
+                    "chunk_number": 4,
+                },
+            }
+        ],
+    )
+    kb._vector_db = vector_db
+
+    try:
+        _set_dependency_override(get_current_user, auth_user)
+
+        transport = ASGITransport(app=app)
+        async with AsyncClient(transport=transport, base_url="http://test") as ac:
+            response = await ac.get(f"/api/v1/knowledge-bases/{kb.id}/content", params={"page_size": 10})
+
+        assert response.status_code == 200, response.text
+        payload = response.json()
+        assert payload["total_chunks"] == 1
+        assert payload["chunks"][0]["id"] == chunk_id
+        assert payload["chunks"][0]["content"] == f"Chunk from {table_name}"
+        assert payload["chunks"][0]["source_file"] == f"{table_name}/guide.txt"
+
+        vector_db._ensure_pool.assert_awaited_once_with()
+        vector_db._bootstrap.assert_not_awaited()
+        assert len(vector_db.connection.statements) == 2
+
+        count_statement, count_params = vector_db.connection.statements[0]
+        page_statement, page_params = vector_db.connection.statements[1]
+        assert count_statement == f"SELECT COUNT(*) FROM {table_name} WHERE kb_id = $1::uuid"
+        assert f"SELECT id, content, chunk_metadata FROM {table_name} WHERE kb_id = $1::uuid" in page_statement
+        assert count_params == (kb.id,)
+        assert page_params == (kb.id, 10, 0)
+        assert all(
+            statement.lstrip().upper().startswith("SELECT ")
+            and not any(ddl in statement.upper() for ddl in ("CREATE ", "ALTER ", " INDEX "))
+            for statement, _params in vector_db.connection.statements
+        )
     finally:
         app.dependency_overrides.pop(get_current_user, None)
 

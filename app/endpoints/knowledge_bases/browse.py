@@ -81,7 +81,7 @@ async def browse_kb_content(
 
         elif hasattr(vdb, "_pool"):
             try:
-                await vdb._bootstrap()
+                await vdb._ensure_pool()
                 where_sql = ""
                 params: list[Any] = []
                 kb_id_value = getattr(vdb, "kb_id", None)
