@@ -316,15 +316,13 @@ class GoalService:
                     },
                 )
 
-                for ordinal, criterion in enumerate(payload.criteria):
-                    await GoalService._insert_criterion(
-                        session,
-                        goal_id=goal_id,
-                        criterion_id=_new_id(_CRITERION_ID_PREFIX),
-                        criterion=criterion,
-                        ordinal=ordinal,
-                        now=now,
-                    )
+                await GoalService._insert_criteria(
+                    session,
+                    goal_id=goal_id,
+                    criteria=payload.criteria,
+                    start_ordinal=0,
+                    now=now,
+                )
 
                 event_sequence = await GoalService._append_event(
                     session,
@@ -668,37 +666,29 @@ class GoalService:
                             f"Criterion {criterion_update.criterion_id} does not belong to goal {goal_id}"
                         )
 
-                added_payload: list[dict[str, Any]] = []
                 next_ordinal = max((criterion.ordinal for criterion in criteria), default=-1) + 1
-                for offset, criterion in enumerate(added_criteria):
-                    criterion_id = _new_id(_CRITERION_ID_PREFIX)
-                    ordinal = next_ordinal + offset
-                    await GoalService._insert_criterion(
-                        session,
-                        goal_id=goal_id,
-                        criterion_id=criterion_id,
-                        criterion=criterion,
-                        ordinal=ordinal,
-                        now=now,
-                    )
-                    added_payload.append(
-                        {
-                            "criterion_id": criterion_id,
-                            "title": criterion.title,
-                            "ordinal": ordinal,
-                        }
-                    )
+                inserted_criteria = await GoalService._insert_criteria(
+                    session,
+                    goal_id=goal_id,
+                    criteria=added_criteria,
+                    start_ordinal=next_ordinal,
+                    now=now,
+                )
+                added_payload = [
+                    {
+                        "criterion_id": criterion.id,
+                        "title": criterion.title,
+                        "ordinal": criterion.ordinal,
+                    }
+                    for criterion in inserted_criteria
+                ]
 
-                updated_criteria: list[GoalCriterionData] = []
-                for criterion_update in criterion_updates:
-                    updated_criteria.append(
-                        await GoalService._apply_criterion_update(
-                            session,
-                            criteria_by_id[criterion_update.criterion_id],
-                            criterion_update,
-                            now=now,
-                        )
-                    )
+                await GoalService._apply_criterion_updates(
+                    session,
+                    criteria=criteria,
+                    updates=criterion_updates,
+                    now=now,
+                )
 
                 next_version = goal.version + 1
                 updated_goal = await GoalService._bump_goal_version_for_criteria_update(
@@ -765,7 +755,7 @@ class GoalService:
                     event_sequence=event_sequence,
                     data={
                         "criteria_added_count": len(added_payload),
-                        "criteria_update_count": len(updated_criteria),
+                        "criteria_update_count": len(criterion_updates),
                         "triggered_by_id": triggered_by_id,
                     },
                 )
@@ -1859,12 +1849,12 @@ class GoalService:
                 validate_goal_transition(goal.status, next_status)
                 validate_completed_checkpoint(criteria, payload)
 
-                updated_criteria: list[GoalCriterionData] = []
-                for criterion_update in payload.criterion_updates:
-                    current = criteria_by_id[criterion_update.criterion_id]
-                    updated_criteria.append(
-                        await GoalService._apply_criterion_update(session, current, criterion_update, now=now)
-                    )
+                updated_criteria = await GoalService._apply_criterion_updates(
+                    session,
+                    criteria=criteria,
+                    updates=payload.criterion_updates,
+                    now=now,
+                )
                 if updated_criteria:
                     criteria_by_id.update({criterion.id: criterion for criterion in updated_criteria})
                     criteria = [criteria_by_id[criterion.id] for criterion in criteria]
@@ -2096,52 +2086,80 @@ class GoalService:
             )
 
     @staticmethod
-    async def _insert_criterion(
+    async def _insert_criteria(
         session: Any,
         *,
         goal_id: str,
-        criterion_id: str,
-        criterion: GoalCriterionDraft,
-        ordinal: int,
+        criteria: Sequence[GoalCriterionDraft],
+        start_ordinal: int,
         now: Any,
-    ) -> None:
-        await session.execute(
+    ) -> list[GoalCriterionData]:
+        if not criteria:
+            return []
+
+        input_rows = [
+            {
+                "input_ordinal": input_ordinal,
+                "id": _new_id(_CRITERION_ID_PREFIX),
+                "title": criterion.title,
+                "ordinal": start_ordinal + input_ordinal,
+                "extra_metadata": criterion.metadata,
+            }
+            for input_ordinal, criterion in enumerate(criteria)
+        ]
+        result = await session.execute(
             sa.text(
                 """
-                INSERT INTO goal_criteria (
-                    id,
-                    goal_id,
-                    title,
-                    status,
-                    ordinal,
-                    evidence,
-                    extra_metadata,
-                    created_at,
-                    updated_at
+                WITH input_rows AS (
+                    SELECT *
+                    FROM jsonb_to_recordset(CAST(:criteria AS jsonb)) AS input_row(
+                        input_ordinal integer,
+                        id text,
+                        title text,
+                        ordinal integer,
+                        extra_metadata jsonb
+                    )
+                ),
+                inserted AS (
+                    INSERT INTO goal_criteria (
+                        id,
+                        goal_id,
+                        title,
+                        status,
+                        ordinal,
+                        evidence,
+                        extra_metadata,
+                        created_at,
+                        updated_at
+                    )
+                    SELECT
+                        input_rows.id,
+                        :goal_id,
+                        input_rows.title,
+                        'pending',
+                        input_rows.ordinal,
+                        '[]'::jsonb,
+                        input_rows.extra_metadata,
+                        :created_at,
+                        :updated_at
+                    FROM input_rows
+                    ORDER BY input_rows.input_ordinal
+                    RETURNING *
                 )
-                VALUES (
-                    :id,
-                    :goal_id,
-                    :title,
-                    'pending',
-                    :ordinal,
-                    '[]'::jsonb,
-                    CAST(:extra_metadata AS jsonb),
-                    :created_at,
-                    :updated_at
-                )
+                SELECT inserted.*
+                FROM inserted
+                JOIN input_rows ON input_rows.id = inserted.id
+                ORDER BY input_rows.input_ordinal
                 """
             ),
             {
-                "id": criterion_id,
                 "goal_id": goal_id,
-                "title": criterion.title,
-                "ordinal": ordinal,
-                "extra_metadata": _json_dumps(criterion.metadata),
+                "criteria": _json_dumps(input_rows),
                 "created_at": now,
                 "updated_at": now,
             },
         )
+        return [GoalService._criterion_from_row(row) for row in result.mappings().all()]
 
     @staticmethod
     async def _fetch_goal_for_update(session: Any, goal_id: str) -> GoalRunData:
@@ -2485,41 +2503,77 @@ class GoalService:
         return [GoalService._criterion_from_row(row) for row in result.mappings().all()]
 
     @staticmethod
-    async def _apply_criterion_update(
+    async def _apply_criterion_updates(
         session: Any,
-        current: GoalCriterionData,
-        update: GoalCriterionUpdate,
         *,
+        criteria: Sequence[GoalCriterionData],
+        updates: Sequence[GoalCriterionUpdate],
         now: Any,
-    ) -> GoalCriterionData:
-        evidence = [*current.evidence, *update.evidence]
-        metadata = merge_json_objects(current.extra_metadata, update.metadata)
+    ) -> list[GoalCriterionData]:
+        if not updates:
+            return []
+
+        criteria_by_id = {criterion.id: criterion for criterion in criteria}
+        final_rows_by_id: dict[str, dict[str, Any]] = {}
+        for input_ordinal, update in enumerate(updates):
+            current = criteria_by_id[update.criterion_id]
+            previous = final_rows_by_id.get(current.id)
+            final_rows_by_id[current.id] = {
+                "input_ordinal": input_ordinal,
+                "criterion_id": current.id,
+                "status": update.status
+                if update.status is not None
+                else (previous or {}).get("status", current.status),
+                "note": update.note if update.note is not None else (previous or {}).get("note", current.note),
+                "evidence": _evidence_payload([*current.evidence, *update.evidence]),
+                "extra_metadata": merge_json_objects(current.extra_metadata, update.metadata),
+            }
+
         result = await session.execute(
             sa.text(
                 """
-                UPDATE goal_criteria
-                SET status = COALESCE(:status, status),
-                    note = COALESCE(:note, note),
-                    evidence = CAST(:evidence AS jsonb),
-                    extra_metadata = CAST(:extra_metadata AS jsonb),
-                    updated_at = :updated_at
-                WHERE id = :criterion_id
-                  AND goal_id = :goal_id
-                RETURNING *
+                WITH input_rows AS (
+                    SELECT *
+                    FROM jsonb_to_recordset(CAST(:criterion_updates AS jsonb)) AS input_row(
+                        input_ordinal integer,
+                        criterion_id text,
+                        status text,
+                        note text,
+                        evidence jsonb,
+                        extra_metadata jsonb
+                    )
+                ),
+                updated AS (
+                    UPDATE goal_criteria AS criterion
+                    SET status = input_rows.status,
+                        note = input_rows.note,
+                        evidence = input_rows.evidence,
+                        extra_metadata = input_rows.extra_metadata,
+                        updated_at = :updated_at
+                    FROM input_rows
+                    WHERE criterion.id = input_rows.criterion_id
+                      AND criterion.goal_id = :goal_id
+                    RETURNING criterion.*
+                )
+                SELECT updated.*
+                FROM updated
+                JOIN input_rows ON input_rows.criterion_id = updated.id
+                ORDER BY input_rows.input_ordinal
                 """
             ),
             {
-                "status": update.status,
-                "note": update.note,
-                "evidence": _json_dumps(_evidence_payload(evidence)),
-                "extra_metadata": _json_dumps(metadata),
+                "criterion_updates": _json_dumps(list(final_rows_by_id.values())),
                 "updated_at": now,
-                "criterion_id": current.id,
-                "goal_id": current.goal_id,
+                "goal_id": criteria[0].goal_id,
             },
         )
-        row = result.mappings().one()
-        return GoalService._criterion_from_row(row)
+        updated_by_id = {
+            criterion.id: criterion
+            for criterion in (GoalService._criterion_from_row(row) for row in result.mappings().all())
+        }
+        if len(updated_by_id) != len(final_rows_by_id):
+            raise GoalServiceError("One or more goal criteria disappeared while applying locked updates")
+        return [updated_by_id[update.criterion_id] for update in updates]
 
     @staticmethod
     async def _update_goal_run(
