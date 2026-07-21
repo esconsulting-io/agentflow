@@ -65,11 +65,20 @@ def relationship_lock_keys(parent_id: str, child_ids: Collection[str]) -> tuple[
 
 async def acquire_locks(session: Any, lock_keys: Iterable[str]) -> None:
     """Acquire a sorted, de-duplicated set of transaction-scoped locks."""
-    for lock_key in sorted(set(lock_keys)):
-        await session.execute(
-            text("SELECT pg_advisory_xact_lock(hashtext(:lock_key))"),
-            {"lock_key": lock_key},
-        )
+    ordered_keys = sorted(set(lock_keys))
+    if not ordered_keys:
+        return
+
+    await session.execute(
+        text(
+            """
+            SELECT pg_advisory_xact_lock(hashtext(ordered_locks.lock_key))
+            FROM unnest(CAST(:lock_keys AS text[])) AS ordered_locks(lock_key)
+            ORDER BY ordered_locks.lock_key
+            """
+        ),
+        {"lock_keys": ordered_keys},
+    )
 
 
 @asynccontextmanager

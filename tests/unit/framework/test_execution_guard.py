@@ -3,6 +3,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.services.execution_guard import (
+    acquire_locks,
     execution_guard,
     relationship_lock_keys,
     tool_lock_keys,
@@ -53,7 +54,8 @@ async def test_execution_guard_locks_validates_and_commits() -> None:
         ):
             pass
 
-    lock_keys = [call.args[1]["lock_key"] for call in session.execute.await_args_list]
+    session.execute.assert_awaited_once()
+    lock_keys = session.execute.await_args.args[1]["lock_keys"]
     assert lock_keys == sorted(set(lock_keys))
     assert "agent:parent" not in lock_keys
     assert "agent:child" not in lock_keys
@@ -87,6 +89,33 @@ def test_lock_key_sets_are_sorted_and_deduplicated() -> None:
         "agent:parent",
         "relationship:parent:child",
     )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("lock_keys", "expected_keys", "expected_queries"),
+    [
+        ([], [], 0),
+        (["tool:singleton"], ["tool:singleton"], 1),
+        (["tool:z", "tool:a", "tool:z", "tool:a"], ["tool:a", "tool:z"], 1),
+    ],
+)
+async def test_acquire_locks_batches_sorted_unique_keys(
+    lock_keys: list[str],
+    expected_keys: list[str],
+    expected_queries: int,
+) -> None:
+    session = _Session()
+
+    await acquire_locks(session, lock_keys)
+
+    assert session.execute.await_count == expected_queries
+    if expected_queries:
+        statement, parameters = session.execute.await_args.args
+        sql = str(statement)
+        assert "FROM unnest(CAST(:lock_keys AS text[]))" in sql
+        assert "ORDER BY ordered_locks.lock_key" in sql
+        assert parameters == {"lock_keys": expected_keys}
 
 
 @pytest.mark.asyncio
