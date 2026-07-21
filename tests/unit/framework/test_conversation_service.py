@@ -51,6 +51,30 @@ def _recording_database(session: _RecordingSession) -> SimpleNamespace:
     return SimpleNamespace(async_session_factory=lambda: _RecordingSessionContext(session))
 
 
+@pytest.mark.asyncio
+async def test_list_markers_for_conversations_uses_one_tenant_database_call() -> None:
+    markers = [SimpleNamespace(id="marker-one"), SimpleNamespace(id="marker-two")]
+    database = SimpleNamespace(list_conversation_markers_for_conversations=AsyncMock(return_value=markers))
+
+    with patch("framework.services.conversation_service.get_database", AsyncMock(return_value=database)) as get_db:
+        result = await ConversationService.list_markers_for_conversations(
+            ["conv-one", "conv-two"],
+            user_id="auth0|viewer",
+            state="active",
+            limit_per_conversation=200,
+        )
+
+    assert result == markers
+    get_db.assert_awaited_once_with()
+    database.list_conversation_markers_for_conversations.assert_awaited_once_with(
+        ["conv-one", "conv-two"],
+        user_id="auth0|viewer",
+        kind=None,
+        state="active",
+        limit_per_conversation=200,
+    )
+
+
 def test_validate_conversation_grant_values_restricts_owner_and_tenant_write_access():
     assert validate_conversation_grant_values("tenant", "*", "viewer") == ("tenant", "*", "viewer")
     assert validate_conversation_grant_values("user", "auth0|alice", "editor") == (

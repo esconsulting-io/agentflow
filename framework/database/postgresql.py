@@ -1771,18 +1771,14 @@ class PostgreSQLDatabase(
         return deleted
 
     @staticmethod
-    def _marker_filter_clauses(
+    def _marker_attribute_filter_clauses(
         *,
-        conversation_id: str,
         user_id: str | None,
         kind: str | None,
         state: str | None,
     ) -> list[Any]:
-        """Build the WHERE clauses shared by ``list_conversation_markers`` and
-        ``count_conversation_markers``. Keeping the filter shape in one place
-        means a count query never disagrees with the list query it's paired
-        with."""
-        clauses: list[Any] = [ConversationMarker.conversation_id == conversation_id]
+        """Build marker visibility and attribute filters shared by read paths."""
+        clauses: list[Any] = []
         if user_id is not None:
             clauses.append(
                 or_(
@@ -1795,6 +1791,21 @@ class PostgreSQLDatabase(
         if state:
             clauses.append(ConversationMarker.state == state)
         return clauses
+
+    @classmethod
+    def _marker_filter_clauses(
+        cls,
+        *,
+        conversation_id: str,
+        user_id: str | None,
+        kind: str | None,
+        state: str | None,
+    ) -> list[Any]:
+        """Build filters shared by single-conversation marker list and count reads."""
+        return [
+            ConversationMarker.conversation_id == conversation_id,
+            *cls._marker_attribute_filter_clauses(user_id=user_id, kind=kind, state=state),
+        ]
 
     async def list_conversation_markers(
         self,
@@ -1824,6 +1835,62 @@ class PostgreSQLDatabase(
                 return [self._conversation_marker_to_data(marker) for marker in result.scalars().all()]
         except SQLAlchemyError as e:
             logger.error(f"Failed to list conversation markers for {conversation_id}: {e}")
+            raise
+
+    async def list_conversation_markers_for_conversations(
+        self,
+        conversation_ids: Sequence[str],
+        *,
+        user_id: str | None = None,
+        kind: str | None = None,
+        state: str | None = None,
+        limit_per_conversation: int | None = 100,
+    ) -> list[ConversationMarkerData]:
+        """List markers for multiple conversations with one query.
+
+        Results retain the single-conversation ordering within each sorted
+        conversation, and the optional limit is applied independently to each
+        conversation rather than across the combined result set.
+        """
+        conversation_scope = list(dict.fromkeys(conversation_ids))
+        if not conversation_scope:
+            return []
+        try:
+            async with self.async_session_factory() as session:
+                clauses = [
+                    ConversationMarker.conversation_id.in_(conversation_scope),
+                    *self._marker_attribute_filter_clauses(user_id=user_id, kind=kind, state=state),
+                ]
+                if limit_per_conversation is None:
+                    stmt = (
+                        select(ConversationMarker)
+                        .where(*clauses)
+                        .order_by(ConversationMarker.conversation_id, desc(ConversationMarker.updated_at))
+                    )
+                else:
+                    ranked_markers = (
+                        select(
+                            ConversationMarker.id.label("marker_id"),
+                            func.row_number()
+                            .over(
+                                partition_by=ConversationMarker.conversation_id,
+                                order_by=desc(ConversationMarker.updated_at),
+                            )
+                            .label("marker_rank"),
+                        )
+                        .where(*clauses)
+                        .subquery()
+                    )
+                    stmt = (
+                        select(ConversationMarker)
+                        .join(ranked_markers, ranked_markers.c.marker_id == ConversationMarker.id)
+                        .where(ranked_markers.c.marker_rank <= limit_per_conversation)
+                        .order_by(ConversationMarker.conversation_id, desc(ConversationMarker.updated_at))
+                    )
+                result = await session.execute(stmt)
+                return [self._conversation_marker_to_data(marker) for marker in result.scalars().all()]
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to list conversation markers for {len(conversation_scope)} conversations: {e}")
             raise
 
     async def count_conversation_markers(

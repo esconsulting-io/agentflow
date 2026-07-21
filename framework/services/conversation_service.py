@@ -1226,6 +1226,29 @@ class ConversationService:
         )
 
     @staticmethod
+    async def list_markers_for_conversations(
+        conversation_ids: Collection[str],
+        *,
+        user_id: str | None = None,
+        kind: str | None = None,
+        state: str | None = None,
+        limit_per_conversation: int | None = 100,
+    ) -> list[ConversationMarkerData]:
+        """List markers for multiple conversations in one tenant-scoped query."""
+        if kind is not None and kind not in CONVERSATION_MARKER_KINDS:
+            raise ValueError(f"Unsupported conversation marker kind: {kind}")
+        if state is not None and state not in CONVERSATION_MARKER_STATES:
+            raise ValueError(f"Unsupported conversation marker state: {state}")
+        db = await get_database()
+        return await db.list_conversation_markers_for_conversations(
+            list(conversation_ids),
+            user_id=user_id,
+            kind=kind,
+            state=state,
+            limit_per_conversation=limit_per_conversation,
+        )
+
+    @staticmethod
     async def count_markers(
         conversation_id: str,
         *,

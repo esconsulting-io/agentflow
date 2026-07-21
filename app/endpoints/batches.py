@@ -229,36 +229,30 @@ async def _active_background_markers_by_job_id(
     if not conversation_ids:
         return {}
 
-    marker_results = await asyncio.gather(
-        *(
-            ConversationService.list_markers(
-                conversation_id,
-                user_id=user_id,
-                state="active",
-                limit=200,
-            )
-            for conversation_id in sorted(conversation_ids)
-        ),
-        return_exceptions=True,
-    )
+    try:
+        markers = await ConversationService.list_markers_for_conversations(
+            sorted(conversation_ids),
+            user_id=user_id,
+            state="active",
+            limit_per_conversation=200,
+        )
+    except Exception as exc:  # noqa: BLE001 - marker decoration must not make task listing unavailable.
+        logger.warning(f"Failed to load background sub-agent task markers: {exc}")
+        return {}
     priority = {"needs_approval": 0, "needs_reply": 1}
     markers_by_job_id: dict[str, Any] = {}
-    for result in marker_results:
-        if isinstance(result, BaseException):
-            logger.warning(f"Failed to load background sub-agent task markers: {result}")
+    for marker in markers:
+        kind = getattr(marker, "kind", None)
+        if kind not in priority:
             continue
-        for marker in result:
-            kind = getattr(marker, "kind", None)
-            if kind not in priority:
-                continue
-            value = getattr(marker, "value", None)
-            marker_value = value if isinstance(value, dict) else {}
-            job_id = _config_string(marker_value, "job_id")
-            if not job_id:
-                continue
-            existing = markers_by_job_id.get(job_id)
-            if existing is None or priority[kind] < priority.get(getattr(existing, "kind", ""), 99):
-                markers_by_job_id[job_id] = marker
+        value = getattr(marker, "value", None)
+        marker_value = value if isinstance(value, dict) else {}
+        job_id = _config_string(marker_value, "job_id")
+        if not job_id:
+            continue
+        existing = markers_by_job_id.get(job_id)
+        if existing is None or priority[kind] < priority.get(getattr(existing, "kind", ""), 99):
+            markers_by_job_id[job_id] = marker
     return markers_by_job_id
 
 
