@@ -852,6 +852,13 @@ class _AgentCatalogMixin:
     async def get_knowledge_bases(self, agent_id: str) -> list[str]:
         return await self._get_resource_ids("agent_knowledge_bases", "knowledge_base_id", agent_id)
 
+    async def get_knowledge_bases_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
+        return await self._get_resource_ids_by_agent_ids(
+            "agent_knowledge_bases",
+            "knowledge_base_id",
+            agent_ids,
+        )
+
     async def assign_skill(self, agent_id: str, skill_id: str) -> bool:
         return await self._assign_resource("agent_skills", "skill_id", agent_id, skill_id)
 
@@ -863,6 +870,9 @@ class _AgentCatalogMixin:
 
     async def get_skills(self, agent_id: str) -> list[str]:
         return await self._get_resource_ids("agent_skills", "skill_id", agent_id)
+
+    async def get_skills_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
+        return await self._get_resource_ids_by_agent_ids("agent_skills", "skill_id", agent_ids)
 
     async def assign_artifact(self, agent_id: str, artifact_id: str) -> bool:
         return await self._assign_resource(
@@ -893,6 +903,9 @@ class _AgentCatalogMixin:
 
     async def get_artifacts(self, agent_id: str) -> list[str]:
         return await self._get_resource_ids("agent_artifacts", "artifact_id", agent_id)
+
+    async def get_artifacts_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
+        return await self._get_resource_ids_by_agent_ids("agent_artifacts", "artifact_id", agent_ids)
 
     async def assign_guardrail_if_absent_in_session(
         self,
@@ -1106,12 +1119,42 @@ class _AgentCatalogMixin:
         try:
             async with self.async_session_factory() as session:
                 result = await session.execute(
-                    text(f"SELECT {resource_col}::text FROM {table} WHERE agent_id = :agent_id AND is_active = true"),
+                    text(
+                        f"SELECT {resource_col}::text FROM {table} "
+                        f"WHERE agent_id = :agent_id AND is_active = true ORDER BY {resource_col}"
+                    ),
                     {"agent_id": agent_id},
                 )
                 return [row[0] for row in result.fetchall()]
         except SQLAlchemyError as e:
             logger.error(f"Failed to get {resource_col}s for agent {agent_id}: {e}")
+            raise
+
+    async def _get_resource_ids_by_agent_ids(
+        self,
+        table: str,
+        resource_col: str,
+        agent_ids: list[str],
+    ) -> dict[str, list[str]]:
+        """Return active resource IDs grouped for every requested agent."""
+        resources_by_agent_id = {agent_id: [] for agent_id in agent_ids}
+        if not agent_ids:
+            return resources_by_agent_id
+        try:
+            async with self.async_session_factory() as session:
+                result = await session.execute(
+                    text(
+                        f"SELECT agent_id, {resource_col}::text FROM {table} "
+                        "WHERE agent_id = ANY(CAST(:agent_ids AS text[])) AND is_active = true "
+                        f"ORDER BY agent_id, {resource_col}"
+                    ),
+                    {"agent_ids": agent_ids},
+                )
+                for agent_id, resource_id in result.fetchall():
+                    resources_by_agent_id[agent_id].append(resource_id)
+                return resources_by_agent_id
+        except SQLAlchemyError as e:
+            logger.error(f"Failed to get {resource_col}s for agents {agent_ids!r}: {e}")
             raise
 
     async def get_agent_names_by_kb(self, kb_ids: list[str]) -> dict[str, list[str]]:

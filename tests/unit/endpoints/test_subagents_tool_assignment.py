@@ -260,17 +260,17 @@ async def test_list_sub_agents_does_not_invent_empty_kb_assignments(monkeypatch:
     async def noop_parent_lookup(_parent_id: str):
         return SimpleNamespace()
 
-    async def fail_kb_lookup(_agent_id: str):
+    async def fail_kb_lookup(_agent_ids: list[str]):
         raise ConnectionError("knowledge base assignments unavailable")
 
-    async def empty_assignments(_agent_id: str):
-        return []
+    async def empty_assignments(agent_ids: list[str]):
+        return {agent_id: [] for agent_id in agent_ids}
 
     async def fake_database():
         return SimpleNamespace(
-            get_knowledge_bases=fail_kb_lookup,
-            get_skills=empty_assignments,
-            get_artifacts=empty_assignments,
+            get_knowledge_bases_by_agent_ids=fail_kb_lookup,
+            get_skills_by_agent_ids=empty_assignments,
+            get_artifacts_by_agent_ids=empty_assignments,
         )
 
     async def fake_relationships(**_kwargs):

@@ -54,7 +54,6 @@ from framework.prompts.configuration import validate_prompt_block_ids
 from framework.registry import tool_registry
 from framework.services.agent_tool_assignment_service import (
     ActiveAgentToolAssignments,
-    MissingActiveAgentToolAssignmentsError,
     get_active_agent_tool_assignments,
     require_active_agent_tool_assignments,
 )
@@ -515,13 +514,25 @@ async def _load_sub_agent_assignments(
 
 async def _load_list_sub_agent_assignments(
     db: Any,
-    agent_id: str,
-) -> tuple[list[str], list[str], list[str], ActiveAgentToolAssignments] | None:
-    """Skip a child that was deleted after its relationship was read."""
-    try:
-        return await _load_sub_agent_assignments(db, agent_id)
-    except MissingActiveAgentToolAssignmentsError:
-        return None
+    agent_ids: list[str],
+) -> dict[str, tuple[list[str], list[str], list[str], ActiveAgentToolAssignments]]:
+    """Load each resource type once and omit children no longer active."""
+    kb_ids_by_agent_id, skill_ids_by_agent_id, artifact_ids_by_agent_id, tool_snapshots = await asyncio.gather(
+        db.get_knowledge_bases_by_agent_ids(agent_ids),
+        db.get_skills_by_agent_ids(agent_ids),
+        db.get_artifacts_by_agent_ids(agent_ids),
+        get_active_agent_tool_assignments(db, agent_ids),
+    )
+    return {
+        agent_id: (
+            kb_ids_by_agent_id[agent_id],
+            skill_ids_by_agent_id[agent_id],
+            artifact_ids_by_agent_id[agent_id],
+            tool_snapshots[agent_id],
+        )
+        for agent_id in agent_ids
+        if agent_id in tool_snapshots
+    }
 
 
 async def _require_sub_agent_control_plane_admin(current_user: AuthenticatedPrincipal) -> None:
@@ -603,20 +614,15 @@ async def list_sub_agents(
         include_disabled=include_disabled,
     )
     sub_agents = [agent for agent, _enabled in relationships]
-    resource_assignments = await asyncio.gather(
-        *(_load_list_sub_agent_assignments(db, agent.id) for agent in sub_agents)
-    )
+    resource_assignments = await _load_list_sub_agent_assignments(db, [agent.id for agent in sub_agents])
 
     # Read the full override map once so the N response builds skip
     # individual lookups.
     overrides = await get_agent_display_name_overrides()
 
     result: list[SubAgentResponse] = []
-    for (agent, enabled), assignments in zip(
-        relationships,
-        resource_assignments,
-        strict=True,
-    ):
+    for agent, enabled in relationships:
+        assignments = resource_assignments.get(agent.id)
         if assignments is None:
             logger.warning(f"Skipping sub-agent '{agent.id}' that became inactive while listing relationships")
             continue

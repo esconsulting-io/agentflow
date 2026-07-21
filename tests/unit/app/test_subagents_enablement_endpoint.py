@@ -44,6 +44,15 @@ class _FakeDB:
     async def get_artifacts(self, _agent_id: str) -> list[str]:
         return []
 
+    async def get_knowledge_bases_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
+        return {agent_id: [] for agent_id in agent_ids}
+
+    async def get_skills_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
+        return {agent_id: [] for agent_id in agent_ids}
+
+    async def get_artifacts_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
+        return {agent_id: [] for agent_id in agent_ids}
+
 
 def _agent(metadata: dict | None = None) -> AgentConfig:
     return AgentConfig(id="child", name="Child", description="Child agent", metadata=metadata or {})
@@ -246,34 +255,44 @@ async def test_sub_agent_delete_permission_always_rejects_main_agent(monkeypatch
 async def test_list_sub_agents_skips_a_child_deleted_during_assignment_hydration(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    active_child = _agent_with_timestamps().model_copy(update={"id": "active-child"})
-    deleted_child = _agent_with_timestamps().model_copy(update={"id": "deleted-child"})
+    first_active_child = _agent_with_timestamps().model_copy(update={"id": str(uuid.uuid4())})
+    deleted_child = _agent_with_timestamps().model_copy(update={"id": str(uuid.uuid4())})
+    last_active_child = _agent_with_timestamps().model_copy(update={"id": str(uuid.uuid4())})
+    child_ids = [first_active_child.id, deleted_child.id, last_active_child.id]
+    parent_id = str(uuid.uuid4())
 
     async def fake_require_permission(_current_user):
         return None
 
     async def fake_get_agent_by_id(_agent_id: str):
-        return _agent_with_timestamps().model_copy(update={"id": "parent"})
+        return _agent_with_timestamps().model_copy(update={"id": parent_id})
+
+    class BatchDatabase:
+        async def get_knowledge_bases_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
+            return {agent_id: [] for agent_id in agent_ids}
+
+        async def get_skills_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
+            return {agent_id: [] for agent_id in agent_ids}
+
+        async def get_artifacts_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
+            return {agent_id: [] for agent_id in agent_ids}
 
     async def fake_get_database():
-        return SimpleNamespace()
+        return BatchDatabase()
 
     async def fake_relationships(**_kwargs):
-        return [(active_child, True), (deleted_child, True)]
+        return [(first_active_child, True), (deleted_child, True), (last_active_child, False)]
 
-    async def fake_assignments(_db, agent_id: str):
-        if agent_id == deleted_child.id:
-            return None
-        return (
-            [],
-            [],
-            [],
-            ActiveAgentToolAssignments(
-                agent_id=active_child.id,
-                agent_name=active_child.name,
+    async def fake_tool_assignments(_db, agent_ids: list[str]):
+        assert agent_ids == child_ids
+        return {
+            child.id: ActiveAgentToolAssignments(
+                agent_id=child.id,
+                agent_name=child.name,
                 tool_fingerprints=(),
-            ),
-        )
+            )
+            for child in (first_active_child, last_active_child)
+        }
 
     async def fake_overrides():
         return {}
@@ -285,13 +304,98 @@ async def test_list_sub_agents_skips_a_child_deleted_during_assignment_hydration
     monkeypatch.setattr(subagents, "get_agent_by_id", fake_get_agent_by_id)
     monkeypatch.setattr(subagents, "get_database", fake_get_database)
     monkeypatch.setattr(subagents.SubAgentService, "list_sub_agent_relationships", fake_relationships)
-    monkeypatch.setattr(subagents, "_load_list_sub_agent_assignments", fake_assignments)
+    monkeypatch.setattr(subagents, "get_active_agent_tool_assignments", fake_tool_assignments)
     monkeypatch.setattr(subagents, "get_agent_display_name_overrides", fake_overrides)
     monkeypatch.setattr(subagents, "_build_sub_agent_response", fake_response)
 
-    result = await subagents.list_sub_agents(id="parent", current_user=SimpleNamespace(principal_type="user"))
+    result = await subagents.list_sub_agents(id=parent_id, current_user=SimpleNamespace(principal_type="user"))
 
-    assert result == [active_child.id]
+    assert result == [first_active_child.id, last_active_child.id]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("child_count", [1, 8])
+async def test_list_sub_agents_uses_constant_resource_query_count(
+    monkeypatch: pytest.MonkeyPatch,
+    child_count: int,
+) -> None:
+    children = [
+        _agent_with_timestamps().model_copy(update={"id": str(uuid.uuid4()), "name": f"Child{index}"})
+        for index in range(child_count)
+    ]
+    child_ids = [child.id for child in children]
+    parent_id = str(uuid.uuid4())
+    knowledge_base_ids_by_agent_id = {child_id: [str(uuid.uuid4())] for child_id in child_ids}
+    skill_ids_by_agent_id = {child_id: [str(uuid.uuid4())] for child_id in child_ids}
+    artifact_ids_by_agent_id = {child_id: [str(uuid.uuid4())] for child_id in child_ids}
+    tool_ids_by_agent_id = {child_id: [str(uuid.uuid4())] for child_id in child_ids}
+    query_calls: list[tuple[str, list[str]]] = []
+
+    async def fake_require_permission(_current_user):
+        return None
+
+    async def fake_get_agent_by_id(_agent_id: str):
+        return _agent_with_timestamps().model_copy(update={"id": parent_id})
+
+    class BatchDatabase:
+        async def get_knowledge_bases_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
+            query_calls.append(("knowledge_bases", agent_ids))
+            return {agent_id: knowledge_base_ids_by_agent_id[agent_id] for agent_id in agent_ids}
+
+        async def get_skills_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
+            query_calls.append(("skills", agent_ids))
+            return {agent_id: skill_ids_by_agent_id[agent_id] for agent_id in agent_ids}
+
+        async def get_artifacts_by_agent_ids(self, agent_ids: list[str]) -> dict[str, list[str]]:
+            query_calls.append(("artifacts", agent_ids))
+            return {agent_id: artifact_ids_by_agent_id[agent_id] for agent_id in agent_ids}
+
+    async def fake_get_database():
+        return BatchDatabase()
+
+    async def fake_relationships(**_kwargs):
+        return [(child, index % 2 == 0) for index, child in enumerate(children)]
+
+    async def fake_tool_assignments(_db, agent_ids):
+        query_calls.append(("tools", agent_ids))
+        return {
+            child.id: ActiveAgentToolAssignments(
+                agent_id=child.id,
+                agent_name=child.name,
+                tool_ids=tuple(tool_ids_by_agent_id[child.id]),
+                tool_fingerprints=((f"Tool{index}", f"fingerprint-{index}"),),
+            )
+            for index, child in enumerate(children)
+        }
+
+    async def fake_overrides():
+        return {}
+
+    monkeypatch.setattr(subagents, "_require_user_or_sub_agent_control_plane_admin", fake_require_permission)
+    monkeypatch.setattr(subagents, "get_agent_by_id", fake_get_agent_by_id)
+    monkeypatch.setattr(subagents, "get_database", fake_get_database)
+    monkeypatch.setattr(subagents.SubAgentService, "list_sub_agent_relationships", fake_relationships)
+    monkeypatch.setattr(subagents, "get_active_agent_tool_assignments", fake_tool_assignments)
+    monkeypatch.setattr(subagents, "get_agent_display_name_overrides", fake_overrides)
+
+    result = await subagents.list_sub_agents(id=parent_id, current_user=SimpleNamespace(principal_type="user"))
+
+    assert [response.id for response in result] == child_ids
+    assert [response.enabled for response in result] == [index % 2 == 0 for index in range(child_count)]
+    assert [response.kb_ids for response in result] == [
+        knowledge_base_ids_by_agent_id[child_id] for child_id in child_ids
+    ]
+    assert [response.skill_ids for response in result] == [skill_ids_by_agent_id[child_id] for child_id in child_ids]
+    assert [response.artifact_ids for response in result] == [
+        artifact_ids_by_agent_id[child_id] for child_id in child_ids
+    ]
+    assert [response.tool_ids for response in result] == [tool_ids_by_agent_id[child_id] for child_id in child_ids]
+    assert query_calls == [
+        ("knowledge_bases", child_ids),
+        ("skills", child_ids),
+        ("artifacts", child_ids),
+        ("tools", child_ids),
+    ]
 
 
 @pytest.mark.asyncio
