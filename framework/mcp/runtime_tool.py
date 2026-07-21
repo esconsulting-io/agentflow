@@ -159,11 +159,11 @@ class McpTool(Tool):
                 fixture_arguments[name] = copy.deepcopy(property_schema["default"])
         return fixture_arguments
 
-    def _parse_and_validate_input(self, input: str | dict[str, Any]) -> dict[str, Any]:
+    def _parse_and_validate_input(self, input: str | dict[str, Any], **kwargs: Any) -> dict[str, Any]:
         args = dict(parse_tool_input_to_args(tool_name=self.name, raw_input=input))
         for param_name in RESERVED_TOOL_PARAM_NAMES:
             args.pop(param_name, None)
-        validated_args = super()._parse_and_validate_input(args)
+        validated_args = super()._parse_and_validate_input(args, **kwargs)
         schema = self._mcp_input_schema
         validator_cls = validator_for(schema)
         validator_cls.check_schema(schema)

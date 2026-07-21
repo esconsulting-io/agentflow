@@ -60,6 +60,16 @@ async def execute_graphql(
     Raises:
         ToolError: If the GraphQL client is not available
     """
+    from framework.evals.graphql_bridge import maybe_serve_fixture_graphql_for_live_tool
+
+    fixture_response = await maybe_serve_fixture_graphql_for_live_tool(
+        operation_name,
+        variables,
+        tool_name=tool_name,
+    )
+    if fixture_response is not None:
+        return fixture_response
+
     client = await get_graphql_client()
     if client is None:
         raise ToolError("GraphQL client not available", tool_name=tool_name)

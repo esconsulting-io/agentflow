@@ -9,10 +9,15 @@ from typing import Iterator
 from framework.exceptions import ToolError
 
 _active_fixture_set: ContextVar[str | None] = ContextVar("active_eval_fixture_set", default=None)
+_active_live_external_tool: ContextVar[str | None] = ContextVar("active_eval_live_external_tool", default=None)
 
 
 def active_fixture_set() -> str | None:
     return _active_fixture_set.get()
+
+
+def active_live_external_tool() -> str | None:
+    return _active_live_external_tool.get()
 
 
 @contextmanager
@@ -22,6 +27,15 @@ def fixture_scope(fixture_set: str | None) -> Iterator[None]:
         yield
     finally:
         _active_fixture_set.reset(token)
+
+
+@contextmanager
+def live_external_tool_scope(tool_name: str) -> Iterator[None]:
+    token = _active_live_external_tool.set(tool_name)
+    try:
+        yield
+    finally:
+        _active_live_external_tool.reset(token)
 
 
 def guard_business_egress(*, boundary: str, operation: str | None = None) -> None:
@@ -37,4 +51,10 @@ def guard_business_egress(*, boundary: str, operation: str | None = None) -> Non
     )
 
 
-__all__ = ["active_fixture_set", "fixture_scope", "guard_business_egress"]
+__all__ = [
+    "active_fixture_set",
+    "active_live_external_tool",
+    "fixture_scope",
+    "guard_business_egress",
+    "live_external_tool_scope",
+]

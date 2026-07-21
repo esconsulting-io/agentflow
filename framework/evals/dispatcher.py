@@ -14,10 +14,13 @@ from pathlib import Path
 import time
 from typing import Any
 
+from framework.evals.fixture_accounts import resolve_fixture_account_key
 from framework.exceptions import ToolExecutionError
 
 _FIXTURE_ROOT = Path(__file__).resolve().parents[2] / "eval_fixtures"
 _SUPPORTED_FORMAT_VERSIONS = frozenset({1, 2})
+_REQUIRED_WORLD_KEYS = frozenset({"format_version", "fixture_set", "initial_state", "interactions"})
+_ALLOWED_WORLD_KEYS = _REQUIRED_WORLD_KEYS
 _SESSION_TTL_SECONDS = 60 * 60
 _MAX_FIXTURE_SESSIONS = 1000
 _world_cache: dict[str, FixtureWorld] = {}
@@ -120,6 +123,20 @@ def _parse_interaction(index: int, item: dict[str, Any]) -> FixtureInteraction:
     )
 
 
+def _validate_world_shape(raw: Any, *, path: Path) -> None:
+    if not isinstance(raw, dict):
+        raise ValueError(f"Fixture world {path} has an invalid top-level shape")
+    raw_keys = set(raw)
+    unknown_keys = raw_keys - _ALLOWED_WORLD_KEYS
+    if unknown_keys:
+        raise ValueError(f"Fixture world {path} has an invalid top-level shape (unknown keys: {sorted(unknown_keys)})")
+    missing_keys = _REQUIRED_WORLD_KEYS - raw_keys
+    if missing_keys:
+        raise ValueError(
+            f"Fixture world {path} has an invalid top-level shape (missing required keys: {sorted(missing_keys)})"
+        )
+
+
 def _load_world(fixture_set: str) -> FixtureWorld:
     cached = _world_cache.get(fixture_set)
     if cached is not None:
@@ -129,8 +146,7 @@ def _load_world(fixture_set: str) -> FixtureWorld:
         raw = json.loads(path.read_text(encoding="utf-8"))
     except FileNotFoundError as exc:
         raise ValueError(f"Unknown eval fixture set {fixture_set!r}") from exc
-    if not isinstance(raw, dict) or set(raw) != {"format_version", "fixture_set", "initial_state", "interactions"}:
-        raise ValueError(f"Fixture world {path} has an invalid top-level shape")
+    _validate_world_shape(raw, path=path)
     format_version = raw["format_version"]
     if format_version not in _SUPPORTED_FORMAT_VERSIONS:
         raise ValueError(f"Fixture world {path} has unsupported format_version {format_version!r}")
@@ -172,6 +188,33 @@ async def _session_for(world: FixtureWorld, conversation_id: str) -> _FixtureSes
         else:
             session.last_access_at = now
         return session
+
+
+async def get_fixture_account_snapshot(
+    *,
+    fixture_set: str,
+    conversation_id: str,
+    account_id: str,
+) -> dict[str, Any] | None:
+    """Return the fixture session account entry for ``account_id``, if present."""
+    try:
+        world = _load_world(fixture_set)
+    except ValueError:
+        return None
+    session = await _session_for(world, conversation_id)
+    async with session.lock:
+        accounts = session.state.get("accounts")
+        if not isinstance(accounts, dict):
+            return None
+        account_key = resolve_fixture_account_key(account_id, accounts=accounts)
+        if account_key is None:
+            return None
+        account = accounts.get(account_key)
+        if not isinstance(account, dict):
+            return None
+        snapshot = copy.deepcopy(account)
+        snapshot["_fixture_account_key"] = account_key
+        return snapshot
 
 
 def _argument_text(value: Any) -> str:
@@ -395,5 +438,6 @@ __all__ = [
     "FixtureWorld",
     "dispatch_fixture_tool",
     "fixture_state_snapshot",
+    "get_fixture_account_snapshot",
     "reset_fixture_runtime_for_testing",
 ]

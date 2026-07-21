@@ -291,6 +291,7 @@ def tool_runtime_scope(runtime: ToolRuntimeContext) -> Iterator[None]:
 
     from framework.context.tool_context import (
         current_agent_id,
+        current_conversation_id,
         current_interactive_client,
         current_request_cache,
     )
@@ -317,6 +318,7 @@ def tool_runtime_scope(runtime: ToolRuntimeContext) -> Iterator[None]:
     cache_token = current_request_cache.set(request_cache)
     interactive_token = current_interactive_client.set(runtime.client.interactive)
     agent_token = current_agent_id.set(runtime.identity.agent_id)
+    conversation_token = current_conversation_id.set(runtime.conversation.conversation_id)
     try:
         with fixture_scope(runtime.client.eval_fixture_set):
             yield
@@ -326,6 +328,7 @@ def tool_runtime_scope(runtime: ToolRuntimeContext) -> Iterator[None]:
                 request_cache[key] = value
             else:
                 request_cache.pop(key, None)
+        current_conversation_id.reset(conversation_token)
         current_agent_id.reset(agent_token)
         current_interactive_client.reset(interactive_token)
         current_request_cache.reset(cache_token)

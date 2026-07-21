@@ -1119,6 +1119,16 @@ class Tool(Executable):
     ) -> Any:
         """Dispatch fixtures before any concrete tool implementation can perform I/O."""
         if runtime.client.eval_fixture_set is not None:
+            from framework.evals.live_tools import is_live_external_tool
+
+            if is_live_external_tool(self.name):
+                return await self._execute_live_with_retry(
+                    validated_args,
+                    context,
+                    runtime,
+                    execution_timeout_override=execution_timeout_override,
+                )
+
             from framework.evals.dispatcher import dispatch_fixture_tool
 
             return await dispatch_fixture_tool(
@@ -1668,7 +1678,12 @@ class Tool(Executable):
         """Check if this tool requires approval."""
         return self.approval_config is not None and self.approval_config.enabled
 
-    def _parse_and_validate_input(self, input: str | dict[str, Any]) -> dict[str, Any]:
+    def _parse_and_validate_input(
+        self,
+        input: str | dict[str, Any],
+        *,
+        eval_fixture_set: str | None = None,
+    ) -> dict[str, Any]:
         """Parse input and validate against schema."""
         args = dict(
             parse_tool_input_to_args(
@@ -1678,6 +1693,11 @@ class Tool(Executable):
         )
         for param_name in self._reserved_param_names:
             args.pop(param_name, None)
+
+        if eval_fixture_set is not None:
+            from framework.evals.fixture_accounts import normalize_eval_tool_args
+
+            args = normalize_eval_tool_args(self.name, args)
 
         if self.args_schema is not None:
             validated_args = self.validate_parameters(args)
@@ -1975,9 +1995,6 @@ class Tool(Executable):
             Event.delta with progress updates and final result
         """
         # 1. Parse and validate input
-        validated_args = self._parse_and_validate_input(input)
-
-        # 2. Handle approval if required (per-agent override takes priority)
         approval_override = kwargs.pop("approval_config_override", _UNSET)
         execution_timeout_override = kwargs.pop("execution_timeout_override", _UNSET)
         on_approved = kwargs.pop("on_approved", None)
@@ -1989,6 +2006,13 @@ class Tool(Executable):
             runtime = replace(runtime, cancellation_token=context.cancellation_token)
         elif runtime.cancellation_token is not context.cancellation_token:
             raise ValueError(f"Tool {self.name!r} runtime cancellation_token does not match execution context")
+
+        validated_args = self._parse_and_validate_input(
+            input,
+            eval_fixture_set=runtime.client.eval_fixture_set,
+        )
+
+        # 2. Handle approval if required (per-agent override takes priority)
         approval_terminal_payload = None
         approval_terminal_metadata = None
         if runtime.client.eval_fixture_set is None:
@@ -2152,33 +2176,47 @@ class Tool(Executable):
         never leaks the task — the retry coroutine and any sub-agent loops it
         spawned get cancelled along with this generator.
         """
-        execute_task: asyncio.Task[Any] = asyncio.create_task(
-            self._execute_with_retry(
-                validated_args,
-                context,
-                runtime=runtime,
-                execution_timeout_override=execution_timeout_override,
-            )
-        )
-        try:
-            result = await execute_task
-            # Share a single timeout budget across execution + async-generator consumption.
-            stream_timeout_seconds: float | None = None
-            if _is_async_iterable_result(result):
-                execution_elapsed = time.monotonic() - execution_started_at
-                stream_timeout_seconds = max(0.0, float(self.timeout) - execution_elapsed)
+        from framework.evals.context import live_external_tool_scope
+        from framework.evals.live_tools import is_live_external_tool
 
-            async for event in self._emit_result_events(
-                result,
-                context,
-                timeout_seconds=stream_timeout_seconds,
-            ):
-                yield event
-        finally:
-            if not execute_task.done():
-                execute_task.cancel()
-                with contextlib.suppress(asyncio.CancelledError, Exception):
-                    await execute_task
+        async def _run() -> AsyncGenerator[Event, None]:
+            execute_task: asyncio.Task[Any] = asyncio.create_task(
+                self._execute_with_retry(
+                    validated_args,
+                    context,
+                    runtime=runtime,
+                    execution_timeout_override=execution_timeout_override,
+                )
+            )
+            try:
+                result = await execute_task
+                # Share a single timeout budget across execution + async-generator consumption.
+                stream_timeout_seconds: float | None = None
+                if _is_async_iterable_result(result):
+                    execution_elapsed = time.monotonic() - execution_started_at
+                    stream_timeout_seconds = max(0.0, float(self.timeout) - execution_elapsed)
+
+                async for event in self._emit_result_events(
+                    result,
+                    context,
+                    timeout_seconds=stream_timeout_seconds,
+                ):
+                    yield event
+            finally:
+                if not execute_task.done():
+                    execute_task.cancel()
+                    with contextlib.suppress(asyncio.CancelledError, Exception):
+                        await execute_task
+
+        use_live_external_scope = runtime.client.eval_fixture_set is not None and is_live_external_tool(self.name)
+        if use_live_external_scope:
+            with live_external_tool_scope(self.name):
+                async for event in _run():
+                    yield event
+            return
+
+        async for event in _run():
+            yield event
 
     def to_dict(self) -> dict[str, Any]:
         """
