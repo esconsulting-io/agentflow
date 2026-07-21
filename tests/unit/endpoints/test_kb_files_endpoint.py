@@ -1,10 +1,13 @@
+import asyncio
 from datetime import datetime, timezone
+from types import SimpleNamespace
 
 from botocore.exceptions import ClientError
 import pytest
 
 from app.endpoints.knowledge_bases import files as files_endpoint
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
+from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -26,7 +29,7 @@ class _FakeVectorDB:
                 "s3_key": "knowledge_bases/d4e5f6a7-b8c9-0123-defa-345678901234/palantir_competitive_landscape.md",
                 "file_hash": "abc123",
                 "chunk_count": 4,
-                "metadata_file_size": 2048,
+                "indexed_size_bytes": 2048,
                 "created_at": now,
                 "updated_at": now,
             }
@@ -129,6 +132,30 @@ class _UnexpectedS3Lookup:
         raise AssertionError(f"S3 metadata should not be requested for missing key {s3_key!r}")
 
 
+class _StaticVectorDB:
+    def __init__(self, documents: list[dict]) -> None:
+        self.documents = documents
+        self.list_documents_calls = 0
+
+    async def list_documents(self) -> list[dict]:
+        self.list_documents_calls += 1
+        return self.documents
+
+
+def _pgvector_kb(documents: list[dict]):
+    vector_db = _StaticVectorDB(documents)
+    return (
+        SimpleNamespace(
+            _initialized=True,
+            vector_db_type="pgvector",
+            source_type="file",
+            source_paths=[],
+            vector_db=vector_db,
+        ),
+        vector_db,
+    )
+
+
 @pytest.mark.asyncio
 async def test_list_kb_files_tolerates_missing_s3_metadata(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_get_authorized_kb_from_database(_id: str, _current_user) -> _FakeKB:
@@ -166,6 +193,140 @@ async def test_list_kb_files_tolerates_missing_s3_metadata(monkeypatch: pytest.M
             "media_type": "text/markdown",
         }
     ]
+
+
+@pytest.mark.asyncio
+async def test_list_kb_files_uses_authoritative_persisted_size_without_s3_lookup(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2026, 7, 21, tzinfo=timezone.utc)
+    documents = [
+        {
+            "document_id": f"document-{index}",
+            "source_file": f"document-{index}.pdf",
+            "s3_key": f"knowledge_bases/kb/document-{index}.pdf",
+            "metadata_file_size": 2048 + index,
+            "indexed_size_bytes": 1024 + index,
+            "created_at": now,
+            "updated_at": now,
+        }
+        for index in range(2)
+    ]
+    kb, vector_db = _pgvector_kb(documents)
+
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user):
+        return kb
+
+    monkeypatch.setattr(files_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
+    monkeypatch.setattr(files_endpoint, "get_s3_service", lambda _tenant: _UnexpectedS3Lookup())
+
+    response = await files_endpoint.list_kb_files(
+        id="d4e5f6a7-b8c9-0123-defa-345678901234",
+        current_user=_auth_user(),
+    )
+
+    assert vector_db.list_documents_calls == 1
+    assert [file["size_bytes"] for file in response] == [2048, 2049]
+    assert [file["s3_status"] for file in response] == ["uploaded", "uploaded"]
+
+
+class _TrackingS3:
+    def __init__(self, document_count: int) -> None:
+        self.active_calls = 0
+        self.max_active_calls = 0
+        self.requested_keys: list[str] = []
+        self.completed_indexes: list[int] = []
+        self.started = [asyncio.Event() for _ in range(document_count)]
+        self.release = [asyncio.Event() for _ in range(document_count)]
+        self.completed = [asyncio.Event() for _ in range(document_count)]
+
+    async def get_file_metadata(self, s3_key: str) -> dict:
+        index = int(s3_key.rsplit("-", 1)[1].split(".", 1)[0])
+        self.requested_keys.append(s3_key)
+        self.active_calls += 1
+        self.max_active_calls = max(self.max_active_calls, self.active_calls)
+        self.started[index].set()
+        try:
+            await self.release[index].wait()
+            if index == 2:
+                raise ClientError(
+                    {"Error": {"Code": "404", "Message": "Not Found"}},
+                    "HeadObject",
+                )
+            if index == 5:
+                raise OSError("S3 temporarily unavailable")
+            return {"size": 10_000 + index}
+        finally:
+            self.completed_indexes.append(index)
+            self.active_calls -= 1
+            self.completed[index].set()
+
+
+@pytest.mark.asyncio
+async def test_list_kb_files_bounds_parallel_s3_metadata_and_preserves_order_and_partial_failures(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    document_count = DEFAULT_CONCURRENCY_LIMIT + 3
+    now = datetime(2026, 7, 21, tzinfo=timezone.utc)
+    documents = [
+        {
+            "document_id": f"document-{index}",
+            "source_file": f"document-{index}.pdf",
+            "s3_key": f"knowledge_bases/kb/document-{index}.pdf",
+            "indexed_size_bytes": 2000 + index,
+            "created_at": now,
+            "updated_at": now,
+        }
+        for index in range(document_count)
+    ]
+    kb, vector_db = _pgvector_kb(documents)
+    s3_service = _TrackingS3(document_count)
+
+    async def fake_get_authorized_kb_from_database(_id: str, _current_user):
+        return kb
+
+    monkeypatch.setattr(files_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
+    monkeypatch.setattr(files_endpoint, "get_s3_service", lambda _tenant: s3_service)
+
+    response_task = asyncio.create_task(
+        files_endpoint.list_kb_files(
+            id="d4e5f6a7-b8c9-0123-defa-345678901234",
+            current_user=_auth_user(),
+        )
+    )
+
+    first_batch = range(DEFAULT_CONCURRENCY_LIMIT)
+    await asyncio.wait_for(
+        asyncio.gather(*(s3_service.started[index].wait() for index in first_batch)),
+        timeout=1,
+    )
+    assert not s3_service.started[DEFAULT_CONCURRENCY_LIMIT].is_set()
+    for index in reversed(first_batch):
+        s3_service.release[index].set()
+        await s3_service.completed[index].wait()
+
+    remaining = range(DEFAULT_CONCURRENCY_LIMIT, document_count)
+    await asyncio.wait_for(
+        asyncio.gather(*(s3_service.started[index].wait() for index in remaining)),
+        timeout=1,
+    )
+    for index in reversed(remaining):
+        s3_service.release[index].set()
+        await s3_service.completed[index].wait()
+
+    response = await response_task
+
+    assert vector_db.list_documents_calls == 1
+    assert len(s3_service.requested_keys) == document_count
+    assert s3_service.max_active_calls == DEFAULT_CONCURRENCY_LIMIT
+    assert s3_service.completed_indexes == [*reversed(first_batch), *reversed(remaining)]
+    assert [file["document_id"] for file in response] == [f"document-{index}" for index in range(document_count)]
+    assert response[2]["s3_status"] == "missing"
+    assert response[2]["size_bytes"] == 2002
+    assert response[5]["s3_status"] == "unavailable"
+    assert response[5]["size_bytes"] == 2005
+    assert response[0]["s3_status"] == "uploaded"
+    assert response[0]["size_bytes"] == 10_000
 
 
 @pytest.mark.asyncio

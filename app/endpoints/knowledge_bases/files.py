@@ -1,3 +1,4 @@
+import asyncio
 from pathlib import Path as PathLibPath
 
 from botocore.exceptions import BotoCoreError, ClientError
@@ -7,12 +8,14 @@ from app.endpoints.knowledge_bases import logger, router
 from app.endpoints.knowledge_bases.file_metadata import (
     derive_document_file_type,
     derive_document_viewer_media_type,
+    first_document_metadata_int,
     get_document_filename,
     resolve_document_size_bytes,
 )
 from app.endpoints.knowledge_bases.helpers import get_authorized_kb_from_database
 from app.endpoints.knowledge_bases.response_models import KnowledgeBaseDocumentResponse
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
+from config.settings import DEFAULT_CONCURRENCY_LIMIT
 from framework.knowledge.document_source import (
     build_knowledge_base_viewer_locator,
     document_viewer_is_addressable,
@@ -26,16 +29,21 @@ async def _get_s3_file_size(
     *,
     s3_service,
     s3_key: str | None,
+    persisted_size_bytes: int | None,
+    semaphore: asyncio.Semaphore,
 ) -> tuple[int | None, str]:
     if not s3_key:
         return None, "processed"
-    try:
-        s3_metadata = await s3_service.get_file_metadata(s3_key)
-        return int(s3_metadata.get("size", 0) or 0), "uploaded"
-    except (BotoCoreError, ClientError, ConnectionError, TimeoutError, OSError) as e:
-        s3_status = "missing" if is_s3_object_missing_error(e) else "unavailable"
-        logger.debug(f"Could not get S3 metadata for {s3_key}: {e}")
-        return None, s3_status
+    if persisted_size_bytes is not None:
+        return persisted_size_bytes, "uploaded"
+    async with semaphore:
+        try:
+            s3_metadata = await s3_service.get_file_metadata(s3_key)
+            return int(s3_metadata.get("size", 0) or 0), "uploaded"
+        except (BotoCoreError, ClientError, ConnectionError, TimeoutError, OSError) as e:
+            s3_status = "missing" if is_s3_object_missing_error(e) else "unavailable"
+            logger.debug(f"Could not get S3 metadata for {s3_key}: {e}")
+            return None, s3_status
 
 
 @router.get("/{id}/files", response_model=list[KnowledgeBaseDocumentResponse])
@@ -52,13 +60,26 @@ async def list_kb_files(id: str = Path(...), current_user: AuthenticatedPrincipa
     if kb.vector_db_type == "pgvector":
         documents = await kb.vector_db.list_documents()
         s3_service = get_s3_service(current_user.tenant_name)
-
-        for doc in documents:
-            filename = get_document_filename(doc)
-            s3_size_bytes, s3_status = await _get_s3_file_size(
-                s3_service=s3_service,
-                s3_key=doc.get("s3_key"),
+        s3_semaphore = asyncio.Semaphore(DEFAULT_CONCURRENCY_LIMIT)
+        s3_results = await asyncio.gather(
+            *(
+                _get_s3_file_size(
+                    s3_service=s3_service,
+                    s3_key=doc.get("s3_key"),
+                    persisted_size_bytes=first_document_metadata_int(
+                        doc,
+                        "metadata_file_size",
+                        "file_size",
+                        allow_zero=False,
+                    ),
+                    semaphore=s3_semaphore,
+                )
+                for doc in documents
             )
+        )
+
+        for doc, (s3_size_bytes, s3_status) in zip(documents, s3_results, strict=True):
+            filename = get_document_filename(doc)
             size_bytes = resolve_document_size_bytes(doc, s3_size_bytes=s3_size_bytes)
             size_mb = round(size_bytes / (1024 * 1024), 2)
             filepath = str(doc.get("source_file") or doc.get("document_id") or filename)
