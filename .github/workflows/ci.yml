@@ -379,7 +379,7 @@ jobs:
               sys.exit(1)
           "
 
-      - name: Run tests with coverage
+      - name: Run tests
         env:
           DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/syncly
           REDIS_URL: redis://localhost:6379/0
@@ -401,7 +401,6 @@ jobs:
           summary_path = Path(os.environ["GITHUB_STEP_SUMMARY"])
           report_path = Path("test-reports/ci-summary.md")
           junit_path = Path("test-reports/pytest-junit.xml")
-          coverage_path = Path("test-reports/coverage.xml")
 
           summary_lines = ["## CI Test Report", ""]
           detail_lines = []
@@ -424,12 +423,9 @@ jobs:
           tests = failures = errors = skipped = 0
           duration = 0.0
           junit_ok = False
-          coverage_ok = False
-          line_rate = branch_rate = None
           suite_rows = []
           testcase_rows = []
           failure_rows = []
-          package_rows = []
 
           if junit_path.exists():
               try:
@@ -477,35 +473,16 @@ jobs:
               except ET.ParseError:
                   junit_ok = False
 
-          if coverage_path.exists():
-              try:
-                  root = ET.parse(coverage_path).getroot()
-                  line_rate = _safe_float(root.attrib.get("line-rate", 0.0)) * 100.0
-                  branch_rate = _safe_float(root.attrib.get("branch-rate", 0.0)) * 100.0
-                  coverage_ok = True
-
-                  for pkg in root.findall(".//package"):
-                      pkg_name = _escape_cell(pkg.attrib.get("name", "(root)"))
-                      pkg_line_rate = _safe_float(pkg.attrib.get("line-rate", 0.0)) * 100.0
-                      pkg_branch_rate = _safe_float(pkg.attrib.get("branch-rate", 0.0)) * 100.0
-                      package_rows.append((pkg_name, pkg_line_rate, pkg_branch_rate))
-              except ET.ParseError:
-                  coverage_ok = False
-
           passed = max(tests - failures - errors - skipped, 0)
           test_gate = "PASS" if junit_ok and failures == 0 and errors == 0 else ("FAIL" if junit_ok else "WARN")
-          coverage_gate = "PASS" if coverage_ok else "WARN"
-          report_gate = "PASS" if junit_path.exists() and coverage_path.exists() else "WARN"
-          line_rate_display = f"{line_rate:.2f}%" if line_rate is not None else "n/a"
-          branch_rate_display = f"{branch_rate:.2f}%" if branch_rate is not None else "n/a"
+          report_gate = "PASS" if junit_path.exists() else "WARN"
 
           summary_lines.extend(
               [
                   "| Quality Gate | Status | Details |",
                   "|---|---|---|",
                   f"| Test execution | `{test_gate}` | {passed}/{tests} passed, {failures} failures, {errors} errors, {skipped} skipped |",
-                  f"| Coverage report | `{coverage_gate}` | line-rate {line_rate_display}, branch-rate {branch_rate_display} |",
-                  f"| Report artifacts | `{report_gate}` | `pytest-junit.xml`: {'yes' if junit_path.exists() else 'no'}, `coverage.xml`: {'yes' if coverage_path.exists() else 'no'} |",
+                  f"| Report artifact | `{report_gate}` | `pytest-junit.xml`: {'yes' if junit_path.exists() else 'no'} |",
                   "",
                   "| Metric | Value |",
                   "|---|---:|",
@@ -514,8 +491,6 @@ jobs:
                   f"| Skipped tests | {skipped} |",
                   f"| Failed tests | {failures + errors} |",
                   f"| Runtime (s) | {duration:.2f} |",
-                  f"| Coverage line-rate | {line_rate_display} |",
-                  f"| Coverage branch-rate | {branch_rate_display} |",
               ]
           )
 
@@ -574,24 +549,6 @@ jobs:
                   detail_lines.append(f"| _Truncated_ | _Showing first 25 of {len(suite_rows)} suites_ |  |  |  |  |")
               detail_lines.extend(["", "</details>"])
 
-          if package_rows:
-              package_rows.sort(key=lambda row: (row[1], row[0]))
-              detail_lines.extend(
-                  [
-                      "",
-                      "<details>",
-                      "<summary>Lowest coverage packages</summary>",
-                      "",
-                      "| Package | Line-rate | Branch-rate |",
-                      "|---|---:|---:|",
-                  ]
-              )
-              for pkg_name, pkg_line_rate, pkg_branch_rate in package_rows[:20]:
-                  detail_lines.append(f"| `{pkg_name}` | {pkg_line_rate:.2f}% | {pkg_branch_rate:.2f}% |")
-              if len(package_rows) > 20:
-                  detail_lines.append(f"| _Truncated_ | _Showing lowest 20 of {len(package_rows)} packages_ |  |")
-              detail_lines.extend(["", "</details>"])
-
           report = "\n".join(summary_lines + detail_lines) + "\n"
           with summary_path.open("a", encoding="utf-8") as handle:
               handle.write(report)
@@ -606,7 +563,6 @@ jobs:
           name: ci-test-reports
           path: |
             test-reports/pytest-junit.xml
-            test-reports/coverage.xml
             test-reports/ci-summary.md
           if-no-files-found: warn
           retention-days: 14

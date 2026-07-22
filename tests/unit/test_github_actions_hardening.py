@@ -119,7 +119,7 @@ def test_ci_pr_comment_writer_has_matching_issue_permission() -> None:
     assert comment_job["permissions"].get("issues") == "write"
 
 
-def test_ci_uploads_markdown_report_for_comment_job() -> None:
+def test_ci_uploads_junit_and_markdown_reports_for_comment_job() -> None:
     workflow = _workflow("ci.yml")
     upload_steps = [
         step
@@ -129,7 +129,29 @@ def test_ci_uploads_markdown_report_for_comment_job() -> None:
 
     assert upload_steps, "Expected test job to upload report artifacts"
     uploaded_paths = upload_steps[0]["with"]["path"]
+    assert "test-reports/pytest-junit.xml" in uploaded_paths
     assert "test-reports/ci-summary.md" in uploaded_paths
+    assert "coverage" not in uploaded_paths
+
+
+def test_ci_test_reporting_is_junit_only_and_preserves_blocking_selector() -> None:
+    workflow_text = (WORKFLOWS_DIR / "ci.yml").read_text(encoding="utf-8")
+    wrapper_text = Path("scripts/run_ci_tests.sh").read_text(encoding="utf-8")
+
+    assert "coverage.xml" not in workflow_text
+    assert "Coverage report" not in workflow_text
+    assert "Lowest coverage packages" not in workflow_text
+    assert "test-reports/pytest-junit.xml" in workflow_text
+    assert "<summary>Slowest tests</summary>" in workflow_text
+    assert "<summary>Suite breakdown</summary>" in workflow_text
+
+    assert (
+        'CI_TEST_MARK_EXPRESSION="${CI_TEST_MARK_EXPRESSION:-not real_api and not flaky and not slow and not very_slow '
+        'and not live and not component}"'
+    ) in wrapper_text
+    assert '-o "addopts=--strict-markers"' in wrapper_text
+    assert '--junitxml="${CI_REPORT_DIR}/pytest-junit.xml"' in wrapper_text
+    assert "--cov" not in wrapper_text
 
 
 def test_legacy_deploy_workflow_is_manual_only_and_disabled() -> None:

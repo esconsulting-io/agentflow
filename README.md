@@ -81,7 +81,7 @@ High-level pointers:
 The CI path runs through `scripts/run_ci_tests.sh`, which first enforces unconditional skip policy via
 `scripts/check_unconditional_test_skips.py` before running pytest. GitHub Actions verifies `uv.lock`, runs safety,
 bandit, and a lightweight secret scan, runs ruff check plus `ruff format --check` only on changed Python files, gates
-pyright as a zero-error regression check, and publishes JUnit/coverage summaries under `test-reports/`.
+pyright as a zero-error regression check, and publishes JUnit-based test summaries under `test-reports/`.
 
 ```bash
 # Format & lint

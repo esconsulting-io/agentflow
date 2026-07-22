@@ -38,12 +38,9 @@ mkdir -p "${CI_REPORT_DIR}"
 "${PYTHON_CMD[@]}" scripts/check_unconditional_test_skips.py
 
 "${PYTHON_CMD[@]}" -m pytest tests/ \
+  -o "addopts=--strict-markers" \
   -m "${CI_TEST_MARK_EXPRESSION}" \
-  --cov=framework --cov=app --cov=tools \
-  --cov-report=term-missing \
-  --cov-report=xml:"${CI_REPORT_DIR}/coverage.xml" \
   --junitxml="${CI_REPORT_DIR}/pytest-junit.xml" \
-  --cov-fail-under=0 \
   -v --tb=short \
   --timeout=300 \
   "$@"

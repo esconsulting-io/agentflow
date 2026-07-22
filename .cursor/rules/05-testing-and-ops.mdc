@@ -56,8 +56,10 @@ Postgres (`syncly` DB, `agentflow` user) plus Redis, runs `alembic upgrade head`
 delegates to `scripts/run_ci_tests.sh` with `DEV_AUTH_BYPASS=true` and a dummy OpenAI key.
 
 `scripts/run_ci_tests.sh` is the blocking CI pytest selector. By default it runs `tests/` with
-`not real_api and not flaky and not slow and not very_slow and not live and not component`, emits JUnit and coverage
-XML under `test-reports/`, and keeps `--cov-fail-under=0`. The workflow uploads those files as `ci-test-reports` and,
+`not real_api and not flaky and not slow and not very_slow and not live and not component`, overrides the shared
+pytest defaults to retain strict markers without coverage instrumentation, and emits JUnit XML under `test-reports/`.
+The workflow uploads the JUnit report and test summary as
+`ci-test-reports` and,
 for same-repo PRs, updates a PR comment marked `<!-- ci-test-report -->`.
 
 ## Test Quality Standards
