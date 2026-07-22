@@ -203,6 +203,24 @@ async def apply_crm_change_from_artifact(
     )
 
 
+async def apply_crm_batch_change_from_artifact(
+    artifact_id: str = Path(..., description="Artifact ID"),
+    body: _crm_drafts.CrmBatchChangeApplyRequest = Body(...),
+    current_user: AuthenticatedPrincipal = Depends(get_current_user),
+    credentials: HTTPAuthorizationCredentials | None = Depends(security),
+) -> _crm_drafts.CrmBatchChangeApplyResponse:
+    """Apply the authenticated user's reviewed batch CRM update draft."""
+    from app.endpoints import artifacts
+
+    return await _crm_drafts.apply_crm_batch_change(
+        artifact_id=artifact_id,
+        body=body,
+        current_user=current_user,
+        credentials=credentials,
+        require_artifact=artifacts._require_artifact,
+    )
+
+
 async def create_custom_field_from_artifact(
     artifact_id: str = Path(..., description="Artifact ID"),
     body: _crm_drafts.CustomFieldCreateRequest = Body(...),
@@ -274,6 +292,13 @@ async def preview_podcast_voice_route(
 
 ARTIFACT_ACTION_ROUTES: tuple[ArtifactActionRoute, ...] = (
     _route_from_metadata(
+        artifact_type="crm_batch_change",
+        action_names=("apply",),
+        endpoint=apply_crm_batch_change_from_artifact,
+        response_model=_crm_drafts.CrmBatchChangeApplyResponse,
+        summary="Apply a reviewed batch CRM update artifact.",
+    ),
+    _route_from_metadata(
         artifact_type="crm_change",
         action_names=("apply",),
         endpoint=apply_crm_change_from_artifact,
@@ -293,6 +318,13 @@ ARTIFACT_ACTION_ROUTES: tuple[ArtifactActionRoute, ...] = (
         endpoint=schedule_meeting_from_artifact,
         response_model=_meeting_invite.ScheduleMeetingFromArtifactResponse,
         summary="Schedule a reviewed meeting-invite artifact.",
+    ),
+    _route_from_metadata(
+        artifact_type="crm_batch_change",
+        action_names=("discard",),
+        endpoint=discard_reviewed_artifact,
+        response_model=_tool_actions.ArtifactReviewDiscardResponse,
+        summary="Discard a reviewed artifact before its attached tool executes.",
     ),
     _route_from_metadata(
         artifact_type="crm_change",

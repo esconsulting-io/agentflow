@@ -274,37 +274,37 @@ def _search_builtin_name_aliases(object_type: RecordObjectType) -> dict[str, str
     return aliases
 
 
-_DETAIL_FIELDS: dict[RecordObjectType, list[tuple[str, str]]] = {
+_DETAIL_FIELDS: dict[RecordObjectType, list[tuple[str, str, str]]] = {
     "accounts": [
-        ("id", "accountId"),
-        ("name", "accountName"),
-        ("domain", "website"),
-        ("revenue", "revenue"),
-        ("health_flag", "healthFlag"),
-        ("customer_start_date", "customerStartDate"),
-        ("renewal_date", "renewalDate"),
-        ("owner_user_ids", "ownerUserIds"),
-        ("parent_account_id", "parentAccountId"),
-        ("child_account_ids", "childAccountIds"),
+        ("id", "accountId", "accountId"),
+        ("name", "accountName", "accountName"),
+        ("domain", "website", "website"),
+        ("revenue", "revenue", "revenue"),
+        ("health_flag", "healthFlag", "healthFlag"),
+        ("customer_start_date", "customerStartDate", "customerStartDate"),
+        ("renewal_date", "renewalDate", "renewalDate"),
+        ("owner_user_ids", "ownerUserIds", "ownerUserIds"),
+        ("parent_account_id", "parentAccountId", "parentAccountId"),
+        ("child_account_ids", "childAccountIds", "childAccountIds"),
     ],
     "contacts": [
-        ("id", "id"),
-        ("first_name", "firstName"),
-        ("last_name", "lastName"),
-        ("email", "email"),
-        ("title", "title"),
-        ("phone", "phone"),
-        ("account_id", "accountId"),
+        ("id", "id", "contactId"),
+        ("first_name", "firstName", "firstName"),
+        ("last_name", "lastName", "lastName"),
+        ("email", "email", "email"),
+        ("title", "title", "title"),
+        ("phone", "phone", "phone"),
+        ("account_id", "accountId", "accountId"),
     ],
     "opportunities": [
-        ("id", "id"),
-        ("name", "name"),
-        ("stage_name", "stageName"),
-        ("amount", "amount"),
-        ("close_date", "closeDate"),
-        ("account_id", "accountId"),
-        ("is_closed", "isClosed"),
-        ("is_won", "isWon"),
+        ("id", "id", "opportunityId"),
+        ("name", "name", "opportunityName"),
+        ("stage_name", "stageName", "stageName"),
+        ("amount", "amount", "amount"),
+        ("close_date", "closeDate", "closeDate"),
+        ("account_id", "accountId", "accountId"),
+        ("is_closed", "isClosed", "isClosed"),
+        ("is_won", "isWon", "isWon"),
     ],
 }
 
@@ -937,10 +937,17 @@ def _compact_detail_record(
     include_source_record: bool = False,
 ) -> dict[str, Any]:
     out: dict[str, Any] = {"object_type": object_type}
-    for out_key, src_key in _DETAIL_FIELDS[object_type]:
-        val = detail.get(src_key)
-        if val is None and out_key == "id":
+    field_values: dict[str, Any] = {}
+    for out_key, src_key, field_name in _DETAIL_FIELDS[object_type]:
+        if src_key in detail:
+            val = detail[src_key]
+            field_values[field_name] = val
+        elif out_key == "id":
             val = detail.get(DETAIL_ID_VARIABLE_BY_OBJECT[object_type])
+            if val is not None:
+                field_values[field_name] = val
+        else:
+            val = None
         if val is not None:
             out[out_key] = val
     for out_key, src_key in _COMMON_DETAIL_TAIL:
@@ -949,6 +956,28 @@ def _compact_detail_record(
         val = detail.get(src_key)
         if val is not None:
             out[out_key] = val
+    custom_fields = detail.get("customFields")
+    if custom_fields is not None:
+        if not isinstance(custom_fields, dict):
+            raise ToolError(
+                "get_record received invalid customFields", tool_name="get_record", error_type="INVALID_RESULT"
+            )
+        for field_name, field in custom_fields.items():
+            field_name = validate_exact_string(field_name, field_name="customFields key", tool_name="get_record")
+            if field_name in field_values:
+                raise ToolError(
+                    f"get_record received duplicate field `{field_name}`",
+                    tool_name="get_record",
+                    error_type="INVALID_RESULT",
+                )
+            if not isinstance(field, dict) or "value" not in field:
+                raise ToolError(
+                    f"get_record received invalid custom field `{field_name}`",
+                    tool_name="get_record",
+                    error_type="INVALID_RESULT",
+                )
+            field_values[field_name] = field["value"]
+    out["field_values"] = field_values
     return out
 
 

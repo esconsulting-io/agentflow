@@ -20,6 +20,10 @@ BackendRouteMetadata = dict[str, dict[str, Any]]
 ARTIFACT_REVIEW_APPROVAL_SOURCE = "artifact_review"
 
 _BACKEND_ACTION_ROUTE_METADATA: dict[str, BackendRouteMetadata] = {
+    "crm_batch_change": {
+        "apply": {"method": "POST", "path": "/artifacts/{artifact_id}/crm-batch-change/apply"},
+        "discard": {"method": "POST", "path": "/artifacts/{artifact_id}/review/discard"},
+    },
     "crm_change": {
         "apply": {"method": "POST", "path": "/artifacts/{artifact_id}/crm-change/apply"},
         "discard": {"method": "POST", "path": "/artifacts/{artifact_id}/review/discard"},

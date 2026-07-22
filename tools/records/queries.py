@@ -238,11 +238,9 @@ UPSERT_FIELD_OBJECT_VALUE_MUTATION = """
 mutation UpsertFieldObjectValue($input: UpsertFieldObjectValueInput!) {
   upsertFieldObjectValue(input: $input) {
     success
-    outbox {
-      ids
-      status
-      targetSourceSystems
-    }
+    crmWritebackSuccess
+    crmWritebackError
+    esIndexSuccess
   }
 }
 """
@@ -294,21 +292,6 @@ mutation DeleteRecord($input: DeleteRecordInput!) {
 BATCH_CREATE_RECORDS_MUTATION = """
 mutation BatchCreateRecords($input: BatchCreateRecordsInput!) {
   batchCreateRecords(input: $input) {
-    results {
-      index
-      ok
-      id
-      error
-    }
-    succeeded
-    failed
-  }
-}
-"""
-
-BATCH_UPDATE_RECORDS_MUTATION = """
-mutation BatchUpdateRecords($input: BatchUpdateRecordsInput!) {
-  batchUpdateRecords(input: $input) {
     results {
       index
       ok

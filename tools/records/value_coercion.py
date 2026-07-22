@@ -10,15 +10,25 @@ from framework.utils.validation import (
     validate_non_empty_string,
 )
 from tools._record_metadata import load_record_metadata
-from tools.records.field_mapping import _field_options_from_mapping, _find_field_mapping, _lower_string
+from tools.records.field_mapping import (
+    _field_options_from_mapping,
+    _field_requires_options,
+    _find_field_mapping,
+    _lower_string,
+    require_record_metadata_string,
+)
 
 
 def _build_mapping_field_reference(mapping: dict[str, Any]) -> dict[str, Any]:
+    field_uuid = require_record_metadata_string(mapping.get("id"), field_name="field mapping id")
+    name = require_record_metadata_string(mapping.get("name"), field_name="field mapping name")
+    label = require_record_metadata_string(mapping.get("label"), field_name="field mapping label")
+    field_type = require_record_metadata_string(mapping.get("type"), field_name="field mapping type")
     return {
-        "field_uuid": str(mapping.get("id")),
-        "name": mapping.get("name"),
-        "label": mapping.get("label"),
-        "type": mapping.get("type"),
+        "field_uuid": field_uuid,
+        "name": name,
+        "label": label,
+        "type": field_type,
         "category": mapping.get("category"),
         "readonly": mapping.get("readonly"),
         "system_locked": mapping.get("systemLocked"),
@@ -36,11 +46,14 @@ def _build_mapping_field_reference(mapping: dict[str, Any]) -> dict[str, Any]:
 
 
 def _build_builtin_field_reference(field: dict[str, Any]) -> dict[str, Any]:
+    name = require_record_metadata_string(field.get("name"), field_name="built-in field name")
+    label = require_record_metadata_string(field.get("label"), field_name="built-in field label")
+    field_type = require_record_metadata_string(field.get("type"), field_name="built-in field type")
     return {
         "field_uuid": field.get("id"),
-        "name": field.get("name"),
-        "label": field.get("label"),
-        "type": field.get("type"),
+        "name": name,
+        "label": label,
+        "type": field_type,
         "category": field.get("category") or "builtin",
         "readonly": field.get("readonly"),
         "system_locked": field.get("systemLocked"),
@@ -145,7 +158,7 @@ def _field_reference_is_writable(field_reference: dict[str, Any]) -> bool:
         _validate_update_field_reference(field_reference, tool_name="get_record_fields")
     except ToolError:
         return False
-    return True
+    return not (_field_requires_options(field_reference.get("type")) and not field_reference.get("field_options"))
 
 
 def _raise_write_field_validation_error(errors: list[str], *, tool_name: str) -> None:
@@ -333,15 +346,17 @@ def _coerce_update_value(value: Any, field_reference: dict[str, Any], *, tool_na
     temporal_types = {"date", "datetime", "timestamp"}
 
     if field_type in multiselect_types:
-        raw_values = _coerce_multiselect_values(value, tool_name=tool_name)
         if not isinstance(options, list) or len(options) == 0:
-            coerced_values = [
-                validate_non_empty_string(item, field_name="value[]", tool_name=tool_name) for item in raw_values
-            ]
-        else:
-            coerced_values = [
-                _coerce_picklist_option(item, options, field_name, tool_name=tool_name) for item in raw_values
-            ]
+            raise ToolError(
+                f"Picklist field `{field_name}` is missing options in record metadata",
+                tool_name=tool_name,
+                is_retryable=False,
+                error_type="VALIDATION_ERROR",
+            )
+        raw_values = _coerce_multiselect_values(value, tool_name=tool_name)
+        coerced_values = [
+            _coerce_picklist_option(item, options, field_name, tool_name=tool_name) for item in raw_values
+        ]
         return json.dumps(coerced_values, separators=(",", ":"))
 
     if isinstance(value, list):
@@ -349,7 +364,12 @@ def _coerce_update_value(value: Any, field_reference: dict[str, Any], *, tool_na
 
     if (isinstance(options, list) and options) or field_type in picklist_types:
         if not isinstance(options, list) or len(options) == 0:
-            return validate_non_empty_string(value, field_name="value", tool_name=tool_name)
+            raise ToolError(
+                f"Picklist field `{field_name}` is missing options in record metadata",
+                tool_name=tool_name,
+                is_retryable=False,
+                error_type="VALIDATION_ERROR",
+            )
         return _coerce_picklist_option(value, options, field_name, tool_name=tool_name)
 
     if field_type in numeric_types | integer_types:

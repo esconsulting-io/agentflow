@@ -269,7 +269,7 @@ async def test_get_contact_information_compacts_record_keys_and_omits_source_rec
                     "lastName": "Lovelace",
                     "accountId": "acct-1",
                     "sourceRecord": {"raw": "large"},
-                    "customFields": {"persona": "Champion"},
+                    "customFields": {"persona": {"value": "Champion"}},
                     "metrics": {"engagement": 42},
                 }
             }
@@ -291,10 +291,22 @@ async def test_get_contact_information_compacts_record_keys_and_omits_source_rec
         "first_name": "Ada",
         "last_name": "Lovelace",
         "account_id": "acct-1",
-        "custom_fields": {"persona": "Champion"},
+        "custom_fields": {"persona": {"value": "Champion"}},
         "metrics": {"engagement": 42},
+        "field_values": {
+            "contactId": "contact-1",
+            "firstName": "Ada",
+            "lastName": "Lovelace",
+            "accountId": "acct-1",
+            "persona": "Champion",
+        },
     }
-    assert result["account"] == {"object_type": "accounts", "id": "acct-1", "name": "Example"}
+    assert result["account"] == {
+        "object_type": "accounts",
+        "id": "acct-1",
+        "name": "Example",
+        "field_values": {"accountId": "acct-1", "accountName": "Example"},
+    }
     assert "sourceRecord" not in result["contact"]
     assert "source_record" not in result["contact"]
 

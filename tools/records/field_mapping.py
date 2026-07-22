@@ -20,16 +20,8 @@ _RECORD_OBJECT_TYPE_VALUES: frozenset[str] = frozenset(get_args(RecordObjectType
 _OPTION_FIELD_TYPES = frozenset(
     {
         "array",
-        "dropdown",
-        "enum",
-        "multi_picklist",
-        "multi_select",
-        "multipicklist",
         "multiselect",
-        "multiselect_list",
         "picklist",
-        "select",
-        "single_select",
     }
 )
 
@@ -275,51 +267,116 @@ def _custom_field_value_path(field_name: str, field_metadata: dict[str, Any] | N
     return path
 
 
-def _field_options_from_metadata(metadata: Any) -> list[dict[str, Any]] | None:
-    if isinstance(metadata, list):
-        raw_options = metadata
-    elif isinstance(metadata, dict):
-        raw_options = metadata.get("options")
-    else:
+def _field_options_from_metadata(metadata: Any, *, field_name: Any) -> list[dict[str, Any]] | None:
+    if metadata is None:
+        return None
+    if not isinstance(metadata, dict):
+        raise ToolError(
+            f"Field `{field_name}` returned a non-object metadata contract",
+            tool_name="get_record_fields",
+            error_type="INVALID_RESULT",
+        )
+    raw_options = metadata.get("options")
+    if raw_options is None:
         return None
     if not isinstance(raw_options, list):
-        return None
+        raise ToolError(
+            f"Field `{field_name}` returned a non-list options contract",
+            tool_name="get_record_fields",
+            error_type="INVALID_RESULT",
+        )
+    if len(raw_options) == 0:
+        raise ToolError(
+            f"Field `{field_name}` returned an empty options contract",
+            tool_name="get_record_fields",
+            error_type="INVALID_RESULT",
+        )
 
     options: list[dict[str, Any]] = []
-    for raw_option in raw_options:
+    seen_values: set[str] = set()
+    for index, raw_option in enumerate(raw_options):
         if not isinstance(raw_option, dict):
-            continue
-        value = raw_option.get("value")
-        if value is None:
-            continue
+            raise ToolError(
+                f"Field `{field_name}` returned a non-object option at index {index}",
+                tool_name="get_record_fields",
+                error_type="INVALID_RESULT",
+            )
+        unsupported_keys = set(raw_option) - {"value", "label", "color", "icon"}
+        if unsupported_keys:
+            unsupported_key = sorted(unsupported_keys)[0]
+            raise ToolError(
+                f"Field `{field_name}` returned unsupported option field `{unsupported_key}`",
+                tool_name="get_record_fields",
+                error_type="INVALID_RESULT",
+            )
+        value = validate_exact_string(
+            raw_option.get("value"),
+            field_name=f"{field_name}.options[{index}].value",
+            tool_name="get_record_fields",
+        )
+        label = validate_exact_string(
+            raw_option.get("label"),
+            field_name=f"{field_name}.options[{index}].label",
+            tool_name="get_record_fields",
+        )
+        if value in seen_values:
+            raise ToolError(
+                f"Field `{field_name}` returned duplicate option value `{value}`",
+                tool_name="get_record_fields",
+                error_type="INVALID_RESULT",
+            )
+        seen_values.add(value)
         option: dict[str, Any] = {
-            "value": str(value),
-            "label": raw_option.get("label"),
+            "value": value,
+            "label": label,
         }
-        if "color" in raw_option:
-            option["color"] = raw_option.get("color")
-        if "icon" in raw_option:
-            option["icon"] = raw_option.get("icon")
+        for key in ("color", "icon"):
+            optional_value = raw_option.get(key)
+            if optional_value is not None:
+                option[key] = validate_exact_string(
+                    optional_value,
+                    field_name=f"{field_name}.options[{index}].{key}",
+                    tool_name="get_record_fields",
+                )
         options.append(option)
 
-    if len(options) == 0:
-        return None
     return options
 
 
 def _field_options_from_mapping(mapping: dict[str, Any]) -> list[dict[str, Any]] | None:
-    options = mapping.get("options")
-    field_source = options.get("fieldSource") if isinstance(options, dict) else None
-    custom_field_data = field_source.get("customFieldData") if isinstance(field_source, dict) else None
-    for source in (mapping.get("metadata"), options, field_source, custom_field_data):
-        candidates = _field_options_from_metadata(source)
-        if candidates is not None:
-            return candidates
-    return None
+    field_name = require_record_metadata_string(mapping.get("name"), field_name="field mapping name")
+    return _field_options_from_metadata(mapping.get("metadata"), field_name=field_name)
 
 
 def _field_requires_options(field_type: Any) -> bool:
-    return isinstance(field_type, str) and field_type.lower() in _OPTION_FIELD_TYPES
+    try:
+        exact_field_type = validate_exact_string(
+            field_type,
+            field_name="field type",
+            tool_name="get_record_fields",
+        )
+    except ToolError as exc:
+        raise ToolError(
+            "Record metadata returned an invalid field type",
+            tool_name="get_record_fields",
+            error_type="INVALID_RESULT",
+        ) from exc
+    return exact_field_type in _OPTION_FIELD_TYPES
+
+
+def require_record_metadata_string(value: Any, *, field_name: str) -> str:
+    try:
+        return validate_exact_string(
+            value,
+            field_name=field_name,
+            tool_name="get_record_fields",
+        )
+    except ToolError as exc:
+        raise ToolError(
+            f"Record metadata returned an invalid {field_name}",
+            tool_name="get_record_fields",
+            error_type="INVALID_RESULT",
+        ) from exc
 
 
 def _require_picklist_options(field_name: Any, options: list[dict[str, Any]] | None) -> list[dict[str, Any]]:
@@ -332,13 +389,17 @@ def _require_picklist_options(field_name: Any, options: list[dict[str, Any]] | N
 
 
 def _compact_field_mapping(mapping: dict[str, Any]) -> dict[str, Any]:
+    field_id = require_record_metadata_string(mapping.get("id"), field_name="field mapping id")
+    field_name = require_record_metadata_string(mapping.get("name"), field_name="field mapping name")
+    field_label = require_record_metadata_string(mapping.get("label"), field_name="field mapping label")
+    field_type = require_record_metadata_string(mapping.get("type"), field_name="field mapping type")
     readonly = mapping.get("readonly")
     is_metric = _is_metric_mapping(mapping)
     field_data: dict[str, Any] = {
-        "id": mapping.get("id"),
-        "name": mapping.get("name"),
-        "label": mapping.get("label"),
-        "type": mapping.get("type"),
+        "id": field_id,
+        "name": field_name,
+        "label": field_label,
+        "type": field_type,
         "category": mapping.get("category"),
         "readonly": readonly,
         "system_locked": mapping.get("systemLocked"),
@@ -348,8 +409,8 @@ def _compact_field_mapping(mapping: dict[str, Any]) -> dict[str, Any]:
         "is_metric": is_metric,
     }
     options = _field_options_from_mapping(mapping)
-    if _field_requires_options(mapping.get("type")):
-        options = _require_picklist_options(mapping.get("name") or mapping.get("id"), options)
+    if _field_requires_options(field_type):
+        options = _require_picklist_options(field_name, options)
     if options is not None:
         field_data["options"] = options
     return field_data

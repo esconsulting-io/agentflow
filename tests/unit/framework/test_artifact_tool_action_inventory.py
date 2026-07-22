@@ -40,6 +40,9 @@ def test_artifact_endpoints_do_not_call_public_tools_directly() -> None:
 
 def test_bundled_reviewed_tool_action_inventory_is_declared() -> None:
     expected = {
+        "crm_batch_change": {
+            "apply": ("get_record", "batch_update_records"),
+        },
         "crm_change": {
             "apply": ("get_record", "create_record", "update_record", "delete_record"),
         },

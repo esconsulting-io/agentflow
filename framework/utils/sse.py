@@ -26,6 +26,7 @@ from framework.context.tool_context import get_tenant_id, get_user_id
 from framework.context_usage import public_context_usage_from_metrics
 from framework.logging.enhanced_logger import get_logger
 from framework.security.redaction import redact_text
+from framework.tools.progress import ARTIFACT_RESULT_DELTA_CONTENT_TYPE, ArtifactResultDelta
 from framework.utils.kwargs_utils import build_call_id
 
 logger = get_logger()
@@ -46,7 +47,7 @@ def event_to_base_dict(event: "Event") -> dict[str, Any]:
         "call_id": event.call_id,
         "parent_call_id": event.parent_call_id,
         "root_call_id": event.root_call_id,
-        "content": safe_json_serialize(event.content),
+        "content": _serialize_event_content(event.content),
         "timestamp": event.timestamp.isoformat(),
         "seq": event.seq,  # Sequence number for deterministic ordering
         "metadata": (
@@ -65,6 +66,12 @@ def event_to_base_dict(event: "Event") -> dict[str, Any]:
             else None
         ),
     }
+
+
+def _serialize_event_content(content: Any) -> Any:
+    if isinstance(content, dict) and content.get("type") == ARTIFACT_RESULT_DELTA_CONTENT_TYPE:
+        return ArtifactResultDelta.model_validate(content).model_dump(mode="json", exclude_none=True)
+    return safe_json_serialize(content)
 
 
 def _normalize_content_type(content_type: str | None, content: Any) -> str:

@@ -564,6 +564,11 @@ async def test_artifact_service_user_state_update_passes_only_delta_after_access
         ("automation", {"deleted": False}, ["deleted"]),
         ("automation", {"sync_status": "synced"}, ["sync_status"]),
         ("automation", {"last_error": "Failed"}, ["last_error"]),
+        ("crm_batch_change", {"applied": True}, ["applied"]),
+        ("crm_batch_change", {"applying": True}, ["applying"]),
+        ("crm_batch_change", {"discarded": True}, ["discarded"]),
+        ("crm_batch_change", {"apply_outcome_unknown": True}, ["apply_outcome_unknown"]),
+        ("crm_batch_change", {"batch_result": {}}, ["batch_result"]),
         ("crm_change", {"applied": True}, ["applied"]),
         ("crm_change", {"applying": True}, ["applying"]),
         ("crm_change", {"discarded": True}, ["discarded"]),
@@ -742,6 +747,7 @@ async def test_user_content_update_allows_tool_backed_draft_edits_before_claim(
                 "changes": [
                     {
                         "field": "renewalDate",
+                        "label": "Renewal date",
                         "field_type": "date",
                         "old_value": None,
                         "new_value": "2026-07-31",
@@ -780,6 +786,7 @@ async def test_user_content_update_rejects_tool_backed_edits_after_claim(
                 "changes": [
                     {
                         "field": "renewalDate",
+                        "label": "Renewal date",
                         "field_type": "date",
                         "old_value": None,
                         "new_value": "2026-07-31",

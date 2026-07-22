@@ -11,7 +11,7 @@ import asyncio
 from collections.abc import AsyncIterator
 from typing import Annotated, Any, Literal, cast, get_args
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, field_validator, model_validator
 
 from framework.base_client import depends_on_client
 from framework.decorators import tool
@@ -27,6 +27,17 @@ from framework.utils.validation import (
 from tools._record_metadata import (
     find_field_mapping_or_none,
     load_record_metadata,
+)
+from tools.records.batch_contract import (
+    BATCH_MAX_ITEMS,
+    BATCH_MIN_ITEMS,
+    BATCH_UPDATE_TIMEOUT_SECONDS,
+)
+from tools.records.batch_validation import (
+    BatchRecordUpdate,
+    PreparedBatchRecordUpdate,
+    prepare_batch_record_updates,
+    require_batch_items_count,
 )
 from tools.records.custom_objects import (
     CustomObjectFilterNode,
@@ -59,7 +70,6 @@ from tools.records.field_mapping import (
 from tools.records.queries import (
     BATCH_CREATE_RECORDS_MUTATION,
     BATCH_DELETE_RECORDS_MUTATION,
-    BATCH_UPDATE_RECORDS_MUTATION,
     CREATE_CUSTOM_FIELD_MUTATION,
     CREATE_RECORD_MUTATION,
     DELETE_RECORD_MUTATION,
@@ -98,6 +108,7 @@ from tools.records.views import (
 from tools.records.writeback import writeback_from_outbox
 
 RECORDS_AGENT_NAME = "RecordsAgent"
+_ES_INDEX_UNCONFIRMED_ERROR = "Syncly search index update was not confirmed"
 
 
 logger = get_logger()
@@ -115,8 +126,6 @@ RecordFields = Annotated[
     dict[str, Any],
     Field(min_length=1, description=_RECORD_FIELDS_DESCRIPTION),
 ]
-BATCH_MIN_ITEMS = 2
-BATCH_MAX_ITEMS = 200  # must match BATCH_WRITE_MAX_ITEMS in api/03
 BatchCreateItems = Annotated[
     list[RecordFields],
     Field(
@@ -146,11 +155,45 @@ _API_CUSTOM_FIELD_TYPE: dict[CustomFieldType, str] = {
 }
 
 
-class BatchRecordUpdate(BaseModel):
-    model_config = ConfigDict(extra="forbid")
+class _FieldWritebackPayload(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
 
-    record_id: str = Field(min_length=1, description="Record ID from search_records, list_records, or get_record.")
-    fields: RecordFields
+    success: bool
+    crm_writeback_success: bool | None = Field(alias="crmWritebackSuccess")
+    crm_writeback_error: str | None = Field(alias="crmWritebackError")
+    es_index_success: bool | None = Field(alias="esIndexSuccess")
+
+    @field_validator("crm_writeback_error")
+    @classmethod
+    def validate_exact_error(cls, value: str | None) -> str | None:
+        if value is not None and (not value or value.strip() != value):
+            raise ValueError("crmWritebackError must be a non-empty exact string when present")
+        return value
+
+    @model_validator(mode="after")
+    def validate_outcome(self) -> _FieldWritebackPayload:
+        if self.es_index_success is False:
+            if self.success:
+                raise ValueError("unconfirmed index writes cannot report success")
+            if self.crm_writeback_success is False and self.crm_writeback_error is None:
+                raise ValueError("failed CRM writes require an exact error")
+            if self.crm_writeback_success is not False and self.crm_writeback_error is not None:
+                raise ValueError("confirmed or skipped CRM writes cannot include a writeback error")
+            return self
+        if self.success:
+            if (
+                self.crm_writeback_success is False
+                or self.crm_writeback_error is not None
+                or self.es_index_success is not True
+            ):
+                raise ValueError("successful field writes require a confirmed index update and no writeback error")
+        elif self.crm_writeback_success is True or self.crm_writeback_error is None:
+            raise ValueError("failed field writes require an exact error and cannot confirm CRM writeback")
+        elif self.crm_writeback_success is False and self.es_index_success is not True:
+            raise ValueError("confirmed CRM rejections require a confirmed Syncly index update")
+        elif self.crm_writeback_success is None and self.es_index_success is not None:
+            raise ValueError("uncertain field writes cannot report a confirmed index outcome")
+        return self
 
 
 BatchUpdateItems = Annotated[
@@ -158,7 +201,10 @@ BatchUpdateItems = Annotated[
     Field(
         min_length=BATCH_MIN_ITEMS,
         max_length=BATCH_MAX_ITEMS,
-        description="Two to 200 record_id and canonical field-map pairs. Use update_record for one record.",
+        description=(
+            "Two to 200 record_id and canonical field-map pairs with at most 200 total field writes. "
+            "Use update_record for one record."
+        ),
     ),
 ]
 
@@ -196,23 +242,6 @@ def _record_write_result(
     if include_record:
         result["record"] = payload.get("record")
     return result
-
-
-def _require_batch_items_count(items: list[Any], *, field_name: str, tool_name: str) -> None:
-    if not isinstance(items, list) or len(items) < BATCH_MIN_ITEMS:
-        raise ToolError(
-            f"{field_name} must include at least two items",
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
-    if len(items) > BATCH_MAX_ITEMS:
-        raise ToolError(
-            f"{field_name} cannot include more than {BATCH_MAX_ITEMS} items",
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
 
 
 def _record_name_from_fields(fields: dict[str, Any]) -> str | None:
@@ -615,7 +644,8 @@ async def get_record_fields(object_type: RecordObjectType) -> dict[str, Any]:
     label="Get Record",
     description=(
         "Load a warehouse-backed account, opportunity, or contact detail record by ID. "
-        "Returns {object_type, record: {id, name, custom_fields, metrics, external_ids, ...}}."
+        "Returns {object_type, record: {id, name, field_values, custom_fields, metrics, external_ids, ...}}. "
+        "field_values is keyed by the canonical field names accepted by record write tools."
     ),
     tags=["records", "detail", "graphql"],
     group="Records",
@@ -963,23 +993,38 @@ async def update_record_field(
         },
         tool_name="update_record_field",
     )
-    payload = extract_graphql_payload(
-        response,
-        "upsertFieldObjectValue",
-        tool_name="update_record_field",
-    )
-    if not isinstance(payload, dict) or not payload.get("success"):
+    try:
+        payload = _FieldWritebackPayload.model_validate(
+            extract_graphql_payload(
+                response,
+                "upsertFieldObjectValue",
+                tool_name="update_record_field",
+            )
+        )
+    except ValidationError as exc:
         raise ToolError(
-            f"Failed to update field `{field_reference.get('name')}`",
+            "upsertFieldObjectValue returned an invalid response",
+            tool_name="update_record_field",
+            error_type="INVALID_RESULT",
+        ) from exc
+
+    if not payload.success:
+        if payload.es_index_success is False:
+            raise ToolError(
+                _ES_INDEX_UNCONFIRMED_ERROR,
+                tool_name="update_record_field",
+                error_type="INVALID_RESULT",
+            )
+        raise ToolError(
+            cast(str, payload.crm_writeback_error),
             tool_name="update_record_field",
         )
 
-    outbox = payload.get("outbox")
-    writeback = (
-        {"status": "skipped", "target_crms": [], "ids": []}
-        if outbox is None
-        else writeback_from_outbox(outbox, tool_name="update_record_field")
-    )
+    writeback = {
+        "status": "completed" if payload.crm_writeback_success is True else "skipped",
+        "target_crms": [],
+        "ids": [],
+    }
 
     return {
         "success": True,
@@ -1247,7 +1292,7 @@ async def batch_create_records(object_type: RecordObjectType, records: BatchCrea
     """
     tool_name = "batch_create_records"
     object_type = _validate_object_type(object_type, tool_name=tool_name)
-    _require_batch_items_count(records, field_name="records", tool_name=tool_name)
+    require_batch_items_count(records, field_name="records", tool_name=tool_name)
     valid_records, names_by_index = await _prepare_batch_field_items(
         object_type,
         records,
@@ -1286,11 +1331,13 @@ async def batch_create_records(object_type: RecordObjectType, records: BatchCrea
 @tool(
     name="batch_update_records",
     cache="always",
+    timeout=BATCH_UPDATE_TIMEOUT_SECONDS,
     label="Batch Update Records",
     description=(
-        "Update 2 to 200 records in one approved operation; use update_record for exactly one record. Each field map "
-        "uses canonical field names; local validation is fail-fast before any mutation. Server-side results are "
-        "cached. The LLM-visible "
+        "Update 2 to 200 records with at most 200 total field writes in one approved operation; use update_record "
+        "for exactly one record. Each field map uses canonical field names; local validation is fail-fast before "
+        "any mutation. Each validated field is written through the mapped-field mutation that updates Syncly and "
+        "its connected CRM. Results are cached. The LLM-visible "
         "result is {cache_id, tool_name, summary: {title, subtitle}}. Display details by emitting "
         '<crm_batch_result ref="CACHE_ID"/> on its own line.'
     ),
@@ -1308,58 +1355,111 @@ async def batch_update_records(object_type: RecordObjectType, updates: BatchUpda
         object_type: Plural canonical object type: accounts, contacts, or opportunities.
     """
     tool_name = "batch_update_records"
-    object_type = _validate_object_type(object_type, tool_name=tool_name)
-    _require_batch_items_count(updates, field_name="updates", tool_name=tool_name)
+    object_type, prepared_updates = await prepare_batch_record_updates(object_type, updates)
 
-    valid_updates: list[dict[str, Any]] = []
-    names_by_index: dict[int, str | None] = {}
-    errors: list[str] = []
-    for index, update in enumerate(updates):
-        if isinstance(update, BatchRecordUpdate):
-            raw_record_id = update.record_id
-            fields = update.fields
-        elif isinstance(update, dict):
-            raw_record_id = update.get("record_id")
-            fields = update.get("fields")
-        else:
-            errors.append(f"updates[{index}]: updates[] must be an object")
-            continue
-        names_by_index[index] = _record_name_from_fields(fields) if isinstance(fields, dict) else None
-        try:
-            record_id = validate_exact_string(raw_record_id, field_name="updates[].record_id", tool_name=tool_name)
-            coerced = await _coerce_write_fields(object_type, fields, tool_name=tool_name)
-            valid_updates.append({"recordId": record_id, "fields": coerced})
-        except ToolError as exc:
-            errors.append(f"updates[{index}]: {exc.message}")
-    if errors:
-        raise ToolError(
-            "; ".join(errors),
-            tool_name=tool_name,
-            is_retryable=False,
-            error_type="VALIDATION_ERROR",
-        )
+    semaphore = asyncio.Semaphore(8)
 
-    response = await execute_graphql(
-        "BatchUpdateRecords",
-        BATCH_UPDATE_RECORDS_MUTATION,
-        {"input": {"objectType": object_type, "updates": valid_updates}},
-        tool_name=tool_name,
-    )
-    payload = _require_record_write_payload(
-        extract_graphql_payload(response, "batchUpdateRecords", tool_name=tool_name),
-        tool_name=tool_name,
-    )
-    remote_results = _translate_batch_results(
-        payload.get("results"),
-        names_by_index=names_by_index,
-        requested=len(updates),
-        tool_name=tool_name,
-    )
+    async def update_one_record(update: PreparedBatchRecordUpdate) -> dict[str, Any]:
+        async with semaphore:
+            confirmed_fields: dict[str, Any] = {}
+            try:
+                for field_name, value in update.write_fields.items():
+                    response = await execute_graphql(
+                        "UpsertFieldObjectValue",
+                        UPSERT_FIELD_OBJECT_VALUE_MUTATION,
+                        {
+                            "input": {
+                                "fieldUuid": update.field_ids[field_name],
+                                "objectType": object_type,
+                                "objectUuid": update.record_id,
+                                "value": value,
+                            }
+                        },
+                        tool_name=tool_name,
+                    )
+                    try:
+                        payload = _FieldWritebackPayload.model_validate(
+                            extract_graphql_payload(
+                                response,
+                                "upsertFieldObjectValue",
+                                tool_name=tool_name,
+                            )
+                        )
+                    except ValidationError as exc:
+                        raise ToolError(
+                            "upsertFieldObjectValue returned an invalid response",
+                            tool_name=tool_name,
+                            error_type="INVALID_RESULT",
+                        ) from exc
+                    if payload.success:
+                        confirmed_fields[field_name] = update.reviewed_fields[field_name]
+                        continue
+                    if payload.es_index_success is False:
+                        return {
+                            "index": update.index,
+                            "ok": False,
+                            "outcome_unknown": True,
+                            "id": update.record_id,
+                            "error": _ES_INDEX_UNCONFIRMED_ERROR,
+                            "name": update.record_name,
+                            "fields": confirmed_fields,
+                        }
+                    if payload.crm_writeback_success is False:
+                        confirmed_fields[field_name] = update.reviewed_fields[field_name]
+                        return {
+                            "index": update.index,
+                            "ok": False,
+                            "outcome_unknown": False,
+                            "id": update.record_id,
+                            "error": cast(str, payload.crm_writeback_error),
+                            "name": update.record_name,
+                            "fields": confirmed_fields,
+                        }
+                    return {
+                        "index": update.index,
+                        "ok": False,
+                        "outcome_unknown": True,
+                        "id": update.record_id,
+                        "error": cast(str, payload.crm_writeback_error),
+                        "name": update.record_name,
+                        "fields": confirmed_fields,
+                    }
+            except ToolError as exc:
+                error = validate_exact_string(
+                    exc.message,
+                    field_name="batch record failure",
+                    tool_name=tool_name,
+                )
+                return {
+                    "index": update.index,
+                    "ok": False,
+                    "outcome_unknown": True,
+                    "id": update.record_id,
+                    "error": error,
+                    "name": update.record_name,
+                    "fields": confirmed_fields,
+                }
+            return {
+                "index": update.index,
+                "ok": True,
+                "outcome_unknown": False,
+                "id": update.record_id,
+                "error": None,
+                "name": update.record_name,
+                "fields": confirmed_fields,
+            }
 
-    results = sorted(remote_results, key=lambda result: result["index"])
-    summary = _batch_summary(len(updates), payload, tool_name=tool_name)
+    results = await asyncio.gather(*(update_one_record(update) for update in prepared_updates))
+    succeeded = sum(result["ok"] is True for result in results)
+    outcome_unknown = sum(result["outcome_unknown"] is True for result in results)
+    summary = {
+        "requested": len(updates),
+        "succeeded": succeeded,
+        "failed": len(updates) - succeeded - outcome_unknown,
+        "outcome_unknown": outcome_unknown,
+    }
     return {
-        "success": summary["failed"] == 0,
+        "success": summary["succeeded"] == summary["requested"],
         "object_type": object_type,
         "operation": "update",
         "summary": summary,
@@ -1394,7 +1494,7 @@ async def batch_delete_records(object_type: RecordObjectType, record_ids: BatchR
     """
     tool_name = "batch_delete_records"
     object_type = _validate_object_type(object_type, tool_name=tool_name)
-    _require_batch_items_count(record_ids, field_name="record_ids", tool_name=tool_name)
+    require_batch_items_count(record_ids, field_name="record_ids", tool_name=tool_name)
 
     valid_record_ids: list[str] = []
     errors: list[str] = []

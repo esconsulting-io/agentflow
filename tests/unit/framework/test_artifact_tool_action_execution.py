@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
 import pytest
@@ -99,6 +100,149 @@ async def test_artifact_review_executes_approval_gated_tool_without_second_promp
     )
 
     assert result == {"value": 4}
+
+
+@pytest.mark.asyncio
+async def test_artifact_review_closes_tool_stream_before_return(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    stream_closed = False
+
+    class ClosingTool:
+        name = "artifact_review_requires_approval"
+        auth = None
+        supports_async = True
+        timeout = 60
+        icon = None
+        label = "Closing tool"
+        description = "Tool stream cleanup test."
+        inferred_content_type = None
+        timeline_source = None
+
+        @staticmethod
+        def validate_parameters(arguments: dict) -> dict:
+            return arguments
+
+        @staticmethod
+        async def run(*, runtime, **_kwargs):
+            nonlocal stream_closed
+            try:
+                yield SimpleNamespace(
+                    type=action_execution.EventType.END,
+                    call_id=runtime.execution.call_id,
+                    content={"result": {"value": 4}},
+                )
+            finally:
+                stream_closed = True
+
+    monkeypatch.setattr(action_execution, "get_artifact_tool_action_config", lambda *_args: _config())
+    monkeypatch.setattr(
+        action_execution.ToolService,
+        "get_tool_by_name",
+        AsyncMock(
+            return_value=ToolData(
+                id="tool-1",
+                name="artifact_review_requires_approval",
+                description="Approval-gated test tool.",
+                function_code=None,
+                source="system",
+            )
+        ),
+    )
+    monkeypatch.setattr(action_execution.tool_registry, "get_tool", lambda _name: ClosingTool())
+    monkeypatch.setattr(action_execution, "require_tool_runtime_policy", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        action_execution,
+        "renew_artifact_tool_action_lease",
+        AsyncMock(side_effect=lambda artifact, **_kwargs: artifact),
+    )
+
+    result = await action_execution.execute_artifact_tool(
+        artifact=_artifact(),
+        action_name="execute",
+        tool_name="artifact_review_requires_approval",
+        arguments={"value": 3},
+        tenant_id="tenant-a",
+        user_id="auth0|reviewer",
+    )
+
+    assert result == {"value": 4}
+    assert stream_closed is True
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("content", "message"),
+    [
+        ("failed", "non-object error event"),
+        ({"error_type": "ToolError"}, "invalid error event contract"),
+        (
+            {"error_message": " failed ", "error_type": "ToolError"},
+            "invalid error event contract",
+        ),
+    ],
+)
+async def test_artifact_review_rejects_malformed_error_events(
+    monkeypatch: pytest.MonkeyPatch,
+    content,
+    message: str,
+) -> None:
+    class MalformedErrorTool:
+        name = "artifact_review_requires_approval"
+        auth = None
+        supports_async = True
+        timeout = 60
+        icon = None
+        label = "Malformed error tool"
+        description = "Malformed error event test."
+        inferred_content_type = None
+        timeline_source = None
+
+        @staticmethod
+        def validate_parameters(arguments: dict) -> dict:
+            return arguments
+
+        @staticmethod
+        async def run(*, runtime, **_kwargs):
+            yield SimpleNamespace(
+                type=action_execution.EventType.ERROR,
+                call_id=runtime.execution.call_id,
+                content=content,
+            )
+
+    monkeypatch.setattr(action_execution, "get_artifact_tool_action_config", lambda *_args: _config())
+    monkeypatch.setattr(
+        action_execution.ToolService,
+        "get_tool_by_name",
+        AsyncMock(
+            return_value=ToolData(
+                id="tool-1",
+                name="artifact_review_requires_approval",
+                description="Malformed error event test.",
+                function_code=None,
+                source="system",
+            )
+        ),
+    )
+    monkeypatch.setattr(action_execution.tool_registry, "get_tool", lambda _name: MalformedErrorTool())
+    monkeypatch.setattr(action_execution, "require_tool_runtime_policy", lambda **_kwargs: None)
+    monkeypatch.setattr(
+        action_execution,
+        "renew_artifact_tool_action_lease",
+        AsyncMock(side_effect=lambda artifact, **_kwargs: artifact),
+    )
+
+    with pytest.raises(action_execution.ArtifactToolExecutionError, match=message) as exc_info:
+        await action_execution.execute_artifact_tool(
+            artifact=_artifact(),
+            action_name="execute",
+            tool_name="artifact_review_requires_approval",
+            arguments={"value": 3},
+            tenant_id="tenant-a",
+            user_id="auth0|reviewer",
+        )
+
+    assert exc_info.value.error_type == "INVALID_RESULT"
 
 
 @pytest.mark.asyncio
@@ -342,6 +486,35 @@ async def test_unknown_outcome_does_not_overwrite_completed_state(monkeypatch: p
         "execute_outcome_unknown": None,
         "discarded": None,
     }
+
+
+@pytest.mark.asyncio
+async def test_unknown_outcome_persists_exact_domain_result_without_managed_overwrite(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    unknown = _artifact(state={"completed": None, "executing": False, "execute_outcome_unknown": True})
+    update = AsyncMock(return_value=(unknown, {"executing": True}, True))
+    monkeypatch.setattr(action_execution.ArtifactService, "update_artifact_state_if_matches", update)
+
+    result = await action_execution.mark_artifact_tool_action_outcome_unknown(
+        unknown.id,
+        config=_config(),
+        tool_name="artifact_review_requires_approval",
+        expected_content=unknown.content,
+        result_state={"domain_result": {"status": "unknown"}},
+    )
+
+    assert result is unknown
+    assert update.await_args.args[1]["domain_result"] == {"status": "unknown"}
+
+    with pytest.raises(action_execution.ArtifactToolActionConfigurationError, match="framework-managed"):
+        await action_execution.mark_artifact_tool_action_outcome_unknown(
+            unknown.id,
+            config=_config(),
+            tool_name="artifact_review_requires_approval",
+            expected_content=unknown.content,
+            result_state={"completed": False},
+        )
 
 
 @pytest.mark.asyncio

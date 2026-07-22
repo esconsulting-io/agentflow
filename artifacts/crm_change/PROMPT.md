@@ -26,7 +26,7 @@ Create example:
   <operation>create</operation>
   <object_type>contacts</object_type>
   <record_name>Ada Lovelace</record_name>
-  <changes>[{"field":"firstName","label":"First name","field_type":"text","old_value":null,"new_value":"Ada"},{"field":"lastName","label":"Last name","field_type":"text","old_value":null,"new_value":"Lovelace"},{"field":"email","label":"Email","field_type":"email","old_value":null,"new_value":"ada@example.com"}]</changes>
+  <changes>[{"field":"firstName","label":"First name","field_type":"text","old_value":null,"new_value":"Ada"},{"field":"lastName","label":"Last name","field_type":"text","old_value":null,"new_value":"Lovelace"},{"field":"email","label":"Email","field_type":"text","old_value":null,"new_value":"ada@example.com"}]</changes>
 </crm_change>
 ```
 
@@ -53,9 +53,11 @@ Rules:
 - For option-backed fields, copy `options` as objects containing the exact `value` and `label` returned by
   `get_record_fields`. This metadata lets the reviewer use the correct typed control without changing the write key.
 - Every create/update change includes both `old_value` and `new_value`. Create changes use `old_value: null`.
+- `new_value` uses the exact native JSON shape for its field type: booleans and numbers are native JSON values,
+  `multiselect` is an array of exact option values, `array`/`picklist` is one exact option value, and clearing uses null.
 - Update `old_value` values must come from the current `get_record` result. The backend rejects stale reviewed values.
 - Omit `changes` for delete.
 - Keep non-field prose out of `changes`.
 - `changes`, when present, is a JSON array inside its tag. CRM sync destinations come from the write result, not the draft.
-- One artifact per record. For two or more similar changes, use the batch tools after one confirmation of the list.
+- One artifact per record. For updates to two or more records of the same object type, use one `crm_batch_change` artifact.
 - To revise an existing draft, re-emit the tag with `id="art_xxx"` so it supersedes the prior version.

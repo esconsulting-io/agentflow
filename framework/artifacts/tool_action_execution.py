@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from contextlib import aclosing
 from dataclasses import dataclass
 from datetime import datetime, timezone
 from typing import Any
@@ -267,8 +268,16 @@ async def mark_artifact_tool_action_outcome_unknown(
     config: ArtifactToolActionConfig,
     tool_name: str,
     expected_content: dict[str, Any],
-) -> None:
+    result_state: dict[str, Any] | None = None,
+) -> ArtifactData:
     """Freeze retries when a mutation may have committed without a confirmed response."""
+    if result_state is None:
+        result_state = {}
+    reserved_keys = sorted(config.managed_state_keys.intersection(result_state))
+    if reserved_keys:
+        raise ArtifactToolActionConfigurationError(
+            "Artifact action result_state cannot overwrite framework-managed keys: " + ", ".join(reserved_keys)
+        )
     expected_state: dict[str, Any] = {
         config.completed_state: None,
         config.in_progress_state: True,
@@ -284,6 +293,7 @@ async def mark_artifact_tool_action_outcome_unknown(
             config.outcome_unknown_at_state: datetime.now(timezone.utc).isoformat(),
             config.tool_name_state: tool_name,
             config.approval_source_state: ARTIFACT_REVIEW_APPROVAL_SOURCE,
+            **result_state,
         },
         expected_state,
         expected_content=expected_content,
@@ -291,10 +301,10 @@ async def mark_artifact_tool_action_outcome_unknown(
     if updated is None:
         raise ArtifactToolActionError(f"Artifact {artifact_id} not found")
     if matched:
-        return
+        return updated
     latest_state = updated.state if isinstance(updated.state, dict) else {}
     if latest_state.get(config.completed_state) is True or latest_state.get(config.outcome_unknown_state) is True:
-        return
+        return updated
     raise ArtifactToolActionConflictError(
         "The artifact lifecycle changed before its unknown outcome could be recorded."
     )
@@ -497,40 +507,65 @@ async def execute_artifact_tool(
     )
 
     try:
-        async for event in tool.run(
-            input=validated_arguments,
-            stream=False,
-            runtime=runtime,
-            metadata=metadata,
-            approval_config_override=None,
-        ):
-            if event.type in USER_INTERACTION_EVENT_TYPES:
-                raise ArtifactToolExecutionError(
-                    f"Artifact-reviewed tool {tool_name!r} attempted to start another approval interaction.",
-                    error_type="UNEXPECTED_USER_INTERACTION",
-                )
-            if event.call_id != call_id:
-                continue
-            if event.type == EventType.ERROR:
-                content = event.content if isinstance(event.content, dict) else {}
-                message = content.get("error_message") or content.get("message") or str(event.content)
-                error_type = content.get("error_type")
-                raise ArtifactToolExecutionError(
-                    redact_text(str(message), max_chars=500),
-                    error_type=str(error_type) if error_type else None,
-                )
-            if event.type == EventType.END:
-                if not isinstance(event.content, dict) or "result" not in event.content:
+        async with aclosing(
+            tool.run(
+                input=validated_arguments,
+                stream=False,
+                runtime=runtime,
+                metadata=metadata,
+                approval_config_override=None,
+            )
+        ) as events:
+            async for event in events:
+                if event.type in USER_INTERACTION_EVENT_TYPES:
                     raise ArtifactToolExecutionError(
-                        "Tool execution ended without a result.",
-                        error_type="INVALID_RESULT",
+                        f"Artifact-reviewed tool {tool_name!r} attempted to start another approval interaction.",
+                        error_type="UNEXPECTED_USER_INTERACTION",
                     )
-                return event.content["result"]
+                if event.call_id != call_id:
+                    continue
+                if event.type == EventType.ERROR:
+                    if not isinstance(event.content, dict):
+                        raise ArtifactToolExecutionError(
+                            "Tool execution returned a non-object error event.",
+                            error_type="INVALID_RESULT",
+                        )
+                    message = event.content.get("error_message")
+                    error_type = event.content.get("error_type")
+                    if (
+                        not isinstance(message, str)
+                        or not message
+                        or message.strip() != message
+                        or not isinstance(error_type, str)
+                        or not error_type
+                        or error_type.strip() != error_type
+                    ):
+                        raise ArtifactToolExecutionError(
+                            "Tool execution returned an invalid error event contract.",
+                            error_type="INVALID_RESULT",
+                        )
+                    raise ArtifactToolExecutionError(
+                        redact_text(message, max_chars=500),
+                        error_type=error_type,
+                    )
+                if event.type == EventType.END:
+                    if not isinstance(event.content, dict) or "result" not in event.content:
+                        raise ArtifactToolExecutionError(
+                            "Tool execution ended without a result.",
+                            error_type="INVALID_RESULT",
+                        )
+                    return event.content["result"]
     except ArtifactToolActionError:
         raise
     except Exception as exc:
+        message = str(exc)
+        if not message or message.strip() != message:
+            raise ArtifactToolExecutionError(
+                "Tool execution raised an invalid exception contract.",
+                error_type="INVALID_RESULT",
+            ) from exc
         raise ArtifactToolExecutionError(
-            redact_text(str(exc), max_chars=500) or "Tool execution failed.",
+            redact_text(message, max_chars=500),
             error_type=type(exc).__name__,
         ) from exc
 

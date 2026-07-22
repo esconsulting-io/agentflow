@@ -109,6 +109,20 @@ def test_every_registered_artifact_handles_empty_content(artifact_type: str):
     assert isinstance(preview["title"], str) and preview["title"].strip()
 
 
+@pytest.mark.parametrize(
+    "content",
+    [
+        {"operation": "update"},
+        {"operation": "update", "object_type": "accounts", "records": []},
+        {"operation": "update", "object_type": "accounts", "records": [{"record_id": "acct-1"}]},
+    ],
+)
+def test_crm_batch_change_preview_waits_for_complete_summary_fields(content: dict) -> None:
+    preview = compute_artifact_preview("crm_batch_change", content)
+
+    assert preview == {"title": "Batch CRM update", "subtitle": "Review required"}
+
+
 def test_account_health_preview_includes_agent_context_details():
     content = {
         "account_id": "acct_123",

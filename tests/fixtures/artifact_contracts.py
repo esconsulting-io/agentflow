@@ -55,10 +55,45 @@ MINIMAL_CONTENT_BY_TYPE: dict[str, dict] = {
             {
                 "field": "status",
                 "field_id": "field-status",
+                "label": "Status",
                 "field_type": "text",
                 "old_value": "Inactive",
                 "new_value": "Active",
             }
+        ],
+    },
+    "crm_batch_change": {
+        "operation": "update",
+        "object_type": "accounts",
+        "records": [
+            {
+                "record_id": "acct-123",
+                "record_name": "Acme",
+                "changes": [
+                    {
+                        "field": "status",
+                        "field_id": "field-status",
+                        "label": "Status",
+                        "field_type": "text",
+                        "old_value": "Inactive",
+                        "new_value": "Active",
+                    }
+                ],
+            },
+            {
+                "record_id": "acct-456",
+                "record_name": "Beta",
+                "changes": [
+                    {
+                        "field": "status",
+                        "field_id": "field-status",
+                        "label": "Status",
+                        "field_type": "text",
+                        "old_value": "Inactive",
+                        "new_value": "Active",
+                    }
+                ],
+            },
         ],
     },
     "draft_custom_field": {

@@ -1,4 +1,6 @@
+from datetime import date, datetime
 import json
+import math
 from typing import Any, Literal
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationInfo, field_validator, model_validator
@@ -6,16 +8,23 @@ from pydantic import BaseModel, ConfigDict, Field, JsonValue, ValidationInfo, fi
 CRM_OPTION_FIELD_TYPES = frozenset(
     {
         "array",
-        "dropdown",
-        "enum",
-        "multi_select",
-        "multi_picklist",
-        "multipicklist",
         "multiselect",
-        "multiselect_list",
         "picklist",
-        "select",
-        "single_select",
+    }
+)
+CRM_FIELD_TYPES = frozenset(
+    {
+        "array",
+        "boolean",
+        "currency",
+        "date",
+        "datetime",
+        "integer",
+        "multiselect",
+        "number",
+        "picklist",
+        "string",
+        "text",
     }
 )
 
@@ -24,15 +33,22 @@ class CrmFieldOption(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     value: str = Field(min_length=1)
-    label: str | None = None
+    label: str = Field(min_length=1)
     color: str | None = None
     icon: str | None = None
 
-    @field_validator("value")
+    @field_validator("value", "label")
     @classmethod
-    def validate_value(cls, value: str) -> str:
+    def validate_required_metadata(cls, value: str, info: ValidationInfo) -> str:
         if value.strip() != value:
-            raise ValueError("option value cannot contain surrounding whitespace")
+            raise ValueError(f"option {info.field_name} cannot contain surrounding whitespace")
+        return value
+
+    @field_validator("color", "icon")
+    @classmethod
+    def validate_optional_metadata(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None and (not value or value.strip() != value):
+            raise ValueError(f"option {info.field_name} must be null or a non-empty exact string")
         return value
 
 
@@ -41,20 +57,20 @@ class CrmFieldChange(BaseModel):
 
     field: str = Field(min_length=1)
     field_id: str | None = Field(default=None, min_length=1)
-    label: str | None = None
+    label: str = Field(min_length=1)
     field_type: str = Field(min_length=1)
     options: list[CrmFieldOption] | None = None
     old_value: JsonValue
     new_value: JsonValue
 
-    @field_validator("field", "field_type")
+    @field_validator("field", "label", "field_type")
     @classmethod
     def validate_required_metadata(cls, value: str, info: ValidationInfo) -> str:
         if value.strip() != value:
             raise ValueError(f"{info.field_name} cannot contain surrounding whitespace")
         return value
 
-    @field_validator("field_id", "label")
+    @field_validator("field_id")
     @classmethod
     def validate_optional_metadata(cls, value: str | None, info: ValidationInfo) -> str | None:
         if value is not None and value.strip() != value:
@@ -63,8 +79,61 @@ class CrmFieldChange(BaseModel):
 
     @model_validator(mode="after")
     def validate_options_contract(self) -> "CrmFieldChange":
-        if self.field_type.lower() in CRM_OPTION_FIELD_TYPES and not self.options:
+        if self.field_type not in CRM_FIELD_TYPES:
+            raise ValueError(f"Unsupported exact field_type: {self.field_type}")
+        if self.field_type in CRM_OPTION_FIELD_TYPES and not self.options:
             raise ValueError(f"{self.field_type} fields require options")
+        if self.field_type not in CRM_OPTION_FIELD_TYPES and self.options is not None:
+            raise ValueError(f"{self.field_type} fields cannot include options")
+        if self.options is not None:
+            values = [option.value for option in self.options]
+            if len(values) != len(set(values)):
+                raise ValueError("field options cannot contain duplicate values")
+        value = self.new_value
+        if value is None:
+            return self
+
+        option_values = [] if self.options is None else [option.value for option in self.options]
+        if self.field_type == "multiselect":
+            if not isinstance(value, list):
+                raise ValueError("multiselect new_value must be a native JSON array")
+            if any(not isinstance(item, str) or not item or item.strip() != item for item in value):
+                raise ValueError("multiselect new_value items must be non-empty exact strings")
+            if len(value) != len(set(value)):
+                raise ValueError("multiselect new_value cannot contain duplicates")
+            if any(item not in option_values for item in value):
+                raise ValueError("multiselect new_value must use exact option values")
+            return self
+
+        if self.field_type in {"array", "picklist"}:
+            if not isinstance(value, str) or not value or value.strip() != value:
+                raise ValueError(f"{self.field_type} new_value must be a non-empty exact string")
+            if value not in option_values:
+                raise ValueError(f"{self.field_type} new_value must use an exact option value")
+            return self
+
+        if self.field_type == "boolean":
+            if type(value) is not bool:
+                raise ValueError("boolean new_value must be a native JSON boolean")
+            return self
+
+        if self.field_type in {"currency", "integer", "number"}:
+            if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+                raise ValueError(f"{self.field_type} new_value must be a finite native JSON number")
+            if self.field_type == "integer" and not float(value).is_integer():
+                raise ValueError("integer new_value must be an integer")
+            return self
+
+        if not isinstance(value, str) or not value or value.strip() != value:
+            raise ValueError(f"{self.field_type} new_value must be a non-empty exact string or null")
+        try:
+            if self.field_type == "date":
+                date.fromisoformat(value)
+            elif self.field_type == "datetime":
+                datetime.fromisoformat(f"{value[:-1]}+00:00" if value.endswith("Z") else value)
+        except ValueError as exc:
+            expected = "YYYY-MM-DD" if self.field_type == "date" else "an ISO datetime"
+            raise ValueError(f"{self.field_type} new_value must be {expected}") from exc
         return self
 
 
@@ -81,13 +150,13 @@ class CrmChangeContent(BaseModel):
 
     @field_validator("changes", mode="before")
     @classmethod
-    def parse_json_list_fields(cls, value: Any) -> Any:
-        if isinstance(value, str):
-            try:
-                return json.loads(value)
-            except json.JSONDecodeError:
-                return value
-        return value
+    def decode_changes_transport(cls, value: Any) -> Any:
+        if not isinstance(value, str):
+            return value
+        try:
+            return json.loads(value)
+        except json.JSONDecodeError as exc:
+            raise ValueError("changes must contain a valid JSON array") from exc
 
     @field_validator("record_id")
     @classmethod
@@ -123,4 +192,4 @@ class CrmChangeContent(BaseModel):
         return self
 
 
-__all__ = ["CrmChangeContent", "CrmFieldChange", "CrmFieldOption"]
+__all__ = ["CRM_FIELD_TYPES", "CRM_OPTION_FIELD_TYPES", "CrmChangeContent", "CrmFieldChange", "CrmFieldOption"]

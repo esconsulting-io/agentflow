@@ -1314,6 +1314,7 @@ async def test_update_record_field_resolves_field_id_and_calls_upsert():
                         "id": "17",
                         "name": "renewal_status",
                         "label": "Renewal Status",
+                        "type": "text",
                         "readonly": False,
                         "systemLocked": False,
                         "aggregateChildren": False,
@@ -1325,7 +1326,9 @@ async def test_update_record_field_resolves_field_id_and_calls_upsert():
             {
                 "upsertFieldObjectValue": {
                     "success": True,
-                    "outbox": {"ids": ["outbox-1"], "status": "pending", "targetSourceSystems": ["salesforce"]},
+                    "crmWritebackSuccess": True,
+                    "crmWritebackError": None,
+                    "esIndexSuccess": True,
                 }
             },
         ]
@@ -1343,9 +1346,9 @@ async def test_update_record_field_resolves_field_id_and_calls_upsert():
     assert result["field"]["id"] == "17"
     assert result["value"] == "At Risk"
     assert result["writeback"] == {
-        "status": "pending",
-        "target_crms": ["salesforce"],
-        "ids": ["outbox-1"],
+        "status": "completed",
+        "target_crms": [],
+        "ids": [],
     }
 
     mutation_variables = mock_execute.await_args_list[1].args[2]
@@ -1393,7 +1396,9 @@ async def test_update_record_field_allows_mapped_builtin_and_canonicalizes_pickl
             {
                 "upsertFieldObjectValue": {
                     "success": True,
-                    "outbox": {"ids": ["outbox-2"], "status": "pending", "targetSourceSystems": ["hubspot"]},
+                    "crmWritebackSuccess": True,
+                    "crmWritebackError": None,
+                    "esIndexSuccess": True,
                 }
             },
         ]
@@ -1500,7 +1505,9 @@ async def test_update_record_field_supports_explicit_clear_with_none():
             {
                 "upsertFieldObjectValue": {
                     "success": True,
-                    "outbox": None,
+                    "crmWritebackSuccess": None,
+                    "crmWritebackError": None,
+                    "esIndexSuccess": True,
                 }
             },
         ]
@@ -1518,6 +1525,93 @@ async def test_update_record_field_supports_explicit_clear_with_none():
     assert result["writeback"] == {"status": "skipped", "target_crms": [], "ids": []}
     mutation_variables = mock_execute.await_args_list[1].args[2]
     assert mutation_variables["input"]["value"] is None
+
+
+@pytest.mark.asyncio
+async def test_update_record_field_rejects_failed_connected_crm_writeback():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [
+                    {
+                        "id": "17",
+                        "name": "renewal_status",
+                        "label": "Renewal Status",
+                        "type": "text",
+                        "readonly": False,
+                        "systemLocked": False,
+                        "metadata": {},
+                    }
+                ],
+                "getSynclyObjectDefinition": [],
+            },
+            {
+                "upsertFieldObjectValue": {
+                    "success": False,
+                    "crmWritebackSuccess": False,
+                    "crmWritebackError": "Salesforce rejected the value",
+                    "esIndexSuccess": True,
+                }
+            },
+        ]
+    )
+
+    with (
+        patch_graphql(mock_execute),
+        pytest.raises(ToolError, match="Salesforce rejected the value"),
+    ):
+        await update_record_field(
+            object_type="accounts",
+            record_id="001xx000003DHP0",
+            field_id="17",
+            value="At Risk",
+        )
+
+    assert mock_execute.await_count == 2
+
+
+@pytest.mark.asyncio
+async def test_update_record_field_rejects_malformed_writeback_contract():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [
+                    {
+                        "id": "17",
+                        "name": "renewal_status",
+                        "label": "Renewal Status",
+                        "type": "text",
+                        "readonly": False,
+                        "systemLocked": False,
+                        "metadata": {},
+                    }
+                ],
+                "getSynclyObjectDefinition": [],
+            },
+            {
+                "upsertFieldObjectValue": {
+                    "success": False,
+                    "crmWritebackSuccess": False,
+                    "crmWritebackError": " Salesforce rejected the value ",
+                    "esIndexSuccess": True,
+                }
+            },
+        ]
+    )
+
+    with (
+        patch_graphql(mock_execute),
+        pytest.raises(
+            ToolError,
+            match="upsertFieldObjectValue returned an invalid response",
+        ),
+    ):
+        await update_record_field(
+            object_type="accounts",
+            record_id="001xx000003DHP0",
+            field_id="17",
+            value="At Risk",
+        )
 
 
 @pytest.mark.asyncio
@@ -1769,6 +1863,33 @@ async def test_generic_record_tools_reject_padded_ids_before_graphql():
     mock_execute.assert_not_awaited()
 
 
+def _reviewed_batch_update(
+    record_id: str,
+    fields: dict[str, object],
+    *,
+    record_name: str | None = None,
+    field_ids: dict[str, str] | None = None,
+    field_types: dict[str, str] | None = None,
+) -> dict[str, object]:
+    default_ids = {
+        "stageName": "field-stage",
+        "closeDate": "field-date",
+        "accountName": "field-account-name",
+    }
+    default_types = {
+        "closeDate": "date",
+        "qualified": "boolean",
+    }
+    return {
+        "record_id": record_id,
+        "record_name": record_name or f"Reviewed {record_id}",
+        "fields": fields,
+        "field_ids": field_ids
+        or {field_name: default_ids.get(field_name, f"field-{field_name}") for field_name in fields},
+        "field_types": field_types or {field_name: default_types.get(field_name, "text") for field_name in fields},
+    }
+
+
 @pytest.mark.asyncio
 async def test_batch_update_records_rejects_local_validation_failures_before_mutation():
     mock_execute = AsyncMock(
@@ -1782,14 +1903,96 @@ async def test_batch_update_records_rejects_local_validation_failures_before_mut
         await batch_update_records(
             object_type="opportunities",
             updates=[
-                {"record_id": "opp-1", "fields": {"stageName": "Proposal"}},
-                {"record_id": " opp-2 ", "fields": {"stageName": "Closed Won"}},
-                {"record_id": "opp-3", "fields": {"stageName": "Closed Lost"}},
+                _reviewed_batch_update("opp-1", {"stageName": "Proposal"}),
+                _reviewed_batch_update(" opp-2 ", {"stageName": "Closed Won"}),
+                _reviewed_batch_update("opp-3", {"stageName": "Closed Lost"}),
             ],
         )
 
-    assert "updates[1]: updates[].record_id cannot contain surrounding whitespace" in exc_info.value.message
+    assert (
+        "updates[1]: Value error, batch update metadata must not contain surrounding whitespace"
+        in exc_info.value.message
+    )
     assert "ToolError(" not in exc_info.value.message
+    mock_execute.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_batch_update_records_rejects_more_than_200_field_writes_before_graphql():
+    mock_execute = AsyncMock(side_effect=AssertionError("GraphQL should not run for oversized batches"))
+    updates = [
+        {
+            "record_id": f"acct-{record_index}",
+            "record_name": f"Account {record_index}",
+            "fields": {f"field_{record_index}_{field_index}": field_index for field_index in range(field_count)},
+            "field_ids": {
+                f"field_{record_index}_{field_index}": f"mapping-{record_index}-{field_index}"
+                for field_index in range(field_count)
+            },
+            "field_types": {f"field_{record_index}_{field_index}": "number" for field_index in range(field_count)},
+        }
+        for record_index, field_count in enumerate((100, 101))
+    ]
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="more than 200 total field writes"):
+        await batch_update_records(object_type="accounts", updates=updates)
+
+    mock_execute.assert_not_awaited()
+    assert batch_update_records.timeout == 900
+
+
+@pytest.mark.asyncio
+async def test_batch_update_records_rejects_builtin_fields_without_writeback_mapping():
+    mock_execute = AsyncMock(
+        return_value={
+            "getFieldMappings": [],
+            "getSynclyObjectDefinition": [{"name": "accountName", "label": "Account Name", "type": "text"}],
+        }
+    )
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError) as exc_info:
+        await batch_update_records(
+            object_type="accounts",
+            updates=[
+                _reviewed_batch_update("acct-1", {"accountName": "Acme"}, record_name="Acme"),
+                _reviewed_batch_update("acct-2", {"accountName": "Beta"}, record_name="Beta"),
+            ],
+        )
+
+    assert "no field mapping is available" in exc_info.value.message
+    assert mock_execute.await_count == 1
+    assert mock_execute.await_args.args[0] == "GetRecordFields"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "field_mappings",
+    [
+        [{"id": "field-stage", "name": " stageName ", "label": "Stage", "type": "text"}],
+        [
+            {"id": "field-stage", "name": "stageName", "label": "Stage", "type": "text"},
+            {"id": "field-stage-2", "name": "stageName", "label": "Stage", "type": "text"},
+        ],
+        ["not-an-object"],
+    ],
+)
+async def test_batch_update_records_rejects_malformed_mapping_contract_before_writes(field_mappings):
+    mock_execute = AsyncMock(
+        return_value={
+            "getFieldMappings": field_mappings,
+            "getSynclyObjectDefinition": [],
+        }
+    )
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError):
+        await batch_update_records(
+            object_type="opportunities",
+            updates=[
+                _reviewed_batch_update("opp-1", {"stageName": "Proposal"}),
+                _reviewed_batch_update("opp-2", {"stageName": "Closed Won"}),
+            ],
+        )
+
     assert mock_execute.await_count == 1
 
 
@@ -1858,49 +2061,34 @@ async def test_batch_delete_records_validation_error_uses_plain_message():
 
 
 @pytest.mark.asyncio
-async def test_batch_update_records_rejects_incomplete_remote_results():
+async def test_batch_update_records_uses_mapped_field_upserts_for_each_record():
     mock_execute = AsyncMock(
         side_effect=[
             {
-                "getFieldMappings": [],
-                "getSynclyObjectDefinition": [{"name": "stageName", "label": "Stage", "type": "text"}],
+                "getFieldMappings": [
+                    {
+                        "id": "field-stage",
+                        "name": "stageName",
+                        "label": "Stage",
+                        "type": "text",
+                    }
+                ],
+                "getSynclyObjectDefinition": [],
             },
             {
-                "batchUpdateRecords": {
-                    "results": [{"index": 0, "ok": True, "id": "opp-1", "error": None}],
-                    "succeeded": 2,
-                    "failed": 0,
+                "upsertFieldObjectValue": {
+                    "success": True,
+                    "crmWritebackSuccess": True,
+                    "crmWritebackError": None,
+                    "esIndexSuccess": True,
                 }
             },
-        ]
-    )
-
-    with patch_graphql(mock_execute), pytest.raises(ToolError, match="one result per submitted item"):
-        await batch_update_records(
-            object_type="opportunities",
-            updates=[
-                {"record_id": "opp-1", "fields": {"stageName": "Proposal"}},
-                {"record_id": "opp-2", "fields": {"stageName": "Closed Won"}},
-            ],
-        )
-
-
-@pytest.mark.asyncio
-async def test_batch_update_records_uses_server_summary_counts():
-    mock_execute = AsyncMock(
-        side_effect=[
             {
-                "getFieldMappings": [],
-                "getSynclyObjectDefinition": [{"name": "stageName", "label": "Stage", "type": "text"}],
-            },
-            {
-                "batchUpdateRecords": {
-                    "results": [
-                        {"index": 0, "ok": True, "id": "opp-1", "error": None},
-                        {"index": 1, "ok": True, "id": "opp-2", "error": None},
-                    ],
-                    "succeeded": 1,
-                    "failed": 1,
+                "upsertFieldObjectValue": {
+                    "success": True,
+                    "crmWritebackSuccess": True,
+                    "crmWritebackError": None,
+                    "esIndexSuccess": True,
                 }
             },
         ]
@@ -1910,13 +2098,553 @@ async def test_batch_update_records_uses_server_summary_counts():
         result = await batch_update_records(
             object_type="opportunities",
             updates=[
-                {"record_id": "opp-1", "fields": {"stageName": "Proposal"}},
-                {"record_id": "opp-2", "fields": {"stageName": "Closed Won"}},
+                _reviewed_batch_update("opp-1", {"stageName": "Proposal"}, record_name="Northstar"),
+                _reviewed_batch_update("opp-2", {"stageName": "Closed Won"}, record_name="Acme"),
             ],
         )
 
-    assert result["summary"] == {"requested": 2, "succeeded": 1, "failed": 1}
+    assert result["success"] is True
+    assert result["summary"] == {"requested": 2, "succeeded": 2, "failed": 0, "outcome_unknown": 0}
+    assert [row["id"] for row in result["results"]] == ["opp-1", "opp-2"]
+    assert [row["name"] for row in result["results"]] == ["Northstar", "Acme"]
+    mutation_calls = [call for call in mock_execute.await_args_list if call.args[0] == "UpsertFieldObjectValue"]
+    assert len(mutation_calls) == 2
+    assert {call.args[2]["input"]["objectUuid"] for call in mutation_calls} == {"opp-1", "opp-2"}
+    assert all(call.args[2]["input"]["fieldUuid"] == "field-stage" for call in mutation_calls)
+
+
+@pytest.mark.asyncio
+async def test_batch_update_records_reports_reviewed_values_not_api_wire_encoding():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [
+                    {
+                        "id": "field-qualified",
+                        "name": "qualified",
+                        "label": "Qualified",
+                        "type": "boolean",
+                    }
+                ],
+                "getSynclyObjectDefinition": [],
+            },
+            {
+                "upsertFieldObjectValue": {
+                    "success": True,
+                    "crmWritebackSuccess": True,
+                    "crmWritebackError": None,
+                    "esIndexSuccess": True,
+                }
+            },
+            {
+                "upsertFieldObjectValue": {
+                    "success": True,
+                    "crmWritebackSuccess": True,
+                    "crmWritebackError": None,
+                    "esIndexSuccess": True,
+                }
+            },
+        ]
+    )
+
+    with patch_graphql(mock_execute):
+        result = await batch_update_records(
+            object_type="opportunities",
+            updates=[
+                _reviewed_batch_update("opp-1", {"qualified": True}),
+                _reviewed_batch_update("opp-2", {"qualified": False}),
+            ],
+        )
+
+    mutation_calls = [call for call in mock_execute.await_args_list if call.args[0] == "UpsertFieldObjectValue"]
+    assert [call.args[2]["input"]["value"] for call in mutation_calls] == ["true", "false"]
+    assert [row["fields"] for row in result["results"]] == [
+        {"qualified": True},
+        {"qualified": False},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_batch_update_records_rejects_non_native_reviewed_values_before_writes():
+    mock_execute = AsyncMock(
+        return_value={
+            "getFieldMappings": [
+                {
+                    "id": "field-qualified",
+                    "name": "qualified",
+                    "label": "Qualified",
+                    "type": "boolean",
+                }
+            ],
+            "getSynclyObjectDefinition": [],
+        }
+    )
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="boolean new_value must be a native JSON boolean"):
+        await batch_update_records(
+            object_type="opportunities",
+            updates=[
+                _reviewed_batch_update("opp-1", {"qualified": "true"}),
+                _reviewed_batch_update("opp-2", {"qualified": False}),
+            ],
+        )
+
+    assert mock_execute.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_batch_update_records_does_not_stringify_unexpected_write_errors():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [
+                    {"id": "field-stage", "name": "stageName", "label": "Stage", "type": "text"},
+                ],
+                "getSynclyObjectDefinition": [],
+            },
+            RuntimeError("unexpected transport contract"),
+            RuntimeError("unexpected transport contract"),
+        ]
+    )
+
+    with patch_graphql(mock_execute), pytest.raises(RuntimeError, match="unexpected transport contract"):
+        await batch_update_records(
+            object_type="opportunities",
+            updates=[
+                _reviewed_batch_update("opp-1", {"stageName": "Proposal"}),
+                _reviewed_batch_update("opp-2", {"stageName": "Closed Won"}),
+            ],
+        )
+
+
+@pytest.mark.asyncio
+async def test_batch_update_records_rejects_field_mapping_changed_after_review_before_writes():
+    mock_execute = AsyncMock(
+        return_value={
+            "getFieldMappings": [
+                {
+                    "id": "field-stage-current",
+                    "name": "stageName",
+                    "label": "Stage",
+                    "type": "text",
+                }
+            ],
+            "getSynclyObjectDefinition": [],
+        }
+    )
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="field mapping changed after review"):
+        await batch_update_records(
+            object_type="opportunities",
+            updates=[
+                {
+                    "record_id": "opp-1",
+                    "record_name": "Northstar",
+                    "fields": {"stageName": "Proposal"},
+                    "field_ids": {"stageName": "field-stage-reviewed"},
+                    "field_types": {"stageName": "text"},
+                },
+                {
+                    "record_id": "opp-2",
+                    "record_name": "Acme",
+                    "fields": {"stageName": "Closed Won"},
+                    "field_ids": {"stageName": "field-stage-reviewed"},
+                    "field_types": {"stageName": "text"},
+                },
+            ],
+        )
+
+    assert mock_execute.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_batch_update_records_rejects_field_type_changed_after_review_before_writes():
+    mock_execute = AsyncMock(
+        return_value={
+            "getFieldMappings": [
+                {
+                    "id": "field-stage",
+                    "name": "stageName",
+                    "label": "Stage",
+                    "type": "picklist",
+                    "metadata": {
+                        "options": [
+                            {"value": "Proposal", "label": "Proposal"},
+                            {"value": "Closed Won", "label": "Closed Won"},
+                        ]
+                    },
+                }
+            ],
+            "getSynclyObjectDefinition": [],
+        }
+    )
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError, match="field type changed after review"):
+        await batch_update_records(
+            object_type="opportunities",
+            updates=[
+                _reviewed_batch_update(
+                    "opp-1",
+                    {"stageName": "Proposal"},
+                    field_types={"stageName": "text"},
+                ),
+                _reviewed_batch_update(
+                    "opp-2",
+                    {"stageName": "Closed Won"},
+                    field_types={"stageName": "text"},
+                ),
+            ],
+        )
+
+    assert mock_execute.await_count == 1
+
+
+@pytest.mark.asyncio
+async def test_batch_update_records_waits_for_sibling_writes_and_reports_unknown_outcome():
+    sibling_started = asyncio.Event()
+    release_sibling = asyncio.Event()
+
+    async def graphql_result(operation, _query, variables=None, **_kwargs):
+        if operation == "GetRecordFields":
+            return {
+                "getFieldMappings": [
+                    {"id": "field-stage", "name": "stageName", "label": "Stage", "type": "text"},
+                ],
+                "getSynclyObjectDefinition": [],
+            }
+        if variables["input"]["objectUuid"] == "opp-1":
+            await sibling_started.wait()
+            raise ToolError("GraphQL transport failed", tool_name="batch_update_records")
+        sibling_started.set()
+        await release_sibling.wait()
+        return {
+            "upsertFieldObjectValue": {
+                "success": True,
+                "crmWritebackSuccess": True,
+                "crmWritebackError": None,
+                "esIndexSuccess": True,
+            }
+        }
+
+    mock_execute = AsyncMock(side_effect=graphql_result)
+    with patch_graphql(mock_execute):
+        batch_task = asyncio.create_task(
+            batch_update_records(
+                object_type="opportunities",
+                updates=[
+                    _reviewed_batch_update("opp-1", {"stageName": "Proposal"}),
+                    _reviewed_batch_update("opp-2", {"stageName": "Closed Won"}),
+                ],
+            )
+        )
+        await sibling_started.wait()
+        await asyncio.sleep(0)
+        assert batch_task.done() is False
+
+        release_sibling.set()
+        result = await batch_task
+
+    assert result["summary"] == {"requested": 2, "succeeded": 1, "failed": 0, "outcome_unknown": 1}
+    assert result["results"][0]["outcome_unknown"] is True
+    assert result["results"][0]["error"] == "GraphQL transport failed"
+
+
+@pytest.mark.asyncio
+async def test_batch_update_records_reports_explicit_crm_writeback_failure():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [
+                    {
+                        "id": "field-stage",
+                        "name": "stageName",
+                        "label": "Stage",
+                        "type": "text",
+                    }
+                ],
+                "getSynclyObjectDefinition": [],
+            },
+            {
+                "upsertFieldObjectValue": {
+                    "success": True,
+                    "crmWritebackSuccess": True,
+                    "crmWritebackError": None,
+                    "esIndexSuccess": True,
+                }
+            },
+            {
+                "upsertFieldObjectValue": {
+                    "success": False,
+                    "crmWritebackSuccess": False,
+                    "crmWritebackError": "Salesforce rejected the value",
+                    "esIndexSuccess": True,
+                }
+            },
+        ]
+    )
+
+    with patch_graphql(mock_execute):
+        result = await batch_update_records(
+            object_type="opportunities",
+            updates=[
+                _reviewed_batch_update("opp-1", {"stageName": "Proposal"}),
+                _reviewed_batch_update("opp-2", {"stageName": "Closed Won"}),
+            ],
+        )
+
+    assert result["summary"] == {"requested": 2, "succeeded": 1, "failed": 1, "outcome_unknown": 0}
     assert result["success"] is False
+    assert result["results"][1]["error"] == "Salesforce rejected the value"
+    assert result["results"][1]["fields"] == {"stageName": "Closed Won"}
+
+
+@pytest.mark.asyncio
+async def test_batch_update_records_reports_confirmed_fields_when_one_record_is_partially_written():
+    def graphql_result(operation, _query, variables, **_kwargs):
+        if operation == "GetRecordFields":
+            return {
+                "getFieldMappings": [
+                    {"id": "field-stage", "name": "stageName", "label": "Stage", "type": "text"},
+                    {"id": "field-date", "name": "closeDate", "label": "Close date", "type": "date"},
+                ],
+                "getSynclyObjectDefinition": [],
+            }
+        mutation_input = variables["input"]
+        if mutation_input["objectUuid"] == "opp-1" and mutation_input["fieldUuid"] == "field-date":
+            return {
+                "upsertFieldObjectValue": {
+                    "success": False,
+                    "crmWritebackSuccess": False,
+                    "crmWritebackError": "Salesforce rejected the close date",
+                    "esIndexSuccess": True,
+                }
+            }
+        return {
+            "upsertFieldObjectValue": {
+                "success": True,
+                "crmWritebackSuccess": True,
+                "crmWritebackError": None,
+                "esIndexSuccess": True,
+            }
+        }
+
+    mock_execute = AsyncMock(side_effect=graphql_result)
+    with patch_graphql(mock_execute):
+        result = await batch_update_records(
+            object_type="opportunities",
+            updates=[
+                _reviewed_batch_update(
+                    "opp-1",
+                    {"stageName": "Proposal", "closeDate": "2027-09-01"},
+                ),
+                _reviewed_batch_update("opp-2", {"stageName": "Closed Won"}),
+            ],
+        )
+
+    assert result["summary"] == {"requested": 2, "succeeded": 1, "failed": 1, "outcome_unknown": 0}
+    assert result["results"][0] == {
+        "index": 0,
+        "ok": False,
+        "outcome_unknown": False,
+        "id": "opp-1",
+        "error": "Salesforce rejected the close date",
+        "name": "Reviewed opp-1",
+        "fields": {"stageName": "Proposal", "closeDate": "2027-09-01"},
+    }
+    assert result["results"][1]["fields"] == {"stageName": "Closed Won"}
+
+
+@pytest.mark.asyncio
+async def test_batch_update_records_accepts_confirmed_syncly_write_without_external_crm():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [
+                    {
+                        "id": "field-stage",
+                        "name": "stageName",
+                        "label": "Stage",
+                        "type": "text",
+                    }
+                ],
+                "getSynclyObjectDefinition": [],
+            },
+            {
+                "upsertFieldObjectValue": {
+                    "success": True,
+                    "crmWritebackSuccess": None,
+                    "crmWritebackError": None,
+                    "esIndexSuccess": True,
+                }
+            },
+            {
+                "upsertFieldObjectValue": {
+                    "success": True,
+                    "crmWritebackSuccess": True,
+                    "crmWritebackError": None,
+                    "esIndexSuccess": True,
+                }
+            },
+        ]
+    )
+
+    with patch_graphql(mock_execute):
+        result = await batch_update_records(
+            object_type="opportunities",
+            updates=[
+                _reviewed_batch_update("opp-1", {"stageName": "Proposal"}),
+                _reviewed_batch_update("opp-2", {"stageName": "Closed Won"}),
+            ],
+        )
+
+    assert result["summary"] == {"requested": 2, "succeeded": 2, "failed": 0, "outcome_unknown": 0}
+    assert result["success"] is True
+    assert result["results"][0]["outcome_unknown"] is False
+    assert result["results"][0]["fields"] == {"stageName": "Proposal"}
+
+
+@pytest.mark.asyncio
+async def test_batch_update_records_reports_uncertain_api_failure_as_unknown():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [
+                    {
+                        "id": "field-stage",
+                        "name": "stageName",
+                        "label": "Stage",
+                        "type": "text",
+                    }
+                ],
+                "getSynclyObjectDefinition": [],
+            },
+            {
+                "upsertFieldObjectValue": {
+                    "success": False,
+                    "crmWritebackSuccess": None,
+                    "crmWritebackError": "Field update failed after mutation began",
+                    "esIndexSuccess": None,
+                }
+            },
+            {
+                "upsertFieldObjectValue": {
+                    "success": True,
+                    "crmWritebackSuccess": True,
+                    "crmWritebackError": None,
+                    "esIndexSuccess": True,
+                }
+            },
+        ]
+    )
+
+    with patch_graphql(mock_execute):
+        result = await batch_update_records(
+            object_type="opportunities",
+            updates=[
+                _reviewed_batch_update("opp-1", {"stageName": "Proposal"}),
+                _reviewed_batch_update("opp-2", {"stageName": "Closed Won"}),
+            ],
+        )
+
+    assert result["summary"] == {"requested": 2, "succeeded": 1, "failed": 0, "outcome_unknown": 1}
+    assert result["results"][0]["outcome_unknown"] is True
+    assert result["results"][0]["error"] == "Field update failed after mutation began"
+
+
+@pytest.mark.asyncio
+async def test_batch_update_records_reports_unconfirmed_index_as_unknown():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [
+                    {
+                        "id": "field-stage",
+                        "name": "stageName",
+                        "label": "Stage",
+                        "type": "text",
+                    }
+                ],
+                "getSynclyObjectDefinition": [],
+            },
+            {
+                "upsertFieldObjectValue": {
+                    "success": False,
+                    "crmWritebackSuccess": True,
+                    "crmWritebackError": None,
+                    "esIndexSuccess": False,
+                }
+            },
+            {
+                "upsertFieldObjectValue": {
+                    "success": True,
+                    "crmWritebackSuccess": True,
+                    "crmWritebackError": None,
+                    "esIndexSuccess": True,
+                }
+            },
+        ]
+    )
+
+    with patch_graphql(mock_execute):
+        result = await batch_update_records(
+            object_type="opportunities",
+            updates=[
+                _reviewed_batch_update("opp-1", {"stageName": "Proposal"}),
+                _reviewed_batch_update("opp-2", {"stageName": "Closed Won"}),
+            ],
+        )
+
+    assert result["summary"] == {"requested": 2, "succeeded": 1, "failed": 0, "outcome_unknown": 1}
+    assert result["results"][0]["outcome_unknown"] is True
+    assert result["results"][0]["error"] == "Syncly search index update was not confirmed"
+
+
+@pytest.mark.asyncio
+async def test_batch_update_records_does_not_repair_malformed_crm_rejection():
+    mock_execute = AsyncMock(
+        side_effect=[
+            {
+                "getFieldMappings": [
+                    {
+                        "id": "field-stage",
+                        "name": "stageName",
+                        "label": "Stage",
+                        "type": "text",
+                    }
+                ],
+                "getSynclyObjectDefinition": [],
+            },
+            {
+                "upsertFieldObjectValue": {
+                    "success": True,
+                    "crmWritebackSuccess": False,
+                    "crmWritebackError": "  Salesforce rejected the stage transition\n",
+                    "esIndexSuccess": True,
+                }
+            },
+            {
+                "upsertFieldObjectValue": {
+                    "success": True,
+                    "crmWritebackSuccess": True,
+                    "crmWritebackError": None,
+                    "esIndexSuccess": True,
+                }
+            },
+        ]
+    )
+
+    with patch_graphql(mock_execute):
+        result = await batch_update_records(
+            object_type="opportunities",
+            updates=[
+                _reviewed_batch_update("opp-1", {"stageName": "Proposal"}),
+                _reviewed_batch_update("opp-2", {"stageName": "Closed Won"}),
+            ],
+        )
+
+    assert result["summary"] == {"requested": 2, "succeeded": 1, "failed": 0, "outcome_unknown": 1}
+    assert result["results"][0]["outcome_unknown"] is True
+    assert result["results"][0]["error"] == "upsertFieldObjectValue returned an invalid response"
 
 
 @pytest.mark.asyncio
@@ -2127,7 +2855,7 @@ async def test_get_record_fields_enriches_builtin_fields_with_matching_mapping_o
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("field_type", ["picklist", "multi_picklist"])
+@pytest.mark.parametrize("field_type", ["picklist", "multiselect"])
 async def test_get_record_fields_rejects_option_field_mapping_without_options(field_type):
     mock_execute = AsyncMock(
         return_value={
@@ -2161,6 +2889,45 @@ async def test_get_record_fields_rejects_option_field_mapping_without_options(fi
 
 
 @pytest.mark.asyncio
+async def test_get_record_fields_rejects_mapping_without_owner_id():
+    mock_execute = AsyncMock(
+        return_value={
+            "getFieldMappings": [
+                {
+                    "name": "renewalDate",
+                    "label": "Renewal Date",
+                    "type": "date",
+                    "readonly": False,
+                }
+            ],
+            "getSynclyObjectDefinition": [],
+        }
+    )
+
+    with (
+        patch_graphql(mock_execute),
+        pytest.raises(
+            ToolError,
+            match="Record metadata returned an invalid field mapping id",
+        ),
+    ):
+        await get_record_fields(object_type="accounts")
+
+
+@pytest.mark.parametrize("field_type", ["picklist", "multi_picklist"])
+def test_write_value_rejects_option_field_without_options(field_type):
+    with pytest.raises(
+        ToolError,
+        match="Picklist field `healthFlag` is missing options in record metadata",
+    ):
+        _coerce_update_value(
+            "green",
+            {"name": "healthFlag", "type": field_type, "field_options": None},
+            tool_name="update_record",
+        )
+
+
+@pytest.mark.asyncio
 async def test_get_record_uses_custom_fields_only_for_detail_payload():
     mock_execute = AsyncMock(
         return_value={
@@ -2173,6 +2940,7 @@ async def test_get_record_uses_custom_fields_only_for_detail_payload():
                 "customerStartDate": "2025-01-01",
                 "renewalDate": "2026-01-01",
                 "ownerUserIds": ["user-1"],
+                "parentAccountId": None,
                 "sourceRecord": {"accountName": "Acme", "renewal_status": "At Risk"},
                 "customFields": {
                     "renewal_status": {
@@ -2207,11 +2975,66 @@ async def test_get_record_uses_custom_fields_only_for_detail_payload():
             "valueMethod": "sync",
         }
     }
+    assert result["record"]["field_values"] == {
+        "accountId": "001xx000003DHP0",
+        "accountName": "Acme",
+        "website": "acme.example",
+        "revenue": 1200000,
+        "healthFlag": "green",
+        "customerStartDate": "2025-01-01",
+        "renewalDate": "2026-01-01",
+        "ownerUserIds": ["user-1"],
+        "parentAccountId": None,
+        "renewal_status": "At Risk",
+    }
     assert "account_id" not in result["record"]
     assert "custom_syncly_fields" not in result["record"]
 
     detail_query = mock_execute.await_args.args[1]
     assert "customSynclyFields" not in detail_query
+
+
+@pytest.mark.asyncio
+async def test_get_record_rejects_malformed_custom_field_value_contract():
+    mock_execute = AsyncMock(
+        return_value={
+            "synclyAccount": {
+                "accountId": "acct-1",
+                "accountName": "Acme",
+                "customFields": {"renewalRisk": "high"},
+            }
+        }
+    )
+
+    with (
+        patch_graphql(mock_execute),
+        pytest.raises(ToolError, match="get_record received invalid custom field `renewalRisk`"),
+    ):
+        await get_record(object_type="accounts", record_id="acct-1")
+
+
+@pytest.mark.asyncio
+async def test_get_record_uses_canonical_opportunity_field_names():
+    mock_execute = AsyncMock(
+        return_value={
+            "synclyOpportunity": {
+                "id": "opp-1",
+                "name": "Renewal",
+                "stageName": "Proposal",
+                "customFields": {},
+            }
+        }
+    )
+
+    with patch_graphql(mock_execute):
+        result = await get_record(object_type="opportunities", record_id="opp-1")
+
+    assert result["record"]["field_values"] == {
+        "opportunityId": "opp-1",
+        "opportunityName": "Renewal",
+        "stageName": "Proposal",
+    }
+    assert "name" not in result["record"]["field_values"]
 
 
 @pytest.mark.asyncio
@@ -3188,31 +4011,86 @@ def test_search_custom_objects_sorting_schema_is_structured():
     assert "direction" not in serialized
 
 
-@pytest.mark.parametrize("field_source", ["salesforce", ["a", "b"], 7])
-def test_field_options_from_mapping_tolerates_non_dict_field_source(field_source):
-    """Regression: a non-dict ``options.fieldSource`` (string/list/scalar) must not
-    raise ``AttributeError`` when drilling into ``customFieldData``."""
-    mapping = {"options": {"fieldSource": field_source}}
-
-    assert _field_options_from_mapping(mapping) is None
-
-
-def test_field_options_from_mapping_reads_custom_field_data_options():
+def test_field_options_from_mapping_uses_exact_metadata_contract_only():
     mapping = {
-        "options": {
-            "fieldSource": {
-                "customFieldData": [
-                    {"value": "open", "label": "Open"},
-                    {"value": "closed", "label": "Closed"},
-                ]
-            }
-        }
+        "name": "status",
+        "metadata": {
+            "options": [
+                {"value": "open", "label": "Open"},
+                {"value": "closed", "label": "Closed"},
+            ]
+        },
     }
 
     assert _field_options_from_mapping(mapping) == [
         {"value": "open", "label": "Open"},
         {"value": "closed", "label": "Closed"},
     ]
+
+
+@pytest.mark.parametrize(
+    "option",
+    [
+        {"value": 7, "label": "Seven"},
+        {"value": "open", "label": None},
+        {"value": " open", "label": "Open"},
+    ],
+)
+def test_field_options_from_mapping_rejects_malformed_metadata(option):
+    mapping = {"name": "status", "metadata": {"options": [option]}}
+
+    with pytest.raises(ToolError):
+        _field_options_from_mapping(mapping)
+
+
+def test_field_options_from_mapping_rejects_unsupported_option_fields():
+    mapping = {
+        "name": "status",
+        "metadata": {"options": [{"value": "open", "label": "Open", "enabled": True}]},
+    }
+
+    with pytest.raises(ToolError, match="unsupported option field `enabled`") as exc_info:
+        _field_options_from_mapping(mapping)
+
+    assert exc_info.value.error_type == "INVALID_RESULT"
+
+
+def test_field_options_from_mapping_rejects_empty_options_contract():
+    mapping = {"name": "status", "metadata": {"options": []}}
+
+    with pytest.raises(ToolError, match="empty options contract") as exc_info:
+        _field_options_from_mapping(mapping)
+
+    assert exc_info.value.error_type == "INVALID_RESULT"
+
+
+@pytest.mark.asyncio
+async def test_batch_update_records_classifies_missing_mapping_type_before_mutation():
+    mock_execute = AsyncMock(
+        return_value={
+            "getFieldMappings": [
+                {
+                    "id": "field-stage",
+                    "name": "stageName",
+                    "label": "Stage",
+                }
+            ],
+            "getSynclyObjectDefinition": [],
+        }
+    )
+
+    with patch_graphql(mock_execute), pytest.raises(ToolError) as exc_info:
+        await batch_update_records(
+            object_type="opportunities",
+            updates=[
+                _reviewed_batch_update("opp-1", {"stageName": "Proposal"}),
+                _reviewed_batch_update("opp-2", {"stageName": "Closed Won"}),
+            ],
+        )
+
+    assert exc_info.value.error_type == "PRE_MUTATION_INVALID_RESULT"
+    assert exc_info.value.message == "Record metadata returned an invalid field mapping type"
+    assert mock_execute.await_count == 1
 
 
 @pytest.mark.asyncio

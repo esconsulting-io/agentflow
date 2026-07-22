@@ -73,6 +73,7 @@ _SERVER_MANAGED_STATE_KEYS = frozenset(
     }
 )
 _SERVER_MANAGED_STATE_KEYS_BY_TYPE: dict[str, frozenset[str]] = {
+    "crm_batch_change": frozenset({"batch_result"}),
     "draft_artifact_renderer": frozenset(
         {
             "saved",

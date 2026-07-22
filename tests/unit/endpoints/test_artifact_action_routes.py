@@ -15,6 +15,8 @@ def test_artifact_action_route_registry_declares_specialized_action_families():
     }
 
     assert route_paths == {
+        ("crm_batch_change", ("apply",), "POST", "/{artifact_id}/crm-batch-change/apply"),
+        ("crm_batch_change", ("discard",), "POST", "/{artifact_id}/review/discard"),
         ("crm_change", ("apply",), "POST", "/{artifact_id}/crm-change/apply"),
         ("crm_change", ("discard",), "POST", "/{artifact_id}/review/discard"),
         ("draft_custom_field", ("create",), "POST", "/{artifact_id}/custom-field/create"),
@@ -36,6 +38,7 @@ def test_artifacts_router_registers_declarative_action_routes():
 
     assert "/artifacts/{artifact_id}/automation" in registered_paths
     assert "/artifacts/{artifact_id}/crm-change/apply" in registered_paths
+    assert "/artifacts/{artifact_id}/crm-batch-change/apply" in registered_paths
     assert "/artifacts/{artifact_id}/custom-field/create" in registered_paths
     assert "/artifacts/{artifact_id}/review/discard" in registered_paths
     assert "/artifacts/{artifact_id}/schedule-meeting" in registered_paths
@@ -71,6 +74,10 @@ def test_backend_action_route_metadata_drives_registered_routes():
     )
     assert (
         backend_action_route_metadata_for("draft_custom_field")["discard"]["path"]
+        == "/artifacts/{artifact_id}/review/discard"
+    )
+    assert (
+        backend_action_route_metadata_for("crm_batch_change")["discard"]["path"]
         == "/artifacts/{artifact_id}/review/discard"
     )
 

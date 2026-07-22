@@ -166,6 +166,8 @@ async def try_mark_artifact_tool_action_outcome_unknown(
     config: ArtifactToolActionConfig,
     tool_name: str,
     expected_content: dict[str, Any],
+    *,
+    result_state: dict[str, Any] | None = None,
 ) -> None:
     try:
         await mark_artifact_tool_action_outcome_unknown(
@@ -173,6 +175,7 @@ async def try_mark_artifact_tool_action_outcome_unknown(
             config=config,
             tool_name=tool_name,
             expected_content=expected_content,
+            result_state=result_state,
         )
     except (RuntimeError, OSError, SQLAlchemyError):
         logger.warning(
@@ -189,6 +192,7 @@ async def execute_artifact_tool_mutation(
     arguments: dict[str, Any],
     tenant_id: str,
     user_id: str,
+    pre_mutation_error_types: frozenset[str] = frozenset(),
 ) -> Any:
     """Execute one artifact tool mutation and persist its outcome classification."""
     try:
@@ -209,6 +213,13 @@ async def execute_artifact_tool_mutation(
         await try_release_artifact_tool_action_claim(artifact.id, config, artifact.content)
         raise to_artifact_action_http_error(exc) from exc
     except ArtifactToolActionConflictError as exc:
+        raise to_artifact_action_http_error(exc) from exc
+    except ArtifactToolExecutionError as exc:
+        if exc.error_type in pre_mutation_error_types:
+            await try_release_artifact_tool_action_claim(artifact.id, config, artifact.content)
+            validation_error = ArtifactToolInputValidationError(str(exc), error_type=exc.error_type)
+            raise to_artifact_action_http_error(validation_error) from exc
+        await try_mark_artifact_tool_action_outcome_unknown(artifact.id, config, tool_name, artifact.content)
         raise to_artifact_action_http_error(exc) from exc
     except ArtifactToolActionError as exc:
         await try_mark_artifact_tool_action_outcome_unknown(artifact.id, config, tool_name, artifact.content)
