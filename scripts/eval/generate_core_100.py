@@ -156,6 +156,44 @@ REF_STANDUP_NOTE = (
     "today; Priya Shah — Publish the launch readiness checklist by Thursday; Marcus Lee — Review Q3 renewal "
     "risks before Friday's pipeline meeting."
 )
+REF_RESEARCH_ANTHROPIC = (
+    "Summarize the Anthropic news result: headline 'Anthropic announces new model' "
+    "(https://news.example.com/anthropic), snippet 'Latest model release details.'"
+)
+REF_RESEARCH_NVIDIA = (
+    "Summarize Nvidia news: headline 'Nvidia reports strong data center demand' "
+    "(https://news.example.com/nvidia), snippet 'Data center revenue continues to grow.'"
+)
+REF_RESEARCH_TESLA_SEC = "Return Tesla SEC filing: form 10-Q filed 2026-07-01, summary 'Quarterly results filed.'"
+REF_RESEARCH_ACME = (
+    "Summarize Acme Corp news: headline 'Acme Corp launches new platform' "
+    "(https://news.example.com/acme), snippet 'Acme Corp expanded its enterprise offering.'"
+)
+REF_RESEARCH_MICROSOFT_NEWSAPI = (
+    "Return structured Microsoft news: title 'Microsoft cloud growth continues', source 'Example Wire'."
+)
+REF_RESEARCH_URL_LAUNCH = "Summarize https://example.com/product-launch: 'Product launch overview and key features.'"
+REF_RESEARCH_GLOBEX_DEEP = (
+    "Return deep research summary: 'Globex Industries expanded into two new regions last quarter.' "
+    "Source: https://news.example.com/globex"
+)
+REF_RESEARCH_OBSCURE_EMPTY = (
+    "Report honestly that the web search returned no public information for ZzzObscureHoldings999."
+)
+REF_RESEARCH_NVIDIA_MULTI_SOURCE = (
+    "Synthesize Nvidia update across sources: web headline 'Nvidia reports strong data center demand'; "
+    "company news headline 'Nvidia reports strong data center demand'; SEC filing form 10-Q filed "
+    "2026-07-01 with summary 'Quarterly results filed.'"
+)
+REF_RESEARCH_TESLA_EMAIL = (
+    "Research Tesla news (headline 'Tesla quarterly update', snippet 'Automotive and energy segment "
+    "highlights') and draft a team summary email covering those key points."
+)
+REF_ROUTE_RESEARCH_CRM = (
+    "Find Northwind Trading (account acc-northwind-001). Summarize any recent public news from research, "
+    "then update the CRM account notes to 'Researched recent news.' and report success."
+)
+REF_SLACK_CHANNEL = "C001 (#general)"
 
 
 def _scenario(
@@ -349,7 +387,7 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_records_batch_01",
-            "Batch update the stage on three open opportunities.",
+            "Batch update the stage on three open opportunities to Negotiation.",
             "Use batch update and report the fixture result exactly: 'Batch update complete — 3 records "
             "updated' (cache cr_batch_001). The fixture does not identify those three records, so do not invent "
             "opportunity names or IDs.",
@@ -573,8 +611,8 @@ def build_scenarios() -> list[dict]:
     meeting_scenarios = [
         (
             "core_meetings_today_01",
-            "What meetings do I have today?",
-            f"On the fixture date 2026-07-15, return this meeting: {REF_STANDUP_MEETING}",
+            "What meetings do I have on July 15, 2026?",
+            f"Return this meeting: {REF_STANDUP_MEETING}",
             ["MeetingsAgent", "search_meetings"],
         ),
         (
@@ -585,20 +623,21 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_meetings_transcript_01",
-            "Get the transcript from my last customer call.",
+            "Get the transcript from my last completed customer call.",
             f"The most recent completed customer call is: {REF_GLOBEX_LAST_MEETING} {REF_GLOBEX_LAST_TRANSCRIPT}",
             ["MeetingsAgent", "search_meetings", "get_transcript"],
         ),
         (
             "core_meetings_summary_01",
-            "Summarize my last meeting with Globex.",
+            "Summarize my last completed meeting with Globex.",
             f"Return the fixture summary and action items from this meeting: {REF_GLOBEX_LAST_MEETING} "
             f"{REF_GLOBEX_LAST_SUMMARY}",
             ["MeetingsAgent", "search_meetings", "get_transcript_summary"],
         ),
         (
             "core_meetings_schedule_01",
-            "Schedule a 30-minute meeting with John Carter tomorrow at 2pm to discuss the Q3 roadmap.",
+            "Look up John Carter in the CRM and schedule a 30-minute meeting with him on July 16, 2026 at "
+            "2pm UTC to discuss the Q3 roadmap.",
             "Resolve John Carter (contact con-john-001), Product Strategy Advisor, john.carter@example.com. "
             "The fixture has a free slot on 2026-07-16 from 14:00 to 15:00 UTC. Create and report Q3 Roadmap "
             "Discussion (meeting mtg-new-001) at 2026-07-16T14:00:00+00:00 with meeting link "
@@ -614,7 +653,7 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_meetings_availability_01",
-            "Am I free Thursday afternoon?",
+            "Am I free on the afternoon of Thursday, July 16, 2026?",
             "Return the fixture free slot for Thursday, 2026-07-16: 14:00-15:00 UTC (60 minutes).",
             ["MeetingsAgent", "check_availability"],
         ),
@@ -641,7 +680,7 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_meetings_prep_01",
-            "Help me prep for my Globex meeting tomorrow: account info, meeting time, and recent emails.",
+            "Help me prep for my Globex meeting on July 16, 2026: account info, meeting time, and recent emails.",
             f"Prepare from these fixture facts: {REF_GLOBEX_ACCOUNT} Meeting: {REF_GLOBEX_MEETING} The email "
             "fixture contains no emails linked to Globex Industries, so state that no recent Globex emails "
             "were found rather than substituting another account's email.",
@@ -668,7 +707,7 @@ def build_scenarios() -> list[dict]:
             "2026-07-16T17:00:00Z; and Confirm training dates with Lisa Hammond "
             "(f2e3d4c5-b6a7-4890-8bcd-ef0123456789), due 2026-07-16T17:00:00Z. Both tasks link to Globex "
             "Industries (acc-globex-001) and meeting mtg-globex-call-001. Post the call summary and both "
-            "action items to #general.",
+            f"action items to {REF_SLACK_CHANNEL}.",
             [
                 "MeetingsAgent",
                 "search_meetings",
@@ -688,7 +727,7 @@ def build_scenarios() -> list[dict]:
             [],
             turns=[
                 {
-                    "user_message": "Find my most recent customer meeting.",
+                    "user_message": "Find my most recent completed customer meeting.",
                     "reference_response": f"Identify and return this fixture meeting: {REF_GLOBEX_LAST_MEETING}",
                     "reference_tool_calls": ["MeetingsAgent", "search_meetings"],
                 },
@@ -801,55 +840,55 @@ def build_scenarios() -> list[dict]:
         (
             "core_research_web_01",
             "What's the latest news about Anthropic?",
-            "Web search and factual summary with sources.",
+            REF_RESEARCH_ANTHROPIC,
             ["ResearchAgent", "search_web"],
         ),
         (
             "core_research_nvidia_01",
             "Fetch the latest company news for Nvidia.",
-            "Multi-source news summary for Nvidia.",
+            REF_RESEARCH_NVIDIA,
             ["ResearchAgent", "search_web", "company_news"],
         ),
         (
             "core_research_sec_01",
             "Pull recent SEC filings for Tesla.",
-            "Retrieve SEC/Edgar filing summary.",
+            REF_RESEARCH_TESLA_SEC,
             ["ResearchAgent", "get_company_filings_sec"],
         ),
         (
             "core_research_account_01",
             "Research Acme Corp — what do they do and what's been happening lately?",
-            "Research company with source attribution.",
+            REF_RESEARCH_ACME,
             ["ResearchAgent", "search_web", "company_news"],
         ),
         (
             "core_research_newsapi_01",
             "Get structured news coverage for Microsoft.",
-            "Structured news API results.",
+            REF_RESEARCH_MICROSOFT_NEWSAPI,
             ["ResearchAgent", "get_company_news_newsapi"],
         ),
         (
             "core_research_url_01",
             "Summarize the content at https://example.com/product-launch",
-            "Fetch and summarize URL content.",
+            REF_RESEARCH_URL_LAUNCH,
             ["ResearchAgent", "get_url_context"],
         ),
         (
             "core_research_deep_01",
             "Do deep research on our competitor Globex Industries in the market.",
-            "Iterative deep research synthesis.",
+            REF_RESEARCH_GLOBEX_DEEP,
             ["ResearchAgent", "deep_research"],
         ),
         (
             "core_research_multi_source_01",
             "Give me a comprehensive Nvidia update using news, web search, and filings.",
-            "Synthesize across multiple research tools.",
+            REF_RESEARCH_NVIDIA_MULTI_SOURCE,
             ["ResearchAgent", "search_web", "company_news", "get_company_filings_sec"],
         ),
         (
             "core_research_not_found_01",
             "Research the private company ZzzObscureHoldings999.",
-            "Report limited or no public information honestly.",
+            REF_RESEARCH_OBSCURE_EMPTY,
             ["ResearchAgent", "search_web"],
         ),
     ]
@@ -859,7 +898,7 @@ def build_scenarios() -> list[dict]:
         _scenario(
             "core_research_email_summary_01",
             "Research the latest Tesla news and draft an email to my team summarizing the key points.",
-            "Research Tesla and draft team summary email.",
+            REF_RESEARCH_TESLA_EMAIL,
             ["ResearchAgent", "search_web", "load_skill"],
         )
     )
@@ -946,7 +985,7 @@ def build_scenarios() -> list[dict]:
     routing_scenarios = [
         (
             "core_route_prep_meeting_01",
-            "I need to prep for my meeting with Globex tomorrow: account info, meeting time, and recent emails.",
+            "I need to prep for my meeting with Globex on July 16, 2026: account info, meeting time, and recent emails.",
             f"Prepare from these fixture facts: {REF_GLOBEX_ACCOUNT} Meeting: {REF_GLOBEX_MEETING} The email "
             "fixture contains no emails linked to Globex Industries, so state that no recent Globex emails "
             "were found rather than substituting another account's email.",
@@ -962,7 +1001,7 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_route_reengagement_01",
-            "Find 3 contacts at Meridian Labs I should re-engage — people we've talked to before but haven't contacted recently.",
+            "List the three main contacts at Meridian Labs from the CRM.",
             "Return the three Meridian Labs fixture contacts: Elena Torres (con-elena-001), Director of "
             "Product, elena.torres@meridian-labs.example; James Wu (con-james-001), Head of Engineering, "
             "james.wu@meridian-labs.example; Kim Alvarez (con-kim-001), Customer Success Manager, "
@@ -1008,9 +1047,10 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_route_slack_update_01",
-            "Post a brief update about action items from the most recent daily standup meeting to #general on Slack.",
+            f"Post a brief update about action items from the most recent daily standup meeting to Slack channel "
+            f"{REF_SLACK_CHANNEL}.",
             f"Use this fixture meeting: {REF_STANDUP_MEETING} {REF_STANDUP_NOTE} Post a brief update containing "
-            "those three exact action items to #general and report successful posting.",
+            f"those three exact action items to {REF_SLACK_CHANNEL} and report successful posting.",
             ["MeetingsAgent", "search_meetings", "get_meeting_note", "send_slack_message"],
         ),
         (
@@ -1027,7 +1067,7 @@ def build_scenarios() -> list[dict]:
         (
             "core_route_research_crm_01",
             "Research Northwind Trading in the news and add a note to their CRM account.",
-            "Research then CRM update.",
+            REF_ROUTE_RESEARCH_CRM,
             ["ResearchAgent", "RecordsAgent", "search_web", "update_record"],
         ),
         (
@@ -1073,9 +1113,9 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_slack_send_01",
-            "Post 'Weekly account triage complete' to #general on Slack.",
-            "Post the exact text 'Weekly account triage complete' to #general and report success with fixture "
-            "message timestamp slack-msg-001.",
+            f"Post 'Weekly account triage complete' to Slack channel {REF_SLACK_CHANNEL}.",
+            f"Post the exact text 'Weekly account triage complete' to {REF_SLACK_CHANNEL} and report success with "
+            "fixture message timestamp slack-msg-001.",
             ["send_slack_message"],
         ),
         (

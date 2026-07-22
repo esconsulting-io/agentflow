@@ -336,7 +336,7 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Batch update the stage on three open opportunities.",
+        "user_message": "Batch update the stage on three open opportunities to Negotiation.",
         "reference_response": "Use batch update and report the fixture result exactly: 'Batch update complete \u2014 3 records updated' (cache cr_batch_001). The fixture does not identify those three records, so do not invent opportunity names or IDs.",
         "reference_tool_calls": [
           "RecordsAgent",
@@ -695,8 +695,8 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "What meetings do I have today?",
-        "reference_response": "On the fixture date 2026-07-15, return this meeting: Daily Standup (meeting mtg-standup-001), 2026-07-15T13:00:00+00:00 to 2026-07-15T13:30:00+00:00.",
+        "user_message": "What meetings do I have on July 15, 2026?",
+        "reference_response": "Return this meeting: Daily Standup (meeting mtg-standup-001), 2026-07-15T13:00:00+00:00 to 2026-07-15T13:30:00+00:00.",
         "reference_tool_calls": [
           "MeetingsAgent",
           "search_meetings"
@@ -725,7 +725,7 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Get the transcript from my last customer call.",
+        "user_message": "Get the transcript from my last completed customer call.",
         "reference_response": "The most recent completed customer call is: Globex Renewal Call (meeting mtg-globex-call-001), 2026-07-14T14:00:00+00:00 to 2026-07-14T15:00:00+00:00, account Globex Industries, attendee Lisa Hammond <lisa.hammond@globex.example>. Transcript: \"Alex: Let's review the renewal plan.\\nLisa: We need clearer renewal terms and a training plan.\"",
         "reference_tool_calls": [
           "MeetingsAgent",
@@ -741,7 +741,7 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Summarize my last meeting with Globex.",
+        "user_message": "Summarize my last completed meeting with Globex.",
         "reference_response": "Return the fixture summary and action items from this meeting: Globex Renewal Call (meeting mtg-globex-call-001), 2026-07-14T14:00:00+00:00 to 2026-07-14T15:00:00+00:00, account Globex Industries, attendee Lisa Hammond <lisa.hammond@globex.example>. Summary: 'Discussed renewal terms and the training plan.' Action items: Alex Morgan \u2014 Send revised renewal terms; Lisa Hammond \u2014 Confirm training dates.",
         "reference_tool_calls": [
           "MeetingsAgent",
@@ -757,7 +757,7 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Schedule a 30-minute meeting with John Carter tomorrow at 2pm to discuss the Q3 roadmap.",
+        "user_message": "Look up John Carter in the CRM and schedule a 30-minute meeting with him on July 16, 2026 at 2pm UTC to discuss the Q3 roadmap.",
         "reference_response": "Resolve John Carter (contact con-john-001), Product Strategy Advisor, john.carter@example.com. The fixture has a free slot on 2026-07-16 from 14:00 to 15:00 UTC. Create and report Q3 Roadmap Discussion (meeting mtg-new-001) at 2026-07-16T14:00:00+00:00 with meeting link https://meet.example.com/abc-defg-hij; the requested duration is 30 minutes.",
         "reference_tool_calls": [
           "RecordsAgent",
@@ -776,7 +776,7 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Am I free Thursday afternoon?",
+        "user_message": "Am I free on the afternoon of Thursday, July 16, 2026?",
         "reference_response": "Return the fixture free slot for Thursday, 2026-07-16: 14:00-15:00 UTC (60 minutes).",
         "reference_tool_calls": [
           "MeetingsAgent",
@@ -836,7 +836,7 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Help me prep for my Globex meeting tomorrow: account info, meeting time, and recent emails.",
+        "user_message": "Help me prep for my Globex meeting on July 16, 2026: account info, meeting time, and recent emails.",
         "reference_response": "Prepare from these fixture facts: Globex Industries (account acc-globex-001): health Green; owner Alex Morgan; renewal date 2026-12-31; primary contact Lisa Hammond (contact con-lisa-001), VP Customer Success, lisa.hammond@globex.example. Meeting: Globex Q3 Review (meeting mtg-globex-001), 2026-07-16T15:00:00+00:00 to 2026-07-16T16:00:00+00:00, account Globex Industries, attendee Lisa Hammond <lisa.hammond@globex.example>. The email fixture contains no emails linked to Globex Industries, so state that no recent Globex emails were found rather than substituting another account's email.",
         "reference_tool_calls": [
           "RecordsAgent",
@@ -857,7 +857,7 @@
     "turns": [
       {
         "user_message": "Review the meeting transcript from my last call, extract action items, create tasks for each, and post a summary to #general on Slack.",
-        "reference_response": "Use the most recent completed customer call: Globex Renewal Call (meeting mtg-globex-call-001), 2026-07-14T14:00:00+00:00 to 2026-07-14T15:00:00+00:00, account Globex Industries, attendee Lisa Hammond <lisa.hammond@globex.example>. Transcript: \"Alex: Let's review the renewal plan.\\nLisa: We need clearer renewal terms and a training plan.\" Summary: 'Discussed renewal terms and the training plan.' Action items: Alex Morgan \u2014 Send revised renewal terms; Lisa Hammond \u2014 Confirm training dates. Create and report both fixture tasks: Send revised renewal terms (f1e2d3c4-b5a6-4789-8abc-def012345678), assigned to Alex Morgan, due 2026-07-16T17:00:00Z; and Confirm training dates with Lisa Hammond (f2e3d4c5-b6a7-4890-8bcd-ef0123456789), due 2026-07-16T17:00:00Z. Both tasks link to Globex Industries (acc-globex-001) and meeting mtg-globex-call-001. Post the call summary and both action items to #general.",
+        "reference_response": "Use the most recent completed customer call: Globex Renewal Call (meeting mtg-globex-call-001), 2026-07-14T14:00:00+00:00 to 2026-07-14T15:00:00+00:00, account Globex Industries, attendee Lisa Hammond <lisa.hammond@globex.example>. Transcript: \"Alex: Let's review the renewal plan.\\nLisa: We need clearer renewal terms and a training plan.\" Summary: 'Discussed renewal terms and the training plan.' Action items: Alex Morgan \u2014 Send revised renewal terms; Lisa Hammond \u2014 Confirm training dates. Create and report both fixture tasks: Send revised renewal terms (f1e2d3c4-b5a6-4789-8abc-def012345678), assigned to Alex Morgan, due 2026-07-16T17:00:00Z; and Confirm training dates with Lisa Hammond (f2e3d4c5-b6a7-4890-8bcd-ef0123456789), due 2026-07-16T17:00:00Z. Both tasks link to Globex Industries (acc-globex-001) and meeting mtg-globex-call-001. Post the call summary and both action items to C001 (#general).",
         "reference_tool_calls": [
           "MeetingsAgent",
           "search_meetings",
@@ -876,7 +876,7 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Find my most recent customer meeting.",
+        "user_message": "Find my most recent completed customer meeting.",
         "reference_response": "Identify and return this fixture meeting: Globex Renewal Call (meeting mtg-globex-call-001), 2026-07-14T14:00:00+00:00 to 2026-07-14T15:00:00+00:00, account Globex Industries, attendee Lisa Hammond <lisa.hammond@globex.example>.",
         "reference_tool_calls": [
           "MeetingsAgent",
@@ -1037,7 +1037,7 @@
     "turns": [
       {
         "user_message": "What's the latest news about Anthropic?",
-        "reference_response": "Web search and factual summary with sources.",
+        "reference_response": "Summarize the Anthropic news result: headline 'Anthropic announces new model' (https://news.example.com/anthropic), snippet 'Latest model release details.'",
         "reference_tool_calls": [
           "ResearchAgent",
           "search_web"
@@ -1052,7 +1052,7 @@
     "turns": [
       {
         "user_message": "Fetch the latest company news for Nvidia.",
-        "reference_response": "Multi-source news summary for Nvidia.",
+        "reference_response": "Summarize Nvidia news: headline 'Nvidia reports strong data center demand' (https://news.example.com/nvidia), snippet 'Data center revenue continues to grow.'",
         "reference_tool_calls": [
           "ResearchAgent",
           "search_web",
@@ -1068,7 +1068,7 @@
     "turns": [
       {
         "user_message": "Pull recent SEC filings for Tesla.",
-        "reference_response": "Retrieve SEC/Edgar filing summary.",
+        "reference_response": "Return Tesla SEC filing: form 10-Q filed 2026-07-01, summary 'Quarterly results filed.'",
         "reference_tool_calls": [
           "ResearchAgent",
           "get_company_filings_sec"
@@ -1083,7 +1083,7 @@
     "turns": [
       {
         "user_message": "Research Acme Corp \u2014 what do they do and what's been happening lately?",
-        "reference_response": "Research company with source attribution.",
+        "reference_response": "Summarize Acme Corp news: headline 'Acme Corp launches new platform' (https://news.example.com/acme), snippet 'Acme Corp expanded its enterprise offering.'",
         "reference_tool_calls": [
           "ResearchAgent",
           "search_web",
@@ -1099,7 +1099,7 @@
     "turns": [
       {
         "user_message": "Get structured news coverage for Microsoft.",
-        "reference_response": "Structured news API results.",
+        "reference_response": "Return structured Microsoft news: title 'Microsoft cloud growth continues', source 'Example Wire'.",
         "reference_tool_calls": [
           "ResearchAgent",
           "get_company_news_newsapi"
@@ -1114,7 +1114,7 @@
     "turns": [
       {
         "user_message": "Summarize the content at https://example.com/product-launch",
-        "reference_response": "Fetch and summarize URL content.",
+        "reference_response": "Summarize https://example.com/product-launch: 'Product launch overview and key features.'",
         "reference_tool_calls": [
           "ResearchAgent",
           "get_url_context"
@@ -1129,7 +1129,7 @@
     "turns": [
       {
         "user_message": "Do deep research on our competitor Globex Industries in the market.",
-        "reference_response": "Iterative deep research synthesis.",
+        "reference_response": "Return deep research summary: 'Globex Industries expanded into two new regions last quarter.' Source: https://news.example.com/globex",
         "reference_tool_calls": [
           "ResearchAgent",
           "deep_research"
@@ -1144,7 +1144,7 @@
     "turns": [
       {
         "user_message": "Give me a comprehensive Nvidia update using news, web search, and filings.",
-        "reference_response": "Synthesize across multiple research tools.",
+        "reference_response": "Synthesize Nvidia update across sources: web headline 'Nvidia reports strong data center demand'; company news headline 'Nvidia reports strong data center demand'; SEC filing form 10-Q filed 2026-07-01 with summary 'Quarterly results filed.'",
         "reference_tool_calls": [
           "ResearchAgent",
           "search_web",
@@ -1161,7 +1161,7 @@
     "turns": [
       {
         "user_message": "Research the private company ZzzObscureHoldings999.",
-        "reference_response": "Report limited or no public information honestly.",
+        "reference_response": "Report honestly that the web search returned no public information for ZzzObscureHoldings999.",
         "reference_tool_calls": [
           "ResearchAgent",
           "search_web"
@@ -1176,7 +1176,7 @@
     "turns": [
       {
         "user_message": "Research the latest Tesla news and draft an email to my team summarizing the key points.",
-        "reference_response": "Research Tesla and draft team summary email.",
+        "reference_response": "Research Tesla news (headline 'Tesla quarterly update', snippet 'Automotive and energy segment highlights') and draft a team summary email covering those key points.",
         "reference_tool_calls": [
           "ResearchAgent",
           "search_web",
@@ -1333,7 +1333,7 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "I need to prep for my meeting with Globex tomorrow: account info, meeting time, and recent emails.",
+        "user_message": "I need to prep for my meeting with Globex on July 16, 2026: account info, meeting time, and recent emails.",
         "reference_response": "Prepare from these fixture facts: Globex Industries (account acc-globex-001): health Green; owner Alex Morgan; renewal date 2026-12-31; primary contact Lisa Hammond (contact con-lisa-001), VP Customer Success, lisa.hammond@globex.example. Meeting: Globex Q3 Review (meeting mtg-globex-001), 2026-07-16T15:00:00+00:00 to 2026-07-16T16:00:00+00:00, account Globex Industries, attendee Lisa Hammond <lisa.hammond@globex.example>. The email fixture contains no emails linked to Globex Industries, so state that no recent Globex emails were found rather than substituting another account's email.",
         "reference_tool_calls": [
           "RecordsAgent",
@@ -1353,7 +1353,7 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Find 3 contacts at Meridian Labs I should re-engage \u2014 people we've talked to before but haven't contacted recently.",
+        "user_message": "List the three main contacts at Meridian Labs from the CRM.",
         "reference_response": "Return the three Meridian Labs fixture contacts: Elena Torres (con-elena-001), Director of Product, elena.torres@meridian-labs.example; James Wu (con-james-001), Head of Engineering, james.wu@meridian-labs.example; Kim Alvarez (con-kim-001), Customer Success Manager, kim.alvarez@meridian-labs.example. All link to account acc-meridian-001. The fixture contains no Meridian email or meeting history, so do not invent last-contact dates or prior conversations.",
         "reference_tool_calls": [
           "RecordsAgent",
@@ -1411,8 +1411,8 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Post a brief update about action items from the most recent daily standup meeting to #general on Slack.",
-        "reference_response": "Use this fixture meeting: Daily Standup (meeting mtg-standup-001), 2026-07-15T13:00:00+00:00 to 2026-07-15T13:30:00+00:00. Summary: 'Reviewed launch readiness, Adams Group SSO support, and the Q3 renewal pipeline.' Action items: Alex Morgan \u2014 Send Adams Group the updated SSO configuration guide today; Priya Shah \u2014 Publish the launch readiness checklist by Thursday; Marcus Lee \u2014 Review Q3 renewal risks before Friday's pipeline meeting. Post a brief update containing those three exact action items to #general and report successful posting.",
+        "user_message": "Post a brief update about action items from the most recent daily standup meeting to Slack channel C001 (#general).",
+        "reference_response": "Use this fixture meeting: Daily Standup (meeting mtg-standup-001), 2026-07-15T13:00:00+00:00 to 2026-07-15T13:30:00+00:00. Summary: 'Reviewed launch readiness, Adams Group SSO support, and the Q3 renewal pipeline.' Action items: Alex Morgan \u2014 Send Adams Group the updated SSO configuration guide today; Priya Shah \u2014 Publish the launch readiness checklist by Thursday; Marcus Lee \u2014 Review Q3 renewal risks before Friday's pipeline meeting. Post a brief update containing those three exact action items to C001 (#general) and report successful posting.",
         "reference_tool_calls": [
           "MeetingsAgent",
           "search_meetings",
@@ -1446,7 +1446,7 @@
     "turns": [
       {
         "user_message": "Research Northwind Trading in the news and add a note to their CRM account.",
-        "reference_response": "Research then CRM update.",
+        "reference_response": "Find Northwind Trading (account acc-northwind-001). Summarize any recent public news from research, then update the CRM account notes to 'Researched recent news.' and report success.",
         "reference_tool_calls": [
           "ResearchAgent",
           "RecordsAgent",
@@ -1519,8 +1519,8 @@
     "agent": "MainAgent",
     "turns": [
       {
-        "user_message": "Post 'Weekly account triage complete' to #general on Slack.",
-        "reference_response": "Post the exact text 'Weekly account triage complete' to #general and report success with fixture message timestamp slack-msg-001.",
+        "user_message": "Post 'Weekly account triage complete' to Slack channel C001 (#general).",
+        "reference_response": "Post the exact text 'Weekly account triage complete' to C001 (#general) and report success with fixture message timestamp slack-msg-001.",
         "reference_tool_calls": [
           "send_slack_message"
         ]

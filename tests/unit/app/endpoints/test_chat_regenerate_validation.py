@@ -124,7 +124,11 @@ def regenerate_client(monkeypatch: pytest.MonkeyPatch):
         return _auth_user()
 
     async def _stub_init_authenticated_request(
-        *, current_user: AuthenticatedPrincipal, credentials: Any, agent_id: str
+        *,
+        current_user: AuthenticatedPrincipal,
+        credentials: Any,
+        agent_id: str,
+        eval_fixture_set: str | None = None,
     ) -> tuple[dict[str, Any], _StubAgent]:
         return user_settings_fixture(), _StubAgent()
 

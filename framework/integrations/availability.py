@@ -9,6 +9,7 @@ from typing import Protocol, TypeVar, cast
 
 from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
 from framework.database.connection import get_current_tenant
+from framework.evals.context import bypass_integration_gating_for_fixture_eval
 from framework.exceptions import ToolError
 from framework.integrations.tool_dependencies import IntegrationDependencyMode, get_tool_integration_dependencies
 from framework.services.tenant_external_api_key_service import (
@@ -198,6 +199,8 @@ async def filter_required_integration_tools(
     tenant_id: str | None = None,
 ) -> list[_NamedToolT]:
     """Drop tools whose required integration credentials do not resolve."""
+    if bypass_integration_gating_for_fixture_eval():
+        return tools
     required_by_tool = {id(tool): _required_integration_dependencies_for_tool(tool) for tool in tools}
     required_dependencies = tuple(
         dict.fromkeys(dependency for dependencies in required_by_tool.values() for dependency in dependencies)

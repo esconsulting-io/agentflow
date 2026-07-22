@@ -42,6 +42,8 @@ from app.endpoints.detached_stream import (
 from app.endpoints.knowledge_base_scope import resolve_requested_agent_knowledge_base_scope
 from app.endpoints.principal_guards import (
     MACHINE_AGENT_CHAT_SCOPE,
+    MACHINE_EVAL_CHAT_SCOPE,
+    require_scoped_machine_principal,
     require_user_or_scoped_machine_principal_any,
 )
 from app.endpoints.request_context import (
@@ -107,6 +109,7 @@ from framework.database.base import (
     conversation_access_satisfies,
 )
 from framework.database.connection import get_database, set_current_tenant
+from framework.evals.context import fixture_eval_tool_catalog_scope
 from framework.exceptions import FrameworkError
 from framework.execution.request_preparation import (
     _extract_personalization,
@@ -1903,6 +1906,12 @@ async def _chat_with_agent_impl(
     _persisted_conversation_id: str | None = None
     lifecycle = _ExecutionLifecycle(tenant_name=current_user.tenant_name)
     chat_setup_tasks: list[asyncio.Task[Any]] = []
+    if eval_fixture_set is not None:
+        require_scoped_machine_principal(
+            current_user,
+            required_scope=MACHINE_EVAL_CHAT_SCOPE,
+            detail="Fixture-backed evaluation requires machine eval chat scope.",
+        )
     try:
         accepted_machine_scopes = (MACHINE_AGENT_CHAT_SCOPE, *(machine_scope_overrides or ()))
         require_user_or_scoped_machine_principal_any(
@@ -1937,11 +1946,12 @@ async def _chat_with_agent_impl(
             duplicate_error_code=ERROR_CODE_DUPLICATE_IN_FLIGHT,
         )
 
-        user_settings, agent = await _init_authenticated_request(
-            current_user=current_user,
-            credentials=credentials,
-            agent_id=id,
-        )
+        with fixture_eval_tool_catalog_scope(eval_fixture_set):
+            user_settings, agent = await _init_authenticated_request(
+                current_user=current_user,
+                credentials=credentials,
+                agent_id=id,
+            )
         user_settings = merge_runtime_effective_settings(user_settings, current_user)
         apply_runtime_effective_resources_to_request(request, current_user)
 
