@@ -1305,13 +1305,6 @@ async def _finish_conversation_run_from_events(
     active_goal_version: int | None = None,
     goal_checkpoint_target: _GoalCheckpointTarget | None = None,
 ) -> tuple[str, dict[str, Any] | None]:
-    for event in events:
-        await agent_chat_runtime.record_conversation_run_event_markers(
-            event=event,
-            conversation_id=conversation_id,
-            user_id=user_id,
-            run_id=run_id,
-        )
     final_status, error_info = agent_chat_runtime.derive_run_status_from_events(events, root_call_id=root_call_id)
     await agent_chat_runtime.finish_conversation_run_best_effort(
         run_id=run_id,
@@ -1464,6 +1457,18 @@ async def _execute_non_stream_run(
     direct sub-agent do; direct tool surfaces failure via its execution part).
     """
     run_finalized = False
+
+    async def _project_run_markers() -> AsyncIterator[Any]:
+        async with contextlib.aclosing(event_generator) as guarded:
+            async for event in guarded:
+                await agent_chat_runtime.record_conversation_run_event_markers(
+                    event=event,
+                    conversation_id=conversation_id,
+                    user_id=user_id,
+                    run_id=run_id,
+                )
+                yield event
+
     try:
         # Heartbeat the run row while the agent executes: a shielded run can
         # outlive the staleness threshold, and without the heartbeat
@@ -1471,7 +1476,7 @@ async def _execute_non_stream_run(
         async with agent_chat_runtime.conversation_run_freshness(run_id):
             # Production non-stream responses fail closed; capture mode is only for explicit diagnostics.
             events = await collect_events_to_json(
-                event_generator,
+                _project_run_markers(),
                 collection_error_policy="raise",
                 include_trace_phases=include_trace_phases,
             )

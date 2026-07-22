@@ -19,10 +19,12 @@ from app.endpoints import (
 from framework.database.base import AGENT_TEXT_PART_TYPE
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType
+from framework.models.executable import Event, EventType
 from framework.utils import request_dedup as request_dedup_module
 from framework.utils.request_dedup import RequestLockLease
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
 from tests.fixtures.settings import user_settings_fixture
+from tests.utils.real_data_factory import RealTestDataFactory
 
 pytestmark = pytest.mark.unit
 
@@ -3393,6 +3395,164 @@ async def test_detached_consumer_releases_dedup_lock_after_background_completion
     )
     release_lock_mock.assert_awaited_once_with("syncly", "conv-lock", "msg-lock", owner_token="owner-token")
     schedule_memory_mock.assert_called_once_with("conv-lock", "test-user", "syncly", agent_id="agent-1")
+
+
+@pytest.mark.asyncio
+async def test_non_stream_run_projects_interaction_marker_before_completion(monkeypatch):
+    from app.endpoints import execution as exec_mod
+
+    release_run = asyncio.Event()
+    marker_projected = asyncio.Event()
+    approval_id = RealTestDataFactory.create_unique_id("approval")
+    approval_event = Event(
+        EventType.APPROVAL_REQUIRED,
+        call_id="tool-approval",
+        parent_call_id="agent-root",
+        root_call_id="agent-root",
+        content={"id": approval_id},
+        seq=0,
+    )
+
+    @contextlib.asynccontextmanager
+    async def _noop_freshness(_run_id):
+        yield
+
+    async def _event_generator():
+        yield approval_event
+        await release_run.wait()
+        yield Event.end(call_id="agent-root", result="done", seq=1)
+
+    async def _project_marker(**_kwargs):
+        marker_projected.set()
+
+    project_marker_mock = AsyncMock(side_effect=_project_marker)
+    finalize_mock = AsyncMock(return_value=("completed", None))
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "conversation_run_freshness", _noop_freshness)
+    monkeypatch.setattr(
+        exec_mod.agent_chat_runtime.ConversationService,
+        "project_marker_and_run_status",
+        project_marker_mock,
+    )
+    monkeypatch.setattr(exec_mod, "_finish_conversation_run_from_events", finalize_mock)
+
+    async def _build_response(_events, final_status, _error_info):
+        return {"run_status": final_status}
+
+    execution_task = asyncio.create_task(
+        exec_mod._execute_non_stream_run(
+            event_generator=_event_generator(),
+            conversation_id="conv-approval",
+            message_id="msg-approval",
+            user_id="test-user",
+            tenant_name="syncly",
+            agent_id="agent-1",
+            root_call_id="agent-root",
+            run_id="run-approval",
+            schedule_memory=False,
+            lock_lease=None,
+            persist_error_on_failure=True,
+            cancelled_message="cancelled",
+            build_response=_build_response,
+        )
+    )
+    try:
+        await asyncio.wait_for(marker_projected.wait(), timeout=0.1)
+        assert not execution_task.done()
+    finally:
+        release_run.set()
+        response = await execution_task
+
+    assert response == {"run_status": "completed"}
+    project_marker_mock.assert_awaited_once()
+    assert project_marker_mock.await_args.kwargs["marker_state"] == "active"
+    assert project_marker_mock.await_args.kwargs["run_status"] == "waiting_for_user"
+
+
+@pytest.mark.asyncio
+async def test_non_stream_run_closes_source_when_marker_projection_is_cancelled(monkeypatch):
+    from app.endpoints import execution as exec_mod
+    from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
+    from framework.services.outbox_handlers import HANDLER_COMPLETE_EXECUTION_PART
+
+    marker_projection_started = asyncio.Event()
+    source_closed = asyncio.Event()
+    completion_payloads: list[tuple[str, dict[str, Any]]] = []
+
+    async def _event_generator():
+        try:
+            yield {"type": "approval_required"}
+        finally:
+            source_closed.set()
+
+    async def _block_marker_projection(**_kwargs):
+        marker_projection_started.set()
+        await asyncio.Event().wait()
+
+    async def _capture_completion(handler_name: str, payload: dict[str, Any]) -> str:
+        completion_payloads.append((handler_name, payload))
+        return "outbox-row"
+
+    finish_run_mock = AsyncMock(return_value=None)
+    monkeypatch.setattr(
+        exec_mod.agent_chat_runtime,
+        "record_conversation_run_event_markers",
+        _block_marker_projection,
+    )
+    monkeypatch.setattr(exec_mod.agent_chat_runtime, "finish_conversation_run_best_effort", finish_run_mock)
+    monkeypatch.setattr(direct_run_mod, "enqueue_outbox", _capture_completion)
+
+    event_generator = direct_run_mod._direct_tool_persisting_stream(
+        event_generator=_event_generator(),
+        conversation_id="conv-approval",
+        call_id="tool-approval",
+        execution_part_started=True,
+    )
+
+    execution_task = asyncio.create_task(
+        exec_mod._execute_non_stream_run(
+            event_generator=event_generator,
+            conversation_id="conv-approval",
+            message_id="msg-approval",
+            user_id="test-user",
+            tenant_name="syncly",
+            agent_id="agent-1",
+            root_call_id="agent-root",
+            run_id=None,
+            schedule_memory=False,
+            lock_lease=None,
+            persist_error_on_failure=True,
+            cancelled_message="cancelled",
+            build_response=AsyncMock(),
+        )
+    )
+    await asyncio.wait_for(marker_projection_started.wait(), timeout=0.1)
+    execution_task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await execution_task
+
+    assert source_closed.is_set()
+    assert completion_payloads == [
+        (
+            HANDLER_COMPLETE_EXECUTION_PART,
+            {
+                "part_id": "tool-approval",
+                "output_data": {
+                    "cancelled": True,
+                    "status": "cancelled",
+                    "terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED,
+                },
+                "error_info": None,
+                "status": "cancelled",
+                "extra_metadata": {"terminal_outcome": TERMINAL_OUTCOME_USER_STOPPED},
+            },
+        )
+    ]
+    finish_run_mock.assert_awaited_once_with(
+        run_id=None,
+        status="cancelled",
+        error_info=None,
+    )
 
 
 @pytest.mark.asyncio

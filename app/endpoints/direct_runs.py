@@ -2,6 +2,7 @@
 
 import asyncio
 from collections.abc import AsyncIterator, Awaitable, Callable
+import contextlib
 from typing import Any
 import uuid
 
@@ -230,41 +231,41 @@ async def _direct_tool_persisting_stream(
         completion_recorded = True
 
     try:
-        async for event in event_generator:
-            if isinstance(event, Event) and event.call_id == call_id:
-                if event.type == EventType.END and isinstance(event.content, dict):
-                    final_result = event.content.get("result")
-                    terminal_outcome, terminal_status = terminal_outcome_from_metadata(
-                        event.metadata.additional_data if event.metadata else None
-                    )
-                    cancelled_info = agent_chat_runtime.root_end_cancelled_info(event, root_call_id=call_id)
-                    error_info = (
-                        None
-                        if cancelled_info or terminal_status in {"cancelled", "completed"}
-                        else agent_chat_runtime.error_info_from_end_result(final_result)
-                    )
-                    await record_completion(
-                        result=final_result,
-                        error_info=error_info,
-                        status=terminal_status
-                        or ("cancelled" if cancelled_info else ("failed" if error_info else "completed")),
-                        extra_metadata={"terminal_outcome": terminal_outcome} if terminal_outcome else None,
-                    )
-                elif event.type == EventType.ERROR:
-                    error_info = agent_chat_runtime.error_info_from_event(event)
-                    await record_completion(
-                        result=event.content,
-                        error_info=error_info,
-                        status="cancelled" if error_info.get("error_type") == "OperationCancelled" else "failed",
-                    )
-            yield event
-    except asyncio.CancelledError:
+        async with contextlib.aclosing(event_generator) as guarded:
+            async for event in guarded:
+                if isinstance(event, Event) and event.call_id == call_id:
+                    if event.type == EventType.END and isinstance(event.content, dict):
+                        final_result = event.content.get("result")
+                        terminal_outcome, terminal_status = terminal_outcome_from_metadata(
+                            event.metadata.additional_data if event.metadata else None
+                        )
+                        cancelled_info = agent_chat_runtime.root_end_cancelled_info(event, root_call_id=call_id)
+                        error_info = (
+                            None
+                            if cancelled_info or terminal_status in {"cancelled", "completed"}
+                            else agent_chat_runtime.error_info_from_end_result(final_result)
+                        )
+                        await record_completion(
+                            result=final_result,
+                            error_info=error_info,
+                            status=terminal_status
+                            or ("cancelled" if cancelled_info else ("failed" if error_info else "completed")),
+                            extra_metadata={"terminal_outcome": terminal_outcome} if terminal_outcome else None,
+                        )
+                    elif event.type == EventType.ERROR:
+                        error_info = agent_chat_runtime.error_info_from_event(event)
+                        await record_completion(
+                            result=event.content,
+                            error_info=error_info,
+                            status="cancelled" if error_info.get("error_type") == "OperationCancelled" else "failed",
+                        )
+                yield event
+    except (asyncio.CancelledError, GeneratorExit):
         # Guard the completion write so an outbox failure inside
         # ``record_completion`` (which can raise ``RuntimeError`` from
         # ``_complete_direct_tool_execution_part``) doesn't shadow the
-        # original cancellation. The bare ``raise`` below must always
-        # propagate the CancelledError — that's the asyncio cancellation
-        # contract and downstream cleanup depends on it.
+        # original cancellation or consumer close. The bare ``raise`` below
+        # preserves that signal so downstream cleanup sees the same outcome.
         if not completion_recorded and not completion_attempted:
             try:
                 await record_completion(

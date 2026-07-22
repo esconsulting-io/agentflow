@@ -226,6 +226,7 @@ async def test_record_conversation_run_event_markers_projects_approval_request_o
             parent_call_id="root",
             root_call_id="root",
             content={"id": "approval_123"},
+            seq=1,
         ),
         conversation_id="conv_123",
         user_id="auth0|u",
@@ -268,6 +269,7 @@ async def test_record_conversation_run_event_markers_keeps_escalated_approval_ac
             parent_call_id="root",
             root_call_id="root",
             content={"id": "approval_123"},
+            seq=1,
         ),
         conversation_id="conv_123",
         user_id="auth0|u",
@@ -311,6 +313,7 @@ async def test_record_conversation_run_event_markers_resolves_approval_once(monk
             call_id="approval_call",
             root_call_id="root",
             content={"request_id": "approval_123"},
+            seq=1,
         ),
         conversation_id="conv_123",
         user_id="auth0|u",
@@ -327,6 +330,30 @@ async def test_record_conversation_run_event_markers_resolves_approval_once(monk
     )
     resolve_marker.assert_not_awaited()
     update_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_record_conversation_run_event_markers_rejects_missing_seq(monkeypatch) -> None:
+    project_marker_and_run_status = AsyncMock()
+    monkeypatch.setattr(
+        agent_chat_runtime.ConversationService,
+        "project_marker_and_run_status",
+        project_marker_and_run_status,
+    )
+
+    with pytest.raises(ValueError, match="Event missing seq"):
+        await agent_chat_runtime.record_conversation_run_event_markers(
+            event=Event(
+                EventType.APPROVAL_REQUIRED,
+                call_id="approval_call",
+                content={"id": "approval_123"},
+            ),
+            conversation_id="conv_123",
+            user_id="auth0|u",
+            run_id="run_123",
+        )
+
+    project_marker_and_run_status.assert_not_awaited()
 
 
 def test_error_info_from_event_preserves_explicit_empty_message() -> None:

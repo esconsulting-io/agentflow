@@ -566,6 +566,8 @@ async def record_conversation_run_event_markers(
     raw_event_type = event_type_value(event)
     if raw_event_type not in _USER_INTERACTION_EVENT_TYPE_VALUES:
         return
+    if isinstance(event, Event) and event.seq is None:
+        raise ValueError(f"Event missing seq (call_id={event.call_id}, type={event.type.value})")
 
     request_id = extract_event_request_id(event)
     if not request_id:
