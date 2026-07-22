@@ -210,6 +210,16 @@ def test_timeline_and_llm_format_preserve_same_turn_causality():
             new=AsyncMock(return_value=None),
         ),
         patch.object(
+            conversations.ConversationService,
+            "list_markers",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "list_runs",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch.object(
             conversations,
             "require_conversation_access",
             new=AsyncMock(return_value=None),
@@ -336,6 +346,16 @@ def test_timeline_keeps_raw_user_text_while_llm_format_uses_persisted_turn_input
             conversations.ConversationService,
             "get_attention_status",
             new=AsyncMock(return_value=None),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "list_markers",
+            new=AsyncMock(return_value=[]),
+        ),
+        patch.object(
+            conversations.ConversationService,
+            "list_runs",
+            new=AsyncMock(return_value=[]),
         ),
         patch.object(
             conversations,

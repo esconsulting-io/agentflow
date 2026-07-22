@@ -292,11 +292,9 @@ class TestKnowledgeBaseIsolation:
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
         resp = await client_b.get("/api/v1/knowledge-bases")
-        # If the list endpoint exists and responds OK, verify content. If it
-        # returns 404/405/501 we can't make the assertion — fail open with a
-        # clear message rather than a flaky test.
-        if resp.status_code != 200:
-            pytest.skip(f"/api/v1/knowledge-bases returned {resp.status_code}; list probe skipped")
+        assert resp.status_code == 200, (
+            f"Tenant-isolation list contract requires /api/v1/knowledge-bases; got {resp.status_code}: {resp.text}"
+        )
         payload: Any = resp.json()
         names: list[str] = []
         if isinstance(payload, list):
@@ -502,8 +500,9 @@ class TestAttachmentIsolation:
 
         client_b = await asgi_client_as(tenant_b, user_id="user-b")
         resp = await client_b.get("/api/v1/attachments")
-        if resp.status_code != 200:
-            pytest.skip(f"/api/v1/attachments returned {resp.status_code}; list probe skipped")
+        assert resp.status_code == 200, (
+            f"Tenant-isolation list contract requires /api/v1/attachments; got {resp.status_code}: {resp.text}"
+        )
         payload: Any = resp.json()
         items = payload.get("attachments", []) if isinstance(payload, dict) else payload
         ids = {
@@ -962,8 +961,9 @@ class TestConversationAccessControl:
 
         client_a2 = await asgi_client_as(tenant_a, user_id="user-a2")
         resp = await client_a2.get("/api/v1/conversations")
-        if resp.status_code != 200:
-            pytest.skip(f"/api/v1/conversations returned {resp.status_code}; list probe skipped")
+        assert resp.status_code == 200, (
+            f"Tenant-isolation list contract requires /api/v1/conversations; got {resp.status_code}: {resp.text}"
+        )
         payload: Any = resp.json()
         items = payload.get("conversations", []) if isinstance(payload, dict) else payload
         ids = {

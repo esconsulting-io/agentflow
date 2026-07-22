@@ -304,8 +304,73 @@ jobs:
           docker run --rm agentflow-production:ci test -s /opt/agentflow/runner/main.bundle.js
           docker run --rm agentflow-production:ci test -x /opt/agentflow/bin/deno
 
-  test:
+  test-unit:
     needs: lockfiles
+    name: test / unit shard ${{ matrix.shard_number }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - shard_number: 1
+            shard_index: 0
+          - shard_number: 2
+            shard_index: 1
+    env:
+      OPENAI_API_KEY: dummy-openai-key-for-testing
+      PYTHONPATH: ${{ github.workspace }}
+
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Sync project environment
+        run: uv sync --locked
+
+      - name: Setup Deno
+        uses: denoland/setup-deno@v2
+        with:
+          deno-version: 2.8.3
+          cache: true
+
+      - name: Export Deno runtime path
+        run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"
+
+      - name: Run isolated unit shard
+        env:
+          CI_TEST_SHARD: unit
+          CI_UNIT_SHARD_INDEX: ${{ matrix.shard_index }}
+          CI_UNIT_SHARD_TOTAL: 2
+          CI_REPORT_DIR: test-reports/unit-${{ matrix.shard_number }}
+        run: uv run bash scripts/run_ci_tests.sh
+
+      - name: Upload unit shard reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-test-reports-unit-${{ matrix.shard_number }}
+          path: test-reports/unit-${{ matrix.shard_number }}
+          if-no-files-found: warn
+          include-hidden-files: true
+          retention-days: 14
+
+  test-serial:
+    needs: lockfiles
+    name: test / database-security
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -361,10 +426,16 @@ jobs:
           deno-version: 2.8.3
           cache: true
 
-      - name: Run database migrations
+      - name: Export Deno runtime path
+        run: echo "AGENTFLOW_DENO_PATH=$(command -v deno)" >> "$GITHUB_ENV"
+
+      - name: Provision disposable CI tenant
         env:
           DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/syncly
-        run: uv run alembic upgrade head
+          TENANT: syncly
+        run: |
+          uv run alembic upgrade head
+          uv run python scripts/sync_system_catalog.py
 
       - name: Check application import
         run: |
@@ -379,16 +450,84 @@ jobs:
               sys.exit(1)
           "
 
-      - name: Run tests
+      - name: Run serial database and security shard
         env:
           DATABASE_URL: postgresql+asyncpg://agentflow:agentflow@localhost:5432/syncly
           REDIS_URL: redis://localhost:6379/0
+          TENANT: syncly
+          ALLOW_TENANT_BUDGET_TESTS_ON_SYNCLY: "1"
+          ALLOW_USAGE_LATENCY_STAGES_TESTS_ON_SYNCLY: "1"
+          ALLOW_USAGE_METRICS_TESTS_ON_SYNCLY: "1"
+          ALLOW_USAGE_SUMMARY_TESTS_ON_SYNCLY: "1"
           # Enable the dev-auth bypass so admin-gated test fixtures using
           # ``auth0_user_id="dev|local-dev-user"`` clear the new
           # ``require_tenant_admin_principal`` short-circuit. Production
           # gates this same flag — see app/endpoints/principal_guards.py.
           DEV_AUTH_BYPASS: "true"
+          CI_TEST_SHARD: serial
+          CI_UNIT_SHARD_TOTAL: 2
+          CI_REPORT_DIR: test-reports/serial
         run: uv run bash scripts/run_ci_tests.sh
+
+      - name: Upload serial shard reports
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ci-test-reports-serial
+          path: test-reports/serial
+          if-no-files-found: warn
+          include-hidden-files: true
+          retention-days: 14
+
+  test:
+    needs: [test-unit, test-serial]
+    if: always()
+    name: test
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: Set up Python
+        uses: actions/setup-python@v6
+        with:
+          python-version-file: ".python-version"
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@08807647e7069bb48b6ef5acd8ec9567f424441b # v8.1.0
+        with:
+          enable-cache: true
+          cache-dependency-glob: "uv.lock"
+
+      - name: Sync project environment
+        run: uv sync --locked
+
+      - name: Download shard reports
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        with:
+          pattern: ci-test-reports-*
+          path: test-reports/shards
+
+      - name: Merge shard reports
+        id: merge-reports
+        continue-on-error: true
+        shell: bash
+        run: |
+          set -euo pipefail
+
+          mapfile -t junit_reports < <(find test-reports/shards -name pytest-junit.xml -type f | sort)
+          if (( ${#junit_reports[@]} != 3 )); then
+            echo "::error::Expected 3 JUnit reports, found ${#junit_reports[@]}."
+            exit 1
+          fi
+
+          uv run python scripts/merge_ci_junit.py \
+            --output test-reports/pytest-junit.xml \
+            "${junit_reports[@]}"
 
       - name: Publish test summary
         if: always()
@@ -566,6 +705,18 @@ jobs:
             test-reports/ci-summary.md
           if-no-files-found: warn
           retention-days: 14
+
+      - name: Enforce blocking shard results
+        if: always()
+        env:
+          UNIT_RESULT: ${{ needs.test-unit.result }}
+          SERIAL_RESULT: ${{ needs.test-serial.result }}
+          MERGE_RESULT: ${{ steps.merge-reports.outcome }}
+        run: |
+          if [[ "$UNIT_RESULT" != "success" || "$SERIAL_RESULT" != "success" || "$MERGE_RESULT" != "success" ]]; then
+            echo "::error::CI test shards or report aggregation failed (unit=$UNIT_RESULT, serial=$SERIAL_RESULT, reports=$MERGE_RESULT)."
+            exit 1
+          fi
 
   comment-test-report:
     needs: test

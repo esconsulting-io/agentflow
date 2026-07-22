@@ -375,73 +375,10 @@ class TestLLMServiceAPI:
 
         response = requests.post(f"{BASE_URL}/api/llm/chat", json=invalid_model_request, timeout=TIMEOUT)
 
-        # Should handle invalid model gracefully (400, 422, or 500)
+        # Invalid client input must be rejected at the API boundary, not surface
+        # as an internal server error.
         assert response.status_code in [
             400,
             422,
-            500,
         ], f"Should handle invalid model, got {response.status_code}"
         print("   ✅ Invalid model handled appropriately")
-
-
-# Self-validation: Ensure we follow our own testing guidelines
-class TestLLMTestSelfValidation:
-    """Validate that these LLM tests follow our own quality guidelines."""
-
-    def test_no_useless_patterns_in_llm_tests(self):
-        """Ensure we eliminated useless test patterns from LLM tests."""
-
-        import inspect
-
-        # Check that we don't have useless patterns
-        test_methods = inspect.getmembers(TestLLMServiceAPI, predicate=inspect.ismethod)
-
-        for method_name, method in test_methods:
-            if method_name.startswith("test_"):
-                source = inspect.getsource(method)
-
-                # Should NOT contain useless patterns
-                useless_patterns = [
-                    "isinstance(data, dict)",  # Trivial assertion
-                    "pytest.skip",  # Should fail, not skip
-                    "response.status_code == 200 and",  # Weak validation
-                ]
-
-                for pattern in useless_patterns:
-                    if (
-                        pattern in source
-                        and "Should NOT contain" not in source
-                        and method_name != "test_no_useless_patterns_in_llm_tests"
-                    ):
-                        pytest.fail(f"Found useless pattern '{pattern}' in {method_name}")
-
-    def test_real_validation_present(self):
-        """Ensure tests contain real business logic validation."""
-
-        import inspect
-
-        test_methods = [
-            method
-            for method_name, method in inspect.getmembers(TestLLMServiceAPI, predicate=inspect.ismethod)
-            if method_name.startswith("test_")
-        ]
-
-        # Should have meaningful validation patterns
-        validation_patterns = [
-            "validation",
-            "accuracy_score",
-            "reasoning_score",
-            "business logic",
-            "mathematical",
-            "calculation",
-        ]
-
-        for method in test_methods:
-            source = inspect.getsource(method)
-            has_real_validation = any(pattern in source.lower() for pattern in validation_patterns)
-
-            if not has_real_validation and method.__name__ not in [
-                "test_no_useless_patterns_in_llm_tests",
-                "test_real_validation_present",
-            ]:
-                pytest.fail(f"Test {method.__name__} lacks real validation patterns")

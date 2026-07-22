@@ -115,6 +115,14 @@ async def _insert_agent(*, agent_id: str, agent_name: str) -> None:
         await session.commit()
 
 
+async def _agent_id_by_name(agent_name: str) -> str:
+    db = await get_database()
+    sql = sa.text("SELECT id FROM agents WHERE name = :agent_name")
+    async with db.async_session_factory() as session:
+        result = await session.execute(sql, {"agent_name": agent_name})
+        return str(result.scalar_one())
+
+
 async def _insert_conversation(
     *,
     conversation_id: str,
@@ -555,25 +563,6 @@ async def test_usage_metrics_aggregates_requests_latency_feedback_tools_and_heat
     )
     await _insert_part(
         conversation_id=alice_conv_id,
-        part_type="sub_agent_request",
-        seq=4,
-        call_id="usage_metrics_sub_agent_alice",
-        tool_name="Research",
-        duration_ms=800,
-        started_at=now,
-    )
-    await _insert_part(
-        conversation_id=bob_conv_id,
-        part_type="sub_agent_request",
-        seq=4,
-        call_id="usage_metrics_sub_agent_bob",
-        tool_name="Research",
-        status="failed",
-        duration_ms=1200,
-        started_at=now,
-    )
-    await _insert_part(
-        conversation_id=alice_conv_id,
         part_type="agent_text",
         seq=8,
         call_id=main_root_call_id,
@@ -784,14 +773,14 @@ async def test_usage_metrics_treats_completed_tool_with_empty_error_info_as_succ
 
 
 @pytest.mark.asyncio
-async def test_usage_metrics_by_agent_uses_conversation_agent_for_requests_and_tools(authed_client):
+async def test_usage_metrics_by_agent_preserves_explicit_request_agent_and_conversation_ownership(authed_client):
     now = datetime.now(timezone.utc).replace(minute=0, second=0, microsecond=0)
     main_agent_id = "usage_metrics_agent_main"
     snowflake_agent_id = "usage_metrics_agent_snowflake"
     conversation_id = "usage_metrics_conv_snowflake"
 
     await _insert_agent(agent_id=main_agent_id, agent_name="Usage Metrics MainAgent")
-    await _insert_agent(agent_id=snowflake_agent_id, agent_name="SnowflakeAgent")
+    await _insert_agent(agent_id=snowflake_agent_id, agent_name="Usage Metrics SnowflakeAgent")
     await _insert_conversation(
         conversation_id=conversation_id,
         user_id=canonical_test_user_id("auth0|alice"),
@@ -824,13 +813,16 @@ async def test_usage_metrics_by_agent_uses_conversation_agent_for_requests_and_t
     assert resp.status_code == 200, resp.text
     by_agent = {row["agent_id"]: row for row in resp.json()["by_agent"]}
     assert snowflake_agent_id in by_agent
-    assert main_agent_id not in by_agent
-    assert by_agent[snowflake_agent_id]["agent_name"] == "SnowflakeAgent"
-    assert by_agent[snowflake_agent_id]["requests"] == 1
+    assert main_agent_id in by_agent
+    assert by_agent[snowflake_agent_id]["agent_name"] == "Usage Metrics SnowflakeAgent"
+    assert by_agent[snowflake_agent_id]["requests"] == 0
     assert by_agent[snowflake_agent_id]["conversations"] == 1
     assert by_agent[snowflake_agent_id]["tool_calls"] == 1
-    assert by_agent[snowflake_agent_id]["input_tokens"] == 50
-    assert by_agent[snowflake_agent_id]["output_tokens"] == 25
+    assert by_agent[main_agent_id]["requests"] == 1
+    assert by_agent[main_agent_id]["conversations"] == 0
+    assert by_agent[main_agent_id]["tool_calls"] == 0
+    assert by_agent[main_agent_id]["input_tokens"] == 50
+    assert by_agent[main_agent_id]["output_tokens"] == 25
 
 
 @pytest.mark.asyncio
@@ -882,8 +874,7 @@ async def test_usage_metrics_by_agent_buckets_main_agent_and_system_attribution(
     from config.settings import MAIN_AGENT_NAME
     from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME
 
-    main_agent_id = "usage_metrics_agent_main"
-    await _insert_agent(agent_id=main_agent_id, agent_name=MAIN_AGENT_NAME)
+    main_agent_id = await _agent_id_by_name(MAIN_AGENT_NAME)
 
     # A real MainAgent turn row plus a name-only row from a scheduled refresh.
     await _insert_event(agent_id=main_agent_id, agent_name=MAIN_AGENT_NAME, input_tokens=100, output_tokens=200)

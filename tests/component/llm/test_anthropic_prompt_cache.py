@@ -469,13 +469,21 @@ class _PromptHost(PromptMixin):
 def test_build_system_messages_string_content_with_sidecar_offset():
     # Both layers present (agent-static base prompt + per-user session-static):
     # content is a plain string and the sidecar offset equals len(agent_static).
-    sub_agent = SubAgent(name="SplitSubAgent", system_prompt="SHARED BASE PROMPT")
+    sub_agent = SubAgent(name="SplitSubAgent")
 
     msg_ada = sub_agent._build_system_messages(
-        request_context=RuntimeContext(user_name="Ada", user_email="ada@example.com")
+        request_context=RuntimeContext(
+            user_name="Ada",
+            user_email="ada@example.com",
+            system_prompt_override="SHARED BASE PROMPT",
+        )
     )[0]
     msg_bo = sub_agent._build_system_messages(
-        request_context=RuntimeContext(user_name="Bo", user_email="bo@example.com")
+        request_context=RuntimeContext(
+            user_name="Bo",
+            user_email="bo@example.com",
+            system_prompt_override="SHARED BASE PROMPT",
+        )
     )[0]
 
     content = msg_ada["content"]
@@ -530,11 +538,12 @@ def test_build_system_messages_adds_tenant_catalog_breakpoint_before_user_contex
 
 
 def test_build_system_messages_uses_single_tenant_breakpoint_when_agent_static_empty():
-    host = _PromptHost(system_prompt="   ")
+    host = _PromptHost()
 
     msg = host._build_system_messages(
         request_context=RuntimeContext(
             user_name="Ada",
+            system_prompt_override="   ",
             runtime_prompt_blocks={
                 "available_artifacts": "<available_artifacts>Artifacts</available_artifacts>",
                 "user_memory": "<user_memory>Ada memory</user_memory>",
@@ -559,9 +568,19 @@ def test_build_system_messages_orders_tenant_catalog_prefix_deterministically():
     }
     reversed_blocks = dict(reversed(list(blocks.items())))
 
-    msg = host._build_system_messages(request_context=RuntimeContext(user_name="Ada", runtime_prompt_blocks=blocks))[0]
+    msg = host._build_system_messages(
+        request_context=RuntimeContext(
+            user_name="Ada",
+            runtime_prompt_blocks=blocks,
+            system_prompt_override="SHARED BASE PROMPT",
+        )
+    )[0]
     msg_reversed = host._build_system_messages(
-        request_context=RuntimeContext(user_name="Ada", runtime_prompt_blocks=reversed_blocks)
+        request_context=RuntimeContext(
+            user_name="Ada",
+            runtime_prompt_blocks=reversed_blocks,
+            system_prompt_override="SHARED BASE PROMPT",
+        )
     )[0]
 
     _, tenant_offset = msg[SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY]
@@ -575,8 +594,8 @@ def test_build_system_messages_orders_tenant_catalog_prefix_deterministically():
 def test_build_system_messages_omits_sidecar_for_single_segment():
     # Only the session-static layer is present (empty base prompt): a single
     # segment, so no sidecar and content is a plain string.
-    sub_agent = SubAgent(name="EmptyBaseSubAgent", system_prompt="   ")
+    sub_agent = SubAgent(name="EmptyBaseSubAgent")
 
-    msg = sub_agent._build_system_messages(request_context=RuntimeContext())[0]
+    msg = sub_agent._build_system_messages(request_context=RuntimeContext(system_prompt_override="   "))[0]
     assert isinstance(msg["content"], str)
     assert SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY not in msg

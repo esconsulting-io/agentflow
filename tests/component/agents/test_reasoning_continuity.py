@@ -143,10 +143,30 @@ class MockLLMServiceWithStaleResponseRecovery(MockLLMServiceWithReasoning):
 
 
 @pytest.fixture
-def isolated_registry():
+def isolated_registry(monkeypatch):
     """Provide clean service registry and restore after test."""
     original = ServiceRegistry._services.copy()
     ServiceRegistry._services.clear()
+    monkeypatch.setattr(
+        "framework.agents._prompt_mixin.load_db_prompt_blocks",
+        AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr(
+        "framework.agents.agent.enqueue_outbox_and_apply",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "framework.agents.agent.ExecutionService.begin_assistant_message_state",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "framework.agents.agent.ExecutionService.checkpoint_assistant_message_state",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "framework.agents.agent.ConversationService.get_pending_injections",
+        AsyncMock(return_value=[]),
+    )
     yield
     ServiceRegistry._services.clear()
     ServiceRegistry._services.update(original)

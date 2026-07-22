@@ -1,18 +1,3 @@
-from concurrent.futures import ThreadPoolExecutor, as_completed
-import json
-
-# Add path for imports
-import os
-import sys
-import time
-from typing import Any
-import uuid
-
-# Load environment variables from .env file
-from dotenv import load_dotenv
-import pytest
-import requests
-
 #!/usr/bin/env python3
 """
 Comprehensive API Endpoints Test Suite
@@ -38,17 +23,19 @@ Architecture:
 - Comprehensive coverage of all endpoint categories
 - Performance and reliability testing
 """
-load_dotenv()
 
-pytestmark = [
-    pytest.mark.api,
-    pytest.mark.flaky,
-    pytest.mark.live,
-    pytest.mark.real_api,
-    pytest.mark.slow,
-    pytest.mark.streaming,
-    pytest.mark.sub_agents,
-]
+from concurrent.futures import ThreadPoolExecutor, as_completed
+import json
+import os
+import sys
+import time
+from typing import Any
+import uuid
+
+from dotenv import load_dotenv
+import requests
+
+load_dotenv()
 
 current_dir = os.path.dirname(os.path.abspath(__file__))
 parent_dir = os.path.dirname(os.path.dirname(current_dir))
@@ -1568,12 +1555,6 @@ def main():
 
     # Exit with appropriate code
     exit(0 if success else 1)
-
-
-def test_api_comprehensive_suite():
-    """Pytest entrypoint for the comprehensive API suite."""
-    suite = ComprehensiveAPITests()
-    assert suite.run_all_tests() is True
 
 
 if __name__ == "__main__":

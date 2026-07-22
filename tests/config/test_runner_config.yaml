@@ -36,8 +36,9 @@ profiles:
   ci:
     categories: ["unit", "core", "integration", "api"]
     speeds: ["fast", "medium", "slow"]
-    exclude_markers: ["real_api", "flaky", "slow", "very_slow", "live", "component"]
-    parallel_workers: 2
+    exclude_markers: ["real_api", "flaky", "slow", "very_slow", "live", "performance"]
+    # Blocking CI partitioning is owned by .github/workflows/ci.yml and
+    # scripts/run_ci_tests.sh; this profile does not control pytest workers.
     timeout_multiplier: 2.5
     requires_server: false
     requires_api_key: false

@@ -507,11 +507,20 @@ def _make_schema():
 async def test_enrich_batch_retries_on_transient_failure(monkeypatch: pytest.MonkeyPatch) -> None:
     """Two transient errors then success → 3 underlying invocations, success at the end."""
     from framework.knowledge.enrichment.processor import EnrichmentProcessor
+    from framework.llm.retry_manager import RetryManager
+
+    configure_retry = RetryManager.configure_retry
+
+    def _configure_without_wait(**kwargs):
+        kwargs["retry_delay"] = 0
+        kwargs["backoff_factor"] = 0
+        return configure_retry(**kwargs)
 
     monkeypatch.setattr(
         "framework.knowledge.enrichment.processor.get_tenant_id",
         lambda: "tenant-a",
     )
+    monkeypatch.setattr(RetryManager, "configure_retry", _configure_without_wait)
 
     call_count = {"n": 0}
 

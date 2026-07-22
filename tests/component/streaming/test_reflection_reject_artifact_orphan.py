@@ -34,6 +34,7 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from framework.agents.agent import Agent
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventType
 from framework.services import ServiceRegistry
 from framework.services.artifact_review_markers import _UNUSABLE_STREAM_STATUSES
@@ -201,6 +202,8 @@ class _ReflectionDraftAgent(Agent):
         message_id: str | None = None,  # noqa: ARG002
         model: str | None = None,  # noqa: ARG002
         temperature: float | None = None,  # noqa: ARG002
+        request_context: RuntimeContext | None = None,  # noqa: ARG002
+        cancellation_token: asyncio.Event | None = None,  # noqa: ARG002
     ) -> AsyncIterator[Event]:
         if not self._reflect_outcomes:
             raise AssertionError("reflect() invoked beyond configured outcomes")

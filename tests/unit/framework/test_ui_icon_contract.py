@@ -9,6 +9,7 @@ import re
 import pytest
 
 from framework.knowledge.icon_contract import KB_UI_ICON_KEYS
+from tests.utils.source_index import repository_python_trees
 
 pytestmark = pytest.mark.unit
 
@@ -135,9 +136,7 @@ def _target_is_icon(target: ast.AST) -> bool:
     return False
 
 
-def _python_icon_literals(path: Path) -> Iterable[tuple[str, int]]:
-    tree = ast.parse(path.read_text(encoding="utf-8"), filename=str(path))
-
+def _python_icon_literals(tree: ast.Module) -> Iterable[tuple[str, int]]:
     for node in ast.walk(tree):
         if isinstance(node, ast.Call):
             for keyword in node.keywords:
@@ -177,10 +176,12 @@ def _python_icon_literals(path: Path) -> Iterable[tuple[str, int]]:
 def _bundled_icon_literals() -> dict[str, list[str]]:
     locations: dict[str, list[str]] = defaultdict(list)
 
-    for root_name in _PYTHON_ICON_ROOTS:
-        for path in (_ROOT / root_name).rglob("*.py"):
-            for icon, line in _python_icon_literals(path):
-                locations[icon].append(f"{path.relative_to(_ROOT)}:{line}")
+    python_roots = tuple(_ROOT / root_name for root_name in _PYTHON_ICON_ROOTS)
+    for path, tree in repository_python_trees(_ROOT):
+        if not any(path.is_relative_to(source_root) for source_root in python_roots):
+            continue
+        for icon, line in _python_icon_literals(tree):
+            locations[icon].append(f"{path.relative_to(_ROOT)}:{line}")
 
     for root_name in _YAML_ICON_ROOTS:
         for suffix in ("*.yaml", "*.yml"):

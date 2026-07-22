@@ -38,10 +38,7 @@ TENANT = os.getenv("TENANT", "syncly")
 
 
 async def _create_lifecycle_agent(db):
-    kb_and_tools = await _load_kb_and_tools(db)
-    if kb_and_tools is None:
-        pytest.skip("tenant has no active knowledge base or KB capability tools")
-    kb_id, tool_ids = kb_and_tools
+    kb_id, tool_ids = await _create_lifecycle_kb_and_load_tools(db)
     retrieval_id = tool_ids["retrieval"]
 
     agent_id = f"kb-capability-test-{uuid.uuid4().hex}"
@@ -82,13 +79,16 @@ async def _insert_decorator_default(db, state) -> None:
         await session.commit()
 
 
-async def _load_kb_and_tools(db):
+async def _create_lifecycle_kb_and_load_tools(db):
+    kb_id = str(uuid.uuid4())
     async with db.async_session_factory() as session:
-        kb_row = (
-            await session.execute(
-                text("SELECT id::text AS id FROM knowledge_bases WHERE is_active = true ORDER BY created_at LIMIT 1")
-            )
-        ).first()
+        await session.execute(
+            text("""
+                INSERT INTO knowledge_bases (id, name, description, config)
+                VALUES (CAST(:kb_id AS uuid), :name, 'KB capability lifecycle fixture', '{}'::jsonb)
+            """),
+            {"kb_id": kb_id, "name": f"kb-capability-{uuid.uuid4().hex}"},
+        )
         tool_rows = (
             await session.execute(
                 text("""
@@ -99,14 +99,27 @@ async def _load_kb_and_tools(db):
                 {"tool_names": list(KB_CAPABILITY_TOOL_NAMES)},
             )
         ).fetchall()
-    if kb_row is None or {row.name for row in tool_rows} != set(KB_CAPABILITY_TOOL_NAMES):
-        return None
-    return str(kb_row.id), {str(row.name): str(row.id) for row in tool_rows}
+        await session.commit()
+    tool_names = {row.name for row in tool_rows}
+    assert tool_names == set(KB_CAPABILITY_TOOL_NAMES), (
+        f"Tenant bootstrap must seed KB capability tools; found {sorted(tool_names)}"
+    )
+    return kb_id, {str(row.name): str(row.id) for row in tool_rows}
 
 
 async def _delete_lifecycle_agent(db, agent_id: str) -> None:
     async with db.async_session_factory() as session:
         await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
+        await session.commit()
+
+
+async def _delete_lifecycle_state(db, *, agent_id: str, kb_id: str) -> None:
+    async with db.async_session_factory() as session:
+        await session.execute(text("DELETE FROM agents WHERE id = :agent_id"), {"agent_id": agent_id})
+        await session.execute(
+            text("DELETE FROM knowledge_bases WHERE id = CAST(:kb_id AS uuid)"),
+            {"kb_id": kb_id},
+        )
         await session.commit()
 
 
@@ -133,7 +146,7 @@ async def lifecycle_state():
     try:
         yield db, state
     finally:
-        await _delete_lifecycle_agent(db, state.agent_id)
+        await _delete_lifecycle_state(db, agent_id=state.agent_id, kb_id=state.kb_id)
 
 
 async def _assignment_rows(db, agent_id: str):
@@ -441,8 +454,9 @@ async def test_real_main_agent_without_kb_keeps_decorator_default():
                 """)
             )
         ).first()
-    if row is None or row.has_active_kb or row.assignment_source != "system_default":
-        pytest.skip("tenant MainAgent does not currently expose an unmarked decorator retrieval default")
+    assert row is not None, "Tenant bootstrap must seed MainAgent's retrieval assignment"
+    assert row.has_active_kb is False
+    assert row.assignment_source == "system_default"
     assert row.is_active is True
     assert row.config.get(KB_CAPABILITY_CONFIG_KEY) is not True
 

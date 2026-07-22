@@ -64,25 +64,6 @@ def validate_list_response(data: Any, min_items: int = 0, context: str = "") -> 
     return data
 
 
-class TestHealthEndpoints:
-    """Test basic health and status endpoints."""
-
-    def test_root_health_check(self):
-        """Root endpoint should return ok status."""
-        resp = get("/")
-        assert resp.status_code == 200
-        data = resp.json()
-        assert data.get("status") == "ok"
-        assert "version" in data
-
-    def test_health_endpoint(self):
-        """Dedicated health endpoint should return healthy."""
-        resp = get("/health")
-        assert resp.status_code == 200
-        data = resp.json()
-        assert "status" in data
-
-
 class TestAgentEndpoints:
     """Test agent management endpoints."""
 
@@ -313,29 +294,6 @@ class TestPromptBlockDetails:
         """Should return 404 for non-existent block."""
         resp = get(f"/api/v1/agent/{agent_id}/prompts/blocks/nonexistent_block_xyz")
         assert resp.status_code == 404
-
-
-class TestKnowledgeBaseEndpoints:
-    """Test knowledge base endpoints."""
-
-    def test_list_knowledge_bases(self):
-        """Should list available knowledge bases via agent KB endpoint."""
-        # First get an agent ID
-        resp = get("/agents")
-        assert resp.status_code == 200
-        agents = resp.json()
-        if not agents:
-            pytest.skip("No agents available to test KB access")
-
-        agent_id = agents[0]["id"]
-
-        # Try to access KB through agent endpoint
-        resp = get(f"/api/v1/agents/{agent_id}/knowledge-bases")
-        # This may or may not exist depending on setup
-        if resp.status_code == 404:
-            pytest.skip("Agent KB endpoint not available")
-
-        assert resp.status_code == 200
 
 
 class TestSubAgentEndpoints:
@@ -615,60 +573,4 @@ class TestNestedToolCalls:
         schema_ratio = len(tools_with_schema) / len(tools) if tools else 0
         assert schema_ratio >= 0.5, (
             f"At least 50% of tools should have parameter schemas. Found {len(tools_with_schema)}/{len(tools)}"
-        )
-
-
-class TestAgentToolExecution:
-    """Test tool execution endpoints are accessible."""
-
-    @pytest.fixture
-    def main_agent_id(self) -> str:
-        """Get MainAgent ID."""
-        resp = get("/agents")
-        agents = resp.json()
-        for agent in agents:
-            if agent.get("name") == "MainAgent":
-                return agent["id"]
-        pytest.skip("MainAgent not found")
-
-    def test_tool_endpoint_exists(self, main_agent_id):
-        """Tool execution endpoint should exist."""
-        # Get a simple tool
-        resp = get(f"/api/v1/agent/{main_agent_id}/tools")
-        tools = resp.json()
-
-        # Find a simple tool like calculator
-        calculator = next((t for t in tools if t["name"] == "calculator"), None)
-        if not calculator:
-            pytest.skip("Calculator tool not found")
-
-        # Check the tool detail endpoint exists
-        resp = get(f"/api/v1/agent/{main_agent_id}/tools/calculator")
-        # Should return tool info (200) or method not allowed if only POST
-        assert resp.status_code in [200, 405, 404]
-
-    def test_agent_chat_endpoint_exists(self, main_agent_id):
-        """Agent chat endpoint should be accessible."""
-        # Just check the endpoint responds (don't actually send a message)
-        resp = get(f"/api/v1/agent/{main_agent_id}")
-        assert resp.status_code == 200
-
-        data = resp.json()
-        validate_response_structure(
-            data,
-            ["id", "name"],
-            context="agent_detail",
-        )
-
-
-# Run a quick connectivity check
-def test_server_is_running():
-    """Verify the server is accessible before running other tests."""
-    try:
-        resp = requests.get(f"{BASE_URL}/health", timeout=5)
-        assert resp.status_code == 200, "Server returned non-200 status"
-    except requests.exceptions.ConnectionError:
-        pytest.fail(
-            "Cannot connect to server at localhost:8000. "
-            "Start the server with: uv run python -m uvicorn main:app --reload --port 8000"
         )

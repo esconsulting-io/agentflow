@@ -13,7 +13,9 @@ from framework.knowledge.knowledge_base import (
     KnowledgeBase,
     KnowledgeBase as _RealKB,  # noqa: F401
 )
+from framework.models.enums import ExecutionType
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.settings import user_settings_fixture
 
 
 def _pg_available() -> bool:
@@ -54,6 +56,24 @@ class _DeterministicTestEmbedder:
         return [value / norm for value in slots]
 
 
+@pytest.fixture(autouse=True)
+def _stub_rehydrated_kb_embeddings(monkeypatch: pytest.MonkeyPatch):
+    """Keep DB-rehydrated KB searches on the same local embedding contract."""
+    from framework.knowledge.embedders.litellm_embedder import LiteLLMEmbedder
+
+    embedder = _DeterministicTestEmbedder()
+
+    async def _embed_documents(_self, texts: list[str], batch_size: int = 256):  # noqa: ARG001
+        return await embedder.embed_documents(texts)
+
+    async def _embed_query(_self, text: str):
+        return await embedder.embed_query(text)
+
+    monkeypatch.setattr(LiteLLMEmbedder, "embed_documents", _embed_documents)
+    monkeypatch.setattr(LiteLLMEmbedder, "embed_query", _embed_query)
+    monkeypatch.setattr(LiteLLMEmbedder, "get_embedding_dimension", lambda _self: embedder.dimension)
+
+
 @contextlib.asynccontextmanager
 async def _managed_kb(*, name: str, source_paths: list[str], **kb_kwargs):
     """Register a KB for a single test and tear it down regardless of pass/fail.
@@ -69,6 +89,7 @@ async def _managed_kb(*, name: str, source_paths: list[str], **kb_kwargs):
     embedder = kb_kwargs.pop("embedder", _DeterministicTestEmbedder())
     kb = KnowledgeBase(name=name, source_paths=source_paths, **kb_kwargs)
     kb._embedder = embedder
+    kb._upload_local_source_object = AsyncMock(return_value=f"tests/{kb.id}/source")
     try:
         await kb_registry.register(kb, auto_initialize=True)
         yield kb
@@ -80,10 +101,6 @@ async def _managed_kb(*, name: str, source_paths: list[str], **kb_kwargs):
 # Mark all tests in this module
 pytestmark = [
     pytest.mark.core,
-    pytest.mark.flaky,
-    pytest.mark.mock_only,
-    pytest.mark.real_api,
-    pytest.mark.slow,
     pytest.mark.streaming,
 ]
 
@@ -101,7 +118,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
 
     async def _fake_init_auth(*, current_user, credentials, agent_id):  # noqa: ARG001
         set_full_context_fixture(bearer_token=None, tenant_id="syncly", user_id=canonical_test_user_id("test-user"))
-        return {}, fake_agent
+        return user_settings_fixture(), fake_agent
 
     async def _fake_resolve_or_create_conversation(
         *,
@@ -116,6 +133,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
         access_grants=None,
         context_refs=None,
         managed_access_grant_sources=None,
+        allow_root_agent_switch=False,
     ):
         from types import SimpleNamespace
 
@@ -131,6 +149,7 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
             access_grants,
             context_refs,
             managed_access_grant_sources,
+            allow_root_agent_switch,
         )
         return exec_mod.ConversationResolveResult(
             was_created=True,
@@ -170,6 +189,11 @@ def _stub_auth_and_conversation(monkeypatch, exec_mod, fake_agent):
     monkeypatch.setattr(prep_mod, "_fetch_user_profile", _fake_fetch_user_profile)
     monkeypatch.setattr(prep_mod, "_build_request_context", _fake_build_request_context)
     monkeypatch.setattr(prep_mod, "_reserve_seq_and_persist_user_message", _fake_reserve_seq)
+    monkeypatch.setattr(
+        exec_mod.ConversationService,
+        "reserve_conversation_part_seq_block",
+        AsyncMock(return_value=0),
+    )
     monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(exec_mod, "load_db_prompt_blocks", _fake_load_db_prompt_blocks)
     monkeypatch.setattr(
@@ -217,6 +241,7 @@ def _stub_attachment_authz_seam(monkeypatch):
 class FakeAgent:
     def __init__(self, name: str = "TestAgent"):
         self.name = name
+        self.role = ExecutionType.AGENT
         self._db_agent_id = "agent-db-id"
         self._config_overrides = {
             "llm_config": {"model": "openai/gpt-5.4-mini", "temperature": 0.2},
@@ -463,6 +488,8 @@ async def test_processing_placeholder_injection(monkeypatch):
     not _pg_available(),
     reason="Real KB registration + pgvector retrieval require a live Postgres (DATABASE_URL)",
 )
+@pytest.mark.database
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_kb_only_context_injected(monkeypatch):
     import os
@@ -541,6 +568,8 @@ and more widgets.
     not _pg_available(),
     reason="Real KB registration + pgvector retrieval require a live Postgres (DATABASE_URL)",
 )
+@pytest.mark.database
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_combined_files_and_kb_injected(monkeypatch):
     import os
@@ -724,6 +753,8 @@ async def test_image_attachment_uses_vision_parts(monkeypatch):
     not _pg_available(),
     reason="Real KB registration + pgvector retrieval require a live Postgres (DATABASE_URL)",
 )
+@pytest.mark.database
+@pytest.mark.integration
 @pytest.mark.asyncio
 async def test_llm_receives_combined_context(monkeypatch):
     # Use the unified test factory to set up a mock llm in the registry

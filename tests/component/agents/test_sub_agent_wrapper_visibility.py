@@ -11,8 +11,7 @@ from framework.utils.kwargs_utils import build_call_id
 # Mark all tests in this module
 pytestmark = [
     pytest.mark.core,
-    pytest.mark.real_api,
-    pytest.mark.slow,
+    pytest.mark.mock_only,
     pytest.mark.streaming,
     pytest.mark.sub_agents,
 ]
@@ -66,8 +65,6 @@ async def test_sub_agent_wrapper_emits_single_end_and_no_nested_container():
         root_call_id=None,
         stream=True,
         verbose=True,  # visible path
-        conversation_id="c1",
-        message_id="m1",
         conversation_history=[],
     )
 
@@ -86,7 +83,7 @@ async def test_sub_agent_wrapper_emits_single_end_and_no_nested_container():
 
     # There should be a sub-agent END with the tool_call's wrapper-shaped call_id
     end_events = [e for e in events if e.type == EventType.END]
-    assert any(e.call_id == "call_123" for e in end_events), "Sub-agent END missing"
+    assert any(e.call_id == "call_123" for e in end_events), f"Sub-agent END missing: {events!r}"
 
     # The sub-agent executes under the tool_call id; no event should leak
     # under a separate "sub_agent_*" call_id (that would signal a new
@@ -118,8 +115,6 @@ async def test_sub_agent_wrapper_emits_deltas_on_wrapper_when_verbose_true():
         root_call_id=None,
         stream=True,
         verbose=True,
-        conversation_id="c2",
-        message_id="m2",
         conversation_history=[],
     )
 
@@ -140,4 +135,4 @@ async def test_sub_agent_wrapper_emits_deltas_on_wrapper_when_verbose_true():
     # runs under that id, so its own streaming deltas propagate with that
     # call_id to the client).
     sub_agent_deltas = [e for e in events if e.type == EventType.DELTA and e.call_id == "call_wrapper_abc"]
-    assert len(sub_agent_deltas) >= 1, "Sub-agent should emit DELTA events when verbose=true"
+    assert sub_agent_deltas, f"Sub-agent should emit DELTA events when verbose=true: {events!r}"

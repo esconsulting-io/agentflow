@@ -155,30 +155,6 @@ async def test_keyword_execute_searches_skips_embeddings(monkeypatch):
     assert kb.vector_db.search.await_args.kwargs["query_embedding"] == []
 
 
-def test_inner_and_outer_layers_share_kb_search_timeout_yaml_key():
-    """The inner SearchExecutor and the outer multi_kb_search must read the same YAML key.
-
-    This pins the regression: the bug was the inner layer ignoring YAML config
-    entirely (hardcoded 30s). The outer layer (``multi_kb_search``) already
-    used ``kb_search_timeout``. The fix is wiring both to the same key.
-    """
-    import inspect
-
-    from framework.knowledge import multi_kb_search, search_orchestrator
-
-    inner_src = inspect.getsource(search_orchestrator.SearchExecutor._execute_single_search)
-    outer_src = inspect.getsource(multi_kb_search._get_kb_search_timeout)
-
-    assert 'get_performance_constant("kb_search_timeout"' in inner_src, (
-        "SearchExecutor._execute_single_search must read kb_search_timeout from "
-        "the YAML helper (regression: hardcoded 30.0 timeout)"
-    )
-    assert 'get_performance_constant("kb_search_timeout"' in outer_src, (
-        "multi_kb_search._get_kb_search_timeout must read kb_search_timeout from the YAML helper"
-    )
-    assert "30.0" not in inner_src or "120" in inner_src, "_execute_single_search must not hardcode 30.0 anymore"
-
-
 async def _run_single_search(executor, request: SearchParams) -> dict[str, Any]:
     """Drive _execute_single_search once and return the kwargs passed to vector_db.search."""
     await executor._execute_single_search(

@@ -407,9 +407,23 @@ class TestMiddlewareBasics:
                 created.append(kwargs)
                 return SimpleNamespace(id="art_forced_123", content=kwargs["content"], state=kwargs.get("state") or {})
 
+            async def fake_update_artifact_content(**kwargs):
+                return SimpleNamespace(id=kwargs["artifact_id"], content=kwargs["content"], state={})
+
+            async def fake_update_artifact_state(artifact_id, state):
+                return SimpleNamespace(id=artifact_id, content={}, state=state)
+
             monkeypatch.setattr(
                 "framework.streaming.artifact_middleware.ArtifactService.create_artifact",
                 fake_create_artifact,
+            )
+            monkeypatch.setattr(
+                "framework.streaming.artifact_middleware.ArtifactService.update_artifact_content",
+                fake_update_artifact_content,
+            )
+            monkeypatch.setattr(
+                "framework.streaming.artifact_middleware.ArtifactService.update_artifact_state",
+                fake_update_artifact_state,
             )
             middleware = ArtifactMiddleware(
                 conversation_id="conv_test_123",

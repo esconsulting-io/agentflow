@@ -13,9 +13,7 @@ from framework.llm.model_registry import get_supported_model_ids, is_supported_m
 
 pytestmark = [
     pytest.mark.core,
-    pytest.mark.flaky,
-    pytest.mark.real_api,
-    pytest.mark.slow,
+    pytest.mark.mock_only,
 ]
 
 

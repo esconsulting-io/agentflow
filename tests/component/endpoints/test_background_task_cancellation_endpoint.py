@@ -22,7 +22,7 @@ def _test_user() -> AuthenticatedPrincipal:
 
 def _test_machine_without_cancellation_scope() -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
-        user_id=canonical_test_user_id("auth0|user_123"),
+        user_id=canonical_test_user_id("svc|cancellation-client", kind="service"),
         email="machine@example.com",
         tenant_name="tenant-a",
         name="Machine Client",
@@ -62,7 +62,7 @@ def test_cancel_background_task_allows_scoped_machine_principal():
     job = {
         "job_id": "tool_call_123",
         "status": "queued",
-        "created_by_user_id": canonical_test_user_id("auth0|user_123"),
+        "created_by_user_id": _test_machine_with_cancellation_scope().user_id,
         "metadata": {
             "operation": "tool_async",
             "config": {"tool_call_id": "call_123"},

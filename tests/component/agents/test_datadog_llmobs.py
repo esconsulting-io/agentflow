@@ -2,6 +2,7 @@ import asyncio
 import json
 from unittest.mock import AsyncMock, patch
 
+from pydantic import BaseModel
 import pytest
 
 from framework.agents.tool_executor import ToolExecutor
@@ -471,6 +472,11 @@ async def test_tool_executor_annotations_cancelled_tools_safely():
 # ---------------------------------------------------------------------------
 
 
+class _FakeSubAgentArgs(BaseModel):
+    query: str
+    blocking: bool = True
+
+
 class _FakeSubAgent:
     """Minimal sub-agent stub for testing."""
 
@@ -483,17 +489,29 @@ class _FakeSubAgent:
     description = None
     source_type = None
     requires_approval = False
+    approval_config = None
+    auth = None
+    supports_async = False
+    args_schema = _FakeSubAgentArgs
+    control_field_names = frozenset({"blocking"})
     # ToolExecutor now discriminates sub-agents from tools by role.
     role = ExecutionType.SUB_AGENT
+    _db_agent_id = "sub-agent-db-id"
 
     def get_display_metadata(self):
         return {}
 
-    async def run(self, **kwargs):  # noqa: ANN003
-        yield Event.end(
-            call_id=kwargs["call_id"],
-            result={"answer": "delegated response"},
-        )
+    def _extract_message_from_tool_input(self, raw_args: str) -> str:
+        return raw_args
+
+    def execute_as_tool(self, **kwargs):  # noqa: ANN003
+        async def _events():
+            yield Event.end(
+                call_id=kwargs["call_id"],
+                result={"answer": "delegated response"},
+            )
+
+        return _events()
 
 
 @pytest.mark.asyncio
@@ -545,10 +563,12 @@ async def test_tool_executor_sub_agent_uses_agent_span_kind():
             new=AsyncMock(return_value=[]),
         ),
     ):
-        _ = [event async for event in executor.execute(tool_calls=tool_calls, context=execution_context, content="hi")]
+        events = [
+            event async for event in executor.execute(tool_calls=tool_calls, context=execution_context, content="hi")
+        ]
 
     # The first LLMObs span should use kind="agent" for a sub-agent
-    assert llmobs_calls, "Expected at least one LLMObs span"
+    assert llmobs_calls, f"Expected at least one LLMObs span, got events: {events!r}"
     assert llmobs_calls[0][0] == "agent", f"Expected span kind 'agent' for sub-agent, got '{llmobs_calls[0][0]}'"
 
 

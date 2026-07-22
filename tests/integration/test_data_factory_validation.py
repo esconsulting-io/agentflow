@@ -66,6 +66,7 @@ class TestRealDataFactoryValidation:
         # ✅ Validate using our own validator
         assert TestDataValidator.validate_agent(agent) is True
 
+    @pytest.mark.real_api
     @pytest.mark.skipif(
         not _has_database_tenant_context(),
         reason="Requires DATABASE_URL and TENANT for knowledge base persistence",
@@ -117,6 +118,7 @@ class TestRealDataFactoryValidation:
             if os.path.exists(file_path):
                 os.remove(file_path)
 
+    @pytest.mark.real_api
     @pytest.mark.skipif(
         not _has_database_tenant_context(),
         reason="Requires DATABASE_URL and TENANT for complete environment setup",

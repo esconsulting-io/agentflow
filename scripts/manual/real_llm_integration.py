@@ -24,7 +24,6 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from dotenv import load_dotenv
-import pytest
 
 # Core imports
 from framework.agents.agent import Agent
@@ -35,15 +34,6 @@ from framework.services import ServiceRegistry
 from tests.utils.mock_services import MockLLMService
 
 load_dotenv()
-
-# Mark all tests in this module
-pytestmark = [
-    pytest.mark.integration,
-    pytest.mark.live,
-    pytest.mark.real_api,
-    pytest.mark.slow,
-    pytest.mark.streaming,
-]
 
 print("🚀 REAL LLM Integration Tests - NO MOCKS ALLOWED!")
 print("=" * 80)
@@ -487,11 +477,6 @@ async def main():
             if not result.passed:
                 print(f"   • {result.name}: {result.error}")
         return False
-
-
-def test_real_llm_integration_suite():
-    """Pytest entrypoint for the real LLM integration suite."""
-    assert asyncio.run(main()) is True
 
 
 if __name__ == "__main__":

@@ -49,7 +49,7 @@ async def _user_principal() -> AuthenticatedPrincipal:
         tenant_name="tenant-a",
         name="Example User",
         principal_type="user",
-        token_scopes=["llm:admin"],
+        token_scopes=["agentflow:admin"],
         raw_token="user-token",
     )
 

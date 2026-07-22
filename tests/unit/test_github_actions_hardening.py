@@ -147,7 +147,7 @@ def test_ci_test_reporting_is_junit_only_and_preserves_blocking_selector() -> No
 
     assert (
         'CI_TEST_MARK_EXPRESSION="${CI_TEST_MARK_EXPRESSION:-not real_api and not flaky and not slow and not very_slow '
-        'and not live and not component}"'
+        'and not live and not performance}"'
     ) in wrapper_text
     assert '-o "addopts=--strict-markers"' in wrapper_text
     assert '--junitxml="${CI_REPORT_DIR}/pytest-junit.xml"' in wrapper_text

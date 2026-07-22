@@ -35,6 +35,8 @@ uv run bash scripts/run_ci_tests.sh
 - `tests/e2e/` - user journeys and system scenarios.
 - `tests/results/` - local/generated outputs only; keep `.gitkeep`, do not commit result files.
 
+Live diagnostic programs and readiness reports belong in `scripts/manual/`, not pytest collection.
+
 Pytest configuration lives in `pyproject.toml`, not a local `tests/pytest.ini`.
 
 ## Markers
@@ -56,10 +58,10 @@ Place tests by the behavior they prove, not by the implementation file they
 touch. A useful test should fail when a real workflow, contract, permission
 boundary, persistence rule, or streaming lifecycle breaks.
 
-Avoid status-only API tests, fake hard-coded IDs, assertions that accept any
-JSON shape, and unconditional skips that hide missing setup. Integration and
-system tests should create realistic data, validate state changes, and clean up
-after themselves.
+Avoid status-only API tests, fake hard-coded IDs, print-only verdicts, assertions that accept any JSON shape,
+source-inspection meta-tests, and skips that hide missing setup. Once blocking CI selects a test, a runtime skip is a
+failure. Integration and system tests should create realistic data, validate state changes, and clean up after
+themselves. Retry, polling, and timeout tests should control time rather than sleep for production-scale durations.
 
 ## Local Artifact Hygiene
 

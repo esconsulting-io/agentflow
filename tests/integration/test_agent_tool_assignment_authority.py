@@ -27,6 +27,25 @@ pytestmark = [
 ]
 
 
+@pytest.fixture(autouse=True)
+async def _restore_bundled_tool_catalog_after_test(monkeypatch: pytest.MonkeyPatch):
+    """Undo test-local catalog convergence before the next shared-DB test.
+
+    Several cases intentionally converge a one-tool runtime snapshot, which
+    correctly deactivates every other system tool as removed from code. The
+    serial CI shard reuses one disposable tenant, so restore the real runtime
+    snapshot after monkeypatch teardown instead of leaking that mutation into
+    later KB/artifact/sub-agent contract tests.
+    """
+    yield
+    monkeypatch.undo()
+    database = await _make_database()
+    try:
+        await TenantToolState().sync_system_tools_to_db(database)
+    finally:
+        await database.close()
+
+
 async def test_canonical_reader_counts_only_active_direct_catalog_assignments() -> None:
     database = await _make_database()
     suffix = uuid4().hex

@@ -27,7 +27,7 @@ from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.models.agent_models import AgentConfig
 from framework.services.conversation_service import ConversationService
-from tests.fixtures.principals import set_full_context_fixture
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [
     pytest.mark.integration,
@@ -40,7 +40,7 @@ pytestmark = [
 
 
 _TEST_RUN_ID = uuid.uuid4().hex[:6]
-_USER_ID = f"auth0|isolation_test_{_TEST_RUN_ID}"
+_USER_ID = canonical_test_user_id(f"auth0|isolation_test_{_TEST_RUN_ID}")
 _MAIN_AGENT = f"IsolationMainAgent_{_TEST_RUN_ID}"
 _SUB_AGENT = f"IsolationSubAgent_{_TEST_RUN_ID}"
 

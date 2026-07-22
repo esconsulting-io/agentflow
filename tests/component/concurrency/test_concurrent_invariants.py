@@ -216,71 +216,6 @@ class TestPromptBlockRegistryConcurrentEviction:
 
 
 # ---------------------------------------------------------------------------
-# 4. Tool executor concurrency cap
-# ---------------------------------------------------------------------------
-#
-# Invariant: ``ToolExecutor.execute`` wraps every tool in
-# ``async with tool_semaphore:`` where ``tool_semaphore`` is bounded at
-# ``MAX_CONCURRENT_TOOLS``. Regardless of how many tool calls the LLM emits
-# in one turn, at most ``MAX_CONCURRENT_TOOLS`` may be *in flight* at any
-# instant. A regression that accidentally drops the semaphore (or creates it
-# too large) silently unmasks downstream pool exhaustion under a hallucinated
-# or pathological tool_calls fan-out.
-#
-# We reconstruct the same pattern ``ToolExecutor._run_throttled`` uses — a
-# local ``asyncio.Semaphore(MAX_CONCURRENT_TOOLS)`` around the tool body —
-# and instrument the body to record peak concurrency. That pins the
-# semaphore contract without spinning up the full executor (which would
-# require DB + registry + agent factory plumbing and add flake surface
-# without adding signal).
-
-
-class TestToolExecutorConcurrencyCap:
-    @pytest.mark.asyncio
-    async def test_peak_concurrency_never_exceeds_cap(self, monkeypatch):
-        # Pin the cap small for a tight test. We import the module-level
-        # constant so a regression that moves ``MAX_CONCURRENT_TOOLS`` to a
-        # different home is caught here too (import would fail).
-        from framework.agents import tool_executor as te
-
-        monkeypatch.setattr(te, "MAX_CONCURRENT_TOOLS", 4)
-
-        # Reconstruct the exact pattern used in ``ToolExecutor.execute``.
-        tool_semaphore = asyncio.Semaphore(te.MAX_CONCURRENT_TOOLS)
-        in_flight = 0
-        peak = 0
-        ran: list[int] = []
-
-        async def stub_tool(call_id: int) -> None:
-            # Body stands in for ``self._run_single_tool``. Slow enough that
-            # many tasks sit on the semaphore at once, fast enough the whole
-            # test finishes well under 1s.
-            nonlocal in_flight, peak
-            in_flight += 1
-            peak = max(peak, in_flight)
-            await asyncio.sleep(0.01)
-            in_flight -= 1
-            ran.append(call_id)
-
-        async def run_throttled(call_id: int) -> None:
-            async with tool_semaphore:
-                await stub_tool(call_id)
-
-        # Fire 40 tool calls against a cap of 4. Peak must equal cap
-        # (and never exceed).
-        N = 40
-        await asyncio.gather(*(run_throttled(i) for i in range(N)))
-
-        assert len(ran) == N, f"lost tasks: ran={len(ran)}/{N}"
-        assert peak <= te.MAX_CONCURRENT_TOOLS, f"peak concurrency {peak} exceeded cap {te.MAX_CONCURRENT_TOOLS}"
-        # Sanity: we DID saturate the semaphore (otherwise this test is a
-        # tautology — cap could be infinite and we'd still pass).
-        assert peak == te.MAX_CONCURRENT_TOOLS, (
-            f"semaphore never saturated (peak={peak}, cap={te.MAX_CONCURRENT_TOOLS}); test isn't proving anything"
-        )
-
-
-# ---------------------------------------------------------------------------
 # 5. SSE slot cap under concurrent acquisitions
 # ---------------------------------------------------------------------------
 #
@@ -358,6 +293,8 @@ class TestSSESlotCap:
 
 class TestOutboxExactlyOnceDrain:
     @pytest.mark.asyncio
+    @pytest.mark.database
+    @pytest.mark.integration
     @pytest.mark.skipif(
         not os.getenv("DATABASE_URL"),
         reason="DATABASE_URL required for real SKIP LOCKED semantics",

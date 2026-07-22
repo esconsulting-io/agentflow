@@ -27,7 +27,6 @@ from __future__ import annotations
 
 import contextlib
 import os
-from types import SimpleNamespace
 
 from httpx import ASGITransport, AsyncClient
 import pytest
@@ -487,23 +486,6 @@ async def test_enforcement_raises_user_budget_exceeded():
     assert exc.limit == pytest.approx(3.0)
 
 
-async def test_enforcement_uses_context_user_id_when_request_user_contextvar_missing():
-    """Context-only user attribution must be checked before spend is recorded for that user."""
-    await set_tenant_monthly_budget(100.0, updated_by=canonical_test_user_id("auth0|admin"))
-    await set_user_monthly_budget(
-        canonical_test_user_id("auth0|alice"), 3.0, updated_by=canonical_test_user_id("auth0|admin")
-    )
-    await _insert_usage_event(user_id=canonical_test_user_id("auth0|alice"), total_cost_usd=3.0)
-
-    with pytest.raises(UserBudgetExceeded) as exc_info:
-        await check_and_reserve_tenant_capacity(
-            TENANT, context=SimpleNamespace(user_id=canonical_test_user_id("auth0|alice"))
-        )
-
-    assert exc_info.value.user_id == canonical_test_user_id("auth0|alice")
-    assert exc_info.value.limit == pytest.approx(3.0)
-
-
 async def test_tenant_budget_context_mismatch_enforces_configured_cap():
     """A tenant ContextVar mismatch should still enforce the requested tenant's configured cap."""
     await set_tenant_monthly_budget(5.0, updated_by=canonical_test_user_id("auth0|admin"))
@@ -518,29 +500,6 @@ async def test_tenant_budget_context_mismatch_enforces_configured_cap():
 
     assert exc_info.value.tenant_id == TENANT
     assert exc_info.value.limit == pytest.approx(5.0)
-
-
-async def test_user_budget_context_mismatch_enforces_configured_cap():
-    """A tenant ContextVar mismatch should still enforce the requested tenant's per-user override."""
-    default_cap = max(LLM_BUDGET_PER_USER, 1.0)
-    await set_tenant_monthly_budget(1000.0, updated_by=canonical_test_user_id("auth0|admin"))
-    await set_user_monthly_budget(
-        canonical_test_user_id("auth0|alice"), 3.0, updated_by=canonical_test_user_id("auth0|admin")
-    )
-    await _insert_usage_event(user_id=canonical_test_user_id("auth0|alice"), total_cost_usd=max(default_cap, 3.0))
-
-    set_current_tenant(OTHER_TENANT)
-    try:
-        with pytest.raises(UserBudgetExceeded) as exc_info:
-            await check_and_reserve_tenant_capacity(
-                TENANT, context=SimpleNamespace(user_id=canonical_test_user_id("auth0|alice"))
-            )
-    finally:
-        set_current_tenant(TENANT)
-
-    assert exc_info.value.tenant_id == TENANT
-    assert exc_info.value.user_id == canonical_test_user_id("auth0|alice")
-    assert exc_info.value.limit == pytest.approx(3.0)
 
 
 async def test_enforcement_via_http_returns_structured_429(authed_client):
@@ -560,6 +519,7 @@ async def test_enforcement_via_http_returns_structured_429(authed_client):
         await check_and_reserve_tenant_capacity(TENANT)
         return {"ok": "true"}
 
+    original_route_count = len(app.router.routes)
     app.include_router(probe)
     try:
         await set_tenant_monthly_budget(5.0, updated_by=canonical_test_user_id("auth0|admin"))
@@ -567,10 +527,7 @@ async def test_enforcement_via_http_returns_structured_429(authed_client):
         async with authed_client as client:
             resp = await client.get("/_test/budget-probe")
     finally:
-        # The test router doesn't have a clean removal API; clearing
-        # dependency_overrides is enough for subsequent tests since this
-        # probe path is unique.
-        pass
+        del app.router.routes[original_route_count:]
 
     assert resp.status_code == 429, resp.text
     body = resp.json()

@@ -30,7 +30,6 @@ import time
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from dotenv import load_dotenv
-import pytest
 
 # Framework imports
 from framework.agents.agent import Agent
@@ -38,14 +37,6 @@ from framework.decorators.tool import tool
 from framework.models.executable import EventType
 
 load_dotenv()
-
-# Mark all tests in this module
-pytestmark = [
-    pytest.mark.critical,
-    pytest.mark.mock_only,
-    pytest.mark.real_api,
-    pytest.mark.streaming,
-]
 
 # ========================================
 # PRODUCTION READINESS MODELS
@@ -731,12 +722,6 @@ async def main():
     else:
         print("🟡 FRAMEWORK NEEDS ADDITIONAL VALIDATION")
         return False
-
-
-@pytest.mark.asyncio
-async def test_production_readiness_main():
-    """Pytest entrypoint for production readiness validation."""
-    assert await main() is True
 
 
 if __name__ == "__main__":

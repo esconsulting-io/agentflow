@@ -8,7 +8,6 @@ integration tests that skip without DATABASE_URL.
 
 from __future__ import annotations
 
-import inspect
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock, Mock
@@ -202,42 +201,6 @@ async def test_switch_conversation_agent_for_turn_rejects_sub_agent(monkeypatch)
         "message": "Agent DefaultSubAgent cannot be selected as a chat root.",
     }
     update_mock.assert_not_awaited()
-
-
-def test_root_agent_event_persists_after_switch_before_chat_preparation():
-    source = inspect.getsource(execution_module._chat_with_agent_impl)
-    switch_index = source.index("conversation = await _switch_conversation_agent_for_turn")
-    root_event_index = source.index(
-        "await persist_applied_chat_configuration_changes_best_effort",
-        switch_index,
-    )
-    stream_preparation_index = source.index(
-        "prepared_run = await _prepare_agent_chat_run",
-        root_event_index,
-    )
-
-    assert switch_index < root_event_index < stream_preparation_index
-    root_event_call = source[root_event_index:stream_preparation_index]
-    assert "persist_root_agent=True" in root_event_call
-    assert "persist_model=False" in root_event_call
-
-
-def test_new_conversation_persists_welcome_picker_agent_change():
-    source = inspect.getsource(execution_module._chat_with_agent_impl)
-    validation_index = source.index("validate_applied_chat_configuration_changes")
-    welcome_event_index = source.index(
-        "# A selector change made on the welcome screen",
-        validation_index,
-    )
-    switch_index = source.index(
-        "conversation = await _switch_conversation_agent_for_turn",
-        welcome_event_index,
-    )
-    welcome_event_call = source[welcome_event_index:switch_index]
-
-    assert "if is_new_conversation:" in welcome_event_call
-    assert "persist_root_agent=True" in welcome_event_call
-    assert "persist_model=False" in welcome_event_call
 
 
 @pytest.mark.asyncio

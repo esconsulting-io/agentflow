@@ -17,6 +17,7 @@ from framework.services.system_events import (
     project_system_event_timeline_metadata,
     validate_system_event_internal_action,
 )
+from tests.utils.source_index import repository_python_trees
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
 
@@ -158,20 +159,21 @@ def test_registry_declares_exact_internal_action_ownership() -> None:
 
 def test_customer_timeline_producers_cannot_bypass_the_canonical_pipeline() -> None:
     bypasses: list[str] = []
-    for root_name in ("app", "framework"):
-        for path in (_REPO_ROOT / root_name).rglob("*.py"):
-            relative_path = path.relative_to(_REPO_ROOT)
-            if relative_path in _SYSTEM_EVENT_PIPELINE_ALLOWLIST:
-                continue
-            tree = ast.parse(path.read_text())
-            if any(
-                isinstance(node, ast.Call)
-                and (
-                    (isinstance(node.func, ast.Attribute) and node.func.attr == "add_system_event_part")
-                    or (isinstance(node.func, ast.Name) and node.func.id == "system_event_block")
-                )
-                for node in ast.walk(tree)
-            ):
-                bypasses.append(str(relative_path))
+    scanned_roots = (_REPO_ROOT / "app", _REPO_ROOT / "framework")
+    for path, tree in repository_python_trees(_REPO_ROOT):
+        if not any(path.is_relative_to(source_root) for source_root in scanned_roots):
+            continue
+        relative_path = path.relative_to(_REPO_ROOT)
+        if relative_path in _SYSTEM_EVENT_PIPELINE_ALLOWLIST:
+            continue
+        if any(
+            isinstance(node, ast.Call)
+            and (
+                (isinstance(node.func, ast.Attribute) and node.func.attr == "add_system_event_part")
+                or (isinstance(node.func, ast.Name) and node.func.id == "system_event_block")
+            )
+            for node in ast.walk(tree)
+        ):
+            bypasses.append(str(relative_path))
 
     assert bypasses == []

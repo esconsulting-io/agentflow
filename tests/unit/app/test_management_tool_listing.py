@@ -1,6 +1,5 @@
 from __future__ import annotations
 
-import inspect
 from types import SimpleNamespace
 from typing import Any
 
@@ -88,13 +87,6 @@ async def test_register_tool_reraises_non_unique_integrity_error(monkeypatch: py
                 token_scopes=[],
             ),
         )
-
-
-def test_agent_tool_assignment_query_uses_tool_extra_metadata_column() -> None:
-    source = inspect.getsource(management._get_agent_tool_assignments)
-
-    assert "t.extra_metadata AS metadata" in source
-    assert "t.metadata" not in source
 
 
 def test_assignment_approval_config_rejects_timeout_outside_contract() -> None:
@@ -799,6 +791,8 @@ async def test_list_tools_include_disabled_returns_inactive_assignment_with_conf
 async def test_get_agent_tool_assignments_keeps_user_agent_system_tool_rows(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    executed_sql: list[str] = []
+
     class FakeRows:
         def fetchall(self):
             return [
@@ -817,7 +811,8 @@ async def test_get_agent_tool_assignments_keeps_user_agent_system_tool_rows(
         async def __aexit__(self, exc_type, exc, tb):
             return False
 
-        async def execute(self, *_args, **_kwargs):
+        async def execute(self, statement, *_args, **_kwargs):
+            executed_sql.append(str(statement))
             return FakeRows()
 
     class FakeDB:
@@ -833,6 +828,9 @@ async def test_get_agent_tool_assignments_keeps_user_agent_system_tool_rows(
     assert result["parent_tool"].enabled is False
     assert result["parent_tool"].tool_id == "parent-tool-id"
     assert result["parent_tool"].persisted_tool is not None
+    assert len(executed_sql) == 1
+    assert "t.extra_metadata AS metadata" in executed_sql[0]
+    assert "t.metadata" not in executed_sql[0]
 
 
 @pytest.mark.asyncio

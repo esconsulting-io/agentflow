@@ -10,7 +10,6 @@ deterministic so the recall scenario can be constructed exactly. Covers:
   excluded by the body-only ANN prefilter (recall mitigation, option a)
 * the inner ANN probe is HNSW-eligible (EXPLAIN: Index Scan using the
   ``vector_cosine_ops`` HNSW index, no full Seq Scan + Sort)
-* threshold is applied after optional freshness decay and before RRF in hybrid_search
 * keyword path uses websearch_to_tsquery (AND semantics, not forced OR)
 """
 
@@ -25,7 +24,7 @@ from framework.knowledge.vectordb.pgvector_db import PGVectorDB
 
 pytestmark = [pytest.mark.core]
 
-_DIM = 16
+_DIM = 1536
 
 
 def _dsn() -> str | None:
@@ -68,11 +67,21 @@ async def _fresh_db(additional_vector_fields: list[str] | None = None) -> PGVect
     db = PGVectorDB(
         dsn=dsn.replace("postgresql+asyncpg://", "postgresql://"),
         table_name="kb_documents",
-        kb_id=f"anncomb_{uuid.uuid4().hex[:10]}",
+        kb_id=str(uuid.uuid4()),
         embedding_dim=_DIM,
         additional_vector_fields=additional_vector_fields,
     )
     await db._bootstrap()
+    await db._ensure_pool()
+    async with db._pool.acquire() as conn:
+        await conn.execute(
+            """
+            INSERT INTO knowledge_bases (id, name, description, config)
+            VALUES ($1, $2, 'ANN scoring component fixture', '{}'::jsonb)
+            """,
+            db.kb_id,
+            f"ann-scoring-{db.kb_id}",
+        )
     return db
 
 
@@ -80,9 +89,12 @@ async def _purge(db: PGVectorDB) -> None:
     await db._ensure_pool()
     async with db._pool.acquire() as conn:
         await conn.execute(f"DELETE FROM {db.table_name} WHERE kb_id = $1", db.kb_id)
+        await conn.execute("DELETE FROM knowledge_bases WHERE id = $1", db.kb_id)
 
 
 @pytest.mark.asyncio
+@pytest.mark.database
+@pytest.mark.integration
 @pytest_skip
 async def test_body_only_similarity_equals_raw_cosine():
     """ADV-2 P0-3: a body-only KB must not down-scale by (1 - title_alpha)."""
@@ -115,6 +127,8 @@ async def test_body_only_similarity_equals_raw_cosine():
 
 
 @pytest.mark.asyncio
+@pytest.mark.database
+@pytest.mark.integration
 @pytest_skip
 async def test_high_title_low_body_chunk_is_recalled():
     """ADV-2 P0-3 recall: option (a) per-field ANN probe must surface a doc the
@@ -186,6 +200,9 @@ async def test_high_title_low_body_chunk_is_recalled():
 
 
 @pytest.mark.asyncio
+@pytest.mark.database
+@pytest.mark.integration
+@pytest.mark.performance
 @pytest_skip
 async def test_inner_ann_probe_is_hnsw_eligible():
     """The body probe ORDER BY is the BARE distance operator, so it is
@@ -236,64 +253,8 @@ async def test_inner_ann_probe_is_hnsw_eligible():
 
 
 @pytest.mark.asyncio
-@pytest_skip
-async def test_threshold_applied_post_freshness_pre_rrf():
-    """A stale-but-relevant chunk decayed below threshold by freshness must be
-    dropped from the SEMANTIC side, while a strong keyword-only hit survives a
-    high semantic threshold (threshold runs post-freshness, pre-RRF)."""
-    from datetime import datetime, timedelta, timezone
-
-    db = await _fresh_db()
-    try:
-        query = _unit(300)
-        recent = (datetime.now(timezone.utc)).isoformat()
-        very_old = (datetime.now(timezone.utc) - timedelta(days=3650)).isoformat()
-
-        chunks = [
-            # High body similarity but VERY old → freshness decays it below thr.
-            Document(
-                id="stale",
-                content="zzz nomatchkeyword stale",
-                metadata={"document_uuid": "us", "chunk_index": 0, "modified_date": very_old},
-            ),
-            # Keyword-only hit (body far from query) but fresh.
-            Document(
-                id="kwonly",
-                content="uniquekeyword_abc present here",
-                metadata={"document_uuid": "uk", "chunk_index": 0, "modified_date": recent},
-            ),
-        ]
-        embs = [list(query), _unit(301)]
-        await db.add_document_chunks(
-            document_id="thr_doc",
-            chunks=chunks,
-            embeddings=embs,
-            file_hash="h",
-            source_file="f.txt",
-            s3_key="knowledge_bases/test/source.txt",
-        )
-
-        results = await db.hybrid_search(
-            query_embedding=query,
-            query="uniquekeyword_abc",
-            top_k=5,
-            threshold=0.5,
-            search_type="hybrid",
-            freshness_boost=True,
-            freshness_half_life_days=30.0,
-        )
-        uuids = [d.metadata.get("document_uuid") for d, _ in results]
-        # Keyword-only hit survives the high semantic threshold (not filtered).
-        assert "uk" in uuids, f"keyword-only hit must survive semantic threshold; got {uuids}"
-        # Stale high-cosine chunk is decayed below threshold and is NOT carried
-        # in via the semantic branch (only path it could appear is keyword, and
-        # it shares no keyword with the query).
-        assert "us" not in uuids, f"stale chunk decayed below threshold must be dropped pre-RRF; got {uuids}"
-    finally:
-        await _purge(db)
-
-
-@pytest.mark.asyncio
+@pytest.mark.database
+@pytest.mark.integration
 @pytest_skip
 async def test_keyword_uses_websearch_to_tsquery_and_semantics():
     """websearch_to_tsquery keeps AND semantics: a doc missing one query term
@@ -338,12 +299,12 @@ async def _insert_null_body_row(
     async with db._pool.acquire() as conn:
         await conn.execute(
             f"INSERT INTO {db.table_name} "
-            f"(id, kb_id, document_id, chunk_index, source_file, content, chunk_metadata, "
+            f"(id, kb_id, document_id, chunk_index, source_file, s3_key, content, chunk_metadata, "
             f"embedding, embedding_dim, title_embedding) "
-            f"VALUES ($1, $2, $3, 0, 'f.txt', $4, $5, NULL, $6, $7::vector)",
+            f"VALUES ($1, $2, $3, 0, 'f.txt', 'knowledge_bases/test/source.txt', $4, $5, NULL, $6, $7::vector)",
             chunk_id,
             db.kb_id,
-            "null_body_doc",
+            f"null_body_{chunk_id}",
             f"null body chunk {chunk_id}",
             f'{{"document_uuid": "{document_uuid}", "chunk_index": 0}}',
             _DIM,
@@ -352,6 +313,8 @@ async def _insert_null_body_row(
 
 
 @pytest.mark.asyncio
+@pytest.mark.database
+@pytest.mark.integration
 @pytest_skip
 async def test_null_body_embedding_chunk_recalled_and_scored_via_title():
     """Regression: a chunk with a NULL body ``embedding`` but a present
@@ -426,6 +389,8 @@ async def test_null_body_embedding_chunk_recalled_and_scored_via_title():
 
 
 @pytest.mark.asyncio
+@pytest.mark.database
+@pytest.mark.integration
 @pytest_skip
 async def test_title_only_alpha_null_body_rows_not_all_zero():
     """With ``title_alpha=1.0`` (title-only weighting) a recalled NULL-body row

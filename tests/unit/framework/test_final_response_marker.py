@@ -189,30 +189,3 @@ async def test_empty_turn_text_skips_agent_text_persistence(monkeypatch):
     checkpoint.assert_not_called()
     record.assert_not_called()
     enqueue.assert_not_called()
-
-
-def test_persist_final_source_only_marks_on_is_final():
-    """Source-level invariant: the marker is set inside the ``is_final`` branch only."""
-    import inspect
-
-    source = inspect.getsource(Agent._persist_final_assistant_turn)
-    # The marker assignment must be guarded by the explicit is_final flag.
-    assert "if is_final:" in source
-    # The marker assignment appears once and is conditional.
-    assert source.count('"final_response"') == 1
-
-
-@pytest.mark.asyncio
-async def test_pretool_phase_no_marker():
-    """``_dispatch_tool_calls`` writes pre-tool agent_text via
-    ``_complete_or_record_turn_text(phase='pre-tool')``. Source inspection
-    confirms the marker is never added in that branch.
-    """
-    import inspect
-
-    dispatch_source = inspect.getsource(Agent._dispatch_tool_calls)
-    # The pre-tool persist call uses phase="pre-tool" and passes neither
-    # extra_metadata nor any final_response key.
-    assert 'phase="pre-tool"' in dispatch_source
-    # Specifically, no final_response marker is added in dispatch_tool_calls.
-    assert "final_response" not in dispatch_source

@@ -38,7 +38,6 @@ sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 from dotenv import load_dotenv
 import httpx
-import pytest
 
 from framework.agents.agent import Agent
 
@@ -50,14 +49,6 @@ from framework.models.executable import EventType
 from framework.services import ServiceRegistry
 
 load_dotenv()
-
-# Mark all tests in this module
-pytestmark = [
-    pytest.mark.live,
-    pytest.mark.real_api,
-    pytest.mark.streaming,
-    pytest.mark.sub_agents,
-]
 
 print("🚀 REAL End-to-End Integration Tests")
 print("=" * 80)
@@ -745,9 +736,3 @@ async def main():
 if __name__ == "__main__":
     success = asyncio.run(main())
     sys.exit(0 if success else 1)
-
-
-@pytest.mark.asyncio
-async def test_real_end_to_end_suite():
-    """Pytest entrypoint for the real end-to-end suite."""
-    assert await main() is True

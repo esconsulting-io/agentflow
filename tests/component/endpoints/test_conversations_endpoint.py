@@ -96,7 +96,7 @@ def _test_plain_user() -> AuthenticatedPrincipal:
 
 def _test_machine_without_conversation_scope() -> AuthenticatedPrincipal:
     return authenticated_principal_fixture(
-        user_id=canonical_test_user_id("auth0|user_test"),
+        user_id=canonical_test_user_id("svc|conversation-client", kind="service"),
         email="machine@example.com",
         tenant_name="tenant-a",
         name="Machine Client",
@@ -785,10 +785,10 @@ def test_list_tenant_scope_conversations_applies_all_filters_to_page_and_total()
         "context_ref_filter": expected_filter,
         "exclude_origin_type": "system_chat",
         "attention_status": "needs_review",
-        "attention_user_id": canonical_test_user_id("auth0|user_test"),
+        "attention_user_id": _test_machine_with_all_conversations_scope().user_id,
         "access_level": "viewer",
         "unread": True,
-        "viewer_user_id": canonical_test_user_id("auth0|user_test"),
+        "viewer_user_id": _test_machine_with_all_conversations_scope().user_id,
     }
     assert mock_list.await_args.kwargs == {**expected_filters, "limit": 1, "offset": 0}
     assert mock_count.await_args.kwargs == expected_filters
@@ -3549,7 +3549,7 @@ def test_get_conversation_llm_format_accepts_debug_scoped_machine_without_base_s
         response = client.get("/conversations/conv_llm/llm-format")
 
     assert response.status_code == 200
-    access_mock.assert_awaited_once_with("conv_llm", canonical_test_user_id("auth0|user_test"))
+    access_mock.assert_awaited_once_with("conv_llm", _test_machine_with_conversation_debug_scope().user_id)
 
 
 def test_get_conversation_context_usage_detail_returns_metric_snapshot():
@@ -4445,9 +4445,14 @@ def test_resolve_conversation_marker_resolves_visible_marker():
         ) as access_mock,
         patch.object(
             conversations.ConversationService,
-            "resolve_attention_markers",
-            new=AsyncMock(return_value=[resolved]),
-        ) as resolve_markers_mock,
+            "get_marker",
+            new=AsyncMock(return_value=resolved),
+        ) as get_marker_mock,
+        patch.object(
+            conversations.ConversationService,
+            "resolve_marker",
+            new=AsyncMock(return_value=resolved),
+        ) as resolve_marker_mock,
     ):
         response = client.post("/conversations/conv_review/markers/cm_review_1/resolve")
 
@@ -4461,11 +4466,8 @@ def test_resolve_conversation_marker_resolves_visible_marker():
         canonical_test_user_id("auth0|user_test"),
         required_access_level="editor",
     )
-    resolve_markers_mock.assert_awaited_once_with(
-        conversation_id="conv_review",
-        user_id=canonical_test_user_id("auth0|user_test"),
-        marker_ids=["cm_review_1"],
-    )
+    get_marker_mock.assert_awaited_once_with("cm_review_1")
+    resolve_marker_mock.assert_awaited_once_with("cm_review_1")
 
 
 def test_resolve_conversation_marker_rejects_marker_for_another_conversation():
@@ -4527,11 +4529,6 @@ def test_resolve_conversation_marker_rejects_marker_for_another_user():
 def test_dismiss_conversation_attention_resolves_markers():
     app = _build_test_app(_test_user)
     client = TestClient(app)
-    marker = _make_marker(
-        marker_id="cm_review_1",
-        conversation_id="conv_review",
-        user_id=None,
-    )
     resolved = _make_marker(
         marker_id="cm_review_1",
         conversation_id="conv_review",
@@ -4547,14 +4544,9 @@ def test_dismiss_conversation_attention_resolves_markers():
         ) as access_mock,
         patch.object(
             conversations.ConversationService,
-            "get_marker",
-            new=AsyncMock(return_value=marker),
-        ) as get_marker_mock,
-        patch.object(
-            conversations.ConversationService,
-            "resolve_marker",
-            new=AsyncMock(return_value=resolved),
-        ) as resolve_marker_mock,
+            "resolve_attention_markers",
+            new=AsyncMock(return_value=[resolved]),
+        ) as resolve_markers_mock,
     ):
         response = client.post(
             "/conversations/conv_review/attention/dismiss",
@@ -4571,8 +4563,11 @@ def test_dismiss_conversation_attention_resolves_markers():
         canonical_test_user_id("auth0|user_test"),
         required_access_level="editor",
     )
-    get_marker_mock.assert_awaited_once_with("cm_review_1")
-    resolve_marker_mock.assert_awaited_once_with("cm_review_1")
+    resolve_markers_mock.assert_awaited_once_with(
+        conversation_id="conv_review",
+        user_id=canonical_test_user_id("auth0|user_test"),
+        marker_ids=["cm_review_1"],
+    )
 
 
 def test_dismiss_conversation_attention_resolves_complete_marker_set():

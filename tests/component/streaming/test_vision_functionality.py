@@ -29,8 +29,6 @@ pytestmark = [
     pytest.mark.core,
     pytest.mark.critical,
     pytest.mark.mock_only,
-    pytest.mark.real_api,
-    pytest.mark.slow,
     pytest.mark.streaming,
 ]
 
@@ -149,10 +147,10 @@ class TestImageUtils:
         assert not is_image_url("https://example.com/page.html")
         assert not is_image_url("invalid-url")
 
-    @patch("framework.vision.image_utils.os.path.getsize")
-    def test_determine_detail_level(self, mock_getsize):
+    @patch("framework.vision.image_utils.Path.stat")
+    def test_determine_detail_level(self, mock_stat):
         """Test detail level determination."""
-        mock_getsize.return_value = 1000000  # 1MB
+        mock_stat.return_value.st_size = 1000000  # 1MB
 
         # Test forced detail levels
         assert determine_detail_level("test.jpg", "high") == "high"
@@ -164,7 +162,7 @@ class TestImageUtils:
 
         # Test auto determination with small image
         with patch("framework.vision.image_utils.get_image_size", return_value=(800, 600)):
-            mock_getsize.return_value = 800000  # 800KB (> 500KB threshold)
+            mock_stat.return_value.st_size = 800000  # 800KB (> 500KB threshold)
             assert determine_detail_level("test.jpg", "auto") == "low"
 
 

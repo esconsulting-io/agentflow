@@ -29,7 +29,12 @@ pytestmark = [pytest.mark.unit, pytest.mark.asyncio]
 
 
 @pytest.fixture(autouse=True)
-def _reset_context():
+def _isolate_endpoint_state(monkeypatch: pytest.MonkeyPatch):
+    async def _acquire_sse_slot(**_kwargs: object) -> bool:
+        return True
+
+    monkeypatch.setattr(llm_endpoint, "try_acquire_sse_slot", _acquire_sse_slot)
+    monkeypatch.setattr(llm_endpoint, "release_sse_slot", lambda: None)
     clear_context()
     yield
     clear_context()

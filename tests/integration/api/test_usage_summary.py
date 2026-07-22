@@ -796,7 +796,7 @@ async def test_usage_summary_by_agent_prefers_explicit_usage_row_agent(authed_cl
 
     await _insert_agent_conversation(
         agent_id=snowflake_agent_id,
-        agent_name="SnowflakeAgent",
+        agent_name="Usage Summary SnowflakeAgent",
         conversation_id=conversation_id,
     )
     await _insert_event(
@@ -825,7 +825,7 @@ async def test_usage_summary_by_agent_uses_conversation_agent_only_without_row_a
 
     await _insert_agent_conversation(
         agent_id=conversation_agent_id,
-        agent_name="SnowflakeAgent",
+        agent_name="Usage Summary SnowflakeAgent",
         conversation_id=conversation_id,
     )
     await _insert_event(
@@ -841,7 +841,7 @@ async def test_usage_summary_by_agent_uses_conversation_agent_only_without_row_a
     assert r.status_code == 200, r.text
     by_agent = {row["agent_id"]: row for row in r.json()["by_agent"]}
     assert list(by_agent) == [conversation_agent_id]
-    assert by_agent[conversation_agent_id]["agent_name"] == "SnowflakeAgent"
+    assert by_agent[conversation_agent_id]["agent_name"] == "Usage Summary SnowflakeAgent"
     assert by_agent[conversation_agent_id]["requests"] == 1
     assert by_agent[conversation_agent_id]["cost_usd"] == pytest.approx(1.5)
 

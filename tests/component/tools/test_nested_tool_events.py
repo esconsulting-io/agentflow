@@ -10,6 +10,7 @@ import pytest
 
 from framework.agents.agent import Agent
 from framework.agents.sub_agent import SubAgent
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventType, ExecutionContext
 from framework.tools.tool import Tool
 from framework.utils.kwargs_utils import build_call_id
@@ -22,17 +23,6 @@ pytestmark = [pytest.mark.core, pytest.mark.streaming]
 
 class TestNestedToolEventStreaming:
     """Test that nested tool events from sub-agents are properly streamed."""
-
-    def test_simple_tool(self):
-        """Test tool that returns a simple result."""
-
-        def simple_math(a: int, b: int) -> str:
-            return f"The result of {a} + {b} is {a + b}"
-
-        tool = Tool(name="simple_math", description="Add two numbers", func=simple_math)
-
-        assert tool.name == "simple_math"
-        assert tool.description == "Add two numbers"
 
     @pytest.mark.asyncio
     async def test_sub_agent_tool_event_streaming(self):
@@ -99,6 +89,10 @@ class TestNestedToolEventStreaming:
             message="Please add 5 and 3 using the simple_math tool.",
             context=context,
             conversation_history=[],
+            request_context=RuntimeContext(
+                context_snapshots={"MathSubAgent": {}},
+                system_prompt_override="Use the available math tool to answer.",
+            ),
         ):
             # Normalise call_id on the first START so downstream ordering checks
             # in the test use a stable reference. ToolExecutor builds the
@@ -117,6 +111,7 @@ class TestNestedToolEventStreaming:
 
         # Test 2: Check for different event types
         event_types = [event.type for event in events]
+        assert EventType.ERROR not in event_types, [event.content for event in events if event.type == EventType.ERROR]
         assert EventType.START in event_types, "Should have START events for sub-agent execution"
         assert EventType.DELTA in event_types, "Should have DELTA events with content"
         assert EventType.END in event_types, "Should have END events for completion"
@@ -161,14 +156,14 @@ class TestNestedToolEventStreaming:
         assert final_end_event is not None, "Should have a final END event"
 
         # Check that the final result contains expected content (this would have failed before our fix)
-        if final_end_event.content and isinstance(final_end_event.content, dict):
-            result = final_end_event.content.get("result", "")
-            if result:
-                result_str = str(result).lower()
-                # Should contain evidence that the math operation was performed
-                math_indicators = ["result", "8", "add", "calculation", "math"]
-                has_math_result = any(indicator in result_str for indicator in math_indicators)
-                assert has_math_result, f"Final result should contain evidence of math calculation, got: {result}"
+        assert isinstance(final_end_event.content, dict)
+        result = final_end_event.content.get("result")
+        assert result, "Sub-agent END event must carry its result"
+        result_str = str(result).lower()
+        math_indicators = ["result", "8", "add", "calculation", "math"]
+        assert any(indicator in result_str for indicator in math_indicators), (
+            f"Final result should contain evidence of math calculation, got: {result}"
+        )
 
         # Test 5: EVENT ORDERING - Verify proper hierarchical execution
         # Events should follow a logical order: main sub-agent START → nested events → main sub-agent END
@@ -198,21 +193,3 @@ class TestNestedToolEventStreaming:
             )
             assert nested_start_seen, "Nested execution should include a START event when nested events exist"
             assert nested_terminal_seen, "Nested execution should include END/ERROR when nested events exist"
-
-        # Print events for debugging
-        print(f"\n📊 Collected {len(events)} events:")
-        for i, event in enumerate(events):
-            print(f"  {i + 1}. {event.type} ({event.call_id[:8]}...): {str(event.content)[:100]}")
-
-        print("✅ Nested tool event streaming AND result passthrough test passed!")
-        print(
-            f"✅ Key metrics: {len(events)} total events, "
-            f"{len(start_events)} START events, {len(delta_events)} DELTA events"
-        )
-
-        # Summary of what this test validates:
-        print("\n🎯 This test validates:")
-        print("   1. Nested tool events are visible (Issue #1 - Event Streaming)")
-        print("   2. Sub-agent results reach main agent (Issue #2 - Result Passthrough)")
-        print("   3. Event ordering follows proper hierarchy")
-        print("   4. Final results contain expected computation results")

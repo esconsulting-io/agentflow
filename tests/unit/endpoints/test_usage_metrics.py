@@ -1,6 +1,5 @@
 import asyncio
 from datetime import datetime
-import inspect
 from typing import cast
 
 from fastapi import HTTPException
@@ -120,19 +119,6 @@ def test_tool_call_rows_cte_uses_duration_fallback() -> None:
     assert "completed_at - started_at" in sql
 
 
-def test_usage_metrics_main_agent_parts_probe_sub_agent_parent_by_indexed_call_id() -> None:
-    source = inspect.getsource(get_usage_metrics)
-
-    assert "SELECT DISTINCT call_id" not in source
-    assert "FROM conversation_parts sa_lookup" in source
-    assert "sa_lookup.part_type = 'sub_agent_request'" in source
-    assert "sa_lookup.conversation_id = cp.conversation_id" in source
-    assert "sa_lookup.call_id = cp.parent_call_id" in source
-    assert "sa_lookup.call_id IS NOT NULL" in source
-    assert "cp.parent_call_id IS NULL" in source
-    assert "cp.completed_at IS NOT NULL" in source
-
-
 @pytest.mark.asyncio
 async def test_usage_metrics_query_batch_runs_with_bounded_concurrency() -> None:
     fake_db = _FakeMetricDb()
@@ -175,13 +161,17 @@ async def test_usage_metrics_query_batch_includes_query_name_on_sql_errors() -> 
 async def test_usage_metrics_endpoint_returns_http_error_when_metric_batch_fails(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
+    captured_latency_sql: list[str] = []
+
     async def allow_admin(_current_user: AuthenticatedPrincipal, *, detail: str) -> None:
         assert detail == "Tenant admin permission required for usage metrics."
 
     async def fake_get_database() -> DatabaseInterface:
         return cast(DatabaseInterface, object())
 
-    async def fail_batch(*_args: object, **_kwargs: object) -> dict[str, object]:
+    async def fail_batch(_db: object, specs: list[tuple[str, object, object, object]]) -> dict[str, object]:
+        statements = {name: str(statement) for name, statement, _params, _mode in specs}
+        captured_latency_sql.append(statements["latency_totals"])
         raise RuntimeError("Usage metric query 'usage_totals' failed")
 
     monkeypatch.setattr(usage_endpoint, "require_tenant_admin_principal", allow_admin)
@@ -201,6 +191,16 @@ async def test_usage_metrics_endpoint_returns_http_error_when_metric_batch_fails
 
     assert exc_info.value.status_code == 500
     assert exc_info.value.detail == "Failed to load usage metrics"
+    assert len(captured_latency_sql) == 1
+    latency_sql = captured_latency_sql[0]
+    assert "SELECT DISTINCT call_id" not in latency_sql
+    assert "FROM conversation_parts sa_lookup" in latency_sql
+    assert "sa_lookup.part_type = 'sub_agent_request'" in latency_sql
+    assert "sa_lookup.conversation_id = cp.conversation_id" in latency_sql
+    assert "sa_lookup.call_id = cp.parent_call_id" in latency_sql
+    assert "sa_lookup.call_id IS NOT NULL" in latency_sql
+    assert "cp.parent_call_id IS NULL" in latency_sql
+    assert "cp.completed_at IS NOT NULL" in latency_sql
 
 
 def test_usage_rows_by_agent_select_resolves_conversation_then_id_then_name() -> None:

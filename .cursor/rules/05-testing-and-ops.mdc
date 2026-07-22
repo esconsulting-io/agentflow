@@ -55,12 +55,12 @@ Python files, and gates Pyright as a zero-error regression check with `BASELINE=
 Postgres (`syncly` DB, `agentflow` user) plus Redis, runs `alembic upgrade head`, verifies `main` imports, then
 delegates to `scripts/run_ci_tests.sh` with `DEV_AUTH_BYPASS=true` and a dummy OpenAI key.
 
-`scripts/run_ci_tests.sh` is the blocking CI pytest selector. By default it runs `tests/` with
-`not real_api and not flaky and not slow and not very_slow and not live and not component`, overrides the shared
-pytest defaults to retain strict markers without coverage instrumentation, and emits JUnit XML under `test-reports/`.
-The workflow uploads the JUnit report and test summary as
-`ci-test-reports` and,
-for same-repo PRs, updates a PR comment marked `<!-- ci-test-report -->`.
+`scripts/run_ci_tests.sh` is the blocking CI pytest selector. It excludes only external-provider, live, flaky, slow,
+and on-demand performance probes. The workflow partitions deterministic unit and component modules across two
+stable hash shards, reserves API/integration/database/security/E2E modules for the serial PGVector/Redis shard, and
+fails if any selected test becomes a runtime skip. All three JUnit reports are merged under `test-reports/`; the
+workflow uploads the combined report and summary as `ci-test-reports` and, for same-repo PRs, updates a PR comment
+marked `<!-- ci-test-report -->`.
 
 ## Test Quality Standards
 
@@ -69,12 +69,20 @@ for same-repo PRs, updates a PR comment marked `<!-- ci-test-report -->`.
 - **Fake data tests**: hardcoded IDs like `"test-approval-123"`
 - **Trivial assertions**: `isinstance(data, dict)`
 - **Skip-heavy tests**: skip when services aren't configured
+- **Print-only verdicts**: logging success, warning, or failure without an assertion that can fail the test
+- **Fail-open probes**: catching product exceptions or accepting `404`/`500` so a missing feature still passes
+- **Tests of test source**: using `inspect.getsource()` or text matching to infer whether another test is meaningful
+- **Wall-clock correctness tests**: using real sleeps or elapsed-time thresholds when a clock, waiter, or backoff seam can be controlled
+- **Manual programs under `tests/`**: CLI diagnostics and live readiness reports belong under `scripts/manual/`
 
 ### ALWAYS Write These Tests
 - **Business logic tests**: validate state changes and workflows
 - **Real data tests**: use `RealTestDataFactory` for UUIDs, timestamps, content
 - **Complete workflow tests**: end-to-end processes that catch regressions
 - **State validation tests**: verify operations actually change system state
+- **Observable outcome tests**: prefer returned values, persisted state, emitted events, and exact errors over private mock-call choreography; assert calls only when ordering, scope, or exactly-once dispatch is the contract
+- **Deterministic time tests**: configure retry, timeout, and polling seams to complete without real waiting
+- **Blocking-gate tests**: selected CI tests either execute their contract or fail prerequisite setup; they do not become runtime skips
 - **Exact-contract tests**: when changing schemas, models, migrations, or service boundaries, include rejection tests
   for malformed structured values. Prove bad values fail loudly instead of being normalized, coerced, clamped, or
   silently defaulted into success.

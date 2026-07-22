@@ -809,7 +809,7 @@ class TestGlobalToolRegistry:
             func=lambda: "ok",
             approval_config=ApprovalConfig.model_construct(
                 enabled=True,
-                timeout_seconds=1,
+                timeout_seconds=0,
                 escalate_on_timeout=True,
             ),
         )
@@ -1520,38 +1520,6 @@ class TestAgentToolRegistration:
         tool_objects = agent.get_tools()
         tool_names_from_objects = [t.name for t in tool_objects if hasattr(t, "name")]
         assert tool_instance.name in tool_names_from_objects
-
-
-class TestToolCapabilityRegistration:
-    """Test capability-based tool registration."""
-
-    def test_retrieval_capability_tool_registration(self, full_test_environment):  # noqa: ARG002
-        """Test that retrieval capability registers appropriate tools."""
-        # Ensure capability tools are imported and registered
-        pytest.importorskip("tools.internal.retrieval")
-
-        agent = Agent(name="RetrievalCapabilityAgent")
-
-        # Check if retrieval tools are available
-        tools = agent.list_tools()
-        assert len(tools) >= 0
-
-        # Verify specific retrieval tools are registered
-        tool_objects = agent.get_tools()
-        tool_names = [t.name for t in tool_objects if hasattr(t, "name")]
-
-        # Should include at least the main retrieval tool
-        if "retrieval" not in tool_names:
-            pytest.skip(f"Retrieval tool not auto-registered in this environment: {tool_names}")
-        assert "retrieval" in tool_names, f"'retrieval' tool should be registered. Available tools: {tool_names}"
-
-        # Check if list_knowledge_bases is available (may not be auto-registered in all test environments)
-        retrieval_tools_count = sum(
-            1 for name in tool_names if "retrieval" in name.lower() or "knowledge" in name.lower()
-        )
-        assert retrieval_tools_count >= 1, (
-            f"Should have at least one retrieval-related tool. Available tools: {tool_names}"
-        )
 
 
 class TestToolIntegration:

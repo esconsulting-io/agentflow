@@ -52,6 +52,7 @@ import pytest
 
 from framework.agents.agent import Agent
 from framework.database.base import ConversationPartData
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.executable import Event, EventType
 from framework.services import ServiceRegistry
 from framework.services.execution_contract import TERMINAL_OUTCOME_USER_STOPPED
@@ -217,6 +218,8 @@ class _ReflectionDraftAgent(Agent):
         message_id: str | None = None,  # noqa: ARG002
         model: str | None = None,  # noqa: ARG002
         temperature: float | None = None,  # noqa: ARG002
+        request_context: RuntimeContext | None = None,  # noqa: ARG002
+        cancellation_token: asyncio.Event | None = None,  # noqa: ARG002
     ) -> AsyncIterator[Event]:
         if not self._reflect_outcomes:
             raise AssertionError("reflect() invoked beyond configured outcomes")

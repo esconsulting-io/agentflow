@@ -113,6 +113,8 @@ class _ReflectionAgent(Agent):
         root_call_id: str | None = None,
         conversation_id: str | None = None,  # noqa: ARG002
         message_id: str | None = None,  # noqa: ARG002
+        request_context: RuntimeContext | None = None,  # noqa: ARG002
+        cancellation_token: asyncio.Event | None = None,  # noqa: ARG002
     ) -> AsyncIterator[Event]:
         if not self._reflect_outcomes:
             raise AssertionError("reflect() invoked beyond configured outcomes")
@@ -200,13 +202,33 @@ def _reject_refinement_events(events: list[Event]) -> list[Event]:
 
 
 @pytest.fixture(autouse=True)
-def _reset_services():
+def _reset_services(monkeypatch):
     ServiceRegistry.clear()
 
     class _DummyLLMService:
         pass
 
     ServiceRegistry.register("llm_service", _DummyLLMService())
+    monkeypatch.setattr(
+        "framework.agents.agent.enqueue_outbox_and_apply",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "framework.agents.agent.ExecutionService.begin_assistant_message_state",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "framework.agents.agent.ExecutionService.checkpoint_assistant_message_state",
+        AsyncMock(return_value=None),
+    )
+    monkeypatch.setattr(
+        "framework.agents.agent.ConversationService.get_pending_injections",
+        AsyncMock(return_value=[]),
+    )
+    monkeypatch.setattr(
+        "framework.agents.agent.ConversationService.get_last_response_id",
+        AsyncMock(return_value=None),
+    )
     yield
     ServiceRegistry.clear()
 
@@ -420,6 +442,7 @@ async def test_verifying_status_streams_before_reflection_round_trip():
             call_id="root_call",
             conversation_id="conv_verify",
             conversation_history=[],
+            history_preloaded=True,
         ):
             events.append(event)
 
@@ -786,6 +809,7 @@ async def test_refinement_event_payload_shape():
             call_id="root_call",
             conversation_id="conv_test_refining",
             conversation_history=[],
+            history_preloaded=True,
         ):
             events.append(event)
 

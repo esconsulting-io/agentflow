@@ -197,14 +197,7 @@ except (ImportError, RuntimeError, ValueError):
     TestServiceFactory = None
 
 
-@pytest.fixture(scope="function", autouse=True)
-def clean_test_environment():
-    """
-    Automatically clean test environment before and after each test.
-
-    This fixture runs automatically for every test and ensures complete
-    isolation by cleaning up any services or registries.
-    """
+def _prepare_clean_test_environment() -> None:
     from framework.context.tool_context import clear_context
 
     clear_context()
@@ -218,39 +211,42 @@ def clean_test_environment():
     _detached_run_state._reset_for_testing()
     _wake_throttle._reset_for_testing()
     _reset_syncly_user_service_state()
-    yield
 
-    # Clean up after test
+
+def _finish_clean_test_environment() -> None:
+    from framework.context.tool_context import clear_context
+
     clear_context()
     if TestServiceFactory is not None:
         TestServiceFactory.cleanup_test_environment()
-
-    # ``framework.database.connection`` caches one DatabaseInterface per tenant
-    # in a module-level dict. Each pytest-asyncio test runs on its own event
-    # loop, so an instance cached during test A leaks asyncpg connections bound
-    # to A's loop into test B, where SQLAlchemy raises
-    # ``Future ... attached to a different loop``. Drop the cache after every
-    # test so a fresh pool is built lazily on the new loop. We don't await the
-    # close because we may be outside any event loop here — connections will be
-    # GC'd; the leak we're preventing is the cached *instance*, not the
-    # underlying sockets.
-    _db_connection._reset_tenant_registry_for_testing()
-
-    # Same event-loop-binding hazard as the DB cache above: the shared
-    # ``redis.asyncio`` client binds its connection pool to the loop that
-    # first used it. Cached across tests, every Redis op in a later test
-    # raises ``Event loop is closed`` — silently defeating the
-    # request-dedup compare-and-delete, so a successfully-acquired
-    # ``agentflow_request_lock:*`` key is never released and 409s the
-    # next same-key request for its full 30s TTL. Drop the client (rebuilt
-    # lazily on the next test's loop) and the in-process dedup fallback
-    # state so request-dedup is order- and loop-independent per test.
     _redis_pool.reset_shared_redis()
     _request_dedup._reset_for_testing()
     _conversation_serializer._reset_for_testing()
     _detached_run_state._reset_for_testing()
     _wake_throttle._reset_for_testing()
     _reset_syncly_user_service_state()
+
+
+if os.getenv("CI_TEST_SHARD") in {"all", "serial"}:
+
+    @pytest.fixture(scope="function", autouse=True)
+    async def clean_test_environment():
+        """Dispose serial-shard DB pools on the event loop that created them."""
+        _prepare_clean_test_environment()
+        yield
+        _finish_clean_test_environment()
+        if _db_connection.get_initialized_tenants():
+            await _db_connection.close_database()
+
+else:
+
+    @pytest.fixture(scope="function", autouse=True)
+    def clean_test_environment():
+        """Reset process-local test state for non-serial pytest runs."""
+        _prepare_clean_test_environment()
+        yield
+        _finish_clean_test_environment()
+        _db_connection._reset_tenant_registry_for_testing()
 
 
 def _reset_syncly_user_service_state() -> None:

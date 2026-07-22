@@ -1,4 +1,3 @@
-import asyncio
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -139,12 +138,32 @@ async def test_marker_only_path_persists_separate_text_segments_for_timeline_reh
     with (
         patch("framework.agents.agent.ToolExecutor.execute", new=_fake_tool_execute),
         patch(
-            "framework.agents.agent.ExecutionService.record_agent_text_segment",
+            "framework.agents.agent.enqueue_outbox_and_apply",
             new_callable=AsyncMock,
             return_value=None,
-        ) as record_agent_text_segment,
+        ) as enqueue_outbox_and_apply,
+        patch(
+            "framework.agents.agent.ExecutionService.begin_assistant_message_state",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
+            "framework.agents.agent.ExecutionService.checkpoint_assistant_message_state",
+            new_callable=AsyncMock,
+            return_value=None,
+        ) as checkpoint_assistant_message_state,
         patch(
             "framework.agents.agent.ExecutionService.log_execution_metrics",
+            new_callable=AsyncMock,
+            return_value=None,
+        ),
+        patch(
+            "framework.agents.agent.ConversationService.get_pending_injections",
+            new_callable=AsyncMock,
+            return_value=[],
+        ),
+        patch(
+            "framework.agents.agent.ConversationService.get_last_response_id",
             new_callable=AsyncMock,
             return_value=None,
         ),
@@ -157,33 +176,26 @@ async def test_marker_only_path_persists_separate_text_segments_for_timeline_reh
             conversation_id="conv_marker_test",
             message_id="msg_marker_test",
             conversation_history=[],
+            history_preloaded=True,
         ):
             pass
 
-        # Allow fire-and-forget background tasks (pre-tool text recording) to complete.
-        await asyncio.sleep(0)
-
-    persisted_contents = [call.kwargs.get("content") for call in record_agent_text_segment.await_args_list]
-    # Pre-tool text recording is fire-and-forget (asyncio.create_task), so ordering
-    # relative to the final segment is not guaranteed. Verify both are persisted.
-    expected_contents = {
+    begin_payloads = [call.args[1] for call in enqueue_outbox_and_apply.await_args_list]
+    expected_contents = [
         "I can pull any section you want.",
         "Here is what is in the guide at a high level.",
-    }
-    assert expected_contents.issubset(set(persisted_contents))
+    ]
+    assert [payload["content"] for payload in begin_payloads] == expected_contents
+    assert all(payload["parent_call_id"] is None for payload in begin_payloads)
+    assert begin_payloads[0]["seq"] < begin_payloads[1]["seq"]
+    assert begin_payloads[0]["part_id"] != begin_payloads[1]["part_id"]
 
-    text_calls_by_content = {
-        call.kwargs.get("content"): call
-        for call in record_agent_text_segment.await_args_list
-        if call.kwargs.get("content") in expected_contents
-    }
-    text_calls = list(text_calls_by_content.values())
-    persisted_parent_ids = [call.kwargs.get("parent_call_id") for call in text_calls]
-    assert persisted_parent_ids == [None, None]
-
-    persisted_seqs = [call.kwargs.get("seq") for call in text_calls]
-    assert all(isinstance(seq, int) for seq in persisted_seqs)
-    # The actual seq values are monotonically assigned, but fire-and-forget recording
-    # means mock call order may not match seq order. Verify seqs are distinct.
-    assert len(set(persisted_seqs)) == len(persisted_seqs)
-    assert sorted(persisted_seqs) == sorted(persisted_seqs)
+    completed_checkpoints = [
+        call.kwargs
+        for call in checkpoint_assistant_message_state.await_args_list
+        if call.kwargs.get("stream_state") == "completed"
+    ]
+    assert [checkpoint["content"] for checkpoint in completed_checkpoints] == expected_contents
+    assert [checkpoint["part_id"] for checkpoint in completed_checkpoints] == [
+        payload["part_id"] for payload in begin_payloads
+    ]

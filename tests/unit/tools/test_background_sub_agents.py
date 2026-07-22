@@ -1906,7 +1906,7 @@ async def test_message_parent_send_and_wait_signals_parent_ran_no_reply(monkeypa
         result = await background_sub_agents.message_parent(
             "Should I include archived rows?",
             mode="send_and_wait",
-            timeout_seconds=2.0,
+            timeout_seconds=0.05,
             **_message_parent_runtime_kwargs(),
         )
     finally:
@@ -1947,7 +1947,7 @@ async def test_message_parent_send_and_wait_signals_wake_not_observed(monkeypatc
         result = await background_sub_agents.message_parent(
             "Should I include archived rows?",
             mode="send_and_wait",
-            timeout_seconds=2.0,
+            timeout_seconds=0.05,
             **_message_parent_runtime_kwargs(),
         )
     finally:
