@@ -53,7 +53,12 @@
         "last customer call",
         "most recent customer",
         "last meeting with globex",
-        "last call"
+        "last call",
+        "last completed customer call",
+        "completed customer call",
+        "last completed meeting with globex",
+        "most recent completed customer meeting",
+        "completed customer meeting"
       ],
       "transcript": "Alex: Let's review the renewal plan.\nLisa: We need clearer renewal terms and a training plan.",
       "summary": "Discussed renewal terms and the training plan.",

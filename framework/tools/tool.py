@@ -1129,7 +1129,9 @@ class Tool(Executable):
         if runtime.client.eval_fixture_set is not None:
             from framework.evals.live_tools import is_live_external_tool
 
-            if is_live_external_tool(self.name):
+            fixture_set = runtime.client.eval_fixture_set
+            use_live_external = is_live_external_tool(self.name)
+            if use_live_external:
                 return await self._execute_live_with_retry(
                     validated_args,
                     context,
@@ -1140,7 +1142,7 @@ class Tool(Executable):
             from framework.evals.dispatcher import dispatch_fixture_tool
 
             return await dispatch_fixture_tool(
-                fixture_set=runtime.client.eval_fixture_set,
+                fixture_set=fixture_set,
                 conversation_id=runtime.conversation.conversation_id,
                 tool_name=self.name,
                 arguments=self._fixture_arguments(validated_args),
@@ -2177,26 +2179,31 @@ class Tool(Executable):
     ) -> AsyncGenerator[Event, None]:
         """Drive ``_execute_with_retry`` then forward ``_emit_result_events`` output.
 
-        Cleanup of the inner ``_execute_with_retry`` task lives in ``finally:``
-        so external cancellation (``asyncio.CancelledError``, ``GeneratorExit``)
-        never leaks the task — the retry coroutine and any sub-agent loops it
-        spawned get cancelled along with this generator.
+        Live-external eval scope is managed inside a single worker task so
+        ContextVar tokens are always reset in the same task that set them.
+        ``_drive_with_progress_emission`` polls this stream via ``create_task(__anext__)``,
+        which would otherwise resume the generator in a different task context.
         """
-        from framework.evals.context import live_external_tool_scope
+        from framework.evals.context import reset_live_external_tool_scope, set_live_external_tool_scope
         from framework.evals.live_tools import is_live_external_tool
 
-        async def _run() -> AsyncGenerator[Event, None]:
-            execute_task: asyncio.Task[Any] = asyncio.create_task(
-                self._execute_with_retry(
-                    validated_args,
-                    context,
-                    runtime=runtime,
-                    execution_timeout_override=execution_timeout_override,
-                )
-            )
+        use_live_external_scope = runtime.client.eval_fixture_set is not None and is_live_external_tool(self.name)
+        event_queue: asyncio.Queue[Event | None] = asyncio.Queue()
+        worker_error: list[BaseException] = []
+
+        async def _worker() -> None:
+            scope_token = set_live_external_tool_scope(self.name) if use_live_external_scope else None
+            execute_task: asyncio.Task[Any] | None = None
             try:
+                execute_task = asyncio.create_task(
+                    self._execute_with_retry(
+                        validated_args,
+                        context,
+                        runtime=runtime,
+                        execution_timeout_override=execution_timeout_override,
+                    )
+                )
                 result = await execute_task
-                # Share a single timeout budget across execution + async-generator consumption.
                 stream_timeout_seconds: float | None = None
                 if _is_async_iterable_result(result):
                     execution_elapsed = time.monotonic() - execution_started_at
@@ -2207,22 +2214,33 @@ class Tool(Executable):
                     context,
                     timeout_seconds=stream_timeout_seconds,
                 ):
-                    yield event
+                    await event_queue.put(event)
+            except BaseException as exc:  # noqa: BLE001 - queue worker must capture cancellation before re-raising
+                worker_error.append(exc)
             finally:
-                if not execute_task.done():
+                if execute_task is not None and not execute_task.done():
                     execute_task.cancel()
                     with contextlib.suppress(asyncio.CancelledError, Exception):
                         await execute_task
+                if scope_token is not None:
+                    reset_live_external_tool_scope(scope_token)
+                await event_queue.put(None)
 
-        use_live_external_scope = runtime.client.eval_fixture_set is not None and is_live_external_tool(self.name)
-        if use_live_external_scope:
-            with live_external_tool_scope(self.name):
-                async for event in _run():
-                    yield event
-            return
-
-        async for event in _run():
-            yield event
+        worker_task = asyncio.create_task(_worker())
+        try:
+            while True:
+                event = await event_queue.get()
+                if event is None:
+                    break
+                yield event
+            if worker_error:
+                raise worker_error[0]
+            await worker_task
+        finally:
+            if not worker_task.done():
+                worker_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError, Exception):
+                    await worker_task
 
     def to_dict(self) -> dict[str, Any]:
         """

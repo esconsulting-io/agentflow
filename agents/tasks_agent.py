@@ -28,6 +28,8 @@ TASKS_ROLE = (
     "- Only create tasks from explicit requests, only delete tasks when explicitly asked, and prefer toggling "
     "completion for done/reopen requests.\n"
     "- For updates, completion toggles, or deletes, resolve the task UUID first and confirm exactly what changed.\n"
+    "- Resolve relative due dates from today's date, not from an existing task due date. For example, "
+    '"next Friday" means the next Friday after today, even when the task already has a different due date.\n'
     "- When referencing specific tasks in your response, always "
     "include task uuid in parentheses, e.g. Follow up with client "
     "(uuid: task-abc-123)\n"

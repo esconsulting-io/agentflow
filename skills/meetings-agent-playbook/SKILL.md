@@ -143,6 +143,8 @@ Preferred path:
 3. Pull out decisions, blockers, commitments, follow-ups, and named stakeholders.
 4. If the question is prep-oriented, connect the transcript to the upcoming meeting by highlighting what still needs confirmation or closure.
 
+When the user asks for the last completed customer meeting, most recent customer call, or a meeting with a transcript, prefer completed customer meetings with `hasTranscript=true` over upcoming meetings that only share a similar account name.
+
 Do not summarize a random transcript when multiple meetings match. Resolve the right meeting first or report the candidate meetings cleanly.
 
 ## Recommendation Style

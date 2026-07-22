@@ -79,7 +79,16 @@
       "uuid": "aabbccdd-eeff-4001-8002-001122334455",
       "name": "Follow up on Adams Group email commitments",
       "due_at": "2026-07-18T17:00:00Z",
-      "match_query_contains_any": ["adams group email commitments", "anything i owe"]
+      "match_query_contains_any": [
+        "adams group email commitments",
+        "anything i owe",
+        "sso",
+        "troubleshooting call",
+        "configuration guide",
+        "pricing breakdown",
+        "payment terms",
+        "renewal pricing"
+      ]
     },
     {
       "eval_description": "Generic fallback create_task",

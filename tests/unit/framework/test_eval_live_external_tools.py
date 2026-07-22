@@ -1,5 +1,7 @@
 from __future__ import annotations
 
+import asyncio
+import contextlib
 import json
 from pathlib import Path
 import re
@@ -16,7 +18,7 @@ from framework.execution.runtime_context import RuntimeContext
 from framework.services.graphql_client import GraphQLClient
 from framework.tools.runtime_context import build_tool_runtime_context, tool_runtime_scope
 from framework.tools.streaming import AwaitableToolStream
-from framework.tools.tool import Tool
+from framework.tools.tool import Tool, _next_event
 from framework.utils.graphql_helper import execute_graphql
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -62,7 +64,7 @@ def test_fixture_account_uuid_matches_syncly_account_id_pattern():
 
 
 @pytest.mark.asyncio
-async def test_live_external_tool_bypasses_fixture_dispatch():
+async def test_core_fixture_set_still_uses_live_external_research_tools():
     called = False
 
     async def live_search_web(query: str) -> dict[str, list]:
@@ -79,7 +81,33 @@ async def test_live_external_tool_bypasses_fixture_dispatch():
     events = await _events(
         tool,
         context=RuntimeContext(eval_fixture_set="core"),
-        conversation_id="live-search",
+        conversation_id="core-live-search",
+        input={"query": "anthropic news"},
+    )
+
+    assert called is True
+    assert events[1].content["results"][0]["title"] == "Live result"
+
+
+@pytest.mark.asyncio
+async def test_non_core_fixture_set_still_uses_live_external_research_tools():
+    called = False
+
+    async def live_search_web(query: str) -> dict[str, list]:
+        nonlocal called
+        called = True
+        return {"results": [{"title": "Live result", "url": "https://example.com", "snippet": query}]}
+
+    tool = Tool(
+        name="search_web",
+        description="test",
+        func=live_search_web,
+        strict_runtime_contract=True,
+    )
+    events = await _events(
+        tool,
+        context=RuntimeContext(eval_fixture_set="demo"),
+        conversation_id="demo-live-search",
         input={"query": "anthropic news"},
     )
 
@@ -212,6 +240,88 @@ def test_normalize_company_news_args_maps_fixture_account_key_to_uuid():
 
 
 @pytest.mark.asyncio
+async def test_live_external_tool_scope_persists_through_execute_create_task():
+    from framework.evals.context import active_live_external_tool
+
+    observed: list[str | None] = []
+
+    async def live_search_web(query: str) -> dict[str, list]:
+        observed.append(active_live_external_tool())
+        return {"results": [{"title": "scoped", "url": "https://example.com", "snippet": "ok"}]}
+
+    tool = Tool(
+        name="search_web",
+        description="test",
+        func=live_search_web,
+        strict_runtime_contract=True,
+    )
+    events = await _events(
+        tool,
+        context=RuntimeContext(eval_fixture_set="demo"),
+        conversation_id="execute-task-scope-conv",
+        input={"query": "anthropic"},
+    )
+
+    assert observed == ["search_web"]
+    assert events[1].content["results"][0]["title"] == "scoped"
+
+
+@pytest.mark.asyncio
+async def test_live_external_tool_scope_survives_drive_with_progress_anext_polling():
+    """Mirror _drive_with_progress_emission's create_task(__anext__) polling."""
+    from framework.evals.context import active_live_external_tool
+    from framework.models.executable import EventMetadata, ExecutionContext
+
+    observed: list[str | None] = []
+
+    async def live_search_web(query: str) -> dict[str, list]:
+        observed.append(active_live_external_tool())
+        return {"results": [{"title": "scoped", "url": "https://example.com", "snippet": query}]}
+
+    tool = Tool(
+        name="search_web",
+        description="test",
+        func=live_search_web,
+        strict_runtime_contract=True,
+    )
+    runtime = build_tool_runtime_context(
+        call_id="call-anext-poll",
+        conversation_id="anext-poll-conv",
+        request_context=RuntimeContext(eval_fixture_set="core"),
+    )
+    context = ExecutionContext(
+        call_id=runtime.execution.call_id,
+        parent_call_id=runtime.execution.parent_call_id,
+        root_call_id=runtime.execution.root_call_id,
+        metadata=EventMetadata(),
+        cancellation_token=runtime.cancellation_token,
+    )
+    validated_args = tool._parse_and_validate_input({"query": "nvidia"}, eval_fixture_set="core")
+    collected = []
+    work_iter = tool._drive_with_progress_emission(validated_args, context, runtime)
+    next_work_task: asyncio.Task | None = asyncio.create_task(_next_event(work_iter))
+    try:
+        while next_work_task is not None:
+            try:
+                event = await next_work_task
+            except StopAsyncIteration:
+                break
+            collected.append(event)
+            next_work_task = asyncio.create_task(_next_event(work_iter))
+    finally:
+        if next_work_task is not None and not next_work_task.done():
+            next_work_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError, Exception):
+                await next_work_task
+        with contextlib.suppress(Exception):
+            await work_iter.aclose()
+
+    assert observed == ["search_web"]
+    result_events = [event for event in collected if getattr(event, "content", None)]
+    assert result_events[0].content["results"][0]["title"] == "scoped"
+
+
+@pytest.mark.asyncio
 async def test_live_external_tool_scope_persists_through_stream_consumption():
     from framework.evals.context import active_live_external_tool
 
@@ -232,7 +342,7 @@ async def test_live_external_tool_scope_persists_through_stream_consumption():
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_fixture_set="core"),
+        context=RuntimeContext(eval_fixture_set="demo"),
         conversation_id="stream-scope-conv",
         input={"account_id": "acc-nvidia-001"},
     )
@@ -243,10 +353,23 @@ async def test_live_external_tool_scope_persists_through_stream_consumption():
 
 
 @pytest.mark.asyncio
-async def test_streaming_company_news_graphql_bridge_stays_active_during_fixture_eval():
+async def test_streaming_company_news_graphql_bridge_stays_active_during_fixture_eval(monkeypatch):
     from framework.evals.context import active_live_external_tool
 
     observed: list[tuple[str | None, str | None]] = []
+
+    async def fake_account_snapshot(**kwargs):
+        return {
+            "name": "Nvidia",
+            "health_flag": "Green",
+            "owner": "Alex Morgan",
+            "_fixture_account_key": "acc-nvidia-001",
+        }
+
+    monkeypatch.setattr(
+        "framework.evals.graphql_bridge.get_fixture_account_snapshot",
+        fake_account_snapshot,
+    )
 
     def streaming_company_news(account_id: str, force_refresh: bool = False) -> AwaitableToolStream:
         async def _stream():
@@ -255,7 +378,8 @@ async def test_streaming_company_news_graphql_bridge_stays_active_during_fixture
                 {"accountId": account_id},
                 tool_name="company_news",
             )
-            company_name = (bridge_result or {}).get("synclyAccount", {}).get("accountName")
+            syncly_account = (bridge_result or {}).get("synclyAccount") or {}
+            company_name = syncly_account.get("accountName")
             observed.append((active_live_external_tool(), company_name))
             yield {"summary": company_name}
 
@@ -269,7 +393,7 @@ async def test_streaming_company_news_graphql_bridge_stays_active_during_fixture
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_fixture_set="core"),
+        context=RuntimeContext(eval_fixture_set="demo"),
         conversation_id="stream-bridge-conv",
         input={"account_id": "acc-nvidia-001"},
     )
@@ -294,7 +418,7 @@ async def test_live_company_news_accepts_fixture_account_key():
     )
     events = await _events(
         tool,
-        context=RuntimeContext(eval_fixture_set="core"),
+        context=RuntimeContext(eval_fixture_set="demo"),
         conversation_id="company-news-live",
         input={"account_id": "acc-nvidia-001"},
     )

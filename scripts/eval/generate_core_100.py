@@ -157,41 +157,46 @@ REF_STANDUP_NOTE = (
     "risks before Friday's pipeline meeting."
 )
 REF_RESEARCH_ANTHROPIC = (
-    "Summarize the Anthropic news result: headline 'Anthropic announces new model' "
-    "(https://news.example.com/anthropic), snippet 'Latest model release details.'"
+    "Use search_web to find recent public news about Anthropic (the AI company). Summarize at least "
+    "one substantive finding with source attribution (headline or topic plus URL or publisher when available)."
 )
 REF_RESEARCH_NVIDIA = (
-    "Summarize Nvidia news: headline 'Nvidia reports strong data center demand' "
-    "(https://news.example.com/nvidia), snippet 'Data center revenue continues to grow.'"
+    "Use research tools to fetch recent public news about Nvidia. Summarize at least one concrete news "
+    "item with headline or topic and source when available."
 )
-REF_RESEARCH_TESLA_SEC = "Return Tesla SEC filing: form 10-Q filed 2026-07-01, summary 'Quarterly results filed.'"
-REF_RESEARCH_ACME = (
-    "Summarize Acme Corp news: headline 'Acme Corp launches new platform' "
-    "(https://news.example.com/acme), snippet 'Acme Corp expanded its enterprise offering.'"
+REF_RESEARCH_TESLA_SEC = (
+    "Use get_company_filings_sec for Tesla. Summarize at least one recent SEC filing (form type, filing "
+    "date, and brief substance)."
+)
+REF_RESEARCH_APPLE = (
+    "Research Apple Inc. using web search and/or company news. Briefly describe what the company does "
+    "and summarize at least one recent public development with attribution."
 )
 REF_RESEARCH_MICROSOFT_NEWSAPI = (
-    "Return structured Microsoft news: title 'Microsoft cloud growth continues', source 'Example Wire'."
+    "Use get_company_news_newsapi for Microsoft. Summarize at least one article with title and source."
 )
-REF_RESEARCH_URL_LAUNCH = "Summarize https://example.com/product-launch: 'Product launch overview and key features.'"
-REF_RESEARCH_GLOBEX_DEEP = (
-    "Return deep research summary: 'Globex Industries expanded into two new regions last quarter.' "
-    "Source: https://news.example.com/globex"
+REF_RESEARCH_URL_NVIDIA = (
+    "Use get_url_context on https://www.nvidia.com/en-us/about-nvidia/ and summarize the page "
+    "substantively (company focus, products, or mission)."
+)
+REF_RESEARCH_AMAZON_DEEP = (
+    "Use deep_research on Amazon Web Services and its recent market position. Provide a substantive "
+    "multi-source summary with at least one attributed finding."
 )
 REF_RESEARCH_OBSCURE_EMPTY = (
     "Report honestly that the web search returned no public information for ZzzObscureHoldings999."
 )
 REF_RESEARCH_NVIDIA_MULTI_SOURCE = (
-    "Synthesize Nvidia update across sources: web headline 'Nvidia reports strong data center demand'; "
-    "company news headline 'Nvidia reports strong data center demand'; SEC filing form 10-Q filed "
-    "2026-07-01 with summary 'Quarterly results filed.'"
+    "Synthesize a Nvidia update using web search, company news, and SEC filings. Include findings from "
+    "at least two source types with attribution."
 )
 REF_RESEARCH_TESLA_EMAIL = (
-    "Research Tesla news (headline 'Tesla quarterly update', snippet 'Automotive and energy segment "
-    "highlights') and draft a team summary email covering those key points."
+    "Research recent Tesla public news and draft a complete team summary email covering at least two "
+    "substantive points grounded in the research."
 )
 REF_ROUTE_RESEARCH_CRM = (
-    "Find Northwind Trading (account acc-northwind-001). Summarize any recent public news from research, "
-    "then update the CRM account notes to 'Researched recent news.' and report success."
+    "Find the Nvidia CRM account (acc-nvidia-001). Summarize recent public news from live research, then "
+    "update the CRM account notes to 'Researched recent news.' and report success."
 )
 REF_SLACK_CHANNEL = "C001 (#general)"
 
@@ -857,8 +862,8 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_research_account_01",
-            "Research Acme Corp — what do they do and what's been happening lately?",
-            REF_RESEARCH_ACME,
+            "Research Apple Inc. — what do they do and what's been happening lately?",
+            REF_RESEARCH_APPLE,
             ["ResearchAgent", "search_web", "company_news"],
         ),
         (
@@ -869,14 +874,14 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_research_url_01",
-            "Summarize the content at https://example.com/product-launch",
-            REF_RESEARCH_URL_LAUNCH,
+            "Summarize the content at https://www.nvidia.com/en-us/about-nvidia/",
+            REF_RESEARCH_URL_NVIDIA,
             ["ResearchAgent", "get_url_context"],
         ),
         (
             "core_research_deep_01",
-            "Do deep research on our competitor Globex Industries in the market.",
-            REF_RESEARCH_GLOBEX_DEEP,
+            "Do deep research on Amazon Web Services and its recent market position.",
+            REF_RESEARCH_AMAZON_DEEP,
             ["ResearchAgent", "deep_research"],
         ),
         (
@@ -1066,7 +1071,7 @@ def build_scenarios() -> list[dict]:
         ),
         (
             "core_route_research_crm_01",
-            "Research Northwind Trading in the news and add a note to their CRM account.",
+            "Research Nvidia in the news and add a note to their CRM account.",
             REF_ROUTE_RESEARCH_CRM,
             ["ResearchAgent", "RecordsAgent", "search_web", "update_record"],
         ),

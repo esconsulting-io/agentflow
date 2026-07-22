@@ -61,6 +61,19 @@
     },
     {
       "tool": "search_web",
+      "match_query_contains": "northwind",
+      "result": {
+        "results": [
+          {
+            "title": "Northwind Trading expands regional distribution",
+            "url": "https://news.example.com/northwind",
+            "snippet": "Northwind Trading announced expanded distribution partnerships."
+          }
+        ]
+      }
+    },
+    {
+      "tool": "search_web",
       "is_default": true,
       "result": {
         "results": [
@@ -94,6 +107,14 @@
       "result": {
         "company": "Adams Group",
         "articles": [{"headline": "Adams Group evaluates renewal options", "source": "Example News"}]
+      }
+    },
+    {
+      "tool": "company_news",
+      "match_arguments": {"account_id": "acc-northwind-001"},
+      "result": {
+        "company": "Northwind Trading",
+        "articles": [{"headline": "Northwind Trading expands regional distribution", "source": "Example News"}]
       }
     },
     {

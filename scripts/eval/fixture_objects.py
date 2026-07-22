@@ -73,6 +73,45 @@ def _compact_fixture_contact(contact_id: str, contact: dict[str, Any]) -> dict[s
     return payload
 
 
+_EVAL_SESSION_END = "2026-07-15T00:00:00+00:00"
+
+
+def _meeting_is_completed(meeting: dict[str, Any]) -> bool:
+    return meeting.get("end", "") < _EVAL_SESSION_END
+
+
+def _meeting_search_sort_key(item: tuple[str, dict[str, Any]]) -> tuple[bool, bool, bool, str]:
+    _meeting_id, meeting = item
+    return (
+        bool(meeting.get("transcript")),
+        _meeting_is_completed(meeting),
+        bool(meeting.get("is_customer_meeting")),
+        meeting["start"],
+    )
+
+
+def _prefers_completed_meeting_ranking(query: str) -> bool:
+    normalized = query.lower()
+    completed_terms = (
+        "completed",
+        "last call",
+        "last customer call",
+        "last completed customer call",
+        "completed customer call",
+        "most recent customer",
+        "renewal call",
+        "transcript",
+    )
+    return any(term in normalized for term in completed_terms)
+
+
+def _sort_meeting_matches(query: str, matches: list[tuple[str, dict[str, Any]]]) -> None:
+    if _prefers_completed_meeting_ranking(query):
+        matches.sort(key=_meeting_search_sort_key, reverse=True)
+    else:
+        matches.sort(key=lambda item: item[1]["start"], reverse=True)
+
+
 def _account_search_queries(contact: dict[str, Any], accounts: dict[str, Any]) -> set[str]:
     account_id = contact.get("account_id")
     if not account_id:
@@ -507,9 +546,13 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                 "get_record_fields",
                 {
                     "object_type": "accounts",
-                    "built_in_fields": [{"name": "healthFlag"}],
+                    "built_in_fields": [
+                        {"name": "healthFlag"},
+                        {"name": "notes", "writable": True, "label": "Notes"},
+                    ],
                     "fields": [],
                     "metric_fields": [],
+                    "writable_field_names": ["notes"],
                 },
                 is_default=True,
             ),
@@ -517,6 +560,20 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                 "list_views",
                 {"views": config["list_views"], "count": len(config["list_views"])},
                 is_default=True,
+            ),
+            read_interaction(
+                "record_metric_drilldown",
+                {
+                    "field": {"id": "meetings_60d", "name": "meetings_60d"},
+                    "meetings": [],
+                    "email_threads": [],
+                    "total": 0,
+                },
+                match_arguments={
+                    "object_type": "accounts",
+                    "record_id": "acc-adams-001",
+                    "field_id": "meetings_60d",
+                },
             ),
             read_interaction(
                 "record_metric_drilldown",
@@ -637,6 +694,7 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
     )
 
     northwind_id = "acc-northwind-001"
+    nvidia_id = "acc-nvidia-001"
     interactions.extend(
         [
             read_interaction(
@@ -654,6 +712,17 @@ def build_record_interactions(records: dict[str, Any], read_interaction: ReadInt
                 access="write",
                 state_updates={"opportunities": {default_opp_id: {"stage": "Closed Won"}}},
                 match_arguments={"record_id": default_opp_id},
+            ),
+            read_interaction(
+                "update_record",
+                {
+                    "success": True,
+                    "record_id": nvidia_id,
+                    "record": {"id": nvidia_id, "notes": "Researched recent news."},
+                },
+                access="write",
+                state_updates={"accounts": {nvidia_id: {"notes": "Researched recent news."}}},
+                match_arguments={"record_id": nvidia_id},
             ),
             read_interaction(
                 "update_record",
@@ -1220,6 +1289,18 @@ def build_email_interactions(
             )
         )
 
+    adams_thread_ids = [
+        thread_id for thread_id, thread in threads.items() if thread.get("account_id") == "acc-adams-001"
+    ]
+    if adams_thread_ids:
+        interactions.append(
+            read_interaction(
+                "email_threads",
+                _threads_result(adams_thread_ids, emails),
+                match_arguments={"account_id": "acc-adams-001"},
+            )
+        )
+
     default_thread_id = next(iter(threads))
     interactions.append(
         read_interaction(
@@ -1324,6 +1405,14 @@ def _meeting_search_item(
         item["primaryContactId"] = primary_contact_id
     if (account_id := meeting.get("account_id")) and account_names and (account_name := account_names.get(account_id)):
         item["account"] = account_name
+    if meeting.get("transcript"):
+        item["hasTranscript"] = True
+    if _meeting_is_completed(meeting):
+        item["isCompleted"] = True
+    elif meeting.get("start", "") >= _EVAL_SESSION_END:
+        item["isUpcoming"] = True
+    if meeting.get("is_customer_meeting"):
+        item["isCustomerMeeting"] = True
     if attendees := meeting.get("attendees"):
         formatted_attendees = [
             {
@@ -1375,7 +1464,7 @@ def build_meeting_interactions(
         for query in meeting.get("search_queries", []):
             meetings_by_query.setdefault(query, []).append((meeting_id, meeting))
     for query, matches in meetings_by_query.items():
-        matches.sort(key=lambda item: item[1]["start"], reverse=True)
+        _sort_meeting_matches(query, matches)
         interactions.append(
             read_interaction(
                 "search_meetings",
@@ -1602,4 +1691,17 @@ def build_core_interactions(read_interaction: ReadInteraction) -> list[dict[str,
         *build_research_interactions(load_research_objects(), read_interaction),
         *build_knowledge_interactions(load_knowledge_objects(), read_interaction),
         *build_slack_interactions(load_slack_objects(), read_interaction),
+        read_interaction(
+            "ask_question",
+            {
+                "answers": [
+                    {
+                        "question_id": "default",
+                        "selected_option_ids": ["default"],
+                        "freeform_text": None,
+                    }
+                ]
+            },
+            is_default=True,
+        ),
     ]

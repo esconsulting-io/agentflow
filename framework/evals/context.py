@@ -69,6 +69,16 @@ def live_external_tool_scope(tool_name: str) -> Iterator[None]:
         _active_live_external_tool.reset(token)
 
 
+def set_live_external_tool_scope(tool_name: str):
+    """Enter live-external scope in the current task; return token for ``reset_live_external_tool_scope``."""
+    return _active_live_external_tool.set(tool_name)
+
+
+def reset_live_external_tool_scope(token) -> None:
+    """Exit live-external scope using the token from ``set_live_external_tool_scope``."""
+    _active_live_external_tool.reset(token)
+
+
 def guard_business_egress(*, boundary: str, operation: str | None = None) -> None:
     fixture_set = active_fixture_set()
     if fixture_set is None:
@@ -91,4 +101,6 @@ __all__ = [
     "guard_business_egress",
     "live_external_tool_scope",
     "optional_fixture_scope",
+    "reset_live_external_tool_scope",
+    "set_live_external_tool_scope",
 ]

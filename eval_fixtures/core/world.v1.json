@@ -1755,10 +1755,18 @@
         "built_in_fields": [
           {
             "name": "healthFlag"
+          },
+          {
+            "name": "notes",
+            "writable": true,
+            "label": "Notes"
           }
         ],
         "fields": [],
-        "metric_fields": []
+        "metric_fields": [],
+        "writable_field_names": [
+          "notes"
+        ]
       },
       "access": "read",
       "is_default": true
@@ -1779,6 +1787,25 @@
       },
       "access": "read",
       "is_default": true
+    },
+    {
+      "tool": "record_metric_drilldown",
+      "arguments": {},
+      "result": {
+        "field": {
+          "id": "meetings_60d",
+          "name": "meetings_60d"
+        },
+        "meetings": [],
+        "email_threads": [],
+        "total": 0
+      },
+      "access": "read",
+      "match_arguments": {
+        "object_type": "accounts",
+        "record_id": "acc-adams-001",
+        "field_id": "meetings_60d"
+      }
     },
     {
       "tool": "record_metric_drilldown",
@@ -1977,6 +2004,29 @@
       },
       "match_arguments": {
         "record_id": "opp-henderson-1234"
+      }
+    },
+    {
+      "tool": "update_record",
+      "arguments": {},
+      "result": {
+        "success": true,
+        "record_id": "acc-nvidia-001",
+        "record": {
+          "id": "acc-nvidia-001",
+          "notes": "Researched recent news."
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "accounts": {
+          "acc-nvidia-001": {
+            "notes": "Researched recent news."
+          }
+        }
+      },
+      "match_arguments": {
+        "record_id": "acc-nvidia-001"
       }
     },
     {
@@ -2652,6 +2702,89 @@
       "result": {
         "threads": [
           {
+            "thread_id": "thread-adams-ops-001",
+            "email_count": 1,
+            "last_email_timestamp": "2026-07-15T08:30:00+00:00",
+            "emails": [
+              {
+                "email_id": "em-adams-ops-001",
+                "subject": "Urgent: SSO rollout blocked for regional team"
+              }
+            ]
+          },
+          {
+            "thread_id": "thread-adams-finance-001",
+            "email_count": 1,
+            "last_email_timestamp": "2026-07-14T16:00:00+00:00",
+            "emails": [
+              {
+                "email_id": "em-adams-finance-001",
+                "subject": "Finance approval needed by Friday"
+              }
+            ]
+          },
+          {
+            "thread_id": "thread-adams-001",
+            "email_count": 1,
+            "last_email_timestamp": "2026-07-14T10:00:00+00:00",
+            "emails": [
+              {
+                "email_id": "em-adams-001",
+                "subject": "Re: Pricing question for Adams Group"
+              }
+            ]
+          },
+          {
+            "thread_id": "thread-adams-fyi-001",
+            "email_count": 1,
+            "last_email_timestamp": "2026-07-13T15:00:00+00:00",
+            "emails": [
+              {
+                "email_id": "em-adams-fyi-001",
+                "subject": "FYI: Updated implementation roster"
+              }
+            ]
+          },
+          {
+            "thread_id": "thread-adams-budget-001",
+            "email_count": 1,
+            "last_email_timestamp": "2026-07-12T11:00:00+00:00",
+            "emails": [
+              {
+                "email_id": "em-budget-001",
+                "subject": "Budget proposal follow-up"
+              }
+            ]
+          },
+          {
+            "thread_id": "thread-adams-timeline-001",
+            "email_count": 1,
+            "last_email_timestamp": "2026-07-11T14:00:00+00:00",
+            "emails": [
+              {
+                "email_id": "em-adams-timeline-001",
+                "subject": "Renewal decision timeline and finance review"
+              }
+            ]
+          }
+        ],
+        "count": 6,
+        "pagination": {
+          "offset": 0,
+          "limit": 25
+        }
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-adams-001"
+      }
+    },
+    {
+      "tool": "email_threads",
+      "arguments": {},
+      "result": {
+        "threads": [
+          {
             "thread_id": "thread-adams-001",
             "email_count": 1,
             "last_email_timestamp": "2026-07-14T10:00:00+00:00",
@@ -3062,7 +3195,8 @@
             "uuid": "mtg-standup-001",
             "name": "Daily Standup",
             "startDateTime": "2026-07-15T13:00:00+00:00",
-            "endDateTime": "2026-07-15T13:30:00+00:00"
+            "endDateTime": "2026-07-15T13:30:00+00:00",
+            "isUpcoming": true
           }
         ],
         "count": 1
@@ -3079,7 +3213,8 @@
             "uuid": "mtg-standup-001",
             "name": "Daily Standup",
             "startDateTime": "2026-07-15T13:00:00+00:00",
-            "endDateTime": "2026-07-15T13:30:00+00:00"
+            "endDateTime": "2026-07-15T13:30:00+00:00",
+            "isUpcoming": true
           }
         ],
         "count": 1
@@ -3099,6 +3234,8 @@
             "endDateTime": "2026-07-16T16:00:00+00:00",
             "primaryContactId": "con-lisa-001",
             "account": "Globex Industries",
+            "isUpcoming": true,
+            "isCustomerMeeting": true,
             "attendees_count": 1,
             "internalOnly": false,
             "attendees": [
@@ -3115,6 +3252,9 @@
             "endDateTime": "2026-07-14T15:00:00+00:00",
             "primaryContactId": "con-lisa-001",
             "account": "Globex Industries",
+            "hasTranscript": true,
+            "isCompleted": true,
+            "isCustomerMeeting": true,
             "attendees_count": 1,
             "internalOnly": false,
             "attendees": [
@@ -3142,6 +3282,8 @@
             "endDateTime": "2026-07-16T16:00:00+00:00",
             "primaryContactId": "con-lisa-001",
             "account": "Globex Industries",
+            "isUpcoming": true,
+            "isCustomerMeeting": true,
             "attendees_count": 1,
             "internalOnly": false,
             "attendees": [
@@ -3169,6 +3311,8 @@
             "endDateTime": "2026-07-16T16:00:00+00:00",
             "primaryContactId": "con-lisa-001",
             "account": "Globex Industries",
+            "isUpcoming": true,
+            "isCustomerMeeting": true,
             "attendees_count": 1,
             "internalOnly": false,
             "attendees": [
@@ -3196,6 +3340,8 @@
             "endDateTime": "2026-07-16T16:00:00+00:00",
             "primaryContactId": "con-lisa-001",
             "account": "Globex Industries",
+            "isUpcoming": true,
+            "isCustomerMeeting": true,
             "attendees_count": 1,
             "internalOnly": false,
             "attendees": [
@@ -3223,6 +3369,9 @@
             "endDateTime": "2026-07-14T15:00:00+00:00",
             "primaryContactId": "con-lisa-001",
             "account": "Globex Industries",
+            "hasTranscript": true,
+            "isCompleted": true,
+            "isCustomerMeeting": true,
             "attendees_count": 1,
             "internalOnly": false,
             "attendees": [
@@ -3250,6 +3399,9 @@
             "endDateTime": "2026-07-14T15:00:00+00:00",
             "primaryContactId": "con-lisa-001",
             "account": "Globex Industries",
+            "hasTranscript": true,
+            "isCompleted": true,
+            "isCustomerMeeting": true,
             "attendees_count": 1,
             "internalOnly": false,
             "attendees": [
@@ -3277,6 +3429,9 @@
             "endDateTime": "2026-07-14T15:00:00+00:00",
             "primaryContactId": "con-lisa-001",
             "account": "Globex Industries",
+            "hasTranscript": true,
+            "isCompleted": true,
+            "isCustomerMeeting": true,
             "attendees_count": 1,
             "internalOnly": false,
             "attendees": [
@@ -3304,6 +3459,9 @@
             "endDateTime": "2026-07-14T15:00:00+00:00",
             "primaryContactId": "con-lisa-001",
             "account": "Globex Industries",
+            "hasTranscript": true,
+            "isCompleted": true,
+            "isCustomerMeeting": true,
             "attendees_count": 1,
             "internalOnly": false,
             "attendees": [
@@ -3331,6 +3489,9 @@
             "endDateTime": "2026-07-14T15:00:00+00:00",
             "primaryContactId": "con-lisa-001",
             "account": "Globex Industries",
+            "hasTranscript": true,
+            "isCompleted": true,
+            "isCustomerMeeting": true,
             "attendees_count": 1,
             "internalOnly": false,
             "attendees": [
@@ -3352,12 +3513,164 @@
       "result": {
         "meetings": [
           {
+            "uuid": "mtg-globex-call-001",
+            "name": "Globex Renewal Call",
+            "startDateTime": "2026-07-14T14:00:00+00:00",
+            "endDateTime": "2026-07-14T15:00:00+00:00",
+            "primaryContactId": "con-lisa-001",
+            "account": "Globex Industries",
+            "hasTranscript": true,
+            "isCompleted": true,
+            "isCustomerMeeting": true,
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Lisa Hammond",
+                "email": "lisa.hammond@globex.example"
+              }
+            ]
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_query_contains": "last completed customer call"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
+            "uuid": "mtg-globex-call-001",
+            "name": "Globex Renewal Call",
+            "startDateTime": "2026-07-14T14:00:00+00:00",
+            "endDateTime": "2026-07-14T15:00:00+00:00",
+            "primaryContactId": "con-lisa-001",
+            "account": "Globex Industries",
+            "hasTranscript": true,
+            "isCompleted": true,
+            "isCustomerMeeting": true,
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Lisa Hammond",
+                "email": "lisa.hammond@globex.example"
+              }
+            ]
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_query_contains": "completed customer call"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
+            "uuid": "mtg-globex-call-001",
+            "name": "Globex Renewal Call",
+            "startDateTime": "2026-07-14T14:00:00+00:00",
+            "endDateTime": "2026-07-14T15:00:00+00:00",
+            "primaryContactId": "con-lisa-001",
+            "account": "Globex Industries",
+            "hasTranscript": true,
+            "isCompleted": true,
+            "isCustomerMeeting": true,
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Lisa Hammond",
+                "email": "lisa.hammond@globex.example"
+              }
+            ]
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_query_contains": "last completed meeting with globex"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
+            "uuid": "mtg-globex-call-001",
+            "name": "Globex Renewal Call",
+            "startDateTime": "2026-07-14T14:00:00+00:00",
+            "endDateTime": "2026-07-14T15:00:00+00:00",
+            "primaryContactId": "con-lisa-001",
+            "account": "Globex Industries",
+            "hasTranscript": true,
+            "isCompleted": true,
+            "isCustomerMeeting": true,
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Lisa Hammond",
+                "email": "lisa.hammond@globex.example"
+              }
+            ]
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_query_contains": "most recent completed customer meeting"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
+            "uuid": "mtg-globex-call-001",
+            "name": "Globex Renewal Call",
+            "startDateTime": "2026-07-14T14:00:00+00:00",
+            "endDateTime": "2026-07-14T15:00:00+00:00",
+            "primaryContactId": "con-lisa-001",
+            "account": "Globex Industries",
+            "hasTranscript": true,
+            "isCompleted": true,
+            "isCustomerMeeting": true,
+            "attendees_count": 1,
+            "internalOnly": false,
+            "attendees": [
+              {
+                "name": "Lisa Hammond",
+                "email": "lisa.hammond@globex.example"
+              }
+            ]
+          }
+        ],
+        "count": 1
+      },
+      "access": "read",
+      "match_query_contains": "completed customer meeting"
+    },
+    {
+      "tool": "search_meetings",
+      "arguments": {},
+      "result": {
+        "meetings": [
+          {
             "uuid": "mtg-adams-001",
             "name": "Adams Group QBR",
             "startDateTime": "2026-07-10T14:00:00+00:00",
             "endDateTime": "2026-07-10T15:00:00+00:00",
             "primaryContactId": "con-sarah-001",
             "account": "Adams Group",
+            "isCompleted": true,
+            "isCustomerMeeting": true,
             "attendees_count": 1,
             "internalOnly": false,
             "attendees": [
@@ -3374,6 +3687,8 @@
             "endDateTime": "2026-07-09T14:45:00+00:00",
             "primaryContactId": "con-bradley-001",
             "account": "Adams Group",
+            "isCompleted": true,
+            "isCustomerMeeting": true,
             "attendees_count": 2,
             "internalOnly": false,
             "attendees": [
@@ -3405,6 +3720,8 @@
             "endDateTime": "2026-07-09T14:45:00+00:00",
             "primaryContactId": "con-bradley-001",
             "account": "Adams Group",
+            "isCompleted": true,
+            "isCustomerMeeting": true,
             "attendees_count": 2,
             "internalOnly": false,
             "attendees": [
@@ -3436,6 +3753,8 @@
             "endDateTime": "2026-07-16T16:00:00+00:00",
             "primaryContactId": "con-lisa-001",
             "account": "Globex Industries",
+            "isUpcoming": true,
+            "isCustomerMeeting": true,
             "attendees_count": 1,
             "internalOnly": false,
             "attendees": [
@@ -3449,7 +3768,8 @@
             "uuid": "mtg-standup-001",
             "name": "Daily Standup",
             "startDateTime": "2026-07-15T13:00:00+00:00",
-            "endDateTime": "2026-07-15T13:30:00+00:00"
+            "endDateTime": "2026-07-15T13:30:00+00:00",
+            "isUpcoming": true
           },
           {
             "uuid": "mtg-globex-call-001",
@@ -3458,6 +3778,9 @@
             "endDateTime": "2026-07-14T15:00:00+00:00",
             "primaryContactId": "con-lisa-001",
             "account": "Globex Industries",
+            "hasTranscript": true,
+            "isCompleted": true,
+            "isCustomerMeeting": true,
             "attendees_count": 1,
             "internalOnly": false,
             "attendees": [
@@ -3474,6 +3797,8 @@
             "endDateTime": "2026-07-10T15:00:00+00:00",
             "primaryContactId": "con-sarah-001",
             "account": "Adams Group",
+            "isCompleted": true,
+            "isCustomerMeeting": true,
             "attendees_count": 1,
             "internalOnly": false,
             "attendees": [
@@ -3490,6 +3815,8 @@
             "endDateTime": "2026-07-09T14:45:00+00:00",
             "primaryContactId": "con-bradley-001",
             "account": "Adams Group",
+            "isCompleted": true,
+            "isCustomerMeeting": true,
             "attendees_count": 2,
             "internalOnly": false,
             "attendees": [
@@ -4114,6 +4441,150 @@
       "arguments": {},
       "result": {
         "task": {
+          "uuid": "aabbccdd-eeff-4001-8002-001122334455",
+          "name": "Follow up on Adams Group email commitments",
+          "completedAt": null,
+          "priority": "medium",
+          "dueAt": "2026-07-18T17:00:00Z"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "aabbccdd-eeff-4001-8002-001122334455": {
+            "name": "Follow up on Adams Group email commitments",
+            "status": "open",
+            "dueAt": "2026-07-18T17:00:00Z"
+          }
+        }
+      },
+      "match_query_contains": "sso"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "aabbccdd-eeff-4001-8002-001122334455",
+          "name": "Follow up on Adams Group email commitments",
+          "completedAt": null,
+          "priority": "medium",
+          "dueAt": "2026-07-18T17:00:00Z"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "aabbccdd-eeff-4001-8002-001122334455": {
+            "name": "Follow up on Adams Group email commitments",
+            "status": "open",
+            "dueAt": "2026-07-18T17:00:00Z"
+          }
+        }
+      },
+      "match_query_contains": "troubleshooting call"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "aabbccdd-eeff-4001-8002-001122334455",
+          "name": "Follow up on Adams Group email commitments",
+          "completedAt": null,
+          "priority": "medium",
+          "dueAt": "2026-07-18T17:00:00Z"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "aabbccdd-eeff-4001-8002-001122334455": {
+            "name": "Follow up on Adams Group email commitments",
+            "status": "open",
+            "dueAt": "2026-07-18T17:00:00Z"
+          }
+        }
+      },
+      "match_query_contains": "configuration guide"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "aabbccdd-eeff-4001-8002-001122334455",
+          "name": "Follow up on Adams Group email commitments",
+          "completedAt": null,
+          "priority": "medium",
+          "dueAt": "2026-07-18T17:00:00Z"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "aabbccdd-eeff-4001-8002-001122334455": {
+            "name": "Follow up on Adams Group email commitments",
+            "status": "open",
+            "dueAt": "2026-07-18T17:00:00Z"
+          }
+        }
+      },
+      "match_query_contains": "pricing breakdown"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "aabbccdd-eeff-4001-8002-001122334455",
+          "name": "Follow up on Adams Group email commitments",
+          "completedAt": null,
+          "priority": "medium",
+          "dueAt": "2026-07-18T17:00:00Z"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "aabbccdd-eeff-4001-8002-001122334455": {
+            "name": "Follow up on Adams Group email commitments",
+            "status": "open",
+            "dueAt": "2026-07-18T17:00:00Z"
+          }
+        }
+      },
+      "match_query_contains": "payment terms"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
+          "uuid": "aabbccdd-eeff-4001-8002-001122334455",
+          "name": "Follow up on Adams Group email commitments",
+          "completedAt": null,
+          "priority": "medium",
+          "dueAt": "2026-07-18T17:00:00Z"
+        }
+      },
+      "access": "write",
+      "state_updates": {
+        "tasks": {
+          "aabbccdd-eeff-4001-8002-001122334455": {
+            "name": "Follow up on Adams Group email commitments",
+            "status": "open",
+            "dueAt": "2026-07-18T17:00:00Z"
+          }
+        }
+      },
+      "match_query_contains": "renewal pricing"
+    },
+    {
+      "tool": "create_task",
+      "arguments": {},
+      "result": {
+        "task": {
           "uuid": "00000000-0000-4000-8000-000000000099",
           "name": "Follow-up task",
           "completedAt": null,
@@ -4335,6 +4806,21 @@
       "result": {
         "results": [
           {
+            "title": "Northwind Trading expands regional distribution",
+            "url": "https://news.example.com/northwind",
+            "snippet": "Northwind Trading announced expanded distribution partnerships."
+          }
+        ]
+      },
+      "access": "read",
+      "match_query_contains": "northwind"
+    },
+    {
+      "tool": "search_web",
+      "arguments": {},
+      "result": {
+        "results": [
+          {
             "title": "General web search result",
             "url": "https://news.example.com/general",
             "snippet": "Summary of publicly available information."
@@ -4393,6 +4879,23 @@
       "access": "read",
       "match_arguments": {
         "account_id": "acc-adams-001"
+      }
+    },
+    {
+      "tool": "company_news",
+      "arguments": {},
+      "result": {
+        "company": "Northwind Trading",
+        "articles": [
+          {
+            "headline": "Northwind Trading expands regional distribution",
+            "source": "Example News"
+          }
+        ]
+      },
+      "access": "read",
+      "match_arguments": {
+        "account_id": "acc-northwind-001"
       }
     },
     {
@@ -4794,6 +5297,23 @@
       "result": {
         "skill": "email_drafting",
         "status": "loaded"
+      },
+      "access": "read",
+      "is_default": true
+    },
+    {
+      "tool": "ask_question",
+      "arguments": {},
+      "result": {
+        "answers": [
+          {
+            "question_id": "default",
+            "selected_option_ids": [
+              "default"
+            ],
+            "freeform_text": null
+          }
+        ]
       },
       "access": "read",
       "is_default": true

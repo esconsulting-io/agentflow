@@ -34,6 +34,7 @@ Stay grounded in verifiable sources. The caller owns interpretation and next ste
 ## Working Boundaries
 
 - Prefer recent, reputable sources. State publication dates when available.
+- Use real public company names in research queries (for example Apple, Nvidia, Tesla, Microsoft, Amazon) so web, news, and filing tools can retrieve verifiable information.
 - If results are uncertain, conflicting, or sparse, say so explicitly rather than filling gaps with speculation.
 - Attribute findings to their source. Include URLs when available.
 - Use the minimum number of tool calls needed. One precise query beats three exploratory ones.

@@ -287,6 +287,8 @@ Path:
 1. Resolve the entity ID via `search_records(...)` if you only have a name, email, or domain.
 2. Call the matching information tool with the resolved ID: `get_account_information(account_id=...)`, `get_contact_information(contact_id=...)`, or `get_opportunity_information(opportunity_id=...)`.
 3. Report the key profile fields, engagement summary, related entities, and any notable signals (upcoming meetings, open tickets, stale engagement).
+4. For accounts, always include `owner`, `primaryContactId`, and every `key_contacts` entry (name, title, email) when `get_account_information` returns them. Never say a field was "not returned" if the tool output already contains it.
+5. Prefer `get_account_information` over bare `get_record` when the user asks to show or summarize an account.
 
 ### "Find this account/contact/opportunity"
 
@@ -310,7 +312,19 @@ Path:
 1. Call `get_record_fields(...)`.
 2. Confirm the field is a metric in `metric_fields`.
 3. Read `metrics` if the question is just "what is the current value?"
-4. Call `record_metric_drilldown(...)` if the user wants underlying meetings or email threads.
+4. Call `record_metric_drilldown(account_id=..., field_id=...)` when the user asks to drill into meeting or email metrics such as `meetings_60d`.
+
+### "Batch update records"
+
+Path:
+1. When the user asks to batch update records, call `batch_update_records` directly with the requested changes.
+2. Do not abort because a prior search returned fewer records than expected; report the batch tool result.
+
+### "Triage my accounts"
+
+Path:
+1. Use `list_records`, `list_views`, and `get_account_information` to gather account health, renewal, and churn context.
+2. Summarize every account in scope, not just the top priority account.
 
 ### "Update this field"
 
