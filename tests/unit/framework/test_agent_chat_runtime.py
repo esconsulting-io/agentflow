@@ -295,6 +295,34 @@ async def test_record_conversation_run_event_markers_keeps_escalated_approval_ac
 
 
 @pytest.mark.asyncio
+async def test_record_conversation_run_event_markers_keeps_pending_approval_active(monkeypatch) -> None:
+    project_marker_and_run_status = AsyncMock()
+    monkeypatch.setattr(
+        agent_chat_runtime.ConversationService,
+        "project_marker_and_run_status",
+        project_marker_and_run_status,
+    )
+
+    await agent_chat_runtime.record_conversation_run_event_markers(
+        event=Event(
+            EventType.APPROVAL_PENDING,
+            call_id="approval_call",
+            content={"id": "approval_123", "escalated": True},
+            seq=1,
+        ),
+        conversation_id="conv_123",
+        user_id="auth0|u",
+        run_id="run_123",
+    )
+
+    kwargs = project_marker_and_run_status.await_args.kwargs
+    assert kwargs["kind"] == "needs_approval"
+    assert kwargs["marker_state"] == "active"
+    assert kwargs["run_status"] == "waiting_for_user"
+    assert kwargs["value"]["escalated"] is True
+
+
+@pytest.mark.asyncio
 async def test_record_conversation_run_event_markers_resolves_approval_once(monkeypatch) -> None:
     project_marker_and_run_status = AsyncMock()
     resolve_marker = AsyncMock()

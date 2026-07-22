@@ -45,6 +45,7 @@ _ACTIVE_INTERACTION_EVENT_TYPE_VALUES = frozenset(
     {
         EventType.APPROVAL_REQUIRED.value,
         EventType.APPROVAL_ESCALATED.value,
+        EventType.APPROVAL_PENDING.value,
         EventType.QUESTION_REQUIRED.value,
     }
 )
@@ -56,6 +57,7 @@ _APPROVAL_INTERACTION_EVENT_TYPE_VALUES = frozenset(
         EventType.APPROVAL_TIMEOUT.value,
         EventType.APPROVAL_CANCELLED.value,
         EventType.APPROVAL_ESCALATED.value,
+        EventType.APPROVAL_PENDING.value,
     }
 )
 CONVERSATION_RUN_FRESHNESS_INTERVAL = timedelta(seconds=60)
@@ -584,7 +586,12 @@ async def record_conversation_run_event_markers(
             "parent_call_id": parent_call_id,
             "root_call_id": root_call_id,
         }
-        if raw_event_type == EventType.APPROVAL_ESCALATED.value:
+        content = event_content(event)
+        if raw_event_type == EventType.APPROVAL_ESCALATED.value or (
+            raw_event_type == EventType.APPROVAL_PENDING.value
+            and isinstance(content, dict)
+            and content.get("escalated") is True
+        ):
             marker_value["escalated"] = True
         try:
             await ConversationService.project_marker_and_run_status(

@@ -206,17 +206,21 @@ def _approval_pending_event(
     call_id: str,
     parent_call_id: str | None,
     root_call_id: str | None,
+    escalated: bool,
 ) -> Event:
+    content: dict[str, Any] = {
+        "id": approval_request.id,
+        "tool_name": tool_name,
+        "timeout": timeout,
+    }
+    if escalated:
+        content["escalated"] = True
     return Event(
         type=EventType.APPROVAL_PENDING,
         call_id=call_id,
         parent_call_id=parent_call_id,
         root_call_id=root_call_id,
-        content={
-            "id": approval_request.id,
-            "tool_name": tool_name,
-            "timeout": timeout,
-        },
+        content=content,
         metadata=_approval_metadata(display_metadata, description="Approval still pending"),
         seq=context.next_seq(),
     )
@@ -336,6 +340,7 @@ async def handle_executable_approval_workflow(
                     call_id=event_call_id,
                     parent_call_id=event_parent_call_id,
                     root_call_id=event_root_call_id,
+                    escalated=escalation_emitted,
                 )
                 heartbeat_task = asyncio.create_task(asyncio.sleep(APPROVAL_PENDING_HEARTBEAT_SECONDS))
                 wait_tasks.add(heartbeat_task)

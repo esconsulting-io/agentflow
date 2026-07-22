@@ -54,6 +54,17 @@ class _SimultaneousEscalationApprovalManager:
         return None
 
 
+class _EscalatingPendingApprovalManager:
+    async def register_pending_request(self, _request, _config):
+        return asyncio.get_running_loop().create_future()
+
+    async def wait_for_escalation(self, _request_id, _future):
+        return True
+
+    async def cleanup_request(self, _request_id):
+        return None
+
+
 class _ApprovedApprovalManager:
     async def register_pending_request(self, _request, _config):
         future = asyncio.get_running_loop().create_future()
@@ -120,6 +131,33 @@ async def test_approval_workflow_emits_escalation_when_response_completes_same_t
         EventType.APPROVAL_ESCALATED,
         EventType.APPROVAL_APPROVED,
     ]
+
+
+@pytest.mark.asyncio
+async def test_approval_pending_heartbeat_preserves_escalation(monkeypatch):
+    monkeypatch.setattr(
+        "framework.services.executable_approval.get_approval_manager",
+        lambda: _EscalatingPendingApprovalManager(),
+    )
+    monkeypatch.setattr("framework.services.executable_approval.APPROVAL_PENDING_HEARTBEAT_SECONDS", 0.01)
+
+    workflow = handle_executable_approval_workflow(
+        tool_id="tool_1",
+        tool_name="approval_tool",
+        arguments={"path": "/tmp/example"},
+        description="Approval tool",
+        approval_config=ApprovalConfig(timeout_seconds=30, escalate_on_timeout=True),
+        context=ExecutionContext(call_id="call_1"),
+        agent_name="TestAgent",
+    )
+
+    assert (await anext(workflow)).type == EventType.APPROVAL_REQUIRED
+    assert (await anext(workflow)).type == EventType.APPROVAL_ESCALATED
+    pending_event = await anext(workflow)
+
+    assert pending_event.type == EventType.APPROVAL_PENDING
+    assert pending_event.content["escalated"] is True
+    await workflow.aclose()
 
 
 @pytest.mark.asyncio
