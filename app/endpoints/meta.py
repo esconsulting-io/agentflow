@@ -15,6 +15,8 @@ from app.endpoints.shared import get_agent_registry
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from framework.agents.agent_factory import AgentFactory
 from framework.agents.display_name import resolve_agent_display_name
+from framework.agents.identity import is_main_agent
+from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.agents.sub_agent import SubAgent
 from framework.execution.scoped_runtime import merge_runtime_effective_model_policy
 from framework.goals.feature_policy import is_goal_feature_enabled
@@ -83,13 +85,14 @@ async def list_agents() -> list[dict]:
     if not agent_configs:
         logger.info("Returning 0 agents via /agents endpoint")
         return []
+    main_agent_config = next((cfg for cfg in agent_configs if is_main_agent(cfg)), None)
 
     batch = await registry.get_agents_by_id(
         [cfg.id for cfg in agent_configs if cfg.id],
         use_cache=True,
         include_tool_assignments=True,
     )
-    # A single broken agent shouldn't 500 the whole listing — skip & log,
+    # A broken optional agent shouldn't 500 the whole listing — skip & log,
     # so the admin UI still renders the agents that did load.
     overrides = await get_agent_display_name_overrides()
     for cfg in agent_configs:
@@ -125,6 +128,14 @@ async def list_agents() -> list[dict]:
         agent_dict["prompt_chips_source"] = prompt_chip_source(cfg.prompt_chips)
         agent_dict["default_prompt_chips"] = [chip.model_dump() for chip in DEFAULT_PROMPT_CHIPS]
         response_agents.append(agent_dict)
+
+    if main_agent_config is not None and not any(agent["id"] == main_agent_config.id for agent in response_agents):
+        raise AgentRegistryUnavailable(
+            "Required main agent could not be listed.",
+            operation="list_agents",
+            agent_id=main_agent_config.id,
+            agent_name=main_agent_config.name,
+        )
 
     logger.info(f"Returning {len(response_agents)} agents via /agents endpoint")
     return response_agents

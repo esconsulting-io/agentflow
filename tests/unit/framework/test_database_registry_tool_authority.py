@@ -1,5 +1,6 @@
 """DB-authoritative tool snapshots for cached root/sub-agent runtimes."""
 
+import asyncio
 from collections import OrderedDict
 from unittest.mock import AsyncMock, patch
 
@@ -100,6 +101,73 @@ def _relationships(
 def _warm(registry: DatabaseBackedRegistry, root: Agent) -> None:
     registry._cache["_default"] = OrderedDict({"root": root})
     registry._name_to_id_cache["_default"] = {"MainAgent": "root"}
+
+
+@pytest.mark.parametrize("invalidation_agent_id", ["root", None])
+@pytest.mark.asyncio
+async def test_cache_invalidation_during_authority_validation_rebuilds_agent(
+    invalidation_agent_id: str | None,
+) -> None:
+    registry = DatabaseBackedRegistry()
+    cached = _agent("MainAgent", "root", {"current-tool"})
+    rebuilt = _agent("MainAgent", "root", {"current-tool"})
+    _warm(registry, cached)
+    validation_started = asyncio.Event()
+    release_validation = asyncio.Event()
+
+    async def load_tools(_db, requested_ids, *, session=None):  # noqa: ARG001
+        validation_started.set()
+        await release_validation.wait()
+        return {"root": _snapshot("root", "MainAgent", "current-tool")}
+
+    with (
+        patch.object(registry, "_ensure_tenant_initialized", AsyncMock()),
+        patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
+        patch("framework.agents.database_registry.get_active_agent_tool_assignments", load_tools),
+        patch(
+            "framework.agents.database_registry.get_active_sub_agent_relationships",
+            AsyncMock(return_value=_relationships(root=())),
+        ),
+        patch(
+            "framework.agents.database_registry.AgentFactory.create_from_db", AsyncMock(return_value=rebuilt)
+        ) as build,
+    ):
+        lookup = asyncio.create_task(registry.get_agent_by_id("root"))
+        await validation_started.wait()
+        await registry.invalidate_cache(invalidation_agent_id)
+        release_validation.set()
+        result = await lookup
+
+    assert result is rebuilt
+    assert registry._cache["_default"]["root"] is rebuilt
+    build.assert_awaited_once_with("root", llm_service=None)
+
+
+@pytest.mark.asyncio
+async def test_tenant_cache_invalidation_during_agent_build_does_not_retain_agent() -> None:
+    registry = DatabaseBackedRegistry()
+    built = _agent("MainAgent", "root", {"current-tool"})
+    build_started = asyncio.Event()
+    release_build = asyncio.Event()
+
+    async def build_agent(_agent_id, *, llm_service=None):  # noqa: ARG001
+        build_started.set()
+        await release_build.wait()
+        return built
+
+    with (
+        patch.object(registry, "_ensure_tenant_initialized", AsyncMock()),
+        patch.object(registry, "_require_database", AsyncMock(return_value=_fake_db())),
+        patch("framework.agents.database_registry.AgentFactory.create_from_db", build_agent),
+    ):
+        lookup = asyncio.create_task(registry.get_agent_by_id("root"))
+        await build_started.wait()
+        await registry.invalidate_cache()
+        release_build.set()
+        result = await lookup
+
+    assert result is built
+    assert registry._cache.get("_default", {}).get("root") is None
 
 
 @pytest.mark.asyncio

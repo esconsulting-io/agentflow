@@ -4,9 +4,39 @@ from unittest.mock import AsyncMock
 import pytest
 
 from app.endpoints import meta
+from config.settings import MAIN_AGENT_NAME
+from framework.agents.registry_errors import AgentRegistryUnavailable
 from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, PromptChip
 
 pytestmark = pytest.mark.unit
+
+
+@pytest.mark.asyncio
+async def test_list_agents_fails_when_main_agent_cannot_load(monkeypatch: pytest.MonkeyPatch) -> None:
+    registry = SimpleNamespace(
+        list_active_agents=AsyncMock(
+            return_value=[SimpleNamespace(id="main-id", name=MAIN_AGENT_NAME, prompt_chips=None)]
+        ),
+        get_agents_by_id=AsyncMock(
+            return_value=SimpleNamespace(
+                agents_by_id={},
+                errors_by_id={"main-id": KeyError("main-id")},
+                tool_counts_by_agent_id={},
+            )
+        ),
+    )
+
+    monkeypatch.setattr(meta, "get_agent_registry", lambda: registry)
+    monkeypatch.setattr(meta, "get_agent_display_name_overrides", AsyncMock(return_value={}))
+
+    with pytest.raises(AgentRegistryUnavailable) as exc_info:
+        await meta.list_agents()
+
+    assert exc_info.value.to_details() == {
+        "operation": "list_agents",
+        "agent_id": "main-id",
+        "agent_name": MAIN_AGENT_NAME,
+    }
 
 
 @pytest.mark.asyncio

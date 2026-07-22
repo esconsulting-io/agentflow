@@ -522,13 +522,23 @@ class DatabaseBackedRegistry:
                         ):
                             cache_is_current = False
                             break
-                    if cache_is_current:
+                    if (
+                        self._cache.get(tenant_key) is not tenant_cache
+                        or tenant_cache.get(agent_id) is not cached_agent
+                    ):
+                        logger.debug(
+                            f"Rebuilding cached agent {agent_id} because it was invalidated during authority "
+                            f"validation (tenant: {tenant_key})"
+                        )
+                    elif cache_is_current:
                         tenant_cache.move_to_end(agent_id)
                         return cached_agent
-                    tenant_cache.pop(agent_id, None)
-                    logger.debug(
-                        f"Rebuilding cached agent {agent_id} because runtime authority changed (tenant: {tenant_key})"
-                    )
+                    else:
+                        tenant_cache.pop(agent_id, None)
+                        logger.debug(
+                            f"Rebuilding cached agent {agent_id} because runtime authority changed "
+                            f"(tenant: {tenant_key})"
+                        )
                 else:
                     logger.warning(
                         f"Dropping stale agent cache entry for tenant '{tenant_key}': "
@@ -543,6 +553,8 @@ class DatabaseBackedRegistry:
                 agent_id=agent_id,
             )
 
+            if use_cache and self._cache_enabled:
+                tenant_cache = self._cache.setdefault(tenant_key, OrderedDict())
             agent = await AgentFactory.create_from_db(agent_id, llm_service=self._llm_service)
             if _cached_agent_id(agent) != agent_id:
                 raise AgentRegistryUnavailable(
@@ -552,7 +564,7 @@ class DatabaseBackedRegistry:
                     agent_id=agent_id,
                 )
 
-            if use_cache and self._cache_enabled:
+            if use_cache and self._cache_enabled and self._cache.get(tenant_key) is tenant_cache:
                 if len(tenant_cache) >= self._cache_max_per_tenant:
                     tenant_cache.popitem(last=False)
                 tenant_cache[agent_id] = agent
