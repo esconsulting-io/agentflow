@@ -1,9 +1,7 @@
 """Shared integration grant availability client.
 
 This module consumes the cross-platform, non-secret availability contract exposed
-by participating platforms. It deliberately returns an empty result on lookup
-failures so deploy order or a missing participant endpoint never breaks native
-AgentFlow integration availability.
+by participating platforms.
 """
 
 from __future__ import annotations
@@ -12,7 +10,7 @@ from collections.abc import Iterable
 from dataclasses import dataclass
 from typing import Any
 
-from framework.context.tool_context import get_bearer_token, get_tenant_id, get_user_id
+from framework.context.tool_context import get_bearer_token, get_effective_user_subject, get_tenant_id
 from framework.integrations.shared_transport import (
     SHARED_INTEGRATION_REST_AVAILABILITY_PATH,
     RestPostJsonFn,
@@ -21,11 +19,7 @@ from framework.integrations.shared_transport import (
     resolve_shared_integration_rest_url,
     validate_shared_integration_transport,
 )
-from framework.logging.enhanced_logger import get_logger
-from framework.security.redaction import redact_text
 from framework.utils.graphql_helper import execute_graphql
-
-logger = get_logger()
 
 INTEGRATION_GRANT_AVAILABILITY_QUERY = """
 query IntegrationGrantAvailability($input: IntegrationGrantAvailabilityInput!) {
@@ -78,7 +72,6 @@ async def resolve_shared_integration_grants(
     requirements: Iterable[SharedIntegrationGrantRequirement],
     *,
     tenant_id: str | None = None,
-    user_id: str | None = None,
     consumer_platform: str = "agentflow",
     consumer_surface: str = "tool_catalog",
     transport: SharedIntegrationTransport = "graphql",
@@ -86,19 +79,19 @@ async def resolve_shared_integration_grants(
     rest_post_json: RestPostJsonFn | None = None,
 ) -> tuple[SharedIntegrationGrant, ...]:
     """Resolve non-secret integration availability from a participating platform."""
-    normalized_requirements = tuple(_normalize_requirement(requirement) for requirement in requirements)
-    if not normalized_requirements:
+    validated_requirements = tuple(_validate_requirement(requirement) for requirement in requirements)
+    if not validated_requirements:
         return ()
 
-    if get_bearer_token() is None:
+    user_subject = get_effective_user_subject()
+    if user_subject is None or (transport == "rest" and get_bearer_token() is None):
         return ()
 
     effective_tenant_id = tenant_id if tenant_id is not None else get_tenant_id()
-    effective_user_id = user_id if user_id is not None else get_user_id()
     input_payload: dict[str, Any] = {
         "requirements": [
             {"providerId": requirement.provider_id, "capabilities": list(requirement.capabilities)}
-            for requirement in normalized_requirements
+            for requirement in validated_requirements
         ],
         "consumer": {
             "platform": consumer_platform,
@@ -109,39 +102,30 @@ async def resolve_shared_integration_grants(
         key: value
         for key, value in (
             ("tenantId", effective_tenant_id),
-            ("userId", effective_user_id),
+            ("userId", user_subject),
         )
         if value
     }
     if subject:
         input_payload["subject"] = subject
 
-    try:
-        data = await _execute_shared_grant_availability(
-            input_payload,
-            transport=transport,
-            rest_base_url=rest_base_url,
-            rest_post_json=rest_post_json,
-        )
-    except Exception as exc:  # noqa: BLE001 - shared availability is optional and must not break local gates.
-        reason = redact_text(str(exc), max_chars=500) or "shared integration grant lookup failed"
-        logger.warning(
-            f"Shared integration grant lookup failed: {reason}",
-            event="integration_grants.shared_lookup_failed",
-            data={"error_type": type(exc).__name__},
-        )
-        return ()
+    data = await _execute_shared_grant_availability(
+        input_payload,
+        transport=transport,
+        rest_base_url=rest_base_url,
+        rest_post_json=rest_post_json,
+    )
 
     payload = data.get("integrationGrantAvailability")
     if transport == "rest":
         payload = data
     if not isinstance(payload, dict):
-        return ()
+        raise ValueError("shared integration grant response must be an object")
     grants = payload.get("grants")
     if not isinstance(grants, list):
-        return ()
+        raise ValueError("shared integration grant response grants must be a list")
 
-    return tuple(grant for raw_grant in grants if (grant := _parse_grant(raw_grant)) is not None)
+    return tuple(_parse_grant(raw_grant) for raw_grant in grants)
 
 
 async def _execute_shared_grant_availability(
@@ -176,7 +160,7 @@ async def _execute_shared_grant_availability(
     )
 
 
-def _normalize_requirement(requirement: SharedIntegrationGrantRequirement) -> SharedIntegrationGrantRequirement:
+def _validate_requirement(requirement: SharedIntegrationGrantRequirement) -> SharedIntegrationGrantRequirement:
     if not isinstance(requirement.provider_id, str) or not requirement.provider_id.strip():
         raise ValueError("shared integration grant provider_id must be a non-empty string")
     if requirement.provider_id != requirement.provider_id.strip():
@@ -194,49 +178,54 @@ def _normalize_requirement(requirement: SharedIntegrationGrantRequirement) -> Sh
     return SharedIntegrationGrantRequirement(provider_id=requirement.provider_id, capabilities=capabilities)
 
 
-def _parse_grant(raw_grant: Any) -> SharedIntegrationGrant | None:
+def _parse_grant(raw_grant: Any) -> SharedIntegrationGrant:
     if not isinstance(raw_grant, dict):
-        return None
-    provider_id = _string_field(raw_grant, "providerId")
-    scope = _string_field(raw_grant, "scope")
-    owner_platform = _string_field(raw_grant, "ownerPlatform")
-    if not provider_id or not scope or not owner_platform:
-        return None
+        raise ValueError("shared integration grant must be an object")
 
     capabilities_raw = raw_grant.get("capabilities")
     if not isinstance(capabilities_raw, list):
-        return None
-    capabilities = tuple(
-        capability for raw_capability in capabilities_raw if (capability := _parse_capability(raw_capability))
-    )
+        raise ValueError("shared integration grant capabilities must be a list")
 
     return SharedIntegrationGrant(
-        provider_id=provider_id,
-        scope=scope,
-        owner_platform=owner_platform,
-        available=raw_grant.get("available") is True,
-        capabilities=capabilities,
-        grant_ref=_string_field(raw_grant, "grantRef"),
-        management_url=_string_field(raw_grant, "managementUrl"),
-        reason_code=_string_field(raw_grant, "reasonCode"),
+        provider_id=_required_string_field(raw_grant, "providerId"),
+        scope=_required_string_field(raw_grant, "scope"),
+        owner_platform=_required_string_field(raw_grant, "ownerPlatform"),
+        available=_boolean_field(raw_grant, "available"),
+        capabilities=tuple(_parse_capability(raw_capability) for raw_capability in capabilities_raw),
+        grant_ref=_optional_string_field(raw_grant, "grantRef"),
+        management_url=_optional_string_field(raw_grant, "managementUrl"),
+        reason_code=_optional_string_field(raw_grant, "reasonCode"),
     )
 
 
-def _parse_capability(raw_capability: Any) -> SharedIntegrationCapabilityGrant | None:
+def _parse_capability(raw_capability: Any) -> SharedIntegrationCapabilityGrant:
     if not isinstance(raw_capability, dict):
-        return None
-    capability = _string_field(raw_capability, "capability")
-    if not capability:
-        return None
+        raise ValueError("shared integration capability grant must be an object")
     return SharedIntegrationCapabilityGrant(
-        capability=capability,
-        available=raw_capability.get("available") is True,
-        reason_code=_string_field(raw_capability, "reasonCode"),
+        capability=_required_string_field(raw_capability, "capability"),
+        available=_boolean_field(raw_capability, "available"),
+        reason_code=_optional_string_field(raw_capability, "reasonCode"),
     )
 
 
-def _string_field(payload: dict[str, Any], field_name: str) -> str | None:
+def _required_string_field(payload: dict[str, Any], field_name: str) -> str:
+    value = _optional_string_field(payload, field_name)
+    if value is None:
+        raise ValueError(f"shared integration grant {field_name} must be a non-empty string")
+    return value
+
+
+def _optional_string_field(payload: dict[str, Any], field_name: str) -> str | None:
     value = payload.get(field_name)
-    if isinstance(value, str) and value:
-        return value
-    return None
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value or value != value.strip():
+        raise ValueError(f"shared integration grant {field_name} must be an exact non-empty string")
+    return value
+
+
+def _boolean_field(payload: dict[str, Any], field_name: str) -> bool:
+    value = payload.get(field_name)
+    if not isinstance(value, bool):
+        raise ValueError(f"shared integration grant {field_name} must be a boolean")
+    return value

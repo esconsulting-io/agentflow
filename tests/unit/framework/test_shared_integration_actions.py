@@ -2,8 +2,9 @@ import pytest
 
 from framework.context.tool_context import clear_context
 from framework.exceptions import ToolError
+from framework.identity.principal import DelegatedActor, PrincipalRef
 from framework.integrations.shared_actions import execute_shared_integration_action
-from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
+from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.unit, pytest.mark.asyncio]
 
@@ -18,6 +19,31 @@ def integration_action_context():
 
 async def test_execute_shared_integration_action_builds_contract_payload() -> None:
     captured: dict[str, object] = {}
+
+    actor = PrincipalRef(
+        provider="auth0",
+        issuer="https://tenant.auth0.test",
+        subject="auth0|delegated-user",
+        kind="human",
+    )
+    principal = authenticated_principal_fixture(
+        identity=actor,
+        credential_identity=PrincipalRef(
+            provider="agentflow-auth",
+            issuer="https://auth.example.com",
+            subject="agentflow_backend",
+            kind="service",
+        ),
+        delegated_actor=DelegatedActor(identity=actor),
+        tenant_name="tenant-1",
+        token_use="user_exchange",
+    )
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="tenant-1",
+        user_id=principal.user_id,
+        auth_principal=principal,
+    )
 
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
         captured["operation_name"] = operation_name
@@ -54,7 +80,7 @@ async def test_execute_shared_integration_action_builds_contract_payload() -> No
             "action": "slack.messages.send",
             "payload": {"channel": "C123", "text": "hello"},
             "consumer": {"platform": "agentflow", "surface": "tool_runtime"},
-            "subject": {"tenantId": "tenant-1", "userId": canonical_test_user_id("user-1")},
+            "subject": {"tenantId": "tenant-1", "userId": "auth0|delegated-user"},
         }
     }
     assert captured["kwargs"] == {
@@ -99,12 +125,33 @@ async def test_execute_shared_integration_action_calls_rest_contract() -> None:
             "action": "slack.messages.send",
             "payload": {"channel": "C123", "text": "hello"},
             "consumer": {"platform": "agentflow", "surface": "tool_runtime"},
-            "subject": {"tenantId": "tenant-1", "userId": canonical_test_user_id("user-1")},
+            "subject": {"tenantId": "tenant-1", "userId": "user-1"},
         },
         "bearer_token": None,
         "tool_name": "send_slack_message",
         "timeout": 30.0,
     }
+
+
+async def test_execute_shared_integration_action_rejects_machine_principal() -> None:
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id="tenant-1",
+        user_id=canonical_test_user_id("svc|agent", kind="service"),
+    )
+
+    async def fake_execute_graphql(*_args, **_kwargs):
+        raise AssertionError("shared action contract should not run without a human principal")
+
+    with pytest.raises(ToolError, match="authenticated human principal"):
+        await execute_shared_integration_action(
+            provider_id="slack",
+            capability="message_send",
+            action="slack.messages.send",
+            payload={"channel": "C123", "text": "hello"},
+            tool_name="send_slack_message",
+            graphql_execute=fake_execute_graphql,
+        )
 
 
 async def test_execute_shared_integration_action_falls_back_when_endpoint_missing() -> None:

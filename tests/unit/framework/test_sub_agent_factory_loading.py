@@ -345,7 +345,8 @@ async def test_manifest_bound_sub_agent_stays_registered_until_integration_gatin
     assert result == rows
 
 
-async def test_unavailable_manifest_bound_sub_agent_is_not_registered(monkeypatch):
+@pytest.mark.parametrize("configured", [False, True], ids=["unavailable", "available"])
+async def test_manifest_bound_sub_agent_registration_follows_integration_availability(monkeypatch, configured):
     monkeypatch.setattr(
         "framework.agents.agent_factory.AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED",
         True,
@@ -371,17 +372,17 @@ async def test_unavailable_manifest_bound_sub_agent_is_not_registered(monkeypatc
     async def _get_database():
         return db
 
-    async def slack_unavailable(_tenant_id: str | None) -> IntegrationAvailability:
+    async def slack_availability(_tenant_id: str | None) -> IntegrationAvailability:
         return IntegrationAvailability(
             integration_id="slack_agent",
-            configured=False,
-            source="none",
-            status="unconfigured",
-            reason="Slack is not configured.",
+            configured=configured,
+            source="shared" if configured else "none",
+            status="configured" if configured else "unconfigured",
+            reason="Slack is available." if configured else "Slack is not configured.",
         )
 
     clear_integration_availability_resolvers()
-    register_integration_availability_resolver("slack_agent", slack_unavailable)
+    register_integration_availability_resolver("slack_agent", slack_availability)
     monkeypatch.setattr("framework.agents.agent_factory.get_database", _get_database)
 
     try:
@@ -389,8 +390,13 @@ async def test_unavailable_manifest_bound_sub_agent_is_not_registered(monkeypatc
     finally:
         clear_integration_availability_resolvers()
 
-    assert parent.tool_manager.get_tool_by_id("slack_child") is None
-    assert parent.list_sub_agent_ids() == []
+    slack_agent = parent.tool_manager.get_tool_by_id("slack_child")
+    if configured:
+        assert slack_agent is not None
+        assert await parent.get_sub_agent("slack_child") is slack_agent
+    else:
+        assert slack_agent is None
+    assert parent.list_sub_agent_ids() == (["slack_child"] if configured else [])
 
 
 async def test_name_colliding_sub_agent_aborts_parent_graph(monkeypatch):

@@ -2,6 +2,7 @@ import pytest
 
 from framework.context.tool_context import clear_context, set_bearer_token
 from framework.exceptions import ToolError
+from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 from tools.slack import slack_tools
 
 pytestmark = [pytest.mark.mock_only, pytest.mark.unit, pytest.mark.asyncio]
@@ -174,6 +175,11 @@ async def test_list_slack_channels_can_route_through_shared_action(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     captured: dict[str, object] = {}
+    set_full_context_fixture(
+        bearer_token="test-bearer",
+        tenant_id="tenant-1",
+        user_id=canonical_test_user_id("user-1"),
+    )
 
     async def fake_execute_graphql(operation_name, query, variables, **kwargs):
         captured["operation_name"] = operation_name
@@ -216,6 +222,7 @@ async def test_list_slack_channels_can_route_through_shared_action(
             "action": "slack.conversations.list",
             "payload": {"includeDirectMessages": True},
             "consumer": {"platform": "agentflow", "surface": "tool_runtime"},
+            "subject": {"tenantId": "tenant-1", "userId": "user-1"},
         }
     }
     assert captured["kwargs"] == {
@@ -233,6 +240,42 @@ async def test_list_slack_channels_can_route_through_shared_action(
             "is_member": True,
         }
     ]
+
+
+async def test_search_slack_messages_routes_shared_action_and_returns_result_count(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    captured: dict[str, object] = {}
+
+    async def fake_execute_shared_integration_action(**kwargs):
+        captured.update(kwargs)
+        return {
+            "slackSearchMessages": {
+                "total": 1,
+                "messages": [{}],
+                "next_cursor": None,
+            }
+        }
+
+    monkeypatch.setattr(slack_tools, "AGENTFLOW_SHARED_INTEGRATION_ACTIONS_ENABLED", True)
+    monkeypatch.setattr(slack_tools, "execute_shared_integration_action", fake_execute_shared_integration_action)
+
+    result = await slack_tools.search_slack_messages(query="release", count=20)
+
+    assert {key: captured[key] for key in ("provider_id", "capability", "action", "payload", "tool_name")} == {
+        "provider_id": "slack",
+        "capability": "message_search",
+        "action": "slack.messages.search",
+        "payload": {
+            "query": "release",
+            "count": 20,
+            "sort": "timestamp",
+            "sortDir": "desc",
+        },
+        "tool_name": "search_slack_messages",
+    }
+    assert result["total"] == 1
+    assert len(result["messages"]) == 1
 
 
 async def test_find_slack_users_uses_api_user_contract(monkeypatch: pytest.MonkeyPatch) -> None:

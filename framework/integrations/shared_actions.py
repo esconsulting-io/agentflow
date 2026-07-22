@@ -10,7 +10,7 @@ from __future__ import annotations
 from collections.abc import Awaitable, Callable
 from typing import Any
 
-from framework.context.tool_context import get_tenant_id, get_user_id
+from framework.context.tool_context import get_effective_user_subject, get_tenant_id
 from framework.exceptions import ToolError
 from framework.integrations.shared_transport import (
     SHARED_INTEGRATION_REST_ACTION_PATH,
@@ -58,11 +58,19 @@ async def execute_shared_integration_action(
     fallback_execute: FallbackExecuteFn | None = None,
 ) -> dict[str, Any]:
     """Execute a shared integration action and return the action data payload."""
-    provider_id = _normalize_text(provider_id, "provider_id")
-    capability = _normalize_text(capability, "capability")
-    action = _normalize_text(action, "action")
+    provider_id = _validate_text(provider_id, "provider_id")
+    capability = _validate_text(capability, "capability")
+    action = _validate_text(action, "action")
     if not isinstance(payload, dict):
         raise ToolError("Shared integration action payload must be an object", tool_name=tool_name)
+
+    user_subject = get_effective_user_subject()
+    if user_subject is None:
+        raise ToolError(
+            "Shared integration actions require an authenticated human principal",
+            tool_name=tool_name,
+            error_type="INTEGRATION_ACTION_HUMAN_PRINCIPAL_REQUIRED",
+        )
 
     input_payload: dict[str, Any] = {
         "providerId": provider_id,
@@ -73,17 +81,15 @@ async def execute_shared_integration_action(
             "platform": "agentflow",
             "surface": "tool_runtime",
         },
+        "subject": {
+            key: value
+            for key, value in (
+                ("tenantId", get_tenant_id()),
+                ("userId", user_subject),
+            )
+            if value
+        },
     }
-    subject = {
-        key: value
-        for key, value in (
-            ("tenantId", get_tenant_id()),
-            ("userId", get_user_id()),
-        )
-        if value
-    }
-    if subject:
-        input_payload["subject"] = subject
 
     try:
         action_payload = await _execute_shared_action_contract(
@@ -181,10 +187,10 @@ async def _execute_shared_action_contract(
     return action_payload
 
 
-def _normalize_text(value: str, field_name: str) -> str:
-    if not isinstance(value, str) or not value.strip():
+def _validate_text(value: str, field_name: str) -> str:
+    if not isinstance(value, str) or not value or value != value.strip():
         raise ToolError(f"{field_name} is required for shared integration action")
-    return value.strip()
+    return value
 
 
 def _optional_text(value: Any) -> str | None:

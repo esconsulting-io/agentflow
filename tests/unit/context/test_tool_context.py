@@ -18,6 +18,7 @@ from framework.context.tool_context import (
     get_artifacts,
     get_auth_principal,
     get_bearer_token,
+    get_effective_user_subject,
     get_is_tenant_admin,
     get_knowledge_bases,
     get_memory_policy,
@@ -221,6 +222,17 @@ def test_set_auth_principal_round_trip_and_clear():
     clear_context()
 
     assert get_auth_principal() is None
+
+
+def test_effective_user_subject_omits_machine_identity():
+    principal = _auth_principal(
+        principal_type="machine",
+        subject="client-a@clients",
+    )
+
+    set_auth_principal(principal)
+
+    assert get_effective_user_subject() is None
 
 
 def test_set_full_context_tracks_tenant_admin_flag():

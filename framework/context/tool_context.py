@@ -194,6 +194,14 @@ def get_user_id() -> str | None:
     return principal.user_id if principal is not None else None
 
 
+def get_effective_user_subject() -> str | None:
+    """Return the verified human subject used by external user-owned contracts."""
+    principal = current_auth_principal.get()
+    if principal is None or principal.principal_kind != "human":
+        return None
+    return principal.identity.subject
+
+
 def set_is_tenant_admin(is_tenant_admin: bool) -> None:
     """Set whether the current principal has tenant-admin read privileges."""
     current_is_tenant_admin.set(bool(is_tenant_admin))

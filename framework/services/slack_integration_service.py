@@ -1433,13 +1433,12 @@ async def _resolve_shared_slack_integration_availability(tenant_id: str) -> Inte
     if slack_grant is None or not slack_grant.available:
         return None
 
-    owner_platform = slack_grant.owner_platform.strip() if slack_grant.owner_platform else "a shared provider"
     return IntegrationAvailability(
         integration_id=SLACK_APP_INTEGRATION_ID,
         configured=True,
         source="shared",
         status="configured",
-        reason=f"Slack is available through {owner_platform}.",
+        reason=f"Slack is available through {slack_grant.owner_platform}.",
     )
 
 

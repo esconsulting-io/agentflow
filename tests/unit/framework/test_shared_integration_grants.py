@@ -45,7 +45,7 @@ async def test_resolve_shared_integration_grants_calls_graphql_contract(
         }
 
     monkeypatch.setattr(shared_grants, "execute_graphql", fake_execute_graphql)
-    set_full_context_fixture(bearer_token="token", tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
+    set_full_context_fixture(bearer_token=None, tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     try:
         grants = await resolve_shared_integration_grants(
             (
@@ -66,7 +66,7 @@ async def test_resolve_shared_integration_grants_calls_graphql_contract(
                 {"providerId": "slack", "capabilities": ["channels_read", "message_send"]},
             ],
             "consumer": {"platform": "agentflow", "surface": "slack_tool_catalog"},
-            "subject": {"tenantId": "tenant-a", "userId": canonical_test_user_id("user-1")},
+            "subject": {"tenantId": "tenant-a", "userId": "user-1"},
         }
     }
     assert captured["kwargs"]["tool_name"] == "integration_availability"
@@ -123,7 +123,7 @@ async def test_resolve_shared_integration_grants_calls_rest_contract() -> None:
                 {"providerId": "slack", "capabilities": ["channels_read"]},
             ],
             "consumer": {"platform": "agentflow", "surface": "slack_tool_catalog"},
-            "subject": {"tenantId": "tenant-a", "userId": canonical_test_user_id("user-1")},
+            "subject": {"tenantId": "tenant-a", "userId": "user-1"},
         },
         "bearer_token": "token",
         "tool_name": "integration_availability",
@@ -135,7 +135,7 @@ async def test_resolve_shared_integration_grants_calls_rest_contract() -> None:
     assert grants[0].management_url == "https://platform.example/integrations/slack"
 
 
-async def test_resolve_shared_integration_grants_skips_without_bearer_token(
+async def test_resolve_shared_integration_grants_skips_without_verified_human_identity(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def fail_execute_graphql(*_args, **_kwargs):
@@ -157,7 +157,7 @@ async def test_resolve_shared_integration_grants_skips_without_bearer_token(
     assert grants == ()
 
 
-async def test_resolve_shared_integration_grants_fails_open_on_lookup_error(
+async def test_resolve_shared_integration_grants_propagates_lookup_error(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     async def fail_execute_graphql(*_args, **_kwargs):
@@ -166,15 +166,14 @@ async def test_resolve_shared_integration_grants_fails_open_on_lookup_error(
     monkeypatch.setattr(shared_grants, "execute_graphql", fail_execute_graphql)
     set_full_context_fixture(bearer_token="token", tenant_id="tenant-a", user_id=canonical_test_user_id("user-1"))
     try:
-        grants = await resolve_shared_integration_grants(
-            (
-                SharedIntegrationGrantRequirement(
-                    provider_id="slack",
-                    capabilities=("channels_read",),
-                ),
+        with pytest.raises(RuntimeError, match="upstream unavailable"):
+            await resolve_shared_integration_grants(
+                (
+                    SharedIntegrationGrantRequirement(
+                        provider_id="slack",
+                        capabilities=("channels_read",),
+                    ),
+                )
             )
-        )
     finally:
         clear_context()
-
-    assert grants == ()

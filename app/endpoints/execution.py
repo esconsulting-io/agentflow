@@ -95,6 +95,7 @@ from framework.context.tool_context import (
     set_agent_id,
     set_agent_name,
     set_artifacts,
+    set_is_tenant_admin,
     set_knowledge_bases,
     set_memory_policy,
     set_personalization,
@@ -108,7 +109,7 @@ from framework.database.base import (
     ConversationData,
     conversation_access_satisfies,
 )
-from framework.database.connection import get_database, set_current_tenant
+from framework.database.connection import get_database
 from framework.evals.context import fixture_eval_tool_catalog_scope
 from framework.exceptions import FrameworkError
 from framework.execution.request_preparation import (
@@ -250,21 +251,21 @@ async def _init_authenticated_request(
     credentials: HTTPAuthorizationCredentials | None,
     agent_id: str,
 ) -> tuple[dict[str, Any], Any]:
-    """Common request init: set tool context, load user settings + agent in parallel.
+    """Common request init: bind auth context, then load request dependencies.
 
     Returns (user_settings, agent).
     """
-    set_current_tenant(current_user.tenant_name)
+    _set_resolved_request_tool_context(
+        current_user=current_user,
+        credentials=credentials,
+        is_tenant_admin=False,
+    )
     user_settings, agent, is_tenant_admin = await asyncio.gather(
         _load_user_settings(current_user.user_id),
         get_agent_by_id(agent_id),
         _resolve_request_tool_context_admin(current_user),
     )
-    _set_resolved_request_tool_context(
-        current_user=current_user,
-        credentials=credentials,
-        is_tenant_admin=is_tenant_admin,
-    )
+    set_is_tenant_admin(is_tenant_admin)
     return user_settings, agent
 
 
