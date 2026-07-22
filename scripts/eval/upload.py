@@ -70,12 +70,74 @@ def _eval_id_scenario_and_turn(eval_id: str) -> tuple[str, int]:
     return dashboard_scenario_id(eval_id), turn_index if turn_index is not None else 0
 
 
+def _cache_tokens_from_trace(trace: dict) -> tuple[int, int]:
+    """Sum cache read/write tokens from all trace event payloads."""
+    cached = 0
+    cache_write = 0
+    events = trace.get("events")
+    if not isinstance(events, list):
+        return cached, cache_write
+    for event in events:
+        if not isinstance(event, dict):
+            continue
+        content = event.get("content")
+        if not isinstance(content, dict):
+            continue
+        for key, target in (
+            ("cached_tokens", "cached"),
+            ("primary_cache_read_tokens", "cached"),
+            ("cache_read_tokens", "cached"),
+            ("cache_write_tokens", "cache_write"),
+            ("primary_cache_creation_tokens", "cache_write"),
+            ("cache_creation_tokens", "cache_write"),
+        ):
+            raw = content.get(key)
+            if isinstance(raw, (int, float)) and raw > 0:
+                if target == "cached":
+                    cached += int(raw)
+                else:
+                    cache_write += int(raw)
+    return cached, cache_write
+
+
+def _extract_run_metadata(
+    run_log: str | None,
+    traces: list[dict] | None,
+) -> tuple[str, int, int]:
+    """Derive run-level model and cache token totals from logs and traces."""
+    models: list[str] = []
+    cached_total = 0
+    cache_write_total = 0
+
+    if run_log:
+        log_entries = parse_run_log(run_log)
+        for entry in log_entries.values():
+            model = entry.get("model")
+            if isinstance(model, str) and model.strip():
+                models.append(model.strip())
+
+    for trace in traces or []:
+        if not isinstance(trace, dict):
+            continue
+        model = trace.get("model")
+        if isinstance(model, str) and model.strip():
+            models.append(model.strip())
+        cached, cache_write = _cache_tokens_from_trace(trace)
+        cached_total += cached
+        cache_write_total += cache_write
+
+    if not models:
+        return "", cached_total, cache_write_total
+    return Counter(models).most_common(1)[0][0], cached_total, cache_write_total
+
+
 def build_run_payload(
     scored_tsv: str,
     run_log: str | None,
     dataset_id: str,
     tag: str,
     commit_sha: str,
+    traces: list[dict] | None = None,
 ) -> dict:
     """Build the JSON payload for POST /api/runs."""
     rows = parse_scored_tsv(scored_tsv)
@@ -126,12 +188,17 @@ def build_run_payload(
             }
         )
 
+    model, cached_tokens, cache_write_tokens = _extract_run_metadata(run_log, traces)
+
     return {
         "id": f"run_{uuid.uuid4().hex[:12]}",
         "dataset_id": dataset_id,
         "tag": tag,
         "commit_sha": commit_sha,
         "status": "running",
+        "model": model,
+        "cached_tokens": cached_tokens,
+        "cache_write_tokens": cache_write_tokens,
         "scores": scores,
     }
 
@@ -431,6 +498,7 @@ def main():
         dataset_id=dataset_id,
         tag=args.tag,
         commit_sha=args.commit,
+        traces=traces,
     )
 
     try:
