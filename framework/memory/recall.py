@@ -16,7 +16,7 @@ scope-then-recency ordering alone.
 
 from dataclasses import dataclass
 from datetime import datetime
-from typing import Literal
+from typing import Any, Literal
 
 # NOTE: the knowledge-base ``Document`` / ``ReciprocalRankFusion`` imports are
 # deferred into ``fuse_archival_matches`` on purpose. This module is imported by
@@ -26,8 +26,8 @@ from typing import Literal
 
 
 @dataclass(frozen=True, kw_only=True)
-class ArchivalMemoryMatch:
-    """One archival memory match, as returned by the DB recall layer.
+class ArchivalRecallMatch:
+    """One ranked archival-memory result from the database recall layer.
 
     This is the single recall match shape shared across the DB layer, the
     ``memory_service`` recall functions, and the ``/memories/recall`` endpoint.
@@ -43,6 +43,57 @@ class ArchivalMemoryMatch:
     content: str
     score: float
     updated_at: datetime
+    source_conversation_id: str | None = None
+    valid_until: datetime | None = None
+
+
+def build_archival_recall_items(matches: list[ArchivalRecallMatch]) -> list[dict[str, Any]]:
+    """Project ranked matches into the runtime archival-recall contract."""
+    return [
+        {
+            "id": match.id,
+            "content": match.content,
+            "source_conversation_id": match.source_conversation_id,
+            "scope": match.scope,
+            "agent_id": match.agent_id,
+        }
+        for match in matches
+    ]
+
+
+def build_archival_memory_block(recall_items: list[dict[str, Any]]) -> str | None:
+    """Render recalled archival memories for the agent prompt."""
+    if not recall_items:
+        return None
+    from framework.prompts.system_context import named_context_block
+
+    return named_context_block("archival_memory", "\n".join(item["content"] for item in recall_items))
+
+
+def build_archival_recall_metadata(
+    recall_items: list[dict[str, Any]],
+    *,
+    owner_user_id: str | None,
+) -> dict[str, Any] | None:
+    """Build owner-scoped timeline metadata for recalled archival memories."""
+    if not recall_items:
+        return None
+    if not isinstance(owner_user_id, str) or not owner_user_id or owner_user_id != owner_user_id.strip():
+        raise ValueError("Archival recall metadata requires a canonical owner user id")
+    return {
+        "archival_recall": {
+            "owner_user_id": owner_user_id,
+            "count": len(recall_items),
+            "memories": [
+                {
+                    "id": item["id"],
+                    "content": item["content"],
+                    "source_conversation_id": item["source_conversation_id"],
+                }
+                for item in recall_items
+            ],
+        }
+    }
 
 
 def vector_literal(vector: list[float]) -> str:
@@ -79,6 +130,7 @@ _ARCHIVAL_SCOPE_FILTER = """\
 owner_user_id = :user_id
   AND kind = 'archival'
   AND deleted_at IS NULL
+  AND (valid_until IS NULL OR valid_until > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
   AND (
       scope = 'user'
       OR (
@@ -107,6 +159,8 @@ SELECT
     agent_id,
     kind,
     content,
+    source_conversation_id,
+    valid_until,
     updated_at,
     CASE
         WHEN :query = '' THEN 1.0
@@ -139,6 +193,8 @@ SELECT
     agent_id,
     kind,
     content,
+    source_conversation_id,
+    valid_until,
     updated_at,
     (1 - (content_embedding <=> CAST(:query_embedding AS vector))) AS score
 FROM memories
@@ -150,14 +206,10 @@ LIMIT :limit
 """
 
 
-# Strict single-scope filter shared by the two write-/sleep-path cosine queries
-# below (sleep-time candidate selection and write-time dedup). Unlike the recall
-# branches above — which union user scope with an optional agent scope via
-# ``_ARCHIVAL_SCOPE_FILTER`` — these paths address exactly one (owner, scope,
-# agent) bucket: candidate selection preserves the prompt's user-vs-agent split,
-# and dedup must never collapse a fact across scopes. ``agent_id`` is NULL for
-# user scope and matched exactly for agent scope; ``IS NOT DISTINCT FROM`` makes
-# the NULL case compare correctly.
+# Strict single-scope filter shared by sleep-time candidate selection and
+# write-time dedup. Candidates add an expiry check below; dedup includes expired
+# rows so renewing the same fact updates the existing row instead of duplicating
+# it. ``agent_id`` is NULL for user scope and matched exactly for agent scope.
 _ARCHIVAL_SINGLE_SCOPE_FILTER = """\
     owner_user_id = :user_id
   AND kind = 'archival'
@@ -178,11 +230,14 @@ SELECT
     agent_id,
     kind,
     content,
+    source_conversation_id,
+    valid_until,
     created_at,
     updated_at,
     deleted_at
 FROM memories
 WHERE {_ARCHIVAL_SINGLE_SCOPE_FILTER}
+  AND (valid_until IS NULL OR valid_until > (CURRENT_TIMESTAMP AT TIME ZONE 'UTC'))
 ORDER BY content_embedding <=> CAST(:query_embedding AS vector), id
 LIMIT :limit
 """
@@ -244,11 +299,11 @@ ORDER BY probes.operation_index
 
 
 def fuse_archival_matches(
-    semantic_matches: list[ArchivalMemoryMatch],
-    keyword_matches: list[ArchivalMemoryMatch],
+    semantic_matches: list[ArchivalRecallMatch],
+    keyword_matches: list[ArchivalRecallMatch],
     *,
     limit: int,
-) -> list[ArchivalMemoryMatch]:
+) -> list[ArchivalRecallMatch]:
     """Fuse the semantic and keyword branches via Reciprocal Rank Fusion.
 
     Each branch is wrapped as ``Document``s keyed by ``memory_id`` so the shared
@@ -260,22 +315,22 @@ def fuse_archival_matches(
     from framework.knowledge.base import Document
     from framework.knowledge.mixins.result_fusion import ReciprocalRankFusion
 
-    canonical: dict[str, ArchivalMemoryMatch] = {}
+    matches_by_id: dict[str, ArchivalRecallMatch] = {}
 
-    def _wrap(matches: list[ArchivalMemoryMatch]) -> list[tuple[Document, float]]:
+    def _wrap(matches: list[ArchivalRecallMatch]) -> list[tuple[Document, float]]:
         wrapped: list[tuple[Document, float]] = []
         for match in matches:
-            canonical.setdefault(match.id, match)
+            matches_by_id.setdefault(match.id, match)
             wrapped.append((Document(id=match.id, content=match.content), match.score))
         return wrapped
 
     fused = ReciprocalRankFusion().fuse(_wrap(semantic_matches), _wrap(keyword_matches))
 
-    results: list[ArchivalMemoryMatch] = []
+    fused_matches: list[ArchivalRecallMatch] = []
     for document, rrf_score in fused[:limit]:
-        base = canonical[document.id]
-        results.append(
-            ArchivalMemoryMatch(
+        base = matches_by_id[document.id]
+        fused_matches.append(
+            ArchivalRecallMatch(
                 id=base.id,
                 scope=base.scope,
                 agent_id=base.agent_id,
@@ -283,6 +338,8 @@ def fuse_archival_matches(
                 content=base.content,
                 score=float(rrf_score),
                 updated_at=base.updated_at,
+                source_conversation_id=base.source_conversation_id,
+                valid_until=base.valid_until,
             )
         )
-    return results
+    return fused_matches

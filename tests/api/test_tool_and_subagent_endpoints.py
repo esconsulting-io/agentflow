@@ -24,6 +24,7 @@ from framework.agents.sub_agent import SubAgent
 from framework.agents.tool_executor import ToolExecutor
 from framework.execution import request_preparation as request_preparation_module
 from framework.execution.runtime_context import RuntimeContext
+from framework.memory.recall import ArchivalRecallMatch
 from framework.models.executable import Event, ExecutionContext, ExecutionMetrics
 from framework.utils import request_dedup as request_dedup_module
 from tests.fixtures.principals import authenticated_principal_fixture, canonical_test_user_id
@@ -159,10 +160,10 @@ def test_registry(monkeypatch):
         "prime_tenant_artifact_types_best_effort",
         AsyncMock(return_value=None),
     )
-    monkeypatch.setattr(chat_preparation_endpoints, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(chat_preparation_endpoints, "auto_recall_archival_memory", AsyncMock(return_value=None))
     monkeypatch.setattr(
         chat_preparation_endpoints,
-        "recall_conversations_for_memory_policy",
+        "auto_recall_conversations",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(execution_endpoints, "require_conversation_access", _mock_require_conversation_access)
@@ -412,7 +413,20 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
 
     master.get_sub_agent = _get_sub_agent  # type: ignore[method-assign]
     agent_id = test_registry.register(master)
-    recall_archival_mock = AsyncMock(return_value=["Acme renewal deadline is May 12."])
+    recall_archival_mock = AsyncMock(
+        return_value=[
+            ArchivalRecallMatch(
+                id="memory-acme",
+                content="Acme renewal deadline is May 12.",
+                score=0.9,
+                scope="user",
+                agent_id=None,
+                kind="archival",
+                updated_at="2026-07-01T00:00:00",
+                source_conversation_id="conv-source",
+            )
+        ]
+    )
     user_parts: list[dict[str, object]] = []
 
     async def _mock_get_conversation(conversation_id: str, **_kwargs):
@@ -428,10 +442,10 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     async def _mock_reserve_conversation_part_seq_block(_conversation_id: str, _block_size: int | None = None):
         return 5
 
-    monkeypatch.setattr(chat_preparation_endpoints, "recall_archival_for_memory_policy", recall_archival_mock)
+    monkeypatch.setattr(chat_preparation_endpoints, "auto_recall_archival_memory", recall_archival_mock)
     monkeypatch.setattr(
         chat_preparation_endpoints,
-        "recall_conversations_for_memory_policy",
+        "auto_recall_conversations",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(execution_endpoints.ConversationService, "get_conversation", _mock_get_conversation)
@@ -471,6 +485,15 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     assert InputCapturingSubAgent.captured_input == "What should I do about Acme?"
     assert InputCapturingSubAgent.captured_request_context is not None
     assert InputCapturingSubAgent.captured_request_context.memory_policy["archival_auto_recall"] is True
+    assert InputCapturingSubAgent.captured_request_context.archival_recall_items == [
+        {
+            "id": "memory-acme",
+            "content": "Acme renewal deadline is May 12.",
+            "source_conversation_id": "conv-source",
+            "scope": "user",
+            "agent_id": None,
+        }
+    ]
     reminder_blocks = InputCapturingSubAgent.captured_request_context.user_prompt_reminder_blocks
     assert any(
         "<archival_memory>" in block and "Acme renewal deadline is May 12." in block for block in reminder_blocks
@@ -487,7 +510,19 @@ async def test_subagent_run_direct_auto_memory_policy_injects_archival_memory(te
     assert recall_kwargs["memory_policy"].min_score == 0.25
     assert len(user_parts) == 1
     assert user_parts[0]["content"] == "What should I do about Acme?"
-    assert user_parts[0]["enrichment_data"] == {"archival_recall": {"count": 1}}
+    assert user_parts[0]["enrichment_data"] == {
+        "archival_recall": {
+            "owner_user_id": canonical_test_user_id("auth0|test-user"),
+            "count": 1,
+            "memories": [
+                {
+                    "id": "memory-acme",
+                    "content": "Acme renewal deadline is May 12.",
+                    "source_conversation_id": "conv-source",
+                }
+            ],
+        }
+    }
     # The persisted replay (``turn_input``) bakes the archival reminder into a
     # ``<system_reminders>`` envelope so HistoryRebuilder sees the same
     # current-turn context. The bare message is preserved verbatim too.
@@ -912,10 +947,8 @@ async def test_subagent_run_direct_persists_conversation_under_sub_agent_id(test
         "reserve_conversation_part_seq_block",
         _mock_reserve_conversation_part_seq_block,
     )
-    monkeypatch.setattr(chat_preparation_endpoints, "recall_archival_for_memory_policy", _capture_archival_recall)
-    monkeypatch.setattr(
-        chat_preparation_endpoints, "recall_conversations_for_memory_policy", _capture_conversation_recall
-    )
+    monkeypatch.setattr(chat_preparation_endpoints, "auto_recall_archival_memory", _capture_archival_recall)
+    monkeypatch.setattr(chat_preparation_endpoints, "auto_recall_conversations", _capture_conversation_recall)
 
     transport = ASGITransport(app=app)
     async with AsyncClient(transport=transport, base_url="http://test") as ac:

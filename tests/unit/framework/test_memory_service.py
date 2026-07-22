@@ -1,3 +1,4 @@
+from datetime import datetime, timedelta, timezone
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -63,9 +64,64 @@ async def test_create_memory_inserts_one_row_and_invalidates_cache():
     ):
         result = await memory_service.create_memory("u1", "new", "core")
 
-    mock_db.create_memory.assert_awaited_once_with("u1", "user", None, "core", "new", content_embedding=None)
+    mock_db.create_memory.assert_awaited_once_with(
+        "u1",
+        "user",
+        None,
+        "core",
+        "new",
+        content_embedding=None,
+        source_conversation_id=None,
+        valid_until=None,
+    )
     assert result.content == "new"
     mock_inv.assert_called_once_with(user_id="u1")
+
+
+async def test_create_archival_memory_stamps_source_and_stores_valid_until_as_utc():
+    mock_db = AsyncMock()
+    mock_db.find_nearest_archival = AsyncMock(return_value=None)
+    mock_db.create_memory = AsyncMock(return_value=_make_memory(content="launch", kind="archival"))
+    valid_until = datetime(2026, 8, 1, 12, tzinfo=timezone(timedelta(hours=-4)))
+
+    with (
+        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "embed_memory_contents", new=AsyncMock(return_value=[[0.1, 0.2]])),
+        patch.object(memory_service, "invalidate_user_prompt_block_cache"),
+    ):
+        await memory_service.create_memory(
+            "u1",
+            "launch",
+            "archival",
+            source_conversation_id="conv-source",
+            valid_until=valid_until,
+        )
+
+    mock_db.create_memory.assert_awaited_once_with(
+        "u1",
+        "user",
+        None,
+        "archival",
+        "launch",
+        content_embedding=[0.1, 0.2],
+        source_conversation_id="conv-source",
+        valid_until=datetime(2026, 8, 1, 16),
+    )
+
+
+async def test_core_memory_rejects_valid_until_before_database_access():
+    with (
+        patch.object(memory_service, "get_database", new_callable=AsyncMock) as mock_get_database,
+        pytest.raises(ValueError, match="only supported for archival memory"),
+    ):
+        await memory_service.create_memory(
+            "u1",
+            "durable preference",
+            "core",
+            valid_until=datetime(2026, 8, 1, tzinfo=timezone.utc),
+        )
+
+    mock_get_database.assert_not_awaited()
 
 
 async def test_create_memory_archival_near_duplicate_updates_in_place():
@@ -84,7 +140,14 @@ async def test_create_memory_archival_near_duplicate_updates_in_place():
         "u1", scope="user", agent_id=None, query_embedding=[0.1, 0.2]
     )
     mock_db.update_memory.assert_awaited_once_with(
-        "u1", TEST_OTHER_MEMORY_ID, content="acme", kind="archival", content_embedding=[0.1, 0.2]
+        "u1",
+        TEST_OTHER_MEMORY_ID,
+        content="acme",
+        kind="archival",
+        content_embedding=[0.1, 0.2],
+        source_conversation_id=None,
+        valid_until=None,
+        set_valid_until=True,
     )
     mock_db.create_memory.assert_not_called()
     assert result.kind == "archival"
@@ -102,7 +165,16 @@ async def test_create_memory_archival_below_threshold_inserts_new_row():
     ):
         await memory_service.create_memory("u1", "acme", "archival")
 
-    mock_db.create_memory.assert_awaited_once_with("u1", "user", None, "archival", "acme", content_embedding=[0.1, 0.2])
+    mock_db.create_memory.assert_awaited_once_with(
+        "u1",
+        "user",
+        None,
+        "archival",
+        "acme",
+        content_embedding=[0.1, 0.2],
+        source_conversation_id=None,
+        valid_until=None,
+    )
     mock_db.update_memory.assert_not_called()
 
 
@@ -129,7 +201,13 @@ async def test_update_memory_uses_existing_kind_for_content_validation():
 
     mock_db.get_memory.assert_awaited_once_with("u1", TEST_MEMORY_ID)
     mock_db.update_memory.assert_awaited_once_with(
-        "u1", TEST_MEMORY_ID, content="new", kind=None, content_embedding=None
+        "u1",
+        TEST_MEMORY_ID,
+        content="new",
+        kind=None,
+        content_embedding=None,
+        valid_until=None,
+        set_valid_until=True,
     )
     assert result is not None
     assert result.content == "new"
@@ -146,7 +224,13 @@ async def test_update_memory_canonicalizes_uuid_before_db_calls():
 
     mock_db.get_memory.assert_awaited_once_with("u1", TEST_MEMORY_ID)
     mock_db.update_memory.assert_awaited_once_with(
-        "u1", TEST_MEMORY_ID, content="new", kind=None, content_embedding=None
+        "u1",
+        TEST_MEMORY_ID,
+        content="new",
+        kind=None,
+        content_embedding=None,
+        valid_until=None,
+        set_valid_until=True,
     )
     assert result is not None
     assert result.content == "new"
@@ -193,12 +277,42 @@ async def test_update_memory_rejects_noop_before_db_call():
 
     with (
         patch.object(memory_service, "get_database", return_value=mock_db),
-        pytest.raises(ValueError, match="at least one of content or kind is required"),
+        pytest.raises(ValueError, match="at least one of content, kind, or valid_until is required"),
     ):
         await memory_service.update_memory("u1", TEST_MEMORY_ID)
 
     mock_db.get_memory.assert_not_called()
     mock_db.update_memory.assert_not_called()
+
+
+async def test_update_archival_memory_can_clear_valid_until():
+    existing = _make_memory(kind="archival")
+    existing.valid_until = datetime(2026, 8, 1)
+    mock_db = AsyncMock()
+    mock_db.get_memory = AsyncMock(return_value=existing)
+    mock_db.update_memory = AsyncMock(return_value=existing)
+
+    with (
+        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "embed_memory_contents", new_callable=AsyncMock) as embed_mock,
+    ):
+        await memory_service.update_memory(
+            "u1",
+            TEST_MEMORY_ID,
+            valid_until=None,
+            set_valid_until=True,
+        )
+
+    embed_mock.assert_not_awaited()
+    mock_db.update_memory.assert_awaited_once_with(
+        "u1",
+        TEST_MEMORY_ID,
+        content=None,
+        kind=None,
+        content_embedding=None,
+        valid_until=None,
+        set_valid_until=True,
+    )
 
 
 async def test_delete_memory_invalidates_cache_only_when_deleted():
@@ -292,6 +406,28 @@ async def test_apply_memory_operations_add_update_delete():
     assert [memory.content for memory in result] == ["added", "updated"]
     mock_db.get_memories.assert_awaited_once_with("u1", [TEST_MEMORY_ID, TEST_OTHER_MEMORY_ID])
     mock_inv.assert_called_once_with(user_id="u1")
+
+
+async def test_apply_memory_operations_stamps_conversation_source_and_expiry():
+    mock_db = AsyncMock()
+    mock_db.find_nearest_archival_batch = AsyncMock(return_value={})
+    mock_db.apply_memory_operations = AsyncMock(return_value=[_make_memory("launch", kind="archival")])
+    valid_until = datetime(2026, 8, 1, tzinfo=timezone.utc)
+
+    with (
+        patch.object(memory_service, "get_database", return_value=mock_db),
+        patch.object(memory_service, "embed_memory_contents", new=AsyncMock(return_value=[[0.1, 0.2]])),
+        patch.object(memory_service, "invalidate_user_prompt_block_cache"),
+    ):
+        await memory_service.apply_memory_operations(
+            "u1",
+            [MemoryOperation(action="add", kind="archival", content="launch", valid_until=valid_until)],
+            source_conversation_id="conv-source",
+        )
+
+    mutation = mock_db.apply_memory_operations.await_args.args[1][0]
+    assert mutation.source_conversation_id == "conv-source"
+    assert mutation.valid_until == datetime(2026, 8, 1)
 
 
 async def test_apply_memory_operations_archival_add_dedups_to_existing_row():
@@ -534,13 +670,13 @@ async def test_recall_archival_empty_query_skips_embedding():
     assert kwargs["query_embedding"] is None
 
 
-async def test_recall_archival_entries_preserve_scope_metadata():
-    from framework.memory.recall import ArchivalMemoryMatch
+async def test_recall_archival_matches_preserve_scope_metadata():
+    from framework.memory.recall import ArchivalRecallMatch
 
     mock_db = AsyncMock()
     mock_db.recall_archival_memories = AsyncMock(
         return_value=[
-            ArchivalMemoryMatch(
+            ArchivalRecallMatch(
                 id=TEST_MEMORY_ID,
                 scope="agent",
                 agent_id="agent-x",
@@ -555,9 +691,9 @@ async def test_recall_archival_entries_preserve_scope_metadata():
         patch.object(memory_service, "get_database", return_value=mock_db),
         patch.object(memory_service, "embed_memory_query", new=AsyncMock(return_value=[0.1, 0.2])),
     ):
-        results = await memory_service.recall_archival_entries("u1", "acme", agent_id="agent-x")
+        matches = await memory_service.recall_archival_matches("u1", "acme", agent_id="agent-x")
 
-    assert results is not None
-    assert [(r.id, r.scope, r.agent_id, r.content, r.score) for r in results] == [
+    assert matches is not None
+    assert [(match.id, match.scope, match.agent_id, match.content, match.score) for match in matches] == [
         (TEST_MEMORY_ID, "agent", "agent-x", "acme renewal", 0.6)
     ]

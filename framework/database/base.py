@@ -731,6 +731,8 @@ class MemoryData(BaseModel):
     agent_id: str | None = None
     kind: Literal["core", "archival"]
     content: str
+    source_conversation_id: str | None = None
+    valid_until: datetime | None = None
     created_at: datetime
     updated_at: datetime
     deleted_at: datetime | None = None
@@ -745,6 +747,9 @@ class MemoryMutationData(BaseModel):
     agent_id: str | None = None
     kind: Literal["core", "archival"] | None = None
     content: str | None = None
+    source_conversation_id: str | None = None
+    valid_until: datetime | None = None
+    set_valid_until: bool = False
     # Final-state archival embedding (None for core rows, which are never
     # searched, and for deletes). Populated by the memory service before the
     # write so the row and its vector land in one transaction.

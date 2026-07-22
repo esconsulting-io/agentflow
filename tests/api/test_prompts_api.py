@@ -19,6 +19,7 @@ from app.endpoints import prompts as prompts_endpoints
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from config.settings import MAIN_AGENT_NAME
 from framework.execution.runtime_context import RuntimeContext
+from framework.memory.recall import ArchivalRecallMatch
 from framework.personalization import extract_personalization
 from framework.prompts.catalog import PromptBlockCapabilities, PromptBlockCatalogItem
 import framework.prompts.catalog_projection as catalog_projection
@@ -830,9 +831,9 @@ def prompt_api_harness(monkeypatch):
         _route_configured_registered_prompt_blocks,
     )
     recall_archival_mock = AsyncMock(return_value=None)
-    monkeypatch.setattr(prompts_endpoints, "recall_archival_for_memory_policy", recall_archival_mock)
+    monkeypatch.setattr(prompts_endpoints, "auto_recall_archival_memory", recall_archival_mock)
     recall_conversations_mock = AsyncMock(return_value=None)
-    monkeypatch.setattr(prompts_endpoints, "recall_conversations_for_memory_policy", recall_conversations_mock)
+    monkeypatch.setattr(prompts_endpoints, "auto_recall_conversations", recall_conversations_mock)
     monkeypatch.setattr(prompts_endpoints, "get_default_vision_model", lambda: "vision-model")
     monkeypatch.setattr(prompts_endpoints.litellm, "token_counter", lambda **_kwargs: 321)
     app.dependency_overrides[get_current_user] = _current_user
@@ -1331,13 +1332,24 @@ async def test_full_prompt_preview_uses_persisted_memory_defaults(prompt_api_har
         user_id,
         {
             "capabilities": {
+                "memoryEnabled": True,
                 "archivalAutoRecall": True,
                 "conversationAutoRecall": False,
             }
         },
     )
     recall_archival = prompt_api_harness["recall_archival"]
-    recall_archival.return_value = ["Persisted recall default was applied."]
+    recall_archival.return_value = [
+        ArchivalRecallMatch(
+            id="memory-default",
+            content="Persisted recall default was applied.",
+            score=0.9,
+            scope="user",
+            agent_id=None,
+            kind="archival",
+            updated_at="2026-07-01T00:00:00",
+        )
+    ]
 
     response = await _request(
         "POST",
@@ -1730,7 +1742,17 @@ async def test_full_prompt_preview_auto_memory_policy_injects_archival_memory(pr
     agent_id = prompt_api_harness["agent_id"]
     agent = prompt_api_harness["primary_agent"]
     recall_archival = prompt_api_harness["recall_archival"]
-    recall_archival.return_value = ["Acme renewal: CFO wants options by May 12."]
+    recall_archival.return_value = [
+        ArchivalRecallMatch(
+            id="memory-acme",
+            content="Acme renewal: CFO wants options by May 12.",
+            score=0.9,
+            scope="user",
+            agent_id=None,
+            kind="archival",
+            updated_at="2026-07-01T00:00:00",
+        )
+    ]
 
     resp = await _request(
         "POST",
@@ -1872,7 +1894,17 @@ async def test_full_prompt_preview_injects_both_archival_and_past_conversations(
     """Both flags on with matches in both stores → both named blocks appear."""
     agent_id = prompt_api_harness["agent_id"]
     recall_archival = prompt_api_harness["recall_archival"]
-    recall_archival.return_value = ["Acme renewal closes 2026-09-30."]
+    recall_archival.return_value = [
+        ArchivalRecallMatch(
+            id="memory-acme",
+            content="Acme renewal closes 2026-09-30.",
+            score=0.9,
+            scope="user",
+            agent_id=None,
+            kind="archival",
+            updated_at="2026-07-01T00:00:00",
+        )
+    ]
     recall_conversations = prompt_api_harness["recall_conversations"]
     recall_conversations.return_value = [object()]
 

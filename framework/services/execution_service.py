@@ -802,6 +802,7 @@ class ExecutionService:
         root_call_id: str | None,
         content: str,
         seq: int,
+        user_turn_metadata: dict[str, Any] | None = None,
     ) -> ConversationPartData:
         """Write the delegated query as a user part inside a sub-agent scope."""
         part_id = f"dq_{uuid.uuid4().hex[:12]}"
@@ -812,6 +813,7 @@ class ExecutionService:
                 part_type="user",
                 seq=seq,
                 content=content,
+                enrichment_data=user_turn_metadata,
                 parent_call_id=parent_call_id,
                 root_call_id=root_call_id,
                 started_at=utc_now_naive(),

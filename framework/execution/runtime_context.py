@@ -25,6 +25,7 @@ class RuntimeContext:
     runtime_prompt_blocks: dict[str, str] = field(default_factory=dict)
     prompt_configs: dict[str, Any] = field(default_factory=dict)
     memory_policy: dict[str, Any] | None = None
+    archival_recall_items: list[dict[str, Any]] = field(default_factory=list)
     browser_location: dict[str, Any] | None = None
     knowledge_bases: list[str] | None = None
     skills: list[str] | None = None
@@ -63,6 +64,7 @@ class RuntimeContext:
         self.replace_runtime_prompt_blocks(self.runtime_prompt_blocks)
         self.prompt_configs = _mapping_copy(self.prompt_configs, "prompt_configs")
         self.memory_policy = _optional_mapping_copy(self.memory_policy, "memory_policy")
+        self.set_archival_recall_items(self.archival_recall_items)
         self.browser_location = _optional_mapping_copy(self.browser_location, "browser_location")
         self.knowledge_bases = _optional_exact_string_list(self.knowledge_bases, "knowledge_bases")
         self.skills = _optional_exact_string_list(self.skills, "skills")
@@ -144,6 +146,7 @@ class RuntimeContext:
             "runtime_prompt_blocks",
             "prompt_configs",
             "memory_policy",
+            "archival_recall_items",
             "browser_location",
             "sub_agent_model",
             "sub_agent_reasoning_effort",
@@ -258,6 +261,17 @@ class RuntimeContext:
             )
         self.set_prepared_runtime_prompt_block_names([])
 
+    def for_child_agent(self) -> RuntimeContext:
+        """Copy context while removing state that belongs only to the parent agent."""
+        child = self.copy()
+        child.strip_prepared_prompt_state()
+        child.set_archival_recall_items([item for item in child.archival_recall_items if item["scope"] == "user"])
+        child.user_prompt_reminder_blocks = _exclude_prompt_blocks_by_opening_tag(
+            child.user_prompt_reminder_blocks,
+            {"<archival_memory>", "<past_conversations>"},
+        )
+        return child
+
     def prompt_config_for(self, agent_id: str | None) -> dict[str, Any] | None:
         if not agent_id:
             return None
@@ -269,6 +283,9 @@ class RuntimeContext:
 
     def set_memory_policy(self, memory_policy: Mapping[str, Any] | None) -> None:
         self.memory_policy = _optional_mapping_copy(memory_policy, "memory_policy")
+
+    def set_archival_recall_items(self, items: list[dict[str, Any]] | None) -> None:
+        self.archival_recall_items = _archival_recall_items(items)
 
 
 _RUNTIME_CONTEXT_FIELD_NAMES = frozenset(field_info.name for field_info in fields(RuntimeContext))
@@ -297,6 +314,65 @@ def _optional_bool(value: Any, field_name: str) -> bool | None:
     if not isinstance(value, bool):
         raise ValueError(f"Runtime context field '{field_name}' must be a boolean")
     return value
+
+
+def _archival_recall_items(value: Any) -> list[dict[str, Any]]:
+    if value is None:
+        return []
+    if not isinstance(value, list):
+        raise ValueError("Runtime context field 'archival_recall_items' must be a list")
+
+    recall_items: list[dict[str, Any]] = []
+    expected_keys = {"id", "content", "source_conversation_id", "scope", "agent_id"}
+    for index, raw_item in enumerate(value):
+        if not isinstance(raw_item, Mapping):
+            raise ValueError(f"Runtime context field 'archival_recall_items[{index}]' must be an object")
+        actual_keys = set(raw_item)
+        if actual_keys != expected_keys:
+            raise ValueError(
+                f"Runtime context archival recall item fields must be exactly: {', '.join(sorted(expected_keys))}"
+            )
+        item_id = raw_item["id"]
+        content = raw_item["content"]
+        source_conversation_id = raw_item["source_conversation_id"]
+        scope = raw_item["scope"]
+        agent_id = raw_item["agent_id"]
+        if not isinstance(item_id, str) or not item_id or item_id != item_id.strip():
+            raise ValueError(f"Runtime context field 'archival_recall_items[{index}].id' must be a trimmed string")
+        if not isinstance(content, str) or not content.strip():
+            raise ValueError(
+                f"Runtime context field 'archival_recall_items[{index}].content' must be a nonblank string"
+            )
+        if source_conversation_id is not None and (
+            not isinstance(source_conversation_id, str)
+            or not source_conversation_id
+            or source_conversation_id != source_conversation_id.strip()
+        ):
+            raise ValueError(
+                f"Runtime context field 'archival_recall_items[{index}].source_conversation_id' "
+                "must be a trimmed string or null"
+            )
+        if scope not in {"user", "agent"}:
+            raise ValueError(f"Runtime context field 'archival_recall_items[{index}].scope' must be user or agent")
+        if scope == "user" and agent_id is not None:
+            raise ValueError(
+                f"Runtime context field 'archival_recall_items[{index}].agent_id' must be null for user scope"
+            )
+        if scope == "agent" and (not isinstance(agent_id, str) or not agent_id or agent_id != agent_id.strip()):
+            raise ValueError(
+                f"Runtime context field 'archival_recall_items[{index}].agent_id' "
+                "must be a trimmed string for agent scope"
+            )
+        recall_items.append(
+            {
+                "id": item_id,
+                "content": content,
+                "source_conversation_id": source_conversation_id,
+                "scope": scope,
+                "agent_id": agent_id,
+            }
+        )
+    return recall_items
 
 
 def _bool_or_default(value: Any, field_name: str, *, default: bool) -> bool:

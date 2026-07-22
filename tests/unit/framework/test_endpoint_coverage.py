@@ -35,8 +35,9 @@ from app.endpoints.shared import (
     SystemPromptPreviewRequest,
     ToolCallRequest,
     ToolGenerationRequest,
-    recall_archival_for_memory_policy,
-    recall_conversations_for_memory_policy,
+    auto_recall_archival_memory,
+    auto_recall_conversations,
+    resolve_memory_policy,
 )
 from app.endpoints.subagents import SubAgentCreateRequest, SubAgentUpdateRequest
 from framework.agent_request_options import (
@@ -54,6 +55,16 @@ pytestmark = [pytest.mark.unit, pytest.mark.smoke]
 
 def _user_settings(overrides: dict[str, Any]) -> dict[str, Any]:
     return SettingsService._deep_merge(DEFAULT_SETTINGS, overrides)
+
+
+def _archival_match(content: str) -> SimpleNamespace:
+    return SimpleNamespace(
+        id="memory-1",
+        content=content,
+        source_conversation_id=None,
+        scope="user",
+        agent_id=None,
+    )
 
 
 class TestRemovedFieldsRejected:
@@ -294,6 +305,24 @@ class TestRemovedFieldsRejected:
 
         assert request.memory_policy is explicit_policy
 
+    def test_memory_master_switch_disables_explicit_request_policy(self):
+        policy = resolve_memory_policy(
+            MemoryPolicy(
+                archival_auto_recall=True,
+                conversation_auto_recall=True,
+                include_user_core=True,
+                include_agent_core=True,
+            ),
+            _user_settings({"capabilities": {"memoryEnabled": False}}),
+        )
+
+        assert policy == MemoryPolicy(
+            archival_auto_recall=False,
+            conversation_auto_recall=False,
+            include_user_core=False,
+            include_agent_core=False,
+        )
+
     def test_direct_sub_agent_request_can_skip_reasoning_defaults_from_user_settings(self):
         user_settings = _user_settings({"general": {"reasoningEffort": "high", "reasoningSummary": "detailed"}})
         request_without_overrides = BaseAgentRequest(
@@ -513,11 +542,12 @@ class TestRemovedFieldsRejected:
             MemoryPolicy(unknown_field=False)  # type: ignore[call-arg]
 
     @pytest.mark.asyncio
-    async def test_recall_archival_for_memory_policy_uses_auto_policy(self, monkeypatch):
-        recall_archival_mock = AsyncMock(return_value=["Acme deadline is May 12."])
-        monkeypatch.setattr("framework.memory.memory_service.recall_archival", recall_archival_mock)
+    async def test_auto_recall_archival_memory_uses_auto_policy(self, monkeypatch):
+        match = _archival_match("Acme deadline is May 12.")
+        recall_archival_mock = AsyncMock(return_value=[match])
+        monkeypatch.setattr("framework.memory.memory_service.recall_archival_matches", recall_archival_mock)
 
-        result = await recall_archival_for_memory_policy(
+        result = await auto_recall_archival_memory(
             memory_policy=MemoryPolicy(archival_auto_recall=True, archival_limit=3, min_score=0.25),
             user_id="auth0|user",
             message="What about Acme?",
@@ -526,7 +556,7 @@ class TestRemovedFieldsRejected:
             label="test archival_recall",
         )
 
-        assert result == ["Acme deadline is May 12."]
+        assert result == [match]
         recall_archival_mock.assert_awaited_once_with(
             "auth0|user",
             "What about Acme?",
@@ -536,11 +566,11 @@ class TestRemovedFieldsRejected:
         )
 
     @pytest.mark.asyncio
-    async def test_recall_archival_for_memory_policy_skips_without_auto_policy(self, monkeypatch):
-        recall_archival_mock = AsyncMock(return_value=["unused"])
-        monkeypatch.setattr("framework.memory.memory_service.recall_archival", recall_archival_mock)
+    async def test_auto_recall_archival_memory_skips_without_auto_policy(self, monkeypatch):
+        recall_archival_mock = AsyncMock(return_value=[_archival_match("unused")])
+        monkeypatch.setattr("framework.memory.memory_service.recall_archival_matches", recall_archival_mock)
 
-        result = await recall_archival_for_memory_policy(
+        result = await auto_recall_archival_memory(
             memory_policy=MemoryPolicy(),
             user_id="auth0|user",
             message="What about Acme?",
@@ -552,12 +582,12 @@ class TestRemovedFieldsRejected:
         recall_archival_mock.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_recall_archival_for_memory_policy_empty_query_returns_none(self, monkeypatch):
+    async def test_auto_recall_archival_memory_empty_query_returns_none(self, monkeypatch):
         """Whitespace turns must not trigger archival recall's view-all empty-query mode."""
-        recall_archival_mock = AsyncMock(return_value=["unrelated stored memory"])
-        monkeypatch.setattr("framework.memory.memory_service.recall_archival", recall_archival_mock)
+        recall_archival_mock = AsyncMock(return_value=[_archival_match("unrelated stored memory")])
+        monkeypatch.setattr("framework.memory.memory_service.recall_archival_matches", recall_archival_mock)
 
-        result = await recall_archival_for_memory_policy(
+        result = await auto_recall_archival_memory(
             memory_policy=MemoryPolicy(archival_auto_recall=True),
             user_id="auth0|user",
             message="   \t  \n",
@@ -569,7 +599,7 @@ class TestRemovedFieldsRejected:
         recall_archival_mock.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_recall_archival_for_memory_policy_normalizes_empty_list_to_none(self, monkeypatch):
+    async def test_auto_recall_archival_memory_normalizes_empty_list_to_none(self, monkeypatch):
         """Empty-result short-circuit: stored blocks but none clear ``min_score`` → None.
 
         Load-bearing for the token-saving invariant. The reminder-injection guard
@@ -578,9 +608,9 @@ class TestRemovedFieldsRejected:
         guard is unambiguous.
         """
         recall_archival_mock = AsyncMock(return_value=[])
-        monkeypatch.setattr("framework.memory.memory_service.recall_archival", recall_archival_mock)
+        monkeypatch.setattr("framework.memory.memory_service.recall_archival_matches", recall_archival_mock)
 
-        result = await recall_archival_for_memory_policy(
+        result = await auto_recall_archival_memory(
             memory_policy=MemoryPolicy(archival_auto_recall=True),
             user_id="auth0|user",
             message="nothing-matches",
@@ -591,12 +621,12 @@ class TestRemovedFieldsRejected:
         assert result is None
 
     @pytest.mark.asyncio
-    async def test_recall_archival_for_memory_policy_passes_none_through(self, monkeypatch):
+    async def test_auto_recall_archival_memory_passes_none_through(self, monkeypatch):
         """Underlying ``recall_archival`` returns ``None`` when no memories exist at all."""
         recall_archival_mock = AsyncMock(return_value=None)
-        monkeypatch.setattr("framework.memory.memory_service.recall_archival", recall_archival_mock)
+        monkeypatch.setattr("framework.memory.memory_service.recall_archival_matches", recall_archival_mock)
 
-        result = await recall_archival_for_memory_policy(
+        result = await auto_recall_archival_memory(
             memory_policy=MemoryPolicy(archival_auto_recall=True),
             user_id="auth0|user",
             message="anything",
@@ -607,7 +637,7 @@ class TestRemovedFieldsRejected:
         assert result is None
 
     @pytest.mark.asyncio
-    async def test_recall_conversations_for_memory_policy_uses_auto_policy(self, monkeypatch):
+    async def test_auto_recall_conversations_uses_auto_policy(self, monkeypatch):
         """Happy path: opted-in policy threads through to the FTS search.
 
         FTS is asked for ``conversation_limit + overfetch_buffer`` candidates
@@ -623,7 +653,7 @@ class TestRemovedFieldsRejected:
             search_mock,
         )
 
-        result = await recall_conversations_for_memory_policy(
+        result = await auto_recall_conversations(
             memory_policy=MemoryPolicy(
                 conversation_auto_recall=True,
                 conversation_limit=2,
@@ -632,6 +662,7 @@ class TestRemovedFieldsRejected:
             user_id="auth0|user",
             agent_id="agent-123",
             query="When does Acme renewal close?",
+            exclude_conversation_id="conv-current",
             timeout_sec=1.0,
         )
 
@@ -642,16 +673,17 @@ class TestRemovedFieldsRejected:
         assert kwargs["agent_id"] == "agent-123"
         assert kwargs["limit"] == 2 + _CONVERSATION_RECALL_OVERFETCH_BUFFER
         assert kwargs["min_score"] == 0.20
+        assert kwargs["exclude_conversation_id"] == "conv-current"
 
     @pytest.mark.asyncio
-    async def test_recall_conversations_for_memory_policy_disabled_by_default(self, monkeypatch):
+    async def test_auto_recall_conversations_disabled_by_default(self, monkeypatch):
         search_mock = AsyncMock(return_value=[object()])
         monkeypatch.setattr(
             "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
             search_mock,
         )
 
-        result = await recall_conversations_for_memory_policy(
+        result = await auto_recall_conversations(
             memory_policy=MemoryPolicy(),  # default: conversation_auto_recall=False
             user_id="auth0|user",
             agent_id="agent-123",
@@ -663,14 +695,14 @@ class TestRemovedFieldsRejected:
         search_mock.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_recall_conversations_for_memory_policy_no_policy_returns_none(self, monkeypatch):
+    async def test_auto_recall_conversations_no_policy_returns_none(self, monkeypatch):
         search_mock = AsyncMock(return_value=[object()])
         monkeypatch.setattr(
             "framework.services.conversation_service.ConversationService.search_conversations_for_recall",
             search_mock,
         )
 
-        result = await recall_conversations_for_memory_policy(
+        result = await auto_recall_conversations(
             memory_policy=None,
             user_id="auth0|user",
             agent_id="agent-123",
@@ -681,7 +713,7 @@ class TestRemovedFieldsRejected:
         search_mock.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_recall_conversations_for_memory_policy_empty_query_returns_none(self, monkeypatch):
+    async def test_auto_recall_conversations_empty_query_returns_none(self, monkeypatch):
         """Whitespace queries can't produce useful FTS matches — short-circuit early."""
         search_mock = AsyncMock(return_value=[object()])
         monkeypatch.setattr(
@@ -689,7 +721,7 @@ class TestRemovedFieldsRejected:
             search_mock,
         )
 
-        result = await recall_conversations_for_memory_policy(
+        result = await auto_recall_conversations(
             memory_policy=MemoryPolicy(conversation_auto_recall=True),
             user_id="auth0|user",
             agent_id="agent-123",
@@ -700,7 +732,7 @@ class TestRemovedFieldsRejected:
         search_mock.assert_not_awaited()
 
     @pytest.mark.asyncio
-    async def test_recall_conversations_for_memory_policy_no_matches_returns_none(self, monkeypatch):
+    async def test_auto_recall_conversations_no_matches_returns_none(self, monkeypatch):
         """Empty FTS result list collapses to ``None`` so the reminder is skipped."""
         search_mock = AsyncMock(return_value=[])
         monkeypatch.setattr(
@@ -708,7 +740,7 @@ class TestRemovedFieldsRejected:
             search_mock,
         )
 
-        result = await recall_conversations_for_memory_policy(
+        result = await auto_recall_conversations(
             memory_policy=MemoryPolicy(conversation_auto_recall=True),
             user_id="auth0|user",
             agent_id="agent-123",
@@ -718,7 +750,7 @@ class TestRemovedFieldsRejected:
         assert result is None
 
     @pytest.mark.asyncio
-    async def test_recall_conversations_for_memory_policy_swallows_exceptions(self, monkeypatch):
+    async def test_auto_recall_conversations_swallows_exceptions(self, monkeypatch):
         """Best-effort enrichment: any FTS failure logs + returns None, never raises."""
         search_mock = AsyncMock(side_effect=RuntimeError("FTS backend offline"))
         monkeypatch.setattr(
@@ -726,7 +758,7 @@ class TestRemovedFieldsRejected:
             search_mock,
         )
 
-        result = await recall_conversations_for_memory_policy(
+        result = await auto_recall_conversations(
             memory_policy=MemoryPolicy(conversation_auto_recall=True),
             user_id="auth0|user",
             agent_id="agent-123",
@@ -736,7 +768,7 @@ class TestRemovedFieldsRejected:
         assert result is None
 
     @pytest.mark.asyncio
-    async def test_recall_conversations_for_memory_policy_times_out(self, monkeypatch):
+    async def test_auto_recall_conversations_times_out(self, monkeypatch):
         import asyncio
 
         async def _hang(*_args, **_kwargs):
@@ -747,7 +779,7 @@ class TestRemovedFieldsRejected:
             _hang,
         )
 
-        result = await recall_conversations_for_memory_policy(
+        result = await auto_recall_conversations(
             memory_policy=MemoryPolicy(conversation_auto_recall=True),
             user_id="auth0|user",
             agent_id="agent-123",

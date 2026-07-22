@@ -1,6 +1,7 @@
 """User memory service."""
 
 from dataclasses import dataclass
+from datetime import datetime
 from typing import Literal
 from uuid import UUID
 
@@ -8,8 +9,9 @@ from framework.database.base import MemoryData, MemoryDedupProbeData, MemoryMuta
 from framework.database.connection import get_database
 from framework.logging.enhanced_logger import get_logger
 from framework.memory.embedding import embed_memory_contents, embed_memory_query
-from framework.memory.recall import ArchivalMemoryMatch
+from framework.memory.recall import ArchivalRecallMatch
 from framework.prompts.block_registry import invalidate_user_prompt_block_cache
+from framework.utils.datetime_utils import as_utc_naive
 
 logger = get_logger()
 
@@ -45,6 +47,8 @@ class MemoryOperation:
     kind: MemoryKind | None = None
     scope: Scope = "user"
     agent_id: str | None = None
+    valid_until: datetime | None = None
+    set_valid_until: bool = False
 
     def __post_init__(self) -> None:
         if self.action not in {"add", "update", "delete"}:
@@ -54,6 +58,10 @@ class MemoryOperation:
         if self.kind is not None:
             self.kind = _validate_kind(self.kind)
         self.scope = _validate_scope(self.scope, self.agent_id)
+        if self.valid_until is not None:
+            if not isinstance(self.valid_until, datetime):
+                raise ValueError("valid_until must be a datetime or null")
+            self.valid_until = as_utc_naive(self.valid_until)
         if self.content is not None and (not isinstance(self.content, str) or not self.content.strip()):
             raise ValueError("memory content is required")
 
@@ -65,11 +73,13 @@ class MemoryOperation:
             if self.content is None:
                 raise ValueError("add memory operation requires content")
             _validate_content(self.content, self.kind)
+            if self.kind == "core" and self.valid_until is not None:
+                raise ValueError("valid_until is only supported for archival memory")
         elif self.action == "update":
             if self.id is None:
                 raise ValueError("update memory operation requires id")
-            if self.content is None and self.kind is None:
-                raise ValueError("update memory operation requires content or kind")
+            if self.content is None and self.kind is None and not self.set_valid_until:
+                raise ValueError("update memory operation requires content, kind, or valid_until")
         elif self.action == "delete":
             if self.id is None:
                 raise ValueError("delete memory operation requires id")
@@ -77,6 +87,8 @@ class MemoryOperation:
                 raise ValueError("delete content must be null")
             if self.kind is not None:
                 raise ValueError("delete kind must be null")
+            if self.valid_until is not None or self.set_valid_until:
+                raise ValueError("delete valid_until must be null")
 
 
 def _validate_kind(kind: str) -> MemoryKind:
@@ -188,11 +200,16 @@ async def create_memory(
     *,
     scope: Scope = "user",
     agent_id: str | None = None,
+    source_conversation_id: str | None = None,
+    valid_until: datetime | None = None,
 ) -> MemoryData:
     """Create one memory row."""
     checked_kind = _validate_kind(kind)
     checked_scope = _validate_scope(scope, agent_id)
     _validate_content(content, checked_kind)
+    stored_valid_until = as_utc_naive(valid_until) if valid_until is not None else None
+    if checked_kind == "core" and stored_valid_until is not None:
+        raise ValueError("valid_until is only supported for archival memory")
     content_embedding = await _embed_archival_content(content, checked_kind)
     db = await get_database()
     if checked_kind == "archival":
@@ -205,7 +222,14 @@ async def create_memory(
             # means it was deleted between the probe and the write — fall through
             # to a fresh insert rather than silently dropping the fact.
             updated = await db.update_memory(
-                user_id, target_id, content=content, kind=checked_kind, content_embedding=content_embedding
+                user_id,
+                target_id,
+                content=content,
+                kind=checked_kind,
+                content_embedding=content_embedding,
+                source_conversation_id=source_conversation_id,
+                valid_until=stored_valid_until,
+                set_valid_until=True,
             )
             if updated is not None:
                 _invalidate_memory_prompt_cache(user_id)
@@ -217,6 +241,8 @@ async def create_memory(
         checked_kind,
         content,
         content_embedding=content_embedding,
+        source_conversation_id=source_conversation_id,
+        valid_until=stored_valid_until,
     )
     _invalidate_memory_prompt_cache(user_id)
     return result
@@ -228,14 +254,17 @@ async def update_memory(
     *,
     content: str | None = None,
     kind: MemoryKind | None = None,
+    valid_until: datetime | None = None,
+    set_valid_until: bool = False,
 ) -> MemoryData | None:
     """Update one active memory row."""
     checked_memory_id = _validate_memory_id(memory_id)
     checked_kind = _validate_kind(kind) if kind is not None else None
-    if content is None and checked_kind is None:
-        raise ValueError("at least one of content or kind is required")
+    if content is None and checked_kind is None and not set_valid_until:
+        raise ValueError("at least one of content, kind, or valid_until is required")
+    stored_valid_until = as_utc_naive(valid_until) if valid_until is not None else None
     db = await get_database()
-    needs_existing = (content is not None and checked_kind is None) or (content is None and checked_kind is not None)
+    needs_existing = content is None or checked_kind is None
     existing = await db.get_memory(user_id, checked_memory_id) if needs_existing else None
     if needs_existing and existing is None:
         return None
@@ -248,19 +277,26 @@ async def update_memory(
         _validate_content(content, content_kind)
     elif checked_kind is not None and existing is not None:
         _validate_content(existing.content, checked_kind)
-    # Recompute the embedding from the row's final state (an update always
-    # changes content and/or kind). When either side is unchanged, ``existing``
-    # is the fetched row — present here because we returned None above when a
-    # partial update found no row.
     final_content = content if content is not None else existing.content  # type: ignore[union-attr]
     final_kind = checked_kind if checked_kind is not None else _validate_kind(existing.kind)  # type: ignore[union-attr]
-    content_embedding = await _embed_archival_content(final_content, final_kind)
+    if final_kind == "core" and stored_valid_until is not None:
+        raise ValueError("valid_until is only supported for archival memory")
+    if final_kind == "core":
+        stored_valid_until = None
+        set_valid_until = True
+    content_embedding = (
+        await _embed_archival_content(final_content, final_kind)
+        if content is not None or checked_kind is not None
+        else None
+    )
     result = await db.update_memory(
         user_id,
         checked_memory_id,
         content=content,
         kind=checked_kind,
         content_embedding=content_embedding,
+        valid_until=stored_valid_until,
+        set_valid_until=set_valid_until,
     )
     if result is not None:
         _invalidate_memory_prompt_cache(user_id)
@@ -386,7 +422,12 @@ def format_memory_contents(memories: list[MemoryData], *, max_chars: int | None 
     return "\n".join(lines)
 
 
-async def apply_memory_operations(user_id: str, operations: list[MemoryOperation]) -> list[MemoryData]:
+async def apply_memory_operations(
+    user_id: str,
+    operations: list[MemoryOperation],
+    *,
+    source_conversation_id: str | None = None,
+) -> list[MemoryData]:
     """Validate and atomically apply one bounded sleep-time memory batch."""
     if len(operations) > MAX_MEMORY_OPERATIONS:
         raise ValueError(f"memory operations cannot exceed {MAX_MEMORY_OPERATIONS} items")
@@ -436,6 +477,11 @@ async def apply_memory_operations(user_id: str, operations: list[MemoryOperation
                 _validate_content(existing.content, checked_kind)
             final_content = operation.content if operation.content is not None else existing.content
             final_kind = checked_kind if checked_kind is not None else _validate_kind(existing.kind)
+            if final_kind == "core" and operation.valid_until is not None:
+                raise ValueError("valid_until is only supported for archival memory")
+            if final_kind == "core":
+                operation.valid_until = None
+                operation.set_valid_until = True
         elif operation.action == "delete":
             assert operation.id is not None
             checked_memory_id = operation.id
@@ -444,7 +490,9 @@ async def apply_memory_operations(user_id: str, operations: list[MemoryOperation
                 raise ValueError(f"memory operation target not found: {checked_memory_id}")
             if existing.scope != operation.scope or existing.agent_id != operation.agent_id:
                 raise ValueError(f"memory operation scope does not match existing row {checked_memory_id}")
-        if final_kind == "archival":
+        if final_kind == "archival" and (
+            operation.action == "add" or operation.content is not None or operation.kind is not None
+        ):
             assert final_content is not None
             archival_indices.append(index)
             archival_contents.append(final_content)
@@ -509,13 +557,16 @@ async def apply_memory_operations(user_id: str, operations: list[MemoryOperation
                 agent_id=operation.agent_id,
                 kind=operation.kind,
                 content=operation.content,
+                source_conversation_id=(source_conversation_id if operation.action in {"add", "update"} else None),
+                valid_until=operation.valid_until,
+                set_valid_until=operation.set_valid_until or redirect_id is not None,
                 content_embedding=embeddings_by_index.get(index),
                 dedup_redirect=redirect_id is not None,
             )
         )
-    results = await db.apply_memory_operations(user_id, mutations)
+    operation_results = await db.apply_memory_operations(user_id, mutations)
     _invalidate_memory_prompt_cache(user_id)
-    return results
+    return operation_results
 
 
 async def recall_archival(
@@ -529,28 +580,28 @@ async def recall_archival(
     """Return matching archival memories ranked by hybrid (vector + FTS) recall.
 
     ``min_score`` floors ONLY the semantic (cosine, 0..1) branch pre-fusion; the
-    keyword branch is never floored. See :func:`recall_archival_entries`.
+    keyword branch is never floored. See :func:`recall_archival_matches`.
     """
-    entries = await recall_archival_entries(
+    matches = await recall_archival_matches(
         user_id,
         query,
         agent_id=agent_id,
         limit=limit,
         min_score=min_score,
     )
-    if entries is None:
+    if matches is None:
         return None
-    return [entry.content for entry in entries]
+    return [match.content for match in matches]
 
 
-async def recall_archival_entries(
+async def recall_archival_matches(
     user_id: str,
     query: str,
     *,
     agent_id: str | None = None,
     limit: int = 10,
     min_score: float = 0.0,
-) -> list[ArchivalMemoryMatch] | None:
+) -> list[ArchivalRecallMatch] | None:
     """Structured hybrid archival recall across user scope plus optional agent scope.
 
     ``min_score`` is the pre-fusion relevance floor on the semantic (cosine,
@@ -564,7 +615,7 @@ async def recall_archival_entries(
     # scope-then-recency in that case). A read-path embedding failure degrades
     # to keyword-only recall (the DB layer skips the vector branch when
     # query_embedding is None) so an embedder outage can't crash a caller that
-    # bypasses the shared.py enrichment guard (e.g. the recall_memory tool).
+    # bypasses the shared auto-recall boundary (e.g. the recall_memory tool).
     # Writes still fail loudly — they must never persist a NULL archival vector.
     search_text = query.strip()
     query_embedding: list[float] | None = None

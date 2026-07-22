@@ -1082,6 +1082,19 @@ async def test_record_delegated_query_creates_user_part_with_dq_prefix(mock_db):
         root_call_id="root_1",
         content="find my meetings tomorrow",
         seq=42,
+        user_turn_metadata={
+            "archival_recall": {
+                "owner_user_id": "auth0|memory-owner",
+                "count": 1,
+                "memories": [
+                    {
+                        "id": "memory-1",
+                        "content": "The project codename is Indigo Lantern.",
+                        "source_conversation_id": "conv-source",
+                    }
+                ],
+            }
+        },
     )
 
     assert result.id.startswith("dq_")
@@ -1090,6 +1103,19 @@ async def test_record_delegated_query_creates_user_part_with_dq_prefix(mock_db):
     assert result.root_call_id == "root_1"
     assert result.content == "find my meetings tomorrow"
     assert result.seq == 42
+    assert result.enrichment_data == {
+        "archival_recall": {
+            "owner_user_id": "auth0|memory-owner",
+            "count": 1,
+            "memories": [
+                {
+                    "id": "memory-1",
+                    "content": "The project codename is Indigo Lantern.",
+                    "source_conversation_id": "conv-source",
+                }
+            ],
+        }
+    }
     # delegated_query is a write from the parent agent's scope — call_id/tool_name
     # on the user-role part are not meaningful, so they must remain None to
     # avoid accidentally linking it to an unrelated tool.

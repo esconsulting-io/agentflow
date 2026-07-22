@@ -2,7 +2,7 @@
 Shared rendering helpers for conversation tools.
 
 ``search_past_conversations``, ``read_conversation``, and the per-turn
-``recall_conversations_for_memory_policy`` auto-recall path all emit messages
+``auto_recall_conversations`` auto-recall path all emit messages
 in the same ``[seq:N | Role] ...`` shape so the agent has a consistent visual
 model whether it sees a tool result or an auto-injected reminder block.
 """
@@ -389,7 +389,7 @@ async def format_conversation_recall_best_effort(
 
     Returns ``None`` on timeout or any internal failure so the caller's
     ``named_context_block`` injection short-circuits — mirrors the
-    best-effort contract of ``recall_conversations_for_memory_policy``.
+    best-effort contract of ``auto_recall_conversations``.
     """
     if not matches:
         return None

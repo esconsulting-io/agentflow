@@ -145,6 +145,9 @@ class _ConversationSearchMixin:
         limit: int = 5,
         min_score: float = 0.0,
         exclude_origin_type: str | None = None,
+        exclude_conversation_id: str | None = None,
+        started_after: datetime | None = None,
+        started_before: datetime | None = None,
     ) -> list[ConversationRecallMatch]:
         """FTS-rank conversations + their best-matching anchor part for recall.
 
@@ -172,6 +175,9 @@ class _ConversationSearchMixin:
                     agent_id=scoped_agent_id,
                     min_score=min_score,
                     exclude_origin_type=exclude_origin_type,
+                    exclude_conversation_id=exclude_conversation_id,
+                    started_after=started_after,
+                    started_before=started_before,
                 )
                 if not ranked:
                     return []
@@ -219,6 +225,9 @@ class _ConversationSearchMixin:
         agent_id: str | None = None,
         min_score: float,
         exclude_origin_type: str | None = None,
+        exclude_conversation_id: str | None = None,
+        started_after: datetime | None = None,
+        started_before: datetime | None = None,
     ) -> list[dict[str, Any]]:
         """Return one (conversation_id, anchor_seq, score) row per conversation.
 
@@ -278,6 +287,12 @@ class _ConversationSearchMixin:
                       )
                       AND (CAST(:agent_id AS TEXT) IS NULL OR c.agent_id = :agent_id)
                       AND (
+                          CAST(:exclude_conversation_id AS TEXT) IS NULL
+                          OR c.id != :exclude_conversation_id
+                      )
+                      AND (CAST(:started_after AS TIMESTAMP) IS NULL OR cp.started_at >= :started_after)
+                      AND (CAST(:started_before AS TIMESTAMP) IS NULL OR cp.started_at < :started_before)
+                      AND (
                           CAST(:excluded_origin_types AS TEXT[]) IS NULL
                           OR c.origin_type IS NULL
                           OR NOT (c.origin_type = ANY(CAST(:excluded_origin_types AS TEXT[])))
@@ -293,6 +308,9 @@ class _ConversationSearchMixin:
                 "min_score": min_score,
                 "user_id": user_id,
                 "agent_id": agent_id,
+                "exclude_conversation_id": exclude_conversation_id,
+                "started_after": started_after,
+                "started_before": started_before,
                 "excluded_origin_types": excluded_origin_types or None,
                 "limit": limit,
             },

@@ -7,15 +7,18 @@ import pytest
 
 from framework.memory.recall import (
     ARCHIVAL_RECALL_SQL,
+    ARCHIVAL_SCOPE_BATCH_NEAREST_SQL,
+    ARCHIVAL_SCOPE_CANDIDATES_SQL,
+    ARCHIVAL_SCOPE_NEAREST_SQL,
     ARCHIVAL_VECTOR_SQL,
-    ArchivalMemoryMatch,
+    ArchivalRecallMatch,
     fuse_archival_matches,
 )
 from tests.utils.postgresql_helpers import make_postgresql_db
 
 
 def _match(memory_id: str, content: str, score: float, *, scope: str = "user", agent_id: str | None = None):
-    return ArchivalMemoryMatch(
+    return ArchivalRecallMatch(
         id=memory_id,
         scope=scope,
         agent_id=agent_id,
@@ -74,6 +77,8 @@ def test_archival_recall_sql_targets_memory_rows():
     assert "FROM memories" in ARCHIVAL_RECALL_SQL
     assert "kind = 'archival'" in ARCHIVAL_RECALL_SQL
     assert "deleted_at IS NULL" in ARCHIVAL_RECALL_SQL
+    assert "source_conversation_id" in ARCHIVAL_RECALL_SQL
+    assert "valid_until IS NULL OR valid_until >" in ARCHIVAL_RECALL_SQL
 
 
 def test_archival_recall_sql_handles_empty_query_branch():
@@ -94,6 +99,8 @@ def test_archival_vector_sql_targets_memory_rows_with_embedding():
     assert "kind = 'archival'" in ARCHIVAL_VECTOR_SQL
     assert "deleted_at IS NULL" in ARCHIVAL_VECTOR_SQL
     assert "content_embedding IS NOT NULL" in ARCHIVAL_VECTOR_SQL
+    assert "source_conversation_id" in ARCHIVAL_VECTOR_SQL
+    assert "valid_until IS NULL OR valid_until >" in ARCHIVAL_VECTOR_SQL
 
 
 def test_archival_vector_sql_uses_cosine_distance_and_casts_embedding():
@@ -109,6 +116,14 @@ def test_archival_vector_sql_floors_on_semantic_min_score():
 
 def test_archival_vector_sql_guards_agent_branch_against_null_agent_id():
     assert "CAST(:agent_id AS TEXT) IS NOT NULL" in ARCHIVAL_VECTOR_SQL
+
+
+def test_expiry_filters_recall_candidates_but_not_write_dedup():
+    expiry_filter = "valid_until IS NULL OR valid_until >"
+
+    assert expiry_filter in ARCHIVAL_SCOPE_CANDIDATES_SQL
+    assert expiry_filter not in ARCHIVAL_SCOPE_NEAREST_SQL
+    assert expiry_filter not in ARCHIVAL_SCOPE_BATCH_NEAREST_SQL
 
 
 class _RecordingSession:

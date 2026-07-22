@@ -406,8 +406,8 @@ def _patch_common_chat_dependencies(
     monkeypatch.setattr(det_mod, "fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
     monkeypatch.setattr(det_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
-    monkeypatch.setattr(prep_mod, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
-    monkeypatch.setattr(prep_mod, "recall_conversations_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=None))
     monkeypatch.setattr(
         exec_mod.agent_chat_runtime,
         "start_conversation_run_best_effort",
@@ -1082,8 +1082,8 @@ async def test_direct_subagent_binds_catalog_scopes_before_dynamic_blocks(monkey
             _fake_resolve_requested_agent_knowledge_base_scope,
         )
         monkeypatch.setattr(direct_run_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
-        monkeypatch.setattr(prep_mod, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
-        monkeypatch.setattr(prep_mod, "recall_conversations_for_memory_policy", AsyncMock(return_value=None))
+        monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=None))
+        monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=None))
         monkeypatch.setattr(prep_mod, "_fetch_user_profile", AsyncMock(return_value={}))
         monkeypatch.setattr(prep_mod, "_load_prompt_configs", AsyncMock(return_value={}))
         monkeypatch.setattr(prep_mod, "load_db_prompt_blocks", AsyncMock(return_value=[]))
@@ -1162,8 +1162,8 @@ async def test_direct_subagent_cancels_started_pre_llm_tasks_when_prompt_configs
     monkeypatch.setattr(direct_run_mod, "_resolve_or_create_conversation", _fake_resolve_or_create_conversation)
     monkeypatch.setattr(direct_run_mod, "_existing_chat_response_payload", AsyncMock(return_value=None))
     monkeypatch.setattr(direct_run_mod, "prime_tenant_artifact_types_best_effort", AsyncMock(return_value=None))
-    monkeypatch.setattr(prep_mod, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
-    monkeypatch.setattr(prep_mod, "recall_conversations_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=None))
     monkeypatch.setattr(prep_mod, "_fetch_user_profile", AsyncMock(return_value={}))
     attachment_task_started, attachment_task_cancelled = _patch_prompt_config_failure_with_pending_attachments(
         monkeypatch,
@@ -2345,13 +2345,17 @@ async def test_workflow_chat_non_stream_titles_at_kickoff_not_completion(monkeyp
 
 
 @pytest.mark.asyncio
-async def test_workflow_chat_automated_false_schedules_memory(monkeypatch):
-    """A user-typed follow-up in an opened workflow chat sends automated=False:
-    the turn was authored by a human, so its memory write must be scheduled
-    even though the conversation origin is workflow_chat."""
+async def test_workflow_chat_automated_false_schedules_sleep_time_when_memory_disabled(monkeypatch):
+    """A human follow-up still schedules independent Wiki curation when memory is off."""
     from app.endpoints import execution as exec_mod
 
-    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True)
+    fake_agent = _FakeAgent()
+    _patch_common_chat_dependencies(monkeypatch, exec_mod, lock_acquired=True, fake_agent=fake_agent)
+
+    async def _memory_disabled_request(**_kwargs):
+        return user_settings_fixture({"capabilities": {"memoryEnabled": False}}), fake_agent
+
+    monkeypatch.setattr(exec_mod, "_init_authenticated_request", _memory_disabled_request)
     schedule_memory_mock = Mock()
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", schedule_memory_mock)
 
@@ -2953,8 +2957,8 @@ async def test_chat_surfaces_explicit_context_ref_resolution_failure(monkeypatch
 
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
     assert len(persisted_user_parts) == 1
-    enrichment_data = persisted_user_parts[0]["enrichment_data"]
-    assert enrichment_data == {
+    turn_metadata = persisted_user_parts[0]["user_turn_metadata"]
+    assert turn_metadata == {
         "context_warnings": [
             {
                 "source": "context_refs",
@@ -3958,11 +3962,11 @@ async def test_chat_agent_default_kb_timeout_warns_model_and_client(monkeypatch)
 
     _assert_non_stream_response(response, conversation_id="conv-lock", message_id="msg-lock")
 
-    enrichment = captured["enrichment_data"]
-    assert enrichment is not None
-    codes = {warning["code"] for warning in enrichment["context_warnings"]}
+    turn_metadata = captured["user_turn_metadata"]
+    assert turn_metadata is not None
+    codes = {warning["code"] for warning in turn_metadata["context_warnings"]}
     assert "search_timeout" in codes
-    assert any(w["source"] == "knowledge_bases" for w in enrichment["context_warnings"])
+    assert any(w["source"] == "knowledge_bases" for w in turn_metadata["context_warnings"])
 
     turn_input = captured["turn_input"]
     rendered = json.dumps(turn_input)

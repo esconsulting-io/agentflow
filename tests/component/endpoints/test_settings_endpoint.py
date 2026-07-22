@@ -501,7 +501,12 @@ def test_settings_patch_openapi_schema_is_strict_and_uses_canonical_wire_keys():
         },
         "personalization": {"aboutUser"},
         "appearance": {"chatBackgroundCss"},
-        "capabilities": {"enableReflection", "archivalAutoRecall", "conversationAutoRecall"},
+        "capabilities": {
+            "memoryEnabled",
+            "enableReflection",
+            "archivalAutoRecall",
+            "conversationAutoRecall",
+        },
         "generation": {
             "maxTokensOverride",
             "topPOverride",

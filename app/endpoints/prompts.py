@@ -24,13 +24,13 @@ from app.endpoints.shared import (
     PromptConfigurationResponse,
     SystemPromptPreviewRequest,
     SystemPromptPreviewResponse,
-    _inject_memory_reminders,
+    _add_memory_recall_to_turn,
     _resolve_agent_db_id,
+    auto_recall_archival_memory,
+    auto_recall_conversations,
     get_agent_by_id,
     logger,
     prompt_block_payloads_for_principal,
-    recall_archival_for_memory_policy,
-    recall_conversations_for_memory_policy,
     require_sub_agent,
     resolve_memory_policy,
 )
@@ -65,6 +65,7 @@ from framework.execution.request_preparation import (
 )
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.search_models import SearchParams
+from framework.memory.recall import ArchivalRecallMatch
 from framework.models.enums import ExecutionType
 from framework.prompts.agent_targets import validate_agent_execution_role
 from framework.prompts.block_registry import prompt_block_registry
@@ -747,14 +748,11 @@ async def _preview_system_prompt_for_agent(
         )
         context_refs_task = asyncio.create_task(_resolve_context_refs())
         kb_results_task = asyncio.create_task(_search_kb())
-        # Auto-recall is opt-in: when the request carries no memory policy, or
-        # the matching flag is off, the recall coroutine is never created — no
-        # task, no awaitable, zero work. ``recall_*_for_memory_policy`` keeps its
-        # own short-circuit as defense-in-depth.
+        # Disabled recall types are not scheduled.
         memory_policy = request.memory_policy
         archival_recall_task = (
             asyncio.create_task(
-                recall_archival_for_memory_policy(
+                auto_recall_archival_memory(
                     memory_policy=memory_policy,
                     user_id=current_user.user_id,
                     message=request.message,
@@ -768,7 +766,7 @@ async def _preview_system_prompt_for_agent(
         )
         conversation_recall_task = (
             asyncio.create_task(
-                recall_conversations_for_memory_policy(
+                auto_recall_conversations(
                     memory_policy=memory_policy,
                     user_id=current_user.user_id,
                     agent_id=agent_db_id,
@@ -827,8 +825,10 @@ async def _preview_system_prompt_for_agent(
                 detail={"message": "Invalid prompt composition", "error": str(exc)},
             ) from exc
         user_profile = cast(dict[str, Any] | None, preview_results[4])
-        archival_recall_results = (
-            cast(list[str] | None, archival_recall_task.result()) if archival_recall_task is not None else None
+        archival_recall_matches = (
+            cast(list[ArchivalRecallMatch] | None, archival_recall_task.result())
+            if archival_recall_task is not None
+            else None
         )
         conversation_recall_matches = (
             cast(list[ConversationRecallMatch] | None, conversation_recall_task.result())
@@ -867,14 +867,14 @@ async def _preview_system_prompt_for_agent(
         else:
             conversation_recall_body = None
 
-        memory_reminder_blocks: list[str] = []
-        # The preview endpoint doesn't persist enrichment data — the dict
-        # returned by the helper is dropped on purpose.
-        _inject_memory_reminders(
-            archival_recall_results,
+        memory_prompt_reminders: list[str] = []
+        # Prompt previews render recall context but do not persist turn metadata.
+        _add_memory_recall_to_turn(
+            archival_recall_matches,
             conversation_recall_body,
-            memory_reminder_blocks,
+            memory_prompt_reminders,
             None,
+            recall_owner_user_id=current_user.user_id,
         )
 
         user_message_content: Any | None = build_user_content(
@@ -934,8 +934,8 @@ async def _preview_system_prompt_for_agent(
             prompt_config=prompt_config if isinstance(prompt_config, dict) else None,
             prompt_block_overrides=prompt_block_overrides,
         )
-        if memory_reminder_blocks:
-            runtime_prompt_groups.add_reminders(memory_reminder_blocks, name_prefix="memory_reminder")
+        if memory_prompt_reminders:
+            runtime_prompt_groups.add_reminders(memory_prompt_reminders, name_prefix="memory_reminder")
         add_prompt_block_groups_to_request_context(request_context, runtime_prompt_groups, registered_prompt_groups)
         request_context.set_context_snapshots(build_context_snapshot_map(agent, id, context_blocks_snapshot))
 

@@ -612,10 +612,10 @@ def _patch_chat_endpoint_dependencies(monkeypatch, *, assigned_kb_ids: list[str]
         "prime_tenant_artifact_types_best_effort",
         _fake_prime_tenant_artifact_types_best_effort,
     )
-    monkeypatch.setattr(chat_preparation_endpoints, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(chat_preparation_endpoints, "auto_recall_archival_memory", AsyncMock(return_value=None))
     monkeypatch.setattr(
         chat_preparation_endpoints,
-        "recall_conversations_for_memory_policy",
+        "auto_recall_conversations",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(execution_endpoints, "try_acquire_request_lock", AsyncMock(return_value=True))

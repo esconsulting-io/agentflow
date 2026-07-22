@@ -58,6 +58,12 @@ from framework.database.base import (
 )
 from framework.llm.model_registry import ReasoningEffortValue, SupportedModelId, normalize_llm_config
 from framework.logging.enhanced_logger import get_logger
+from framework.memory.recall import (
+    ArchivalRecallMatch,
+    build_archival_memory_block,
+    build_archival_recall_items,
+    build_archival_recall_metadata,
+)
 from framework.mentions.models import MENTION_KEY_PATTERN
 from framework.models.agent_models import AGENT_TOOL_COUNT_DESCRIPTION
 from framework.models.prompt_chips import (
@@ -801,42 +807,43 @@ def require_conversation_agent_scope(conversation: Any, expected_agent_id: str) 
     )
 
 
-def _inject_memory_reminders(
-    archival_results: list[str] | None,
-    conversation_body: str | None,
-    memory_reminder_blocks: list[str],
-    enrichment_data: dict[str, Any] | None,
+def _add_memory_recall_to_turn(
+    archival_matches: list[ArchivalRecallMatch] | None,
+    conversation_recall_body: str | None,
+    prompt_reminders: list[str],
+    user_turn_metadata: dict[str, Any] | None,
+    *,
+    recall_owner_user_id: str,
 ) -> dict[str, Any] | None:
-    """Append archival/conversation recall reminders + record their counts.
+    """Add recalled memory to the agent prompt and persisted user-turn metadata.
 
-    Mutates ``memory_reminder_blocks`` in place with the rendered
-    ``<archival_memory>`` / ``<past_conversations>`` envelopes. Returns the
-    updated ``enrichment_data`` dict (or the same one passed in) so callers
-    can do ``enrichment_data = _inject_memory_reminders(...)``.
-
-    Used by the chat, direct-sub-agent, and prompt-preview endpoints — all
-    three need the same per-turn injection shape. The conversation count is
-    derived from rendered section markers in ``conversation_body`` so the
-    telemetry reflects what the LLM actually sees, not the raw FTS candidate
-    list (which overshoots by the overfetch buffer + matches whose history
-    rebuild failed).
+    The conversation count comes from the rendered prompt body rather than the
+    larger candidate set fetched before history reconstruction.
     """
     # Local imports avoid potential cycles between app.endpoints.shared and
     # the framework/tools modules during application bootstrap.
     from framework.prompts.system_context import named_context_block
     from tools.conversations._render import count_rendered_conversations
 
-    if archival_results:
-        memory_reminder_blocks.append(named_context_block("archival_memory", "\n".join(archival_results)))
-        if enrichment_data is None:
-            enrichment_data = {}
-        enrichment_data["archival_recall"] = {"count": len(archival_results)}
-    if conversation_body:
-        memory_reminder_blocks.append(named_context_block("past_conversations", conversation_body))
-        if enrichment_data is None:
-            enrichment_data = {}
-        enrichment_data["conversation_recall"] = {"count": count_rendered_conversations(conversation_body)}
-    return enrichment_data
+    if archival_matches:
+        recall_items = build_archival_recall_items(archival_matches)
+        archival_memory_block = build_archival_memory_block(recall_items)
+        assert archival_memory_block is not None
+        prompt_reminders.append(archival_memory_block)
+        if user_turn_metadata is None:
+            user_turn_metadata = {}
+        archival_recall_metadata = build_archival_recall_metadata(
+            recall_items,
+            owner_user_id=recall_owner_user_id,
+        )
+        assert archival_recall_metadata is not None
+        user_turn_metadata.update(archival_recall_metadata)
+    if conversation_recall_body:
+        prompt_reminders.append(named_context_block("past_conversations", conversation_recall_body))
+        if user_turn_metadata is None:
+            user_turn_metadata = {}
+        user_turn_metadata["conversation_recall"] = {"count": count_rendered_conversations(conversation_recall_body)}
+    return user_turn_metadata
 
 
 class MemoryPolicy(BaseModel):
@@ -844,8 +851,8 @@ class MemoryPolicy(BaseModel):
 
     ``min_score`` is the relevance floor applied to recall. Archival recall is
     hybrid: ``min_score`` floors the *semantic* (cosine, 0..1) branch pre-fusion,
-    while the keyword branch is unfiltered. Conversation auto-recall (Stage 4)
-    applies the same value as a PG FTS ``ts_rank`` floor. Auto-recall is opt-in
+    while the keyword branch is unfiltered. Conversation auto-recall applies
+    the same value as a PG FTS ``ts_rank`` floor. Auto-recall is opt-in
     (off by default), so the default is tuned for the cosine-scale archival path.
 
     The default ``0.25`` is a deliberate cosine-scale floor: a bare ``ts_rank``
@@ -873,10 +880,17 @@ def resolve_memory_policy(
     user_settings: dict[str, Any],
 ) -> MemoryPolicy | None:
     """Resolve the request policy, falling back to the persisted user contract."""
+    capabilities = user_settings["capabilities"]
+    if not capabilities["memoryEnabled"]:
+        return MemoryPolicy(
+            archival_auto_recall=False,
+            conversation_auto_recall=False,
+            include_user_core=False,
+            include_agent_core=False,
+        )
     if explicit_policy is not None:
         return explicit_policy
 
-    capabilities = user_settings["capabilities"]
     archival_auto_recall = capabilities["archivalAutoRecall"]
     conversation_auto_recall = capabilities["conversationAutoRecall"]
     if not archival_auto_recall and not conversation_auto_recall:
@@ -888,7 +902,7 @@ def resolve_memory_policy(
     )
 
 
-async def recall_archival_for_memory_policy(
+async def auto_recall_archival_memory(
     *,
     memory_policy: MemoryPolicy | None,
     user_id: str,
@@ -896,14 +910,13 @@ async def recall_archival_for_memory_policy(
     agent_id: str | None = None,
     timeout_sec: float | None = None,
     label: str = "archival_recall",
-) -> list[str] | None:
+) -> list[ArchivalRecallMatch] | None:
     """Recall archival memory when the request policy opts into automatic recall.
 
     Returns ``None`` when disabled, on empty/whitespace queries, on empty /
-    below-threshold matches, on timeout, or on any failure. ``recall_archival``
-    already distinguishes "no archival memories stored" (None) from "stored
-    but no matches" ([]); we collapse both into ``None`` here so the
-    reminder-injection guard at the call site is a simple truthiness check.
+    below-threshold matches, on timeout, or on any failure. The lower-level
+    recall service distinguishes "no archival memories stored" (None) from
+    "stored but no matches" ([]); neither case contributes prompt context.
     """
     if not memory_policy or not memory_policy.archival_auto_recall:
         return None
@@ -912,17 +925,17 @@ async def recall_archival_for_memory_policy(
     if not normalized_query:
         return None
 
-    async def _recall() -> list[str] | None:
-        from framework.memory.memory_service import recall_archival
+    async def _recall() -> list[ArchivalRecallMatch] | None:
+        from framework.memory.memory_service import recall_archival_matches
 
-        results = await recall_archival(
+        matches = await recall_archival_matches(
             user_id,
             normalized_query,
             agent_id=agent_id,
             limit=memory_policy.archival_limit,
             min_score=memory_policy.min_score,
         )
-        return results if results else None
+        return matches if matches else None
 
     try:
         if timeout_sec is None:
@@ -932,7 +945,7 @@ async def recall_archival_for_memory_policy(
         timeout_label = f"{timeout_sec:.1f}" if timeout_sec is not None else "unknown"
         logger.warning(f"Archival memory recall timed out after {timeout_label}s (non-fatal): {label}")
         return None
-    except Exception as e:  # noqa: BLE001 — optional memory enrichment should not fail the request
+    except Exception as exc:  # noqa: BLE001 — optional memory recall should not fail the request
         logger.warning(
             "memory recall failed (non-fatal)",
             event="memory_recall_failure",
@@ -941,34 +954,34 @@ async def recall_archival_for_memory_policy(
                 "agent_id": agent_id,
                 "scope": "archival",
                 "query_len": len(normalized_query),
-                "error_type": type(e).__name__,
-                "error": str(e),
+                "error_type": type(exc).__name__,
+                "error": str(exc),
                 "label": label,
             },
         )
         return None
 
 
-async def recall_conversations_for_memory_policy(
+async def auto_recall_conversations(
     *,
     memory_policy: MemoryPolicy | None,
     user_id: str,
     agent_id: str,
     query: str,
+    exclude_conversation_id: str | None = None,
     timeout_sec: float | None = None,
     label: str = "conversation_recall",
 ) -> list[ConversationRecallMatch] | None:
     """Best-effort conversation recall for the per-turn gather.
 
-    Mirrors ``recall_archival_for_memory_policy``: returns ``None`` when the
+    Mirrors ``auto_recall_archival_memory``: returns ``None`` when the
     policy disables auto-recall, when the query is empty/whitespace, when the
     underlying FTS search returns no matches above ``min_score``, on timeout,
     or on any internal failure. Never raises — failures are logged and
-    converted to ``None`` so the user turn proceeds without enrichment.
+    converted to ``None`` so the user turn proceeds without recalled context.
 
-    ``agent_id`` is required and threaded through to enforce the per-agent
-    scoping invariant established in Stage 2: a sub-agent's auto-recall can
-    only surface conversations whose ``conversations.agent_id`` matches.
+    ``agent_id`` is required so a sub-agent can only surface conversations
+    whose ``conversations.agent_id`` matches.
 
     FTS is asked for ``conversation_limit + _CONVERSATION_RECALL_OVERFETCH_BUFFER``
     candidates so the downstream render step (which silently drops matches
@@ -979,7 +992,7 @@ async def recall_conversations_for_memory_policy(
     if not memory_policy or not memory_policy.conversation_auto_recall:
         return None
 
-    normalized_query = (query or "").strip()
+    normalized_query = query.strip()
     if not normalized_query:
         return None
 
@@ -993,6 +1006,7 @@ async def recall_conversations_for_memory_policy(
             limit=memory_policy.conversation_limit + _CONVERSATION_RECALL_OVERFETCH_BUFFER,
             min_score=memory_policy.min_score,
             exclude_origin_type=SYSTEM_CHAT_ORIGIN_TYPE,
+            exclude_conversation_id=exclude_conversation_id,
         )
         return matches if matches else None
 
@@ -1004,7 +1018,7 @@ async def recall_conversations_for_memory_policy(
         timeout_label = f"{timeout_sec:.1f}" if timeout_sec is not None else "unknown"
         logger.warning(f"Conversation memory recall timed out after {timeout_label}s (non-fatal): {label}")
         return None
-    except Exception as e:  # noqa: BLE001 — optional memory enrichment should not fail the request
+    except Exception as exc:  # noqa: BLE001 — optional memory recall should not fail the request
         logger.warning(
             "memory recall failed (non-fatal)",
             event="memory_recall_failure",
@@ -1013,8 +1027,8 @@ async def recall_conversations_for_memory_policy(
                 "agent_id": agent_id,
                 "scope": "conversation",
                 "query_len": len(normalized_query),
-                "error_type": type(e).__name__,
-                "error": str(e),
+                "error_type": type(exc).__name__,
+                "error": str(exc),
                 "label": label,
             },
         )

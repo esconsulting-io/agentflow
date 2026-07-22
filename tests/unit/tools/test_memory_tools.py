@@ -25,8 +25,13 @@ async def _save_memory(*args, **kwargs):
 
 
 @pytest.fixture(autouse=True)
-def _set_user_context():
+def _set_user_context(monkeypatch):
     set_full_context_fixture(bearer_token=None, tenant_id="t", user_id=canonical_test_user_id("u1"))
+    monkeypatch.setattr(
+        memory_tools.SettingsService,
+        "get_settings",
+        AsyncMock(return_value={"capabilities": {"memoryEnabled": True}}),
+    )
     yield
     clear_context()
 
@@ -37,9 +42,26 @@ async def test_save_memory_creates_one_memory_row():
         result = await _save_memory("User likes Python.")
 
     mock.assert_awaited_once_with(
-        canonical_test_user_id("u1"), "User likes Python.", "core", scope="user", agent_id=None
+        canonical_test_user_id("u1"),
+        "User likes Python.",
+        "core",
+        scope="user",
+        agent_id=None,
+        source_conversation_id=None,
     )
     assert result == f"Memory saved. id={TEST_MEMORY_ID}"
+
+
+async def test_save_memory_stamps_the_runtime_conversation_source():
+    create_mock = AsyncMock(return_value=SimpleNamespace(id=TEST_MEMORY_ID))
+    runtime = build_tool_runtime_context(
+        call_id="call_save_memory",
+        conversation_id="conv-source",
+    )
+    with patch.object(memory_tools, "create_memory", new=create_mock):
+        await memory_tools.save_memory("User likes Python.", runtime=runtime)
+
+    assert create_mock.await_args.kwargs["source_conversation_id"] == "conv-source"
 
 
 async def test_memory_tool_schemas_expose_bounds():
@@ -55,6 +77,21 @@ async def test_save_memory_without_user_context_raises_tool_error():
     with (
         patch.object(memory_tools, "create_memory", new_callable=AsyncMock) as mock,
         pytest.raises(ToolError, match="user_id"),
+    ):
+        await _save_memory("User likes Python.")
+
+    mock.assert_not_awaited()
+
+
+async def test_save_memory_is_blocked_when_memory_is_disabled(monkeypatch):
+    monkeypatch.setattr(
+        memory_tools.SettingsService,
+        "get_settings",
+        AsyncMock(return_value={"capabilities": {"memoryEnabled": False}}),
+    )
+    with (
+        patch.object(memory_tools, "create_memory", new_callable=AsyncMock) as mock,
+        pytest.raises(ToolError, match="Memory is turned off"),
     ):
         await _save_memory("User likes Python.")
 
@@ -78,7 +115,12 @@ async def test_save_memory_archival():
         result = await _save_memory("Globex renewal $400k", kind="archival")
 
     mock.assert_awaited_once_with(
-        canonical_test_user_id("u1"), "Globex renewal $400k", "archival", scope="user", agent_id=None
+        canonical_test_user_id("u1"),
+        "Globex renewal $400k",
+        "archival",
+        scope="user",
+        agent_id=None,
+        source_conversation_id=None,
     )
     assert result == f"Memory saved. id={TEST_MEMORY_ID}"
 
@@ -181,7 +223,12 @@ async def test_save_memory_agent_scope_passes_agent_id():
         result = await _save_memory("Use shorter replies for this agent.", scope="agent")
 
     mock.assert_awaited_once_with(
-        canonical_test_user_id("u1"), "Use shorter replies for this agent.", "core", scope="agent", agent_id="agent-x"
+        canonical_test_user_id("u1"),
+        "Use shorter replies for this agent.",
+        "core",
+        scope="agent",
+        agent_id="agent-x",
+        source_conversation_id=None,
     )
     assert result == f"Memory saved. id={TEST_MEMORY_ID}"
 
@@ -279,7 +326,7 @@ async def test_recall_memory_passes_user_and_agent_id_through():
             )
         ]
 
-    with patch.object(memory_tools, "recall_archival_entries", new=fake_recall):
+    with patch.object(memory_tools, "recall_archival_matches", new=fake_recall):
         result = await memory_tools.recall_memory("Globex")
 
     assert f'"id": "{TEST_MEMORY_ID}"' in result
@@ -297,13 +344,13 @@ async def test_recall_memory_without_user_context_raises_tool_error():
 
 
 async def test_recall_memory_returns_no_memories_when_recall_returns_none():
-    with patch.object(memory_tools, "recall_archival_entries", new=AsyncMock(return_value=None)):
+    with patch.object(memory_tools, "recall_archival_matches", new=AsyncMock(return_value=None)):
         result = await memory_tools.recall_memory("anything")
     assert result == "No memories stored."
 
 
 async def test_recall_memory_returns_no_matches_when_recall_returns_empty():
-    with patch.object(memory_tools, "recall_archival_entries", new=AsyncMock(return_value=[])):
+    with patch.object(memory_tools, "recall_archival_matches", new=AsyncMock(return_value=[])):
         result = await memory_tools.recall_memory("zzz")
     assert result == "No matching memories found."
 
@@ -313,7 +360,7 @@ async def test_recall_memory_returns_numbered_items_with_ids():
         SimpleNamespace(id="id-a", content="a", kind="archival", scope="user", agent_id=None),
         SimpleNamespace(id="id-b", content="b", kind="archival", scope="agent", agent_id="agent-x"),
     ]
-    with patch.object(memory_tools, "recall_archival_entries", new=AsyncMock(return_value=matches)):
+    with patch.object(memory_tools, "recall_archival_matches", new=AsyncMock(return_value=matches)):
         result = await memory_tools.recall_memory("any")
     assert '"number": 1' in result
     assert '"id": "id-a"' in result
@@ -344,8 +391,8 @@ async def test_recall_memory_returns_numbered_items_with_ids():
 )
 async def test_recall_memory_rejects_malformed_result_rows(bad_row):
     with (
-        patch.object(memory_tools, "recall_archival_entries", new=AsyncMock(return_value=[bad_row])),
-        pytest.raises(ToolError, match="malformed memory result"),
+        patch.object(memory_tools, "recall_archival_matches", new=AsyncMock(return_value=[bad_row])),
+        pytest.raises(ToolError, match="malformed archival recall match"),
     ):
         await memory_tools.recall_memory("any")
 
@@ -353,7 +400,15 @@ async def test_recall_memory_rejects_malformed_result_rows(bad_row):
 async def test_save_then_forget_leaves_no_recalled_memory_rows():
     store: dict[str, SimpleNamespace] = {}
 
-    async def fake_create(user_id, content, kind="core", *, scope="user", agent_id=None):
+    async def fake_create(
+        user_id,
+        content,
+        kind="core",
+        *,
+        scope="user",
+        agent_id=None,
+        source_conversation_id=None,
+    ):
         row = SimpleNamespace(id=TEST_MEMORY_ID, content=content, kind=kind, scope=scope, agent_id=agent_id)
         store[row.id] = row
         return row
@@ -370,7 +425,7 @@ async def test_save_then_forget_leaves_no_recalled_memory_rows():
     with (
         patch.object(memory_tools, "create_memory", new=fake_create),
         patch.object(memory_tools, "delete_memory", new=fake_delete),
-        patch.object(memory_tools, "recall_archival_entries", new=fake_recall),
+        patch.object(memory_tools, "recall_archival_matches", new=fake_recall),
     ):
         save_result = await _save_memory("User prefers papaya-free lunches.", kind="archival")
         assert TEST_MEMORY_ID in save_result
@@ -397,7 +452,22 @@ async def test_recall_memory_does_not_return_core_rows():
         rows = [row for row in [core_row] if row.kind == "archival"]
         return rows or None
 
-    with patch.object(memory_tools, "recall_archival_entries", new=fake_recall):
+    with patch.object(memory_tools, "recall_archival_matches", new=fake_recall):
         result = await memory_tools.recall_memory("")
 
     assert result == "No memories stored."
+
+
+async def test_recall_memory_is_blocked_when_memory_is_disabled(monkeypatch):
+    monkeypatch.setattr(
+        memory_tools.SettingsService,
+        "get_settings",
+        AsyncMock(return_value={"capabilities": {"memoryEnabled": False}}),
+    )
+    with (
+        patch.object(memory_tools, "recall_archival_matches", new_callable=AsyncMock) as mock,
+        pytest.raises(ToolError, match="Memory is turned off"),
+    ):
+        await memory_tools.recall_memory("Acme")
+
+    mock.assert_not_awaited()

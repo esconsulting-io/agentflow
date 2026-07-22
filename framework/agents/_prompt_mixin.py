@@ -16,6 +16,7 @@ from framework.context.tool_context import (
 )
 from framework.execution.runtime_context import RuntimeContext
 from framework.logging.enhanced_logger import get_logger
+from framework.memory.recall import build_archival_memory_block
 from framework.models.enums import (
     ACTIVE_TURN_RUNTIME_CONTEXT_KEY,
     SYSTEM_CACHE_BREAKPOINT_OFFSET_KEY,
@@ -385,9 +386,14 @@ class PromptMixin:
         snapshot.
         """
         prepare_start = time.perf_counter()
-        ctx = request_context.copy() if request_context is not None else RuntimeContext()
+        if context.parent_call_id and request_context is not None:
+            ctx = request_context.for_child_agent()
+        else:
+            ctx = request_context.copy() if request_context is not None else RuntimeContext()
         if context.parent_call_id:
-            ctx.strip_prepared_prompt_state()
+            archival_memory_block = build_archival_memory_block(ctx.archival_recall_items)
+            if archival_memory_block is not None:
+                ctx.add_user_prompt_blocks(reminders=[archival_memory_block])
         bind_client_capabilities_from_request_context(ctx)
         bind_resource_scopes_from_request_context(ctx)
         ctx.replace_runtime_prompt_blocks(ctx.runtime_prompt_blocks)

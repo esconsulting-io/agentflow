@@ -531,6 +531,9 @@ async def test_search_conversations_pushes_limit_into_fts_query() -> None:
         "user_id": "auth0|user_test",
         "agent_id": None,
         "excluded_origin_types": None,
+        "exclude_conversation_id": None,
+        "started_after": None,
+        "started_before": None,
         "limit": 40,
     }
 
@@ -555,8 +558,38 @@ async def test_search_conversations_for_recall_pushes_limit_into_fts_query() -> 
         "user_id": "auth0|user_test",
         "agent_id": "MainAgent",
         "excluded_origin_types": None,
+        "exclude_conversation_id": None,
+        "started_after": None,
+        "started_before": None,
         "limit": 7,
     }
+
+
+@pytest.mark.asyncio
+async def test_search_conversations_for_recall_filters_current_conversation_and_date_window() -> None:
+    db = make_postgresql_db()
+    session = _CapturingSession()
+    db._async_session_factory = lambda: _SessionContext(session)  # type: ignore[assignment]
+    started_after = datetime(2026, 7, 1)
+    started_before = datetime(2026, 8, 1)
+
+    await db.search_conversations_for_recall(
+        "renewal",
+        user_id="auth0|user_test",
+        agent_id="MainAgent",
+        exclude_conversation_id="conv-current",
+        started_after=started_after,
+        started_before=started_before,
+    )
+
+    fts_statement, fts_params = next((stmt, params) for stmt, params in session.statements if "ts_rank" in str(stmt))
+    sql = str(fts_statement)
+    assert "c.id != :exclude_conversation_id" in sql
+    assert "cp.started_at >= :started_after" in sql
+    assert "cp.started_at < :started_before" in sql
+    assert fts_params["exclude_conversation_id"] == "conv-current"
+    assert fts_params["started_after"] == started_after
+    assert fts_params["started_before"] == started_before
 
 
 @pytest.mark.asyncio

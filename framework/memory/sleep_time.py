@@ -25,6 +25,7 @@ from framework.memory.memory_service import MAX_MEMORY_OPERATIONS, MemoryOperati
 from framework.observability.metrics import safe_increment
 from framework.observability.usage_context import LLMUsageContext, main_agent_usage_attribution
 from framework.utils.async_tasks import fire_and_forget
+from framework.utils.datetime_utils import iso_or_none
 
 logger = get_logger()
 
@@ -115,13 +116,14 @@ Recent conversation:
 
 Return JSON with one field: `operations`. Return at most {max_operations} operations.
 
-Each operation has six fields:
+Each operation has seven fields:
 - action: "add", "update", or "delete"
 - id: existing memory id for update/delete, null for add
 - scope: "user"
 - agent_id: null
 - kind: "core" or "archival" for add; "core", "archival", or null for update/delete
 - content: the full memory content for add/update, null for delete
+- valid_until: ISO 8601 timestamp with timezone for expiring ARCHIVAL facts, otherwise null; always null for CORE
 
 CORE memories contain durable facts the assistant should ALWAYS have in context:
 - Communication preferences (format, tone, style)
@@ -150,6 +152,8 @@ Update rules:
 - PRESERVE DATES on time-bound facts (deadlines, decisions, events). Each \
 user turn carries a ``<datetime>`` reminder — keep the relevant date in the \
 memory so future turns can still reason about "when".
+- Set valid_until only when the fact has a clear end date. Use null for durable facts.
+- On update, repeat the existing valid_until to preserve it; null explicitly clears it.
 
 If nothing should change, return an empty operations array."""
 
@@ -163,8 +167,9 @@ _MEMORY_OPERATION_ITEM_SCHEMA = {
         "agent_id": {"type": ["string", "null"]},
         "kind": {"type": ["string", "null"], "enum": ["core", "archival", None]},
         "content": {"type": ["string", "null"]},
+        "valid_until": {"type": ["string", "null"], "format": "date-time"},
     },
-    "required": ["action", "id", "scope", "agent_id", "kind", "content"],
+    "required": ["action", "id", "scope", "agent_id", "kind", "content", "valid_until"],
     "additionalProperties": False,
 }
 
@@ -209,13 +214,14 @@ Recent conversation:
 
 Return JSON with one field: `operations`. Return at most {max_operations} operations.
 
-Each operation has six fields:
+Each operation has seven fields:
 - action: "add", "update", or "delete"
 - id: existing memory id for update/delete, null for add
 - scope: "user" or "agent"
 - agent_id: null for user scope, "{agent_id}" for agent scope
 - kind: "core" or "archival" for add; "core", "archival", or null for update/delete
 - content: the full memory content for add/update, null for delete
+- valid_until: ISO 8601 timestamp with timezone for expiring ARCHIVAL facts, otherwise null; always null for CORE
 
 ROUTING — USER vs AGENT scope:
 - A fact belongs in USER scope if it would matter to a different agent. \
@@ -255,6 +261,8 @@ secrets, credentials, or one-off operational chatter.
 user turn carries a ``<datetime>`` reminder — keep the relevant date in the \
 memory so future turns can still reason about "when".
 - DEDUP across scopes: never store the same fact in both USER and AGENT scope. Pick the right scope.
+- Set valid_until only when the fact has a clear end date. Use null for durable facts.
+- On update, repeat the existing valid_until to preserve it; null explicitly clears it.
 
 If nothing should change, return an empty operations array."""
 
@@ -394,6 +402,13 @@ def _scope_tag(updated_user: bool, updated_agent: bool) -> str | None:
     return None
 
 
+async def _memory_enabled(user_id: str) -> bool:
+    from framework.services.settings_service import SettingsService
+
+    settings = await SettingsService().get_settings(user_id)
+    return settings["capabilities"]["memoryEnabled"]
+
+
 def schedule_memory_creation(
     conversation_id: str,
     user_id: str,
@@ -510,7 +525,10 @@ def schedule_memory_creation(
 
         if memory_preparation_error is None:
             try:
-                if memory_suppressed:
+                if not await _memory_enabled(user_id):
+                    await _set_last_creation_count(conversation_id, substantive_count)
+                    _memory_outcome("skipped_disabled")
+                elif memory_suppressed:
                     await _set_last_creation_count(conversation_id, substantive_count)
                     _memory_outcome("skipped_suppressed")
                 elif agent_id:
@@ -611,7 +629,14 @@ async def _run_sleep_time_creation(
         scope_changed[operation.scope] = True
     scope_tag = _scope_tag(scope_changed["user"], scope_changed["agent"])
     try:
-        results = await apply_memory_operations(user_id, operations)
+        if not await _memory_enabled(user_id):
+            outcome("skipped_disabled")
+            return
+        operation_results = await apply_memory_operations(
+            user_id,
+            operations,
+            source_conversation_id=conversation_id,
+        )
     except ValueError as e:
         # Deterministic LLM-output failure (malformed/oversize): retrying produces
         # the same bad output, so it consumes the checkpoint bumped above.
@@ -626,7 +651,7 @@ async def _run_sleep_time_creation(
         await _set_last_creation_count(conversation_id, previous_creation_count)
         raise
 
-    outcome("updated", scope_tag=scope_tag, operations=len(operations), rows=len(results))
+    outcome("updated", scope_tag=scope_tag, operations=len(operations), rows=len(operation_results))
 
 
 def _format_current_memories(memories: list[MemoryData]) -> str:
@@ -641,6 +666,7 @@ def _format_current_memories(memories: list[MemoryData]) -> str:
             f"scope={memory.scope}; "
             f"agent_id={agent_value}; "
             f"kind={memory.kind}; "
+            f"valid_until={json.dumps(iso_or_none(memory.valid_until, assume_utc=True))}; "
             f"content={json.dumps(memory.content)}"
         )
     return "\n".join(lines)
@@ -657,8 +683,21 @@ def _parse_memory_operations(payload: dict[str, Any], *, active_agent_id: str | 
     for index, raw_operation in enumerate(raw_operations):
         if not isinstance(raw_operation, dict):
             raise ValueError(f"operation {index} must be an object")
+        if "valid_until" not in raw_operation:
+            raise ValueError(f"operation {index} valid_until is required")
         scope = raw_operation.get("scope")
         agent_id = raw_operation.get("agent_id")
+        raw_valid_until = raw_operation.get("valid_until")
+        valid_until: datetime | None = None
+        if raw_valid_until is not None:
+            if not isinstance(raw_valid_until, str):
+                raise ValueError(f"operation {index} valid_until must be an ISO 8601 string or null")
+            try:
+                valid_until = datetime.fromisoformat(raw_valid_until)
+            except ValueError as exc:
+                raise ValueError(f"operation {index} valid_until must be ISO 8601") from exc
+            if valid_until.tzinfo is None or valid_until.utcoffset() is None:
+                raise ValueError(f"operation {index} valid_until must include a timezone")
         if scope == "agent":
             if active_agent_id is None:
                 raise ValueError(f"operation {index} cannot use agent scope without an active agent")
@@ -674,6 +713,8 @@ def _parse_memory_operations(payload: dict[str, Any], *, active_agent_id: str | 
                     kind=raw_operation.get("kind"),
                     scope=scope,
                     agent_id=agent_id,
+                    valid_until=valid_until,
+                    set_valid_until=raw_operation.get("action") == "update",
                 )
             )
         except ValueError as exc:

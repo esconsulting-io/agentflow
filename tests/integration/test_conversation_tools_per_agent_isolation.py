@@ -5,7 +5,7 @@ Seeds two conversations for the same user under two distinct agent ids and
 verifies that:
 
   * ``search_past_conversations`` only returns conversations owned by the
-    currently-active agent (as determined by ````).
+    currently-active agent.
   * ``read_conversation`` raises ``ToolError("Conversation not found")``
     when called for another agent's conversation, with the same opaque
     message a missing/foreign-user lookup would produce.
@@ -23,10 +23,11 @@ import uuid
 import pytest
 
 from framework.context.tool_context import clear_context
-from framework.database.connection import get_database
+from framework.database.connection import get_database, set_current_tenant
 from framework.exceptions import ToolError
 from framework.models.agent_models import AgentConfig
 from framework.services.conversation_service import ConversationService
+from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
 from tests.fixtures.principals import canonical_test_user_id, set_full_context_fixture
 
 pytestmark = [
@@ -43,6 +44,25 @@ _TEST_RUN_ID = uuid.uuid4().hex[:6]
 _USER_ID = canonical_test_user_id(f"auth0|isolation_test_{_TEST_RUN_ID}")
 _MAIN_AGENT = f"IsolationMainAgent_{_TEST_RUN_ID}"
 _SUB_AGENT = f"IsolationSubAgent_{_TEST_RUN_ID}"
+
+
+def _set_tool_context(agent_id: str) -> None:
+    set_full_context_fixture(
+        bearer_token=None,
+        tenant_id=os.environ["TENANT"],
+        user_id=_USER_ID,
+        agent_id=agent_id,
+    )
+    set_current_tenant(os.environ["TENANT"])
+
+
+def _runtime(agent_id: str) -> ToolRuntimeContext:
+    return build_tool_runtime_context(
+        call_id=f"isolation-search-{agent_id}",
+        conversation_id=f"isolation-current-{_TEST_RUN_ID}",
+        user_id=_USER_ID,
+        agent_id=agent_id,
+    )
 
 
 def _now_naive() -> datetime:
@@ -122,18 +142,18 @@ async def test_search_past_conversations_only_returns_own_agents_history(seeded_
     sub_id = seeded_two_agent_conversations["sub"]
 
     # As the main test agent: should only see its own conversation.
-    set_full_context_fixture(bearer_token=None, tenant_id=os.environ["TENANT"], user_id=_USER_ID, agent_id=_MAIN_AGENT)
+    _set_tool_context(_MAIN_AGENT)
     try:
-        result = await search_past_conversations("Acme renewal")
+        result = await search_past_conversations("Acme renewal", runtime=_runtime(_MAIN_AGENT))
         assert main_id in result
         assert sub_id not in result
     finally:
         clear_context()
 
     # As the second test agent: mirror image — only its own conversation.
-    set_full_context_fixture(bearer_token=None, tenant_id=os.environ["TENANT"], user_id=_USER_ID, agent_id=_SUB_AGENT)
+    _set_tool_context(_SUB_AGENT)
     try:
-        result = await search_past_conversations("Acme renewal")
+        result = await search_past_conversations("Acme renewal", runtime=_runtime(_SUB_AGENT))
         assert sub_id in result
         assert main_id not in result
     finally:
@@ -147,7 +167,7 @@ async def test_read_conversation_blocks_other_agents_id(seeded_two_agent_convers
     sub_id = seeded_two_agent_conversations["sub"]
 
     # The main test agent reading its own conversation: succeeds.
-    set_full_context_fixture(bearer_token=None, tenant_id=os.environ["TENANT"], user_id=_USER_ID, agent_id=_MAIN_AGENT)
+    _set_tool_context(_MAIN_AGENT)
     try:
         own_result = await read_conversation(main_id)
         assert "[seq:" in own_result or own_result == "[end_of_conversation]"
@@ -161,7 +181,7 @@ async def test_read_conversation_blocks_other_agents_id(seeded_two_agent_convers
         clear_context()
 
     # And mirror image.
-    set_full_context_fixture(bearer_token=None, tenant_id=os.environ["TENANT"], user_id=_USER_ID, agent_id=_SUB_AGENT)
+    _set_tool_context(_SUB_AGENT)
     try:
         with pytest.raises(ToolError) as exc_info:
             await read_conversation(main_id)
@@ -170,21 +190,21 @@ async def test_read_conversation_blocks_other_agents_id(seeded_two_agent_convers
         clear_context()
 
 
-async def test_recall_conversations_for_memory_policy_respects_agent_scope(seeded_two_agent_conversations):
-    """Stage 4 auto-recall must inherit Stage 2's per-agent scoping invariant.
+async def test_auto_recall_conversations_respects_agent_scope(seeded_two_agent_conversations):
+    """Auto-recall must preserve per-agent conversation scoping.
 
-    The Stage 4 ``recall_conversations_for_memory_policy`` wraps the same
+    ``auto_recall_conversations`` wraps the same
     ``ConversationService.search_conversations_for_recall`` the tool uses, so
     a sub-agent's auto-recall can only see conversations it ran — even though
     both agents store conversations under the same user.
     """
-    from app.endpoints.shared import MemoryPolicy, recall_conversations_for_memory_policy
+    from app.endpoints.shared import MemoryPolicy, auto_recall_conversations
 
     main_id = seeded_two_agent_conversations["main"]
     sub_id = seeded_two_agent_conversations["sub"]
     policy = MemoryPolicy(conversation_auto_recall=True, conversation_limit=5, min_score=0.0)
 
-    main_matches = await recall_conversations_for_memory_policy(
+    main_matches = await auto_recall_conversations(
         memory_policy=policy,
         user_id=_USER_ID,
         agent_id=_MAIN_AGENT,
@@ -194,7 +214,7 @@ async def test_recall_conversations_for_memory_policy_respects_agent_scope(seede
     assert main_id in main_ids
     assert sub_id not in main_ids
 
-    sub_matches = await recall_conversations_for_memory_policy(
+    sub_matches = await auto_recall_conversations(
         memory_policy=policy,
         user_id=_USER_ID,
         agent_id=_SUB_AGENT,

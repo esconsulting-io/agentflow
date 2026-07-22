@@ -681,8 +681,8 @@ async def test_chat_endpoint_queues_background_cold_start_summary(monkeypatch):
     monkeypatch.setattr("framework.agents.agent.fire_and_forget", _close_fire_and_forget)
     monkeypatch.setattr("framework.agents.conversation_memory.fire_and_forget", _capture_background_summary)
     monkeypatch.setattr(exec_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
-    monkeypatch.setattr(prep_mod, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
-    monkeypatch.setattr(prep_mod, "recall_conversations_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=None))
     monkeypatch.setattr(
         exec_mod.agent_chat_runtime,
         "start_conversation_run_best_effort",
@@ -844,8 +844,8 @@ async def test_streaming_chat_holds_request_dedup_until_stream_finishes(monkeypa
     monkeypatch.setattr(exec_mod, "_build_runtime_kwargs", _empty_runtime_kwargs)
     monkeypatch.setattr(prep_mod, "_build_request_context", _empty_request_context)
     monkeypatch.setattr(det_mod, "schedule_memory_creation", _noop_schedule_memory_creation)
-    monkeypatch.setattr(prep_mod, "recall_archival_for_memory_policy", AsyncMock(return_value=None))
-    monkeypatch.setattr(prep_mod, "recall_conversations_for_memory_policy", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "auto_recall_archival_memory", AsyncMock(return_value=None))
+    monkeypatch.setattr(prep_mod, "auto_recall_conversations", AsyncMock(return_value=None))
     monkeypatch.setattr(
         exec_mod.agent_chat_runtime,
         "start_conversation_run",

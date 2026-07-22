@@ -16,9 +16,10 @@ from framework.memory.memory_service import (
     MemoryOperation,
     create_memory,
     delete_memory,
-    recall_archival_entries,
+    recall_archival_matches,
 )
 from framework.memory.sleep_time import suppress_memory_creation
+from framework.services.settings_service import SettingsService
 
 MemoryContent = Annotated[
     str,
@@ -49,29 +50,29 @@ MemoryId = Annotated[
 ]
 
 
-def _recall_item(index: int, result: object) -> dict[str, object]:
+def _recall_match_item(index: int, match: object) -> dict[str, object]:
     missing = object()
-    memory_id = getattr(result, "id", missing)
-    content = getattr(result, "content", missing)
-    kind = getattr(result, "kind", missing)
-    scope = getattr(result, "scope", missing)
-    agent_id = getattr(result, "agent_id", missing)
+    memory_id = getattr(match, "id", missing)
+    content = getattr(match, "content", missing)
+    kind = getattr(match, "kind", missing)
+    scope = getattr(match, "scope", missing)
+    agent_id = getattr(match, "agent_id", missing)
     if any(value is missing for value in (memory_id, content, kind, scope, agent_id)):
-        raise ValueError("missing memory result attribute")
+        raise ValueError("missing archival recall match attribute")
     if memory_id is None or content is None or kind is None or scope is None:
-        raise ValueError("memory result has empty required attribute")
+        raise ValueError("archival recall match has empty required attribute")
     if not isinstance(content, str):
-        raise ValueError("memory result has non-string content")
+        raise ValueError("archival recall match has non-string content")
     if kind not in {"core", "archival"}:
-        raise ValueError("memory result has invalid kind")
+        raise ValueError("archival recall match has invalid kind")
     if scope not in {"user", "agent"}:
-        raise ValueError("memory result has invalid scope")
+        raise ValueError("archival recall match has invalid scope")
     # User-scope rows deliberately carry no agent_id; agent-scope rows require
     # the non-empty id validated by the memory service.
     if scope == "agent" and (not isinstance(agent_id, str) or not agent_id):
-        raise ValueError("agent-scope memory result requires agent_id")
+        raise ValueError("agent-scope archival recall match requires agent_id")
     if scope == "user" and agent_id is not None:
-        raise ValueError("user-scope memory result must not include agent_id")
+        raise ValueError("user-scope archival recall match must not include agent_id")
     item: dict[str, object] = {
         "number": index,
         "id": memory_id,
@@ -95,6 +96,12 @@ def _validate_memory_id(raw_memory_id: object, *, tool_name: str, source: str) -
     if str(parsed_memory_id) != memory_id:
         raise ToolError(f"{source} a malformed memory id", tool_name=tool_name)
     return memory_id
+
+
+async def _require_memory_enabled(user_id: str, *, tool_name: str) -> None:
+    settings = await SettingsService().get_settings(user_id)
+    if not settings["capabilities"]["memoryEnabled"]:
+        raise ToolError("Memory is turned off in settings.", tool_name=tool_name)
 
 
 @tool(
@@ -135,6 +142,7 @@ async def save_memory(
     agent_id = get_agent_id() if scope == "agent" else None
     if scope == "agent" and not agent_id:
         raise ToolError("save_memory with scope='agent' requires agent_id context", tool_name="save_memory")
+    await _require_memory_enabled(user_id, tool_name="save_memory")
     try:
         operation = MemoryOperation(action="add", content=content, kind=kind, scope=scope, agent_id=agent_id)
         if operation.content is None or operation.kind is None:
@@ -145,6 +153,7 @@ async def save_memory(
             operation.kind,
             scope=operation.scope,
             agent_id=operation.agent_id,
+            source_conversation_id=runtime.conversation.conversation_id,
         )
     except ValueError as e:
         raise ToolError(f"Memory rejected: {e}.", tool_name="save_memory") from e
@@ -211,16 +220,17 @@ async def recall_memory(query: MemoryQuery = "") -> str:
     user_id = get_user_id()
     if not user_id:
         raise ToolError("recall_memory requires user_id context", tool_name="recall_memory")
-    results = await recall_archival_entries(user_id, query, agent_id=get_agent_id())
-    if results is None:
+    await _require_memory_enabled(user_id, tool_name="recall_memory")
+    matches = await recall_archival_matches(user_id, query, agent_id=get_agent_id())
+    if matches is None:
         return "No memories stored."
-    if not results:
+    if not matches:
         return "No matching memories found."
     # Preserve the service-owned ranking: hybrid relevance for searched queries,
     # scope-then-recency for empty "view all" queries.
     try:
-        items = [_recall_item(index, result) for index, result in enumerate(results, start=1)]
-        payload = json.dumps(items, indent=2)
-    except ValueError as e:
-        raise ToolError("recall_memory received malformed memory result", tool_name="recall_memory") from e
-    return payload
+        items = [_recall_match_item(index, match) for index, match in enumerate(matches, start=1)]
+        serialized_items = json.dumps(items, indent=2)
+    except ValueError as exc:
+        raise ToolError("recall_memory received a malformed archival recall match", tool_name="recall_memory") from exc
+    return serialized_items

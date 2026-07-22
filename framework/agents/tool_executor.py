@@ -52,6 +52,7 @@ from framework.execution.workflow_simulation import (
 )
 from framework.llm.model_registry import normalize_supported_model_id
 from framework.logging.enhanced_logger import get_logger
+from framework.memory.recall import build_archival_recall_metadata
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import (
     USER_INTERACTION_EVENT_TYPES,
@@ -1768,6 +1769,7 @@ class ToolExecutor:
         tool_call_id: str,
         delegated_query: str,
         delegated_query_seq: int,
+        archival_recall_metadata: dict[str, Any] | None,
         start_part_coro: Any | None,
         execution_part_started: bool,
     ) -> tuple[bool, list[tuple[str, BaseException]]]:
@@ -1783,6 +1785,7 @@ class ToolExecutor:
                     root_call_id=context.root_call_id,
                     content=delegated_query,
                     seq=delegated_query_seq,
+                    user_turn_metadata=archival_recall_metadata,
                 ),
             )
         )
@@ -1866,6 +1869,7 @@ class ToolExecutor:
         tool_call_id: str,
         delegated_query: str,
         delegated_query_seq: int,
+        archival_recall_metadata: dict[str, Any] | None,
         start_part_coro: Any | None,
         execution_part_started: bool,
     ) -> asyncio.Task[tuple[bool, list[tuple[str, BaseException]]]] | None:
@@ -1879,6 +1883,7 @@ class ToolExecutor:
                 tool_call_id=tool_call_id,
                 delegated_query=delegated_query,
                 delegated_query_seq=delegated_query_seq,
+                archival_recall_metadata=archival_recall_metadata,
                 start_part_coro=start_part_coro,
                 execution_part_started=execution_part_started,
             )
@@ -2063,11 +2068,17 @@ class ToolExecutor:
             ),
         )
         delegated_query_seq, child_initial_seq = seq_block
+        child_context = batch.request_context.for_child_agent() if batch.request_context is not None else None
+        archival_recall_metadata = build_archival_recall_metadata(
+            child_context.archival_recall_items if child_context is not None else [],
+            owner_user_id=context.user_id,
+        )
         sub_agent_setup_task = self._start_sub_agent_setup_task(
             context=context,
             tool_call_id=tool_call_id,
             delegated_query=delegated_query,
             delegated_query_seq=delegated_query_seq,
+            archival_recall_metadata=archival_recall_metadata,
             start_part_coro=start_part_coro,
             execution_part_started=execution_part_started,
         )
@@ -2123,7 +2134,7 @@ class ToolExecutor:
             "voice": sa_voice_override,
             "style": sa_style_override,
             "verbosity": sa_verbosity_override,
-            "request_context": batch.request_context,
+            "request_context": child_context,
             "mcp_use_user_credential": batch.mcp_use_user_credential,
             "cancellation_token": context.cancellation_token,
             "persist_trace_phases": context.persist_trace_phases,
@@ -2132,6 +2143,7 @@ class ToolExecutor:
             "depth": context.depth + 1,
         }
         dispatch_extra_config = {
+            "request_context": child_context.to_payload() if child_context is not None else None,
             "scoped_history": scoped_history,
             "initial_seq": child_initial_seq,
             "model": sa_model_override,

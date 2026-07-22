@@ -60,6 +60,7 @@ def _patch(settings: dict[str, Any]) -> SettingsPatch:
 
 def test_defaults_include_portable_client_and_memory_preferences():
     assert DEFAULT_SETTINGS["general"]["showReasoning"] is True
+    assert DEFAULT_SETTINGS["capabilities"]["memoryEnabled"] is True
     assert DEFAULT_SETTINGS["capabilities"]["archivalAutoRecall"] is False
     assert DEFAULT_SETTINGS["capabilities"]["conversationAutoRecall"] is False
     assert DEFAULT_SETTINGS["model"]["selectedChatAgentId"] is None

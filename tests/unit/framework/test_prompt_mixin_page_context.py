@@ -377,7 +377,17 @@ async def test_prepare_request_context_strips_parent_prepared_blocks_for_child_a
             ],
             user_prompt_reminder_blocks=[
                 "<background_delegation>MainAgent-only reminder</background_delegation>",
+                "<archival_memory>stale rendered memory</archival_memory>",
                 "<goal_mode>keep me</goal_mode>",
+            ],
+            archival_recall_items=[
+                {
+                    "id": "memory-1",
+                    "content": "The project codename is Indigo Lantern.",
+                    "source_conversation_id": "conv-source",
+                    "scope": "user",
+                    "agent_id": None,
+                }
             ],
             context_snapshots={"TasksAgent": {}},
         ),
@@ -390,6 +400,33 @@ async def test_prepare_request_context_strips_parent_prepared_blocks_for_child_a
     assert prepared.context_blocks_injected == ["page"]
     assert prepared.prepared_runtime_prompt_block_names == []
     assert prepared.user_prompt_prefix_blocks == ["<request_hint>keep me</request_hint>"]
+    assert prepared.user_prompt_reminder_blocks == [
+        "<goal_mode>keep me</goal_mode>",
+        "<archival_memory>\nThe project codename is Indigo Lantern.\n</archival_memory>",
+    ]
+
+
+@pytest.mark.asyncio
+async def test_prepare_request_context_removes_parent_memory_blocks_when_child_recall_is_empty():
+    host = _MixinHost()
+    host.name = "ResearchAgent"
+    host.role = ExecutionType.SUB_AGENT
+    host._db_agent_id = "ResearchAgent"
+
+    prepared = await host._prepare_request_context(
+        RuntimeContext(
+            user_prompt_reminder_blocks=[
+                "<archival_memory>parent-agent-only memory</archival_memory>",
+                "<past_conversations>parent-agent-only conversation</past_conversations>",
+                "<goal_mode>keep me</goal_mode>",
+            ],
+            archival_recall_items=[],
+            context_snapshots={"ResearchAgent": {}},
+        ),
+        ExecutionContext(call_id="child-call", parent_call_id="parent-call"),
+    )
+
+    assert prepared.archival_recall_items == []
     assert prepared.user_prompt_reminder_blocks == ["<goal_mode>keep me</goal_mode>"]
 
 

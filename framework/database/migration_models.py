@@ -1736,6 +1736,8 @@ class Memory(Base):
     agent_id = Column(String(255), nullable=True)
     kind = Column(String(50), nullable=False)
     content = Column(Text, nullable=False)
+    source_conversation_id = Column(String(255), nullable=True)
+    valid_until = Column(DateTime, nullable=True)
     content_tsvector = deferred(
         Column(
             TSVECTOR,

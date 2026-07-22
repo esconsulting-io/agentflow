@@ -49,6 +49,7 @@ from framework.context.tool_context import (
     set_tools,
 )
 from framework.exceptions import ToolExecutionError
+from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType, MessageRole
 from framework.models.executable import (
     USER_INTERACTION_WAIT_START_EVENTS,
@@ -1537,15 +1538,19 @@ async def test_sub_agent_scoped_history_read_failure_blocks_dispatch(
 async def test_sub_agent_first_invocation_keeps_empty_history_fast_path(monkeypatch):
     sub_agent = _CapturingSubAgent(name="ScopedHistoryFirstContactSub", description="test")
     get_history = AsyncMock(return_value=[{"role": "user", "content": "should not load"}])
+    recall_archival = AsyncMock(return_value=[])
+    record_delegated_query = AsyncMock(return_value=None)
 
     monkeypatch.setattr("framework.agents.tool_executor.get_sub_agent_scoped_history_cached", get_history)
+    monkeypatch.setattr("framework.agents.tool_executor.get_user_id", lambda: "auth0|memory-owner")
+    monkeypatch.setattr("framework.memory.memory_service.recall_archival_matches", recall_archival)
     monkeypatch.setattr(
         "framework.agents.tool_executor.ExecutionService.start_execution_part",
         AsyncMock(return_value=None),
     )
     monkeypatch.setattr(
         "framework.agents.tool_executor.ExecutionService.record_delegated_query",
-        AsyncMock(return_value=None),
+        record_delegated_query,
     )
     monkeypatch.setattr(
         "framework.agents.tool_executor.ExecutionService.complete_execution_part",
@@ -1566,6 +1571,7 @@ async def test_sub_agent_first_invocation_keeps_empty_history_fast_path(monkeypa
         root_call_id="agent_call",
         conversation_id="conv_scoped_history_first_contact",
         message_id="m1",
+        user_id="auth0|memory-owner",
         stream=True,
         verbose=False,
         conversation_history=[{"role": MessageRole.USER, "content": "please delegate"}],
@@ -1576,14 +1582,122 @@ async def test_sub_agent_first_invocation_keeps_empty_history_fast_path(monkeypa
         arguments=json.dumps({"message": "please inspect this", "blocking": True}),
     )
 
-    async for _event in executor.execute(tool_calls=[tool_call], context=ctx, content=""):
+    request_context = RuntimeContext(
+        archival_recall_items=[
+            {
+                "id": "memory-1",
+                "content": "The project codename is Indigo Lantern.",
+                "source_conversation_id": "conv-source",
+                "scope": "user",
+                "agent_id": None,
+            },
+            {
+                "id": "memory-parent-agent",
+                "content": "Only the parent agent may use this memory.",
+                "source_conversation_id": "conv-parent-source",
+                "scope": "agent",
+                "agent_id": "ParentAgent",
+            },
+        ]
+    )
+
+    async for _event in executor.execute(
+        tool_calls=[tool_call],
+        context=ctx,
+        content="",
+        request_context=request_context,
+    ):
         pass
 
     assert sub_agent.run_count == 1
+    # Nested agents reuse the root request's archival recall items. They do
+    # not perform another embedding/search/database recall of their own.
+    recall_archival.assert_not_awaited()
     assert sub_agent.run_kwargs is not None
+    child_context = sub_agent.run_kwargs["request_context"]
+    assert child_context.archival_recall_items == [request_context.archival_recall_items[0]]
+    assert len(request_context.archival_recall_items) == 2
     assert sub_agent.run_kwargs["conversation_history"] == []
     get_history.assert_not_awaited()
+    assert record_delegated_query.await_args.kwargs["user_turn_metadata"] == {
+        "archival_recall": {
+            "owner_user_id": "auth0|memory-owner",
+            "count": 1,
+            "memories": [
+                {
+                    "id": "memory-1",
+                    "content": "The project codename is Indigo Lantern.",
+                    "source_conversation_id": "conv-source",
+                }
+            ],
+        }
+    }
     assert ctx.get_custom_metrics()["sub_agent_scoped_history_empty_fast_path"] is True
+
+
+@pytest.mark.asyncio
+async def test_sub_agent_dispatch_removes_parent_agent_only_recall_from_blocking_and_background_paths():
+    sub_agent = _CapturingSubAgent(name="RecallIsolationSub", description="test")
+    executor = _CapturingToolExecutor(
+        tool_manager=_SingleToolManager(sub_agent),  # type: ignore[arg-type]
+        memory_manager=_StubMemoryManager(),  # type: ignore[arg-type]
+        agent_name="ParentAgent",
+    )
+    request_context = RuntimeContext(
+        archival_recall_items=[
+            {
+                "id": "memory-parent-agent",
+                "content": "Only the parent agent may use this memory.",
+                "source_conversation_id": "conv-parent-source",
+                "scope": "agent",
+                "agent_id": "ParentAgent",
+            }
+        ],
+        user_prompt_reminder_blocks=[
+            "<archival_memory>Only the parent agent may use this memory.</archival_memory>",
+            "<goal_mode>keep me</goal_mode>",
+        ],
+    )
+    batch = _ToolCallBatch(
+        context=_make_context(call_id="parent-call", root_call_id="parent-call"),
+        event_queue=asyncio.Queue(),
+        tool_results={},
+        tool_request_part_seqs={},
+        tool_response_part_seqs={},
+        history_cutoff_seq=0,
+        completed_count=0,
+        expected_tools=1,
+        params=LLMCallOverrides(),
+        mcp_use_user_credential=False,
+        request_context=request_context,
+        turn_reasoning_items=None,
+        turn_reasoning_anchor_call_id=None,
+    )
+
+    make_runner, background_config, setup_task = await executor._build_sub_agent_runner(
+        batch,
+        sub_agent=sub_agent,
+        tool_name=sub_agent.name,
+        tool_call_id="child-call",
+        raw_args=json.dumps({"message": "research this", "blocking": True}),
+        tool_args={"message": "research this", "blocking": True},
+        sub_agent_control_field_names=frozenset({"blocking"}),
+        start_part_coro=None,
+        execution_part_started=False,
+    )
+
+    assert setup_task is None
+    background_context = RuntimeContext.from_payload(background_config["request_context"])
+    assert background_context.archival_recall_items == []
+    assert background_context.user_prompt_reminder_blocks == ["<goal_mode>keep me</goal_mode>"]
+
+    async for _event in make_runner():
+        pass
+    assert sub_agent.run_kwargs is not None
+    blocking_context = sub_agent.run_kwargs["request_context"]
+    assert blocking_context.archival_recall_items == []
+    assert blocking_context.user_prompt_reminder_blocks == ["<goal_mode>keep me</goal_mode>"]
+    assert request_context.archival_recall_items[0]["content"] == "Only the parent agent may use this memory."
 
 
 class _TerminalResultTool:

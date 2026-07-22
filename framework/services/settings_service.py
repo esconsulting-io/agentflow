@@ -55,6 +55,7 @@ class AppearanceSettingsPatch(_SettingsSectionPatch):
 
 
 class CapabilitiesSettingsPatch(_SettingsSectionPatch):
+    memory_enabled: bool = Field(default=True, alias="memoryEnabled")
     enable_reflection: bool = Field(default=False, alias="enableReflection")
     archival_auto_recall: bool = Field(default=False, alias="archivalAutoRecall")
     conversation_auto_recall: bool = Field(default=False, alias="conversationAutoRecall")
@@ -172,6 +173,7 @@ class AppearanceSettings(_SettingsSectionPatch):
 
 
 class CapabilitiesSettings(_SettingsSectionPatch):
+    memory_enabled: bool = Field(alias="memoryEnabled")
     enable_reflection: bool = Field(alias="enableReflection")
     archival_auto_recall: bool = Field(alias="archivalAutoRecall")
     conversation_auto_recall: bool = Field(alias="conversationAutoRecall")

@@ -737,6 +737,9 @@ class ConversationService:
         limit: int = 5,
         min_score: float = 0.0,
         exclude_origin_type: str | None = None,
+        exclude_conversation_id: str | None = None,
+        started_after: datetime | None = None,
+        started_before: datetime | None = None,
     ) -> list[ConversationRecallMatch]:
         """FTS-rank past conversations for the recall tool layer.
 
@@ -752,6 +755,9 @@ class ConversationService:
             limit=limit,
             min_score=min_score,
             exclude_origin_type=exclude_origin_type,
+            exclude_conversation_id=exclude_conversation_id,
+            started_after=started_after,
+            started_before=started_before,
         )
 
     @staticmethod

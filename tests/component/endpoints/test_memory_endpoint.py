@@ -41,6 +41,8 @@ def _make_memory(
     *,
     scope: str = "user",
     agent_id: str | None = None,
+    source_conversation_id: str | None = None,
+    valid_until: datetime | None = None,
 ) -> SimpleNamespace:
     now = datetime.now(timezone.utc)
     return SimpleNamespace(
@@ -50,6 +52,8 @@ def _make_memory(
         scope=scope,
         agent_id=agent_id,
         owner_user_id=canonical_test_user_id("auth0|user_test"),
+        source_conversation_id=source_conversation_id,
+        valid_until=valid_until,
         created_at=now,
         updated_at=now,
     )
@@ -118,6 +122,8 @@ def test_list_memories_applies_spa_all_scope_pagination_filters():
                 "content": "agent fact",
                 "scope": "agent",
                 "agent_id": "ResearchAgent",
+                "source_conversation_id": None,
+                "valid_until": None,
                 "created_at": rows[0].created_at.isoformat(),
                 "updated_at": rows[0].updated_at.isoformat(),
             }
@@ -150,7 +156,12 @@ def test_create_memory_delegates_to_service():
     assert response.status_code == 201
     assert response.json()["content"] == "new fact"
     mock_create.assert_awaited_once_with(
-        canonical_test_user_id("auth0|user_test"), "new fact", "core", scope="user", agent_id=None
+        canonical_test_user_id("auth0|user_test"),
+        "new fact",
+        "core",
+        scope="user",
+        agent_id=None,
+        valid_until=None,
     )
 
 
@@ -169,8 +180,62 @@ def test_create_agent_memory_delegates_scope_to_service():
     assert response.json()["scope"] == "agent"
     assert response.json()["agent_id"] == "agent-x"
     mock_create.assert_awaited_once_with(
-        canonical_test_user_id("auth0|user_test"), "agent fact", "archival", scope="agent", agent_id="agent-x"
+        canonical_test_user_id("auth0|user_test"),
+        "agent fact",
+        "archival",
+        scope="agent",
+        agent_id="agent-x",
+        valid_until=None,
     )
+
+
+def test_create_archival_memory_preserves_instant_and_returns_utc_offset():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    new_memory = _make_memory(
+        "archival",
+        "temporary fact",
+        valid_until=datetime(2026, 8, 1, 16),
+    )
+
+    with patch.object(memory, "create_memory", new=AsyncMock(return_value=new_memory)) as mock_create:
+        response = client.post(
+            "/memories",
+            json={
+                "kind": "archival",
+                "content": "temporary fact",
+                "valid_until": "2026-08-01T12:00:00-04:00",
+            },
+        )
+
+    assert response.status_code == 201
+    assert response.json()["valid_until"] == "2026-08-01T16:00:00+00:00"
+    mock_create.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"),
+        "temporary fact",
+        "archival",
+        scope="user",
+        agent_id=None,
+        valid_until=datetime.fromisoformat("2026-08-01T12:00:00-04:00"),
+    )
+
+
+def test_create_archival_memory_rejects_naive_valid_until():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+
+    with patch.object(memory, "create_memory", new=AsyncMock()) as mock_create:
+        response = client.post(
+            "/memories",
+            json={
+                "kind": "archival",
+                "content": "temporary fact",
+                "valid_until": "2026-08-01T12:00:00",
+            },
+        )
+
+    assert response.status_code == 422
+    mock_create.assert_not_awaited()
 
 
 def test_patch_memory_updates_existing_row():
@@ -188,6 +253,52 @@ def test_patch_memory_updates_existing_row():
         TEST_MEMORY_ID,
         content="updated fact",
         kind="archival",
+        valid_until=None,
+        set_valid_until=False,
+    )
+
+
+def test_patch_memory_sets_valid_until():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    valid_until = datetime(2026, 8, 1, 12, 0, tzinfo=timezone.utc)
+    updated = _make_memory("archival", "temporary fact", valid_until=valid_until)
+
+    with patch.object(memory, "update_memory", new=AsyncMock(return_value=updated)) as mock_update:
+        response = client.patch(
+            f"/memories/{TEST_MEMORY_ID}",
+            json={"valid_until": valid_until.isoformat()},
+        )
+
+    assert response.status_code == 200
+    assert response.json()["valid_until"] == valid_until.isoformat()
+    mock_update.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"),
+        TEST_MEMORY_ID,
+        content=None,
+        kind=None,
+        valid_until=valid_until,
+        set_valid_until=True,
+    )
+
+
+def test_patch_memory_clears_valid_until():
+    app = _build_test_app(_test_user)
+    client = TestClient(app)
+    updated = _make_memory("archival", "temporary fact", valid_until=None)
+
+    with patch.object(memory, "update_memory", new=AsyncMock(return_value=updated)) as mock_update:
+        response = client.patch(f"/memories/{TEST_MEMORY_ID}", json={"valid_until": None})
+
+    assert response.status_code == 200
+    assert response.json()["valid_until"] is None
+    mock_update.assert_awaited_once_with(
+        canonical_test_user_id("auth0|user_test"),
+        TEST_MEMORY_ID,
+        content=None,
+        kind=None,
+        valid_until=None,
+        set_valid_until=True,
     )
 
 
@@ -221,7 +332,7 @@ def test_recall_memory_returns_lightweight_metadata():
 
     with patch.object(
         memory,
-        "recall_archival_entries",
+        "recall_archival_matches",
         new=AsyncMock(
             return_value=[
                 SimpleNamespace(
@@ -231,6 +342,8 @@ def test_recall_memory_returns_lightweight_metadata():
                     kind="archival",
                     scope="user",
                     agent_id=None,
+                    source_conversation_id="conv-source",
+                    valid_until=None,
                     updated_at=updated_at,
                 )
             ]
@@ -247,6 +360,8 @@ def test_recall_memory_returns_lightweight_metadata():
             "kind": "archival",
             "scope": "user",
             "agent_id": None,
+            "source_conversation_id": "conv-source",
+            "valid_until": None,
             "updated_at": updated_at.isoformat(),
         }
     ]
@@ -257,7 +372,7 @@ def test_recall_memory_rejects_oversized_query():
     app = _build_test_app(_test_user)
     client = TestClient(app)
 
-    with patch.object(memory, "recall_archival_entries", new=AsyncMock()) as mock_recall:
+    with patch.object(memory, "recall_archival_matches", new=AsyncMock()) as mock_recall:
         response = client.post(
             "/memories/recall",
             json={"query": "x" * (memory.MAX_MEMORY_QUERY_CHARS + 1)},

@@ -374,12 +374,14 @@ class TimelineBuilder:
         attachments: list[Any] | None = None,
         conversation_metadata: dict[str, Any] | None = None,
         runs_by_message_id: dict[str, ConversationRunData] | None = None,
+        memory_recall_viewer_user_id: str | None = None,
     ) -> None:
         self._parts = parts
         self._metrics = metrics
         self._attachments = attachments or []
         self._conversation_metadata = conversation_metadata or {}
         self._runs_by_message_id = runs_by_message_id or {}
+        self._memory_recall_viewer_user_id = memory_recall_viewer_user_id
 
         # Lookup tables built during _prepare()
         self._attachments_by_id: dict[str, list[dict[str, Any]]] = {}
@@ -558,6 +560,48 @@ class TimelineBuilder:
     # Phase 3: Build execution event trees
     # ------------------------------------------------------------------
 
+    def _memory_recall_content(self, part: ConversationPartData | None) -> dict[str, Any] | None:
+        if part is None or not isinstance(part.enrichment_data, dict):
+            return None
+        recall_metadata = part.enrichment_data.get("archival_recall")
+        if not isinstance(recall_metadata, dict):
+            return None
+        if (
+            self._memory_recall_viewer_user_id is None
+            or recall_metadata.get("owner_user_id") != self._memory_recall_viewer_user_id
+        ):
+            return None
+        return {
+            "count": recall_metadata["count"],
+            "memories": recall_metadata["memories"],
+        }
+
+    def _build_memory_recall_event(
+        self,
+        part: ConversationPartData | None,
+        *,
+        call_id: str | None,
+        parent_call_id: str | None,
+        root_call_id: str | None,
+        seq: int,
+        call_name: str,
+    ) -> dict[str, Any] | None:
+        recall_content = self._memory_recall_content(part)
+        if recall_content is None:
+            return None
+        return {
+            "type": "delta",
+            "call_id": call_id,
+            "parent_call_id": parent_call_id,
+            "root_call_id": root_call_id,
+            "content": recall_content,
+            "metadata": {"content_type": "memory_recall", "show_in_timeline": True},
+            "timestamp": part.started_at.isoformat() if part and part.started_at else None,
+            "call_type": "agent",
+            "call_name": call_name,
+            "seq": seq,
+        }
+
     def _build_tool_events(
         self,
         ep: ConversationPartData,
@@ -653,6 +697,19 @@ class TimelineBuilder:
             for child in sorted(self._children_by_parent[ep.call_id], key=self._child_sort_key):
                 child_extra = child.extra_metadata
                 interaction_event_type = _interaction_event_type(child_extra, part=child)
+
+                if child.part_type == "user":
+                    memory_recall_event = self._build_memory_recall_event(
+                        child,
+                        call_id=ep.call_id,
+                        parent_call_id=ep.parent_call_id,
+                        root_call_id=ep.root_call_id or ep.call_id,
+                        seq=seq_cursor,
+                        call_name=ep.tool_name or display_label or "Agent",
+                    )
+                    if memory_recall_event is not None:
+                        events.append(memory_recall_event)
+                        seq_cursor += 1
 
                 if child.part_type == AGENT_TEXT_PART_TYPE and interaction_event_type is not None:
                     events.append(
@@ -801,17 +858,15 @@ class TimelineBuilder:
 
             # Emit user message
             user_msg = self._build_user_message(user_part)
-            if user_msg is not None:
-                if user_msg.get("_hide_user"):
-                    user_part = None
-                else:
-                    ui_messages.append(user_msg)
+            if user_msg is not None and not user_msg.get("_hide_user"):
+                ui_messages.append(user_msg)
 
             if not all_agent_parts:
                 continue
 
             # Build assistant message with unifiedEvents
             asst_msg = self._build_assistant_message(
+                user_part,
                 all_agent_parts,
                 agent_parts,
                 reasoning_agent_parts,
@@ -911,6 +966,7 @@ class TimelineBuilder:
 
     def _build_assistant_message(
         self,
+        user_part: ConversationPartData | None,
         all_agent_parts: list[ConversationPartData],
         agent_parts: list[ConversationPartData],
         reasoning_agent_parts: list[ConversationPartData],
@@ -949,6 +1005,7 @@ class TimelineBuilder:
             direct_interaction_parts = [p for p in root_children if _is_interaction_projection_part(p)]
 
         unified_events = self._build_unified_events(
+            user_part,
             root_call_id,
             all_agent_parts,
             exec_parts,
@@ -1029,6 +1086,7 @@ class TimelineBuilder:
 
     def _build_unified_events(
         self,
+        user_part: ConversationPartData | None,
         root_call_id: str | None,
         all_agent_parts: list[ConversationPartData],
         exec_parts: list[ConversationPartData],
@@ -1040,6 +1098,14 @@ class TimelineBuilder:
         unified_events: list[dict[str, Any]] = []
         has_nested_events = bool(exec_parts or direct_interaction_parts)
         root_started_at, root_completed_at, root_duration_ms = self._root_agent_bounds(all_agent_parts, exec_parts)
+        memory_recall_event = self._build_memory_recall_event(
+            user_part,
+            call_id=root_call_id,
+            parent_call_id=None,
+            root_call_id=root_call_id,
+            seq=user_part.seq if user_part and user_part.seq is not None else 0,
+            call_name="Assistant",
+        )
 
         # Agent START event
         if root_call_id and (has_nested_events or len(all_agent_parts) > 1):
@@ -1047,6 +1113,8 @@ class TimelineBuilder:
             all_seqs = [ap.seq for ap in all_agent_parts if ap.seq is not None]
             all_seqs.extend(ep.seq for ep in exec_parts if ep.seq is not None)
             all_seqs.extend(p.seq for p in direct_interaction_parts if p.seq is not None)
+            if memory_recall_event is not None:
+                all_seqs.append(memory_recall_event["seq"])
             min_seq = min(all_seqs) if all_seqs else (first_part.seq if first_part.seq else 0)
             agent_start_seq = min_seq - 1 if min_seq > 0 else 0
             unified_events.append(
@@ -1065,6 +1133,9 @@ class TimelineBuilder:
                     "seq": agent_start_seq,
                 }
             )
+
+        if memory_recall_event is not None:
+            unified_events.append(memory_recall_event)
 
         # Agent text, reasoning, and durable agent-local events
         for ap in all_agent_parts:

@@ -105,7 +105,7 @@ from framework.memory.recall import (
     ARCHIVAL_SCOPE_CANDIDATES_SQL,
     ARCHIVAL_SCOPE_NEAREST_SQL,
     ARCHIVAL_VECTOR_SQL,
-    ArchivalMemoryMatch,
+    ArchivalRecallMatch,
     fuse_archival_matches,
     vector_literal,
 )
@@ -4082,6 +4082,8 @@ class PostgreSQLDatabase(
         content: str,
         *,
         content_embedding: list[float] | None = None,
+        source_conversation_id: str | None = None,
+        valid_until: datetime | None = None,
     ) -> MemoryData:
         """Create a memory row, storing ``content_embedding`` for archival rows."""
         try:
@@ -4093,6 +4095,8 @@ class PostgreSQLDatabase(
                     agent_id=agent_id,
                     kind=kind,
                     content=content,
+                    source_conversation_id=source_conversation_id,
+                    valid_until=valid_until,
                     created_at=now,
                     updated_at=now,
                 )
@@ -4114,6 +4118,9 @@ class PostgreSQLDatabase(
         content: str | None = None,
         kind: str | None = None,
         content_embedding: list[float] | None = None,
+        source_conversation_id: str | None = None,
+        valid_until: datetime | None = None,
+        set_valid_until: bool = False,
     ) -> MemoryData | None:
         """Update an active memory by id, rewriting its ``content_embedding``."""
         try:
@@ -4137,9 +4144,14 @@ class PostgreSQLDatabase(
                     row.content = content
                 if kind is not None:
                     row.kind = kind
+                if source_conversation_id is not None:
+                    row.source_conversation_id = source_conversation_id
+                if set_valid_until:
+                    row.valid_until = valid_until
                 row.updated_at = utc_now_naive()
                 await session.flush()
-                await self._write_memory_embeddings(session, owner_user_id, [(row.id, content_embedding)])
+                if content is not None or kind is not None:
+                    await self._write_memory_embeddings(session, owner_user_id, [(row.id, content_embedding)])
                 await session.commit()
                 return self._memory_to_data(row)
         except SQLAlchemyError as e:
@@ -4306,6 +4318,8 @@ class PostgreSQLDatabase(
                             agent_id=operation.agent_id,
                             kind=operation.kind,
                             content=operation.content,
+                            source_conversation_id=operation.source_conversation_id,
+                            valid_until=operation.valid_until,
                             created_at=now,
                             updated_at=now,
                         )
@@ -4329,6 +4343,8 @@ class PostgreSQLDatabase(
                                 agent_id=operation.agent_id,
                                 kind=operation.kind,
                                 content=operation.content,
+                                source_conversation_id=operation.source_conversation_id,
+                                valid_until=operation.valid_until,
                                 created_at=now,
                                 updated_at=now,
                             )
@@ -4341,9 +4357,14 @@ class PostgreSQLDatabase(
                             row.content = operation.content
                         if operation.kind is not None:
                             row.kind = operation.kind
+                        if operation.source_conversation_id is not None:
+                            row.source_conversation_id = operation.source_conversation_id
+                        if operation.set_valid_until:
+                            row.valid_until = operation.valid_until
                         row.updated_at = now
                         result_rows.append(row)
-                        embedding_writes.append((row, operation.content_embedding))
+                        if operation.content is not None or operation.kind is not None:
+                            embedding_writes.append((row, operation.content_embedding))
                     elif operation.action == "delete":
                         if operation.id is None:
                             raise ValueError("delete memory operation requires id")
@@ -4374,6 +4395,8 @@ class PostgreSQLDatabase(
             agent_id=row.agent_id,
             kind=row.kind,
             content=row.content,
+            source_conversation_id=row.source_conversation_id,
+            valid_until=row.valid_until,
             created_at=row.created_at,
             updated_at=row.updated_at,
             deleted_at=row.deleted_at,
@@ -4388,7 +4411,7 @@ class PostgreSQLDatabase(
         limit: int,
         min_score: float = 0.0,
         query_embedding: list[float] | None = None,
-    ) -> list[ArchivalMemoryMatch] | None:
+    ) -> list[ArchivalRecallMatch] | None:
         """Rank archival memories for ``user_id`` by hybrid (vector + FTS) recall.
 
         ``limit`` is required and must be a positive integer; callers own their
@@ -4425,6 +4448,7 @@ class PostgreSQLDatabase(
                         Memory.owner_user_id == user_id,
                         Memory.kind == "archival",
                         Memory.deleted_at.is_(None),
+                        or_(Memory.valid_until.is_(None), Memory.valid_until > utc_now_naive()),
                     )
                     .where(scope_filter)
                 )
@@ -4436,9 +4460,9 @@ class PostgreSQLDatabase(
                 hybrid = bool(search_text) and query_embedding is not None
                 candidate_limit = limit * candidate_multiplier if hybrid else limit
 
-                def _rows_to_matches(rows) -> list[ArchivalMemoryMatch]:
+                def _rows_to_matches(rows) -> list[ArchivalRecallMatch]:
                     return [
-                        ArchivalMemoryMatch(
+                        ArchivalRecallMatch(
                             id=row["id"],
                             scope=row["scope"],
                             agent_id=row["agent_id"],
@@ -4450,6 +4474,8 @@ class PostgreSQLDatabase(
                             # silently coerce to 0.0.
                             score=float(row["score"]),
                             updated_at=row["updated_at"],
+                            source_conversation_id=row["source_conversation_id"],
+                            valid_until=row["valid_until"],
                         )
                         for row in rows
                     ]
@@ -4551,6 +4577,8 @@ class PostgreSQLDatabase(
                         agent_id=row["agent_id"],
                         kind=row["kind"],
                         content=row["content"],
+                        source_conversation_id=row["source_conversation_id"],
+                        valid_until=row["valid_until"],
                         created_at=row["created_at"],
                         updated_at=row["updated_at"],
                         deleted_at=row["deleted_at"],

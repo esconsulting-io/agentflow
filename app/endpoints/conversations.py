@@ -993,6 +993,7 @@ def _build_timeline_from_parts(
     attachments: list[Any] | None = None,
     conversation_metadata: dict[str, Any] | None = None,
     runs: list[ConversationRunData] | None = None,
+    memory_recall_viewer_user_id: str | None = None,
 ) -> list[dict[str, Any]]:
     """Build UI-ready messages from conversation_parts rows.
 
@@ -1005,6 +1006,7 @@ def _build_timeline_from_parts(
         attachments,
         conversation_metadata,
         runs_by_message_id,
+        memory_recall_viewer_user_id=memory_recall_viewer_user_id,
     ).build()
 
 
@@ -1391,6 +1393,7 @@ async def _build_conversation_stream_snapshot(
         attachments=attachments,
         conversation_metadata=conversation.metadata,
         runs=runs,
+        memory_recall_viewer_user_id=user_id,
     )
     streaming_parts = [part for part in parts if _is_streaming_conversation_part(part)]
     pending_execution_parts = [part for part in parts if _is_pending_execution_part(part)]
@@ -2600,6 +2603,7 @@ async def get_conversation_timeline(
         attachments=attachments,
         conversation_metadata=conversation.metadata,
         runs=runs,
+        memory_recall_viewer_user_id=current_user.user_id,
     )
 
     conversation_payload = _conversation_metadata_payload(conversation)

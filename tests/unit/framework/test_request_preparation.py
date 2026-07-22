@@ -348,6 +348,17 @@ def test_runtime_context_helpers_centralize_private_prompt_state():
     context.set_context_snapshots({"MainAgent": {"company_context": "<company>Acme</company>"}, "timeout": None})
     context.set_prepared_runtime_prompt_block_names(["company_context"])
     context.set_agent_response_preferences({"voice": "warm"})
+    context.set_archival_recall_items(
+        [
+            {
+                "id": "memory-1",
+                "content": "The project codename is Indigo Lantern.\n",
+                "source_conversation_id": "conv-source",
+                "scope": "user",
+                "agent_id": None,
+            }
+        ]
+    )
     context.preparation_timings_ms = {"history": 12, "prompt_blocks": 34.5}
     context.latency_timings_ms = {"request_to_agent_run": 80, "prep_to_agent_run": 5.5}
     copied = context.copy()
@@ -372,6 +383,7 @@ def test_runtime_context_helpers_centralize_private_prompt_state():
     assert context.agent_response_preferences == {"voice": "warm"}
     assert restored.preparation_timings_ms == {"history": 12.0, "prompt_blocks": 34.5}
     assert restored.latency_timings_ms == {"request_to_agent_run": 80.0, "prep_to_agent_run": 5.5}
+    assert restored.archival_recall_items == context.archival_recall_items
 
 
 def test_runtime_context_strips_prepared_prompt_state_for_child_reuse():
@@ -489,6 +501,35 @@ def test_runtime_context_from_payload_rejects_malformed_nested_values():
 
     with pytest.raises(ValueError, match="preparation_timings_ms.history.*number"):
         RuntimeContext.from_payload({"preparation_timings_ms": {"history": "12"}})
+
+    with pytest.raises(ValueError, match=r"archival_recall_items\[0\].source_conversation_id.*trimmed string or null"):
+        RuntimeContext.from_payload(
+            {
+                "archival_recall_items": [
+                    {
+                        "id": "memory-1",
+                        "content": "A valid memory.",
+                        "source_conversation_id": " conv-source ",
+                        "scope": "user",
+                        "agent_id": None,
+                    }
+                ]
+            }
+        )
+
+    with pytest.raises(ValueError, match="archival recall item fields must be exactly"):
+        RuntimeContext.from_payload(
+            {
+                "archival_recall_items": [
+                    {
+                        "id": "memory-1",
+                        "content": "A valid memory.",
+                        "scope": "user",
+                        "agent_id": None,
+                    }
+                ]
+            }
+        )
 
 
 def test_runtime_context_constructor_enforces_same_contract():

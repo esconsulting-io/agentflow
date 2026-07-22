@@ -18,12 +18,12 @@ from app.endpoints.shared import (
     ERROR_CODE_SEQ_RESERVATION_EXHAUSTED,
     BaseAgentRequest,
     MemoryPolicy,
-    _inject_memory_reminders,
+    _add_memory_recall_to_turn,
+    auto_recall_archival_memory,
+    auto_recall_conversations,
     conflict_error,
     logger,
     prompt_block_payloads_for_principal,
-    recall_archival_for_memory_policy,
-    recall_conversations_for_memory_policy,
 )
 from app.middleware.auth0_middleware import AuthenticatedPrincipal
 from config.settings import (
@@ -65,6 +65,7 @@ from framework.goals.turn_context import (
 from framework.knowledge.multi_kb_search import search_knowledge_bases_by_ids
 from framework.knowledge.query_media import build_retrieval_query_text
 from framework.knowledge.search_models import SearchParams
+from framework.memory.recall import build_archival_recall_items
 from framework.observability.metrics import safe_histogram, safe_increment
 from framework.prompts.block_registry import prompt_block_registry
 from framework.prompts.context_aggregation import build_llm_input_with_context_tags, build_turn_input_artifact
@@ -414,7 +415,7 @@ async def _persist_user_message(
     seq: int,
     log_label: str,
     root_call_id: str | None = None,
-    enrichment_data: dict[str, Any] | None = None,
+    user_turn_metadata: dict[str, Any] | None = None,
     extra_metadata: dict[str, Any] | None = None,
     turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
@@ -428,8 +429,8 @@ async def _persist_user_message(
             "part_id": message_id,
             "root_call_id": root_call_id,
         }
-        if enrichment_data is not None:
-            add_message_kwargs["enrichment_data"] = enrichment_data
+        if user_turn_metadata is not None:
+            add_message_kwargs["enrichment_data"] = user_turn_metadata
         if extra_metadata is not None:
             add_message_kwargs["extra_metadata"] = extra_metadata
         if turn_input is not None:
@@ -495,7 +496,7 @@ async def _reserve_seq_and_persist_user_message(
     content: str,
     log_label: str,
     root_call_id: str | None = None,
-    enrichment_data: dict[str, Any] | None = None,
+    user_turn_metadata: dict[str, Any] | None = None,
     extra_metadata: dict[str, Any] | None = None,
     turn_input: dict[str, Any] | None = None,
     attachment_ids: list[str] | None = None,
@@ -524,7 +525,7 @@ async def _reserve_seq_and_persist_user_message(
                     seq=seq_to_persist,
                     log_label=log_label,
                     root_call_id=root_call_id,
-                    enrichment_data=enrichment_data,
+                    user_turn_metadata=user_turn_metadata,
                     extra_metadata=extra_metadata,
                     turn_input=turn_input,
                     attachment_ids=attachment_ids,
@@ -805,7 +806,7 @@ def _prepare_enriched_llm_input(
         request.model = get_default_vision_model()
 
     llm_input = message if message is not None else request.message
-    enrichment_data: dict[str, Any] | None = None
+    user_turn_metadata: dict[str, Any] | None = None
     if kb_results or file_contents or all_entities:
         packed = build_llm_input_with_context_tags(
             message=llm_input,
@@ -814,8 +815,8 @@ def _prepare_enriched_llm_input(
             entities=all_entities,
         )
         llm_input = packed.llm_input
-        enrichment_data = packed.enrichment_data
-    return llm_input, enrichment_data, has_images
+        user_turn_metadata = packed.enrichment_data
+    return llm_input, user_turn_metadata, has_images
 
 
 def _select_chat_vision_payload_inclusion(
@@ -1183,19 +1184,21 @@ async def _rebuild_chat_history_for_request(
     return [], preloaded_last_response, conversation_origin_type
 
 
-async def _recall_conversations_for_prompt(
+async def _build_conversation_recall_body(
     *,
     memory_policy: MemoryPolicy,
     user_id: str,
-    agent_id: str | None,
+    agent_id: str,
     query: str,
+    exclude_conversation_id: str | None,
     gather_label: str,
 ) -> str | None:
-    matches = await recall_conversations_for_memory_policy(
+    matches = await auto_recall_conversations(
         memory_policy=memory_policy,
         user_id=user_id,
         agent_id=agent_id,
         query=query,
+        exclude_conversation_id=exclude_conversation_id,
         timeout_sec=_GATHER_TIMEOUT_CONVERSATION_RECALL,
         label=f"{gather_label} conversation_recall",
     )
@@ -1436,7 +1439,7 @@ async def _prepare_agent_chat_run(
     archival_recall_task = (
         create_preparation_task(
             "archival_recall",
-            recall_archival_for_memory_policy(
+            auto_recall_archival_memory(
                 memory_policy=memory_policy,
                 user_id=current_user.user_id,
                 message=model_message,
@@ -1451,11 +1454,12 @@ async def _prepare_agent_chat_run(
     conversation_recall_task = (
         create_preparation_task(
             "conversation_recall",
-            _recall_conversations_for_prompt(
+            _build_conversation_recall_body(
                 memory_policy=memory_policy,
                 user_id=current_user.user_id,
                 agent_id=agent_db_id,
                 query=model_message,
+                exclude_conversation_id=conversation_id,
                 gather_label=gather_label,
             ),
         )
@@ -1526,7 +1530,7 @@ async def _prepare_agent_chat_run(
         prompt_block_sources,
         _reserved_seq,
     ) = gathered[: len(fixed_tasks)]
-    archival_recall_results = archival_recall_task.result() if archival_recall_task is not None else None
+    archival_recall_matches = archival_recall_task.result() if archival_recall_task is not None else None
     conversation_recall_body = conversation_recall_task.result() if conversation_recall_task is not None else None
 
     (
@@ -1576,7 +1580,7 @@ async def _prepare_agent_chat_run(
     if request.attachment_ids and not file_contents:
         raise HTTPException(status_code=400, detail="No valid attachments found")
 
-    llm_input, enrichment_data, has_images = _prepare_enriched_llm_input(
+    llm_input, user_turn_metadata, has_images = _prepare_enriched_llm_input(
         request,
         message=model_message,
         kb_results=kb_results,
@@ -1584,18 +1588,20 @@ async def _prepare_agent_chat_run(
         all_entities=all_entities,
     )
 
-    memory_reminder_blocks: list[str] = []
-    enrichment_data = _inject_memory_reminders(
-        archival_recall_results,
+    turn_prompt_reminders: list[str] = []
+    user_turn_metadata = _add_memory_recall_to_turn(
+        archival_recall_matches,
         conversation_recall_body,
-        memory_reminder_blocks,
-        enrichment_data,
+        turn_prompt_reminders,
+        user_turn_metadata,
+        recall_owner_user_id=current_user.user_id,
     )
     context_warning_block = _context_loading_warning_block(context_loading_warnings)
     if context_warning_block is not None:
-        memory_reminder_blocks.append(context_warning_block)
-        enrichment_data = enrichment_data or {}
-        enrichment_data["context_warnings"] = [warning.as_payload() for warning in context_loading_warnings]
+        turn_prompt_reminders.append(context_warning_block)
+        if user_turn_metadata is None:
+            user_turn_metadata = {}
+        user_turn_metadata["context_warnings"] = [warning.as_payload() for warning in context_loading_warnings]
 
     agent_input = build_user_content(
         enriched_text=llm_input,
@@ -1645,6 +1651,8 @@ async def _prepare_agent_chat_run(
         request_context.set_agent_response_preferences(response_preference_overrides)
     if request.memory_policy:
         request_context.set_memory_policy(request.memory_policy.model_dump())
+    if archival_recall_matches:
+        request_context.set_archival_recall_items(build_archival_recall_items(archival_recall_matches))
     raw_prompt_block_overrides = registered_prompt_block_overrides(all_db_prompt_blocks)
     prompt_block_overrides = render_prompt_block_templates(
         raw_prompt_block_overrides,
@@ -1689,8 +1697,8 @@ async def _prepare_agent_chat_run(
         prompt_block_overrides=prompt_block_overrides,
         db_prompt_blocks=db_prompt_blocks,
     )
-    if memory_reminder_blocks:
-        runtime_prompt_groups.add_reminders(memory_reminder_blocks, name_prefix="memory_reminder")
+    if turn_prompt_reminders:
+        runtime_prompt_groups.add_reminders(turn_prompt_reminders, name_prefix="memory_reminder")
     prepared_prompt_block_names = add_prompt_block_groups_to_request_context(
         request_context,
         runtime_prompt_groups,
@@ -1725,7 +1733,7 @@ async def _prepare_agent_chat_run(
         content=request.message,
         log_label=log_label,
         root_call_id=root_call_id,
-        enrichment_data=enrichment_data,
+        user_turn_metadata=user_turn_metadata,
         turn_input=persisted_turn_input,
         attachment_ids=request.attachment_ids,
         reserved_seq_task=seq_reservation_task,
