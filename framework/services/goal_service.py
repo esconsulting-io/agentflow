@@ -17,7 +17,7 @@ from framework.database.connection import get_database
 from framework.goals.conversation_markers import (
     GOAL_MARKER_SOURCE_TYPE,
     goal_attention_marker_id,
-    goal_attention_marker_projection,
+    goal_attention_marker_kind,
     goal_attention_marker_value,
     goal_user_attention_marker_kind,
 )
@@ -2964,8 +2964,8 @@ class GoalService:
         resolve_when_absent: bool = True,
     ) -> None:
         marker_id = goal_attention_marker_id(goal.id)
-        projection = goal_attention_marker_projection(goal, marker_kind=marker_kind)
-        if projection is None:
+        projected_kind = goal_attention_marker_kind(goal, marker_kind=marker_kind)
+        if projected_kind is None:
             if not resolve_when_absent:
                 return
             await session.execute(
@@ -3003,7 +3003,6 @@ class GoalService:
                     state,
                     source_type,
                     source_id,
-                    severity,
                     value,
                     created_at,
                     updated_at,
@@ -3017,7 +3016,6 @@ class GoalService:
                     'active',
                     :source_type,
                     :goal_id,
-                    :severity,
                     CAST(:value_json AS jsonb),
                     :updated_at,
                     :updated_at,
@@ -3029,7 +3027,6 @@ class GoalService:
                     state = 'active',
                     source_type = EXCLUDED.source_type,
                     source_id = EXCLUDED.source_id,
-                    severity = EXCLUDED.severity,
                     value = EXCLUDED.value,
                     updated_at = EXCLUDED.updated_at,
                     resolved_at = NULL
@@ -3041,10 +3038,9 @@ class GoalService:
             {
                 "marker_id": marker_id,
                 "conversation_id": goal.conversation_id,
-                "kind": projection.kind,
+                "kind": projected_kind,
                 "source_type": GOAL_MARKER_SOURCE_TYPE,
                 "goal_id": goal.id,
-                "severity": projection.severity,
                 "value_json": _json_dumps(goal_attention_marker_value(goal)),
                 "updated_at": now,
             },

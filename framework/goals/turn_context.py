@@ -158,7 +158,7 @@ def build_goal_reminder_prompt(
         lines.append(f"Current summary: {goal['current_summary']}")
     attention = payload.get("attention")
     if isinstance(attention, dict):
-        lines.append(f"Needs attention: {attention.get('kind')} ({attention.get('severity')})")
+        lines.append(f"Needs attention: {attention.get('kind')}")
     if payload["active_continuations"]:
         lines.append(
             "Active wait: "
@@ -230,13 +230,10 @@ def _add_unique_user_reminder_block(request_context: RuntimeContext, block_name:
     request_context.add_user_prompt_blocks(reminders=[block])
 
 
-def _attention_prompt_payload(marker: ConversationMarkerData | None) -> dict[str, str | None] | None:
+def _attention_prompt_payload(marker: ConversationMarkerData | None) -> dict[str, str] | None:
     if marker is None:
         return None
-    return {
-        "kind": marker.kind,
-        "severity": marker.severity,
-    }
+    return {"kind": marker.kind}
 
 
 def _criterion_prompt_payload(criterion: GoalCriterionData) -> dict[str, Any]:

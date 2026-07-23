@@ -51,7 +51,6 @@ def _marker(**overrides) -> ConversationMarkerData:
         "state": "active",
         "source_type": "artifact",
         "source_id": "art_email_1",
-        "severity": "warning",
         "value": {},
         "created_at": now,
         "updated_at": now,

@@ -15,7 +15,7 @@ from enum import Enum
 import os
 import sys
 import time
-from typing import TYPE_CHECKING, Any, TypedDict
+from typing import TYPE_CHECKING, Any, TypedDict, cast
 import uuid
 
 from config.settings import DEFAULT_EXECUTABLE_TIMEOUT
@@ -388,11 +388,28 @@ class Event:
     seq: int | None = None  # Sequence number for deterministic ordering
 
     def __post_init__(self):
+        if not isinstance(self.type, EventType):
+            raise TypeError("Event.type must be an EventType")
+        if self.type in USER_INTERACTION_EVENT_TYPES:
+            _ = self.interaction_content
         if self.timestamp is None:
             self.timestamp = datetime.now(timezone.utc)
         # Ensure root_call_id is always set for timeline reconstruction.
         if self.root_call_id is None:
             self.root_call_id = self.call_id
+
+    @property
+    def interaction_content(self) -> dict[str, Any]:
+        """Return the validated payload for a user-interaction event."""
+        if self.type not in USER_INTERACTION_EVENT_TYPES:
+            raise ValueError(f"{self.type.value} is not a user-interaction event")
+        if type(self.content) is not dict:
+            raise TypeError(f"{self.type.value} event content must be a JSON object")
+        content = cast(dict[str, Any], self.content)
+        request_id = content.get("id")
+        if not isinstance(request_id, str) or not request_id or request_id != request_id.strip():
+            raise ValueError(f"{self.type.value} event requires content['id'] as a non-empty unpadded string")
+        return content
 
     @classmethod
     def start(

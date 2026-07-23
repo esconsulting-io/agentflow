@@ -1,12 +1,10 @@
 import asyncio
-from datetime import datetime, timedelta, timezone
-import time
 import uuid
 
 import pytest
 
 from framework.models.approval_models import (
-    ApprovalConfig,
+    ApprovalDecisionOutcome,
     ApprovalDeniedError,
     ApprovalNotFoundError,
     ApprovalPermissionError,
@@ -37,8 +35,18 @@ async def _build_request(
     return request
 
 
-async def _open_pending_request(manager: ApprovalManager, request: ApprovalRequest) -> asyncio.Task:
-    task = asyncio.create_task(manager.request_approval(request))
+async def _open_pending_request(
+    manager: ApprovalManager,
+    request: ApprovalRequest,
+    *,
+    escalate_on_timeout: bool = False,
+) -> asyncio.Task:
+    task = asyncio.create_task(
+        manager.request_approval(
+            request,
+            escalate_on_timeout=escalate_on_timeout,
+        )
+    )
     for _ in range(50):
         if request.id in manager.pending_requests:
             return task
@@ -53,9 +61,7 @@ def approval_artifact_store(monkeypatch):
 
 @pytest.fixture
 def approval_manager() -> ApprovalManager:
-    manager = ApprovalManager()
-    manager.default_config = ApprovalConfig(timeout_seconds=30)
-    return manager
+    return ApprovalManager()
 
 
 @pytest.mark.asyncio
@@ -74,7 +80,7 @@ async def test_complete_approval_lifecycle_with_approval(approval_manager: Appro
         approver_id="test_user",
         reason="Approved for testing purposes",
     )
-    assert success is True
+    assert success == ApprovalDecisionOutcome.APPLIED
 
     result = await task
     assert result.status == ApprovalStatus.APPROVED
@@ -100,7 +106,7 @@ async def test_complete_approval_lifecycle_with_denial(approval_manager: Approva
         approver_id="security_admin",
         reason="Too risky - database deletion not allowed",
     )
-    assert success is True
+    assert success == ApprovalDecisionOutcome.APPLIED
 
     with pytest.raises(ApprovalDeniedError) as exc_info:
         await task
@@ -114,18 +120,26 @@ async def test_complete_approval_lifecycle_with_denial(approval_manager: Approva
 
 
 @pytest.mark.asyncio
-async def test_approval_timeout_with_real_timer(approval_manager: ApprovalManager):
+async def test_approval_timeout(approval_manager: ApprovalManager, monkeypatch):
     request = await _build_request(tool_name="slow_operation")
-    request.timeout_seconds = 1
-    request.expires_at = datetime.now(timezone.utc) + timedelta(seconds=1)
+    request.timeout_seconds = 30
+    timeout_gate = asyncio.Queue()
+    handle_timeout = approval_manager._handle_request_timeout
 
-    start_time = time.time()
+    async def _handle_timeout_when_released(
+        request_id: str,
+        _timeout_seconds: int,
+        escalate_on_timeout: bool = False,
+    ) -> None:
+        await timeout_gate.get()
+        await handle_timeout(request_id, 0, escalate_on_timeout)
+
+    monkeypatch.setattr(approval_manager, "_handle_request_timeout", _handle_timeout_when_released)
+    task = await _open_pending_request(approval_manager, request)
+    timeout_gate.put_nowait(None)
     with pytest.raises(ApprovalTimeoutError) as exc_info:
-        await approval_manager.request_approval(request)
-    elapsed = time.time() - start_time
+        await task
 
-    assert elapsed >= 1.0
-    assert elapsed < 3.0
     assert request.id in str(exc_info.value)
     assert request.id not in approval_manager.pending_requests
 
@@ -184,7 +198,6 @@ async def test_pending_approvals_survive_manager_recreation(approval_manager: Ap
     task = await _open_pending_request(approval_manager, request)
 
     recreated_manager = ApprovalManager()
-    recreated_manager.default_config = ApprovalConfig(timeout_seconds=30)
 
     try:
         pending = await recreated_manager.get_pending_approvals(approver_id="test_user")
@@ -200,21 +213,39 @@ async def test_pending_approvals_survive_manager_recreation(approval_manager: Ap
 
 
 @pytest.mark.asyncio
-async def test_approval_escalation_on_timeout():
+async def test_approval_escalation_on_timeout(monkeypatch):
     manager = ApprovalManager()
-    manager.default_config = ApprovalConfig(
-        timeout_seconds=30,
+    request = await _build_request(tool_name="escalation_test")
+    request.timeout_seconds = 30
+    timeout_gate = asyncio.Queue()
+    handle_timeout = manager._handle_request_timeout
+
+    async def _handle_timeout_when_released(
+        request_id: str,
+        _timeout_seconds: int,
+        escalate_on_timeout: bool = False,
+    ) -> None:
+        await timeout_gate.get()
+        await handle_timeout(request_id, 0, escalate_on_timeout)
+
+    monkeypatch.setattr(manager, "_handle_request_timeout", _handle_timeout_when_released)
+    task = await _open_pending_request(
+        manager,
+        request,
         escalate_on_timeout=True,
     )
-    request = await _build_request(tool_name="escalation_test")
-    request.timeout_seconds = 1
-    request.expires_at = datetime.now(timezone.utc) + timedelta(seconds=1)
-
-    task = asyncio.create_task(manager.request_approval(request))
-    await asyncio.sleep(1.2)
+    timeout_gate.put_nowait(None)
+    for _ in range(50):
+        pending = await manager.get_approval_request(request.id)
+        if pending is not None and pending.escalated:
+            break
+        await asyncio.sleep(0.01)
+    else:
+        raise AssertionError("Approval request did not escalate")
     pending = await manager.get_approval_request(request.id)
     assert pending is not None
     assert pending.escalated is True
     assert task.done() is False
+    timeout_gate.put_nowait(None)
     with pytest.raises(ApprovalTimeoutError):
         await task

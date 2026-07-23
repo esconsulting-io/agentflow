@@ -720,6 +720,17 @@ class TestToolDecorator:
         assert model_config is not None
         assert model_config.timeout_seconds == 180
 
+    def test_tool_approval_defaults_to_no_timeout(self, isolated_service_registry):  # noqa: ARG002
+        @tool(name="approval_without_timeout", require_approval=True)
+        async def approval_without_timeout():
+            return "ok"
+
+        approval_config = approval_without_timeout.get().approval_config
+
+        assert approval_config is not None
+        assert approval_config.enabled is True
+        assert approval_config.timeout_seconds is None
+
     def test_tool_approval_config_rejects_non_bool_scalars(self, isolated_service_registry):  # noqa: ARG002
         """Integer falsy values are not the same API contract as require_approval=False."""
 
@@ -802,14 +813,24 @@ class TestGlobalToolRegistry:
     @pytest.mark.asyncio
     async def test_approval_workflow_emits_escalation_before_final_timeout(self, monkeypatch):
         manager = ApprovalManager()
+        handle_timeout = manager._handle_request_timeout
+
+        async def handle_timeout_immediately(
+            request_id: str,
+            _timeout_seconds: int,
+            escalate_on_timeout: bool = False,
+        ) -> None:
+            await handle_timeout(request_id, 0, escalate_on_timeout)
+
+        monkeypatch.setattr(manager, "_handle_request_timeout", handle_timeout_immediately)
         monkeypatch.setattr("framework.services.executable_approval.get_approval_manager", lambda: manager)
         instance = Tool(
             name="approval_search",
             description="Search with approval",
             func=lambda: "ok",
-            approval_config=ApprovalConfig.model_construct(
+            approval_config=ApprovalConfig(
                 enabled=True,
-                timeout_seconds=0,
+                timeout_seconds=30,
                 escalate_on_timeout=True,
             ),
         )

@@ -1829,10 +1829,7 @@ class Tool(Executable):
                     # If the chunk is already an Event, forward it directly
                     if isinstance(chunk, Event):
                         chunk_type = chunk.type
-                        if not isinstance(chunk_type, EventType):
-                            with contextlib.suppress(Exception):
-                                chunk_type = EventType(chunk_type)
-                        if isinstance(chunk_type, EventType) and chunk_type in USER_INTERACTION_EVENT_TYPES:
+                        if chunk_type in USER_INTERACTION_EVENT_TYPES:
                             # User-interaction tools (for example ask_question) have their own
                             # request-level timeout semantics and should not be pre-empted by the
                             # generic tool async-generator timeout while waiting for user input.

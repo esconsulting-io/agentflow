@@ -3,6 +3,7 @@ import asyncio
 import pytest
 
 from framework.models.approval_models import (
+    ApprovalDecisionOutcome,
     ApprovalPermissionError,
     ApprovalRequest,
     ApprovalStatus,
@@ -71,9 +72,10 @@ def test_approval_request_defaults_match_runtime_contract():
 
     assert request.status == ApprovalStatus.PENDING
     assert request.timestamp.tzinfo is not None
-    assert request.expires_at is not None
+    assert request.timeout_seconds is None
+    assert request.expires_at is None
     assert request.is_expired() is False
-    assert request.time_remaining() > 0
+    assert request.time_remaining() is None
 
 
 @pytest.mark.asyncio
@@ -113,7 +115,7 @@ async def test_approval_manager_allows_owner_response():
         approver_id="owner_user",
     )
 
-    assert success is True
+    assert success == ApprovalDecisionOutcome.APPLIED
     assert future.done()
     assert future.result().approver == "owner_user"
 

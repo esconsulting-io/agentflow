@@ -743,7 +743,7 @@ async def test_background_runner_only_projects_interactions_for_plain_tool_jobs(
         call_id="nested_tool_call",
         parent_call_id="sub_agent_call",
         root_call_id="root_call",
-        content={"approval_id": "approval_1"},
+        content={"id": "approval_1"},
     )
     terminal = Event.end(call_id="root_call", result={"ok": True})
 

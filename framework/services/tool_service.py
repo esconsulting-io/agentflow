@@ -127,9 +127,9 @@ def _decrypt_tool_credentials(config: dict[str, Any]) -> dict[str, Any] | None:
     return parsed
 
 
-def _approval_timeout_from_config(config: dict[str, Any]) -> int:
+def _approval_timeout_from_config(config: dict[str, Any]) -> int | None:
     return validate_approval_timeout_seconds(
-        config.get("approval_timeout", 300),
+        config.get("approval_timeout"),
         field_name="configuration.approval_timeout",
     )
 
@@ -932,7 +932,7 @@ class ToolService:
         tool_id: str,
         *,
         require_approval: bool,
-        approval_timeout: int,
+        approval_timeout: int | None,
     ) -> ToolData | None:
         """Update tenant-global approval defaults in the tool catalog row."""
         if not isinstance(require_approval, bool):

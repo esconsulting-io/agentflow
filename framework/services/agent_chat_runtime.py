@@ -37,10 +37,7 @@ from framework.utils.request_dedup import RequestLockLease
 
 logger = get_logger()
 
-_USER_INTERACTION_EVENT_TYPE_VALUES = frozenset(
-    event_type.value if isinstance(event_type, EventType) else str(event_type)
-    for event_type in USER_INTERACTION_EVENT_TYPES
-)
+_USER_INTERACTION_EVENT_TYPE_VALUES = frozenset(event_type.value for event_type in USER_INTERACTION_EVENT_TYPES)
 _ACTIVE_INTERACTION_EVENT_TYPE_VALUES = frozenset(
     {
         EventType.APPROVAL_REQUIRED.value,
@@ -173,8 +170,7 @@ async def auto_skip_pending_question_requests(*, conversation_id: str, user_id: 
 
 def event_type_value(event: Any) -> str | None:
     if isinstance(event, Event):
-        raw_type = event.type.value if isinstance(event.type, EventType) else event.type
-        return raw_type if isinstance(raw_type, str) else None
+        return event.type.value
     if isinstance(event, dict):
         raw_type = event.get("type")
         return raw_type if isinstance(raw_type, str) else None
@@ -215,12 +211,20 @@ def event_call_ids(event: Any) -> tuple[str | None, str | None, str | None]:
     return None, None, None
 
 
-def extract_event_request_id(event: Any) -> str | None:
+def interaction_event_content(event: Any) -> dict[str, Any]:
+    if isinstance(event, Event):
+        return event.interaction_content
     content = event_content(event)
-    if not isinstance(content, dict):
-        return None
-    raw_id = content.get("id") or content.get("request_id")
-    return raw_id if isinstance(raw_id, str) and raw_id else None
+    if type(content) is not dict:
+        raise TypeError("User-interaction event content must be a JSON object")
+    request_id = content.get("id")
+    if not isinstance(request_id, str) or not request_id or request_id != request_id.strip():
+        raise ValueError("User-interaction event content.id must be a non-empty unpadded string")
+    return content
+
+
+def extract_event_request_id(event: Any) -> str:
+    return interaction_event_content(event)["id"]
 
 
 def error_info_from_event(event: Any) -> dict[str, Any]:
@@ -579,8 +583,6 @@ async def record_conversation_run_event_markers(
         raise ValueError(f"Event missing seq (call_id={event.call_id}, type={event.type.value})")
 
     request_id = extract_event_request_id(event)
-    if not request_id:
-        return
 
     if raw_event_type in _ACTIVE_INTERACTION_EVENT_TYPE_VALUES:
         kind = _interaction_marker_kind(raw_event_type)
@@ -593,11 +595,9 @@ async def record_conversation_run_event_markers(
             "parent_call_id": parent_call_id,
             "root_call_id": root_call_id,
         }
-        content = event_content(event)
+        content = interaction_event_content(event)
         if raw_event_type == EventType.APPROVAL_ESCALATED.value or (
-            raw_event_type == EventType.APPROVAL_PENDING.value
-            and isinstance(content, dict)
-            and content.get("escalated") is True
+            raw_event_type == EventType.APPROVAL_PENDING.value and content.get("escalated") is True
         ):
             marker_value["escalated"] = True
         try:
@@ -611,7 +611,6 @@ async def record_conversation_run_event_markers(
                 run_status="waiting_for_user",
                 source_type=source_type,
                 source_id=request_id,
-                severity="warning" if kind == "needs_approval" else "info",
                 value=marker_value,
             )
         except Exception as e:  # noqa: BLE001

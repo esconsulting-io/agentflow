@@ -170,8 +170,6 @@ CONVERSATION_MARKER_KINDS = frozenset(CONVERSATION_ATTENTION_PRIORITIES)
 ConversationMarkerKind: TypeAlias = Literal["needs_approval", "needs_reply", "needs_review"]
 CONVERSATION_MARKER_STATES = frozenset({"active", "resolved"})
 ConversationMarkerState: TypeAlias = Literal["active", "resolved"]
-CONVERSATION_MARKER_SEVERITIES = frozenset({"info", "warning", "error"})
-ConversationMarkerSeverity: TypeAlias = Literal["info", "warning", "error"]
 CONVERSATION_MARKER_SOURCE_TYPES = frozenset({"approval_request", "question_request", "artifact", "goal"})
 ConversationMarkerSourceType: TypeAlias = Literal["approval_request", "question_request", "artifact", "goal"]
 
@@ -439,7 +437,6 @@ class ConversationMarkerData(BaseModel):
     state: ConversationMarkerState = "active"
     source_type: ConversationMarkerSourceType | None = None
     source_id: str | None = None
-    severity: ConversationMarkerSeverity | None = None
     value: JsonObjectBag = Field(default_factory=dict)
     created_at: datetime
     updated_at: datetime
@@ -871,4 +868,13 @@ class InternalArtifactPersistenceProjection:
     projector: None = None
 
 
-ArtifactPersistenceProjection: TypeAlias = ArtifactReviewMarkerProjection | InternalArtifactPersistenceProjection
+@dataclass(frozen=True, slots=True)
+class ApprovalArtifactPersistenceProjection:
+    artifact_type: str
+    catalog_updated_at: None = None
+    projector: None = None
+
+
+ArtifactPersistenceProjection: TypeAlias = (
+    ArtifactReviewMarkerProjection | InternalArtifactPersistenceProjection | ApprovalArtifactPersistenceProjection
+)

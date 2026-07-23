@@ -8,6 +8,7 @@ import pytest
 
 from framework.batch.processor import process_batch_job, process_kb_ingest_job, process_tool_job
 from framework.llm.task_executor import OperationConfig
+from framework.models.executable import Event, EventType
 from framework.tools.runtime_context import ToolRuntimeSnapshot
 
 
@@ -441,7 +442,7 @@ async def test_process_batch_job_fails_recovered_all_failed_item_checkpoints():
 class _SlowSuccessTool:
     async def run(self, **_kwargs):  # type: ignore[override]
         await asyncio.sleep(0.05)
-        yield SimpleNamespace(type=SimpleNamespace(value="end"), content={"result": {"ok": True}})
+        yield Event(type=EventType.END, call_id="tool_call_heartbeat", content={"result": {"ok": True}})
 
 
 @pytest.mark.asyncio

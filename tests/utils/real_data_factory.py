@@ -25,10 +25,7 @@ from framework.agents.agent import Agent
 from framework.database.connection import tenant_context
 from framework.knowledge.knowledge_base import KnowledgeBase
 from framework.logging.enhanced_logger import get_logger
-from framework.models.approval_models import (
-    ApprovalConfig,
-    ApprovalRequest,
-)
+from framework.models.approval_models import ApprovalRequest
 from framework.services import ServiceRegistry
 from framework.services.approval_manager import ApprovalManager
 
@@ -147,9 +144,6 @@ class RealTestDataFactory:
             user_id="test_user",
             agent_name=agent_name,
             call_id=RealTestDataFactory.create_unique_id("call"),
-            session_id=RealTestDataFactory.create_unique_id("session"),
-            timeout_seconds=300,
-            expires_at=datetime.now(timezone.utc) + timedelta(minutes=5),
         )
 
         logger.info(f"Created real approval request {request.id} for tool '{tool_name}'")
@@ -271,25 +265,6 @@ Size: {len(f"Test file content {i}")} characters
         return file_paths
 
     @staticmethod
-    async def create_approval_manager_with_config(timeout_seconds: int = 60) -> ApprovalManager:
-        """
-        Create a REAL approval manager with specific configuration.
-
-        This manager can process real approval requests for testing.
-        """
-        config = ApprovalConfig(
-            enabled=True,
-            timeout_seconds=timeout_seconds,
-            escalate_on_timeout=False,
-        )
-
-        manager = ApprovalManager()
-        manager.default_config = config
-
-        logger.info(f"Created real approval manager with {timeout_seconds}s timeout")
-        return manager
-
-    @staticmethod
     async def setup_complete_test_environment() -> dict[str, Any]:
         """
         Set up a complete test environment with all real components.
@@ -306,7 +281,7 @@ Size: {len(f"Test file content {i}")} characters
         kb = await RealTestDataFactory.create_real_knowledge_base()
 
         # Create approval manager
-        approval_manager = await RealTestDataFactory.create_approval_manager_with_config()
+        approval_manager = ApprovalManager()
 
         # Create test files
         test_files = await RealTestDataFactory.create_test_files(count=3)

@@ -9,7 +9,7 @@ import pytest
 
 from framework.goals.conversation_markers import (
     goal_attention_marker_id,
-    goal_attention_marker_projection,
+    goal_attention_marker_kind,
     goal_user_attention_marker_kind,
 )
 from framework.goals.models import (
@@ -2749,17 +2749,16 @@ def test_goal_from_row_maps_archived_at() -> None:
 
 
 @pytest.mark.parametrize(
-    ("status", "marker_kind", "expected_kind", "expected_severity"),
+    ("status", "marker_kind", "expected_kind"),
     [
-        ("waiting", "needs_reply", "needs_reply", "info"),
-        ("blocked", None, "needs_review", "warning"),
+        ("waiting", "needs_reply", "needs_reply"),
+        ("blocked", None, "needs_review"),
     ],
 )
 async def test_project_goal_attention_marker_uses_conversation_marker_surface(
     status: str,
     marker_kind: str | None,
     expected_kind: str,
-    expected_severity: str,
 ) -> None:
     session = _MarkerProjectionSession()
     goal = _goal(version=4).model_copy(
@@ -2781,7 +2780,8 @@ async def test_project_goal_attention_marker_uses_conversation_marker_surface(
     assert params["kind"] == expected_kind
     assert params["source_type"] == "goal"
     assert params["goal_id"] == "goal_1"
-    assert params["severity"] == expected_severity
+    assert "severity" not in sql
+    assert "severity" not in params
     marker_value = json.loads(params["value_json"])
     assert marker_value == {
         "goal_id": "goal_1",
@@ -2804,7 +2804,6 @@ async def test_project_goal_attention_marker_uses_explicit_conversation_marker_k
 
     _sql, params = session.executes[0]
     assert params["kind"] == "needs_approval"
-    assert params["severity"] == "warning"
 
 
 def test_goal_attention_marker_projection_uses_default_reply_marker_for_ask_user() -> None:
@@ -2876,10 +2875,10 @@ async def test_project_goal_attention_marker_can_preserve_absent_projection() ->
 def test_goal_attention_marker_projection_ignores_background_progress_states() -> None:
     for status in ("in_progress", "waiting", "completed", "cancelled"):
         goal = _goal().model_copy(update={"status": status})
-        assert goal_attention_marker_projection(goal) is None
+        assert goal_attention_marker_kind(goal) is None
 
 
 def test_goal_attention_marker_projection_ignores_archived_blocked_goal() -> None:
     goal = _goal().model_copy(update={"status": "blocked", "archived_at": _now()})
 
-    assert goal_attention_marker_projection(goal) is None
+    assert goal_attention_marker_kind(goal) is None

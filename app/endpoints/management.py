@@ -65,7 +65,11 @@ from framework.integrations.tool_dependencies import integration_dependency_payl
 from framework.mcp.service import McpService
 from framework.mentions.catalog import list_mention_types
 from framework.models.agent_models import AgentInfo
-from framework.models.approval_models import ApprovalConfig, validate_approval_timeout_seconds
+from framework.models.approval_models import (
+    ApprovalConfig,
+    ApprovalTimeoutSeconds,
+    validate_approval_timeout_seconds,
+)
 from framework.models.enums import ExecutionType
 from framework.models.prompt_chips import DEFAULT_PROMPT_CHIPS, effective_prompt_chips, prompt_chip_source
 from framework.observability.usage_context import SYSTEM_USAGE_AGENT_NAME, LLMUsageContext
@@ -130,7 +134,7 @@ class ToolAssignmentState:
 
 class ToolApprovalUpdate(BaseModel):
     enabled: StrictBool
-    timeout_seconds: int = Field(300, ge=30, le=3600)
+    timeout_seconds: ApprovalTimeoutSeconds | None = None
 
 
 class ToolAssignmentConfigUpdate(BaseModel):
@@ -139,7 +143,7 @@ class ToolAssignmentConfigUpdate(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     require_approval: StrictBool | None = None
-    approval_timeout: int | None = Field(default=None, ge=30, le=3600)
+    approval_timeout: ApprovalTimeoutSeconds | None = None
     execution_timeout: float | None = Field(default=None, ge=1, le=300)
 
     @model_validator(mode="after")
@@ -187,7 +191,7 @@ def _validate_assignment_approval_config(config: dict[str, Any], *, tool_name: s
         return None
     try:
         timeout = validate_approval_timeout_seconds(
-            config.get("approval_timeout", 300),
+            config.get("approval_timeout"),
             field_name=f"agent_tools.config.approval_timeout for tool '{tool_name}'",
         )
     except ValueError as exc:
@@ -237,7 +241,7 @@ def _catalog_approval_config_from_persisted(
         return None
     try:
         timeout = validate_approval_timeout_seconds(
-            config.get("approval_timeout", 300),
+            config.get("approval_timeout"),
             field_name=f"tools.configuration.approval_timeout for tool '{tool_name}'",
         )
     except ValueError as exc:

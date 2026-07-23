@@ -15,27 +15,30 @@ from datetime import datetime, timezone
 import pytest
 
 
-def test_normalize_datetime_to_utc_handles_zulu_and_offset_identically() -> None:
-    from framework.models.approval_models import _normalize_datetime_to_utc
+def test_parse_approval_datetime_handles_zulu_and_offset_identically() -> None:
+    from framework.models.approval_models import parse_approval_datetime
 
-    zulu = _normalize_datetime_to_utc("2026-04-25T13:00:00Z")
-    offset = _normalize_datetime_to_utc("2026-04-25T13:00:00+00:00")
+    zulu = parse_approval_datetime("2026-04-25T13:00:00Z")
+    offset = parse_approval_datetime("2026-04-25T13:00:00+00:00")
+    assert zulu is not None
     assert zulu == offset
     assert zulu.tzinfo is timezone.utc
 
-    fractional = _normalize_datetime_to_utc("2026-04-25T13:00:00.500Z")
+    fractional = parse_approval_datetime("2026-04-25T13:00:00.500Z")
+    assert fractional is not None
     assert fractional.year == 2026 and fractional.microsecond == 500_000
 
 
-def test_normalize_datetime_to_utc_passes_through_aware_datetime() -> None:
-    from framework.models.approval_models import _normalize_datetime_to_utc
+def test_parse_approval_datetime_rejects_naive_datetime() -> None:
+    from framework.models.approval_models import parse_approval_datetime
 
     naive = datetime(2026, 4, 25, 13, 0, 0)
     aware = naive.replace(tzinfo=timezone.utc)
 
-    assert _normalize_datetime_to_utc(naive).tzinfo is timezone.utc
-    assert _normalize_datetime_to_utc(aware).tzinfo is timezone.utc
-    assert _normalize_datetime_to_utc(None) is None
+    with pytest.raises(ValueError, match="include a timezone"):
+        parse_approval_datetime(naive)
+    assert parse_approval_datetime(aware) == aware
+    assert parse_approval_datetime(None) is None
 
 
 def test_activity_parse_dt_handles_zulu_and_offset_identically() -> None:

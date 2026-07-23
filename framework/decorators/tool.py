@@ -561,12 +561,7 @@ def _process_approval_config(require_approval: ApprovalConfigInput, tool_name: s
             f"got {type(require_approval).__name__}"
         )
 
-    # Create approval config with sensible defaults
-    return ApprovalConfig(
-        enabled=True,
-        timeout_seconds=300,  # 5 minutes default
-        escalate_on_timeout=False,
-    )
+    return ApprovalConfig(enabled=True)
 
 
 def _validate_tool_tags(tags: list[str] | None, *, tool_name: str) -> list[str]:

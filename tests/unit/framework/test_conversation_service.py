@@ -539,7 +539,6 @@ async def test_project_marker_and_run_status_executes_single_cte_write():
             run_status="waiting_for_user",
             source_type="approval_request",
             source_id="approval_123",
-            severity="warning",
             value={"request_id": "approval_123"},
         )
 
@@ -550,6 +549,8 @@ async def test_project_marker_and_run_status_executes_single_cte_write():
     assert "ON CONFLICT (id) DO UPDATE" in sql
     assert "WHERE conversation_markers.conversation_id = EXCLUDED.conversation_id" in sql
     assert "AND conversation_markers.kind = EXCLUDED.kind" in sql
+    assert "severity" not in sql
+    assert "conversation_markers.value IS DISTINCT FROM EXCLUDED.value" in sql
     assert "WHERE CAST(:run_id AS text) IS NOT NULL" in sql
     assert "AND id = CAST(:run_id AS text)" in sql
     assert "AND conversation_id = :conversation_id" in sql

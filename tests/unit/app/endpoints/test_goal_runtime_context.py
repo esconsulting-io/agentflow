@@ -58,7 +58,6 @@ def _marker() -> ConversationMarkerData:
         kind="needs_reply",
         source_type="goal",
         source_id="goal_1",
-        severity="info",
         created_at=_now(),
         updated_at=_now(),
     )

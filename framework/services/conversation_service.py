@@ -20,7 +20,6 @@ from framework.database.base import (
     CONVERSATION_GRANT_ACCESS_LEVELS,
     CONVERSATION_GRANT_ACCESS_ORDER,
     CONVERSATION_MARKER_KINDS,
-    CONVERSATION_MARKER_SEVERITIES,
     CONVERSATION_MARKER_SOURCE_TYPES,
     CONVERSATION_MARKER_STATES,
     CONVERSATION_ORIGIN_TYPES,
@@ -965,12 +964,11 @@ class ConversationService:
         state: str = "active",
         source_type: str | None = None,
         source_id: str | None = None,
-        severity: str | None = None,
         value: dict[str, Any] | None = None,
         marker_id: str | None = None,
     ) -> ConversationMarkerData:
         """Create a filterable conversation marker."""
-        ConversationService._validate_marker(kind=kind, state=state, severity=severity, source_type=source_type)
+        ConversationService._validate_marker(kind=kind, state=state, source_type=source_type)
         marker_value = json_object_arg(value, "value")
         now = utc_now_naive()
         db = await get_database()
@@ -983,7 +981,6 @@ class ConversationService:
                 state=state,
                 source_type=source_type,
                 source_id=source_id,
-                severity=severity,
                 value=marker_value,
                 created_at=now,
                 updated_at=now,
@@ -1002,7 +999,6 @@ class ConversationService:
         *,
         kind: str | None = None,
         state: str | None = None,
-        severity: str | None = None,
         value: dict[str, Any] | None = None,
         resolved_at: datetime | None = None,
         clear_resolved_at: bool = False,
@@ -1015,8 +1011,6 @@ class ConversationService:
             updates["kind"] = kind
         if state is not None:
             updates["state"] = state
-        if severity is not None:
-            updates["severity"] = severity
         if value is not None:
             updates["value"] = json_object_arg(value, "value")
         if resolved_at is not None:
@@ -1024,17 +1018,15 @@ class ConversationService:
         if clear_resolved_at:
             updates["resolved_at"] = None
 
-        if existing_kind is not None or existing_state is not None or severity is not None:
+        if existing_kind is not None or existing_state is not None:
             current = await ConversationService.get_marker(marker_id)
             if current is None:
                 return None
             existing_kind = existing_kind or current.kind
             existing_state = existing_state or current.state
-            existing_severity = severity if severity is not None else current.severity
             ConversationService._validate_marker(
                 kind=existing_kind,
                 state=existing_state,
-                severity=existing_severity,
             )
 
         if not updates:
@@ -1075,14 +1067,12 @@ class ConversationService:
         user_id: str | None = None,
         source_type: str | None = None,
         source_id: str | None = None,
-        severity: str | None = None,
         value: dict[str, Any] | None = None,
     ) -> None:
         """Project an interaction marker and run status in one database write."""
         ConversationService._validate_marker(
             kind=kind,
             state=marker_state,
-            severity=severity,
             source_type=source_type,
         )
         ConversationService._validate_run_status(run_status)
@@ -1101,7 +1091,6 @@ class ConversationService:
                         state,
                         source_type,
                         source_id,
-                        severity,
                         value,
                         created_at,
                         updated_at,
@@ -1115,7 +1104,6 @@ class ConversationService:
                         'active',
                         :source_type,
                         :source_id,
-                        :severity,
                         CAST(:value_json AS jsonb),
                         :now,
                         :now,
@@ -1128,12 +1116,19 @@ class ConversationService:
                         state = 'active',
                         source_type = EXCLUDED.source_type,
                         source_id = EXCLUDED.source_id,
-                        severity = EXCLUDED.severity,
                         value = EXCLUDED.value,
                         updated_at = EXCLUDED.updated_at,
                         resolved_at = NULL
                     WHERE conversation_markers.conversation_id = EXCLUDED.conversation_id
                       AND conversation_markers.kind = EXCLUDED.kind
+                      AND (
+                          conversation_markers.user_id IS DISTINCT FROM EXCLUDED.user_id
+                          OR conversation_markers.state IS DISTINCT FROM 'active'
+                          OR conversation_markers.source_type IS DISTINCT FROM EXCLUDED.source_type
+                          OR conversation_markers.source_id IS DISTINCT FROM EXCLUDED.source_id
+                          OR conversation_markers.value IS DISTINCT FROM EXCLUDED.value
+                          OR conversation_markers.resolved_at IS NOT NULL
+                      )
                     RETURNING id
                 ),
                 run_write AS (
@@ -1157,7 +1152,6 @@ class ConversationService:
                 "kind": kind,
                 "source_type": source_type,
                 "source_id": source_id,
-                "severity": severity,
                 "value_json": json.dumps(marker_value),
                 "now": now,
                 "run_id": run_id,
@@ -1287,7 +1281,6 @@ class ConversationService:
         *,
         kind: str,
         state: str,
-        severity: str | None,
         source_type: str | None = None,
     ) -> None:
         if kind not in CONVERSATION_MARKER_KINDS:
@@ -1296,8 +1289,6 @@ class ConversationService:
             raise ValueError(f"Unsupported conversation marker state: {state}")
         if source_type is not None and source_type not in CONVERSATION_MARKER_SOURCE_TYPES:
             raise ValueError(f"Unsupported conversation marker source_type: {source_type}")
-        if severity is not None and severity not in CONVERSATION_MARKER_SEVERITIES:
-            raise ValueError(f"Unsupported conversation marker severity: {severity}")
 
     # ── conversation_parts read/write methods ──
 

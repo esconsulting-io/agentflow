@@ -306,13 +306,232 @@ async def test_background_sub_agent_job_passes_blocking_false_to_runner(monkeypa
     assert sub_agent.blocking is False
 
 
-async def test_background_approval_timeout_budget_extends_execution_timeout() -> None:
-    assert processor._timeout_with_approval_budget(10, ApprovalConfig(timeout_seconds=1200)) == 1210
-    assert (
-        processor._timeout_with_approval_budget(
-            10,
-            ApprovalConfig(timeout_seconds=1200, escalate_on_timeout=True),
+async def test_background_execution_timeout_pauses_while_waiting_for_user() -> None:
+    assert processor._remaining_execution_timeout(10, elapsed=1200, waiting_for_user=True) == 10
+    assert processor._remaining_execution_timeout(10, elapsed=3, waiting_for_user=False) == 7
+
+
+async def test_background_runner_excludes_approval_wait_from_execution_timeout(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    approval_decision = asyncio.Event()
+    execution_finished = asyncio.Event()
+    approval_wait_started = asyncio.Event()
+    approval_wait_finished = asyncio.Event()
+    clock_values = iter((0.0, 0.0, 1200.0, 1201.0))
+    clock_calls = 0
+
+    def _monotonic() -> float:
+        nonlocal clock_calls
+        clock_calls += 1
+        if clock_calls == 2:
+            approval_wait_started.set()
+        elif clock_calls == 3:
+            approval_wait_finished.set()
+        return next(clock_values)
+
+    async def _runner():
+        yield Event(
+            type=EventType.APPROVAL_REQUIRED,
+            call_id="call-1",
+            content={"id": "approval-1"},
         )
-        == 2410
+        await approval_decision.wait()
+        yield Event(
+            type=EventType.APPROVAL_APPROVED,
+            call_id="call-1",
+            content={"id": "approval-1"},
+        )
+        await execution_finished.wait()
+        yield Event.end(call_id="call-1", result={"success": True})
+
+    monkeypatch.setattr(processor, "monotonic", _monotonic)
+    result_task = asyncio.create_task(
+        processor._await_background_runner_result(
+            runner=_runner(),
+            conversation_id=None,
+            root_call_id=None,
+            job_id="job-1",
+            role="tool",
+            tool_call_id="call-1",
+            cancellation_token=asyncio.Event(),
+            timeout_seconds=2,
+        )
     )
-    assert processor._timeout_with_approval_budget(10, None) == 10
+    await approval_wait_started.wait()
+    approval_decision.set()
+    await approval_wait_finished.wait()
+    execution_finished.set()
+    result, status = await result_task
+
+    assert result == {"success": True}
+    assert status == "completed"
+
+
+async def test_background_runner_times_out_when_execution_budget_is_exhausted() -> None:
+    async def _runner():
+        await asyncio.Event().wait()
+        yield Event.end(call_id="call-1", result={"success": True})
+
+    with pytest.raises(asyncio.TimeoutError):
+        await processor._await_background_runner_result(
+            runner=_runner(),
+            conversation_id=None,
+            root_call_id=None,
+            job_id="job-1",
+            role="tool",
+            tool_call_id="call-1",
+            cancellation_token=asyncio.Event(),
+            timeout_seconds=0,
+        )
+
+
+async def test_background_runner_reports_approval_wait_state_changes() -> None:
+    interaction_state_changes: asyncio.Queue[tuple[str, bool]] = asyncio.Queue()
+
+    async def _runner():
+        yield Event(
+            type=EventType.APPROVAL_REQUIRED,
+            call_id="call-1",
+            content={"id": "approval-1"},
+        )
+        yield Event(
+            type=EventType.APPROVAL_PENDING,
+            call_id="call-1",
+            content={"id": "approval-1"},
+        )
+        yield Event(
+            type=EventType.APPROVAL_APPROVED,
+            call_id="call-1",
+            content={"id": "approval-1"},
+        )
+        yield Event.end(call_id="call-1", result={"success": True})
+
+    result, status = await processor._consume_background_runner_events(
+        runner=_runner(),
+        conversation_id=None,
+        root_call_id=None,
+        job_id="job-1",
+        role="tool",
+        tool_call_id="call-1",
+        interaction_state_changes=interaction_state_changes,
+    )
+
+    assert result == {"success": True}
+    assert status == "completed"
+    assert interaction_state_changes.get_nowait() == ("approval-1", True)
+    assert interaction_state_changes.get_nowait() == ("approval-1", False)
+    assert interaction_state_changes.empty()
+
+
+async def test_background_approval_pending_heartbeat_is_transport_only(monkeypatch: pytest.MonkeyPatch) -> None:
+    record_interaction_event = AsyncMock()
+    sync_marker = AsyncMock()
+    monkeypatch.setattr(processor.ExecutionService, "record_interaction_event", record_interaction_event)
+    monkeypatch.setattr(processor, "_sync_background_interaction_marker", sync_marker)
+
+    await processor._persist_background_interaction_event(
+        conversation_id="conv-1",
+        root_call_id="root-1",
+        job_id="job-1",
+        role="tool",
+        event=Event(
+            type=EventType.APPROVAL_PENDING,
+            call_id="call-1",
+            content={"id": "approval-1"},
+        ),
+    )
+
+    record_interaction_event.assert_not_awaited()
+    sync_marker.assert_not_awaited()
+
+
+async def test_nested_approval_pending_heartbeat_keeps_marker_active(monkeypatch: pytest.MonkeyPatch) -> None:
+    approval_marker_id = processor._background_interaction_marker_id("conv-1", "needs_approval", "approval-1")
+    reply_marker_id = processor._background_interaction_marker_id("conv-1", "needs_reply", "approval-1")
+    get_marker = AsyncMock(
+        return_value=SimpleNamespace(
+            state="active",
+            value={},
+            resolved_at=None,
+        )
+    )
+    create_marker = AsyncMock()
+    update_marker = AsyncMock()
+    resolve_marker = AsyncMock()
+    monkeypatch.setattr(processor.ConversationService, "get_marker", get_marker)
+    monkeypatch.setattr(processor.ConversationService, "create_marker", create_marker)
+    monkeypatch.setattr(processor.ConversationService, "update_marker", update_marker)
+    monkeypatch.setattr(processor.ConversationService, "resolve_marker", resolve_marker)
+
+    await processor._sync_background_interaction_marker(
+        conversation_id="conv-1",
+        root_call_id="root-1",
+        job_id="job-1",
+        role="sub-agent",
+        event=Event(
+            type=EventType.APPROVAL_PENDING,
+            call_id="nested-call",
+            content={"id": "approval-1", "escalated": True},
+        ),
+    )
+
+    get_marker.assert_awaited_once_with(approval_marker_id)
+    update_marker.assert_awaited_once_with(
+        approval_marker_id,
+        state="active",
+        value={
+            "request_id": "approval-1",
+            "call_id": "nested-call",
+            "parent_call_id": None,
+            "root_call_id": "root-1",
+            "background": True,
+            "job_id": "job-1",
+            "role": "sub-agent",
+            "escalated": True,
+        },
+    )
+    assert update_marker.await_args.args[0] != reply_marker_id
+    assert update_marker.await_args.kwargs["state"] == "active"
+    assert update_marker.await_args.kwargs["value"]["escalated"] is True
+    create_marker.assert_not_awaited()
+    resolve_marker.assert_not_awaited()
+
+
+async def test_repeated_approval_pending_heartbeat_does_not_rewrite_unchanged_marker(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    marker_value = {
+        "request_id": "approval-1",
+        "call_id": "nested-call",
+        "parent_call_id": None,
+        "root_call_id": "root-1",
+        "background": True,
+        "job_id": "job-1",
+        "role": "sub-agent",
+        "escalated": True,
+    }
+    get_marker = AsyncMock(
+        return_value=SimpleNamespace(
+            state="active",
+            value=marker_value,
+            resolved_at=None,
+        )
+    )
+    update_marker = AsyncMock()
+    monkeypatch.setattr(processor.ConversationService, "get_marker", get_marker)
+    monkeypatch.setattr(processor.ConversationService, "update_marker", update_marker)
+
+    await processor._sync_background_interaction_marker(
+        conversation_id="conv-1",
+        root_call_id="root-1",
+        job_id="job-1",
+        role="sub-agent",
+        event=Event(
+            type=EventType.APPROVAL_PENDING,
+            call_id="nested-call",
+            content={"id": "approval-1", "escalated": True},
+        ),
+    )
+
+    update_marker.assert_not_awaited()

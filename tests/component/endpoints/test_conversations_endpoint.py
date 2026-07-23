@@ -206,7 +206,6 @@ def _make_marker(
     state: str = "active",
     source_type: str | None = "artifact",
     source_id: str | None = "art_1",
-    severity: str | None = "warning",
     value: dict | None = None,
     resolved_at: datetime | None = None,
 ) -> SimpleNamespace:
@@ -219,7 +218,6 @@ def _make_marker(
         state=state,
         source_type=source_type,
         source_id=source_id,
-        severity=severity,
         value=value or {"artifact_id": source_id or "art_1", "artifact_type": "draft_email"},
         created_at=now,
         updated_at=now,

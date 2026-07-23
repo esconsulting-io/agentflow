@@ -213,7 +213,7 @@ async def test_user_created_sub_agent_metadata_require_approval_sets_dispatch_co
     assert child is not None
     assert child.approval_config is not None
     assert child.approval_config.enabled is True
-    assert child.approval_config.timeout_seconds == 300
+    assert child.approval_config.timeout_seconds is None
 
 
 async def test_user_created_agent_loads_only_active_persisted_tool_assignments(monkeypatch):

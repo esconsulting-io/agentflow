@@ -7,6 +7,7 @@ from framework.context.tool_context import clear_context
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.approval_models import (
     ApprovalConfig,
+    ApprovalDecisionOutcome,
     ApprovalInvalidStatusError,
     ApprovalResponse,
     ApprovalStatus,
@@ -549,7 +550,7 @@ async def test_cancelled_approval_does_not_execute_tool():
 
     mgr = get_approval_manager()
     cancelled = await mgr.cancel_approval(req_id, reason="run cancelled", canceller_id=canonical_test_user_id("tester"))
-    assert cancelled is True
+    assert cancelled == ApprovalDecisionOutcome.APPLIED
 
     events = [approval_event]
     async for ev in agen:

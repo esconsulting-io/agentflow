@@ -1,12 +1,16 @@
 import asyncio
 from contextlib import asynccontextmanager
-from types import SimpleNamespace
 
 import pytest
 
 from framework.exceptions import ToolExecutionError
 from framework.execution.runtime_context import RuntimeContext
-from framework.models.approval_models import ApprovalConfig, ApprovalStatus
+from framework.models.approval_models import (
+    ApprovalConfig,
+    ApprovalOrphanedError,
+    ApprovalResponse,
+    ApprovalStatus,
+)
 from framework.models.executable import EventType, ExecutionContext
 from framework.services.executable_approval import handle_executable_approval_workflow
 from framework.tools.runtime_context import ToolRuntimeContext, build_tool_runtime_context
@@ -19,30 +23,16 @@ def _runtime(request_context: RuntimeContext, *, call_id: str) -> ToolRuntimeCon
     return build_tool_runtime_context(call_id=call_id, request_context=request_context)
 
 
-class _MalformedApprovalManager:
-    async def register_pending_request(self, _request, _config):
-        future = asyncio.get_running_loop().create_future()
-        future.set_result(
-            SimpleNamespace(
-                status=ApprovalStatus.APPROVED,
-                modified_arguments=["not", "an", "object"],
-                approver="tester",
-            )
-        )
-        return future
-
-    async def cleanup_request(self, _request_id):
-        return None
-
-
 class _SimultaneousEscalationApprovalManager:
-    async def register_pending_request(self, _request, _config):
+    async def register_pending_request(self, _request, *, escalate_on_timeout):
+        _ = escalate_on_timeout
         self.future = asyncio.get_running_loop().create_future()
         return self.future
 
     async def wait_for_escalation(self, _request_id, future):
         future.set_result(
-            SimpleNamespace(
+            ApprovalResponse(
+                request_id=_request_id,
                 status=ApprovalStatus.APPROVED,
                 modified_arguments=None,
                 approver="tester",
@@ -55,7 +45,8 @@ class _SimultaneousEscalationApprovalManager:
 
 
 class _EscalatingPendingApprovalManager:
-    async def register_pending_request(self, _request, _config):
+    async def register_pending_request(self, _request, *, escalate_on_timeout):
+        _ = escalate_on_timeout
         return asyncio.get_running_loop().create_future()
 
     async def wait_for_escalation(self, _request_id, _future):
@@ -66,10 +57,12 @@ class _EscalatingPendingApprovalManager:
 
 
 class _ApprovedApprovalManager:
-    async def register_pending_request(self, _request, _config):
+    async def register_pending_request(self, _request, *, escalate_on_timeout):
+        _ = escalate_on_timeout
         future = asyncio.get_running_loop().create_future()
         future.set_result(
-            SimpleNamespace(
+            ApprovalResponse(
+                request_id=_request.id,
                 status=ApprovalStatus.APPROVED,
                 modified_arguments=None,
                 approver="tester",
@@ -81,30 +74,66 @@ class _ApprovedApprovalManager:
         return None
 
 
+class _PendingApprovalManager:
+    def __init__(self) -> None:
+        self.future = None
+        self.cancelled = False
+        self.cleaned = False
+
+    async def register_pending_request(self, _request, *, escalate_on_timeout):
+        _ = escalate_on_timeout
+        self.future = asyncio.get_running_loop().create_future()
+        return self.future
+
+    async def cancel_approval(self, _request_id, *, reason, canceller_id):
+        self.cancelled = True
+        return True
+
+    async def cleanup_request(self, _request_id):
+        self.cleaned = True
+
+
+class _OrphanedRegistrationApprovalManager:
+    request_id: str | None = None
+
+    async def register_pending_request(self, request, *, escalate_on_timeout):
+        _ = escalate_on_timeout
+        self.request_id = request.id
+        raise ApprovalOrphanedError(request.id)
+
+
 @pytest.mark.asyncio
-async def test_approval_workflow_rejects_non_object_modified_arguments(monkeypatch):
+async def test_approval_workflow_reports_registration_time_orphan(monkeypatch):
+    manager = _OrphanedRegistrationApprovalManager()
     monkeypatch.setattr(
         "framework.services.executable_approval.get_approval_manager",
-        lambda: _MalformedApprovalManager(),
+        lambda: manager,
     )
-
+    arguments = {"path": "/tmp/example"}
     workflow = handle_executable_approval_workflow(
         tool_id="tool_1",
         tool_name="approval_tool",
-        arguments={"path": "/tmp/example"},
+        arguments=arguments,
         description="Approval tool",
-        approval_config=ApprovalConfig(timeout_seconds=30),
+        approval_config=ApprovalConfig(timeout_seconds=None),
         context=ExecutionContext(call_id="call_1"),
         agent_name="TestAgent",
     )
 
-    first_event = await anext(workflow)
-    assert first_event.type == EventType.APPROVAL_REQUIRED
-
     with pytest.raises(ToolExecutionError) as exc_info:
         await anext(workflow)
 
-    assert exc_info.value.error_type == "APPROVAL_ARGUMENT_VALIDATION"
+    assert exc_info.value.error_type == "APPROVAL_ORPHANED"
+    assert exc_info.value.tool_name == "approval_tool"
+    assert exc_info.value.inputs == arguments
+    assert exc_info.value.execution_id == "call_1"
+    assert exc_info.value.is_retryable is False
+    assert exc_info.value.details == {
+        "approval_request_id": manager.request_id,
+        "reason": (
+            f"Approval request '{manager.request_id}' is orphaned; the original tool execution is no longer running"
+        ),
+    }
 
 
 @pytest.mark.asyncio
@@ -158,6 +187,41 @@ async def test_approval_pending_heartbeat_preserves_escalation(monkeypatch):
     assert pending_event.type == EventType.APPROVAL_PENDING
     assert pending_event.content["escalated"] is True
     await workflow.aclose()
+
+
+@pytest.mark.asyncio
+async def test_closing_pending_approval_cleans_wait_tasks(monkeypatch):
+    manager = _PendingApprovalManager()
+    monkeypatch.setattr(
+        "framework.services.executable_approval.get_approval_manager",
+        lambda: manager,
+    )
+    monkeypatch.setattr("framework.services.executable_approval.APPROVAL_PENDING_HEARTBEAT_SECONDS", 0)
+    workflow = handle_executable_approval_workflow(
+        tool_id="tool_1",
+        tool_name="approval_tool",
+        arguments={"path": "/tmp/example"},
+        description="Approval tool",
+        approval_config=ApprovalConfig(timeout_seconds=30),
+        context=ExecutionContext(call_id="call_1"),
+        agent_name="TestAgent",
+    )
+
+    assert (await anext(workflow)).type == EventType.APPROVAL_REQUIRED
+    assert (await anext(workflow)).type == EventType.APPROVAL_PENDING
+
+    await workflow.aclose()
+    await asyncio.sleep(0)
+
+    assert manager.cancelled is True
+    assert manager.cleaned is True
+    assert manager.future is not None
+    assert manager.future.cancelled() is True
+    assert all(
+        "_await_approval_response" not in task.get_coro().__qualname__
+        for task in asyncio.all_tasks()
+        if task is not asyncio.current_task()
+    )
 
 
 @pytest.mark.asyncio

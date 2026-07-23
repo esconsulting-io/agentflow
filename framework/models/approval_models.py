@@ -7,27 +7,39 @@ Includes better validation, cleaner logic, and enhanced error handling.
 
 from datetime import datetime, timedelta, timezone
 from enum import Enum
-from typing import Any
+from typing import Annotated, Any
 import uuid
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    TypeAdapter,
+    ValidationError,
+    ValidationInfo,
+    field_validator,
+    model_validator,
+)
 
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
 
+ApprovalTimeoutSeconds = Annotated[int, Field(strict=True, ge=30, le=3600)]
+_APPROVAL_TIMEOUT_ADAPTER = TypeAdapter(ApprovalTimeoutSeconds | None)
 
-def _normalize_datetime_to_utc(value: Any) -> Any:
-    """Normalize datetime-like values to timezone-aware UTC datetimes."""
+
+def parse_approval_datetime(value: Any) -> datetime | None:
+    """Parse an approval timestamp and require an explicit timezone."""
     if value is None:
         return None
     if isinstance(value, str):
         value = datetime.fromisoformat(value)
-    if isinstance(value, datetime):
-        if value.tzinfo is None:
-            return value.replace(tzinfo=timezone.utc)
-        return value.astimezone(timezone.utc)
-    return value
+    if not isinstance(value, datetime):
+        raise ValueError("Approval timestamps must be ISO-8601 strings or datetimes")
+    if value.tzinfo is None:
+        raise ValueError("Approval timestamps must include a timezone")
+    return value.astimezone(timezone.utc)
 
 
 class ApprovalStatus(str, Enum):
@@ -41,22 +53,36 @@ class ApprovalStatus(str, Enum):
     ORPHANED = "orphaned"
 
 
+class ApprovalDecisionOutcome(str, Enum):
+    """Delivery state for a user decision."""
+
+    APPLIED = "applied"
+    ACCEPTED = "accepted"
+    REJECTED = "rejected"
+
+
 class ApprovalConfig(BaseModel):
     """Enhanced configuration for tool approval requirements."""
 
     enabled: bool = True
-    timeout_seconds: int = Field(300, ge=30, le=3600)  # 30 seconds to 1 hour
+    timeout_seconds: ApprovalTimeoutSeconds | None = None
     escalate_on_timeout: bool = False
 
     model_config = ConfigDict(frozen=True)
 
+    @model_validator(mode="after")
+    def require_timeout_for_escalation(self) -> "ApprovalConfig":
+        if self.escalate_on_timeout and self.timeout_seconds is None:
+            raise ValueError("escalate_on_timeout requires timeout_seconds")
+        return self
 
-def validate_approval_timeout_seconds(value: Any, *, field_name: str = "approval_timeout") -> int:
+
+def validate_approval_timeout_seconds(value: Any, *, field_name: str = "approval_timeout") -> int | None:
     """Validate the shared persisted approval timeout contract."""
-    timeout = 300 if value is None else value
-    if type(timeout) is not int or timeout < 30 or timeout > 3600:
-        raise ValueError(f"{field_name} must be an integer between 30 and 3600")
-    return timeout
+    try:
+        return _APPROVAL_TIMEOUT_ADAPTER.validate_python(value, strict=True)
+    except ValidationError:
+        raise ValueError(f"{field_name} must be an integer between 30 and 3600") from None
 
 
 class ApprovalRequest(BaseModel):
@@ -77,42 +103,65 @@ class ApprovalRequest(BaseModel):
     user_id: str | None = None
     agent_name: str | None = None
     call_id: str | None = None
-    session_id: str | None = None
-
     # Timing
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
-    timeout_seconds: int = 300
+    timeout_seconds: ApprovalTimeoutSeconds | None = None
     expires_at: datetime | None = None
     escalated: bool = False
 
+    model_config = ConfigDict(strict=True, validate_assignment=True)
+
+    @field_validator("id", "tool_id", "tool_name")
+    @classmethod
+    def validate_required_identifiers(cls, value: str, info: ValidationInfo) -> str:
+        if not value or value != value.strip():
+            raise ValueError(f"{info.field_name} must be a non-empty unpadded string")
+        return value
+
+    @field_validator("conversation_id", "user_id", "agent_name", "call_id")
+    @classmethod
+    def validate_optional_identifiers(cls, value: str | None, info: ValidationInfo) -> str | None:
+        if value is not None and (not value or value != value.strip()):
+            raise ValueError(f"{info.field_name} must be null or a non-empty unpadded string")
+        return value
+
+    @field_validator("arguments", mode="before")
+    @classmethod
+    def validate_arguments(cls, value: Any) -> dict[str, Any]:
+        if type(value) is not dict or any(type(key) is not str for key in value):
+            raise TypeError("arguments must be a string-keyed JSON object")
+        return value
+
     @field_validator("timestamp", "expires_at", mode="before")
     @classmethod
-    def normalize_datetimes(cls, value):
+    def parse_datetimes(cls, value: Any) -> datetime | None:
         """Store approval timestamps as timezone-aware UTC datetimes."""
-        return _normalize_datetime_to_utc(value)
+        return parse_approval_datetime(value)
 
-    @model_validator(mode="before")
-    @classmethod
-    def set_expiration(cls, values):
-        """Set expiration time based on timeout."""
-        if isinstance(values, dict) and ("expires_at" not in values or values["expires_at"] is None):
-            timestamp = _normalize_datetime_to_utc(values.get("timestamp"))
-            if timestamp is None:
-                timestamp = datetime.now(timezone.utc)
-            timeout = values.get("timeout_seconds")
-            if timeout is None:
-                timeout = 300
-            values["expires_at"] = timestamp + timedelta(seconds=timeout)
-        return values
+    @model_validator(mode="after")
+    def set_expiration(self) -> "ApprovalRequest":
+        """Require timeout and expiration fields to describe one lifecycle."""
+        if self.timeout_seconds is None:
+            if self.expires_at is not None:
+                raise ValueError("expires_at requires timeout_seconds")
+            if self.escalated:
+                raise ValueError("escalated approvals require timeout_seconds")
+            return self
+        initial_expiration = self.timestamp + timedelta(seconds=self.timeout_seconds)
+        if self.expires_at is None:
+            self.expires_at = initial_expiration
+        elif not self.escalated and self.expires_at != initial_expiration:
+            raise ValueError("expires_at must equal timestamp + timeout_seconds before escalation")
+        return self
 
     def is_expired(self) -> bool:
         """Check if the request has expired."""
         return bool(self.expires_at and datetime.now(timezone.utc) > self.expires_at)
 
-    def time_remaining(self) -> int:
+    def time_remaining(self) -> int | None:
         """Get seconds remaining before timeout."""
         if not self.expires_at:
-            return 0
+            return None
         if self.is_expired():
             return 0
         remaining = (self.expires_at - datetime.now(timezone.utc)).total_seconds()
@@ -130,14 +179,23 @@ class ApprovalResponse(BaseModel):
     timestamp: datetime = Field(default_factory=lambda: datetime.now(timezone.utc))
 
     # Response metadata
-    response_time_seconds: float | None = None
+    response_time_seconds: Annotated[float, Field(strict=True, ge=0)] | None = None
     escalated: bool = False
+
+    model_config = ConfigDict(strict=True, validate_assignment=True)
+
+    @field_validator("request_id", "approver")
+    @classmethod
+    def validate_exact_identifiers(cls, value: str, info: ValidationInfo) -> str:
+        if not value or value != value.strip():
+            raise ValueError(f"{info.field_name} must be a non-empty unpadded string")
+        return value
 
     @field_validator("timestamp", mode="before")
     @classmethod
-    def normalize_timestamp(cls, value):
+    def parse_timestamp(cls, value: Any) -> datetime | None:
         """Store response timestamps as timezone-aware UTC datetimes."""
-        return _normalize_datetime_to_utc(value)
+        return parse_approval_datetime(value)
 
 
 class ApprovalStats(BaseModel):
@@ -179,10 +237,13 @@ class ApprovalError(Exception):
 class ApprovalTimeoutError(ApprovalError):
     """Raised when an approval request times out."""
 
-    def __init__(self, request_id: str, timeout_seconds: int):
+    def __init__(self, request_id: str, timeout_seconds: int | None):
         self.request_id = request_id
         self.timeout_seconds = timeout_seconds
-        super().__init__(f"Approval request {request_id} timed out after {timeout_seconds} seconds")
+        message = f"Approval request {request_id} timed out"
+        if timeout_seconds is not None:
+            message += f" after {timeout_seconds} seconds"
+        super().__init__(message)
 
 
 class ApprovalDeniedError(ApprovalError):

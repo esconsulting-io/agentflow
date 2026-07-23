@@ -77,7 +77,7 @@ class McpTool(Tool):
         mcp_config: McpToolConfiguration | dict[str, Any],
         label: str | None = None,
         require_approval: bool = True,
-        approval_timeout: int = 300,
+        approval_timeout: int | None = None,
         tags: list[str] | None = None,
         group: str | None = "MCP",
         icon: str | None = "plug-2",

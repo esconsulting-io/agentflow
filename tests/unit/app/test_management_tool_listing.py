@@ -104,6 +104,16 @@ def test_assignment_approval_config_rejects_timeout_outside_contract() -> None:
         )
 
 
+def test_assignment_approval_config_defaults_to_no_timeout() -> None:
+    approval_config = management._validate_assignment_approval_config(
+        {"require_approval": True},
+        tool_name="dangerous_tool",
+    )
+
+    assert approval_config is not None
+    assert approval_config.timeout_seconds is None
+
+
 def _runtime_tool(name: str, **overrides: Any) -> SimpleNamespace:
     data: dict[str, Any] = {
         "id": name,
@@ -215,8 +225,12 @@ def test_tool_approval_update_rejects_coerced_values() -> None:
     with pytest.raises(ValidationError):
         management.ToolApprovalUpdate(enabled="true", timeout_seconds=120)
 
-    with pytest.raises(ValidationError):
-        management.ToolApprovalUpdate(enabled=True, timeout_seconds=10)
+    for invalid_timeout in ("120", True, 10):
+        with pytest.raises(ValidationError):
+            management.ToolApprovalUpdate(enabled=True, timeout_seconds=invalid_timeout)
+
+        with pytest.raises(ValidationError):
+            management.ToolAssignmentConfigUpdate(approval_timeout=invalid_timeout)
 
 
 def test_tool_info_runtime_visibility_schema_is_exact() -> None:

@@ -569,6 +569,40 @@ async def test_persist_foreground_interaction_records_visible_projection(monkeyp
 
 
 @pytest.mark.asyncio
+async def test_persist_foreground_approval_pending_heartbeat_is_transport_only(monkeypatch):
+    calls: list[dict[str, object]] = []
+    tasks: list[asyncio.Task[object]] = []
+
+    async def _record_interaction_event(**kwargs):
+        calls.append(kwargs)
+
+    def _fire_and_forget(coro, *, description: str, on_error=None):  # noqa: ANN001, ARG001
+        task = asyncio.create_task(coro)
+        tasks.append(task)
+        return task
+
+    monkeypatch.setattr(
+        "framework.agents.tool_executor.ExecutionService.record_interaction_event",
+        _record_interaction_event,
+    )
+    monkeypatch.setattr("framework.agents.tool_executor.fire_and_forget", _fire_and_forget)
+
+    executor = ToolExecutor(tool_manager=object(), memory_manager=object(), agent_name="MainAgent")  # type: ignore[arg-type]
+    context = ExecutionContext(call_id="root_call", root_call_id="root_call", conversation_id="conv_1")
+    event = Event(
+        type=EventType.APPROVAL_PENDING,
+        call_id="root_call",
+        content={"id": "approval_1"},
+        seq=18,
+    )
+
+    executor._persist_foreground_interaction(event, context)
+
+    assert tasks == []
+    assert calls == []
+
+
+@pytest.mark.asyncio
 async def test_persist_foreground_interaction_records_background_failure(monkeypatch):
     tasks: list[asyncio.Task[None]] = []
 

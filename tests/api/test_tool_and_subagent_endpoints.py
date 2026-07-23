@@ -2211,10 +2211,11 @@ async def test_tool_run_direct_honors_agent_approval_override(test_registry, mon
     from framework.tools.tool import Tool
 
     class _FakeApprovalManager:
-        config: ApprovalConfig | None = None
+        request = None
 
-        async def register_pending_request(self, request, config):
-            self.config = config
+        async def register_pending_request(self, request, *, escalate_on_timeout):
+            _ = escalate_on_timeout
+            self.request = request
             future = asyncio.get_running_loop().create_future()
             future.set_result(
                 ApprovalResponse(
@@ -2263,7 +2264,7 @@ async def test_tool_run_direct_honors_agent_approval_override(test_registry, mon
 
     assert resp.status_code == 200
     events = resp.json()["events"]
-    assert fake_manager.config is not None and fake_manager.config.enabled is True
+    assert fake_manager.request is not None
     assert any(event.get("type") == "approval_required" for event in events)
     assert any(event.get("type") == "approval_denied" for event in events)
     assert not executed
@@ -2279,7 +2280,8 @@ async def test_tool_run_direct_blocks_tool_disabled_during_approval_wait(test_re
     from framework.tools.tool import Tool
 
     class _FakeApprovalManager:
-        async def register_pending_request(self, request, config):
+        async def register_pending_request(self, request, *, escalate_on_timeout):
+            _ = escalate_on_timeout
             future = asyncio.get_running_loop().create_future()
             future.set_result(
                 ApprovalResponse(
@@ -2616,10 +2618,11 @@ async def test_tool_run_direct_honors_sub_agent_approval_override_by_tool_id(tes
     from framework.tools.tool import Tool
 
     class _FakeApprovalManager:
-        config: ApprovalConfig | None = None
+        request = None
 
-        async def register_pending_request(self, request, config):
-            self.config = config
+        async def register_pending_request(self, request, *, escalate_on_timeout):
+            _ = escalate_on_timeout
+            self.request = request
             future = asyncio.get_running_loop().create_future()
             future.set_result(
                 ApprovalResponse(
@@ -2679,7 +2682,7 @@ async def test_tool_run_direct_honors_sub_agent_approval_override_by_tool_id(tes
 
     assert resp.status_code == 200
     events = resp.json()["events"]
-    assert fake_manager.config is not None and fake_manager.config.enabled is True
+    assert fake_manager.request is not None
     assert any(event.get("type") == "approval_required" for event in events)
     assert any(event.get("type") == "approval_denied" for event in events)
     assert not executed

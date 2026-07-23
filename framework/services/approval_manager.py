@@ -6,7 +6,6 @@ import asyncio
 import contextlib
 from datetime import datetime, timedelta, timezone
 from functools import cache
-import json
 import os
 import time
 from typing import Any
@@ -14,7 +13,7 @@ from typing import Any
 from framework.database.connection import get_current_tenant
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import (
-    ApprovalConfig,
+    ApprovalDecisionOutcome,
     ApprovalDeniedError,
     ApprovalInvalidStatusError,
     ApprovalNotFoundError,
@@ -26,25 +25,13 @@ from framework.models.approval_models import (
     ApprovalStatus,
     ApprovalTimeoutError,
 )
+from framework.services.approval_redis_coordination import ApprovalRedisCoordinator
 from framework.services.artifact_service import APPROVAL_ARTIFACT_TYPE, ArtifactService
 from framework.utils.redis_pool import get_shared_redis
 
 logger = get_logger()
 
-_REDIS_REQUEST_PREFIX = "agentflow:approval:request:"
-_REDIS_RESPONSE_PREFIX = "agentflow:approval:response:"
-_REDIS_GLOBAL_TENANT = "_global"
-_REDIS_POLL_INTERVAL_SECONDS = float(os.getenv("APPROVAL_REDIS_POLL_INTERVAL_SECONDS", "0.5"))
-_REMOTE_RESPONSE_ACK_TIMEOUT_SECONDS = float(os.getenv("APPROVAL_REMOTE_RESPONSE_ACK_TIMEOUT_SECONDS", "3.0"))
-_REMOTE_RESPONSE_ACK_POLL_SECONDS = 0.1
 _HUMAN_DECISION_STATUSES = frozenset({ApprovalStatus.APPROVED, ApprovalStatus.DENIED})
-_REMOTE_RESPONSE_STATUSES = frozenset(
-    {
-        ApprovalStatus.APPROVED,
-        ApprovalStatus.DENIED,
-        ApprovalStatus.CANCELLED,
-    }
-)
 _BACKEND_TERMINAL_STATUSES = frozenset(
     {
         ApprovalStatus.TIMEOUT,
@@ -83,48 +70,66 @@ class ApprovalManager:
     def __init__(self, db_session=None):
         self.db = db_session
         self.pending_requests: dict[str, ApprovalRequest] = {}
-        self.response_futures: dict[str, asyncio.Future] = {}
+        self.response_futures: dict[str, asyncio.Future[ApprovalResponse]] = {}
         self.timeout_tasks: dict[str, asyncio.Task] = {}
-        self.redis_tasks: dict[str, asyncio.Task] = {}
+        self.redis_coordination = ApprovalRedisCoordinator(
+            self,
+            coordination_required=_distributed_approval_coordination_required,
+            get_redis=lambda: get_shared_redis(),
+        )
         self.escalation_events: dict[str, asyncio.Event] = {}
         self.request_tenants: dict[str, str | None] = {}
         self.resolving_requests: set[str] = set()
         self.approval_stats: dict[str, ApprovalStats] = {}
         self._stats_lock = asyncio.Lock()
-        self.default_config = ApprovalConfig()
         logger.debug("ApprovalManager initialized")
 
     async def register_pending_request(
         self,
         request: ApprovalRequest,
-        config: ApprovalConfig | None = None,
-    ) -> asyncio.Future:
+        *,
+        escalate_on_timeout: bool = False,
+    ) -> asyncio.Future[ApprovalResponse]:
         """Register a request as pending and return the future the caller should await."""
         if not request.user_id:
             raise ValueError("Approval requests require user_id")
-        config = config or self.default_config
+        if type(escalate_on_timeout) is not bool:
+            raise TypeError("escalate_on_timeout must be a boolean")
+        if escalate_on_timeout and request.timeout_seconds is None:
+            raise ValueError("escalate_on_timeout requires request.timeout_seconds")
         await self._ensure_persisted_request(request)
         self.pending_requests[request.id] = request
         self.request_tenants[request.id] = get_current_tenant()
 
         loop = asyncio.get_running_loop()
-        future = loop.create_future()
+        future: asyncio.Future[ApprovalResponse] = loop.create_future()
         self.response_futures[request.id] = future
         self.escalation_events[request.id] = asyncio.Event()
-        redis_ttl_seconds = self._redis_ttl_seconds(request.timeout_seconds, config.escalate_on_timeout)
-        await self._store_request_in_redis(request, ttl_seconds=redis_ttl_seconds)
-        self.timeout_tasks[request.id] = asyncio.create_task(
-            self._handle_request_timeout(
-                request.id,
-                request.timeout_seconds,
-                config.escalate_on_timeout,
+        redis_ttl_seconds = self.redis_coordination.ttl_seconds(request.timeout_seconds, escalate_on_timeout)
+        redis_stored = await self.redis_coordination.store_request(request, ttl_seconds=redis_ttl_seconds)
+        if _distributed_approval_coordination_required() and not redis_stored:
+            try:
+                await self._mark_request_orphaned(request)
+            finally:
+                await self._cleanup_request(request.id)
+            raise ApprovalOrphanedError(request.id)
+        if request.timeout_seconds is not None:
+            self.timeout_tasks[request.id] = asyncio.create_task(
+                self._handle_request_timeout(
+                    request.id,
+                    request.timeout_seconds,
+                    escalate_on_timeout,
+                )
             )
-        )
-        self.redis_tasks[request.id] = asyncio.create_task(self._poll_redis_response(request))
+        if redis_stored:
+            self.redis_coordination.start()
         return future
 
     async def request_approval(
-        self, request: ApprovalRequest, config: ApprovalConfig | None = None
+        self,
+        request: ApprovalRequest,
+        *,
+        escalate_on_timeout: bool = False,
     ) -> ApprovalResponse:
         """Request approval for a tool call and wait for response.
 
@@ -135,7 +140,6 @@ class ApprovalManager:
         if not request.user_id:
             raise ValueError("Approval requests require user_id")
         start_time = time.monotonic()
-        config = config or self.default_config
 
         if request.is_expired():
             response = ApprovalResponse(
@@ -149,7 +153,10 @@ class ApprovalManager:
             await self._update_statistics(request, response, time.monotonic() - start_time)
             raise ApprovalTimeoutError(request.id, request.timeout_seconds)
 
-        future = await self.register_pending_request(request, config)
+        future = await self.register_pending_request(
+            request,
+            escalate_on_timeout=escalate_on_timeout,
+        )
 
         try:
             response = await future
@@ -188,7 +195,7 @@ class ApprovalManager:
         approver_id: str,
         reason: str | None = None,
         modified_arguments: dict[str, Any] | None = None,
-    ) -> bool:
+    ) -> ApprovalDecisionOutcome:
         """Respond to an approval request."""
         try:
             status = ApprovalStatus(status)
@@ -220,10 +227,10 @@ class ApprovalManager:
         if approver_id != request.user_id:
             raise ApprovalPermissionError(approver_id, request_id)
         if request.status != ApprovalStatus.PENDING:
-            return False
+            return ApprovalDecisionOutcome.REJECTED
         if future.done():
             await self._cleanup_request(request_id)
-            return False
+            return ApprovalDecisionOutcome.REJECTED
         if request.is_expired():
             await self._resolve_request(
                 request,
@@ -234,7 +241,7 @@ class ApprovalManager:
                     reason=f"Request timed out after {request.timeout_seconds} seconds",
                 ),
             )
-            return False
+            return ApprovalDecisionOutcome.REJECTED
 
         response = ApprovalResponse(
             request_id=request_id,
@@ -242,10 +249,13 @@ class ApprovalManager:
             approver=approver_id,
             reason=reason,
             modified_arguments=modified_arguments if status == ApprovalStatus.APPROVED else None,
+            escalated=request.escalated,
         )
-        await self._resolve_request(request, response)
+        resolved = await self._resolve_request(request, response)
+        if resolved is None or resolved.status != status:
+            return ApprovalDecisionOutcome.REJECTED
         logger.info(f"Approval {request_id} {status.value} by {approver_id}")
-        return True
+        return ApprovalDecisionOutcome.APPLIED
 
     async def get_approval_request(self, request_id: str) -> ApprovalRequest | None:
         """Get an approval request from durable storage, falling back to local memory."""
@@ -282,7 +292,7 @@ class ApprovalManager:
 
     async def cancel_approval(
         self, request_id: str, reason: str = "Cancelled by user", canceller_id: str = "system"
-    ) -> bool:
+    ) -> ApprovalDecisionOutcome:
         """Cancel a pending approval request."""
         request = self.pending_requests.get(request_id)
         future = self.response_futures.get(request_id)
@@ -292,7 +302,7 @@ class ApprovalManager:
         if request is None or future is None:
             request = await ArtifactService.get_approval_request(request_id)
             if not request:
-                return False
+                return ApprovalDecisionOutcome.REJECTED
             return await self._resolve_persisted_request_without_local_waiter(
                 request=request,
                 status=ApprovalStatus.CANCELLED,
@@ -305,10 +315,10 @@ class ApprovalManager:
         if canceller_id != request.user_id:
             raise ApprovalPermissionError(canceller_id, request_id)
         if request.status != ApprovalStatus.PENDING:
-            return False
+            return ApprovalDecisionOutcome.REJECTED
         if future.done():
             await self._cleanup_request(request_id)
-            return False
+            return ApprovalDecisionOutcome.REJECTED
         if request.is_expired():
             await self._resolve_request(
                 request,
@@ -319,8 +329,8 @@ class ApprovalManager:
                     reason=f"Request timed out after {request.timeout_seconds} seconds",
                 ),
             )
-            return False
-        await self._resolve_request(
+            return ApprovalDecisionOutcome.REJECTED
+        resolved = await self._resolve_request(
             request,
             ApprovalResponse(
                 request_id=request_id,
@@ -329,8 +339,10 @@ class ApprovalManager:
                 reason=reason,
             ),
         )
+        if resolved is None or resolved.status != ApprovalStatus.CANCELLED:
+            return ApprovalDecisionOutcome.REJECTED
         logger.info(f"Approval {request_id} cancelled by {canceller_id}")
-        return True
+        return ApprovalDecisionOutcome.APPLIED
 
     async def get_approval_statistics(self, tool_id: str) -> ApprovalStats | None:
         """Get approval statistics for a specific tool."""
@@ -406,24 +418,40 @@ class ApprovalManager:
         """Mark persisted pending approvals orphaned when no live waiter can own them.
 
         In multi-worker deployments Redis is the only cross-worker ownership
-        signal we have. Without Redis, each worker can only fail closed at
-        response time; a periodic orphan sweep would incorrectly kill requests
-        owned by sibling workers.
+        signal we have. Orphan cleanup must atomically claim a missing lease
+        after the liveness grace window; unavailable Redis remains fail-closed.
         """
-        if _configured_worker_count() > 1:
-            return 0
-        orphaned = 0
-        for request in await self.get_pending_approvals(include_expired=False):
-            if request.id in self.response_futures:
-                continue
-            redis_request_exists = await self._redis_request_exists(request.id)
+        requests = [
+            request
+            for request in await self.get_pending_approvals(include_expired=False)
+            if request.id not in self.response_futures
+        ]
+        request_existence = await self.redis_coordination.request_existence_batch(requests)
+        orphan_candidates: list[ApprovalRequest] = []
+        for request in requests:
+            redis_request_exists = request_existence[request.id]
             if redis_request_exists is None:
                 logger.warning(f"Skipping orphan cleanup for approval {request.id}: Redis liveness check unavailable")
                 continue
             if redis_request_exists:
                 continue
-            await self._mark_request_orphaned(request)
-            orphaned += 1
+            if _distributed_approval_coordination_required() and not self.redis_coordination.lease_absence_can_orphan(
+                request
+            ):
+                continue
+            orphan_candidates.append(request)
+
+        orphan_claims = await self.redis_coordination.claim_missing_for_orphan_batch(orphan_candidates)
+        orphaned = 0
+        for request in orphan_candidates:
+            claimed = orphan_claims[request.id]
+            if claimed is None:
+                logger.warning(f"Skipping orphan cleanup for approval {request.id}: Redis orphan claim unavailable")
+                continue
+            if not claimed:
+                continue
+            if await self._mark_request_orphaned(request):
+                orphaned += 1
         if orphaned:
             logger.warning(f"Marked {orphaned} orphaned approval request(s)")
         return orphaned
@@ -456,7 +484,7 @@ class ApprovalManager:
                 return
             if future is None or future.done():
                 return
-            redis_response = await self._peek_redis_response(request_id)
+            redis_response = await self.redis_coordination.peek_response(request_id)
             if redis_response is not None:
                 await self._resolve_request(request, redis_response)
                 logger.info(f"Approval {request_id} resolved via Redis at timeout boundary")
@@ -505,6 +533,8 @@ class ApprovalManager:
 
     async def _escalate_request(self, request: ApprovalRequest) -> None:
         """Re-arm a pending request once after its first timeout window."""
+        if request.timeout_seconds is None:
+            raise ValueError("Cannot escalate an approval request without a timeout")
         now = datetime.now(timezone.utc)
         request.escalated = True
         request.expires_at = now + timedelta(seconds=request.timeout_seconds)
@@ -523,12 +553,16 @@ class ApprovalManager:
         event = self.escalation_events.get(request.id)
         if event is not None:
             event.set()
-        await self._store_request_in_redis(
+        await self.redis_coordination.store_request(
             request,
-            ttl_seconds=self._redis_ttl_seconds(request.timeout_seconds, escalate_on_timeout=True),
+            ttl_seconds=self.redis_coordination.ttl_seconds(request.timeout_seconds, escalate_on_timeout=True),
         )
 
-    async def wait_for_escalation(self, request_id: str, future: asyncio.Future) -> bool:
+    async def wait_for_escalation(
+        self,
+        request_id: str,
+        future: asyncio.Future[ApprovalResponse],
+    ) -> bool:
         """Return when the request is escalated, or False if the approval resolves first."""
         event = self.escalation_events.get(request_id)
         if event is None:
@@ -542,11 +576,6 @@ class ApprovalManager:
             with contextlib.suppress(asyncio.CancelledError):
                 await escalation_task
 
-    @staticmethod
-    def _redis_ttl_seconds(timeout_seconds: int, escalate_on_timeout: bool) -> int:
-        multiplier = 2 if escalate_on_timeout else 1
-        return max(int(timeout_seconds) * multiplier + 60, 60)
-
     def _request_matches_current_tenant(self, request_id: str) -> bool:
         current_tenant = get_current_tenant()
         if current_tenant is None:
@@ -556,78 +585,20 @@ class ApprovalManager:
     def _request_tenant(self, request_id: str) -> str | None:
         return self.request_tenants.get(request_id) or get_current_tenant()
 
-    @staticmethod
-    def _redis_request_key(request_id: str, tenant_name: str | None) -> str:
-        tenant = tenant_name or _REDIS_GLOBAL_TENANT
-        return f"{_REDIS_REQUEST_PREFIX}{tenant}:{request_id}"
-
-    @staticmethod
-    def _redis_response_key(request_id: str, tenant_name: str | None) -> str:
-        tenant = tenant_name or _REDIS_GLOBAL_TENANT
-        return f"{_REDIS_RESPONSE_PREFIX}{tenant}:{request_id}"
-
-    async def _store_request_in_redis(
-        self,
-        request: ApprovalRequest,
-        *,
-        ttl_seconds: int,
-        tenant_name: str | None = None,
-    ):
-        """Store approval request in Redis."""
-        redis = await get_shared_redis()
-        if redis is None:
-            return
-        request_tenant = tenant_name if tenant_name is not None else self._request_tenant(request.id)
+    async def _settle_waiter_from_durable_terminal(self, request_id: str) -> bool | None:
+        """Return terminal, pending, or unavailable after reconciling durable state."""
         try:
-            await redis.setex(
-                self._redis_request_key(request.id, request_tenant),
-                ttl_seconds,
-                request.model_dump_json(),
-            )
-        except Exception as e:  # noqa: BLE001 - Redis is optional; local future remains authoritative
-            logger.warning(f"Failed to persist approval request {request.id} to Redis: {e}")
-
-    async def _peek_redis_response(self, request_id: str, *, tenant_name: str | None = None) -> ApprovalResponse | None:
-        """Best-effort read of a mirrored cross-worker approval response."""
-        redis = await get_shared_redis()
-        if redis is None:
+            response = await ArtifactService.get_approval_response(request_id)
+        except Exception:  # noqa: BLE001 - a transient durable read failure must leave the waiter pending
+            logger.warning(f"Failed reading durable approval response for {request_id}", exc_info=True)
             return None
-        request_tenant = tenant_name if tenant_name is not None else self._request_tenant(request_id)
-        try:
-            raw_response = await redis.get(self._redis_response_key(request_id, request_tenant))
-        except Exception as e:  # noqa: BLE001 - Redis is optional; fall back to local state
-            logger.warning(f"Failed to peek Redis response for approval {request_id}: {e}")
-            return None
-        if not raw_response:
-            return None
-        try:
-            response = ApprovalResponse.model_validate(json.loads(raw_response))
-        except Exception as e:  # noqa: BLE001 - bad mirrored payload should not break local timeout
-            logger.warning(f"Discarding malformed Redis response for approval {request_id}: {e}")
-            return None
-        if response.status not in _REMOTE_RESPONSE_STATUSES:
-            logger.warning(f"Discarding unsupported Redis response status for approval {request_id}: {response.status}")
-            return None
-        return response
-
-    async def _poll_redis_response(self, request: ApprovalRequest) -> None:
-        """Wake this worker when another process writes a mirrored approval response."""
-        request_tenant = self._request_tenant(request.id)
-        redis = await get_shared_redis()
-        if redis is None:
-            return
-
-        future = self.response_futures.get(request.id)
-        while future is not None and not future.done():
-            response = await self._peek_redis_response(request.id, tenant_name=request_tenant)
-            if response is not None:
-                try:
-                    await self._resolve_request(request, response)
-                except Exception:
-                    logger.error(f"Failed resolving Redis approval response for {request.id}", exc_info=True)
-                return
-            await asyncio.sleep(_REDIS_POLL_INTERVAL_SECONDS)
-            future = self.response_futures.get(request.id)
+        if response is None:
+            return False
+        future = self.response_futures.get(request_id)
+        if future is not None and not future.done():
+            with contextlib.suppress(asyncio.InvalidStateError):
+                future.set_result(response)
+        return True
 
     async def _resolve_persisted_request_without_local_waiter(
         self,
@@ -638,12 +609,12 @@ class ApprovalManager:
         reason: str | None,
         modified_arguments: dict[str, Any] | None,
         action_label: str,
-    ) -> bool:
+    ) -> ApprovalDecisionOutcome:
         """Apply a decision to a request whose live future belongs to another process."""
         if actor_id != request.user_id:
             raise ApprovalPermissionError(actor_id, request.id)
         if request.status != ApprovalStatus.PENDING:
-            return False
+            return ApprovalDecisionOutcome.REJECTED
         if request.is_expired():
             await self._resolve_request(
                 request,
@@ -654,140 +625,70 @@ class ApprovalManager:
                     reason=f"Request timed out after {request.timeout_seconds} seconds",
                 ),
             )
-            return False
+            return ApprovalDecisionOutcome.REJECTED
 
-        accepted_remotely = await self._respond_via_redis(
+        remote_response = await self.redis_coordination.respond(
             request=request,
             status=status,
             approver_id=actor_id,
             reason=reason,
             modified_arguments=modified_arguments,
         )
-        if accepted_remotely:
-            if await self._wait_for_durable_decision_ack(request.id, status):
-                return True
+        if remote_response is True:
+            logger.info(
+                f"Approval {action_label} for {request.id} was accepted by the live owner for durable resolution."
+            )
+            return ApprovalDecisionOutcome.ACCEPTED
+
+        if remote_response is None and _distributed_approval_coordination_required():
             logger.warning(
-                f"Approval {action_label} for {request.id} was mirrored in Redis but no durable {status.value} "
-                "state appeared; treating it as not applied."
+                f"Approval {action_label} for {request.id} could not verify remote ownership because Redis "
+                "was unavailable."
             )
-            if _configured_worker_count() <= 1:
-                latest = await ArtifactService.get_approval_request(request.id)
-                if latest and latest.status == ApprovalStatus.PENDING and not latest.is_expired():
-                    await self._mark_request_orphaned(latest)
-                    raise ApprovalOrphanedError(request.id)
-            return False
-
-        if _configured_worker_count() > 1:
+            return ApprovalDecisionOutcome.REJECTED
+        if (
+            remote_response is False
+            and _distributed_approval_coordination_required()
+            and not self.redis_coordination.lease_absence_can_orphan(request)
+        ):
             logger.warning(
-                f"Approval {action_label} miss for {request.id}: no local waiter and no remote owner accepted it."
+                f"Approval {action_label} for {request.id} found no owner lease inside the liveness grace period."
             )
-            return False
-        await self._mark_request_orphaned(request)
-        raise ApprovalOrphanedError(request.id)
+            return ApprovalDecisionOutcome.REJECTED
+        orphan_claim = await self.redis_coordination.claim_missing_for_orphan_batch([request])
+        if orphan_claim[request.id] is not True:
+            return ApprovalDecisionOutcome.REJECTED
+        if await self._mark_request_orphaned(request):
+            raise ApprovalOrphanedError(request.id)
+        return ApprovalDecisionOutcome.REJECTED
 
-    async def _respond_via_redis(
-        self,
-        *,
-        request: ApprovalRequest,
-        status: ApprovalStatus,
-        approver_id: str,
-        reason: str | None,
-        modified_arguments: dict[str, Any] | None,
-    ) -> bool:
-        """Persist a response for an approval owned by another worker, if mirrored in Redis."""
-        redis = await get_shared_redis()
-        if redis is None:
-            if _configured_worker_count() > 1:
-                logger.warning(
-                    f"Approval response miss for {request.id}: no local pending request and Redis is unavailable "
-                    "for cross-worker approval responses."
-                )
-            return False
-
-        request_tenant = self._request_tenant(request.id)
-        request_key = self._redis_request_key(request.id, request_tenant)
-        response_key = self._redis_response_key(request.id, request_tenant)
-        try:
-            raw_request = await redis.get(request_key)
-        except Exception as e:  # noqa: BLE001 - response endpoint should degrade to fail-closed 409/404
-            logger.warning(f"Failed to load Redis approval request {request.id}: {e}")
-            return False
-        if not raw_request:
-            if _configured_worker_count() > 1:
-                logger.warning(
-                    f"Approval response miss for {request.id}: no local pending request and no Redis mirror."
-                )
-            return False
-
-        if request.user_id and approver_id != request.user_id:
-            raise ApprovalPermissionError(approver_id, request.id)
-        if request.status != ApprovalStatus.PENDING or request.is_expired():
-            return False
-
-        response = ApprovalResponse(
-            request_id=request.id,
-            status=status,
-            approver=approver_id,
-            reason=reason,
-            modified_arguments=modified_arguments if status == ApprovalStatus.APPROVED else None,
-        )
-        try:
-            ttl = await redis.ttl(request_key)
-            ttl_seconds = int(ttl) if isinstance(ttl, int) and ttl > 0 else request.timeout_seconds
-            await redis.setex(response_key, ttl_seconds, response.model_dump_json())
-        except Exception as e:  # noqa: BLE001 - caller must not see false success
-            logger.warning(f"Failed to persist Redis approval response {request.id}: {e}")
-            return False
-        logger.info(f"Approval {request.id} {status.value} by {approver_id} via Redis")
-        return True
-
-    async def _wait_for_durable_decision_ack(self, request_id: str, expected_status: ApprovalStatus) -> bool:
-        """Wait briefly until the owning worker applies a Redis-delivered decision."""
-        deadline = time.monotonic() + _REMOTE_RESPONSE_ACK_TIMEOUT_SECONDS
-        while time.monotonic() < deadline:
-            request = await ArtifactService.get_approval_request(request_id)
-            if request is None:
-                return False
-            if request.status == expected_status:
-                return True
-            if request.status != ApprovalStatus.PENDING:
-                return False
-            await asyncio.sleep(_REMOTE_RESPONSE_ACK_POLL_SECONDS)
-        return False
-
-    async def _redis_request_exists(self, request_id: str) -> bool | None:
-        """Return Redis mirror presence, or None when Redis should exist but cannot be checked."""
-        redis = await get_shared_redis()
-        if redis is None:
-            return None if os.getenv("REDIS_URL") else False
-        request_tenant = self._request_tenant(request_id)
-        try:
-            return bool(await redis.exists(self._redis_request_key(request_id, request_tenant)))
-        except Exception as e:  # noqa: BLE001 - Redis is optional
-            logger.warning(f"Failed checking Redis approval request {request_id}: {e}")
-            return None
-
-    async def _delete_redis_state(self, request_id: str, *, tenant_name: str | None = None) -> None:
-        redis = await get_shared_redis()
-        if redis is None:
-            return
-        request_tenant = tenant_name if tenant_name is not None else self._request_tenant(request_id)
-        try:
-            await redis.delete(
-                self._redis_request_key(request_id, request_tenant),
-                self._redis_response_key(request_id, request_tenant),
-            )
-        except Exception as e:  # noqa: BLE001 - cleanup is best effort
-            logger.debug(f"Failed to delete Redis approval state {request_id}: {e}")
-
-    async def _mark_request_orphaned(self, request: ApprovalRequest) -> None:
+    async def _mark_request_orphaned(self, request: ApprovalRequest) -> bool:
         response = ApprovalResponse(
             request_id=request.id,
             status=ApprovalStatus.ORPHANED,
             approver="system",
             reason="Original tool execution is no longer running; approval decision cannot be applied.",
         )
-        await self._resolve_request(request, response)
+        resolved = await self._resolve_request(request, response)
+        return resolved is not None and resolved.status == ApprovalStatus.ORPHANED
+
+    async def _settle_orphaned_waiter(self, request: ApprovalRequest, *, reason: str) -> None:
+        """Fail a live waiter closed even when durable terminal persistence is unavailable."""
+        response = ApprovalResponse(
+            request_id=request.id,
+            status=ApprovalStatus.ORPHANED,
+            approver="system",
+            reason=reason,
+        )
+        try:
+            await self._resolve_request(request, response)
+            return
+        except Exception:
+            logger.error(f"Failed to persist orphaned approval {request.id}", exc_info=True)
+        future = self.response_futures.get(request.id)
+        if future is not None and not future.done():
+            with contextlib.suppress(asyncio.InvalidStateError):
+                future.set_result(response)
 
     async def _update_statistics(self, request: ApprovalRequest, response: ApprovalResponse, response_time: float):
         """Update fallback in-process approval statistics for non-durable requests."""
@@ -820,15 +721,12 @@ class ApprovalManager:
         if existing is None:
             await ArtifactService.create_approval_artifact(request)
 
-    async def _persist_response_state(self, request: ApprovalRequest, response: ApprovalResponse):
+    async def _persist_response_state(self, request: ApprovalRequest, response: ApprovalResponse) -> bool:
         """Persist the latest approval lifecycle state when the request is durable."""
         if not request.conversation_id:
-            return
+            return True
         await self._ensure_persisted_request(request)
-        response_timestamp = response.timestamp
-        if response_timestamp.tzinfo is None:
-            response_timestamp = response_timestamp.replace(tzinfo=timezone.utc)
-        response_timestamp_iso = response_timestamp.astimezone(timezone.utc).isoformat()
+        response_timestamp_iso = response.timestamp.astimezone(timezone.utc).isoformat()
         state: dict[str, Any] = {
             "status": response.status.value,
             "approver": response.approver,
@@ -848,9 +746,14 @@ class ApprovalManager:
             state["cancelled_at"] = response_timestamp_iso
         elif response.status == ApprovalStatus.ORPHANED:
             state["orphaned_at"] = response_timestamp_iso
-        await ArtifactService.update_approval_artifact_state(request.id, state)
+        _artifact, matched = await ArtifactService.update_approval_artifact_state_if_pending(request.id, state)
+        return matched
 
-    async def _resolve_request(self, request: ApprovalRequest, response: ApprovalResponse):
+    async def _resolve_request(
+        self,
+        request: ApprovalRequest,
+        response: ApprovalResponse,
+    ) -> ApprovalResponse | None:
         """Persist the terminal state and resolve any live waiter.
 
         Guards against the race between timeout and user response:
@@ -861,10 +764,10 @@ class ApprovalManager:
         future = self.response_futures.get(request.id)
         if future is not None and future.done():
             logger.info(f"Approval {request.id} already resolved, ignoring {response.status}")
-            return
+            return future.result()
         if request.id in self.resolving_requests:
             logger.info(f"Approval {request.id} is already resolving, ignoring {response.status}")
-            return
+            return None
         self.resolving_requests.add(request.id)
         try:
             if future is None and response.status not in _BACKEND_TERMINAL_STATUSES:
@@ -877,21 +780,27 @@ class ApprovalManager:
             if response.response_time_seconds is None:
                 response_time = (response.timestamp - request.timestamp).total_seconds()
                 response.response_time_seconds = max(response_time, 0.0)
-            await self._persist_response_state(request, response)
-            await self._update_statistics(request, response, response.response_time_seconds or 0.0)
+            persisted = await self._persist_response_state(request, response)
+            if persisted:
+                await self._update_statistics(request, response, response.response_time_seconds or 0.0)
+            else:
+                winning_response = await ArtifactService.get_approval_response(request.id)
+                if winning_response is None:
+                    raise RuntimeError(f"Approval {request.id} terminal transition lost without a durable winner")
+                response = winning_response
             future = self.response_futures.get(request.id)
             if future is None:
                 await self._cleanup_request(request.id)
-                return
+                return response
             if future.done():
                 logger.info(f"Approval {request.id} future resolved concurrently")
-                return
+                return future.result()
             try:
                 future.set_result(response)
             except asyncio.InvalidStateError:
                 logger.info(f"Approval {request.id} future resolved concurrently")
-                return
-            return  # waiter's finally block handles cleanup
+                return future.result()
+            return response  # waiter's finally block handles cleanup
         finally:
             self.resolving_requests.discard(request.id)
 
@@ -908,12 +817,9 @@ class ApprovalManager:
         timeout_task = self.timeout_tasks.pop(request_id, None)
         if timeout_task and not timeout_task.done():
             timeout_task.cancel()
-        redis_task = self.redis_tasks.pop(request_id, None)
-        current_task = asyncio.current_task()
-        if redis_task and redis_task is not current_task and not redis_task.done():
-            redis_task.cancel()
+        await self.redis_coordination.stop_if_idle()
         self.escalation_events.pop(request_id, None)
-        await self._delete_redis_state(request_id, tenant_name=request_tenant)
+        await self.redis_coordination.delete_state(request_id, tenant_name=request_tenant)
 
 
 def _configured_worker_count() -> int:
@@ -929,6 +835,11 @@ def _configured_worker_count() -> int:
         if parsed > 0:
             return parsed
     return 1
+
+
+def _distributed_approval_coordination_required() -> bool:
+    """Return whether this process is expected to coordinate approvals through Redis."""
+    return bool(os.getenv("REDIS_URL")) or _configured_worker_count() > 1
 
 
 @cache

@@ -358,7 +358,7 @@ async def test_record_conversation_run_event_markers_resolves_approval_once(monk
             EventType.APPROVAL_APPROVED,
             call_id="approval_call",
             root_call_id="root",
-            content={"request_id": "approval_123"},
+            content={"id": "approval_123"},
             seq=1,
         ),
         conversation_id="conv_123",
@@ -376,6 +376,22 @@ async def test_record_conversation_run_event_markers_resolves_approval_once(monk
     )
     resolve_marker.assert_not_awaited()
     update_run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_record_conversation_run_event_markers_rejects_request_id_alias() -> None:
+    with pytest.raises(ValueError, match="content.id"):
+        await agent_chat_runtime.record_conversation_run_event_markers(
+            event={
+                "type": EventType.APPROVAL_APPROVED.value,
+                "call_id": "approval_call",
+                "root_call_id": "root",
+                "content": {"request_id": "approval_123"},
+            },
+            conversation_id="conv_123",
+            user_id="auth0|u",
+            run_id="run_123",
+        )
 
 
 @pytest.mark.asyncio

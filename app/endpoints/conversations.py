@@ -75,7 +75,6 @@ from framework.database.base import (
     ConversationGrantData,
     ConversationMarkerData,
     ConversationMarkerKind,
-    ConversationMarkerSeverity,
     ConversationMarkerSourceType,
     ConversationMarkerState,
     ConversationPartData,
@@ -618,7 +617,6 @@ class ConversationMarkerResponse(BaseModel):
     state: ConversationMarkerState
     source_type: ConversationMarkerSourceType | None = None
     source_id: str | None = None
-    severity: ConversationMarkerSeverity | None = None
     value: dict[str, Any]
     created_at: str
     updated_at: str
@@ -920,7 +918,6 @@ def _conversation_marker_to_response(marker: ConversationMarkerData) -> Conversa
         state=marker.state,
         source_type=marker.source_type,
         source_id=marker.source_id,
-        severity=marker.severity,
         value=marker.value,
         created_at=_to_iso(marker.created_at) or "",
         updated_at=_to_iso(marker.updated_at) or "",

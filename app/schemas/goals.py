@@ -11,7 +11,6 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator, model_valida
 from framework.database.base import (
     ConversationMarkerData,
     ConversationMarkerKind,
-    ConversationMarkerSeverity,
 )
 from framework.goals.models import (
     CRITERION_TITLE_MAX_CHARS,
@@ -265,7 +264,6 @@ class GoalOverviewAttentionResponse(BaseModel):
 
     id: str
     kind: ConversationMarkerKind
-    severity: ConversationMarkerSeverity | None = None
     updated_at: str
 
 
@@ -409,7 +407,6 @@ def _attention_response(marker: ConversationMarkerData) -> GoalOverviewAttention
     return GoalOverviewAttentionResponse(
         id=marker.id,
         kind=marker.kind,
-        severity=marker.severity,
         updated_at=_to_iso(marker.updated_at) or "",
     )
 

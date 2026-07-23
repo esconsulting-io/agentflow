@@ -52,6 +52,7 @@ from framework.database.base import (
     HNSW_EF_SEARCH,
     HNSW_EF_SEARCH_MAX,
     SYSTEM_EVENT_PART_TYPE,
+    ApprovalArtifactPersistenceProjection,
     ArtifactData,
     ArtifactPersistenceProjection,
     ArtifactReviewMarkerProjection,
@@ -110,6 +111,7 @@ from framework.memory.recall import (
     vector_literal,
 )
 from framework.models.agent_models import AgentConfig
+from framework.models.approval_models import ApprovalStatus
 from framework.models.enums import ExecutionType
 from framework.utils.conversation_stream_notifications import notify_conversation_stream_changed
 from framework.utils.datetime_utils import utc_now_aware, utc_now_naive
@@ -1607,7 +1609,6 @@ class PostgreSQLDatabase(
                     state=marker.state,
                     source_type=marker.source_type,
                     source_id=marker.source_id,
-                    severity=marker.severity,
                     value=marker.value,
                     created_at=marker.created_at,
                     updated_at=marker.updated_at,
@@ -2326,6 +2327,80 @@ class PostgreSQLDatabase(
         await session.merge(ConversationMarker(**marker.model_dump()))
         return True
 
+    @staticmethod
+    async def _project_orphaned_approval_marker(
+        session: AsyncSession,
+        artifact: ArtifactData,
+        projection: ArtifactPersistenceProjection,
+    ) -> bool:
+        if not isinstance(projection, ApprovalArtifactPersistenceProjection):
+            return False
+        status = artifact.state["status"]
+        if type(status) is not str:
+            raise TypeError(f"Approval artifact {artifact.id} status must be a string")
+        if status != ApprovalStatus.ORPHANED.value:
+            return False
+        reason = artifact.state["reason"]
+        if reason is not None and type(reason) is not str:
+            raise TypeError(f"Approval artifact {artifact.id} reason must be a string or null")
+
+        result = await session.execute(
+            select(ConversationMarker)
+            .where(
+                ConversationMarker.conversation_id == artifact.conversation_id,
+                ConversationMarker.kind == "needs_approval",
+                ConversationMarker.state == "active",
+                ConversationMarker.source_type == "approval_request",
+                ConversationMarker.source_id == artifact.id,
+            )
+            .with_for_update()
+        )
+        marker = typing_cast(Any, result.scalar_one_or_none())
+        if marker is None:
+            return False
+
+        marker_value = marker.value
+        if type(marker_value) is not dict:
+            raise TypeError(f"Approval marker {marker.id} value must be an exact object")
+        if "background" in marker_value:
+            if marker_value["background"] is not True:
+                raise ValueError(f"Approval marker {marker.id} has an invalid background contract")
+            if "run_id" in marker_value:
+                raise ValueError(f"Background approval marker {marker.id} must not include run_id")
+            run_id = None
+        else:
+            if "run_id" not in marker_value:
+                raise ValueError(f"Approval marker {marker.id} is missing its exact run_id contract")
+            run_id = marker_value["run_id"]
+            if run_id is not None and (type(run_id) is not str or not run_id or run_id != run_id.strip()):
+                raise ValueError(f"Approval marker {marker.id} has an invalid run_id")
+
+        now = utc_now_naive()
+        marker.state = "resolved"
+        marker.resolved_at = now
+        marker.updated_at = now
+
+        if run_id is not None:
+            run_result = await session.execute(
+                select(ConversationRun)
+                .where(
+                    ConversationRun.id == run_id,
+                    ConversationRun.conversation_id == artifact.conversation_id,
+                )
+                .with_for_update()
+            )
+            run = typing_cast(Any, run_result.scalar_one_or_none())
+            if run is not None and run.status == "waiting_for_user":
+                run.status = "failed"
+                run.completed_at = now
+                run.updated_at = now
+                run.error_info = {
+                    "error_type": "APPROVAL_ORPHANED",
+                    "approval_request_id": artifact.id,
+                    "message": reason,
+                }
+        return True
+
     async def create_artifact(
         self,
         artifact: ArtifactData,
@@ -2624,7 +2699,7 @@ class PostgreSQLDatabase(
         expected_state: dict[str, Any],
         *,
         expected_content: dict[str, Any] | None = None,
-        review_marker_projection: ArtifactReviewMarkerProjection,
+        review_marker_projection: ArtifactPersistenceProjection,
     ) -> tuple[ArtifactData | None, dict[str, Any], bool]:
         """Update artifact state under lock only if expected current state values still match."""
         try:
@@ -2662,9 +2737,14 @@ class PostgreSQLDatabase(
                     updated_artifact,
                     review_marker_projector,
                 )
+                approval_marker_changed = await self._project_orphaned_approval_marker(
+                    session,
+                    updated_artifact,
+                    review_marker_projection,
+                )
 
                 await session.commit()
-                if marker_changed:
+                if marker_changed or approval_marker_changed:
                     await notify_conversation_stream_changed(updated_artifact.conversation_id)
                 return updated_artifact, previous_state, True
 
@@ -3974,7 +4054,6 @@ class PostgreSQLDatabase(
             state=db_marker.state,
             source_type=db_marker.source_type,
             source_id=db_marker.source_id,
-            severity=db_marker.severity,
             value=db_marker.value,
             created_at=db_marker.created_at,
             updated_at=db_marker.updated_at,

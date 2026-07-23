@@ -58,7 +58,6 @@ async def test_list_conversation_markers_for_conversations_executes_one_partitio
         state="active",
         source_type="question_request",
         source_id="question-one",
-        severity="warning",
         value={"job_id": "job-one"},
         created_at=now,
         updated_at=now,

@@ -37,6 +37,7 @@ from framework.artifacts.specs import (
 )
 from framework.artifacts.summarizers import artifact_title
 from framework.database.base import (
+    ApprovalArtifactPersistenceProjection,
     ArtifactData,
     ArtifactPersistenceProjection,
     ConversationMarkerData,
@@ -45,13 +46,55 @@ from framework.database.base import (
 from framework.database.connection import get_database
 from framework.exceptions import ToolError
 from framework.logging.enhanced_logger import get_logger
-from framework.models.approval_models import ApprovalRequest, ApprovalStatus
+from framework.models.approval_models import (
+    ApprovalRequest,
+    ApprovalResponse,
+    ApprovalStatus,
+    parse_approval_datetime,
+    validate_approval_timeout_seconds,
+)
 from framework.utils.datetime_utils import iso_or_none
 
 logger = get_logger()
 
 APPROVAL_ARTIFACT_TYPE = "approval_request"
 INTERNAL_ARTIFACT_TYPES = frozenset({APPROVAL_ARTIFACT_TYPE})
+_APPROVAL_REQUEST_CONTENT_FIELDS = frozenset(
+    {
+        "tool_id",
+        "tool_name",
+        "arguments",
+        "description",
+        "user_id",
+        "agent_name",
+        "call_id",
+        "timestamp",
+        "timeout_seconds",
+        "expires_at",
+    }
+)
+
+
+def _approval_artifact_exact_string(value: Any, field_name: str) -> str:
+    if type(value) is not str or not value or value != value.strip():
+        raise ValueError(f"{field_name} must be a non-empty unpadded string")
+    return value
+
+
+def _approval_artifact_optional_string(value: Any, field_name: str) -> str | None:
+    if value is not None and type(value) is not str:
+        raise TypeError(f"{field_name} must be a string or null")
+    return value
+
+
+def _approval_artifact_datetime(value: Any, field_name: str, *, optional: bool) -> datetime | None:
+    if value is None:
+        if optional:
+            return None
+        raise ValueError(f"{field_name} is required")
+    if type(value) is not str:
+        raise TypeError(f"{field_name} must be an ISO-8601 string")
+    return parse_approval_datetime(value)
 
 
 class ArtifactPresentationContractError(Exception):
@@ -1058,14 +1101,14 @@ class ArtifactService:
                 "user_id": request.user_id,
                 "agent_name": request.agent_name,
                 "call_id": request.call_id,
-                "session_id": request.session_id,
-                "timestamp": iso_or_none(request.timestamp, assume_utc=True),
+                "timestamp": request.timestamp.isoformat(),
                 "timeout_seconds": request.timeout_seconds,
-                "expires_at": iso_or_none(request.expires_at, assume_utc=True),
+                "expires_at": request.expires_at.isoformat() if request.expires_at is not None else None,
             },
             state={
                 "status": request.status.value,
-                "updated_at": iso_or_none(datetime.now(timezone.utc), assume_utc=True),
+                "escalated": request.escalated,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
             },
         )
 
@@ -1074,26 +1117,63 @@ class ArtifactService:
         """Convert an approval artifact back into the runtime approval request model."""
         if artifact.artifact_type != APPROVAL_ARTIFACT_TYPE:
             raise ValueError(f"Artifact {artifact.id} is not an approval artifact")
-        content = artifact.content if isinstance(artifact.content, dict) else {}
-        state = artifact.state if isinstance(artifact.state, dict) else {}
-        status_value = state.get("status", ApprovalStatus.PENDING.value)
-        expires_at = state.get("expires_at") or content.get("expires_at")
+        content = artifact.content
+        state = artifact.state
+        if type(content) is not dict:
+            raise TypeError(f"Approval artifact {artifact.id} content must be a JSON object")
+        if frozenset(content) != _APPROVAL_REQUEST_CONTENT_FIELDS:
+            raise ValueError(
+                f"Approval artifact {artifact.id} content fields must be {sorted(_APPROVAL_REQUEST_CONTENT_FIELDS)}"
+            )
+        if type(state) is not dict:
+            raise TypeError(f"Approval artifact {artifact.id} state must be a JSON object")
+
+        tool_id = _approval_artifact_exact_string(content["tool_id"], "content.tool_id")
+        tool_name = _approval_artifact_exact_string(content["tool_name"], "content.tool_name")
+        arguments = content["arguments"]
+        if type(arguments) is not dict or any(type(key) is not str for key in arguments):
+            raise TypeError("content.arguments must be a string-keyed JSON object")
+        description = _approval_artifact_optional_string(content["description"], "content.description")
+        user_id = _approval_artifact_exact_string(content["user_id"], "content.user_id")
+        agent_name = _approval_artifact_optional_string(content["agent_name"], "content.agent_name")
+        call_id_value = content["call_id"]
+        call_id = None if call_id_value is None else _approval_artifact_exact_string(call_id_value, "content.call_id")
+        timestamp = _approval_artifact_datetime(content["timestamp"], "content.timestamp", optional=False)
+        timeout_seconds = validate_approval_timeout_seconds(
+            content["timeout_seconds"],
+            field_name="content.timeout_seconds",
+        )
+
+        raw_status = state["status"]
+        if type(raw_status) is not str:
+            raise TypeError("state.status must be a string")
+        status = ApprovalStatus(raw_status)
+        escalated = state["escalated"]
+        if type(escalated) is not bool:
+            raise TypeError("state.escalated must be a boolean")
+        if escalated and timeout_seconds is None:
+            raise ValueError("An escalated approval artifact must have a timeout")
+        expires_at = _approval_artifact_datetime(
+            state["expires_at"] if escalated else content["expires_at"],
+            "state.expires_at" if escalated else "content.expires_at",
+            optional=timeout_seconds is None,
+        )
+
         return ApprovalRequest(
-            id=artifact.id,
-            tool_id=str(content["tool_id"]),
-            tool_name=str(content["tool_name"]),
-            arguments=dict(content["arguments"]),
-            description=content.get("description"),
-            status=ApprovalStatus(status_value),
+            id=_approval_artifact_exact_string(artifact.id, "artifact.id"),
+            tool_id=tool_id,
+            tool_name=tool_name,
+            arguments=arguments,
+            description=description,
+            status=status,
             conversation_id=artifact.conversation_id,
-            user_id=content.get("user_id"),
-            agent_name=content.get("agent_name"),
-            call_id=content.get("call_id"),
-            session_id=content.get("session_id"),
-            timestamp=content.get("timestamp"),
-            timeout_seconds=int(content.get("timeout_seconds", 300)),
+            user_id=user_id,
+            agent_name=agent_name,
+            call_id=call_id,
+            timestamp=timestamp,
+            timeout_seconds=timeout_seconds,
             expires_at=expires_at,
-            escalated=bool(state.get("escalated", False)),
+            escalated=escalated,
         )
 
     @staticmethod
@@ -1113,29 +1193,7 @@ class ArtifactService:
             APPROVAL_ARTIFACT_TYPE,
             conversation_id=conversation_id,
         )
-        requests: list[ApprovalRequest] = []
-        malformed: list[dict[str, str]] = []
-        for artifact in artifacts:
-            try:
-                requests.append(ArtifactService.approval_request_from_artifact(artifact))
-            except (KeyError, TypeError, ValueError) as exc:
-                malformed.append(
-                    {
-                        "artifact_id": artifact.id,
-                        "conversation_id": artifact.conversation_id,
-                        "reason": type(exc).__name__,
-                    }
-                )
-        if malformed:
-            logger.warning(
-                "Skipped malformed approval artifacts",
-                event="approval_artifact_malformed",
-                data={
-                    "count": len(malformed),
-                    "artifacts": malformed[:10],
-                },
-            )
-        return requests
+        return [ArtifactService.approval_request_from_artifact(artifact) for artifact in artifacts]
 
     @staticmethod
     async def update_approval_artifact_state(
@@ -1147,8 +1205,57 @@ class ArtifactService:
             approval_id,
             {
                 **state,
-                "updated_at": iso_or_none(datetime.now(timezone.utc), assume_utc=True),
+                "updated_at": datetime.now(timezone.utc).isoformat(),
             },
+        )
+
+    @staticmethod
+    async def update_approval_artifact_state_if_pending(
+        approval_id: str,
+        state: dict[str, Any],
+    ) -> tuple[ArtifactData | None, bool]:
+        """Atomically apply a terminal approval state only while it is pending."""
+        db = await get_database()
+        artifact, _previous_state, matched = await db.update_artifact_state_if_matches(
+            approval_id,
+            {
+                **state,
+                "updated_at": datetime.now(timezone.utc).isoformat(),
+            },
+            {"status": ApprovalStatus.PENDING.value},
+            review_marker_projection=ApprovalArtifactPersistenceProjection(
+                artifact_type=APPROVAL_ARTIFACT_TYPE,
+            ),
+        )
+        return artifact, matched
+
+    @staticmethod
+    async def get_approval_response(approval_id: str) -> ApprovalResponse | None:
+        """Load the winning terminal response for an approval artifact."""
+        artifact = await ArtifactService.get_artifact(approval_id)
+        if artifact is None or artifact.artifact_type != APPROVAL_ARTIFACT_TYPE:
+            return None
+        state = artifact.state
+        if type(state) is not dict:
+            raise TypeError(f"Approval artifact {approval_id} state must be a JSON object")
+        raw_status = state["status"]
+        if type(raw_status) is not str:
+            raise TypeError(f"Approval artifact {approval_id} status must be a string")
+        status = ApprovalStatus(raw_status)
+        if status == ApprovalStatus.PENDING:
+            return None
+        return ApprovalResponse.model_validate(
+            {
+                "request_id": approval_id,
+                "status": status,
+                "approver": state["approver"],
+                "reason": state["reason"],
+                "modified_arguments": state["modified_arguments"],
+                "timestamp": state["responded_at"],
+                "response_time_seconds": state["response_time_seconds"],
+                "escalated": state["escalated"],
+            },
+            strict=True,
         )
 
     @staticmethod

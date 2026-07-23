@@ -1,3 +1,5 @@
+from datetime import datetime, timezone
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, patch
 
 import pytest
@@ -228,7 +230,16 @@ async def test_background_sub_agent_approval_escalated_keeps_marker_active():
     )
 
     with (
-        patch("framework.batch.processor.ConversationService.get_marker", new=AsyncMock(return_value=object())),
+        patch(
+            "framework.batch.processor.ConversationService.get_marker",
+            new=AsyncMock(
+                return_value=SimpleNamespace(
+                    state="resolved",
+                    value={},
+                    resolved_at=datetime.now(timezone.utc),
+                )
+            ),
+        ),
         patch("framework.batch.processor.ConversationService.create_marker", new=AsyncMock()) as create_marker,
         patch("framework.batch.processor.ConversationService.update_marker", new=AsyncMock()) as update_marker,
         patch("framework.batch.processor.ConversationService.resolve_marker", new=AsyncMock()) as resolve_marker,
@@ -244,7 +255,6 @@ async def test_background_sub_agent_approval_escalated_keeps_marker_active():
     create_marker.assert_not_awaited()
     update_marker.assert_awaited_once()
     assert update_marker.await_args.kwargs["state"] == "active"
-    assert update_marker.await_args.kwargs["severity"] == "warning"
     assert update_marker.await_args.kwargs["value"]["request_id"] == "approval_1"
     assert update_marker.await_args.kwargs["value"]["escalated"] is True
     resolve_marker.assert_not_awaited()

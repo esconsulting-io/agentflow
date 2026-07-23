@@ -351,7 +351,7 @@ class AgentFactory:
                 if not isinstance(require_approval, bool):
                     raise ValueError("require_approval must be a boolean")
                 if require_approval:
-                    timeout = validate_approval_timeout_seconds(cfg.get("approval_timeout", 300))
+                    timeout = validate_approval_timeout_seconds(cfg.get("approval_timeout"))
                     agent.tool_manager.set_approval_override(
                         tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout)
                     )
@@ -383,7 +383,7 @@ class AgentFactory:
                     if not isinstance(require_approval, bool):
                         raise ValueError("require_approval must be a boolean")
                     if require_approval:
-                        timeout = validate_approval_timeout_seconds(cfg.get("approval_timeout", 300))
+                        timeout = validate_approval_timeout_seconds(cfg.get("approval_timeout"))
                         agent.tool_manager.set_approval_override(
                             tool_name, ApprovalConfig(enabled=True, timeout_seconds=timeout)
                         )
@@ -419,7 +419,7 @@ class AgentFactory:
 
         from framework.models.approval_models import ApprovalConfig
 
-        agent.approval_config = ApprovalConfig(enabled=True, timeout_seconds=300)
+        agent.approval_config = ApprovalConfig(enabled=True)
 
     @classmethod
     async def _load_agent_knowledge_bases(cls, db: Any, agent: Agent, agent_id: str) -> None:

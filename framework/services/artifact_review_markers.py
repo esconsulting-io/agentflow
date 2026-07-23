@@ -113,7 +113,6 @@ def review_marker_projector(
         if (
             existing is not None
             and existing.state == "active"
-            and existing.severity == "warning"
             and existing.value == value
             and existing.resolved_at is None
         ):
@@ -127,7 +126,6 @@ def review_marker_projector(
             state="resolved" if review_resolved else "active",
             source_type="artifact",
             source_id=artifact.id,
-            severity="warning",
             value=value,
             created_at=existing.created_at if existing is not None else now,
             updated_at=now,

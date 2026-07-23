@@ -13,6 +13,7 @@ import contextlib
 import hashlib
 import hmac
 import json
+from time import monotonic
 from typing import Any
 import uuid
 
@@ -81,7 +82,14 @@ from framework.llm.usage_helpers import usage_details, usage_field, usage_int
 from framework.logging.enhanced_logger import get_logger
 from framework.models.approval_models import ApprovalConfig
 from framework.models.enums import ExecutionType
-from framework.models.executable import USER_INTERACTION_EVENT_TYPES, Event, EventType, ExecutionContext
+from framework.models.executable import (
+    USER_INTERACTION_EVENT_TYPES,
+    USER_INTERACTION_WAIT_START_EVENTS,
+    USER_INTERACTION_WAIT_TERMINAL_EVENTS,
+    Event,
+    EventType,
+    ExecutionContext,
+)
 from framework.observability.metrics import safe_increment
 from framework.security.redaction import redact_text, redact_value
 from framework.services.conversation_service import ConversationService
@@ -124,6 +132,7 @@ _APPROVAL_INTERACTION_EVENT_TYPES = frozenset(
         EventType.APPROVAL_TIMEOUT,
         EventType.APPROVAL_CANCELLED,
         EventType.APPROVAL_ESCALATED,
+        EventType.APPROVAL_PENDING,
     }
 )
 KB_INGEST_FETCH_LIMIT = 100
@@ -2329,16 +2338,15 @@ async def _persist_background_interaction_event(
     role: str,
     event: Event,
 ) -> None:
-    if event.type not in USER_INTERACTION_EVENT_TYPES:
+    if event.type not in USER_INTERACTION_EVENT_TYPES or event.type == EventType.APPROVAL_PENDING:
         return
     interaction_seq = await ConversationService.reserve_conversation_part_seq_block(conversation_id, block_size=1)
-    interaction_payload = event.content if isinstance(event.content, dict) else {"value": event.content}
     await ExecutionService.record_interaction_event(
         conversation_id=conversation_id,
         call_id=event.call_id,
         root_call_id=root_call_id,
         event_type=event.type.value,
-        payload=interaction_payload,
+        payload=event.interaction_content,
         seq=interaction_seq,
         parent_call_id=event.call_id,
         background=True,
@@ -2365,11 +2373,8 @@ def _background_interaction_marker_id(conversation_id: str, kind: str, request_i
     return f"cm_{kind}_{uuid.uuid5(uuid.NAMESPACE_URL, key).hex[:24]}"
 
 
-def _background_event_request_id(event: Event) -> str | None:
-    if not isinstance(event.content, dict):
-        return None
-    raw_id = event.content.get("id") or event.content.get("request_id")
-    return raw_id if isinstance(raw_id, str) and raw_id else None
+def _background_event_request_id(event: Event) -> str:
+    return event.interaction_content["id"]
 
 
 def _background_interaction_marker_kind(event_type: EventType) -> str:
@@ -2386,10 +2391,13 @@ async def _sync_background_interaction_marker(
 ) -> None:
     """Project background approval/question events into filterable conversation markers."""
     request_id = _background_event_request_id(event)
-    if not request_id:
-        return
 
-    if event.type in {EventType.APPROVAL_REQUIRED, EventType.APPROVAL_ESCALATED, EventType.QUESTION_REQUIRED}:
+    if event.type in {
+        EventType.APPROVAL_REQUIRED,
+        EventType.APPROVAL_ESCALATED,
+        EventType.APPROVAL_PENDING,
+        EventType.QUESTION_REQUIRED,
+    }:
         kind = _background_interaction_marker_kind(event.type)
         source_type = "approval_request" if kind == "needs_approval" else "question_request"
         marker_id = _background_interaction_marker_id(conversation_id, kind, request_id)
@@ -2402,7 +2410,9 @@ async def _sync_background_interaction_marker(
             "job_id": job_id,
             "role": role,
         }
-        if event.type == EventType.APPROVAL_ESCALATED:
+        if event.type == EventType.APPROVAL_ESCALATED or (
+            event.type == EventType.APPROVAL_PENDING and event.interaction_content.get("escalated") is True
+        ):
             marker_value["escalated"] = True
         existing = await ConversationService.get_marker(marker_id)
         if existing is None:
@@ -2412,15 +2422,13 @@ async def _sync_background_interaction_marker(
                 kind=kind,
                 source_type=source_type,
                 source_id=request_id,
-                severity="warning" if kind == "needs_approval" else "info",
                 value=marker_value,
                 marker_id=marker_id,
             )
-        else:
+        elif not (existing.state == "active" and existing.value == marker_value and existing.resolved_at is None):
             await ConversationService.update_marker(
                 marker_id,
                 state="active",
-                severity="warning" if kind == "needs_approval" else "info",
                 value=marker_value,
             )
         return
@@ -2432,21 +2440,25 @@ async def _sync_background_interaction_marker(
 
 async def _consume_background_runner_events(
     *,
-    runner: Any,
+    runner: AsyncIterator[Event],
     conversation_id: str | None,
     root_call_id: str | None,
     job_id: str,
     role: str,
     tool_call_id: str,
+    interaction_state_changes: asyncio.Queue[tuple[str, bool]] | None = None,
 ) -> tuple[Any, str]:
     background_result: Any = None
     status = "completed"
     async for event in runner:
-        event_type = getattr(event, "type", None)
-        event_call_id = getattr(event, "call_id", None)
-        if conversation_id and event_type in USER_INTERACTION_EVENT_TYPES:
+        if interaction_state_changes is not None and event.type in (
+            USER_INTERACTION_WAIT_START_EVENTS | USER_INTERACTION_WAIT_TERMINAL_EVENTS
+        ):
+            interaction_key = _background_event_request_id(event)
+            interaction_state_changes.put_nowait((interaction_key, event.type in USER_INTERACTION_WAIT_START_EVENTS))
+        if conversation_id and event.type in USER_INTERACTION_EVENT_TYPES:
             try:
-                if role == "sub-agent" and event_call_id != tool_call_id:
+                if role == "sub-agent" and event.call_id != tool_call_id:
                     await _sync_background_interaction_marker(
                         conversation_id=conversation_id,
                         root_call_id=root_call_id,
@@ -2465,11 +2477,11 @@ async def _consume_background_runner_events(
             except Exception as exc:  # noqa: BLE001 — interaction projection is best-effort
                 logger.error(
                     f"Failed to project background {role} interaction event",
-                    data={"job_id": job_id, "event_type": getattr(event_type, "value", event_type), "error": str(exc)},
+                    data={"job_id": job_id, "event_type": event.type.value, "error": str(exc)},
                 )
-        if event_call_id not in {tool_call_id, root_call_id}:
+        if event.call_id not in {tool_call_id, root_call_id}:
             continue
-        if (event_type == EventType.END or event_type == EventType.END.value) and isinstance(event.content, dict):
+        if event.type == EventType.END and isinstance(event.content, dict):
             background_result = event.content.get("result")
             _, metadata_status = terminal_outcome_from_metadata(
                 event.metadata.additional_data if event.metadata else None
@@ -2479,7 +2491,7 @@ async def _consume_background_runner_events(
                 if isinstance(background_result, dict) and background_result.get("success") is False
                 else "completed"
             )
-        elif event_type == EventType.ERROR or event_type == EventType.ERROR.value:
+        elif event.type == EventType.ERROR:
             background_result = event.content
             status = "failed"
     return background_result, status
@@ -2491,16 +2503,6 @@ def _sub_agent_runner(sub_agent: Any, *, message: str, **kwargs: Any) -> Any:
     if callable(execute_as_tool):
         return execute_as_tool(message=message, **kwargs)
     return sub_agent.run(input=message, **kwargs)
-
-
-def _timeout_with_approval_budget(
-    timeout_seconds: float,
-    approval_config: ApprovalConfig | None,
-) -> float:
-    if not isinstance(approval_config, ApprovalConfig) or not approval_config.enabled:
-        return timeout_seconds
-    approval_wait_seconds = approval_config.timeout_seconds * (2 if approval_config.escalate_on_timeout else 1)
-    return timeout_seconds + approval_wait_seconds
 
 
 def _validate_sub_agent_approval_arguments(
@@ -2614,6 +2616,7 @@ async def _await_background_runner_result(
     cancellation_token: asyncio.Event,
     timeout_seconds: float,
 ) -> tuple[Any, str]:
+    interaction_state_changes: asyncio.Queue[tuple[str, bool]] = asyncio.Queue()
     runner_task = asyncio.create_task(
         _consume_background_runner_events(
             runner=runner,
@@ -2622,34 +2625,72 @@ async def _await_background_runner_result(
             job_id=job_id,
             role=role,
             tool_call_id=tool_call_id,
+            interaction_state_changes=interaction_state_changes,
         )
     )
     cancel_task = asyncio.create_task(cancellation_token.wait())
+    interaction_state_task = asyncio.create_task(interaction_state_changes.get())
+    pending_interactions: set[str] = set()
+    remaining_timeout = timeout_seconds
+    budget_updated_at = monotonic()
     try:
-        done, _pending = await asyncio.wait(
-            {runner_task, cancel_task},
-            timeout=timeout_seconds,
-            return_when=asyncio.FIRST_COMPLETED,
-        )
-        if runner_task in done:
-            return await runner_task
-        if cancel_task in done:
+        while True:
+            waiting_for_user = bool(pending_interactions)
+            done, _pending = await asyncio.wait(
+                {runner_task, cancel_task, interaction_state_task},
+                timeout=None if waiting_for_user else max(0.0, remaining_timeout),
+                return_when=asyncio.FIRST_COMPLETED,
+            )
+            now = monotonic()
+            remaining_timeout = _remaining_execution_timeout(
+                remaining_timeout,
+                elapsed=now - budget_updated_at,
+                waiting_for_user=waiting_for_user,
+            )
+            budget_updated_at = now
+
+            if runner_task in done:
+                return await runner_task
+            if cancel_task in done:
+                runner_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await runner_task
+                raise OperationCancelled(tool_call_id)
+            if interaction_state_task in done:
+                interaction_key, is_pending = interaction_state_task.result()
+                if is_pending:
+                    pending_interactions.add(interaction_key)
+                else:
+                    pending_interactions.discard(interaction_key)
+                interaction_state_task = asyncio.create_task(interaction_state_changes.get())
+                continue
+
             runner_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await runner_task
-            raise OperationCancelled(tool_call_id)
-        runner_task.cancel()
-        with contextlib.suppress(asyncio.CancelledError):
-            await runner_task
-        raise asyncio.TimeoutError
+            raise asyncio.TimeoutError
     finally:
         cancel_task.cancel()
         with contextlib.suppress(asyncio.CancelledError):
             await cancel_task
+        interaction_state_task.cancel()
+        with contextlib.suppress(asyncio.CancelledError):
+            await interaction_state_task
         if not runner_task.done():
             runner_task.cancel()
             with contextlib.suppress(asyncio.CancelledError):
                 await runner_task
+
+
+def _remaining_execution_timeout(
+    remaining_timeout: float,
+    *,
+    elapsed: float,
+    waiting_for_user: bool,
+) -> float:
+    if waiting_for_user:
+        return remaining_timeout
+    return max(0.0, remaining_timeout - elapsed)
 
 
 async def _heartbeat_processing_lease(
@@ -3139,7 +3180,7 @@ async def process_sub_agent_job(
         conversation_id=conversation_id,
         root_call_id=root_call_id,
         cancellation_token=cancellation_token,
-        timeout_seconds=_timeout_with_approval_budget(timeout_seconds, approval_config),
+        timeout_seconds=timeout_seconds,
     )
 
 
@@ -3198,9 +3239,6 @@ async def process_tool_job(
                 tool_names={tool_name},
                 expected_tool_fingerprints=expected_tool_fingerprints,
             )
-        effective_approval_config = (
-            approval_config_override if has_approval_config_override else getattr(tool_obj, "approval_config", None)
-        )
         runner = tool_obj.run(**run_kwargs)
     except Exception:
         await deregister_call(tool_call_id)
@@ -3214,7 +3252,7 @@ async def process_tool_job(
         conversation_id=conversation_id,
         root_call_id=root_call_id,
         cancellation_token=cancellation_token,
-        timeout_seconds=_timeout_with_approval_budget(timeout_seconds, effective_approval_config),
+        timeout_seconds=timeout_seconds,
     )
 
 

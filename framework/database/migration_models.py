@@ -756,7 +756,6 @@ class ConversationMarker(Base):
     state = Column(String(32), default="active", nullable=False)
     source_type = Column(String(64), nullable=True)
     source_id = Column(String(255), nullable=True)
-    severity = Column(String(32), nullable=True)
     value = Column(JSONB, nullable=False, default=dict, server_default=sa.text("'{}'::jsonb"))
     created_at = Column(DateTime, default=func.now(), nullable=False)
     updated_at = Column(DateTime, default=func.now(), onupdate=func.now(), nullable=False)
@@ -774,10 +773,6 @@ class ConversationMarker(Base):
         CheckConstraint(
             "source_type IS NULL OR source_type IN ('approval_request', 'question_request', 'artifact', 'goal')",
             name="check_conversation_marker_source_type",
-        ),
-        CheckConstraint(
-            "severity IS NULL OR severity IN ('info', 'warning', 'error')",
-            name="check_conversation_marker_severity",
         ),
         Index("idx_conversation_markers_conversation_kind_state", "conversation_id", "kind", "state"),
         Index("idx_conversation_markers_user_kind_state", "user_id", "kind", "state"),

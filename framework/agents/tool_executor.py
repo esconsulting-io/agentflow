@@ -169,12 +169,8 @@ def _should_forward_runner_event(
     return is_sub_agent and _is_nested_reasoning_event(event)
 
 
-def _interaction_wait_key(event: Event) -> str | None:
-    content = event.content if isinstance(event.content, dict) else {}
-    request_id = content.get("id")
-    if isinstance(request_id, str) and request_id:
-        return request_id
-    return event.call_id
+def _interaction_wait_key(event: Event) -> str:
+    return event.interaction_content["id"]
 
 
 def _get_call_display_metadata(
@@ -576,13 +572,9 @@ async def _consume_runner_events(
                 tool_result_artifact_ids(event_with_seq.content.get("result"))
             is_user_interaction_event = event_with_seq.type in USER_INTERACTION_EVENT_TYPES
             if event_with_seq.type in USER_INTERACTION_WAIT_START_EVENTS:
-                interaction_key = _interaction_wait_key(event_with_seq)
-                if interaction_key:
-                    pending_runner_interactions.add(interaction_key)
+                pending_runner_interactions.add(_interaction_wait_key(event_with_seq))
             elif event_with_seq.type in USER_INTERACTION_WAIT_TERMINAL_EVENTS:
-                interaction_key = _interaction_wait_key(event_with_seq)
-                if interaction_key:
-                    pending_runner_interactions.discard(interaction_key)
+                pending_runner_interactions.discard(_interaction_wait_key(event_with_seq))
 
             # When verbose=False, nested user-interaction events (approvals, questions)
             # must still reach the client. Re-attach to the visible parent container.
@@ -1311,13 +1303,9 @@ class ToolExecutor:
                 if event is None:
                     break
                 if event.type in USER_INTERACTION_WAIT_START_EVENTS:
-                    interaction_key = _interaction_wait_key(event)
-                    if interaction_key:
-                        pending_user_interactions.add(interaction_key)
+                    pending_user_interactions.add(_interaction_wait_key(event))
                 elif event.type in USER_INTERACTION_WAIT_TERMINAL_EVENTS:
-                    interaction_key = _interaction_wait_key(event)
-                    if interaction_key:
-                        pending_user_interactions.discard(interaction_key)
+                    pending_user_interactions.discard(_interaction_wait_key(event))
                 yield event
                 if context.cancellation_token and context.cancellation_token.is_set():
                     abort = True
@@ -1891,6 +1879,8 @@ class ToolExecutor:
 
     def _persist_foreground_interaction(self, event: Event, context: ExecutionContext) -> None:
         """Persist the already-scoped foreground interaction projection."""
+        if event.type == EventType.APPROVAL_PENDING:
+            return
         if event.seq is None:
             error_message = f"Interaction event missing seq after reassignment (call_id={event.call_id})"
             logger.warning(
@@ -1909,13 +1899,12 @@ class ToolExecutor:
         seq = event.seq
 
         async def _persist_interaction() -> None:
-            payload = event.content if isinstance(event.content, dict) else {"value": event.content}
             kwargs: dict[str, Any] = {
                 "conversation_id": conversation_id,
                 "call_id": event.call_id,
                 "root_call_id": root_call_id,
                 "event_type": event.type.value,
-                "payload": payload,
+                "payload": event.interaction_content,
                 "seq": seq,
                 "parent_call_id": event.call_id,
                 "part_id": f"fg_interaction_{event.call_id}_{seq}",

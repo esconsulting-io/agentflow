@@ -32,6 +32,36 @@ from framework.utils.sse import event_to_base_dict, event_to_public_dict
 pytestmark = pytest.mark.unit
 
 
+def test_event_rejects_non_event_type() -> None:
+    with pytest.raises(TypeError, match="Event.type must be an EventType"):
+        Event(
+            type=EventType.APPROVAL_REQUIRED.value,  # type: ignore[arg-type]
+            call_id="call-1",
+            content={"id": "approval-1"},
+        )
+
+
+@pytest.mark.parametrize(
+    ("event_type", "content"),
+    [
+        (EventType.APPROVAL_REQUIRED, None),
+        (EventType.APPROVAL_APPROVED, {}),
+        (EventType.APPROVAL_ESCALATED, {"request_id": "approval-1"}),
+        (EventType.APPROVAL_PENDING, None),
+        (EventType.QUESTION_REQUIRED, {"request_id": "question-1"}),
+        (EventType.QUESTION_ANSWERED, {"id": ""}),
+        (EventType.QUESTION_TIMEOUT, {"id": " question-1 "}),
+    ],
+)
+def test_user_interaction_event_requires_canonical_request_id(
+    event_type: EventType,
+    content: object,
+) -> None:
+    expected_error = TypeError if content is None else ValueError
+    with pytest.raises(expected_error):
+        Event(type=event_type, call_id="call-1", content=content)
+
+
 class _SimpleTool(Executable):
     _role = ExecutionType.TOOL
 

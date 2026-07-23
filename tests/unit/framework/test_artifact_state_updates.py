@@ -1,11 +1,12 @@
 from __future__ import annotations
 
 from collections.abc import Sequence
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import AsyncMock
 
+from pydantic import ValidationError
 import pytest
 from sqlalchemy.exc import SQLAlchemyError
 
@@ -15,6 +16,7 @@ from framework.artifacts.json_contract import json_values_equal
 from framework.artifacts.specs import ArtifactContentValidationError, ArtifactStateValidationError
 from framework.database import postgresql as postgresql_module
 from framework.database.base import (
+    ApprovalArtifactPersistenceProjection,
     ArtifactData,
     ArtifactReviewMarkerProjection,
     DatabaseConfig,
@@ -23,7 +25,7 @@ from framework.database.base import (
 from framework.database.postgresql import PostgreSQLDatabase
 from framework.exceptions import ArtifactActionEventLimitError, OptimisticLockError
 from framework.models.agent_models import PlanOperation, StepStatus
-from framework.models.approval_models import ApprovalRequest
+from framework.models.approval_models import ApprovalRequest, ApprovalStatus
 from framework.services import artifact_service as artifact_service_module
 from framework.services.artifact_service import (
     APPROVAL_ARTIFACT_TYPE,
@@ -134,6 +136,8 @@ async def test_create_approval_artifact_uses_explicit_catalogless_projection(
 
     assert created is not None
     assert created.artifact_type == APPROVAL_ARTIFACT_TYPE
+    assert "session_id" not in created.content
+    assert created.state["escalated"] is False
     projection = db.create_artifact.await_args.kwargs["review_marker_projection"]
     assert projection == InternalArtifactPersistenceProjection(
         artifact_type=APPROVAL_ARTIFACT_TYPE,
@@ -153,6 +157,36 @@ async def test_non_internal_artifact_projection_still_requires_catalog_entry(
         await ArtifactService._build_review_marker_projection(object(), "missing_type")
 
 
+async def test_approval_terminal_update_uses_explicit_approval_projection(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    artifact = _approval_artifact("approval_1", {})
+    database = SimpleNamespace(
+        update_artifact_state_if_matches=AsyncMock(return_value=(artifact, artifact.state, True))
+    )
+    monkeypatch.setattr(artifact_service_module, "get_database", AsyncMock(return_value=database))
+
+    updated, matched = await ArtifactService.update_approval_artifact_state_if_pending(
+        "approval_1",
+        {
+            "status": ApprovalStatus.ORPHANED.value,
+            "approver": "system",
+            "reason": "owner exited",
+        },
+    )
+
+    assert updated is artifact
+    assert matched is True
+    args = database.update_artifact_state_if_matches.await_args
+    assert args.args[0] == "approval_1"
+    assert args.args[1]["status"] == ApprovalStatus.ORPHANED.value
+    assert args.args[1]["updated_at"]
+    assert args.args[2] == {"status": ApprovalStatus.PENDING.value}
+    assert args.kwargs["review_marker_projection"] == ApprovalArtifactPersistenceProjection(
+        artifact_type=APPROVAL_ARTIFACT_TYPE,
+    )
+
+
 def _artifact(state: dict[str, Any], artifact_type: str = "draft_email") -> ArtifactData:
     now = datetime.now(timezone.utc)
     return ArtifactData(
@@ -170,12 +204,25 @@ def _artifact(state: dict[str, Any], artifact_type: str = "draft_email") -> Arti
 
 def _approval_artifact(artifact_id: str, content: dict[str, Any]) -> ArtifactData:
     now = datetime.now(timezone.utc)
+    canonical_content = {
+        "tool_id": "gmail.send",
+        "tool_name": "send_email",
+        "arguments": {},
+        "description": None,
+        "user_id": "auth0|alice",
+        "agent_name": None,
+        "call_id": None,
+        "timestamp": "2026-07-04T00:00:00+00:00",
+        "timeout_seconds": None,
+        "expires_at": None,
+        **content,
+    }
     return ArtifactData(
         id=artifact_id,
         conversation_id="conv_1",
         artifact_type=APPROVAL_ARTIFACT_TYPE,
-        content=content,
-        state={"status": "pending"},
+        content=canonical_content,
+        state={"status": "pending", "escalated": False},
         created_by_part_id="part_1",
         updated_by_part_id=None,
         created_at=now,
@@ -307,7 +354,7 @@ def _patch_artifact_service_database(monkeypatch: pytest.MonkeyPatch, db: _FakeA
     )
 
 
-async def test_list_approval_requests_skips_malformed_approval_artifacts(
+async def test_list_approval_requests_surfaces_malformed_approval_artifact(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     valid = _approval_artifact(
@@ -326,16 +373,133 @@ async def test_list_approval_requests_skips_malformed_approval_artifacts(
             "arguments": {},
         },
     )
+    malformed.content.pop("tool_id")
     get_artifacts = AsyncMock(return_value=[malformed, valid])
     monkeypatch.setattr(ArtifactService, "get_artifacts_by_type", get_artifacts)
 
-    requests = await ArtifactService.list_approval_requests(conversation_id="conv_1")
+    with pytest.raises(ValueError, match="content fields"):
+        await ArtifactService.list_approval_requests(conversation_id="conv_1")
 
-    assert [request.id for request in requests] == ["approval_valid"]
-    assert requests[0].tool_id == "gmail.send"
     get_artifacts.assert_awaited_once_with(APPROVAL_ARTIFACT_TYPE, conversation_id="conv_1")
-    with pytest.raises(KeyError):
-        ArtifactService.approval_request_from_artifact(malformed)
+
+
+@pytest.mark.parametrize(
+    ("content_update", "state_update"),
+    [
+        ({"tool_id": 42}, {}),
+        ({"arguments": ["not", "an", "object"]}, {}),
+        ({"timestamp": "2026-07-04T00:00:00"}, {}),
+        ({}, {"escalated": "false"}),
+    ],
+)
+def test_approval_request_artifact_rejects_repairable_values(
+    content_update: dict[str, Any],
+    state_update: dict[str, Any],
+) -> None:
+    artifact = _approval_artifact("approval_invalid", content_update)
+    artifact.state = {**artifact.state, **state_update}
+
+    with pytest.raises((TypeError, ValueError, ValidationError)):
+        ArtifactService.approval_request_from_artifact(artifact)
+
+
+@pytest.mark.parametrize("timeout_seconds", [True, "30", 1, 29, 3601])
+def test_approval_request_rejects_invalid_timeout_contract(timeout_seconds: object) -> None:
+    with pytest.raises(ValidationError):
+        ApprovalRequest(
+            tool_id="gmail.send",
+            tool_name="send_email",
+            arguments={},
+            timeout_seconds=timeout_seconds,
+        )
+
+
+def test_approval_request_derives_expiration_after_timeout_validation() -> None:
+    timestamp = datetime(2026, 7, 23, tzinfo=timezone.utc)
+
+    timed = ApprovalRequest(
+        tool_id="gmail.send",
+        tool_name="send_email",
+        arguments={},
+        timestamp=timestamp,
+        timeout_seconds=30,
+    )
+    untimed = ApprovalRequest(
+        tool_id="gmail.send",
+        tool_name="send_email",
+        arguments={},
+        timestamp=timestamp,
+    )
+
+    assert timed.expires_at == timestamp + timedelta(seconds=30)
+    assert untimed.expires_at is None
+
+
+async def test_get_approval_response_decodes_exact_terminal_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    responded_at = datetime(2026, 7, 23, 12, 30, tzinfo=timezone.utc)
+    artifact = _artifact(
+        {
+            "status": ApprovalStatus.APPROVED.value,
+            "approver": "auth0|alice",
+            "reason": "Looks good",
+            "modified_arguments": {"subject": "Approved"},
+            "responded_at": responded_at.isoformat(),
+            "response_time_seconds": 12.5,
+            "escalated": False,
+        },
+        artifact_type=APPROVAL_ARTIFACT_TYPE,
+    )
+    monkeypatch.setattr(ArtifactService, "get_artifact", AsyncMock(return_value=artifact))
+
+    response = await ArtifactService.get_approval_response(artifact.id)
+
+    assert response is not None
+    assert response.status == ApprovalStatus.APPROVED
+    assert response.approver == "auth0|alice"
+    assert response.timestamp == responded_at
+    assert response.modified_arguments == {"subject": "Approved"}
+    assert response.escalated is False
+
+
+async def test_get_approval_response_returns_none_for_explicit_pending_state(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    artifact = _artifact(
+        {"status": ApprovalStatus.PENDING.value},
+        artifact_type=APPROVAL_ARTIFACT_TYPE,
+    )
+    monkeypatch.setattr(ArtifactService, "get_artifact", AsyncMock(return_value=artifact))
+
+    assert await ArtifactService.get_approval_response(artifact.id) is None
+
+
+@pytest.mark.parametrize(
+    "state",
+    [
+        {},
+        {"status": ApprovalStatus.APPROVED.value},
+        {
+            "status": ApprovalStatus.APPROVED.value,
+            "approver": "auth0|alice",
+            "reason": None,
+            "modified_arguments": None,
+            "responded_at": "2026-07-23T12:30:00+00:00",
+            "response_time_seconds": None,
+            "escalated": "false",
+        },
+    ],
+)
+async def test_get_approval_response_rejects_malformed_terminal_state(
+    monkeypatch: pytest.MonkeyPatch,
+    state: dict[str, Any],
+) -> None:
+    artifact = _artifact(state, artifact_type=APPROVAL_ARTIFACT_TYPE)
+    monkeypatch.setattr(ArtifactService, "get_artifact", AsyncMock(return_value=artifact))
+
+    with pytest.raises((KeyError, TypeError, ValueError, ValidationError)):
+        await ArtifactService.get_approval_response(artifact.id)
 
 
 async def test_artifact_service_state_update_passes_only_delta(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -1395,6 +1559,165 @@ async def test_postgres_conditional_state_update_normalizes_after_matched_merge(
     }
     assert artifact is not None
     assert artifact.state == db_artifact.state
+
+
+async def test_postgres_orphan_transition_projects_marker_before_commit(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    db_artifact = _db_artifact(
+        artifact_type=APPROVAL_ARTIFACT_TYPE,
+        state={"status": ApprovalStatus.PENDING.value, "escalated": False},
+    )
+    session = _FakeSession(db_artifact)
+    database = PostgreSQLDatabase(
+        DatabaseConfig(database_type="postgresql", connection_string="postgresql://localhost/test")
+    )
+    database._async_session_factory = lambda: session
+    project_orphan = AsyncMock(return_value=True)
+    notify = AsyncMock()
+    monkeypatch.setattr(database, "_project_orphaned_approval_marker", project_orphan)
+    monkeypatch.setattr(postgresql_module, "notify_conversation_stream_changed", notify)
+    projection = ApprovalArtifactPersistenceProjection(artifact_type=APPROVAL_ARTIFACT_TYPE)
+
+    artifact, _previous, updated = await database.update_artifact_state_if_matches(
+        "art_1",
+        {
+            "status": ApprovalStatus.ORPHANED.value,
+            "reason": "owner exited",
+        },
+        {"status": ApprovalStatus.PENDING.value},
+        review_marker_projection=projection,
+    )
+
+    assert updated is True
+    assert artifact is not None
+    assert artifact.state["status"] == ApprovalStatus.ORPHANED.value
+    projected_artifact = project_orphan.await_args.args[1]
+    assert projected_artifact.state["status"] == ApprovalStatus.ORPHANED.value
+    assert session.committed is True
+    notify.assert_awaited_once_with("conv_1")
+
+
+async def test_orphan_projection_resolves_marker_and_fails_waiting_run() -> None:
+    now = datetime.now(timezone.utc)
+    marker = SimpleNamespace(
+        id="marker_1",
+        state="active",
+        value={"run_id": "run_1"},
+        resolved_at=None,
+        updated_at=now,
+    )
+    run = SimpleNamespace(
+        id="run_1",
+        status="waiting_for_user",
+        completed_at=None,
+        updated_at=now,
+        error_info=None,
+    )
+
+    class _ProjectionSession:
+        def __init__(self) -> None:
+            self.results = [marker, run]
+
+        async def execute(self, _statement: object) -> _ScalarResult:
+            return _ScalarResult(self.results.pop(0))
+
+    artifact = _artifact(
+        {
+            "status": ApprovalStatus.ORPHANED.value,
+            "reason": "owner exited",
+        },
+        artifact_type=APPROVAL_ARTIFACT_TYPE,
+    )
+
+    changed = await PostgreSQLDatabase._project_orphaned_approval_marker(
+        _ProjectionSession(),  # type: ignore[arg-type]
+        artifact,
+        ApprovalArtifactPersistenceProjection(artifact_type=APPROVAL_ARTIFACT_TYPE),
+    )
+
+    assert changed is True
+    assert marker.state == "resolved"
+    assert marker.resolved_at is not None
+    assert run.status == "failed"
+    assert run.completed_at is not None
+    assert run.error_info == {
+        "error_type": "APPROVAL_ORPHANED",
+        "approval_request_id": "art_1",
+        "message": "owner exited",
+    }
+
+
+async def test_orphan_projection_resolves_background_marker_without_a_conversation_run() -> None:
+    now = datetime.now(timezone.utc)
+    marker = SimpleNamespace(
+        id="marker_1",
+        state="active",
+        value={"background": True, "job_id": "job_1"},
+        resolved_at=None,
+        updated_at=now,
+    )
+
+    class _ProjectionSession:
+        async def execute(self, _statement: object) -> _ScalarResult:
+            return _ScalarResult(marker)
+
+    artifact = _artifact(
+        {
+            "status": ApprovalStatus.ORPHANED.value,
+            "reason": "owner exited",
+        },
+        artifact_type=APPROVAL_ARTIFACT_TYPE,
+    )
+
+    changed = await PostgreSQLDatabase._project_orphaned_approval_marker(
+        _ProjectionSession(),  # type: ignore[arg-type]
+        artifact,
+        ApprovalArtifactPersistenceProjection(artifact_type=APPROVAL_ARTIFACT_TYPE),
+    )
+
+    assert changed is True
+    assert marker.state == "resolved"
+    assert marker.resolved_at is not None
+
+
+@pytest.mark.parametrize(
+    "marker_value, message",
+    [
+        ({"background": False, "job_id": "job_1"}, "invalid background contract"),
+        ({"background": True, "job_id": "job_1", "run_id": None}, "must not include run_id"),
+    ],
+)
+async def test_orphan_projection_rejects_malformed_background_marker_contract(
+    marker_value: dict[str, Any],
+    message: str,
+) -> None:
+    marker = SimpleNamespace(
+        id="marker_1",
+        state="active",
+        value=marker_value,
+        resolved_at=None,
+        updated_at=datetime.now(timezone.utc),
+    )
+
+    class _ProjectionSession:
+        async def execute(self, _statement: object) -> _ScalarResult:
+            return _ScalarResult(marker)
+
+    artifact = _artifact(
+        {
+            "status": ApprovalStatus.ORPHANED.value,
+            "reason": "owner exited",
+        },
+        artifact_type=APPROVAL_ARTIFACT_TYPE,
+    )
+
+    with pytest.raises(ValueError, match=message):
+        await PostgreSQLDatabase._project_orphaned_approval_marker(
+            _ProjectionSession(),  # type: ignore[arg-type]
+            artifact,
+            ApprovalArtifactPersistenceProjection(artifact_type=APPROVAL_ARTIFACT_TYPE),
+        )
 
 
 async def test_postgres_conditional_state_update_rejects_changed_reviewed_content() -> None:

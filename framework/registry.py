@@ -303,7 +303,7 @@ class TenantToolState:
                             include_runtime_only=True,
                         ),
                         "require_approval": bool(approval_config and getattr(approval_config, "enabled", False)),
-                        "approval_timeout": getattr(approval_config, "timeout_seconds", 300),
+                        "approval_timeout": getattr(approval_config, "timeout_seconds", None),
                         "approval_config": approval_payload,
                     }
                     config = json.dumps(config_payload, default=str)

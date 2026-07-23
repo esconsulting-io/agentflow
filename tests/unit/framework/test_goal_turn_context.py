@@ -92,7 +92,6 @@ def _attention_marker() -> ConversationMarkerData:
         kind="needs_reply",
         source_type="goal",
         source_id="goal_1",
-        severity="info",
         created_at=_now(),
         updated_at=_now(),
     )
@@ -131,7 +130,7 @@ def test_prompt_snapshot_matches_goal_and_sorts_criteria() -> None:
         "criteria_open": 1,
         "summary": "1/2 criteria satisfied",
     }
-    assert payload["attention"] == {"kind": "needs_reply", "severity": "info"}
+    assert payload["attention"] == {"kind": "needs_reply"}
     assert payload["waiting_on_artifact"] is None
     assert payload["timing"]["current_datetime"] is not None
     assert payload["timing"]["elapsed_seconds"] >= 0
@@ -278,7 +277,7 @@ def test_goal_reminder_prompt_summarizes_progress_without_repeating_json() -> No
     assert prompt.startswith(f"<{ACTIVE_GOAL_REMINDER_BLOCK_NAME}>")
     assert "Current goal: Book a meeting with Contact A at Account 1" in prompt
     assert "Progress: 1/2 criteria satisfied" in prompt
-    assert "Needs attention: needs_reply (info)" in prompt
+    assert "Needs attention: needs_reply" in prompt
     assert "Active wait: Waiting for Contact A to reply" in prompt
     assert '"criteria"' not in prompt
 
