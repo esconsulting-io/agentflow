@@ -2,7 +2,8 @@ from __future__ import annotations
 
 import pytest
 
-from framework.context.tool_context import clear_context, set_tools
+from framework.context.tool_context import clear_context, set_knowledge_bases, set_tools
+from framework.evals.context import fixture_prompt_catalog_scope
 from framework.knowledge_bases import KnowledgeBase
 from framework.prompts.block_registry import wrap_prompt_block
 from framework.prompts.catalog_block import tools_enabled
@@ -10,6 +11,7 @@ from prompts.dynamic.available_knowledge_bases.PROMPT import (
     _DOC_ACCESS_TOOLS,
     _knowledge_base_scope_key,
     _render_xml,
+    render,
 )
 
 pytestmark = [pytest.mark.unit, pytest.mark.fast]
@@ -65,6 +67,23 @@ def test_scope_key_separates_doc_access_states(_clean_context) -> None:
     set_tools(["retrieval"])
     disabled_key = _knowledge_base_scope_key()
 
-    assert enabled_key.endswith("|retrieval,read_kb_document:enabled")
-    assert disabled_key.endswith("|retrieval,read_kb_document:disabled")
+    assert "|retrieval,read_kb_document:enabled|" in enabled_key
+    assert "|retrieval,read_kb_document:disabled|" in disabled_key
+    assert enabled_key.endswith("|fixture:live")
+    assert disabled_key.endswith("|fixture:live")
     assert enabled_key != disabled_key
+
+
+@pytest.mark.asyncio
+async def test_fixture_eval_catalog_renders_fixture_kbs_without_live_database(_clean_context) -> None:
+    set_tools(["retrieval", "read_kb_document"])
+    set_knowledge_bases(["kb-cs-001"])
+
+    with fixture_prompt_catalog_scope("core"):
+        rendered = await render()
+
+    assert "<id>kb-cs-001</id>" in rendered
+    assert "<name>Customer Success</name>" in rendered
+    assert "Legal and Compliance" not in rendered
+    assert "kb://&lt;kb_id&gt;/&lt;document_id&gt;" not in rendered
+    assert "kb://<kb_id>/<document_id>" in rendered

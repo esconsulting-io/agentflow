@@ -7,6 +7,7 @@ import pytest
 
 from framework.context.tool_context import clear_context, set_tools
 from framework.database.base import WikiDirectorySummaryData, WikiPageSummaryData
+from framework.evals.context import fixture_prompt_catalog_scope
 from framework.prompts.block_registry import PromptBlockEmpty
 from framework.prompts.runtime_blocks import get_default_dynamic_block_ids
 from prompts.dynamic.available_wiki import PROMPT as available_wiki_prompt
@@ -107,12 +108,12 @@ async def test_available_wiki_scope_key_agrees_with_render_guard() -> None:
     assert reg.scope_key is not None
 
     set_tools([])
-    assert reg.scope_key() == "load_wiki:disabled"
+    assert reg.scope_key() == "load_wiki:disabled|fixture:live"
     with pytest.raises(available_wiki_prompt.SkipPromptBlockCache):
         await available_wiki_prompt.render()
 
     set_tools(["load_wiki"])
-    assert reg.scope_key() == "load_wiki:enabled"
+    assert reg.scope_key() == "load_wiki:enabled|fixture:live"
     with (
         patch.object(available_wiki_prompt, "count_wiki_pages", new=AsyncMock(return_value=1)),
         patch.object(available_wiki_prompt, "list_wiki_page_summaries", new=AsyncMock(return_value=[])),
@@ -153,6 +154,15 @@ async def test_available_wiki_renders_map() -> None:
     assert "<guidance>" not in rendered
     assert "action='" not in rendered
     assert "cursor" not in rendered
+
+
+async def test_fixture_eval_catalog_renders_fixture_wiki_without_live_storage() -> None:
+    with fixture_prompt_catalog_scope("core"):
+        rendered = await available_wiki_prompt.render()
+
+    assert "<page_count>1</page_count>" in rendered
+    assert '<directory name="projects" pages="1" />' in rendered
+    assert "<root_pages />" in rendered
 
 
 async def test_available_wiki_renders_directories_and_root_pages_only() -> None:

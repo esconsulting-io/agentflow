@@ -946,7 +946,7 @@ def build_knowledge_interactions(
                     {
                         "title": doc["title"],
                         "content": doc["retrieval_excerpt"],
-                        "source": doc["kb_id"],
+                        "source": doc["uri"],
                     }
                 ]
             },

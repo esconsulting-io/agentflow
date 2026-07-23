@@ -14,7 +14,7 @@ from framework.knowledge.exceptions import SearchError
 from framework.knowledge.multi_kb_search import search_multiple_kbs
 from framework.knowledge.search_config import get_search_defaults
 from framework.knowledge.search_contract import build_search_contract_metadata, score_kind_for_search
-from framework.knowledge.website_refresh_guard import raise_if_website_requires_refresh
+from framework.knowledge.website_refresh_guard import raise_if_website_search_blocked
 
 
 @router.post(
@@ -86,7 +86,7 @@ async def search_knowledge_base(
     with metadata filters for precise control over returned documents.
     """
     kb = await get_authorized_kb_from_database(id, current_user)
-    raise_if_website_requires_refresh(kb)
+    raise_if_website_search_blocked(kb)
 
     history_for_rewrite = await resolve_history_for_rewrite(
         conversation_id=search_request.conversation_id,

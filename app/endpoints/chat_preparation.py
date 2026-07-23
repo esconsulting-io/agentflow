@@ -50,6 +50,7 @@ from framework.database.base import (
     ConversationPartData,
 )
 from framework.database.connection import get_database
+from framework.evals.context import fixture_prompt_catalog_scope
 from framework.execution.attachments import build_user_content
 from framework.execution.request_preparation import _build_request_context, _fetch_user_profile, _load_prompt_configs
 from framework.execution.runtime_context import RuntimeContext
@@ -314,6 +315,7 @@ async def _build_prompt_block_sources_for_agent(
     preload_only: bool,
     label: str,
     db_prompt_blocks: list[dict[str, Any]] | None = None,
+    eval_fixture_set: str | None = None,
 ) -> tuple[Any, list[dict[str, Any]]]:
     if getattr(agent, "_db_agent_id", None):
         set_agent_id(agent._db_agent_id)
@@ -339,12 +341,13 @@ async def _build_prompt_block_sources_for_agent(
         }
         if db_prompt_blocks is not None:
             build_kwargs["db_prompt_blocks"] = db_prompt_blocks
-        return await _with_timeout(
-            build_registered_prompt_blocks(agent.name, **build_kwargs),
-            _GATHER_TIMEOUT_CONTEXT_BLOCKS,
-            (None, fallback_db_prompt_blocks),
-            label,
-        )
+        with fixture_prompt_catalog_scope(eval_fixture_set):
+            return await _with_timeout(
+                build_registered_prompt_blocks(agent.name, **build_kwargs),
+                _GATHER_TIMEOUT_CONTEXT_BLOCKS,
+                (None, fallback_db_prompt_blocks),
+                label,
+            )
     except (PromptBlockRowsLoadError, PromptBlockContractError):
         raise
     except Exception as exc:  # noqa: BLE001 - non-contract block build failures can degrade with a model warning
@@ -735,9 +738,9 @@ async def _search_knowledge_bases_best_effort(
         if search_result.get("results") and search_result["total_results"] > 0:
             return KnowledgeSearchOutcome(search_result, [])
     except HTTPException:
-        # Surface user-facing errors verbatim (e.g. the 409 raised by
-        # `raise_if_any_website_requires_refresh` when a website KB needs a
-        # recrawl). The explicit re-raise keeps the broad `except Exception`
+        # Surface user-facing errors verbatim (e.g. when every requested
+        # website KB is still processing or failed). The explicit re-raise
+        # keeps the broad `except Exception`
         # below from swallowing the 409 as a non-fatal warning.
         raise
     except Exception as e:  # noqa: BLE001 — non-fatal; vector DB can raise varied errors
@@ -1508,6 +1511,7 @@ async def _prepare_agent_chat_run(
             preload_only=False,
             label=timeout_label("prompt_blocks"),
             db_prompt_blocks=loaded_db_prompt_blocks,
+            eval_fixture_set=eval_fixture_set,
         )
 
     prompt_blocks_task = create_preparation_task("prompt_blocks", _build_prompt_block_sources_after_dependencies())

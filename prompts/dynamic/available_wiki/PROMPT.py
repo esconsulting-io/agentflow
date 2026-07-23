@@ -3,10 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+from datetime import datetime
 from html import escape
 
 from framework.context.tool_context import get_user_id
 from framework.database.base import WikiDirectorySummaryData, WikiPageSummaryData
+from framework.evals.context import active_prompt_fixture_set
+from framework.evals.dispatcher import get_fixture_initial_state_value
 from framework.logging.enhanced_logger import get_logger
 from framework.prompts.block_registry import PromptBlockEmpty, SkipPromptBlockCache, prompt_block
 from framework.prompts.catalog_block import make_tool_scope_key, tools_enabled
@@ -18,6 +21,11 @@ MAX_TOP_LEVEL_DIRECTORIES = 12
 MAX_TOP_LEVEL_DIRECTORY_QUERY_ROWS = MAX_TOP_LEVEL_DIRECTORIES + 1
 
 logger = get_logger()
+
+
+def _wiki_scope_key() -> str:
+    fixture_set = active_prompt_fixture_set() or "live"
+    return f"{make_tool_scope_key('load_wiki')()}|fixture:{fixture_set}"
 
 
 def _attr(value: str) -> str:
@@ -65,7 +73,7 @@ def _render_xml(
     configurable=True,
     ttl=300,
     agent_cache_scope="shared",
-    scope_key=make_tool_scope_key("load_wiki"),
+    scope_key=_wiki_scope_key,
 )
 async def render() -> str:
     user_id = get_user_id()
@@ -73,6 +81,39 @@ async def render() -> str:
         raise PromptBlockEmpty()
     if not tools_enabled("load_wiki"):
         raise SkipPromptBlockCache("", reason="load_wiki unavailable")
+    fixture_set = active_prompt_fixture_set()
+    if fixture_set is not None:
+        raw_pages = get_fixture_initial_state_value(fixture_set, "wiki_pages")
+        if not isinstance(raw_pages, dict):
+            raise ValueError(f"Fixture set {fixture_set!r} does not define wiki_pages")
+        pages: list[WikiPageSummaryData] = []
+        directory_counts: dict[str, int] = {}
+        for path, page in raw_pages.items():
+            if not isinstance(path, str) or not path or not isinstance(page, dict):
+                raise ValueError("Fixture wiki_pages must map exact paths to page objects")
+            updated_at = page.get("updated_at")
+            content = page.get("content")
+            if not isinstance(updated_at, str) or not isinstance(content, str):
+                raise ValueError(f"Fixture wiki page {path!r} must define updated_at and content strings")
+            timestamp = datetime.fromisoformat(updated_at)
+            pages.append(
+                WikiPageSummaryData(
+                    owner_user_id=user_id,
+                    path=path,
+                    size_chars=len(content),
+                    created_at=timestamp,
+                    updated_at=timestamp,
+                )
+            )
+            if "/" in path:
+                directory = path.split("/", 1)[0]
+                directory_counts[directory] = directory_counts.get(directory, 0) + 1
+        if not pages:
+            raise PromptBlockEmpty()
+        directories = [
+            WikiDirectorySummaryData(name=name, page_count=count) for name, count in sorted(directory_counts.items())
+        ]
+        return _render_xml(len(pages), pages, directories)
     try:
         page_count = await count_wiki_pages(user_id)
         if page_count <= 0:

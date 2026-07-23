@@ -5057,7 +5057,7 @@
           {
             "title": "Onboarding Playbook",
             "content": "1. Kickoff call\n2. Configure integrations\n3. Train champions\n4. 30-day check-in",
-            "source": "kb-cs-001"
+            "source": "kb://kb-cs-001/onboarding-playbook"
           }
         ]
       },

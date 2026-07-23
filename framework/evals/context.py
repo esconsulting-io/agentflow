@@ -9,6 +9,7 @@ from typing import Iterator
 from framework.exceptions import ToolError
 
 _active_fixture_set: ContextVar[str | None] = ContextVar("active_eval_fixture_set", default=None)
+_active_prompt_fixture_set: ContextVar[str | None] = ContextVar("active_eval_prompt_fixture_set", default=None)
 _active_live_external_tool: ContextVar[str | None] = ContextVar("active_eval_live_external_tool", default=None)
 _bypass_integration_gating_for_fixture_eval: ContextVar[bool] = ContextVar(
     "bypass_integration_gating_for_fixture_eval",
@@ -18,6 +19,11 @@ _bypass_integration_gating_for_fixture_eval: ContextVar[bool] = ContextVar(
 
 def active_fixture_set() -> str | None:
     return _active_fixture_set.get()
+
+
+def active_prompt_fixture_set() -> str | None:
+    """Fixture world whose discovery catalogs should be rendered into the prompt."""
+    return _active_prompt_fixture_set.get()
 
 
 def active_live_external_tool() -> str | None:
@@ -48,6 +54,16 @@ def fixture_scope(fixture_set: str | None) -> Iterator[None]:
         yield
     finally:
         _active_fixture_set.reset(token)
+
+
+@contextmanager
+def fixture_prompt_catalog_scope(fixture_set: str | None) -> Iterator[None]:
+    """Bind fixture-backed discovery without enabling the business-egress guard."""
+    token = _active_prompt_fixture_set.set(fixture_set)
+    try:
+        yield
+    finally:
+        _active_prompt_fixture_set.reset(token)
 
 
 @contextmanager
@@ -94,9 +110,11 @@ def guard_business_egress(*, boundary: str, operation: str | None = None) -> Non
 
 __all__ = [
     "active_fixture_set",
+    "active_prompt_fixture_set",
     "active_live_external_tool",
     "bypass_integration_gating_for_fixture_eval",
     "fixture_eval_tool_catalog_scope",
+    "fixture_prompt_catalog_scope",
     "fixture_scope",
     "guard_business_egress",
     "live_external_tool_scope",

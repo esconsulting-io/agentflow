@@ -85,6 +85,23 @@ _SUB_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS = 2.0
 _ROOT_AGENT_PROMPT_BLOCK_BUILD_TIMEOUT_SECONDS = 2.0
 
 
+async def _build_prompt_blocks_for_request(
+    agent_name: str,
+    *,
+    names: list[str] | None,
+    metadata_overrides: dict[str, dict[str, Any]],
+    eval_fixture_set: str | None,
+) -> dict[str, str]:
+    from framework.evals.context import fixture_prompt_catalog_scope
+
+    with fixture_prompt_catalog_scope(eval_fixture_set):
+        return await prompt_block_registry.build_blocks(
+            agent_name,
+            names=names,
+            metadata_overrides=metadata_overrides,
+        )
+
+
 def _has_static_prompt_block_overrides(prompt_block_overrides: dict[str, dict[str, Any]] | None) -> bool:
     if prompt_block_overrides is None:
         return False
@@ -484,10 +501,11 @@ class PromptMixin:
                         f"Context block snapshot cache miss for root agent '{self.name}' "
                         f"(available keys: {list(all_snapshots.keys())}) — rebuilding blocks on critical path"
                     )
-                build_blocks_coro = prompt_block_registry.build_blocks(
+                build_blocks_coro = _build_prompt_blocks_for_request(
                     self.name,
                     names=registry_block_names,
                     metadata_overrides=agent_prompt_block_overrides,
+                    eval_fixture_set=ctx.eval_fixture_set,
                 )
                 if self.role == ExecutionType.SUB_AGENT:
                     try:

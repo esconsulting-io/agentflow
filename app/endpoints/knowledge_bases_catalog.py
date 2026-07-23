@@ -29,7 +29,7 @@ from app.endpoints.shared import (
 from app.middleware.auth0_middleware import AuthenticatedPrincipal, get_current_user
 from app.schemas.knowledge_bases import AgentKBSearchRequest as KBSearchRequest
 from framework.database.connection import get_database
-from framework.knowledge.website_refresh_guard import raise_if_website_requires_refresh
+from framework.knowledge.website_refresh_guard import raise_if_website_search_blocked
 from framework.knowledge_bases import KnowledgeBase, get_knowledge_base, list_knowledge_bases
 from framework.prompts.block_registry import invalidate_tenant_prompt_block_cache
 
@@ -157,7 +157,7 @@ async def search_agent_knowledge_base(
         current_user,
         require_available=True,
     )
-    raise_if_website_requires_refresh(kb)
+    raise_if_website_search_blocked(kb)
     history = await resolve_history_for_rewrite(
         conversation_id=request.conversation_id,
         enable_query_rewrite=bool(request.enable_query_rewrite),

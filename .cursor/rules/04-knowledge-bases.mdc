@@ -64,8 +64,9 @@ framework/knowledge/
 - **Freshness scoring**: time-based relevance boosting
 - **Metadata filtering**: by document type, date, source, etc.
 - **Query processing**: query enhancement and rewriting
-- **Website refresh guard**: website KBs with `source_config.website.needs_refresh` raise HTTP `409` before
-  single-KB search, multi-KB search, agent-scoped KB search, or agent runtime retrieval returns stale results.
+- **Website publication state**: `source_config.website.needs_refresh` is an admin signal; search continues against
+  the last published index. Queued/processing/failed website KBs return HTTP `409` when searched alone and are
+  reported as per-KB errors without blocking healthy KBs in a broad search.
 
 ## API Endpoints
 

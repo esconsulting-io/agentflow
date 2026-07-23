@@ -462,6 +462,11 @@ async def fixture_state_snapshot(fixture_set: str, conversation_id: str) -> dict
         return copy.deepcopy(session.state)
 
 
+def get_fixture_initial_state_value(fixture_set: str, key: str) -> Any:
+    """Return one immutable-world value for prompt discovery and validation."""
+    return copy.deepcopy(_load_world(fixture_set).initial_state.get(key))
+
+
 def reset_fixture_runtime_for_testing() -> None:
     _world_cache.clear()
     _sessions.clear()
@@ -473,6 +478,7 @@ __all__ = [
     "FixtureWorld",
     "dispatch_fixture_tool",
     "fixture_state_snapshot",
+    "get_fixture_initial_state_value",
     "get_fixture_account_snapshot",
     "reset_fixture_runtime_for_testing",
 ]

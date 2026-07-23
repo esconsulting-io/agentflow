@@ -11,8 +11,10 @@ from collections.abc import Sequence
 from html import escape
 
 from framework.context.tool_context import get_is_tenant_admin, get_knowledge_bases
+from framework.evals.context import active_prompt_fixture_set
+from framework.evals.dispatcher import get_fixture_initial_state_value
 from framework.knowledge_bases import KnowledgeBase, list_knowledge_bases
-from framework.prompts.block_registry import prompt_block
+from framework.prompts.block_registry import PromptBlockEmpty, prompt_block
 from framework.prompts.catalog_block import make_scope_key, make_tool_scope_key, render_catalog_block, tools_enabled
 
 _knowledge_base_resource_scope_key = make_scope_key(get_knowledge_bases)
@@ -37,7 +39,29 @@ def _knowledge_base_scope_key() -> str:
     scope_key = _knowledge_base_resource_scope_key()
     access_key = "admin" if get_is_tenant_admin() else "user"
     base = f"{access_key}:{scope_key}" if scope_key else access_key
-    return f"{base}|{_doc_access_scope_key()}"
+    fixture_set = active_prompt_fixture_set() or "live"
+    return f"{base}|{_doc_access_scope_key()}|fixture:{fixture_set}"
+
+
+def _fixture_knowledge_bases(fixture_set: str, *, scope: list[str] | None) -> list[KnowledgeBase]:
+    raw_catalog = get_fixture_initial_state_value(fixture_set, "knowledge_bases")
+    if not isinstance(raw_catalog, list):
+        raise ValueError(f"Fixture set {fixture_set!r} does not define a knowledge_bases catalog")
+    allowed = set(scope) if scope is not None else None
+    catalog: list[KnowledgeBase] = []
+    for index, item in enumerate(raw_catalog):
+        if not isinstance(item, dict):
+            raise ValueError(f"Fixture knowledge_bases[{index}] must be an object")
+        kb_id = item.get("id")
+        name = item.get("name")
+        description = item.get("description")
+        if not isinstance(kb_id, str) or not kb_id or not isinstance(name, str) or not name:
+            raise ValueError(f"Fixture knowledge_bases[{index}] must define exact id and name strings")
+        if description is not None and not isinstance(description, str):
+            raise ValueError(f"Fixture knowledge_bases[{index}].description must be a string or null")
+        if allowed is None or kb_id in allowed:
+            catalog.append(KnowledgeBase(id=kb_id, name=name, description=description))
+    return catalog
 
 
 def _render_xml(catalog: Sequence[KnowledgeBase], *, include_doc_access: bool) -> str:
@@ -68,6 +92,12 @@ def _render_xml(catalog: Sequence[KnowledgeBase], *, include_doc_access: bool) -
 )
 async def render() -> str:
     include_doc_access = tools_enabled(*_DOC_ACCESS_TOOLS)
+    fixture_set = active_prompt_fixture_set()
+    if fixture_set is not None:
+        catalog = _fixture_knowledge_bases(fixture_set, scope=get_knowledge_bases())
+        if not catalog:
+            raise PromptBlockEmpty()
+        return _render_xml(catalog, include_doc_access=include_doc_access)
     return await render_catalog_block(
         resource_label="knowledge_base",
         list_func=_list_readable_knowledge_bases,

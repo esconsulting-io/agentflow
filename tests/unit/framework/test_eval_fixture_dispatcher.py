@@ -27,6 +27,17 @@ def _reset_fixture_runtime():
     dispatcher.reset_fixture_runtime_for_testing()
 
 
+def test_fixture_initial_state_value_returns_only_an_independent_catalog_snapshot():
+    catalog = dispatcher.get_fixture_initial_state_value("core", "knowledge_bases")
+    assert isinstance(catalog, list)
+
+    catalog.clear()
+
+    unchanged = dispatcher.get_fixture_initial_state_value("core", "knowledge_bases")
+    assert isinstance(unchanged, list)
+    assert unchanged
+
+
 async def _events(tool: Tool, *, context: RuntimeContext, conversation_id: str, input: dict):
     runtime = build_tool_runtime_context(
         call_id=f"call-{conversation_id}",
@@ -1169,6 +1180,14 @@ async def test_core_fixture_lists_multiple_kbs_and_writes_minimal_q3_page():
         "Product Documentation",
         "Legal and Compliance",
     }
+
+    retrieval = await dispatcher.dispatch_fixture_tool(
+        fixture_set="core",
+        conversation_id="core-kb-source-locator",
+        tool_name="retrieval",
+        arguments={"query": "onboarding playbook"},
+    )
+    assert retrieval["results"][0]["source"] == "kb://kb-cs-001/onboarding-playbook"
 
     page = await dispatcher.dispatch_fixture_tool(
         fixture_set="core",

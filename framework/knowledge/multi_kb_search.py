@@ -27,7 +27,10 @@ from framework.knowledge.search_config import get_performance_constant
 from framework.knowledge.search_contract import build_search_contract_metadata
 from framework.knowledge.search_models import SearchParams
 from framework.knowledge.search_orchestrator import QueryProcessor
-from framework.knowledge.website_refresh_guard import raise_if_any_website_requires_refresh
+from framework.knowledge.website_refresh_guard import (
+    partition_searchable_knowledge_bases,
+    raise_if_any_website_search_blocked,
+)
 from framework.logging.enhanced_logger import get_logger
 
 logger = get_logger()
@@ -151,9 +154,10 @@ async def search_multiple_kbs(
             ),
         }
 
-    # Reject stale website KBs at the choke point so REST endpoints, the
-    # agent-scoped search, and the retrieval tool all share the gate.
-    raise_if_any_website_requires_refresh(knowledge_bases)
+    requested_knowledge_bases = knowledge_bases
+    knowledge_bases, per_kb_errors = partition_searchable_knowledge_bases(requested_knowledge_bases)
+    if not knowledge_bases:
+        raise_if_any_website_search_blocked(requested_knowledge_bases)
 
     # Fetch 2x per KB to give cross-KB merging more candidates
     effective_per_kb_limit = per_kb_limit or result_limit * 2
@@ -186,8 +190,8 @@ async def search_multiple_kbs(
             precomputed_primary_query=processed_query.processed_query,
         )
 
-    # Track per-KB results and errors
-    per_kb_errors: list[dict[str, Any]] = []
+    # Track per-KB results and errors. Website availability errors are already
+    # present from the I/O-free partition above; runtime failures append here.
     per_kb_timings: list[dict[str, Any]] = []
     semaphore = asyncio.Semaphore(max_concurrency)
 
@@ -253,7 +257,7 @@ async def search_multiple_kbs(
 
     # Prepare results for fusion (only KBs with results)
     fusion_input: list[tuple[str, list[Document]]] = [(kb_name, docs) for kb_name, docs, _ in per_kb_results if docs]
-    kb_names_searched = [kb_name for kb_name, docs, _ in per_kb_results if docs]
+    kb_names_searched = [kb.name for kb in knowledge_bases]
 
     if not fusion_input:
         return {
@@ -266,7 +270,7 @@ async def search_multiple_kbs(
                 similarity_threshold=params.similarity_threshold,
                 multi_kb=True,
                 processing_time_ms=round((time.monotonic() - start_time) * 1000, 2),
-                knowledge_bases_searched=[kb.name for kb in knowledge_bases],
+                knowledge_bases_searched=kb_names_searched,
                 errors=per_kb_errors,
                 kb_timings=per_kb_timings,
             ),

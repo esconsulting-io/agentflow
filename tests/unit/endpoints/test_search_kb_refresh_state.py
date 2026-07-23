@@ -14,16 +14,17 @@ def _auth_user(tenant_name: str) -> AuthenticatedPrincipal:
 
 
 class _FakeSearchKB:
+    id = "kb-id"
     name = "Website KB"
     source_type = "website"
     source_config = {"website": {"needs_refresh": True}}
     _initialized = True
 
     async def initialize(self) -> None:
-        raise AssertionError("stale website KBs should not initialize before search")
+        self._initialized = True
 
     async def search(self, **_kwargs):
-        raise AssertionError("stale website KBs should not be searched")
+        return []
 
 
 class _FakeProcessingWebsiteKB(_FakeSearchKB):
@@ -31,21 +32,20 @@ class _FakeProcessingWebsiteKB(_FakeSearchKB):
 
 
 @pytest.mark.asyncio
-async def test_website_search_requires_refresh_when_index_is_stale(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_website_search_uses_last_published_index_when_refresh_is_needed(monkeypatch: pytest.MonkeyPatch) -> None:
     async def fake_get_authorized_kb_from_database(_id: str, _current_user) -> _FakeSearchKB:
         return _FakeSearchKB()
 
     monkeypatch.setattr(search_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
 
-    with pytest.raises(HTTPException) as exc_info:
-        await search_endpoint.search_knowledge_base(
-            KBSearchRequest(query="pricing"),
-            id="kb-id",
-            current_user=_auth_user("syncly"),
-        )
+    result = await search_endpoint.search_knowledge_base(
+        KBSearchRequest(query="pricing"),
+        id="kb-id",
+        current_user=_auth_user("syncly"),
+    )
 
-    assert exc_info.value.status_code == 409
-    assert exc_info.value.detail == "Website knowledge base 'Website KB' must be refreshed before search"
+    assert result["total_results"] == 0
+    assert result["search_metadata"]["knowledge_bases_searched"] == ["Website KB"]
 
 
 @pytest.mark.asyncio
@@ -69,21 +69,18 @@ async def test_website_search_blocks_queued_background_crawls(monkeypatch: pytes
 
 
 @pytest.mark.asyncio
-async def test_multi_kb_search_requires_refresh_for_stale_website_kb(monkeypatch: pytest.MonkeyPatch) -> None:
+async def test_multi_kb_search_uses_last_published_index_for_stale_website_kb(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     async def fake_get_authorized_kb_from_database(_id: str, _current_user) -> _FakeSearchKB:
         return _FakeSearchKB()
 
     monkeypatch.setattr(search_endpoint, "get_authorized_kb_from_database", fake_get_authorized_kb_from_database)
 
-    with pytest.raises(HTTPException) as exc_info:
-        await search_endpoint.search_multiple_knowledge_bases(
-            MultiKBSearchRequest(query="pricing", kb_ids=["kb-id"]),
-            current_user=_auth_user("syncly"),
-        )
+    result = await search_endpoint.search_multiple_knowledge_bases(
+        MultiKBSearchRequest(query="pricing", kb_ids=["kb-id"]),
+        current_user=_auth_user("syncly"),
+    )
 
-    assert exc_info.value.status_code == 409
-    # The multi-KB path enforces the gate inside ``search_multiple_kbs`` so all
-    # entry points (REST, agent-scoped search, retrieval tool) share it. The
-    # detail aggregates every stale website KB so the UI can prompt for them
-    # in a single round-trip.
-    assert exc_info.value.detail == ("Website knowledge base(s) must be refreshed before search: 'Website KB'")
+    assert result["total_results"] == 0
+    assert result["search_metadata"]["knowledge_bases_searched"] == ["Website KB"]

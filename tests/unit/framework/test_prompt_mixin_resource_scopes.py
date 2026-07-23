@@ -4,6 +4,7 @@ import pytest
 
 from framework.agents._prompt_mixin import PromptMixin
 from framework.context.tool_context import clear_context, get_artifacts, get_knowledge_bases, get_skills
+from framework.evals.context import active_prompt_fixture_set
 from framework.execution.runtime_context import RuntimeContext
 from framework.models.enums import ExecutionType
 from framework.models.executable import ExecutionContext
@@ -21,12 +22,13 @@ class _PromptHost(PromptMixin):
 
 @pytest.mark.asyncio
 async def test_prepare_request_context_binds_resource_scopes_before_dynamic_blocks(monkeypatch):
-    seen: dict[str, list[str] | None] = {}
+    seen: dict[str, object] = {}
 
     async def _build_blocks(*_args, **_kwargs):
         seen["knowledge_bases"] = get_knowledge_bases()
         seen["skills"] = get_skills()
         seen["artifacts"] = get_artifacts()
+        seen["fixture_set"] = active_prompt_fixture_set()
         return {}
 
     clear_context()
@@ -34,7 +36,7 @@ async def test_prepare_request_context_binds_resource_scopes_before_dynamic_bloc
 
     try:
         await _PromptHost()._prepare_request_context(
-            RuntimeContext(knowledge_bases=[], skills=["brand"], artifacts=[]),
+            RuntimeContext(knowledge_bases=[], skills=["brand"], artifacts=[], eval_fixture_set="core"),
             ExecutionContext(call_id="call_1"),
         )
     finally:
@@ -44,4 +46,5 @@ async def test_prepare_request_context_binds_resource_scopes_before_dynamic_bloc
         "knowledge_bases": [],
         "skills": ["brand"],
         "artifacts": [],
+        "fixture_set": "core",
     }
