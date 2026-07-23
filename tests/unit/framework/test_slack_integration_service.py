@@ -151,7 +151,14 @@ async def test_slack_availability_uses_shared_grant_when_native_app_credentials_
                 scope="user",
                 owner_platform="syncly",
                 available=True,
-                capabilities=(),
+                capabilities=tuple(
+                    SharedIntegrationCapabilityGrant(
+                        capability=capability,
+                        available=True,
+                        reason_code=None,
+                    )
+                    for capability in ("channels_read", "users_read", "message_send")
+                ),
                 grant_ref="syncly:integration:123",
                 management_url=None,
                 reason_code=None,
@@ -173,7 +180,7 @@ async def test_slack_availability_uses_shared_grant_when_native_app_credentials_
     service.list_installations.assert_not_awaited()
 
 
-async def test_slack_dependency_availability_uses_exact_shared_capability(
+async def test_slack_dependency_availability_projects_exact_shared_capability(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     service = AsyncMock()
@@ -188,24 +195,24 @@ async def test_slack_dependency_availability_uses_exact_shared_capability(
     async def fake_resolve_shared_integration_grants(requirements, **_kwargs):
         requirement = tuple(requirements)[0]
         captured_capabilities.append(requirement.capabilities)
-        capability = requirement.capabilities[0]
-        available = capability == "message_send"
+        capability_grants = tuple(
+            SharedIntegrationCapabilityGrant(
+                capability=capability,
+                available=capability == "message_send",
+                reason_code=None if capability == "message_send" else "missing_scope",
+            )
+            for capability in requirement.capabilities
+        )
         return (
             SharedIntegrationGrant(
                 provider_id="slack",
                 scope="user",
                 owner_platform="syncly",
-                available=available,
-                capabilities=(
-                    SharedIntegrationCapabilityGrant(
-                        capability=capability,
-                        available=available,
-                        reason_code=None if available else "missing_scope",
-                    ),
-                ),
+                available=False,
+                capabilities=capability_grants,
                 grant_ref="syncly:integration:123",
                 management_url=None,
-                reason_code=None if available else "missing_scope",
+                reason_code="missing_scope",
             ),
         )
 
@@ -223,7 +230,16 @@ async def test_slack_dependency_availability_uses_exact_shared_capability(
         ToolIntegrationDependency(provider_id="slack_agent", capability="message_search"),
     )
 
-    assert captured_capabilities == [("message_send",), ("message_search",)]
+    assert captured_capabilities == [
+        (
+            "channels_read",
+            "users_read",
+            "message_history",
+            "message_search",
+            "message_send",
+            "reactions_write",
+        )
+    ]
     assert send_availability.available is True
     assert send_availability.configured is True
     assert send_availability.source == "shared"

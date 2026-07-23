@@ -13,6 +13,7 @@ from sqlalchemy import text
 
 from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
 from framework.agents.agent import Agent
+from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
 from framework.models.approval_models import validate_approval_timeout_seconds
 from framework.models.enums import ExecutionType
@@ -528,6 +529,7 @@ class AgentFactory:
         from framework.integrations.availability import agent_available_for_integrations
 
         tenant_id = get_current_tenant()
+        ensure_request_cache()
         availability_checks = await asyncio.gather(
             *(
                 agent_available_for_integrations(

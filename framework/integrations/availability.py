@@ -5,9 +5,10 @@ from __future__ import annotations
 import asyncio
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, replace
-from typing import Protocol, TypeVar, cast
+from typing import TYPE_CHECKING, Protocol, TypeVar, cast
 
 from config.settings import AGENTFLOW_DECLARED_INTEGRATION_GATING_ENABLED
+from framework.context.tool_context import ensure_request_cache, get_effective_user_subject
 from framework.database.connection import get_current_tenant
 from framework.evals.context import bypass_integration_gating_for_fixture_eval
 from framework.exceptions import ToolError
@@ -28,13 +29,18 @@ from framework.tools.integration_dependencies import (
     normalize_tool_integration_dependencies,
 )
 
+if TYPE_CHECKING:
+    from framework.services.slack_integration_service import SlackIntegrationAvailabilitySnapshot
+
 
 class _NamedTool(Protocol):
     name: str
 
 
 _NamedToolT = TypeVar("_NamedToolT", bound=_NamedTool)
+_AvailabilityT = TypeVar("_AvailabilityT")
 IntegrationDependencyKey = tuple[str, str | None]
+_REQUEST_CACHE_AVAILABILITY_TASKS_KEY = "integration_availability_tasks"
 
 
 @dataclass(frozen=True)
@@ -44,6 +50,12 @@ class IntegrationAvailability:
     source: str
     status: str
     reason: str | None = None
+
+
+@dataclass
+class _RequestCachedResolution:
+    task: asyncio.Future[object]
+    waiters: int = 0
 
 
 @dataclass(frozen=True)
@@ -76,6 +88,34 @@ class ToolIntegrationAvailabilitySnapshot:
 
 IntegrationAvailabilityResolver = Callable[[str | None], Awaitable[IntegrationAvailability]]
 _CUSTOM_AVAILABILITY_RESOLVERS: dict[str, IntegrationAvailabilityResolver] = {}
+
+
+async def _resolve_request_cached(
+    key: tuple[str, ...],
+    resolver: Callable[[], Awaitable[_AvailabilityT]],
+) -> _AvailabilityT:
+    request_cache = ensure_request_cache()
+    tasks = cast(
+        dict[tuple[str, ...], _RequestCachedResolution],
+        request_cache.setdefault(_REQUEST_CACHE_AVAILABILITY_TASKS_KEY, {}),
+    )
+    resolution = tasks.get(key)
+    if resolution is None:
+        resolution = _RequestCachedResolution(task=asyncio.ensure_future(resolver()))
+        tasks[key] = resolution
+    resolution.waiters += 1
+    try:
+        return cast(_AvailabilityT, await asyncio.shield(resolution.task))
+    except BaseException:
+        if resolution.task.done() and tasks.get(key) is resolution:
+            tasks.pop(key, None)
+        raise
+    finally:
+        resolution.waiters -= 1
+        if resolution.waiters == 0 and not resolution.task.done():
+            resolution.task.cancel()
+            if tasks.get(key) is resolution:
+                tasks.pop(key, None)
 
 
 def register_integration_availability_resolver(
@@ -135,9 +175,19 @@ async def get_integration_availability(
     if integration_id not in INTEGRATION_SPECS:
         raise ValueError(f"Unknown integration id {integration_id!r}.")
     effective_tenant_id = tenant_id if tenant_id is not None else get_current_tenant()
+    return await _resolve_request_cached(
+        ("integration", effective_tenant_id or "", integration_id),
+        lambda: _resolve_integration_availability(integration_id, effective_tenant_id),
+    )
+
+
+async def _resolve_integration_availability(
+    integration_id: str,
+    tenant_id: str | None,
+) -> IntegrationAvailability:
     custom_resolver = _CUSTOM_AVAILABILITY_RESOLVERS.get(integration_id)
     if custom_resolver is not None:
-        availability = await custom_resolver(effective_tenant_id)
+        availability = await custom_resolver(tenant_id)
         if availability.integration_id != integration_id:
             raise ValueError(
                 f"Integration availability resolver for {integration_id!r} returned {availability.integration_id!r}."
@@ -146,7 +196,7 @@ async def get_integration_availability(
 
     spec = INTEGRATION_SPECS[integration_id]
     if spec.credential_mode == "managed_oauth_installation":
-        return await _get_managed_oauth_integration_availability(integration_id, effective_tenant_id)
+        return await _get_managed_oauth_integration_availability(integration_id, tenant_id)
 
     if not spec.uses_external_api_keys:
         # Native/provider-specific integrations are provisioned through their
@@ -159,8 +209,15 @@ async def get_integration_availability(
             status="configured",
         )
 
-    statuses = await get_tenant_external_api_key_service().list_integration_status(effective_tenant_id)
+    statuses = await _get_external_integration_statuses(tenant_id)
     return _integration_availability_from_statuses(integration_id, statuses)
+
+
+async def _get_external_integration_statuses(tenant_id: str | None) -> list[IntegrationStatus]:
+    return await _resolve_request_cached(
+        ("external_statuses", tenant_id or ""),
+        lambda: get_tenant_external_api_key_service().list_integration_status(tenant_id),
+    )
 
 
 def _integration_availability_from_statuses(
@@ -187,10 +244,24 @@ async def _get_managed_oauth_integration_availability(
     tenant_id: str | None,
 ) -> IntegrationAvailability:
     if integration_id == "slack_agent":
-        from framework.services.slack_integration_service import resolve_slack_integration_availability
-
-        return await resolve_slack_integration_availability(tenant_id)
+        snapshot = await _get_slack_availability_snapshot(tenant_id)
+        return snapshot.for_integration()
     raise ValueError(f"Managed OAuth integration {integration_id!r} does not have an availability resolver.")
+
+
+async def _get_slack_availability_snapshot(
+    tenant_id: str | None,
+) -> SlackIntegrationAvailabilitySnapshot:
+    from framework.services.slack_integration_service import resolve_slack_availability_snapshot
+
+    user_subject = get_effective_user_subject()
+    return await _resolve_request_cached(
+        ("slack_snapshot", tenant_id or "", user_subject or ""),
+        lambda: resolve_slack_availability_snapshot(
+            tenant_id,
+            INTEGRATION_SPECS["slack_agent"].capabilities,
+        ),
+    )
 
 
 async def filter_required_integration_tools(
@@ -265,19 +336,14 @@ async def build_tool_integration_availability_snapshot(
             unique_dependencies.setdefault(_integration_dependency_key(dependency), dependency)
 
     effective_tenant_id = tenant_id if tenant_id is not None else get_current_tenant()
-    external_statuses_task: asyncio.Task[list[IntegrationStatus]] | None = None
+    ensure_request_cache()
 
     async def resolve_dependency(
         dependency: ToolIntegrationDependency,
     ) -> ToolIntegrationDependencyAvailability:
-        nonlocal external_statuses_task
         spec = INTEGRATION_SPECS[dependency.provider_id]
         if spec.uses_external_api_keys and dependency.provider_id not in _CUSTOM_AVAILABILITY_RESOLVERS:
-            if external_statuses_task is None:
-                external_statuses_task = asyncio.create_task(
-                    get_tenant_external_api_key_service().list_integration_status(effective_tenant_id)
-                )
-            statuses = await external_statuses_task
+            statuses = await _get_external_integration_statuses(effective_tenant_id)
             integration_availability = _integration_availability_from_statuses(dependency.provider_id, statuses)
             return _dependency_availability_from_integration(dependency, integration_availability)
         return await get_integration_dependency_availability(dependency, tenant_id=effective_tenant_id)
@@ -319,9 +385,8 @@ async def get_integration_dependency_availability(
     effective_tenant_id = tenant_id if tenant_id is not None else get_current_tenant()
     spec = INTEGRATION_SPECS[dependency.provider_id]
     if spec.credential_mode == "managed_oauth_installation" and dependency.provider_id == "slack_agent":
-        from framework.services.slack_integration_service import resolve_slack_dependency_availability
-
-        return await resolve_slack_dependency_availability(effective_tenant_id, dependency)
+        snapshot = await _get_slack_availability_snapshot(effective_tenant_id)
+        return snapshot.for_dependency(dependency)
 
     availability = await get_integration_availability(dependency.provider_id, tenant_id=effective_tenant_id)
     return _dependency_availability_from_integration(dependency, availability)

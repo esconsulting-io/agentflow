@@ -22,6 +22,7 @@ from framework.agents.agent import Agent
 from framework.agents.agent_factory import AgentFactory, AgentNotFoundError
 from framework.agents.identity import is_main_agent
 from framework.agents.registry_errors import AgentRegistryUnavailable, TenantRegistryUnavailable
+from framework.context.tool_context import ensure_request_cache
 from framework.database.connection import get_current_tenant, get_database
 from framework.models.agent_models import AgentConfig
 from framework.services.agent_relationship_authority_service import (
@@ -328,6 +329,7 @@ class DatabaseBackedRegistry:
         filters requested child IDs from the load without an endpoint-owned
         relationship query.
         """
+        ensure_request_cache()
         requested_ids = tuple(dict.fromkeys(agent_ids))
         valid_ids = tuple(agent_id for agent_id in requested_ids if _is_exact_non_empty_string(agent_id))
         tenant_key = self._tenant_key()
